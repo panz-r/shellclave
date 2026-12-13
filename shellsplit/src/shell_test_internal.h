@@ -126,6 +126,8 @@ enum {
   SHELL_TEST_CATEGORY_VALUE_BYTES = 256,
   SHELL_TEST_CATEGORY_VALUE_AXES = 3,
   SHELL_TEST_CATEGORY_VALUE_COUNT = 27,
+  SHELL_TEST_CATEGORY_LOCALE_AXES = 2,
+  SHELL_TEST_CATEGORY_LOCALE_STRIDE = 9,
   SHELL_TEST_CATEGORY_AFFIX_BYTES = 32,
 };
 /* Disjoint guaranteed runs at the ends of an otherwise unknown output.
@@ -149,6 +151,12 @@ typedef struct {
   /* Base 3, first axis least significant. Domain includes every feasible
    * tuple; states marks those with proved exact outputs. */
   unsigned domain, states, axis_count;
+  /* A complete two-axis grid may retain both locale outputs in unused
+   * slots. Domain/states always index scalar tuples, never locale slots. */
+  bool locale_paired;
+  /* A partial joint grid can prove an individual mode's output without
+   * proving the other mode. These bits index physical output slots. */
+  unsigned mode_states;
   unsigned nonempty; /* Proven nonempty output, including incomplete tuples. */
   shell_dep_scalar_literal_t names[SHELL_TEST_CATEGORY_VALUE_AXES];
   unsigned categories[SHELL_TEST_CATEGORY_VALUE_AXES];
@@ -156,6 +164,19 @@ typedef struct {
   char bytes[SHELL_TEST_CATEGORY_VALUE_COUNT][SHELL_TEST_CATEGORY_VALUE_BYTES];
   shell_test_category_affix_t affixes[SHELL_TEST_CATEGORY_VALUE_COUNT];
 } shell_test_category_values_t;
+
+static inline SHELL_NONNULL(1) unsigned shell_test_category_slot(
+    const shell_test_category_values_t *v, unsigned tuple, bool utf8) {
+  return tuple +
+         (v->locale_paired && utf8 ? SHELL_TEST_CATEGORY_LOCALE_STRIDE : 0u);
+}
+
+static inline SHELL_NONNULL(1) bool shell_test_category_output_exact(
+    const shell_test_category_values_t *v, unsigned tuple, bool utf8) {
+  return (v->states & (1u << tuple)) ||
+         (v->locale_paired &&
+          (v->mode_states & (1u << shell_test_category_slot(v, tuple, utf8))));
+}
 
 static inline SHELL_NONNULL(1) bool shell_test_category_complete(
     const shell_test_category_values_t *v) {

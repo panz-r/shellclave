@@ -21401,18 +21401,16 @@ static dep_loop_variable_view_t dep_category_refined_view(
   return view;
 }
 
-static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t
-    dep_for_plan_categories(const dep_token_t *word,
-                            const dep_loop_variable_view_t *variables,
-                            const dep_category_axes_t *axes, unsigned rank,
-                            bool default_ifs, bool case_word,
-                            dep_loop_composition_t *plan) {
+static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t dep_for_plan_categories(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables,
+    const dep_category_axes_t *axes, unsigned rank, bool default_ifs,
+    bool case_word, dep_loop_composition_t *plan, dep_word_mode_t mode) {
   shell_dep_for_binding_t bindings[SHELL_TEST_CATEGORY_VALUE_AXES] = {0};
   dep_loop_variable_t refined[SHELL_TEST_CATEGORY_VALUE_AXES];
   dep_loop_variable_view_t view =
       dep_category_refined_view(variables, axes, rank, bindings, refined);
-  shell_dep_error_t status = dep_for_plan_scalar_composition_base(
-      word, &view, default_ifs, case_word, plan);
+  shell_dep_error_t status = dep_for_plan_scalar_composition_mode(
+      word, &view, default_ifs, case_word, plan, mode);
   if (status != SHELL_DEP_OK)
     return status;
   /* Temporary category bindings must not escape in cache keys or slots.
@@ -21429,10 +21427,8 @@ static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 6) void dep_for_category_values(
-    const dep_token_t *word, const dep_loop_variable_view_t *variables,
-    const dep_category_axes_t *axes, bool default_ifs, bool case_word,
-    shell_test_category_values_t *values) {
+static SHELL_NONNULL(1, 2) unsigned dep_category_grid_domain(
+    const dep_category_axes_t *axes, shell_test_category_values_t *values) {
   values->axis_count = axes->count;
   unsigned combinations = 1;
   for (unsigned i = 0; i < axes->count; ++i) {
@@ -21450,12 +21446,21 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_for_category_values(
     if (feasible)
       values->domain |= 1u << k;
   }
+  return combinations;
+}
+
+static SHELL_NONNULL(1, 2, 3, 6) void dep_for_category_values(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables,
+    const dep_category_axes_t *axes, bool default_ifs, bool case_word,
+    shell_test_category_values_t *values) {
+  unsigned combinations = dep_category_grid_domain(axes, values);
   for (unsigned k = 0; k < combinations; ++k) {
     if (!(values->domain & (1u << k)))
       continue;
     dep_loop_composition_t plan;
     if (dep_for_plan_categories(word, variables, axes, k, default_ifs,
-                                case_word, &plan) != SHELL_DEP_OK ||
+                                case_word, &plan,
+                                DEP_WORD_INVARIANT) != SHELL_DEP_OK ||
         plan.payload > SHELL_TEST_CATEGORY_VALUE_BYTES)
       continue;
     if (!shell_source_work_charge(plan.payload))
@@ -21468,6 +21473,44 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_for_category_values(
     if (plan.payload)
       values->nonempty |= 1u << k;
   }
+}
+
+/* Retain a joint grid only if both complete words are established for EVERY
+ * feasible tuple. With <=2 axes, both tables fit the existing 27 slots;
+ * no extra per-operand stack table or arbitrary nonempty witness is needed. */
+static SHELL_NONNULL(1, 2, 3, 6) bool dep_for_category_locale_values(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables,
+    const dep_category_axes_t *axes, bool default_ifs, bool case_word,
+    shell_test_category_values_t *values) {
+  if (axes->count > SHELL_TEST_CATEGORY_LOCALE_AXES ||
+      !dep_word_locale_candidate(word, variables))
+    return false;
+  unsigned combinations = dep_category_grid_domain(axes, values);
+  values->locale_paired = true;
+  for (unsigned k = 0; k < combinations; ++k) {
+    if (!(values->domain & (1u << k)))
+      continue;
+    bool nonempty = true;
+    for (unsigned m = 0; m < 2; ++m) {
+      dep_loop_composition_t plan;
+      if (dep_for_plan_categories(
+              word, variables, axes, k, default_ifs, case_word, &plan,
+              m ? DEP_WORD_UTF8 : DEP_WORD_BYTES) != SHELL_DEP_OK ||
+          plan.payload > SHELL_TEST_CATEGORY_VALUE_BYTES ||
+          !shell_source_work_charge(plan.payload))
+        return false;
+      unsigned slot = shell_test_category_slot(values, k, m != 0);
+      char *write = values->bytes[slot];
+      dep_for_emit_composed_field(word, &plan,
+                                  dep_for_copy_composed_field_bytes, &write);
+      values->lengths[slot] = (uint16_t)plan.payload;
+      nonempty &= plan.payload != 0;
+    }
+    values->states |= 1u << k;
+    if (nonempty)
+      values->nonempty |= 1u << k;
+  }
+  return shell_test_category_complete(values) && !shell_source_work_exhausted();
 }
 
 /* Find at most three uncertain ordinary scalar names. All their feasible
@@ -21524,12 +21567,18 @@ static SHELL_NONNULL(1, 2) bool dep_category_common_value(
   while (!(v->domain & (1u << i)))
     ++i;
   *first = i;
-  for (++i; i < SHELL_TEST_CATEGORY_VALUE_COUNT; ++i)
-    if ((v->domain & (1u << i)) &&
-        (v->lengths[i] != v->lengths[*first] ||
-         !shell_source_work_charge(v->lengths[*first]) ||
-         memcmp(v->bytes[i], v->bytes[*first], v->lengths[*first])))
-      return false;
+  for (; i < SHELL_TEST_CATEGORY_VALUE_COUNT; ++i) {
+    if (!(v->domain & (1u << i)))
+      continue;
+    for (unsigned m = 0; m < (v->locale_paired ? 2u : 1u); ++m) {
+      unsigned slot = shell_test_category_slot(v, i, m != 0);
+      if (slot != *first &&
+          (v->lengths[slot] != v->lengths[*first] ||
+           !shell_source_work_charge(v->lengths[*first]) ||
+           memcmp(v->bytes[slot], v->bytes[*first], v->lengths[*first])))
+        return false;
+    }
+  }
   return true;
 }
 
@@ -21566,14 +21615,22 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
                           &values);
   unsigned first;
   bool common = dep_category_common_value(&values, &first);
+  if (!common && !shell_test_category_complete(&values) &&
+      !shell_source_work_exhausted() && !shell_source_structural_exhausted()) {
+    values = (shell_test_category_values_t){0};
+    common = dep_for_category_locale_values(word, variables, &axes, default_ifs,
+                                            case_word, &values) &&
+             dep_category_common_value(&values, &first);
+  }
   if (shell_source_work_exhausted() || shell_source_structural_exhausted())
     return SHELL_DEP_ETRUNC;
   if (!common)
     return status;
   /* All feasible tuples have the same complete field. Reuse an exact plan
    * for that output, with original binding identities. */
-  return dep_for_plan_categories(word, variables, &axes, first, default_ifs,
-                                 case_word, plan);
+  return dep_for_plan_categories(
+      word, variables, &axes, first, default_ifs, case_word, plan,
+      values.locale_paired ? DEP_WORD_BYTES : DEP_WORD_INVARIANT);
 }
 
 static dep_loop_recent_argument_t *
@@ -23432,6 +23489,146 @@ static SHELL_NONNULL(1, 2, 3, 5) void dep_partial_category_affixes(
   *out = a;
 }
 
+/* Establish a total one-string word in a refined category and one locale.
+ * Unlike the optional invariant affix pass, this is itself an admission
+ * proof: check every literal gap and fragment, including unresolved ones.
+ * Only the existing total scalar abstraction can justify a failed exact
+ * fragment plan. Never treat a failed expansion as an empty value. */
+static SHELL_NONNULL(1, 2, 4) bool dep_partial_locale_affixes(
+    const dep_token_t *word, const dep_loop_variable_view_t *view,
+    dep_word_mode_t mode, shell_test_category_affix_t *out) {
+  shell_test_category_affix_t a = {0};
+  bool quoted = word->len >= 2 && word->start[0] == '"' &&
+                word->start[word->len - 1] == '"';
+  size_t cursor = quoted ? 1 : 0, end = word->len - cursor;
+  bool middle = false, abstract = false;
+  size_t fragments = 0;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  while (shell_source_next_word_fragment(word->start, word->len, &scan,
+                                         &fragment)) {
+    if (++fragments > DEP_LOOP_WORD_FRAGMENT_LIMIT ||
+        fragment.quote != (quoted ? '"' : 0) || fragment.start < cursor ||
+        fragment.after > end ||
+        !dep_partial_gap(word->start + cursor, fragment.start - cursor, quoted))
+      return false;
+    dep_partial_append_affix(&a, middle, word->start + cursor,
+                             fragment.start - cursor);
+    dep_token_t token = {word->start + fragment.start,
+                         (uint32_t)(fragment.after - fragment.start)};
+    dep_loop_composition_t plan;
+    shell_dep_error_t status = dep_for_plan_scalar_composition_mode(
+        &token, view, true, true, &plan, mode);
+    if (status == SHELL_DEP_OK &&
+        plan.payload <= SHELL_TEST_CATEGORY_AFFIX_BYTES) {
+      char bytes[SHELL_TEST_CATEGORY_AFFIX_BYTES], *write = bytes;
+      if (!shell_source_work_charge(plan.payload))
+        return false;
+      dep_for_emit_composed_field(&token, &plan,
+                                  dep_for_copy_composed_field_bytes, &write);
+      dep_partial_append_affix(&a, middle, bytes, plan.payload);
+    } else {
+      a.middle_nonempty |= a.suffix_length != 0;
+      a.suffix_length = 0;
+      middle = true;
+      if (status == SHELL_DEP_OK) {
+        a.middle_nonempty |= plan.payload != 0;
+        dep_partial_add_min_bytes(&a, plan.payload);
+      } else {
+        dep_loop_parameter_t parameter;
+        shell_test_abstract_constraint_t partial = {0};
+        if (status != SHELL_DEP_EPARSE ||
+            !dep_partial_parse_fragment(word, &fragment, &parameter))
+          return false;
+        shell_dep_scalar_fact_kind_t kind = dep_partial_parameter(
+            parameter, view,
+            (shell_dep_scalar_literal_t){token.start, token.len}, &partial);
+        if (kind != SHELL_DEP_SCALAR_PRESENT &&
+            kind != SHELL_DEP_SCALAR_NONEMPTY)
+          return false;
+        abstract = true;
+        if (kind == SHELL_DEP_SCALAR_NONEMPTY) {
+          a.middle_nonempty = true;
+          dep_partial_add_min_bytes(&a, 1);
+        }
+      }
+    }
+    cursor = fragment.after;
+  }
+  if (!abstract || fragments < 2 || scan.position != word->len ||
+      cursor > end ||
+      !dep_partial_gap(word->start + cursor, end - cursor, quoted) ||
+      shell_source_work_exhausted() || shell_source_structural_exhausted())
+    return false;
+  dep_partial_append_affix(&a, middle, word->start + cursor, end - cursor);
+  *out = a;
+  return true;
+}
+
+/* A partial joint grid is total even if some mode-specific outputs remain
+ * abstract. The exact planner is preferred for every complete word. No
+ * incomplete attempt is published: every feasible slot must establish
+ * totality, field cardinality and (for predicates) non-operator data. */
+static SHELL_NONNULL(1, 2, 3, 5) bool dep_partial_category_locale_values(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables,
+    const dep_category_axes_t *axes, bool case_word,
+    shell_test_category_values_t *values) {
+  if (!axes->count || axes->count > SHELL_TEST_CATEGORY_LOCALE_AXES ||
+      !dep_word_locale_candidate(word, variables) ||
+      (!case_word && (word->len < 2 || word->start[0] != '"' ||
+                      word->start[word->len - 1] != '"')))
+    return false;
+  unsigned combinations = dep_category_grid_domain(axes, values);
+  values->locale_paired = true;
+  for (unsigned k = 0; k < combinations; ++k) {
+    if (!(values->domain & (1u << k)))
+      continue;
+    bool exact = true, nonempty = true;
+    for (unsigned m = 0; m < 2; ++m) {
+      dep_word_mode_t mode = m ? DEP_WORD_UTF8 : DEP_WORD_BYTES;
+      unsigned slot = shell_test_category_slot(values, k, m != 0);
+      dep_loop_composition_t plan;
+      shell_dep_error_t status = dep_for_plan_categories(
+          word, variables, axes, k, true, case_word, &plan, mode);
+      if (status == SHELL_DEP_OK) {
+        if (plan.payload > SHELL_TEST_CATEGORY_VALUE_BYTES ||
+            !shell_source_work_charge(plan.payload))
+          return false;
+        char *write = values->bytes[slot];
+        dep_for_emit_composed_field(word, &plan,
+                                    dep_for_copy_composed_field_bytes, &write);
+        values->lengths[slot] = (uint16_t)plan.payload;
+        values->mode_states |= 1u << slot;
+        nonempty &= plan.payload != 0;
+        if (!case_word &&
+            shell_test_static_roles(values->bytes[slot], values->lengths[slot]))
+          return false;
+      } else {
+        shell_dep_for_binding_t bindings[SHELL_TEST_CATEGORY_VALUE_AXES] = {0};
+        dep_loop_variable_t refined[SHELL_TEST_CATEGORY_VALUE_AXES];
+        dep_loop_variable_view_t view =
+            dep_category_refined_view(variables, axes, k, bindings, refined);
+        shell_test_category_affix_t *a = &values->affixes[slot];
+        if (status != SHELL_DEP_EPARSE ||
+            !dep_partial_locale_affixes(word, &view, mode, a))
+          return false;
+        exact = false;
+        nonempty &= a->min_bytes != 0;
+        if (!case_word &&
+            !shell_test_abstract_data_only(
+                &(shell_test_abstract_constraint_t){.projected_affix = a}))
+          return false;
+      }
+    }
+    if (exact)
+      values->states |= 1u << k;
+    if (nonempty)
+      values->nonempty |= 1u << k;
+  }
+  return values->domain && !shell_test_category_complete(values) &&
+         !shell_source_work_exhausted() && !shell_source_structural_exhausted();
+}
+
 /* Try a two-mode whole-word proof only for a bounded word containing an
  * exact non-ASCII transform. Both full composition plans must succeed,
  * including the original quote/cardinality and expansion-error checks. */
@@ -23541,6 +23738,50 @@ dep_partial_operand(const dep_token_t *word,
       }
     }
   }
+  if ((case_word || (word->len >= 2 && word->start[0] == '"' &&
+                     word->start[word->len - 1] == '"')) &&
+      !shell_test_category_complete(projection) &&
+      !shell_source_work_exhausted()) {
+    dep_category_axes_t axes = {0};
+    shell_test_category_values_t grid = {0};
+    if (dep_for_category_axes(word, variables, &axes) &&
+        dep_for_category_locale_values(word, variables, &axes, true, case_word,
+                                       &grid)) {
+      unsigned first;
+      bool safe_data = true;
+      for (unsigned k = 0; !case_word && k < SHELL_TEST_CATEGORY_VALUE_COUNT;
+           ++k)
+        if (grid.domain & (1u << k))
+          for (unsigned m = 0; m < 2; ++m) {
+            unsigned slot = shell_test_category_slot(&grid, k, m != 0);
+            if (shell_test_static_roles(grid.bytes[slot], grid.lengths[slot]))
+              safe_data = false;
+          }
+      if (safe_data && !dep_category_common_value(&grid, &first)) {
+        *constraint = (shell_test_abstract_constraint_t){0};
+        *projection = grid;
+        return grid.nonempty == grid.domain ? SHELL_DEP_SCALAR_NONEMPTY
+                                            : SHELL_DEP_SCALAR_PRESENT;
+      }
+    }
+  }
+  /* Only replace a missing base abstraction. Keep earlier proofs and their
+   * relational constraints intact when they already establish totality. */
+  if (kind == SHELL_DEP_SCALAR_EXACT &&
+      !shell_test_category_complete(projection) &&
+      !shell_source_work_exhausted() && !shell_source_structural_exhausted()) {
+    dep_category_axes_t axes = {0};
+    shell_test_category_values_t grid = {0};
+    if (dep_for_category_axes(word, variables, &axes) &&
+        dep_partial_category_locale_values(word, variables, &axes, case_word,
+                                           &grid)) {
+      *constraint = (shell_test_abstract_constraint_t){
+          .stable_word = {word->start, word->len}};
+      *projection = grid;
+      return grid.nonempty == grid.domain ? SHELL_DEP_SCALAR_NONEMPTY
+                                          : SHELL_DEP_SCALAR_PRESENT;
+    }
+  }
   if (kind != SHELL_DEP_SCALAR_EXACT && constraint->stable_word.value_len &&
       projection->domain && !shell_test_category_complete(projection)) {
     dep_category_axes_t axes = {.count = projection->axis_count};
@@ -23598,15 +23839,22 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_dep_error_t
       continue;
     const shell_test_category_values_t *v = &projections[t - 1];
     if (!shell_test_category_complete(v)) {
+      /* Partial joint admission checked every slot's data roles, not just
+       * the exact ones. Other incomplete grids need the old grammar proof. */
+      if (v->locale_paired)
+        continue;
       if (end > 4 && shell_test_abstract_data_only(&constraints[t - 1]))
         continue;
       grammar_data = false;
       break;
     }
     for (unsigned i = 0; i < SHELL_TEST_CATEGORY_VALUE_COUNT; ++i)
-      if ((v->domain & (1u << i)) &&
-          shell_test_static_roles(v->bytes[i], v->lengths[i]))
-        grammar_data = false;
+      if (v->domain & (1u << i))
+        for (unsigned m = 0; m < (v->locale_paired ? 2u : 1u); ++m) {
+          unsigned slot = shell_test_category_slot(v, i, m != 0);
+          if (shell_test_static_roles(v->bytes[slot], v->lengths[slot]))
+            grammar_data = false;
+        }
   }
   for (uint32_t t = 1; !grammar_data && t < end; ++t)
     if (dep_token_static_equals(&tokens->tokens[t], "(") ||
@@ -28988,6 +29236,26 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
   return SHELL_DEP_OK;
 }
 
+/* A mode-projected selector must be matched under that SAME mode.
+ * A malformed UTF-8-mode output can only use an invariant proof. */
+static shell_dep_error_t dep_sair_case_choose_projected_mode(
+    const char *source, const shell_loop_span_t *spans, size_t count,
+    size_t owner, const dep_sair_selector_t *selector, bool utf8,
+    size_t *chosen) {
+  if (!utf8)
+    return dep_sair_case_choose_mode(source, spans, count, owner, selector,
+                                     chosen, DEP_CASE_MATCH_BYTES);
+  shell_scalar_character_bounds_t bounds;
+  if (!shell_scalar_character_bounds(selector->value, selector->length,
+                                     &bounds))
+    return SHELL_DEP_ETRUNC;
+  return bounds.utf8_valid
+             ? dep_sair_case_choose_mode(source, spans, count, owner, selector,
+                                         chosen, DEP_CASE_MATCH_UTF8)
+             : dep_sair_case_choose_one(source, spans, count, owner, selector,
+                                        chosen);
+}
+
 /* A finite selector has at most two possible strings. Dispatch each
  * possible value independently and require the SAME first arm (or no
  * match). Never publish either witness as the actual selector value.
@@ -29010,23 +29278,8 @@ static shell_dep_error_t dep_sair_case_choose_abstract(
       dep_sair_selector_t exact = {.value = locale_bytes[mode],
                                    .length = locale_lengths[mode],
                                    .kind = SHELL_SAIR_VALUE_EXACT};
-      /* The selected word and case matching must use the SAME locale.
-       * A malformed UTF-8-mode output can only use an invariant proof. */
-      shell_dep_error_t status;
-      if (!mode) {
-        status = dep_sair_case_choose_mode(source, spans, count, owner, &exact,
-                                           &arms[mode], DEP_CASE_MATCH_BYTES);
-      } else {
-        shell_scalar_character_bounds_t bounds;
-        if (!shell_scalar_character_bounds(exact.value, exact.length, &bounds))
-          return SHELL_DEP_ETRUNC;
-        status =
-            bounds.utf8_valid
-                ? dep_sair_case_choose_mode(source, spans, count, owner, &exact,
-                                            &arms[mode], DEP_CASE_MATCH_UTF8)
-                : dep_sair_case_choose_one(source, spans, count, owner, &exact,
-                                           &arms[mode]);
-      }
+      shell_dep_error_t status = dep_sair_case_choose_projected_mode(
+          source, spans, count, owner, &exact, mode != 0, &arms[mode]);
       if (status != SHELL_DEP_OK)
         return status;
     }
@@ -29140,6 +29393,53 @@ dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
   if (selector->kind == SHELL_SAIR_VALUE_EXACT || c->finite || !v->domain)
     return dep_sair_case_choose_abstract(source, spans, count, owner, selector,
                                          chosen);
+  if (v->locale_paired) {
+    /* Both mode grids were established transactionally. Match every
+     * feasible tuple in its own mode, preserving first-match ordering. */
+    bool first = true;
+    for (unsigned i = 0; i < SHELL_TEST_CATEGORY_VALUE_COUNT; ++i) {
+      if (!(v->domain & (1u << i)))
+        continue;
+      for (unsigned m = 0; m < 2; ++m) {
+        unsigned slot = shell_test_category_slot(v, i, m != 0);
+        size_t arm;
+        shell_dep_error_t status;
+        if (shell_test_category_output_exact(v, i, m != 0)) {
+          dep_sair_selector_t exact = {.value = v->bytes[slot],
+                                       .length = v->lengths[slot],
+                                       .kind = SHELL_SAIR_VALUE_EXACT};
+          status = dep_sair_case_choose_projected_mode(
+              source, spans, count, owner, &exact, m != 0, &arm);
+        } else {
+          const shell_test_category_affix_t *a = &v->affixes[slot];
+          size_t p = 0, s = a->suffix_length;
+          while (p < a->prefix_length && (unsigned char)a->prefix[p] < 128)
+            ++p;
+          while (s && (unsigned char)a->suffix[s - 1] < 128)
+            --s;
+          /* Only ASCII anchored runs are stable character boundaries for
+           * the invariant wildcard matcher. Retain all byte constraints for
+           * literal equality; discarded high bytes are an unknown middle. */
+          dep_sair_selector_t partial = {
+              .kind = SHELL_SAIR_VALUE_PRESENT,
+              .constraint = {.prefix = {a->prefix, (uint32_t)p},
+                             .suffix = {a->suffix + s, a->suffix_length - s},
+                             .middle_nonempty = a->middle_nonempty ||
+                                                p < a->prefix_length || s != 0,
+                             .projected_affix = a}};
+          status = dep_sair_case_choose_abstract(source, spans, count, owner,
+                                                 &partial, &arm);
+        }
+        if (status != SHELL_DEP_OK)
+          return status;
+        if (!first && *chosen != arm)
+          return SHELL_DEP_EUNMODELED;
+        *chosen = arm;
+        first = false;
+      }
+    }
+    return first ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK;
+  }
   bool complete = shell_test_category_complete(v);
   if (!complete) {
     shell_dep_error_t status = dep_sair_case_choose_abstract(

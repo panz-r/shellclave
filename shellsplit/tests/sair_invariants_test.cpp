@@ -8799,6 +8799,382 @@ bool locale_transform_domains(arena &workspace) {
   return true;
 }
 
+bool locale_category_domains(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_entry_scalar_t facts[] = {
+      {"X", "é", 1, 2, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"Y", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}}};
+  shell_dep_graph_t graph{};
+  auto predicate = [](const std::string &p) {
+    return "if " + p + "; then cat p/yes; else cat p/no; fi";
+  };
+  auto paths = [](const shell_dep_graph_t &g,
+                  const std::vector<std::string> &expected) {
+    std::vector<std::string> actual;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, actual) &&
+           actual == expected;
+  };
+  auto parse = [&](const std::string &source, size_t count = 1u) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, facts, count,
+        &graph);
+  };
+  auto reject = [&](const std::string &source, size_t count = 1u) {
+    return parse(source, count) != SHELL_DEP_OK && !graph.node_count &&
+           !graph.sair_operation_count && !graph.entry_scalar_count;
+  };
+  struct fixture {
+    const char *expression;
+    const char *path;
+  };
+  for (const auto &f :
+       {fixture{R"SAIR(test -n "${X:0:1}${Y+a}")SAIR", "yes"},
+        fixture{R"SAIR(test "${#X}${Y:+0}" -ne 3)SAIR", "yes"},
+        fixture{R"SAIR(test "${#X}${Y:+0}" -ge 1)SAIR", "yes"},
+        fixture{R"SAIR(test "${X:0:1}${Y+a}" = "${X:0:1}${Y+a}")SAIR", "yes"},
+        fixture{R"SAIR(test "${#X}${Y+a}${Z+b}" != z)SAIR", "yes"},
+        fixture{R"SAIR(test "${#X}${Y+a}${Z+a}" = "${#X}${Z+a}${Y+a}")SAIR",
+                "yes"},
+        fixture{R"SAIR(test -v Y -o "${#X}${Y+a}" != 3)SAIR", "yes"},
+        fixture{R"SAIR(test -n "${X:0:1}${Y+a}" -a -n "${X:0:1}${Z+b}")SAIR",
+                "yes"},
+        fixture{R"SAIR(test "${#X}${Y:+0}" -ne 3 -a "${#X}${Z:+1}" -ge 1)SAIR",
+                "yes"},
+        fixture{R"SAIR(test "${#X}${Y+a}" = z)SAIR", "no"},
+        fixture{R"SAIR(test "${#X}${Y+a}" = "${#X}${Y+b}" -a -v Y)SAIR", "no"},
+        fixture{R"SAIR(test "${#X}${Y+a}" = "${#X}${Y+b}" -o -v Y)SAIR", "yes"},
+        fixture{R"SAIR(test "${X:0:1}${Y+a}" = "${X:0:1}" -o -v Y)SAIR",
+                "yes"}}) {
+    const auto source = predicate(f.expression);
+    if (parse(source) != SHELL_DEP_OK ||
+        !paths(graph, {std::string("/workspace/p/") + f.path}))
+      return fail("joint locale/category predicate", source);
+    bool abstract_value = false;
+    for (size_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          (op.value_kind == SHELL_SAIR_VALUE_NONEMPTY ||
+           op.value_kind == SHELL_SAIR_VALUE_PRESENT)) {
+        if (op.value || op.value_len)
+          return fail("joint projection escaped as exact bytes", source);
+        abstract_value = true;
+      }
+    }
+    if (!abstract_value)
+      return fail("different projected values were published as exact", source);
+  }
+  for (
+      const char *source :
+      {R"SAIR(case "${X:0:1}${Y+a}" in ?|?a) cat p/yes ;; *) cat p/no ;; esac)SAIR",
+       R"SAIR(case ${X:0:1}${Y+a} in ?|?a) cat p/yes ;; *) cat p/no ;; esac)SAIR",
+       R"SAIR(case "${#X}${Y+a}${Z+b}" in 1|2|1a|2a|1b|2b|1ab|2ab) cat p/yes ;; *) cat p/no ;; esac)SAIR",
+       R"SAIR(case "${#X}${Y+a}" in 1|2|1a|2a) cat p/yes ;; *) cat p/no ;; esac)SAIR"}) {
+    if (parse(source) != SHELL_DEP_OK || !paths(graph, {"/workspace/p/yes"}) ||
+        !(graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE))
+      return fail("joint locale/category selector", source);
+  }
+  auto source = predicate(R"SAIR(test "${#X}${Y:+0}" -ne 3)SAIR");
+  if (parse(source) != SHELL_DEP_OK || !paths(graph, {"/workspace/p/yes"}))
+    return fail("joint projection mutation setup", source);
+  const auto saved = facts[0];
+  facts[0].value = "abc";
+  facts[0].value_len = 3;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("joint projection survived changed exact input", source);
+  facts[0] = saved;
+  if (!shell_dep_graph_validate(&graph).valid)
+    return fail("restored joint projection rejected", source);
+  for (const char *expr : {R"SAIR(test "${#X}${Y+a}" != "${#X}${Y+b}")SAIR",
+                           R"SAIR(test "${#X}${Y+a}" = "${#X}${Z+a}")SAIR",
+                           R"SAIR(test "${#X}${Y:+x}" -gt 0)SAIR",
+                           R"SAIR(test "${X:0:1}${Y+a}" = é)SAIR",
+                           R"SAIR(test -n "${X:1:-1}${Y+a}")SAIR",
+                           R"SAIR(test -n "${X:0:1}${Y}")SAIR",
+                           R"SAIR(test -n "${X:0:1}${Y+a}${Z+b}${W+c}")SAIR"})
+    if (!reject(predicate(expr)))
+      return fail("ambiguous, erroneous or oversized joint projection", expr);
+  if (!reject(
+          R"SAIR(case "${X:0:1}${Y+a}" in ?) cat p/yes ;; ?a) cat p/no ;; esac)SAIR"))
+    return fail("joint projection selected different arms", "");
+  facts[0].value = "é-n";
+  facts[0].value_len = 4;
+  if (!reject(predicate(R"SAIR(test -n "${X:1}${Y+a}" -a yes)SAIR")))
+    return fail("one-mode category operator introduced", "");
+  facts[0] = saved;
+  source =
+      predicate("test \"${X:0:1}${Y+a}" + std::string(253, 'q') + "\" != z");
+  if (parse(source) != SHELL_DEP_OK || !paths(graph, {"/workspace/p/yes"}) ||
+      !reject(predicate("test \"${X:0:1}${Y+a}" + std::string(254, 'q') +
+                        "\" != z")))
+    return fail("joint projection 256/257-byte boundary", source);
+
+  /* The complete output, not each constituent, agrees in both modes and
+   * both NULLISH categories. Only the exact common value is published. */
+  for (
+      const char *script :
+      {R"SAIR(for Z in "${X:0:1}${X:1:1}${Y+a}${Y-a}"; do cat "p/$Z"; done)SAIR",
+       R"SAIR(for Z in "${X:0:1}${X#?}${Y+a}${Y-a}${W:+}"; do cat "p/$Z"; done)SAIR"}) {
+    if (shell_dep_graph_parse_with_entry_scalars(script, strlen(script),
+                                                 "/workspace", &limits, facts,
+                                                 2, &graph) != SHELL_DEP_OK ||
+        !paths(graph, {"/workspace/p/éa"}) ||
+        graph.scalar_assignment_count != 1 ||
+        graph.scalar_assignments[0].value_len != 3 ||
+        memcmp(graph.scalar_assignments[0].value, "éa", 3))
+      return fail("joint exact header", script);
+  }
+  source = R"SAIR(cat "p/${X:0:1}${X:1:1}${Y+a}${Y-a}")SAIR";
+  if (parse(source, 2) != SHELL_DEP_OK || !paths(graph, {"/workspace/p/éa"}) ||
+      (graph.status & SHELL_DEP_STATUS_ABSTRACT_ARGV))
+    return fail("joint exact argument", source);
+  facts[1].kind = SHELL_DEP_SCALAR_PRESENT;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("joint exact argument survived weakened NULLISH input", source);
+  facts[1].kind = SHELL_DEP_SCALAR_NULLISH;
+  if (!shell_dep_graph_validate(&graph).valid)
+    return fail("restored joint exact argument rejected", source);
+  source =
+      R"SAIR(case "${X:0:1}${X:1:1}${Y+a}${Y-a}" in éa) cat p/yes ;; *) cat p/no ;; esac)SAIR";
+  if (parse(source, 2) != SHELL_DEP_OK || !paths(graph, {"/workspace/p/yes"}) ||
+      (graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE))
+    return fail("joint exact selector", source);
+  source =
+      R"SAIR(for W in a b; do cat "p/${X:0:1}${X:1:1}${Y+a}${Y-a}"; for Y in z; do :; done; done)SAIR";
+  if (parse(source, 2) != SHELL_DEP_OK ||
+      !paths(graph, {"/workspace/p/éa", "/workspace/p/éaz"}))
+    return fail("joint exact argument after rebinding", source);
+
+  /* Partition Y but keep Z completely unknown, even within a word whose
+   * X contribution varies by locale. All residual states remain covered. */
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  source =
+      R"SAIR(if test "${#X}${Y+a}${Z+b}" != z; then if test -n "${Y-}"; then cat p/yes; else cat p/no; fi; else cat p/bad; fi)SAIR";
+  size_t count = 0;
+  if (shell_dep_graph_parse_abstract_entry_auto_partition(
+          source.data(), source.size(), "/workspace", caps, facts, 1, "Y", 1,
+          cases.data(), &count) != SHELL_DEP_OK ||
+      count != 3 || !paths(cases[0].graph, {"/workspace/p/no"}) ||
+      !paths(cases[1].graph, {"/workspace/p/no"}) ||
+      !paths(cases[2].graph, {"/workspace/p/yes"}))
+    return fail("joint projection automatic partition", source);
+  source = predicate(R"SAIR(test "${#X}${Y+a}" = 1a)SAIR");
+  shell_dep_entry_analysis_t analysis;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          source.data(), source.size(), "/workspace", &limits, facts, 1, &graph,
+          &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operation_count ||
+      graph.entry_scalar_count || !shell_dep_graph_validate(&graph).valid)
+    return fail("ambiguous joint projection fallback", source);
+  return true;
+}
+
+bool partial_locale_category_domains(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_entry_scalar_t facts[] = {
+      {"X", "é", 1, 2, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"Y", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}}};
+  shell_dep_graph_t graph{};
+  auto predicate = [](const std::string &p) {
+    return "if " + p + "; then cat p/yes; else cat p/no; fi";
+  };
+  auto paths = [](const shell_dep_graph_t &g,
+                  const std::vector<std::string> &expected) {
+    std::vector<std::string> actual;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, actual) &&
+           actual == expected;
+  };
+  auto input = [&](const char *bytes) {
+    facts[0].value = bytes;
+    facts[0].value_len = static_cast<uint32_t>(strlen(bytes));
+  };
+  auto parse = [&](const std::string &source, size_t count = 1u) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, facts, count,
+        &graph);
+  };
+  auto reject = [&](const std::string &source, size_t count = 1u) {
+    return parse(source, count) != SHELL_DEP_OK && !graph.node_count &&
+           !graph.sair_operation_count && !graph.entry_scalar_count;
+  };
+  auto abstract_values = [](const shell_dep_graph_t &g) {
+    bool found = false;
+    for (size_t i = 0; i < g.sair_operation_count; ++i) {
+      const auto &op = g.sair_operations[i];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          (op.value_kind == SHELL_SAIR_VALUE_NONEMPTY ||
+           op.value_kind == SHELL_SAIR_VALUE_PRESENT)) {
+        if (op.value || op.value_len)
+          return false;
+        found = true;
+      }
+    }
+    return found;
+  };
+  struct fixture {
+    const char *x;
+    const char *expression;
+    const char *path;
+  };
+  for (
+      const auto &f :
+      {fixture{"é", R"SAIR(test -n "${X:0:1}${Y-}")SAIR", "yes"},
+       fixture{"é", R"SAIR(test "${X:0:1}${Y-}" != z)SAIR", "yes"},
+       fixture{"é", R"SAIR(test "${Y-}${X:0:1}" != z)SAIR", "yes"},
+       fixture{"é", R"SAIR(test "${X:0:1}${Y:-a}${Z:-b}" != é)SAIR", "yes"},
+       fixture{"éab", R"SAIR(test "${X:2:1}${Y-}" != "${X:3:1}z${Z-}")SAIR",
+               "yes"},
+       fixture{"é", R"SAIR(test "${X:0:1}${Y-}" = "${X:0:1}${Y-}")SAIR", "yes"},
+       fixture{"é", R"SAIR(test -v Y -o "${X:0:1}${Y-a}" = "${X:0:1}a")SAIR",
+               "yes"},
+       fixture{
+           "é",
+           R"SAIR(test -v Y -o "${X:0:1}${Y-a}${Z+b}" = "${X:0:1}a${Z+b}")SAIR",
+           "yes"},
+       fixture{"éé", R"SAIR(test -n "${X#?}${Y-}" -a -n "${X%?}${Z-}")SAIR",
+               "yes"},
+       fixture{"é", R"SAIR(test "${X:0:1}${Y-}" = z)SAIR", "no"},
+       fixture{"é", R"SAIR(test "${X:0:1}${Y-}" != "${X:0:1}${Y-}")SAIR", "no"},
+       fixture{"éab", R"SAIR(test -v Y -o "${X:2:1}${Y-}" = "${X:2:1}")SAIR",
+               "yes"}}) {
+    input(f.x);
+    const auto source = predicate(f.expression);
+    if (parse(source) != SHELL_DEP_OK ||
+        !paths(graph, {std::string("/workspace/p/") + f.path}) ||
+        !abstract_values(graph))
+      return fail("partial locale/category predicate", source);
+  }
+  for (
+      const auto &f :
+      {fixture{
+           "éab",
+           R"SAIR(case "${X:2:1}${Y-}" in a*|b*) cat p/yes ;; *) cat p/no ;; esac)SAIR",
+           "yes"},
+       fixture{
+           "éab",
+           R"SAIR(case ${X:2:1}${Y-} in a*|b*) cat p/yes ;; *) cat p/no ;; esac)SAIR",
+           "yes"},
+       fixture{
+           "éab",
+           R"SAIR(case "${Y-}${X:2:1}" in *a|*b) cat p/yes ;; *) cat p/no ;; esac)SAIR",
+           "yes"},
+       fixture{
+           "é",
+           R"SAIR(case "${X:0:1}${Y-}" in ?*) cat p/yes ;; *) cat p/no ;; esac)SAIR",
+           "yes"},
+       fixture{
+           "éab",
+           R"SAIR(case "${X:2:1}${Y-}" in z*) cat p/no ;; a*|b*) cat p/yes ;; esac)SAIR",
+           "yes"},
+       fixture{
+           "é",
+           R"SAIR(case "${X:0:1}${Y-}" in z) cat p/no ;; *) cat p/yes ;; esac)SAIR",
+           "yes"}}) {
+    input(f.x);
+    const std::string source = f.expression;
+    if (parse(source) != SHELL_DEP_OK ||
+        !paths(graph, {std::string("/workspace/p/") + f.path}) ||
+        !abstract_values(graph))
+      return fail("partial locale/category case", source);
+  }
+  input("é");
+  for (const char *expression :
+       {R"SAIR(test "${X:0:1}${Y-}" = é)SAIR",
+        R"SAIR(test "${X:0:1}${Y-}" = "${X:0:1}${Z-}")SAIR",
+        R"SAIR(test -n "${X:0:1}${Y}")SAIR",
+        R"SAIR(test -n "${X:1:-1}${Y-}")SAIR",
+        R"SAIR(test -n "${X:0:1}${Y-}$((1/0))")SAIR",
+        R"SAIR(test -n "${X:0:1}${Y-}${Z-}${W-}")SAIR"})
+    if (!reject(predicate(expression)))
+      return fail("partial joint proof accepted ambiguous/error/boundary",
+                  expression);
+  if (!reject(
+          R"SAIR(case "${X:0:1}${Y-}" in ?) cat p/yes ;; *) cat p/no ;; esac)SAIR"))
+    return fail("unknown middle counted as one character", "");
+  input("éab");
+  if (!reject(
+          R"SAIR(case "${X:2:1}${Y-}" in a*) cat p/yes ;; b*) cat p/no ;; esac)SAIR") ||
+      !reject(
+          R"SAIR(case "${X:2:1}${Y-}" in ab*) cat p/no ;; a*|b*) cat p/yes ;; esac)SAIR"))
+    return fail("partial joint case lost first-match uncertainty", "");
+  input("é12");
+  if (!reject(predicate(R"SAIR(test "${X:2:1}${Y-}" -gt 0)SAIR")))
+    return fail("partial joint word accepted as an integer", "");
+  input("é-n");
+  if (!reject(predicate(R"SAIR(test -n "${X:1}${Y-}" -a yes)SAIR")))
+    return fail("partial joint word may become test operator", "");
+
+  input("é");
+  auto source = predicate(R"SAIR(test -n "${X:0:1}${Y-}")SAIR");
+  if (!reject(source, 0) || parse(source) != SHELL_DEP_OK ||
+      !paths(graph, {"/workspace/p/yes"}))
+    return fail("partial joint proof must retain exact input", source);
+  auto saved = facts[0];
+  facts[0].kind = SHELL_DEP_SCALAR_PRESENT;
+  facts[0].value = nullptr;
+  facts[0].value_len = 0;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("partial joint proof survived weakened X", source);
+  facts[0] = saved;
+  if (!shell_dep_graph_validate(&graph).valid)
+    return fail("restored partial joint proof rejected", source);
+
+  source = predicate(R"SAIR(test "${X:0:1}${Y-}" != "${X:0:1}")SAIR");
+  if (parse(source, 2) != SHELL_DEP_OK || !paths(graph, {"/workspace/p/yes"}))
+    return fail("partial joint minimum byte count", source);
+  facts[1].kind = SHELL_DEP_SCALAR_PRESENT;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("partial joint proof survived weakened Y", source);
+  facts[1].kind = SHELL_DEP_SCALAR_NONEMPTY;
+  if (!shell_dep_graph_validate(&graph).valid)
+    return fail("restored partial joint minimum rejected", source);
+  source =
+      R"SAIR(while test "${X:0:1}${Y-}" != "${X:0:1}"; do for Y in ''; do :; done; done; cat p/yes)SAIR";
+  if (parse(source, 2) != SHELL_DEP_OK || !paths(graph, {"/workspace/p/yes"}))
+    return fail("partial joint guard after scalar rebinding", source);
+  unsigned visits = 0;
+  for (size_t i = 0; i < graph.sair_operation_count; ++i)
+    visits += graph.sair_operations[i].kind == SHELL_SAIR_PREDICATE_EVALUATION;
+  if (visits != 2)
+    return fail("partial joint loop guard visit count", source);
+
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  source =
+      R"SAIR(if test -n "${X:0:1}${Y-}${Z-}"; then if test -n "${Y-}"; then cat p/yes; else cat p/no; fi; else cat p/bad; fi)SAIR";
+  size_t count = 0;
+  if (shell_dep_graph_parse_abstract_entry_auto_partition(
+          source.data(), source.size(), "/workspace", caps, facts, 1, "Y", 1,
+          cases.data(), &count) != SHELL_DEP_OK ||
+      count != 3 || !paths(cases[0].graph, {"/workspace/p/no"}) ||
+      !paths(cases[1].graph, {"/workspace/p/no"}) ||
+      !paths(cases[2].graph, {"/workspace/p/yes"}))
+    return fail("partial joint automatic partition", source);
+  source = predicate(R"SAIR(test "${X:0:1}${Y-}" = é)SAIR");
+  shell_dep_entry_analysis_t analysis;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          source.data(), source.size(), "/workspace", &limits, facts, 1, &graph,
+          &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operation_count ||
+      graph.entry_scalar_count || !shell_dep_graph_validate(&graph).valid)
+    return fail("ambiguous partial joint fallback", source);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -8842,6 +9218,8 @@ int main() {
       !relational_length_orders(workspace) ||
       !locale_length_domains(workspace) ||
       !locale_transform_domains(workspace) ||
+      !locale_category_domains(workspace) ||
+      !partial_locale_category_domains(workspace) ||
       !locale_independent_entry_transforms(workspace) ||
       !symbolic_trim_intersections(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
