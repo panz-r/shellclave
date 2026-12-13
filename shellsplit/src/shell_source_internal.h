@@ -844,9 +844,13 @@ typedef struct {
 bool shell_source_literal_heredoc_quoted(
     const shell_source_pending_heredoc_t *pending) SHELL_NONNULL(1);
 
-static inline bool shell_source_extglob_unfinished(const char *input,
-                                                   size_t length,
-                                                   size_t position);
+static inline bool shell_source_extglob_open(const char *input, size_t length,
+                                             size_t position, size_t *open) {
+  return position < length && input[position] != '\0' &&
+         strchr("?*+@!", input[position]) &&
+         shell_source_logical_next_is(input, length, position, '(', open);
+}
+
 static inline SHELL_NONNULL(1, 4) size_t
     shell_source_heredoc_word_start(const char *input, size_t length,
                                     size_t position, bool *strip_tabs) {
@@ -970,10 +974,7 @@ shell_source_probe_heredoc_delimiter_prefix(
     }
     /* An extglob pattern is part of the delimiter word, whose value is its
      * spelling: quote removal applies, pathname expansion does not. */
-    size_t extglob_open;
-    if (c && strchr("@?+!*", c) &&
-        shell_source_logical_next_is(input, length, cursor, '(',
-                                     &extglob_open)) {
+    if (shell_source_extglob_open(input, length, cursor, NULL)) {
       size_t extglob_after;
       if (!shell_source_skip_literal_extglob(input, length, cursor,
                                              &extglob_after))
@@ -1891,15 +1892,6 @@ static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
                                         shell_source_scan_frame_t *frame,
                                         bool fresh, bool child_failed,
                                         size_t *after);
-
-static inline SHELL_NONNULL(4) bool shell_source_extglob_open(const char *input,
-                                                              size_t length,
-                                                              size_t position,
-                                                              size_t *open) {
-  return position < length && input[position] != '\0' &&
-         strchr("?*+@!", input[position]) &&
-         shell_source_logical_next_is(input, length, position, '(', open);
-}
 
 static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
     shell_source_scan_arithmetic_command_frame(const char *input, size_t length,
@@ -5486,11 +5478,7 @@ static inline SHELL_NONNULL(1) bool shell_source_extglob_is_parameter_tail(
 static inline bool shell_source_extglob_unfinished(const char *input,
                                                    size_t length,
                                                    size_t position) {
-  if (position >= length ||
-      (input[position] != '?' && input[position] != '*' &&
-       input[position] != '+' && input[position] != '@' &&
-       input[position] != '!') ||
-      !shell_source_logical_next_is(input, length, position, '(', NULL))
+  if (!shell_source_extglob_open(input, length, position, NULL))
     return false;
   if (shell_source_extglob_is_parameter_tail(input, position))
     return false;

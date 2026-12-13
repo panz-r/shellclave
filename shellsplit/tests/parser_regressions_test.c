@@ -1867,6 +1867,176 @@ static bool literal_pid_parameter_spelling(void) {
   return true;
 }
 
+/* The two dollar bytes of $$ have already been claimed by the delimiter
+ * scanner. A following apostrophe opens an ordinary single quote, so a
+ * backslash inside it is literal, not an ANSI-C escape. */
+static bool heredoc_pid_escape_metadata(void) {
+  static const struct {
+    const char *word, *delimiter;
+    bool escaped;
+  } cases[] = {
+      {"$$'a\\b'", "$$a\\b", false},     {"$$'\\n'", "$$\\n", false},
+      {"x$$'\\x41'", "x$$\\x41", false}, {"$$$$'\\t'", "$$$$\\t", false},
+      {"$$'a\\\\b'", "$$a\\\\b", false}, {"$$'a\\'", "$$a\\", false},
+      {"$$'a\\b'z", "$$a\\bz", false},   {"$${a\\ b}", "$${a b}", true},
+      {"$${a\\ b", "$${a b", true},      {"$$'a\\b", NULL, false},
+      {"$$'a\\", NULL, false},           {"$$$'a\\t'", "$$a\t", true},
+      {"$$'a\\b'\\x", "$$a\\bx", true},  {"$\\\n$'a\\b'", "$$a\\b", true},
+      {"'$$a\\b'", "$$a\\b", false},     {"$$\"a\\q\"", "$$a\\q", false},
+      {"$$\"a\\$\"", "$$a$", true},
+  };
+  static const char *const prefixes[] = {
+      "cat <<", "cat <<-", "cat 3<<", "cat 3<<-", "cat {fd}<<", "cat {fd}<<-"};
+  bool ok = true;
+  for (size_t p = 0; p < sizeof(prefixes) / sizeof(*prefixes); ++p) {
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+      char source[256];
+      int n = cases[i].delimiter
+                  ? snprintf(source, sizeof(source), "%s%s\nbody\n%s\n",
+                             prefixes[p], cases[i].word, cases[i].delimiter)
+                  : snprintf(source, sizeof(source), "%s%s", prefixes[p],
+                             cases[i].word);
+      CHECK(n > 0 && (size_t)n < sizeof(source));
+      shell_tokenizer_state_t state;
+      shell_token_t token;
+      CHECK(shell_tokenizer_init(&state, source, (size_t)n, NULL));
+      CHECK(shell_tokenizer_next(&state, &token));
+      CHECK(shell_tokenizer_next(&state, &token));
+      bool match =
+          token.type == SHELL_TOKEN_HEREDOC && token.is_quoted &&
+          token.is_escaped == cases[i].escaped && token.position == 4 &&
+          token.length == strlen(prefixes[p]) - 4 + strlen(cases[i].word);
+      if (cases[i].delimiter) {
+        shell_command_t *commands = NULL;
+        size_t count = 0;
+        shell_tokenize_status_t status =
+            shell_tokenize_commands(source, (size_t)n, &commands, &count);
+        bool retained = false;
+        for (size_t j = 0; j < count; ++j) {
+          for (size_t k = 0; k < commands[j].token_count; ++k) {
+            const shell_token_t *t = &commands[j].tokens[k];
+            if (t->type == SHELL_TOKEN_HEREDOC)
+              retained |= t->position == token.position &&
+                          t->length == token.length && t->is_quoted &&
+                          t->is_escaped == cases[i].escaped;
+          }
+        }
+        shell_commands_free(commands, count);
+        match &= status == SHELL_TOKENIZE_OK && retained;
+      }
+      if (!match)
+        fprintf(stderr, "heredoc PID metadata: %s%s\n", prefixes[p],
+                cases[i].word);
+      ok &= match;
+    }
+  }
+  CHECK(ok);
+  return true;
+}
+
+/* Unlike outer quotes, quotes inside delimiter extglobs do not disable body
+ * expansion. The same ownership applies to a received, unfinished pattern. */
+static bool heredoc_received_extglob_metadata(void) {
+  static const struct {
+    const char *word;
+    bool quoted, escaped, incomplete;
+  } cases[] = {
+      {"@(\"q", false, false, true},
+      {"@('q", false, false, true},
+      {"@(a\\|b", false, true, true},
+      {"@(a$'\\n'", false, true, true},
+      {"@(a$'\\n", false, true, true},
+      {"*(x@(a\"b\")", false, false, true},
+      {"@(\"q\")\\", false, true, true},
+      {"@(\"q\")$(echo x", false, false, true},
+      {"+(a\"b\"", false, false, true},
+      {"?(a'b'", false, false, true},
+      {"!(a\\ b", false, true, true},
+      {"x@(a\"b\"", false, false, true},
+      {"@\\\n(a\"b\"", false, true, true},
+      {"@(\"q\")\"", true, false, true},
+      {"@(\"q\")", false, false, false},
+      {"@('q')", false, false, false},
+      {"@(a\\|b)", false, true, false},
+      {"@(a$'\\n')", false, true, false},
+      {"'q'@(a\\|b", true, true, true},
+      {"\"q\"@(a\"b\"", true, false, true},
+      {"a\\b@(x\"y\"", true, true, true},
+      {"@(a$(echo \"q\"", false, false, true},
+      {"@(a`echo \\x", false, false, true},
+      {"@(\"a\\q\"", false, false, true},
+      {"@(\"a\\$\"", false, true, true},
+      {"@('a\\b'", false, false, true},
+  };
+  static const char *const prefixes[] = {
+      "cat <<", "cat <<-", "cat 3<<", "cat 3<<-", "cat {fd}<<", "cat {fd}<<-"};
+  bool ok = true;
+  for (size_t p = 0; p < sizeof(prefixes) / sizeof(*prefixes); ++p) {
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+      char source[128];
+      int n =
+          snprintf(source, sizeof(source), "%s%s", prefixes[p], cases[i].word);
+      CHECK(n > 0 && (size_t)n < sizeof(source));
+      shell_tokenizer_state_t state;
+      shell_token_t token;
+      CHECK(shell_tokenizer_init(&state, source, (size_t)n, NULL));
+      CHECK(shell_tokenizer_next(&state, &token));
+      CHECK(shell_tokenizer_next(&state, &token));
+      bool match = token.type == SHELL_TOKEN_HEREDOC && token.position == 4 &&
+                   token.length == (size_t)n - 4 &&
+                   token.is_quoted == cases[i].quoted &&
+                   token.is_escaped == cases[i].escaped &&
+                   state.heredoc_error == cases[i].incomplete;
+      CHECK(!shell_tokenizer_next(&state, &token));
+      if (!match)
+        fprintf(stderr, "heredoc extglob metadata: %s\n", source);
+      ok &= match;
+    }
+  }
+  CHECK(ok);
+  return true;
+}
+
+/* The strip-tabs dash belongs to the operator even without a delimiter word.
+ * In particular, comments following it must not become command tokens. */
+static bool heredoc_dollar_extglob_prefix(void) {
+  static const char *const prefixes[] = {
+      "cat <<", "cat <<-", "cat 3<<", "cat 3<<-", "cat {fd}<<", "cat {fd}<<-"};
+  static const char *const bodies[] = {"a", "a|b", "a&b", "a<<b", "a; b"};
+  bool ok = true;
+  for (size_t p = 0; p < sizeof(prefixes) / sizeof(*prefixes); ++p) {
+    for (const char *op = "@*?!+"; *op; ++op) {
+      for (size_t i = 0; i < sizeof(bodies) / sizeof(*bodies); ++i) {
+        char source[256];
+        int n = snprintf(source, sizeof(source), "%s$%c(%s)\nbody\n$%c(%s)\n",
+                         prefixes[p], *op, bodies[i], *op, bodies[i]);
+        CHECK(n > 0 && (size_t)n < sizeof(source));
+        CHECK(shell_parse_draft(source, (size_t)n, NULL, &draft) ==
+              SHELL_SOURCE_COMPLETE);
+        size_t received = strlen(prefixes[p]) + 3 + strlen(bodies[i]);
+        shell_tokenizer_state_t state;
+        shell_token_t token;
+        CHECK(shell_tokenizer_init(&state, source, received, NULL));
+        CHECK(shell_tokenizer_next(&state, &token));
+        CHECK(shell_tokenizer_next(&state, &token));
+        bool match = token.type == SHELL_TOKEN_HEREDOC && token.position == 4 &&
+                     token.length == received - 4 && state.heredoc_error &&
+                     state.paren_depth == 0 && !token.is_quoted &&
+                     !token.is_escaped;
+        match &= !shell_tokenizer_next(&state, &token);
+        match &= shell_parse_draft(source, received, NULL, &draft) ==
+                 SHELL_SOURCE_INCOMPLETE;
+        if (!match)
+          fprintf(stderr, "heredoc dollar extglob prefix: %.*s\n",
+                  (int)received, source);
+        ok &= match;
+      }
+    }
+  }
+  CHECK(ok);
+  return true;
+}
+
 static bool literal_contextual_subscript_spelling(void) {
   static const struct {
     const char *word, *delimiter;
@@ -16593,6 +16763,9 @@ int main(void) {
       {"literal redirect comment operand", literal_redirect_comment_operand},
       {"literal group brace word roles", literal_group_brace_word_roles},
       {"literal pid parameter spelling", literal_pid_parameter_spelling},
+      {"heredoc PID escape metadata", heredoc_pid_escape_metadata},
+      {"heredoc received extglob metadata", heredoc_received_extglob_metadata},
+      {"heredoc dollar extglob prefix", heredoc_dollar_extglob_prefix},
       {"literal contextual subscript spelling",
        literal_contextual_subscript_spelling},
       {"heredoc cache full declaration key",

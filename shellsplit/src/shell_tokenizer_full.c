@@ -553,6 +553,7 @@ static unsigned word_region_metadata_one(
     return flags;
   }
   char quote = 0;
+  size_t heredoc_extglob_end = 0;
   for (size_t pos = start; pos < end && (flags & requested) != requested;) {
     SHELL_SOURCE_WORD_SCAN(1);
     char c = input[pos];
@@ -563,6 +564,28 @@ static unsigned word_region_metadata_one(
       continue;
     }
     bool in_double = inherited_double || quote == '"';
+    /* The delimiter grammar consumes $$ as a pair, even though its value
+     * is literal. Its second dollar cannot introduce an ANSI-C quote or
+     * another grouped delimiter fragment. */
+    size_t after;
+    if (heredoc && c == '$' &&
+        shell_source_skip_pid_parameter(input, end, pos, &after)) {
+      if (after != pos + 2)
+        flags |= WORD_REGION_ESCAPED;
+      pos = after;
+      continue;
+    }
+    /* As in complete-delimiter quote classification, quote syntax inside an
+     * extglob does not quote the document. For a received delimiter retain
+     * that ownership even when the pattern's closer has not arrived. */
+    if (heredoc && (requested & WORD_REGION_QUOTED) && !in_double &&
+        pos >= heredoc_extglob_end) {
+      if (shell_source_skip_extglob(input, end, pos, &after))
+        heredoc_extglob_end = after;
+      else if (shell_source_extglob_open(input, end, pos, NULL))
+        heredoc_extglob_end = end;
+    }
+    bool outer_quote = !heredoc || pos >= heredoc_extglob_end;
     if (heredoc && c == '\\' && pos + 1 == end && !in_double)
       flags |= WORD_REGION_ESCAPED; /* Received pending escape. */
     if (c == '\\' && pos + 1 < end) {
@@ -570,25 +593,26 @@ static unsigned word_region_metadata_one(
       if (!in_double || strchr("$`\"\\\n", next) ||
           (parameter_word && next == '}')) {
         flags |= WORD_REGION_ESCAPED;
-        if (heredoc && next != '\n')
+        if (heredoc && outer_quote && next != '\n')
           flags |= WORD_REGION_QUOTED;
         pos += 2;
         continue;
       }
     }
     if (c == '"') {
-      flags |= WORD_REGION_QUOTED;
+      if (outer_quote)
+        flags |= WORD_REGION_QUOTED;
       quote = quote == '"' ? 0 : '"';
       pos++;
       continue;
     }
     if (c == '\'' && !in_double) {
-      flags |= WORD_REGION_QUOTED;
+      if (outer_quote)
+        flags |= WORD_REGION_QUOTED;
       quote = '\'';
       pos++;
       continue;
     }
-    size_t after;
     if (heredoc && (!in_double || c == '$') &&
         shell_source_heredoc_fragment_open(input, end, pos)) {
       after = pos;
@@ -609,7 +633,8 @@ static unsigned word_region_metadata_one(
         shell_source_logical_next_is(input, end, pos, '\'', NULL)) {
       if (!shell_source_skip_complete_ansi_c_quote(input, end, pos, &after))
         after = end;
-      flags |= WORD_REGION_QUOTED;
+      if (outer_quote)
+        flags |= WORD_REGION_QUOTED;
       if (shell_source_find_byte(input + pos, '\\', after - pos))
         flags |= WORD_REGION_ESCAPED;
       pos = after;
