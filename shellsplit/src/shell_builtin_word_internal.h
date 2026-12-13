@@ -93,21 +93,47 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_builtin_signed_index(
   return true;
 }
 
-/* For a NUL-free scalar span, C/POSIX counts bytes; UTF-8 cannot merge
- * an ASCII byte with other bytes. Each maximal non-ASCII run contributes at
- * least one character, even for malformed input. Leading/trailing ASCII runs
- * establish exact character boundaries without selecting an executor locale. If
- * the lower bound equals the byte count, every byte is a character. */
+/* Strict UTF-8 scalar decoding at a nonempty byte span, independent of
+ * the embedding locale. Do not use this interpretation of a malformed span.
+ * Bash can fall back to different byte/character operations on malformed input.
+ */
+static inline SHELL_NONNULL(1) size_t
+    shell_scalar_utf8_width(const char *value, size_t remaining) {
+  unsigned char first = (unsigned char)value[0];
+  if (first < 0x80)
+    return 1;
+  size_t width = first >= 0xc2 && first <= 0xdf   ? 2u
+                 : first >= 0xe0 && first <= 0xef ? 3u
+                 : first >= 0xf0 && first <= 0xf4 ? 4u
+                                                  : 0u;
+  if (!width || width > remaining)
+    return 0;
+  unsigned char second = (unsigned char)value[1];
+  if ((first == 0xe0 && second < 0xa0) || (first == 0xed && second >= 0xa0) ||
+      (first == 0xf0 && second < 0x90) || (first == 0xf4 && second >= 0x90))
+    return 0; /* Overlong encodings, surrogates, and values above U+10FFFF. */
+  for (size_t j = 1; j < width; ++j)
+    if (((unsigned char)value[j] & 0xc0u) != 0x80u)
+      return 0;
+  return width;
+}
+
+/* C/POSIX counts bytes. UTF-8 cannot merge an ASCII byte with other
+ * bytes. Every maximal non-ASCII run contributes at least one character,
+ * even on malformed input. For a strictly valid UTF-8 span its character
+ * count is also a lower bound across the admitted locale families. */
 typedef struct {
   size_t lower, prefix, suffix;
+  bool utf8_valid;
 } shell_scalar_character_bounds_t;
 
 static inline SHELL_NONNULL(1, 3) bool shell_scalar_character_bounds(
     const char *value, size_t length, shell_scalar_character_bounds_t *bounds) {
   if (!shell_source_work_charge(length))
     return false;
-  *bounds = (shell_scalar_character_bounds_t){0};
+  *bounds = (shell_scalar_character_bounds_t){.utf8_valid = true};
   bool nonascii_run = false;
+  size_t utf8_end = 0, utf8_count = 0;
   for (size_t i = 0; i < length; ++i) {
     bool nonascii = (unsigned char)value[i] >= 128;
     if (!nonascii || !nonascii_run)
@@ -120,7 +146,23 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_character_bounds(
         ++bounds->prefix;
       ++bounds->suffix;
     }
+    if (bounds->utf8_valid && i == utf8_end) {
+      size_t remaining = length - i;
+      if (nonascii &&
+          !shell_source_work_charge(remaining < 4u ? remaining : 4u))
+        return false;
+      size_t width =
+          nonascii ? shell_scalar_utf8_width(value + i, remaining) : 1u;
+      if (!width)
+        bounds->utf8_valid = false;
+      else {
+        utf8_end += width;
+        ++utf8_count;
+      }
+    }
   }
+  if (bounds->utf8_valid)
+    bounds->lower = utf8_count;
   if (bounds->lower == length)
     bounds->prefix = bounds->suffix = length;
   return true;

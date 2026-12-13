@@ -103,4 +103,87 @@ static inline SHELL_NONNULL(1, 3) size_t shell_scalar_pattern_finite_literals(
   return alternatives;
 }
 
+/* All admitted atoms use ASCII literal/set members. A non-ASCII unit
+ * cannot equal a positive member, but matches '?' or a negated set. */
+static inline SHELL_NONNULL(1) bool shell_scalar_pattern_atom_matches(
+    const shell_scalar_pattern_atom_t *a, unsigned char c) {
+  return a->kind == '?' ||
+         (a->kind == '['
+              ? (memchr(a->set, c, a->set_length) != NULL) != a->negate
+              : !a->kind && a->literal == c);
+}
+
+/* Match at most SHELL_SCALAR_PATTERN_BYTES admitted atoms in byte mode
+ * or on a prevalidated strictly valid UTF-8 span. Retained offsets and
+ * lengths are always bytes. The UTF-8 interpretation is used only as
+ * one of two required proofs. full_match is optional. */
+static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
+    const shell_scalar_pattern_atom_t *atoms, size_t count, bool prefix,
+    bool longest, bool utf8, const char **value, size_t *length,
+    bool *full_match) {
+  /* states[j] means the first j atoms matched the consumed units. Star
+   * epsilon transitions are computed left to right, including adjacent stars.
+   * One row suffices; preserve the previous row's diagonal while updating. */
+  bool states[SHELL_SCALAR_PATTERN_BYTES + 1] = {true};
+  size_t step_cost = count + 1;
+  for (size_t j = 0; j < count; ++j) {
+    const shell_scalar_pattern_atom_t *a = &atoms[prefix ? j : count - j - 1];
+    states[j + 1] = states[j] && a->kind == '*';
+    step_cost += a->set_length;
+  }
+  bool found = states[count];
+  size_t matched = 0;
+  for (size_t n = 0; n < *length && (!found || longest);) {
+    if (!shell_source_work_charge(step_cost))
+      return false;
+    /* In UTF-8 mode the caller established a strictly valid span. The
+     * admitted atoms distinguish ASCII characters only, so the first
+     * byte of a non-ASCII character suffices for its membership test. */
+    size_t at = prefix ? n : *length - n - 1u;
+    size_t width = 1;
+    if (utf8) {
+      if (prefix)
+        width = shell_scalar_utf8_width(*value + at, *length - at);
+      else {
+        while (((unsigned char)(*value)[at] & 0xc0u) == 0x80u) {
+          --at;
+          ++width;
+        }
+      }
+    }
+    if (width > 1u && !shell_source_work_charge(width - 1u))
+      return false;
+    unsigned char c = (unsigned char)(*value)[at];
+    n += width;
+    bool diagonal = states[0];
+    states[0] = false;
+    bool live = false;
+    for (size_t j = 0; j < count; ++j) {
+      const shell_scalar_pattern_atom_t *a = &atoms[prefix ? j : count - j - 1];
+      bool old = states[j + 1];
+      if (a->kind == '*')
+        states[j + 1] = old || states[j];
+      else {
+        states[j + 1] = diagonal && shell_scalar_pattern_atom_matches(a, c);
+      }
+      live |= states[j + 1];
+      diagonal = old;
+    }
+    if (states[count]) {
+      found = true;
+      matched = n;
+    }
+    if (!live)
+      break;
+  }
+  if (full_match)
+    *full_match = found && matched == *length;
+  if (found) {
+    if (prefix)
+      *value += matched;
+    *length -= matched;
+  }
+  return true;
+}
+
 #endif
