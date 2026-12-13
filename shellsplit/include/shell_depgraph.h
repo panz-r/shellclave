@@ -1616,7 +1616,13 @@ typedef struct {
  * excluded. ASCII literals, stars and positive ASCII sets can trim known
  * non-ASCII values. Character-sensitive atoms (question marks and negated
  * sets) also admit known one-byte character boundaries, fixed-width trims
- * contained in an ASCII anchor, or a proved impossible match width.
+ * contained in an ASCII anchor, or a proved impossible match width or
+ * anchored mismatch. A shortest trim can also select a match wholly in
+ * its anchored ASCII run, including patterns with interior stars. A
+ * longest trim can erase the whole value if a wildcard block of stars
+ * and question marks has sufficient character count between proved ASCII
+ * flanks. Longest all-star and one-question-plus-star trims produce the
+ * exact empty value for every present scalar, including abstract input.
  * A shortest prefix trim can omit its trailing stars, and a shortest suffix
  * trim its leading stars, before establishing the core matching boundary.
  * Literal replacement admits first, all, prefix and suffix
@@ -1775,8 +1781,10 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * to eight symbolic/repetition languages examines at most 128 reached
  * subset tuples. For character-insensitive ASCII shortest trims, the
  * product excludes inputs with a matching proper anchored prefix/suffix;
- * for character-sensitive trims it retains the conservative full-match
- * language. Pairwise overlap need not imply a common input. Positive-
+ * for character-sensitive trims it subtracts only matches of entirely
+ * ASCII proper anchored prefixes/suffixes, retaining the conservative
+ * full-match approximation for other boundaries. Pairwise overlap need
+ * not imply a common input. Positive-
  * width constant slices with a nonzero offset have a necessary upper
  * character-count bound for empty output (offset for a forward start,
  * offset minus one for a negative start). A product can impose such a

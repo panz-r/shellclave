@@ -20606,6 +20606,16 @@ static SHELL_NONNULL(1) bool dep_pattern_character_sensitive(
   return false;
 }
 
+/* A fixed atom on an established ASCII character is exact, regardless of
+ * the character segmentation elsewhere in the value. */
+static SHELL_NONNULL(1) bool dep_pattern_atom_byte_matches(
+    const shell_scalar_pattern_atom_t *a, unsigned char c) {
+  return a->kind == '?' ||
+         (a->kind == '['
+              ? (memchr(a->set, c, a->set_length) != NULL) != a->negate
+              : !a->kind && a->literal == c);
+}
+
 static SHELL_NONNULL(1, 5, 6) bool dep_match_pattern_atoms(
     const shell_scalar_pattern_atom_t *atoms, size_t count, bool prefix,
     bool longest, const char **value, size_t *length, bool *full_match) {
@@ -20634,12 +20644,7 @@ static SHELL_NONNULL(1, 5, 6) bool dep_match_pattern_atoms(
       if (a->kind == '*')
         states[j + 1] = old || states[j];
       else {
-        bool match =
-            a->kind == '?' ||
-            (a->kind == '['
-                 ? (memchr(a->set, c, a->set_length) != NULL) != a->negate
-                 : a->literal == c);
-        states[j + 1] = diagonal && match;
+        states[j + 1] = diagonal && dep_pattern_atom_byte_matches(a, c);
       }
       live |= states[j + 1];
       diagonal = old;
@@ -20657,6 +20662,69 @@ static SHELL_NONNULL(1, 5, 6) bool dep_match_pattern_atoms(
     if (prefix)
       *value += matched;
     *length -= matched;
+  }
+  return true;
+}
+
+/* A mismatch before the first star, within the established anchored
+ * ASCII run, rules out every anchored match, not only a whole-value match. */
+static SHELL_NONNULL(1, 3) bool dep_pattern_anchor_disjoint(
+    const shell_scalar_pattern_atom_t *atoms, size_t count, const char *value,
+    size_t length, size_t run, bool prefix) {
+  for (size_t j = 0; j < count && j < run; ++j) {
+    const shell_scalar_pattern_atom_t *a = &atoms[prefix ? j : count - j - 1];
+    if (a->kind == '*')
+      break;
+    if (!shell_source_work_charge(a->set_length + 1u))
+      return false;
+    if (!dep_pattern_atom_byte_matches(
+            a, (unsigned char)value[prefix ? j : length - j - 1]))
+      return true;
+  }
+  return false;
+}
+
+/* Establish a whole-value match, not a byte-mode witness. A contiguous
+ * block of stars and question marks containing at least one star matches
+ * every middle of sufficient character count. Fixed flanks must match
+ * in disjoint, established one-byte runs. */
+static SHELL_NONNULL(1, 3, 5) bool dep_pattern_full_match_proved(
+    const shell_scalar_pattern_atom_t *atoms, size_t count, const char *value,
+    size_t length, const shell_scalar_character_bounds_t *bounds) {
+  size_t required = 0, first_star = count, last_star = count;
+  for (size_t j = 0; j < count; ++j) {
+    if (atoms[j].kind == '*') {
+      if (first_star == count)
+        first_star = j;
+      last_star = j;
+    } else
+      ++required;
+  }
+  if (!shell_source_work_charge(count + 1u) || first_star == count ||
+      required > bounds->lower)
+    return false;
+  size_t first = first_star, after = last_star + 1u;
+  while (first && atoms[first - 1u].kind == '?')
+    --first;
+  while (after < count && atoms[after].kind == '?')
+    ++after;
+  for (size_t j = first; j < after; ++j)
+    if (atoms[j].kind != '*' && atoms[j].kind != '?')
+      return false;
+  size_t tail = count - after;
+  if (first > bounds->prefix || tail > bounds->suffix || first + tail > length)
+    return false;
+  for (size_t j = 0; j < first; ++j) {
+    if (!shell_source_work_charge(atoms[j].set_length + 1u) ||
+        !dep_pattern_atom_byte_matches(&atoms[j], (unsigned char)value[j]))
+      return false;
+  }
+  for (size_t j = 0; j < tail; ++j) {
+    const shell_scalar_pattern_atom_t *a = &atoms[after + j];
+    if (!shell_source_work_charge(a->set_length + 1u) ||
+        !dep_pattern_atom_byte_matches(a,
+                                       (unsigned char)value[length - tail + j]))
+      return false;
   }
   return true;
 }
@@ -20687,18 +20755,49 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
     if (!shell_scalar_character_bounds(*value, *length, &bounds))
       return false;
     if (bounds.lower != *length) {
-      /* For fixed-width patterns the only possible match is at the
-       * anchored end. A sufficiently long established ASCII run proves
-       * the boundary; a width beyond the byte count cannot match. */
-      for (size_t j = 0; j < count; ++j)
-        if (atoms[j].kind == '*')
-          return false;
-      if (count > *length) {
+      bool prefix = parameter->op == '#', star = false;
+      size_t required = 0, run = prefix ? bounds.prefix : bounds.suffix;
+      for (size_t j = 0; j < count; ++j) {
+        star |= atoms[j].kind == '*';
+        required += atoms[j].kind != '*';
+      }
+      if (required > *length ||
+          dep_pattern_anchor_disjoint(atoms, count, *value, *length, run,
+                                      prefix)) {
         if (full_match)
           *full_match = false;
+        return !shell_source_work_exhausted();
+      }
+      if (parameter->longest && dep_pattern_full_match_proved(
+                                    atoms, count, *value, *length, &bounds)) {
+        if (prefix)
+          *value += *length;
+        *length = 0;
+        if (full_match)
+          *full_match = true;
         return true;
       }
-      if (count > (parameter->op == '#' ? bounds.prefix : bounds.suffix))
+      if (!parameter->longest && star && run) {
+        /* An actual shortest match confined to the anchored ASCII run is
+         * also shortest in the full value. Later character boundaries
+         * cannot precede this match. */
+        const char *anchor = *value + (prefix ? 0 : *length - run);
+        size_t remaining = run;
+        if (!dep_match_pattern_atoms(atoms, count, prefix, false, &anchor,
+                                     &remaining, NULL))
+          return false;
+        if (remaining < run) {
+          size_t removed = run - remaining;
+          if (prefix)
+            *value += removed;
+          *length -= removed;
+          if (full_match)
+            *full_match = false;
+          return true;
+        }
+      }
+      /* A fixed-width match contained in the anchored run is exact. */
+      if (star || count > run)
         return false;
     }
   }
@@ -20757,10 +20856,18 @@ static SHELL_NONNULL(1) bool dep_for_pattern_trims_entire_value(
   if ((parameter->op != '#' && parameter->op != '%') || !parameter->longest ||
       !parameter->operand_length)
     return false;
-  for (size_t i = 0; i < parameter->operand_length; ++i)
-    if (parameter->operand[i] != '*')
+  bool star = false;
+  size_t questions = 0;
+  for (size_t i = 0; i < parameter->operand_length; ++i) {
+    char c = parameter->operand[i];
+    if (c == '*')
+      star = true;
+    else if (c != '?' || ++questions > 1u)
       return false;
-  return true;
+  }
+  /* A longest all-star or one-question-plus-star pattern erases every
+   * nonempty input; the empty input is empty even when no match exists. */
+  return star;
 }
 
 /* Prove both substring boundaries and expansion totality for every
@@ -21840,14 +21947,6 @@ static bool dep_partial_input_identity(const dep_loop_parameter_t *p) {
 /* Shared bounded pattern automaton. The ordinary case path operates on
  * character classes; the optional trim-intersection proof lifts sensitive
  * atoms to a conservative byte language. All high bytes share one class. */
-static SHELL_NONNULL(1) bool dep_case_atom_byte(
-    const shell_scalar_pattern_atom_t *atom, unsigned char c) {
-  return atom->kind == '?' ||
-         (atom->kind == '['
-              ? (memchr(atom->set, c, atom->set_length) != NULL) != atom->negate
-              : !atom->kind && atom->literal == c);
-}
-
 #define DEP_CASE_MACHINE_STATES 64u
 #define DEP_CASE_MACHINE_SUBSETS 128u
 #define DEP_CASE_MACHINE_ALPHABET 128u
@@ -21879,7 +21978,7 @@ static SHELL_NONNULL(1, 2) bool dep_case_machine_add(
                                   (a->set_length + 1u)))
       return false;
     for (unsigned ch = 1; ch <= DEP_CASE_MACHINE_ALPHABET; ++ch)
-      if (dep_case_atom_byte(a, (unsigned char)ch))
+      if (dep_pattern_atom_byte_matches(a, (unsigned char)ch))
         m->matches[ch - 1] |= bit;
     if (byte_language && (a->kind == '?' || a->negate)) {
       /* A character-sensitive atom may consume multiple high bytes in
@@ -22027,13 +22126,16 @@ static SHELL_NONNULL(1) uint64_t
  * (or suffix) implies a matching proper character prefix (or suffix):
  * any leading/trailing star can be shortened up to the nearest required
  * ASCII atom, which is a boundary in both admitted locale families. The
- * all-star case also admits the empty boundary. Do NOT subtract earlier
- * matches of a lifted character-sensitive pattern: its byte language is
- * only an overapproximation. */
+ * all-star case also admits the empty boundary. For sensitive patterns,
+ * subtract only proper prefixes/suffixes consisting entirely of ASCII:
+ * on that alphabet the lifted machine is exact. Do NOT subtract a
+ * high-byte-containing match from an overapproximation. */
 typedef enum {
   DEP_EMPTY_FULL_MATCH,
   DEP_EMPTY_SHORTEST_PREFIX,
-  DEP_EMPTY_SHORTEST_SUFFIX
+  DEP_EMPTY_SHORTEST_SUFFIX,
+  DEP_EMPTY_SHORTEST_ASCII_PREFIX,
+  DEP_EMPTY_SHORTEST_ASCII_SUFFIX
 } dep_empty_match_mode_t;
 
 static SHELL_NONNULL(1, 2) bool dep_empty_language_machine(
@@ -22054,10 +22156,13 @@ static SHELL_NONNULL(1, 2) bool dep_empty_language_machine(
   }
   if (mode) {
     *mode = DEP_EMPTY_FULL_MATCH;
-    if (input->pattern.value_len && !input->longest &&
-        !dep_pattern_character_sensitive(atoms, count))
-      *mode =
-          input->prefix ? DEP_EMPTY_SHORTEST_PREFIX : DEP_EMPTY_SHORTEST_SUFFIX;
+    if (input->pattern.value_len && !input->longest) {
+      bool sensitive = dep_pattern_character_sensitive(atoms, count);
+      *mode = input->prefix ? (sensitive ? DEP_EMPTY_SHORTEST_ASCII_PREFIX
+                                         : DEP_EMPTY_SHORTEST_PREFIX)
+                            : (sensitive ? DEP_EMPTY_SHORTEST_ASCII_SUFFIX
+                                         : DEP_EMPTY_SHORTEST_SUFFIX);
+    }
   }
   return dep_case_machine_add(m, atoms, count, true);
 }
@@ -22263,18 +22368,20 @@ static bool dep_empty_input_common(const dep_empty_input_t *inputs,
  * A length constraint counts ASCII bytes and starts of high-byte runs;
  * this is a lower bound in both admitted locale families. The byte-lifted
  * machines can overapproximate character-sensitive shortest trims and UTF-8
- * matching. Character-insensitive shortest trims additionally exclude
- * earlier matches. Therefore an empty product, or a complete ASCII inventory,
+ * matching. Character-insensitive shortest trims exclude earlier matches;
+ * sensitive shortest trims exclude only earlier ASCII matches. Therefore
+ * an empty product, or a complete ASCII inventory,
  * is useful; an accepting path is NOT evidence that a trim can erase it. */
 #define DEP_EMPTY_PRODUCT_AXES 8u
 
 typedef struct {
   uint64_t subset[DEP_EMPTY_PRODUCT_AXES];
-  /* For exact shortest suffix trims, the union of matches started at
-   * positions strictly after the beginning of the input. */
+  /* Matches started strictly after the beginning of the input. For
+   * sensitive shortest suffix trims, retain only wholly ASCII matches. */
   uint64_t proper_suffix[DEP_EMPTY_PRODUCT_AXES];
   unsigned char lower;
   bool other;
+  bool ascii_prefix;
   bool accept;
 } dep_empty_product_state_t;
 
@@ -22329,7 +22436,7 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
   dep_empty_match_mode_t modes[DEP_EMPTY_PRODUCT_AXES];
   uint64_t starts[DEP_EMPTY_PRODUCT_AXES];
   size_t axes = 0, cap = SIZE_MAX;
-  bool symbolic = false;
+  bool symbolic = false, ascii_prefix_needed = false;
   for (size_t i = 0; i < count; ++i) {
     const dep_empty_input_t *in = &inputs[i];
     if (in->length_bounded) {
@@ -22347,6 +22454,7 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
       return false;
     starts[axes] =
         dep_case_machine_close(&machines[axes], machines[axes].start);
+    ascii_prefix_needed |= modes[axes] == DEP_EMPTY_SHORTEST_ASCII_PREFIX;
     ++axes;
   }
   if (cap > SHELL_TEST_INVERSE_BYTES)
@@ -22378,12 +22486,15 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
   }
   for (size_t a = 0; a < axes; ++a)
     product.states[0].subset[a] = starts[a];
+  product.states[0].ascii_prefix = ascii_prefix_needed;
   product.used = 1;
   bool accepted = false;
   for (size_t i = 0; i < product.used; ++i) {
     for (size_t j = 0; j < product.letters; ++j) {
       unsigned ch = alphabet[j];
       dep_empty_product_state_t next = {0};
+      next.ascii_prefix =
+          product.states[i].ascii_prefix && ch != DEP_CASE_MACHINE_ALPHABET;
       if (cap != SIZE_MAX) {
         next.other = ch == DEP_CASE_MACHINE_ALPHABET;
         size_t lower =
@@ -22399,7 +22510,9 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
         const dep_empty_product_state_t *old = &product.states[i];
         /* A shortest prefix trim that has already matched a strict
          * prefix cannot erase any extension of it. */
-        if (modes[a] == DEP_EMPTY_SHORTEST_PREFIX &&
+        if ((modes[a] == DEP_EMPTY_SHORTEST_PREFIX ||
+             (modes[a] == DEP_EMPTY_SHORTEST_ASCII_PREFIX &&
+              old->ascii_prefix)) &&
             (old->subset[a] & m->accept))
           break;
         next.subset[a] =
@@ -22407,13 +22520,16 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
         if (!next.subset[a])
           break;
         next.accept &= (next.subset[a] & m->accept) != 0;
-        if (modes[a] == DEP_EMPTY_SHORTEST_SUFFIX) {
-          /* Start a new suffix after this byte, and advance all previous
-           * proper suffix candidates. A match of ANY proper suffix rules
-           * out whole-input removal at this endpoint, but not extensions. */
-          next.proper_suffix[a] =
-              starts[a] |
-              dep_empty_language_step(m, old->proper_suffix[a], ch, false);
+        if (modes[a] == DEP_EMPTY_SHORTEST_SUFFIX ||
+            modes[a] == DEP_EMPTY_SHORTEST_ASCII_SUFFIX) {
+          /* A sensitive pattern may only subtract a proved ASCII suffix.
+           * Reset earlier candidates at a high byte, but start a new one
+           * after it. ASCII matches in the lifted machine are exact. */
+          next.proper_suffix[a] = starts[a];
+          if (modes[a] == DEP_EMPTY_SHORTEST_SUFFIX ||
+              ch != DEP_CASE_MACHINE_ALPHABET)
+            next.proper_suffix[a] |=
+                dep_empty_language_step(m, old->proper_suffix[a], ch, false);
           next.accept &= !(next.proper_suffix[a] & m->accept);
         }
       }
@@ -22427,6 +22543,7 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
       for (; k < product.used; ++k) {
         const dep_empty_product_state_t *old = &product.states[k];
         if (old->lower == next.lower && old->other == next.other &&
+            old->ascii_prefix == next.ascii_prefix &&
             !memcmp(old->subset, next.subset, axes * sizeof(uint64_t)) &&
             !memcmp(old->proper_suffix, next.proper_suffix,
                     axes * sizeof(uint64_t)))
@@ -28148,13 +28265,13 @@ enum {
 static SHELL_NONNULL(1) bool dep_case_atom_character(
     const shell_scalar_pattern_atom_t *atom, int c, bool universal) {
   if (c >= 0)
-    return dep_case_atom_byte(atom, (unsigned char)c);
+    return dep_pattern_atom_byte_matches(atom, (unsigned char)c);
   if (c == DEP_CASE_ANY_CHAR)
     return universal ? atom->kind == '?' : true;
   bool any = false, all = true;
   for (unsigned char digit = c == DEP_CASE_POSITIVE_DIGIT_CHAR ? '1' : '0';
        digit <= '9'; ++digit) {
-    bool matches = dep_case_atom_byte(atom, digit);
+    bool matches = dep_pattern_atom_byte_matches(atom, digit);
     any |= matches;
     all &= matches;
   }
@@ -28528,8 +28645,9 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
          * to the C/UTF-8 character partition: ASCII matches consume one
          * byte in either interpretation, and stars absorb complete runs
          * of other bytes. Question marks and negated sets can consume a
-         * non-ASCII character, so require proved one-byte units or an
-         * impossible minimum width. */
+         * non-ASCII character, so require proved one-byte units or a
+         * separate invariant match/nonmatch proof. */
+        bool full = false, proved = false;
         if (dep_pattern_character_sensitive(atoms, atom_count)) {
           shell_scalar_character_bounds_t bounds;
           if (!shell_scalar_character_bounds(selector->value, selector->length,
@@ -28539,18 +28657,36 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
             size_t required = 0;
             for (size_t j = 0; j < atom_count; ++j)
               required += atoms[j].kind != '*';
-            if (required <= selector->length)
-              return SHELL_DEP_EUNMODELED;
-            /* Even byte matching cannot consume more characters than
-             * there are bytes. The exact matcher below proves nonmatch. */
+            bool star = false;
+            for (size_t j = 0; j < atom_count; ++j)
+              star |= atoms[j].kind == '*';
+            bool disjoint =
+                required > selector->length ||
+                (!star && required < bounds.lower) ||
+                dep_pattern_anchor_disjoint(atoms, atom_count, selector->value,
+                                            selector->length, bounds.prefix,
+                                            true) ||
+                dep_pattern_anchor_disjoint(atoms, atom_count, selector->value,
+                                            selector->length, bounds.suffix,
+                                            false);
+            if (shell_source_work_exhausted())
+              return SHELL_DEP_ETRUNC;
+            if (!disjoint && !dep_pattern_full_match_proved(
+                                 atoms, atom_count, selector->value,
+                                 selector->length, &bounds))
+              return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                                   : SHELL_DEP_EUNMODELED;
+            full = !disjoint;
+            proved = true;
           }
         }
-        const char *value = selector->value;
-        size_t length = selector->length;
-        bool full;
-        if (!dep_match_pattern_atoms(atoms, atom_count, true, true, &value,
-                                     &length, &full))
-          return SHELL_DEP_ETRUNC;
+        if (!proved) {
+          const char *value = selector->value;
+          size_t length = selector->length;
+          if (!dep_match_pattern_atoms(atoms, atom_count, true, true, &value,
+                                       &length, &full))
+            return SHELL_DEP_ETRUNC;
+        }
         matches |= full;
       } else if (selector->kind == SHELL_SAIR_VALUE_EXACT) {
         if (pattern.has_star &&
