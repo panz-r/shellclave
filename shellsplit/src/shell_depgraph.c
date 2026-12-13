@@ -34906,6 +34906,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   bool arithmetic_barrier = false;
   shell_avl_node_t document_occurrences[SHELL_DEP_MAX_NODES];
   uint32_t document_root = 0;
+  shell_avl_node_t literal_file_occurrences[SHELL_DEP_MAX_NODES];
+  uint32_t literal_file_root = 0;
+  bool literal_file_unowned[SHELL_DEP_MAX_NODES] = {false};
   shell_avl_node_t command_occurrences[SHELL_DEP_MAX_NODES];
   uint32_t command_root = 0;
   shell_avl_node_t time_occurrences[SHELL_DEP_MAX_NODES];
@@ -35868,6 +35871,28 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         if (match != i + 1)
           dep_validation_error(&r, "DOC node %u: duplicate source occurrence",
                                i);
+      }
+      /* A static unowned pathname cannot share its source occurrence with a
+       * live operand. Distinct owned roles (e.g. ARG and FILE_TEST) may share
+       * a literal token, so do not forbid those legitimate pairs. */
+      if (shape_valid && spans_valid && doc->kind == SHELL_DOC_FILE &&
+          !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+          !(doc->flags &
+            (SHELL_DEP_DOC_FLAG_IMPLICIT | SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+             SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) &&
+          !dep_validation_span_fact(&file_spans, doc->path, doc->path_len,
+                                    DEP_SPAN_DYNAMIC) &&
+          !shell_conditional_word_dynamic(doc->path, doc->path_len)) {
+        uint32_t match = 0;
+        literal_file_root = shell_avl_insert(
+            literal_file_occurrences, literal_file_root, i + 1,
+            SHELL_DEP_MAX_NODES, dep_document_occurrence_compare, g, n, &match);
+        if (match != i + 1 &&
+            (static_unowned_file || literal_file_unowned[match - 1]))
+          dep_validation_error(
+              &r, "DOC node %u: unowned literal aliases a source occurrence",
+              i);
+        literal_file_unowned[i] = static_unowned_file;
       }
       if (!kind_valid || !spans_valid || (doc->flags & ~known_flags) != 0 ||
           !shape_valid) {
