@@ -36333,12 +36333,16 @@ dep_validate_graph(const shell_dep_graph_t *g) {
    * identity proofs to nested simple commands. */
   bool unremapped_streams =
       r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED);
+  bool pure_test_body[SHELL_DEP_MAX_NODES] = {false};
   if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
     for (uint32_t n = 0; n < g->node_count; ++n) {
       const shell_dep_node_t *node = &g->nodes[n];
       if (node->type == SHELL_NODE_GROUP ||
           (node->type == SHELL_NODE_CMD && node->cmd.has_redirections))
         unremapped_streams = false;
+      if (node->type == SHELL_NODE_CMD &&
+          node->cmd.kind == SHELL_COMMAND_SIMPLE)
+        pure_test_body[n] = dep_file_observer_valid(&node->cmd, false);
     }
     for (uint32_t i = 0; i < g->edge_count && unremapped_streams; ++i)
       if (g->edges[i].type == SHELL_EDGE_FD_OPEN ||
@@ -37172,6 +37176,20 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           e->target_fd != 0)
         ok = false;
     }
+    /* The modeled test/[ builtin has no body input or stdout bytes. Its
+     * redirects still produce setup edges and its expansions have their own
+     * producers. Exec replacement targets are deliberately not builtins. */
+    if (ok &&
+        ((e->type == SHELL_EDGE_READ || e->type == SHELL_EDGE_PIPE ||
+          (e->type == SHELL_EDGE_SUBST && e->target_fd != SHELL_DEP_FD_NONE)) &&
+         pure_test_body[e->to]))
+      ok = false;
+    if (ok &&
+        (e->type == SHELL_EDGE_WRITE || e->type == SHELL_EDGE_APPEND ||
+         e->type == SHELL_EDGE_PIPE || e->type == SHELL_EDGE_SUBST) &&
+        pure_test_body[e->from] && e->source_fd != 2)
+      ok = false;
+
     if (!ok) {
       dep_validation_edge_error(
           &r, i, "type mismatch: %s(%s)->%s(%s) for %s edge",
