@@ -1791,7 +1791,10 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * A bounded symbolic pattern-union proof can establish coverage or
  * disjointness of a whole arm (up to 64 pattern NFA states and 128 reachable
  * subsets). Canonical decimal lengths and single-character substring
- * bounds can constrain its language.
+ * bounds can constrain its language. A small positive bracket pattern
+ * with at most SHELL_DEP_SCALAR_MAX_EXCLUSIONS distinct literal products
+ * can be ruled out by the existing literal exclusions; an unrestricted
+ * wildcard is not a finite literal exclusion.
  * SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE marks those
  * non-command values, not abstract argv. Command-only signatures can
  * still be concrete. All entry
@@ -1953,15 +1956,24 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * recursive pure test templates. Unary string predicates, comparisons with
  * an empty string, and empty literal case patterns can discover the full-match
  * literal of a literal trim or single-match deleting replacement as a hint.
- * Case selectors need not be quoted. Comparison bytes must borrow a contiguous
- * literal source span (unquoted or wholly quoted); ordinary empty comparisons
+ * Star-free case patterns with small positive bracket sets and literal
+ * affixes may also supply their complete finite literal products (at most
+ * SHELL_DEP_SCALAR_MAX_EXCLUSIONS). Larger products, negated sets and
+ * unbounded wildcard languages are not such hints. Case selectors need not
+ * be quoted. Comparison bytes borrow a contiguous source span when available;
+ * otherwise a decoded hint of at most 65 bytes is copied into each used
+ * case's own workspace, outside its graph construction area. Up to 65 bytes
+ * per retained synthesized exclusion or exact value may therefore be needed
+ * in addition to the graph's normal workspace. Ordinary empty comparisons
  * use the existing category partition.
  * Hints may come from unreachable or rebound guards. They only subdivide
  * the original domain; each alternative still requires a complete analysis.
  * No hint is a branch proof. Unrecognized syntax is not assumed irrelevant;
  * if any resulting alternative cannot be analyzed, fail transactionally.
- * Deduplicate hints, respect existing exclusions, and fail closed beyond
- * the bounded domain. Exact and NULLISH facts require no literal discovery.
+ * Deduplicate hints and respect existing exclusions.
+ * Stop retaining hints when the exclusion domain is full: the residual
+ * still includes every omitted value and must independently lower, or the
+ * entire partition fails. Exact and NULLISH facts require no discovery.
  * Same workspace, lifetime and shared-budget contract as value_partition.
  * With no discovered literals, use the absent/empty/nonempty partition. */
 shell_dep_error_t shell_dep_graph_parse_abstract_entry_auto_partition(
