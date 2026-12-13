@@ -21933,6 +21933,18 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
       return SHELL_DEP_SCALAR_EXACT;
     kind = SHELL_DEP_SCALAR_NONEMPTY;
     constraint->length_bytes_upper = value->first_length;
+    /* Every ASCII byte is a separate character in the executor contract.
+     * Each maximal non-ASCII run contributes at least one, including
+     * malformed UTF-8. Avoid a maximum-code-unit-width assumption. */
+    if (!shell_source_work_charge(value->first_length))
+      return SHELL_DEP_SCALAR_EXACT;
+    bool nonascii_run = false;
+    for (size_t i = 0; i < value->first_length; ++i) {
+      bool nonascii = (unsigned char)value->first[i] >= 128;
+      if (!nonascii || !nonascii_run)
+        ++constraint->length_chars_lower;
+      nonascii_run = nonascii;
+    }
   }
   bool present =
       kind == SHELL_DEP_SCALAR_PRESENT || kind == SHELL_DEP_SCALAR_NONEMPTY;
@@ -22258,6 +22270,7 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
       repeat.surely_nonempty_states = part.surely_nonempty_states;
       repeat.max_chars = part.middle_max_chars;
       repeat.length_bytes_upper = part.length_bytes_upper;
+      repeat.length_chars_lower = part.length_chars_lower;
       repeat.transform = part.transform;
       repeat.finite = part.finite;
       repeat.alternate = part.alternate;

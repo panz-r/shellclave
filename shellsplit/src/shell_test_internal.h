@@ -201,6 +201,8 @@ typedef struct {
   unsigned maybe_nonempty_states, surely_nonempty_states;
   uint32_t max_chars;
   size_t
+      length_chars_lower; /* Locale-independent lower bound from exact input. */
+  size_t
       length_bytes_upper; /* Known input byte count for a length transform. */
   char transform;
   bool finite;
@@ -253,7 +255,9 @@ typedef struct {
    * Used only for identical transformations / correlated finite selectors. */
   shell_dep_scalar_literal_t scalar_name, transform_operand;
   char transform;
-  bool decimal_nonzero;      /* Length of a proved-nonempty scalar. */
+  bool decimal_nonzero; /* Length of a proved-nonempty scalar. */
+  size_t
+      length_chars_lower; /* Locale-independent lower bound from exact input. */
   size_t length_bytes_upper; /* Nonzero upper bound from known input bytes. */
   uint32_t middle_max_chars; /* Nonzero bound in executor characters. */
   /* Identical complete, total, side-effect-free multi-fragment expressions
