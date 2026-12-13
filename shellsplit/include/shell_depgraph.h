@@ -1837,8 +1837,15 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * complete word plans in temporary predicate proofs, including strictly
  * valid UTF-8 length, substring and trim contributions. Both plans must
  * establish totality and preserve the admitted predicate argument roles.
- * Different words remain abstract; equal complete fields may use the
- * ordinary exact lowering, even if individual fragment bytes differ.
+ * A joint projection can additionally combine the two modes with up to
+ * two uncertain scalar axes (nine category tuples). Every feasible mode
+ * and tuple must establish totality and one field. An abstract slot may
+ * retain mode-specific byte affixes and minimum byte length instead of
+ * exact bytes, provided every unresolved fragment is independently total
+ * and every predicate slot excludes operator spellings. Predicate operands
+ * retain the shared locale and scalar-category choices. Different words
+ * remain abstract; only equal complete exact fields across all feasible
+ * combinations may use exact lowering, even if fragment bytes differ.
  * Unknown input still uses the ordinary abstract domains; it is never
  * replaced by a representative value for either locale. A substring's
  * character-count upper bound can exclude a literal with a greater conservative
@@ -1917,6 +1924,9 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * have up to 27 category-specific values, each at most 256 bytes. The two
  * locale-specific word projections can similarly prove agreement of first
  * matching arms, matching each projected word in its own executor mode.
+ * A joint locale/category projection uses the same rule for every feasible
+ * tuple and mode with exact bytes; abstract slots require invariant matching
+ * from their byte constraints and established ASCII anchors.
  * Malformed UTF-8 output requires an invariant match proof in UTF-8 mode.
  * Differing projected words are never published as exact. For
  * unknown strings, ASCII affixes and a guaranteed middle character can prove

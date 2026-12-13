@@ -2307,7 +2307,7 @@ static unsigned test_evaluate_correlated_states(
     const shell_test_program_t *program, uint64_t nonempty,
     const shell_test_abstract_constraint_t *constraints,
     const shell_test_category_values_t *projections, shell_test_lookup_t lookup,
-    void *context) {
+    void *context, bool utf8) {
   unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
   unsigned initial =
       evaluate(program, lookup, context, results, nonempty, constraints, NULL);
@@ -2378,14 +2378,18 @@ static unsigned test_evaluate_correlated_states(
                                                                     : 2u);
             stride *= 3;
           }
-          if (v->nonempty & (1u << slot))
+          unsigned output = shell_test_category_slot(v, slot, utf8);
+          if ((v->nonempty & (1u << slot)) ||
+              (v->locale_paired && v->affixes[output].min_bytes))
             selected_nonempty |= UINT64_C(1) << w;
-          refined[w].projected_affix = &v->affixes[slot];
-          if (v->states & (1u << slot)) {
-            if (!shell_source_work_charge(v->lengths[slot]))
+          refined[w].projected_affix = &v->affixes[output];
+          if (shell_test_category_output_exact(v, slot, utf8)) {
+            if (!shell_source_work_charge(v->lengths[output]))
               return SHELL_TEST_ERROR_RESULT;
-            /* Exact output for this shared tuple, not a witness input. */
-            shell_test_set_value(&words[w], v->bytes[slot], v->lengths[slot]);
+            /* Exact output for this shared tuple and mode, not a witness input.
+             */
+            shell_test_set_value(&words[w], v->bytes[output],
+                                 v->lengths[output]);
           }
         }
       }
@@ -2410,7 +2414,7 @@ unsigned shell_test_evaluate_stable_scalars(const shell_test_program_t *program,
   if (!pure_scalar_program(program, 0, 0))
     return SHELL_TEST_ERROR_RESULT;
   return test_evaluate_correlated_states(program, 0, NULL, NULL, lookup,
-                                         context);
+                                         context, false);
 }
 
 unsigned shell_test_evaluate_abstract(
@@ -2440,10 +2444,11 @@ unsigned shell_test_evaluate_abstract(
     locale_words |=
         (abstract & (UINT64_C(1) << w)) &&
         (constraints[w].locale_values || constraints[w].length_two_modes ||
-         constraints[w].repeat.length_two_modes);
+         constraints[w].repeat.length_two_modes ||
+         projections[w].locale_paired);
   if (!locale_words)
     return test_evaluate_correlated_states(program, nonempty, constraints,
-                                           projections, lookup, context);
+                                           projections, lookup, context, false);
   unsigned outcomes = 0;
   for (unsigned mode = 0; mode < 2; ++mode) {
     shell_test_value_t words[SHELL_DEP_MAX_TOKENS];
@@ -2461,8 +2466,9 @@ unsigned shell_test_evaluate_abstract(
         shell_test_set_value(&words[w], bytes[w], length);
       }
     }
-    outcomes |= test_evaluate_correlated_states(
-        &selected, nonempty, constraints, projections, lookup, context);
+    outcomes |= test_evaluate_correlated_states(&selected, nonempty,
+                                                constraints, projections,
+                                                lookup, context, mode != 0);
     if (shell_source_work_exhausted() || (outcomes & SHELL_TEST_ERROR_RESULT))
       return SHELL_TEST_ERROR_RESULT;
     if (outcomes == (SHELL_TEST_TRUE | SHELL_TEST_FALSE))
