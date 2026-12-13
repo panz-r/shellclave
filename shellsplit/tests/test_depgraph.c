@@ -8885,6 +8885,36 @@ TEST(validation_unowned_literal_operand_alias) {
   pass_count++;
 }
 
+TEST(validation_test_body_phantom_byte_routes) {
+  shell_dep_graph_t g;
+  ASSERT(parse("cat $(test -e file)", &g) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  int owner = find_nth_cmd(&g, 0), child = find_nth_cmd(&g, 1);
+  ASSERT(owner >= 0 && child >= 0 && g.edge_count < SHELL_DEP_MAX_EDGES);
+  unsigned reads = 0, writes = 0;
+  for (uint32_t i = 0; i < g.edge_count; ++i) {
+    shell_dep_edge_t e = g.edges[i];
+    if (e.type == SHELL_EDGE_READ && e.to == (uint32_t)owner) {
+      e.to = (uint32_t)child;
+      g.edges[g.edge_count++] = e;
+      ASSERT(!shell_dep_graph_validate(&g).valid);
+      g.edge_count--;
+      ++reads;
+    }
+    if (e.type == SHELL_EDGE_WRITE && e.from == (uint32_t)owner &&
+        e.source_fd == 1) {
+      e.from = (uint32_t)child;
+      g.edges[g.edge_count++] = e;
+      ASSERT(!shell_dep_graph_validate(&g).valid);
+      g.edge_count--;
+      ++writes;
+    }
+  }
+  ASSERT(reads == 1 && writes == 1);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  pass_count++;
+}
+
 /* --- COMPLEX COMMANDS --- */
 
 TEST(graph_dump_contract) {
@@ -22960,6 +22990,7 @@ int main(int argc, char **argv) {
   RUN(validation_nested_inherited_fd_identity);
   RUN(validation_nested_async_input_fd);
   RUN(validation_unowned_literal_operand_alias);
+  RUN(validation_test_body_phantom_byte_routes);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
