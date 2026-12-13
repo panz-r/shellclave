@@ -1239,6 +1239,14 @@ static SHELL_NONNULL(1, 2) bool test_constraint_may_equal(
     const shell_test_abstract_constraint_t *c,
     const shell_test_value_t *literal) {
   size_t length = literal->value_length;
+  if (c->locale_values) {
+    const shell_test_locale_values_t *v = c->locale_values;
+    for (unsigned mode = 0; mode < 2; ++mode)
+      if (length == v->lengths[mode] &&
+          test_span_equal(v->bytes[mode], literal->value, length))
+        return true;
+    return shell_source_work_exhausted();
+  }
   if (c->prefix.value_len > length ||
       c->suffix.value_len > length - c->prefix.value_len ||
       !test_span_equal(c->prefix.value, literal->value, c->prefix.value_len) ||
@@ -1309,13 +1317,21 @@ bool shell_test_abstract_may_equal_literal(
   return test_constraint_may_equal(constraint, &literal);
 }
 
-/* The source template has already established literal gaps, one field,
- * totality, and equality of all repeated length contributions. Keep these
- * exact outputs local to a selected locale proof. */
-bool shell_test_locale_length_word(const shell_test_abstract_constraint_t *c,
-                                   bool utf8,
-                                   char bytes[SHELL_TEST_CATEGORY_VALUE_BYTES],
-                                   size_t *length) {
+/* The planner has established a complete field in each mode, or the
+ * source template has established total, repeated length contributions.
+ * Keep these exact outputs local to a selected locale proof. */
+bool shell_test_locale_word(const shell_test_abstract_constraint_t *c,
+                            bool utf8,
+                            char bytes[SHELL_TEST_CATEGORY_VALUE_BYTES],
+                            size_t *length) {
+  if (c->locale_values) {
+    unsigned mode = utf8 ? 1u : 0u;
+    *length = c->locale_values->lengths[mode];
+    if (!shell_source_work_charge(*length))
+      return false;
+    memcpy(bytes, c->locale_values->bytes[mode], *length);
+    return true;
+  }
   const shell_test_repeat_t *r = &c->repeat;
   bool repeated = c->stable_word.value_len && r->count > 1;
   if (repeated ? (!r->length_two_modes || r->transform != 'L')
@@ -1457,7 +1473,7 @@ bool shell_test_abstract_integer(const shell_test_abstract_constraint_t *c) {
   char bytes[SHELL_TEST_CATEGORY_VALUE_BYTES];
   size_t length;
   for (unsigned mode = 0; mode < 2; ++mode) {
-    if (!shell_test_locale_length_word(c, mode != 0, bytes, &length))
+    if (!shell_test_locale_word(c, mode != 0, bytes, &length))
       return false;
     shell_test_value_t value = {0};
     if (!shell_source_work_charge(length))
@@ -2421,9 +2437,10 @@ unsigned shell_test_evaluate_abstract(
    * interpretation; other ENV values remain abstract. */
   bool locale_words = false;
   for (unsigned w = 0; w < program->word_count; ++w)
-    locale_words |= (abstract & (UINT64_C(1) << w)) &&
-                    (constraints[w].length_two_modes ||
-                     constraints[w].repeat.length_two_modes);
+    locale_words |=
+        (abstract & (UINT64_C(1) << w)) &&
+        (constraints[w].locale_values || constraints[w].length_two_modes ||
+         constraints[w].repeat.length_two_modes);
   if (!locale_words)
     return test_evaluate_correlated_states(program, nonempty, constraints,
                                            projections, lookup, context);
@@ -2437,8 +2454,8 @@ unsigned shell_test_evaluate_abstract(
     for (unsigned w = 0; w < program->word_count; ++w) {
       size_t length;
       if ((abstract & (UINT64_C(1) << w)) &&
-          shell_test_locale_length_word(&constraints[w], mode != 0, bytes[w],
-                                        &length)) {
+          shell_test_locale_word(&constraints[w], mode != 0, bytes[w],
+                                 &length)) {
         if (!shell_source_work_charge(length))
           return SHELL_TEST_ERROR_RESULT;
         shell_test_set_value(&words[w], bytes[w], length);

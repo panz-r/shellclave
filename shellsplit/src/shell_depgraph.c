@@ -21004,6 +21004,63 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
   return true;
 }
 
+/* A selected mode is private to a proof. Never publish exact argv or
+ * assignment bytes from one mode alone. Malformed input keeps the
+ * existing invariant-only path. */
+typedef enum {
+  DEP_WORD_INVARIANT,
+  DEP_WORD_BYTES,
+  DEP_WORD_UTF8
+} dep_word_mode_t;
+
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
+    const dep_loop_parameter_t *p, const char **value, size_t *length,
+    char *decimal, dep_word_mode_t mode) {
+  if (mode == DEP_WORD_INVARIANT || !*value ||
+      (p->op != 'L' && p->op != 'S' && p->op != '#' && p->op != '%') ||
+      ((p->op == '#' || p->op == '%') &&
+       p->operand_length > SHELL_SCALAR_PATTERN_BYTES))
+    return dep_for_resolve_parameter_from_value(p, value, length, decimal);
+  shell_scalar_character_bounds_t bounds;
+  if (!shell_scalar_character_bounds(*value, *length, &bounds))
+    return false;
+  if (!bounds.utf8_valid)
+    return dep_for_resolve_parameter_from_value(p, value, length, decimal);
+  bool utf8 = mode == DEP_WORD_UTF8;
+  size_t count = utf8 ? bounds.lower : *length;
+  if (p->op == 'L') {
+    *value = dep_for_format_decimal_integer(count, false, decimal, length);
+    return true;
+  }
+  if (p->op == 'S') {
+    size_t start, end;
+    if (!dep_for_slice_indices(p, count, &start, &end))
+      return false;
+    if (!utf8) {
+      *value += start;
+      *length = end - start;
+      return true;
+    }
+    if (!shell_source_work_charge(*length))
+      return false;
+    size_t at = 0, first = 0;
+    for (size_t i = 0; i < end; ++i) {
+      if (i == start)
+        first = at;
+      at += shell_scalar_utf8_width(*value + at, *length - at);
+    }
+    if (start == end)
+      first = at;
+    *value += first;
+    *length = at - first;
+    return true;
+  }
+  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  size_t n = shell_scalar_pattern_atoms(p->operand, p->operand_length, atoms);
+  return shell_scalar_pattern_match(atoms, n, p->op == '#', p->longest, utf8,
+                                    value, length, NULL);
+}
+
 /* Project an abstract fact only if every represented concrete state yields
  * identical bytes. In particular PRESENT is not the empty string, and
  * NULLISH is not a proof of absence. Empty selections still pass through
@@ -21037,9 +21094,10 @@ static SHELL_NONNULL(1, 3, 4) bool dep_for_resolve_parameter_from_fact(
 /* A plan is allocation-free: it can also use the published scalar assignments
  * at the graph validation boundary without trusting cached argument bytes. */
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
-    dep_for_plan_scalar_composition_base(
+    dep_for_plan_scalar_composition_mode(
         const dep_token_t *word, const dep_loop_variable_view_t *variables,
-        bool default_ifs, bool case_word, dep_loop_composition_t *plan) {
+        bool default_ifs, bool case_word, dep_loop_composition_t *plan,
+        dep_word_mode_t mode) {
   *plan = (dep_loop_composition_t){0};
   if (!shell_source_work_charge(word->len))
     return SHELL_DEP_ETRUNC;
@@ -21111,8 +21169,8 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
         } else {
           bool proved =
               variable->kind == SHELL_DEP_SCALAR_EXACT
-                  ? dep_for_resolve_parameter_from_value(
-                        &selection, &selected, &selected_length, decimal)
+                  ? dep_for_resolve_parameter_mode(
+                        &selection, &selected, &selected_length, decimal, mode)
                   : dep_for_resolve_parameter_from_fact(
                         &selection, variable->kind, &selected,
                         &selected_length);
@@ -21180,6 +21238,14 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
 }
 
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
+    dep_for_plan_scalar_composition_base(
+        const dep_token_t *word, const dep_loop_variable_view_t *variables,
+        bool default_ifs, bool case_word, dep_loop_composition_t *plan) {
+  return dep_for_plan_scalar_composition_mode(
+      word, variables, default_ifs, case_word, plan, DEP_WORD_INVARIANT);
+}
+
+static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     dep_for_plan_scalar_composition(const dep_token_t *word,
                                     const dep_loop_variable_view_t *variables,
                                     bool default_ifs, bool case_word,
@@ -21226,6 +21292,59 @@ static SHELL_NONNULL(1, 3) void dep_for_copy_composed_field_bytes(
   char **out = context;
   memcpy(*out, bytes, length);
   *out += length;
+}
+
+/* Check source eligibility before trying the two full plans. The mode
+ * evaluator still independently checks every fragment, including totality. */
+static SHELL_NONNULL(1, 2) bool dep_word_locale_candidate(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables) {
+  if (word->len > SHELL_TEST_REPEAT_SOURCE_BYTES)
+    return false;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  while (shell_source_next_word_fragment(word->start, word->len, &scan,
+                                         &fragment)) {
+    dep_loop_parameter_t p;
+    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+        !dep_for_parse_parameter_expansion(word->start + fragment.start,
+                                           fragment.after - fragment.start,
+                                           &p) ||
+        (p.op != 'L' && p.op != 'S' && p.op != '#' && p.op != '%'))
+      continue;
+    const dep_loop_variable_t *v = dep_for_find_bound_parameter(
+        variables, p.name, p.name_length, p.name_logical_length);
+    if (v && v->kind == SHELL_DEP_SCALAR_EXACT && v->value->word.first) {
+      shell_scalar_character_bounds_t b;
+      if (!shell_scalar_character_bounds(v->value->word.first,
+                                         v->value->word.first_length, &b))
+        return false;
+      if (b.utf8_valid && b.lower != v->value->word.first_length)
+        return true;
+    }
+  }
+  return false;
+}
+
+/* The returned plan is the second proof's plan, not a shallow copy with
+ * pointers into another plan's decimal slots. Only the complete field can
+ * be retained as exact; intermediate mode-specific fragments never escape. */
+static SHELL_NONNULL(1, 2, 5, 6) bool dep_word_locale_plans(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables,
+    bool default_ifs, bool case_word, dep_loop_composition_t *plan,
+    shell_test_locale_values_t *values) {
+  for (unsigned mode = 0; mode < 2; ++mode) {
+    if (dep_for_plan_scalar_composition_mode(
+            word, variables, default_ifs, case_word, plan,
+            mode ? DEP_WORD_UTF8 : DEP_WORD_BYTES) != SHELL_DEP_OK ||
+        plan->payload > SHELL_TEST_CATEGORY_VALUE_BYTES ||
+        !shell_source_work_charge(plan->payload))
+      return false;
+    char *out = values->bytes[mode];
+    dep_for_emit_composed_field(word, plan, dep_for_copy_composed_field_bytes,
+                                &out);
+    values->lengths[mode] = (uint16_t)plan->payload;
+  }
+  return !shell_source_work_exhausted();
 }
 
 /* The original abstract fact constrains the feasible categories. Refining
@@ -21423,6 +21542,17 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
       word, variables, default_ifs, case_word, plan);
   if (status != SHELL_DEP_EPARSE || variables->refined_count)
     return status;
+  if (dep_word_locale_candidate(word, variables)) {
+    shell_test_locale_values_t modes;
+    if (dep_word_locale_plans(word, variables, default_ifs, case_word, plan,
+                              &modes) &&
+        modes.lengths[0] == modes.lengths[1] &&
+        shell_source_work_charge(modes.lengths[0]) &&
+        !memcmp(modes.bytes[0], modes.bytes[1], modes.lengths[0]))
+      return SHELL_DEP_OK;
+    if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+      return SHELL_DEP_ETRUNC;
+  }
   dep_category_axes_t axes = {0};
   if (!dep_for_category_axes(word, variables, &axes))
     return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : status;
@@ -23302,6 +23432,37 @@ static SHELL_NONNULL(1, 2, 3, 5) void dep_partial_category_affixes(
   *out = a;
 }
 
+/* Try a two-mode whole-word proof only for a bounded word containing an
+ * exact non-ASCII transform. Both full composition plans must succeed,
+ * including the original quote/cardinality and expansion-error checks. */
+static SHELL_NONNULL(1, 2, 4) bool dep_partial_locale_projection(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables,
+    bool case_word, shell_test_locale_values_t *values) {
+  if (word->len > SHELL_TEST_REPEAT_SOURCE_BYTES ||
+      (!case_word && (word->len < 2 || word->start[0] != '"' ||
+                      word->start[word->len - 1] != '"')))
+    return false;
+  if (!dep_word_locale_candidate(word, variables))
+    return false;
+  dep_loop_composition_t plan;
+  /* Preserve the ordinary exact path, including any common complete word. */
+  if (dep_for_plan_scalar_composition_base(word, variables, true, case_word,
+                                           &plan) == SHELL_DEP_OK)
+    return false;
+  if (!dep_word_locale_plans(word, variables, true, case_word, &plan, values))
+    return false;
+  if (values->lengths[0] == values->lengths[1] &&
+      shell_source_work_charge(values->lengths[0]) &&
+      !memcmp(values->bytes[0], values->bytes[1], values->lengths[0]))
+    return false;
+  /* Keep the established source-static test grammar; a projected word
+   * must never introduce an operator in either mode. */
+  for (unsigned mode = 0; !case_word && mode < 2; ++mode)
+    if (shell_test_static_roles(values->bytes[mode], values->lengths[mode]))
+      return false;
+  return !shell_source_work_exhausted();
+}
+
 /* Preserve category-specific exact outputs of a total admitted expression.
  * This is a private proof aid; the published composition stays abstract
  * unless the ordinary exact planner proves one common field. */
@@ -23312,6 +23473,15 @@ dep_partial_operand(const dep_token_t *word,
                     shell_test_category_values_t *projection, bool case_word) {
   shell_dep_scalar_fact_kind_t kind =
       dep_partial_operand_base(word, variables, constraint, case_word);
+  if (kind == SHELL_DEP_SCALAR_EXACT &&
+      dep_partial_locale_projection(word, variables, case_word,
+                                    &projection->locale)) {
+    *constraint = (shell_test_abstract_constraint_t){.locale_values =
+                                                         &projection->locale};
+    return projection->locale.lengths[0] && projection->locale.lengths[1]
+               ? SHELL_DEP_SCALAR_NONEMPTY
+               : SHELL_DEP_SCALAR_PRESENT;
+  }
   /* Preserve single-axis partial projections, even if some outputs are
    * still unknown. */
   if (kind != SHELL_DEP_SCALAR_EXACT && constraint->scalar_states &&
@@ -28829,21 +28999,34 @@ static shell_dep_error_t dep_sair_case_choose_abstract(
   if (selector->kind == SHELL_SAIR_VALUE_EXACT)
     return dep_sair_case_choose_one(source, spans, count, owner, selector,
                                     chosen);
-  /* A strictly valid exact input has two possible length representations.
+  /* Exact input can establish two locale-specific complete words.
    * Compare whole ordered dispatches, without publishing either value. */
   char locale_bytes[2][SHELL_TEST_CATEGORY_VALUE_BYTES];
   size_t locale_lengths[2];
-  if (shell_test_locale_length_word(c, false, locale_bytes[0],
-                                    &locale_lengths[0]) &&
-      shell_test_locale_length_word(c, true, locale_bytes[1],
-                                    &locale_lengths[1])) {
+  if (shell_test_locale_word(c, false, locale_bytes[0], &locale_lengths[0]) &&
+      shell_test_locale_word(c, true, locale_bytes[1], &locale_lengths[1])) {
     size_t arms[2];
     for (unsigned mode = 0; mode < 2; ++mode) {
       dep_sair_selector_t exact = {.value = locale_bytes[mode],
                                    .length = locale_lengths[mode],
                                    .kind = SHELL_SAIR_VALUE_EXACT};
-      shell_dep_error_t status = dep_sair_case_choose_one(
-          source, spans, count, owner, &exact, &arms[mode]);
+      /* The selected word and case matching must use the SAME locale.
+       * A malformed UTF-8-mode output can only use an invariant proof. */
+      shell_dep_error_t status;
+      if (!mode) {
+        status = dep_sair_case_choose_mode(source, spans, count, owner, &exact,
+                                           &arms[mode], DEP_CASE_MATCH_BYTES);
+      } else {
+        shell_scalar_character_bounds_t bounds;
+        if (!shell_scalar_character_bounds(exact.value, exact.length, &bounds))
+          return SHELL_DEP_ETRUNC;
+        status =
+            bounds.utf8_valid
+                ? dep_sair_case_choose_mode(source, spans, count, owner, &exact,
+                                            &arms[mode], DEP_CASE_MATCH_UTF8)
+                : dep_sair_case_choose_one(source, spans, count, owner, &exact,
+                                           &arms[mode]);
+      }
       if (status != SHELL_DEP_OK)
         return status;
     }
