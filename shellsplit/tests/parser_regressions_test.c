@@ -1999,6 +1999,78 @@ static bool heredoc_received_extglob_metadata(void) {
 
 /* The strip-tabs dash belongs to the operator even without a delimiter word.
  * In particular, comments following it must not become command tokens. */
+static bool heredoc_missing_strip_tabs_operator(void) {
+  static const char *const operators[] = {"<<-",     "3<<-",    "{fd}<<-",
+                                          "<\\\n<-", "<<\\\n-", "3<\\\n<\\\n-"};
+  static const char *const tails[] = {"# ignored ; if :; then (x); fi",
+                                      " # $(x) >f",
+                                      "\t# \\\nignored",
+                                      "# \xc3\xa5",
+                                      "# \"q\"",
+                                      "# @(x|y)",
+                                      "# <<E",
+                                      "# $x",
+                                      "# a & b",
+                                      "# }",
+                                      "# ",
+                                      ";",
+                                      "&&",
+                                      "|",
+                                      ")",
+                                      "\n"};
+  bool ok = true;
+  for (size_t p = 0; p < sizeof(operators) / sizeof(*operators); ++p) {
+    for (size_t i = 0; i < sizeof(tails) / sizeof(*tails); ++i) {
+      char source[160];
+      int n =
+          snprintf(source, sizeof(source), "cat %s%s", operators[p], tails[i]);
+      CHECK(n > 0 && (size_t)n < sizeof(source));
+      shell_tokenizer_state_t state;
+      shell_token_t token;
+      CHECK(shell_tokenizer_init(&state, source, (size_t)n, NULL));
+      CHECK(shell_tokenizer_next(&state, &token));
+      CHECK(shell_tokenizer_next(&state, &token));
+      bool match = token.type == SHELL_TOKEN_HEREDOC && token.position == 4 &&
+                   token.length == strlen(operators[p]) &&
+                   token.is_escaped == (strchr(operators[p], '\\') != NULL) &&
+                   state.heredoc_error;
+      /* The comment ends at raw LF even after a backslash. This case has a
+       * second physical line, unlike the other comment controls. */
+      if (i == 2) {
+        match &= shell_tokenizer_next(&state, &token) &&
+                 token.type == SHELL_TOKEN_SEMICOLON && token.start[0] == '\n';
+        match &= shell_tokenizer_next(&state, &token) &&
+                 token.length == strlen("ignored") &&
+                 !memcmp(token.start, "ignored", token.length);
+      } else if (i >= 11) {
+        match &= shell_tokenizer_next(&state, &token) &&
+                 token.position == 4 + strlen(operators[p]);
+      }
+      match &= !shell_tokenizer_next(&state, &token) &&
+               token.type == SHELL_TOKEN_END;
+      shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+      limits.strict_mode = true;
+      shell_parse_result_t result;
+      match &=
+          shell_parse_fast(source, (size_t)n, &limits, &result) == SHELL_EPARSE;
+      shell_command_t *commands = NULL;
+      size_t count = 0;
+      shell_tokenize_status_t status =
+          shell_tokenize_commands(source, (size_t)n, &commands, &count);
+      match &= status == SHELL_TOKENIZE_EPARSE && count == 0 && !commands;
+      shell_commands_free(commands, count);
+      if (!match)
+        fprintf(stderr, "heredoc missing strip-tabs delimiter: %s\n", source);
+      ok &= match;
+    }
+  }
+  CHECK(ok);
+  return true;
+}
+
+/* An ordinary argument may expand a special parameter before a parenthesis.
+ * A heredoc delimiter has no such expansion role. Every prefix after its
+ * pattern opener must remain a delimiter word until the closer arrives. */
 static bool heredoc_dollar_extglob_prefix(void) {
   static const char *const prefixes[] = {
       "cat <<", "cat <<-", "cat 3<<", "cat 3<<-", "cat {fd}<<", "cat {fd}<<-"};
@@ -16766,6 +16838,8 @@ int main(void) {
       {"heredoc PID escape metadata", heredoc_pid_escape_metadata},
       {"heredoc received extglob metadata", heredoc_received_extglob_metadata},
       {"heredoc dollar extglob prefix", heredoc_dollar_extglob_prefix},
+      {"heredoc missing strip-tabs operator",
+       heredoc_missing_strip_tabs_operator},
       {"literal contextual subscript spelling",
        literal_contextual_subscript_spelling},
       {"heredoc cache full declaration key",
