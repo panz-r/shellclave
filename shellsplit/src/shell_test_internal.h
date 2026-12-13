@@ -116,8 +116,9 @@ bool shell_test_is_pure_scalar(const shell_test_program_t *program)
 /* Prove a certain pure grammar with abstract string data operands. Masks
  * index program words, not command tokens. Unknown operand bytes are never
  * installed as static strings. Lookup/grammar roles cannot consume abstract
- * data; numeric roles require exact outputs in every feasible category. A
- * non-unique or erroneous result is not a guard proof. */
+ * data; numeric roles require exact outputs in every feasible category or
+ * a proved integer range. A non-unique or erroneous result is not a guard
+ * proof. */
 /* Exact *outputs* for individual scalar categories. Never substitute a
  * representative nonempty input. The byte cap keeps refinement independent
  * of the size of an environment value, including in graph validation. */
@@ -199,6 +200,8 @@ typedef struct {
    * Initialized by the abstract proof adapter, not by syntax discovery. */
   unsigned maybe_nonempty_states, surely_nonempty_states;
   uint32_t max_chars;
+  size_t
+      length_bytes_upper; /* Known input byte count for a length transform. */
   char transform;
   bool finite;
   shell_dep_scalar_literal_t alternate;
@@ -251,6 +254,7 @@ typedef struct {
   shell_dep_scalar_literal_t scalar_name, transform_operand;
   char transform;
   bool decimal_nonzero;      /* Length of a proved-nonempty scalar. */
+  size_t length_bytes_upper; /* Nonzero upper bound from known input bytes. */
   uint32_t middle_max_chars; /* Nonzero bound in executor characters. */
   /* Identical complete, total, side-effect-free multi-fragment expressions
    * at the same scalar state have identical output, even without facts. */
@@ -270,6 +274,12 @@ enum {
 bool shell_test_abstract_may_equal_literal(
     const shell_test_abstract_constraint_t *constraint, const char *bytes,
     size_t length) SHELL_NONNULL(1, 2);
+/* Sufficient proofs for abstract fields in pure test/[ grammar. Integer
+ * proofs currently cover scalar lengths with magnitude-preserving affixes. */
+bool shell_test_abstract_data_only(
+    const shell_test_abstract_constraint_t *constraint) SHELL_NONNULL(1);
+bool shell_test_abstract_integer(
+    const shell_test_abstract_constraint_t *constraint) SHELL_NONNULL(1);
 /* SAIR-only stable scalar lookups: repeated presence tests share a state. */
 unsigned shell_test_evaluate_stable_scalars(const shell_test_program_t *program,
                                             shell_test_lookup_t lookup,

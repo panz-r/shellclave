@@ -1089,9 +1089,18 @@ test_middle_shape_may_equal(const shell_test_abstract_constraint_t *c,
       return false;
     if (!shell_source_work_charge(middle.value_len))
       return true;
-    for (size_t i = 0; i < middle.value_len; ++i)
-      if (!shell_ascii_digit((unsigned char)middle.value[i]))
+    shell_test_number_t number = {0};
+    for (size_t i = 0; i < middle.value_len; ++i) {
+      unsigned char byte = (unsigned char)middle.value[i];
+      if (!shell_ascii_digit(byte))
         return false;
+      shell_test_number_byte(&number, byte);
+    }
+    /* Bash emits an intmax_t length. Exact input bytes additionally bound
+     * the number of characters, even without choosing an executor locale. */
+    if (number.invalid ||
+        (c->length_bytes_upper && number.magnitude > c->length_bytes_upper))
+      return false;
   }
   if (c->finite) {
     unsigned possible = test_selector_outcomes(c);
@@ -1116,6 +1125,7 @@ test_repeat_part_may_equal(const shell_test_abstract_constraint_t *c,
       .maybe_nonempty_states = r->maybe_nonempty_states,
       .surely_nonempty_states = r->surely_nonempty_states,
       .middle_max_chars = r->max_chars,
+      .length_bytes_upper = r->length_bytes_upper,
       .transform = r->transform,
       .decimal_nonzero =
           r->transform == 'L' && c->scalar_states == SHELL_TEST_SCALAR_NONEMPTY,
@@ -1200,6 +1210,92 @@ bool shell_test_abstract_may_equal_literal(
   shell_test_value_t literal = {
       .value = bytes, .value_length = length, .known = true};
   return test_constraint_may_equal(constraint, &literal);
+}
+
+/* Every operator in the shared test vocabulary is one ASCII byte, a
+ * two-byte dash word (or ==/!=), or a listed three-byte comparison.
+ * Excluding every such spelling proves that an abstract field cannot
+ * change a counted/grouped/recursive grammar. This is a necessary-value
+ * proof, not sampling: all possible values remain abstract. */
+bool shell_test_abstract_data_only(const shell_test_abstract_constraint_t *c) {
+  char word[2] = {'-', 0};
+  if (!shell_source_work_charge(256))
+    return false;
+  for (unsigned ch = 1; ch < 128; ++ch) {
+    word[1] = (char)ch;
+    if ((shell_test_static_roles(word + 1, 1) &&
+         shell_test_abstract_may_equal_literal(c, word + 1, 1)) ||
+        (shell_test_static_roles(word, 2) &&
+         shell_test_abstract_may_equal_literal(c, word, 2)))
+      return false;
+  }
+  static const char *const other_roles[] = {
+      "==", "!=",
+#define NUMERIC_ROLE(kind, spelling) spelling,
+      SHELL_NUMERIC_COMPARISONS(NUMERIC_ROLE)
+#undef NUMERIC_ROLE
+#define FILE_COMPARISON_ROLE(kind, name, ordinal, spelling) spelling,
+          SHELL_FILE_COMPARISONS(FILE_COMPARISON_ROLE)
+#undef FILE_COMPARISON_ROLE
+  };
+  for (size_t i = 0; i < sizeof(other_roles) / sizeof(*other_roles); ++i)
+    if (shell_test_abstract_may_equal_literal(c, other_roles[i],
+                                              strlen(other_roles[i])))
+      return false;
+  return !shell_source_work_exhausted();
+}
+
+/* A scalar length is a canonical, nonnegative Bash intmax_t. Optional
+ * literal leading whitespace, a sign, zero padding and trailing whitespace
+ * cannot increase its magnitude or introduce an argument error. Appending
+ * digits, nonzero leading digits, and concatenating lengths are deliberately
+ * excluded: the resulting decimal value could overflow. */
+static bool test_number_space(unsigned char c) {
+  return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
+typedef struct {
+  intmax_t low, high;
+  int sign; /* +/-1 for the underlying length, zero for concrete operands. */
+} test_integer_range_t;
+
+static bool test_length_range(const shell_test_abstract_constraint_t *c,
+                              test_integer_range_t *range) {
+  if (c->transform != 'L' || c->stable_word.value_len || !c->scalar_states ||
+      (c->scalar_states & SHELL_TEST_SCALAR_ABSENT))
+    return false;
+  if (!shell_source_work_charge((size_t)c->prefix.value_len +
+                                c->suffix.value_len))
+    return false;
+  size_t i = 0;
+  const char *prefix = c->prefix.value;
+  while (i < c->prefix.value_len && test_number_space((unsigned char)prefix[i]))
+    ++i;
+  int sign = 1;
+  if (i < c->prefix.value_len && (prefix[i] == '-' || prefix[i] == '+'))
+    sign = prefix[i++] == '-' ? -1 : 1;
+  for (; i < c->prefix.value_len; ++i)
+    if (prefix[i] != '0')
+      return false;
+  for (i = 0; i < c->suffix.value_len; ++i)
+    if (!test_number_space((unsigned char)c->suffix.value[i]))
+      return false;
+  intmax_t low =
+      (c->decimal_nonzero || c->scalar_states == SHELL_TEST_SCALAR_NONEMPTY)
+          ? 1
+          : 0;
+  intmax_t high =
+      (c->scalar_states == SHELL_TEST_SCALAR_EMPTY) ? 0 : INTMAX_MAX;
+  if (c->length_bytes_upper && (uintmax_t)high > c->length_bytes_upper)
+    high = (intmax_t)c->length_bytes_upper;
+  *range = sign > 0 ? (test_integer_range_t){low, high, sign}
+                    : (test_integer_range_t){-high, -low, sign};
+  return true;
+}
+
+bool shell_test_abstract_integer(const shell_test_abstract_constraint_t *c) {
+  test_integer_range_t range;
+  return test_length_range(c, &range);
 }
 
 static bool
@@ -1388,6 +1484,39 @@ test_equation_relation(const shell_test_abstract_constraint_t *a,
   return SHELL_TEST_TRUE | SHELL_TEST_FALSE;
 }
 
+/* Use interval order only for independently established valid integers.
+ * Two views of the same stable length with the same sign are correlated,
+ * even when their literal padding differs. No concrete witness is needed. */
+static unsigned test_numeric_range_relation(
+    shell_numeric_comparison_t comparison, const shell_test_value_t *a,
+    const shell_test_value_t *b, const shell_test_abstract_constraint_t *ca,
+    const shell_test_abstract_constraint_t *cb) {
+  test_integer_range_t ar = {a->integer, a->integer, 0};
+  test_integer_range_t br = {b->integer, b->integer, 0};
+  if ((!a->known && !test_length_range(ca, &ar)) ||
+      (!b->known && !test_length_range(cb, &br)))
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE | SHELL_TEST_ERROR_RESULT;
+  if (ar.sign && ar.sign == br.sign && test_constraint_same_scalar(ca, cb))
+    return shell_numeric_compare(comparison, 0, 0) ? SHELL_TEST_TRUE
+                                                   : SHELL_TEST_FALSE;
+  if (comparison == SHELL_NUMERIC_EQUAL ||
+      comparison == SHELL_NUMERIC_NOT_EQUAL) {
+    unsigned equal = ar.high < br.low || br.high < ar.low ? SHELL_TEST_FALSE
+                     : ar.low == ar.high && br.low == br.high
+                         ? SHELL_TEST_TRUE
+                         : SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+    return comparison == SHELL_NUMERIC_EQUAL
+               ? equal
+               : ((equal & SHELL_TEST_FALSE) << 1) |
+                     ((equal & SHELL_TEST_TRUE) >> 1);
+  }
+  /* Monotone ordered comparisons attain their extrema at opposite corners. */
+  bool first = shell_numeric_compare(comparison, ar.low, br.high);
+  bool last = shell_numeric_compare(comparison, ar.high, br.low);
+  return first == last ? (first ? SHELL_TEST_TRUE : SHELL_TEST_FALSE)
+                       : SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
     const shell_test_program_t *p, shell_test_lookup_t lookup, void *context,
     unsigned *results, uint64_t nonempty,
@@ -1524,15 +1653,20 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
         const shell_test_value_t *b = &p->words[n.right];
         if ((a->known && !a->number) || (b->known && !b->number))
           result = SHELL_TEST_ERROR_RESULT;
-        else if (!a->known || !b->known)
-          result = SHELL_TEST_FALSE | SHELL_TEST_TRUE | SHELL_TEST_ERROR_RESULT;
         else {
           shell_numeric_comparison_t comparison =
               (shell_numeric_comparison_t)(SHELL_NUMERIC_EQUAL + n.operation -
                                            TEST_NUMERIC_EQUAL);
-          result = shell_numeric_compare(comparison, a->integer, b->integer)
-                       ? SHELL_TEST_TRUE
-                       : SHELL_TEST_FALSE;
+          if (a->known && b->known)
+            result = shell_numeric_compare(comparison, a->integer, b->integer)
+                         ? SHELL_TEST_TRUE
+                         : SHELL_TEST_FALSE;
+          else if (constraints)
+            result = test_numeric_range_relation(
+                comparison, a, b, &constraints[n.left], &constraints[n.right]);
+          else
+            result =
+                SHELL_TEST_FALSE | SHELL_TEST_TRUE | SHELL_TEST_ERROR_RESULT;
         }
         break;
       }
@@ -1584,7 +1718,7 @@ static bool pure_scalar_data(const shell_test_value_t *word) {
 }
 
 static bool pure_scalar_program(const shell_test_program_t *program,
-                                uint64_t abstract, uint64_t finite_numeric) {
+                                uint64_t abstract, uint64_t numeric) {
   if (program->uncertain || program->proven_error)
     return false;
   uint64_t used = 0;
@@ -1626,7 +1760,7 @@ static bool pure_scalar_program(const shell_test_program_t *program,
         for (unsigned j = 0; j < 2; ++j) {
           uint64_t bit = UINT64_C(1) << operands[j];
           if (abstract & bit) {
-            if (!(finite_numeric & bit))
+            if (!(numeric & bit))
               return false;
             used |= bit;
           } else if (!pure_scalar_data(&program->words[operands[j]]))
@@ -1824,17 +1958,17 @@ unsigned shell_test_evaluate_abstract(
     void *context) {
   if (!abstract || (nonempty & ~abstract) || (abstract >> program->word_count))
     return SHELL_TEST_ERROR_RESULT;
-  /* Numeric operands need complete category projections. A nonnumeric
-   * output in any feasible category is still an argument error, never a
-   * false predicate. Only an independently established grammar can consume
-   * them. */
-  uint64_t finite_numeric = 0;
+  /* Numeric operands need either complete category projections or a
+   * proved integer range. A nonnumeric output in any feasible category
+   * is still an argument error, never a false predicate. */
+  uint64_t numeric = 0;
   for (unsigned w = 0; w < program->word_count; ++w) {
     uint64_t bit = UINT64_C(1) << w;
-    if ((abstract & bit) && shell_test_category_complete(&projections[w]))
-      finite_numeric |= bit;
+    if ((abstract & bit) && (shell_test_category_complete(&projections[w]) ||
+                             shell_test_abstract_integer(&constraints[w])))
+      numeric |= bit;
   }
-  if (!pure_scalar_program(program, abstract, finite_numeric))
+  if (!pure_scalar_program(program, abstract, numeric))
     return SHELL_TEST_ERROR_RESULT;
   return test_evaluate_correlated_states(program, nonempty, constraints,
                                          projections, lookup, context);
