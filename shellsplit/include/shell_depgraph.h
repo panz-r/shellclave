@@ -1772,8 +1772,11 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * conservatively allow extra non-ASCII bytes: matching and substring
  * character segmentation need not agree on malformed multibyte input.
  * Each automaton has at most 64 states. An optional joint product of up
- * to four symbolic/repetition languages examines at most 128 reached
- * subset tuples. Pairwise overlap need not imply a common input. Positive-
+ * to eight symbolic/repetition languages examines at most 128 reached
+ * subset tuples. For character-insensitive ASCII shortest trims, the
+ * product excludes inputs with a matching proper anchored prefix/suffix;
+ * for character-sensitive trims it retains the conservative full-match
+ * language. Pairwise overlap need not imply a common input. Positive-
  * width constant slices with a nonzero offset have a necessary upper
  * character-count bound for empty output (offset for a forward start,
  * offset minus one for a negative start). A product can impose such a

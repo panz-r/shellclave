@@ -22023,8 +22023,22 @@ static SHELL_NONNULL(1) uint64_t
   return dep_case_machine_close(m, next);
 }
 
+/* For character-insensitive ASCII patterns, a matching proper byte prefix
+ * (or suffix) implies a matching proper character prefix (or suffix):
+ * any leading/trailing star can be shortened up to the nearest required
+ * ASCII atom, which is a boundary in both admitted locale families. The
+ * all-star case also admits the empty boundary. Do NOT subtract earlier
+ * matches of a lifted character-sensitive pattern: its byte language is
+ * only an overapproximation. */
+typedef enum {
+  DEP_EMPTY_FULL_MATCH,
+  DEP_EMPTY_SHORTEST_PREFIX,
+  DEP_EMPTY_SHORTEST_SUFFIX
+} dep_empty_match_mode_t;
+
 static SHELL_NONNULL(1, 2) bool dep_empty_language_machine(
-    const dep_empty_input_t *input, dep_case_machine_t *m) {
+    const dep_empty_input_t *input, dep_case_machine_t *m,
+    dep_empty_match_mode_t *mode) {
   shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
   size_t count;
   if (input->pattern.value_len) {
@@ -22038,6 +22052,13 @@ static SHELL_NONNULL(1, 2) bool dep_empty_language_machine(
       atoms[i] = (shell_scalar_pattern_atom_t){
           .literal = (unsigned char)input->literal.value[i]};
   }
+  if (mode) {
+    *mode = DEP_EMPTY_FULL_MATCH;
+    if (input->pattern.value_len && !input->longest &&
+        !dep_pattern_character_sensitive(atoms, count))
+      *mode =
+          input->prefix ? DEP_EMPTY_SHORTEST_PREFIX : DEP_EMPTY_SHORTEST_SUFFIX;
+  }
   return dep_case_machine_add(m, atoms, count, true);
 }
 
@@ -22048,8 +22069,8 @@ static SHELL_NONNULL(1, 2) bool dep_empty_language_machine(
 static SHELL_NONNULL(1, 2) bool dep_empty_symbolic_disjoint(
     const dep_empty_input_t *a, const dep_empty_input_t *b) {
   dep_case_machine_t left = {0}, right = {0};
-  if (!dep_empty_language_machine(a, &left) ||
-      !dep_empty_language_machine(b, &right))
+  if (!dep_empty_language_machine(a, &left, NULL) ||
+      !dep_empty_language_machine(b, &right, NULL))
     return false;
   /* Collapse equal transition classes. OTHER remains separate because
    * only that class can take the high-byte continuation loops. */
@@ -22241,13 +22262,17 @@ static bool dep_empty_input_common(const dep_empty_input_t *inputs,
  * start node so an accepting cycle can never be mistaken for empty input.
  * A length constraint counts ASCII bytes and starts of high-byte runs;
  * this is a lower bound in both admitted locale families. The byte-lifted
- * machines can overapproximate actual shortest trims and UTF-8 matching.
- * Therefore an empty product, or an exhaustive finite ASCII inventory,
+ * machines can overapproximate character-sensitive shortest trims and UTF-8
+ * matching. Character-insensitive shortest trims additionally exclude
+ * earlier matches. Therefore an empty product, or a complete ASCII inventory,
  * is useful; an accepting path is NOT evidence that a trim can erase it. */
-#define DEP_EMPTY_PRODUCT_AXES 4u
+#define DEP_EMPTY_PRODUCT_AXES 8u
 
 typedef struct {
   uint64_t subset[DEP_EMPTY_PRODUCT_AXES];
+  /* For exact shortest suffix trims, the union of matches started at
+   * positions strictly after the beginning of the input. */
+  uint64_t proper_suffix[DEP_EMPTY_PRODUCT_AXES];
   unsigned char lower;
   bool other;
   bool accept;
@@ -22301,6 +22326,8 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
     return false;
   dep_case_machine_t machines[DEP_EMPTY_PRODUCT_AXES] = {0};
   bool repeated[DEP_EMPTY_PRODUCT_AXES];
+  dep_empty_match_mode_t modes[DEP_EMPTY_PRODUCT_AXES];
+  uint64_t starts[DEP_EMPTY_PRODUCT_AXES];
   size_t axes = 0, cap = SIZE_MAX;
   bool symbolic = false;
   for (size_t i = 0; i < count; ++i) {
@@ -22316,8 +22343,11 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
       return false;
     symbolic |= in->pattern.value_len != 0;
     repeated[axes] = in->repeated;
-    if (!dep_empty_language_machine(in, &machines[axes++]))
+    if (!dep_empty_language_machine(in, &machines[axes], &modes[axes]))
       return false;
+    starts[axes] =
+        dep_case_machine_close(&machines[axes], machines[axes].start);
+    ++axes;
   }
   if (cap > SHELL_TEST_INVERSE_BYTES)
     cap = SIZE_MAX;
@@ -22347,8 +22377,7 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
     product.classes[ch - 1] = (unsigned char)k;
   }
   for (size_t a = 0; a < axes; ++a)
-    product.states[0].subset[a] =
-        dep_case_machine_close(&machines[a], machines[a].start);
+    product.states[0].subset[a] = starts[a];
   product.used = 1;
   bool accepted = false;
   for (size_t i = 0; i < product.used; ++i) {
@@ -22366,23 +22395,41 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
       next.accept = true;
       size_t a = 0;
       for (; a < axes; ++a) {
-        next.subset[a] = dep_empty_language_step(
-            &machines[a], product.states[i].subset[a], ch, repeated[a]);
+        const dep_case_machine_t *m = &machines[a];
+        const dep_empty_product_state_t *old = &product.states[i];
+        /* A shortest prefix trim that has already matched a strict
+         * prefix cannot erase any extension of it. */
+        if (modes[a] == DEP_EMPTY_SHORTEST_PREFIX &&
+            (old->subset[a] & m->accept))
+          break;
+        next.subset[a] =
+            dep_empty_language_step(m, old->subset[a], ch, repeated[a]);
         if (!next.subset[a])
           break;
-        next.accept &= (next.subset[a] & machines[a].accept) != 0;
+        next.accept &= (next.subset[a] & m->accept) != 0;
+        if (modes[a] == DEP_EMPTY_SHORTEST_SUFFIX) {
+          /* Start a new suffix after this byte, and advance all previous
+           * proper suffix candidates. A match of ANY proper suffix rules
+           * out whole-input removal at this endpoint, but not extensions. */
+          next.proper_suffix[a] =
+              starts[a] |
+              dep_empty_language_step(m, old->proper_suffix[a], ch, false);
+          next.accept &= !(next.proper_suffix[a] & m->accept);
+        }
       }
       if (shell_source_work_exhausted())
         return false;
       if (a != axes)
         continue;
-      if (!shell_source_work_charge((product.used + 1u) * axes))
+      if (!shell_source_work_charge((product.used + 1u) * axes * 2u))
         return false;
       size_t k = 1;
       for (; k < product.used; ++k) {
         const dep_empty_product_state_t *old = &product.states[k];
         if (old->lower == next.lower && old->other == next.other &&
-            !memcmp(old->subset, next.subset, axes * sizeof(uint64_t)))
+            !memcmp(old->subset, next.subset, axes * sizeof(uint64_t)) &&
+            !memcmp(old->proper_suffix, next.proper_suffix,
+                    axes * sizeof(uint64_t)))
           break;
       }
       if (k == product.used) {
