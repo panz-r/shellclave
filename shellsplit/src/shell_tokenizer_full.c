@@ -2205,6 +2205,9 @@ static void lexical_pending_function_declarator(shell_tokenizer_state_t *state,
   state->lexical_case_data_end = close + 1;
 }
 
+static SHELL_NONNULL(1, 3) bool control_pending_function_declarator(
+    const char *input, size_t length, const shell_token_t *token);
+
 /* The raw scanner preserves diagnostic lexical tokens. This small forward
  * state machine preserves reserved-word, assignment and declaration roles,
  * so literal braces never trigger a scan of preceding source. Prefix words
@@ -2574,16 +2577,25 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
   }
   /* A shorthand declarator requires a word in the function-name role. */
   if (at_command && !assignment_word && !coproc_pending &&
-      state->lexical_case_phase == LEXICAL_CASE_NONE &&
-      control_token_starts_function_definition(token, state->input,
-                                               state->length)) {
-    size_t body = shell_source_function_body_start(state->input, state->length,
-                                                   token->position, false);
-    if (body < state->length) {
-      state->lexical_case_phase = LEXICAL_PENDING_FUNCTION_BODY;
-      state->lexical_case_data_end = body;
-    } else if (frame_cases) {
-      lexical_pending_function_declarator(state, token->position, false);
+      state->lexical_case_phase == LEXICAL_CASE_NONE) {
+    if (control_token_starts_function_definition(token, state->input,
+                                                 state->length)) {
+      size_t body = shell_source_function_body_start(
+          state->input, state->length, token->position, false);
+      if (body < state->length) {
+        state->lexical_case_phase = LEXICAL_PENDING_FUNCTION_BODY;
+        state->lexical_case_data_end = body;
+      } else if (frame_cases) {
+        lexical_pending_function_declarator(state, token->position, false);
+      }
+    } else if (frame_cases && control_pending_function_declarator(
+                                  state->input, state->length, token)) {
+      /* The grammar already recognizes this shorthand declarator prefix.
+       * Its opening '(' is not a subshell, even before ')' is received.
+       * Keyword-form functions can omit () and have a subshell body; do
+       * not apply this recovery to that ambiguous prefix. */
+      state->lexical_case_phase = LEXICAL_PENDING_FUNCTION_DECLARATOR;
+      state->lexical_case_data_end = state->length;
     }
   }
   bool declaration = assignment_open && !assignment_word &&

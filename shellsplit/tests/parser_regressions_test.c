@@ -129,6 +129,87 @@ static bool received_case_pattern_group_context(void) {
 /* The complete-source grammar already identifies these as repairable
  * shorthand declarators. Their received opening punctuation must carry the
  * same enclosing group as the completed empty pair, not a new subshell. */
+static bool received_function_declarator_group_context(void) {
+  static const struct {
+    const char *prefix, *suffix;
+    size_t depth;
+    uint8_t kinds;
+  } contexts[] = {
+      {"", "", 0, SHELL_GROUP_NONE},
+      {"echo pre; ", "", 0, SHELL_GROUP_NONE},
+      {"{ ", "; }", 1, SHELL_GROUP_BRACE},
+      {"( ", " )", 1, SHELL_GROUP_SUBSHELL},
+      {"if :; then ", "; fi", 1, SHELL_GROUP_IF},
+      {"case x in x) ", ";; esac", 1, SHELL_GROUP_CASE},
+  };
+  static const char *const names[] = {"f",    "f ",   "'f'",   "f\"oo\"",
+                                      "a[;]", "${x}", "a\\\nb"};
+  static const struct {
+    const char *received, *repair;
+  } tails[] = {
+      {"(", ""}, {"( ", ""}, {"(\\\n", ""}, {"( \\\n\t", ""}, {"(\\", "\n"}};
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  unsigned failures = 0;
+  for (size_t c = 0; c < sizeof(contexts) / sizeof(*contexts); ++c) {
+    for (size_t f = 0; f < sizeof(names) / sizeof(*names); ++f) {
+      for (size_t t = 0; t < sizeof(tails) / sizeof(*tails); ++t) {
+        char source[256];
+        size_t open = strlen(contexts[c].prefix) + strlen(names[f]);
+        for (unsigned complete = 0; complete <= 1; ++complete) {
+          int n = snprintf(
+              source, sizeof(source), "%s%s%s%s%s%s", contexts[c].prefix,
+              names[f], tails[t].received, complete ? tails[t].repair : "",
+              complete ? ") { :; }" : "", complete ? contexts[c].suffix : "");
+          CHECK(n > 0 && (size_t)n < sizeof(source));
+          shell_tokenizer_state_t state;
+          shell_token_t token;
+          CHECK(shell_tokenizer_init(&state, source, (size_t)n, NULL));
+          bool found = false, correct = true;
+          while (shell_tokenizer_next(&state, &token)) {
+            if (token.position != open)
+              continue;
+            found = true;
+            correct &= token.type == SHELL_TOKEN_GROUP_START &&
+                       token.group_depth == contexts[c].depth &&
+                       token.group_kinds == contexts[c].kinds;
+          }
+          if (!found || !correct || state.heredoc_error) {
+            fprintf(stderr, "function declarator context (%u): %s\n", complete,
+                    source);
+            ++failures;
+          }
+          shell_parse_result_t result;
+          shell_error_t status =
+              shell_parse_fast(source, (size_t)n, &strict, &result);
+          CHECK(status == (complete ? SHELL_OK : SHELL_EPARSE));
+        }
+      }
+    }
+  }
+  /* A keyword-form function may have a subshell body without (). The
+   * incomplete '(' is ambiguous and must retain that existing framing. */
+  static const char *const controls[] = {"function f(", "function f( : )",
+                                         "echo f(", "f(a", "f(\n"};
+  for (size_t i = 0; i < sizeof(controls) / sizeof(*controls); ++i) {
+    const char *source = controls[i];
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+    bool found = false;
+    while (shell_tokenizer_next(&state, &token)) {
+      if (token.type == SHELL_TOKEN_GROUP_START) {
+        CHECK(token.group_depth == 1 &&
+              token.group_kinds == SHELL_GROUP_SUBSHELL);
+        found = true;
+      }
+    }
+    CHECK(found && !state.heredoc_error);
+  }
+  CHECK(failures == 0);
+  return true;
+}
+
 static bool malformed_compound_redirect(void) {
   static const char source[] = "{ :; } > <x y";
   CHECK(shell_parse_draft(source, sizeof(source) - 1, NULL, &draft) ==
@@ -16574,6 +16655,8 @@ int main(void) {
       {"round18 operand nested process", round18_operand_nested_process},
       {"round18 operand nested quoted", round18_operand_nested_quoted},
       {"round18 operand nested parameter", round18_operand_nested_parameter},
+      {"received function declarator group context",
+       received_function_declarator_group_context},
       {"received case pattern group context",
        received_case_pattern_group_context},
       {"round18 operand selector pipe", round18_operand_selector_pipe},
