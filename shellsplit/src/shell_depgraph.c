@@ -21996,6 +21996,63 @@ static bool dep_partial_parse_fragment(const dep_token_t *word,
          dep_loop_scalar_name_allowed(parameter->name, parameter->name_length);
 }
 
+/* Recognize repeated reads of the same stable value. Equal parameter
+ * spellings have equal results in the admitted total scalar grammar;
+ * also allow the two ordinary spellings $X and ${X}. All gaps must be
+ * literal in the already admitted quote/case context. This is a proof
+ * descriptor, not a second expansion evaluator. */
+static SHELL_NONNULL(1, 3, 4) bool dep_partial_repeat_template(
+    const dep_token_t *word, bool quoted, shell_test_repeat_t *repeat,
+    dep_loop_parameter_t *parameter) {
+  *repeat = (shell_test_repeat_t){0};
+  if (word->len > SHELL_TEST_REPEAT_SOURCE_BYTES)
+    return false;
+  size_t begin = quoted ? 1 : 0, end = word->len - begin, cursor = begin;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  shell_dep_scalar_literal_t first = {0};
+  while (shell_source_next_word_fragment(word->start, word->len, &scan,
+                                         &fragment)) {
+    dep_loop_parameter_t p;
+    if (repeat->count == SHELL_TEST_REPEAT_LIMIT ||
+        fragment.quote != (quoted ? '"' : 0) || fragment.start < cursor ||
+        fragment.after > end ||
+        !dep_partial_gap(word->start + cursor, fragment.start - cursor,
+                         quoted) ||
+        !dep_partial_parse_fragment(word, &fragment, &p))
+      return false;
+    shell_dep_scalar_literal_t spelling = {
+        word->start + fragment.start,
+        (uint32_t)(fragment.after - fragment.start)};
+    if (!repeat->count) {
+      *parameter = p;
+      first = spelling;
+    } else {
+      bool direct =
+          !p.op && !parameter->op &&
+          dep_scalar_literal_equal(
+              (shell_dep_scalar_literal_t){p.name, (uint32_t)p.name_length},
+              (shell_dep_scalar_literal_t){parameter->name,
+                                           (uint32_t)parameter->name_length},
+              true);
+      if (!direct && !dep_scalar_literal_equal(first, spelling, true))
+        return false;
+      repeat->gap_bytes += (uint16_t)(fragment.start - cursor);
+    }
+    repeat->starts[repeat->count] = (uint16_t)fragment.start;
+    repeat->ends[repeat->count++] = (uint16_t)fragment.after;
+    cursor = fragment.after;
+  }
+  if (repeat->count < 2 || scan.position != word->len ||
+      !dep_partial_gap(word->start + cursor, end - cursor, quoted))
+    return false;
+  repeat->source = word->start;
+  repeat->input_identity = !parameter->op || parameter->op == '-' ||
+                           parameter->op == 'D' ||
+                           dep_partial_identity_transform(parameter);
+  return !shell_source_work_exhausted();
+}
+
 /* A composition has one field in a complete double quote, or in a case
  * selector (which never splits/globs). Each contribution must independently
  * be total over the supplied domain. The exterior literal affixes and an
@@ -22077,6 +22134,26 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
   constraint->middle_nonempty = nonempty;
   constraint->stable_word =
       (shell_dep_scalar_literal_t){word->start, word->len};
+  shell_test_repeat_t repeat;
+  dep_loop_parameter_t parameter;
+  if (relational && states &&
+      dep_partial_repeat_template(word, quoted, &repeat, &parameter)) {
+    shell_test_abstract_constraint_t part = {0};
+    if (dep_partial_parameter(
+            parameter, variables,
+            (shell_dep_scalar_literal_t){word->start + repeat.starts[0],
+                                         repeat.ends[0] - repeat.starts[0]},
+            &part) != SHELL_DEP_SCALAR_EXACT) {
+      constraint->repeat = repeat;
+      constraint->inverse = part.inverse;
+      constraint->inverse_fact = part.inverse_fact;
+      if (repeat.input_identity) {
+        const dep_loop_variable_t *var = dep_for_find_bound_variable(
+            variables, parameter.name, parameter.name_length);
+        constraint->inverse_fact = var ? var->exclusion : NULL;
+      }
+    }
+  }
   return nonempty || constraint->prefix.value_len ||
                  constraint->suffix.value_len
              ? SHELL_DEP_SCALAR_NONEMPTY
@@ -29254,8 +29331,13 @@ static void dep_discover_empty_transform(const dep_token_t *word,
                                        &fragment) ||
       fragment.start != begin || fragment.quote != (quoted ? '"' : 0))
     return;
-  if (shell_source_next_word_fragment(word->start, word->len, &scan, &extra) ||
-      fragment.after != end || !dep_partial_parse_fragment(word, &fragment, &p))
+  if (shell_source_next_word_fragment(word->start, word->len, &scan, &extra)) {
+    shell_test_repeat_t repeat;
+    if (!dep_partial_repeat_template(word, quoted, &repeat, &p) ||
+        repeat.gap_bytes || repeat.ends[repeat.count - 1] != end)
+      return;
+  } else if (fragment.after != end ||
+             !dep_partial_parse_fragment(word, &fragment, &p))
     return;
   if (p.name_length != discovery->key->name_len ||
       !shell_source_work_charge(p.name_length) ||
@@ -29315,10 +29397,18 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
       fragment.after > end)
     return;
   dep_loop_parameter_t parameter;
+  shell_test_repeat_t repeat = {0};
   size_t last = fragment.after;
-  if (shell_source_next_word_fragment(word, length, &scan, &extra) ||
-      !dep_for_parse_parameter_expansion(
-          word + fragment.start, fragment.after - fragment.start, &parameter))
+  if (shell_source_next_word_fragment(word, length, &scan, &extra)) {
+    if (length > SHELL_TEST_REPEAT_SOURCE_BYTES)
+      return;
+    dep_token_t token = {word, (uint32_t)length};
+    if (!dep_partial_repeat_template(&token, quoted, &repeat, &parameter))
+      return;
+    last = repeat.ends[repeat.count - 1];
+  } else if (!dep_for_parse_parameter_expansion(word + fragment.start,
+                                                fragment.after - fragment.start,
+                                                &parameter))
     return;
   if (parameter.name_length != discovery->key->name_len ||
       !shell_source_work_charge(parameter.name_length) ||
@@ -29334,6 +29424,8 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
     return;
   literal.value += prefix;
   literal.value_len -= (uint32_t)(prefix + suffix);
+  if (repeat.count && !shell_test_repeat_middle(&repeat, &literal))
+    return;
   if (!parameter.op || parameter.op == '-' || parameter.op == 'D' ||
       dep_partial_identity_transform(&parameter)) {
     dep_discover_add_literal(discovery, literal, !backed);

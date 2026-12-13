@@ -837,6 +837,32 @@ static bool test_inverse_may_equal(const shell_test_abstract_constraint_t *c,
   return shell_source_work_exhausted();
 }
 
+/* A repeated middle has length n*m + sum(gaps). Thus its only possible
+ * repeated contribution has a uniquely determined byte length. Compare
+ * each occurrence and each intervening gap; no UTF-8 character arithmetic
+ * is needed. Failure under a work limit is not a disjointness proof. */
+bool shell_test_repeat_middle(const shell_test_repeat_t *repeat,
+                              shell_dep_scalar_literal_t *middle) {
+  size_t length = middle->value_len;
+  if (length < repeat->gap_bytes ||
+      (length - repeat->gap_bytes) % repeat->count)
+    return false;
+  size_t width = (length - repeat->gap_bytes) / repeat->count;
+  size_t at = width;
+  for (unsigned i = 1; i < repeat->count; ++i) {
+    size_t gap = repeat->starts[i] - repeat->ends[i - 1];
+    if (!test_span_equal(repeat->source + repeat->ends[i - 1],
+                         middle->value + at, gap))
+      return false;
+    at += gap;
+    if (!test_span_equal(middle->value, middle->value + at, width))
+      return false;
+    at += width;
+  }
+  middle->value_len = (uint32_t)width;
+  return !shell_source_work_exhausted();
+}
+
 /* A literal can equal a composed value only if its affixes match, and its
  * middle is in the operand's abstract domain. In a default expression the
  * fallback is an additional possible middle, not an excluded value. */
@@ -902,7 +928,20 @@ static SHELL_NONNULL(1, 2) bool test_constraint_may_equal(
             test_literal_equal(middle, c->alternate)) ||
            ((possible & SHELL_TEST_FALSE) && !middle.value_len);
   }
-  if (c->inverse.mode && !test_inverse_may_equal(c, middle))
+  if (c->repeat.count) {
+    shell_dep_scalar_literal_t part = middle;
+    if (!shell_test_repeat_middle(&c->repeat, &part))
+      return shell_source_work_exhausted();
+    /* The original transform's exclusions apply to ONE contribution,
+     * never to the full repeated string. A default is an identity only
+     * on the nonempty category; absent/empty are separately projected. */
+    if (c->inverse.mode && !test_inverse_may_equal(c, part))
+      return false;
+    if (c->repeat.input_identity &&
+        c->scalar_states == SHELL_TEST_SCALAR_NONEMPTY &&
+        (!part.value_len || test_inverse_input_excluded(c->inverse_fact, part)))
+      return shell_source_work_exhausted();
+  } else if (c->inverse.mode && !test_inverse_may_equal(c, middle))
     return false;
   if (c->alternate.value && test_literal_equal(middle, c->alternate))
     return true;

@@ -6515,6 +6515,300 @@ bool literal_transform_preimages() {
   return true;
 }
 
+/* Correlate repeated total scalar reads in a single word, not independent
+ * unknown strings. Validate every exact alternative and the infinite residual
+ * domain, then remove each required exclusion from the retained facts. */
+bool repeated_scalar_preimages(arena &workspace) {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity], single;
+  if (!workspace.limits(4096, single))
+    return false;
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  size_t count = 0;
+  auto parse = [&](const std::string &script,
+                   const shell_dep_entry_scalar_t *entry = nullptr) {
+    return shell_dep_graph_parse_abstract_entry_auto_partition(
+        script.data(), script.size(), "/workspace", caps, entry, entry ? 1 : 0,
+        "X", 1, cases.data(), &count);
+  };
+  auto predicate = [](const std::string &p) {
+    return "if " + p + "; then cat p/yes; else cat p/no; fi";
+  };
+  auto guard = [](const std::string &body) {
+    return "if test -v X; then " + body + "; else cat p/absent; fi";
+  };
+  auto path = [](const shell_dep_graph_t &g, const char *branch) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + branch};
+  };
+  struct fixture {
+    std::string script;
+    std::vector<std::string> values;
+    const char *absent;
+    bool empty_matches;
+  };
+  const fixture fixtures[] = {
+      {predicate(R"SAIR(test "${X-}:${X-}" = 'a:b')SAIR"), {}, "no", false},
+      {predicate(R"SAIR(test "p/${X-}:${X-}/s" = 'p/a:b/s')SAIR"),
+       {},
+       "no",
+       false},
+      {predicate(R"SAIR(test "${X-}:${X-}" = 'a-a')SAIR"), {}, "no", false},
+      {predicate(R"SAIR(test "${X-}:${X-}" = 'a:a')SAIR"), {"a"}, "no", false},
+      {predicate(R"SAIR(test "${X-}${X-}${X-}" = aaa)SAIR"),
+       {"a"},
+       "no",
+       false},
+      {predicate(R"SAIR(test "${X-a}${X-a}" = aa)SAIR"), {"a"}, "yes", false},
+      {predicate(R"SAIR(test "${X:-a}${X:-a}" = aa)SAIR"), {"a"}, "yes", true},
+      {guard(predicate(R"SAIR(test "$X:$X" = 'a:a')SAIR")),
+       {"a"},
+       "absent",
+       false},
+      {guard(predicate(R"SAIR(test "$X:${X}" = 'a:a')SAIR")),
+       {"a"},
+       "absent",
+       false},
+      {guard(predicate(R"SAIR(test "${X#a}:${X#a}" = 'b:b')SAIR")),
+       {"b", "ab"},
+       "absent",
+       false},
+      {guard(predicate(R"SAIR(test "${X/a/b}:${X/a/b}" = 'b:b')SAIR")),
+       {"b", "a"},
+       "absent",
+       false},
+      {guard(predicate(R"SAIR(test "${X//aa/b}${X//aa/b}" = bb)SAIR")),
+       {"b", "aa"},
+       "absent",
+       false},
+      {guard(predicate(R"SAIR(test "${X:0:2}:${X:0:2}" = 'a:a')SAIR")),
+       {"a"},
+       "absent",
+       false},
+      {guard(predicate(R"SAIR(test "${X:0:2}:${X:0:2}" = 'a:b')SAIR")),
+       {},
+       "absent",
+       false},
+      {R"SAIR(case ${X-}${X-} in aa|bb) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"a", "b"},
+       "no",
+       false},
+      {guard(
+           R"SAIR(case "${X#a}${X#a}" in [ab][ab]) cat p/yes;; *) cat p/no;; esac)SAIR"),
+       {"aa", "b", "ab"},
+       "absent",
+       false},
+      {guard(predicate(R"SAIR(test -z "${X#a}${X#a}")SAIR")),
+       {"a"},
+       "absent",
+       true},
+      {guard(predicate(R"SAIR(test "${X/a/}${X/a/}" = '')SAIR")),
+       {"a"},
+       "absent",
+       true},
+      {guard(
+           R"SAIR(case "${X#a}${X#a}" in '') cat p/yes;; *) cat p/no;; esac)SAIR"),
+       {"a"},
+       "absent",
+       true},
+      {predicate(R"SAIR(test "${X-}${X-}" = abc)SAIR"), {}, "no", false},
+      {guard(predicate(R"SAIR(test "${#X}:${#X}" = '1:2')SAIR")),
+       {},
+       "absent",
+       false},
+      {R"SAIR(case ${X-}/${X-} in a/b) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {},
+       "no",
+       false},
+  };
+  for (const auto &f : fixtures) {
+    if (parse(f.script) != SHELL_DEP_OK || count != f.values.size() + 3 ||
+        !path(cases[0].graph, f.absent) ||
+        !path(cases[1].graph, f.empty_matches ? "yes" : "no") ||
+        !path(cases[count - 1].graph, "no"))
+      return fail("repeated scalar preimage partition", f.script);
+    if (cases[0].facts[0].kind != SHELL_DEP_SCALAR_EXACT ||
+        cases[0].facts[0].value || cases[0].facts[0].value_len ||
+        cases[1].facts[0].kind != SHELL_DEP_SCALAR_EXACT ||
+        !cases[1].facts[0].value || cases[1].facts[0].value_len)
+      return fail("repeated scalar absent/empty categories", f.script);
+    auto matches = [](shell_dep_scalar_literal_t actual,
+                      const std::string &expected) {
+      return actual.value && actual.value_len == expected.size() &&
+             std::string(actual.value, actual.value_len) == expected;
+    };
+    for (size_t j = 0; j < f.values.size(); ++j) {
+      const auto &fact = cases[j + 2].facts[0];
+      if (fact.kind != SHELL_DEP_SCALAR_EXACT ||
+          !matches({fact.value, fact.value_len}, f.values[j]) ||
+          !path(cases[j + 2].graph, "yes"))
+        return fail("repeated scalar exact preimage", f.script);
+    }
+    auto &residual = cases[count - 1].facts[0];
+    if (f.values.empty()) {
+      if (residual.kind != SHELL_DEP_SCALAR_NONEMPTY)
+        return fail("repeated scalar impossible output", f.script);
+      continue;
+    }
+    if (residual.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+        residual.additional_exclusion_count + 1 != f.values.size() ||
+        !matches({residual.value, residual.value_len}, f.values[0]))
+      return fail("repeated scalar residual exclusion", f.script);
+    for (size_t j = 1; j < f.values.size(); ++j)
+      if (!matches(residual.additional_exclusions[j - 1], f.values[j]))
+        return fail("repeated scalar additional exclusion", f.script);
+    auto saved = residual;
+    for (size_t remove = 0; remove < f.values.size(); ++remove) {
+      residual = {};
+      residual.name = saved.name;
+      residual.name_len = saved.name_len;
+      residual.kind = SHELL_DEP_SCALAR_NONEMPTY;
+      for (size_t j = 0; j < f.values.size(); ++j) {
+        if (j == remove)
+          continue;
+        auto value =
+            j ? saved.additional_exclusions[j - 1]
+              : shell_dep_scalar_literal_t{saved.value, saved.value_len};
+        if (residual.kind == SHELL_DEP_SCALAR_NONEMPTY) {
+          residual.kind = SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
+          residual.value = value.value;
+          residual.value_len = value.value_len;
+        } else
+          residual
+              .additional_exclusions[residual.additional_exclusion_count++] =
+              value;
+      }
+      if (shell_dep_graph_validate(&cases[count - 1].graph).valid)
+        return fail("repeated scalar residual weakened", f.script);
+    }
+    residual = saved;
+  }
+  /* A shape contradiction can be proved without entry partitioning. */
+  shell_dep_graph_t graph{};
+  const std::string impossible = fixtures[0].script;
+  if (shell_dep_graph_parse_with_abstract_predicates(
+          impossible.data(), impossible.size(), "/workspace", &single, nullptr,
+          0, &graph) != SHELL_DEP_OK ||
+      !path(graph, "no"))
+    return fail("repeated scalar unknown input", impossible);
+  const std::string ambiguous = fixtures[3].script;
+  shell_dep_entry_analysis_t analysis;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          ambiguous.data(), ambiguous.size(), "/workspace", &single, nullptr, 0,
+          &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operation_count ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("repeated scalar source fallback", ambiguous);
+  /* Different scalars or transformations cannot be treated as repeated
+   * reads of the same stable contribution. Infinite inverses remain unknown. */
+  const std::string rejected[] = {
+      predicate(R"SAIR(test "${X-}:${Y-}" = 'a:b')SAIR"),
+      predicate(R"SAIR(test "${X-a}:${X-b}" = 'a:b')SAIR"),
+      guard(predicate(R"SAIR(test "${X#a}:${X#b}" = 'a:b')SAIR")),
+      guard(predicate(R"SAIR(test "${X:0:2}:${X:0:2}" = 'ab:ab')SAIR")),
+      guard(predicate(R"SAIR(test -z "${X//a/}${X//a/}")SAIR")),
+      predicate(R"SAIR(test "$X:$X" = 'a:a')SAIR"),
+  };
+  for (const auto &script : rejected) {
+    if (parse(script) != SHELL_DEP_EUNMODELED || count)
+      return fail("unsupported repeated scalar inverse", script);
+    for (const auto &item : cases)
+      if (item.graph.node_count || item.graph.sair_operation_count)
+        return fail("partial repeated scalar partition", script);
+  }
+  std::string word;
+  for (unsigned i = 0; i < 16; ++i)
+    word += "${X-}";
+  auto bounded = predicate("test \"" + word + "\" = " + std::string(16, 'a'));
+  if (parse(bounded) != SHELL_DEP_OK || count != 4 ||
+      !path(cases[2].graph, "yes") || !path(cases[3].graph, "no"))
+    return fail("16 repeated reads boundary", bounded);
+  word += "${X-}";
+  bounded = predicate("test \"" + word + "\" = " + std::string(17, 'a'));
+  if (parse(bounded) != SHELL_DEP_EUNMODELED || count)
+    return fail("17 repeated reads boundary", bounded);
+  /* Discovery hints are optional refinements, not an exhaustive list of
+   * all possible values. Unreachable comparisons and exhaustive pattern
+   * unions need not fail when discovery fills the exclusion inventory. */
+  const std::string unreachable =
+      R"SAIR(if false; then if test "${X-}" = a; then :; fi; if test "${X-}" = b; then :; fi; if test "${X-}" = c; then :; fi; if test "${X-}" = d; then :; fi; if test "${X-}" = e; then :; fi; fi; cat p/yes)SAIR";
+  const std::string covering =
+      R"SAIR(case "${X-}" in a|b|c|d|e|*) cat p/yes;; esac)SAIR";
+  for (const auto &script : {unreachable, covering}) {
+    if (parse(script) != SHELL_DEP_OK || count != 7)
+      return fail("optional hint capacity", script);
+    for (size_t j = 0; j < count; ++j)
+      if (!path(cases[j].graph, "yes"))
+        return fail("optional hint residual coverage", script);
+    const auto &fact = cases[count - 1].facts[0];
+    if (fact.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+        fact.additional_exclusion_count != 3 ||
+        std::string(fact.value, fact.value_len) != "a" ||
+        std::string(fact.additional_exclusions[2].value,
+                    fact.additional_exclusions[2].value_len) != "d")
+      return fail("optional hint residual inventory", script);
+  }
+  /* Existing exclusions use capacity too. The residual must retain the
+   * caller's original exclusion and every retained new split. */
+  const shell_dep_entry_scalar_t supplied = {
+      "X", "z", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  if (shell_dep_graph_parse_abstract_entry_auto_partition(
+          covering.data(), covering.size(), "/workspace", caps, &supplied, 1,
+          "X", 1, cases.data(), &count) != SHELL_DEP_OK ||
+      count != 4)
+    return fail("optional hint capacity with existing exclusion", covering);
+  for (size_t j = 0; j < count; ++j)
+    if (!path(cases[j].graph, "yes"))
+      return fail("optional hint supplied residual coverage", covering);
+  const auto &fact = cases[count - 1].facts[0];
+  if (fact.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+      fact.additional_exclusion_count != 3 ||
+      std::string(fact.value, fact.value_len) != "z")
+    return fail("optional hint lost original exclusion", covering);
+  /* Omitting a hint is safe only when the residual analysis still proves
+   * the trace. Here X=e and other residual inputs take different arms. */
+  const std::string ambiguous_case =
+      R"SAIR(case "${X-}" in a|b|c|d|e) cat p/yes;; *) cat p/no;; esac)SAIR";
+  if (parse(ambiguous_case) != SHELL_DEP_EUNMODELED || count)
+    return fail("optional hint omitted reachable alternative", ambiguous_case);
+  for (const auto &item : cases)
+    if (item.graph.node_count || item.graph.sair_operation_count)
+      return fail("partial optional hint partition", ambiguous_case);
+
+  /* More hints than available slots can occur in an unreachable guard.
+   * Keeping only bounded hints remains exhaustive: omitted inputs belong
+   * to the residual. Conversely five reached equality decisions must fail. */
+  std::string decisions;
+  for (char c = 'a'; c <= 'e'; ++c)
+    decisions += "if test \"${X-}\" = " + std::string(1, c) + "; then :; fi; ";
+  std::string dead = "if false; then " + decisions + "fi; cat p/no";
+  if (parse(dead) != SHELL_DEP_OK || count != capacity)
+    return fail("optional unreachable hints overflow", dead);
+  for (size_t i = 0; i < count; ++i)
+    if (!path(cases[i].graph, "no"))
+      return fail("optional hint residual coverage", dead);
+  shell_dep_entry_scalar_t excluded = {"X",
+                                       "a",
+                                       1,
+                                       1,
+                                       SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES,
+                                       3,
+                                       {{"b", 1}, {"c", 1}, {"d", 1}}};
+  if (parse(dead, &excluded) != SHELL_DEP_OK || count != 1 ||
+      !path(cases[0].graph, "no") ||
+      cases[0].facts[0].additional_exclusion_count != 3)
+    return fail("existing exclusions fill hint domain", dead);
+  if (parse(decisions) != SHELL_DEP_EUNMODELED || count)
+    return fail("omitted reached hint remains unproved", decisions);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -6551,7 +6845,7 @@ int main() {
       !quoted_case_patterns(workspace) ||
       !literal_brackets_and_encoded_selectors(workspace) ||
       !synthesized_entry_partitions() || !synthesized_pair_partitions() ||
-      !literal_transform_preimages() ||
+      !literal_transform_preimages() || !repeated_scalar_preimages(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
