@@ -8869,6 +8869,22 @@ TEST(validation_nested_async_input_fd) {
   pass_count++;
 }
 
+TEST(validation_unowned_literal_operand_alias) {
+  shell_dep_graph_t g;
+  ASSERT(parse("cat /dev/null", &g) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  int file = find_file_doc(&g, "/dev/null");
+  ASSERT(file >= 0 && g.node_count < SHELL_DEP_MAX_NODES);
+  g.nodes[g.node_count++] = g.nodes[file];
+  ASSERT(!shell_dep_graph_validate(&g).valid);
+  g.node_count--;
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  /* ARG and FILE_TEST can legitimately share one source spelling. */
+  ASSERT(parse("test -e /dev/null", &g) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  pass_count++;
+}
+
 /* --- COMPLEX COMMANDS --- */
 
 TEST(graph_dump_contract) {
@@ -22943,6 +22959,7 @@ int main(int argc, char **argv) {
   RUN(validation_direct_capture_producer_fd);
   RUN(validation_nested_inherited_fd_identity);
   RUN(validation_nested_async_input_fd);
+  RUN(validation_unowned_literal_operand_alias);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
