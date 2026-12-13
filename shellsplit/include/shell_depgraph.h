@@ -1778,6 +1778,12 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * This proof admits at most four distinct nonempty inputs of at most 65
  * bytes each, plus the empty input category. Larger or infinite preimages
  * give no such proof. Literal affixes may surround the transformed value.
+ * Up to 16 identical total parameter fragments (or equivalent direct reads)
+ * within a 4096-byte word may be compared as repetitions of one stable byte
+ * sequence with literal gaps. A comparison can derive a unique repeated
+ * contribution or exclude the literal if no such contribution exists.
+ * Input exclusions and transform inverses apply to that contribution, not
+ * to the entire repeated composition.
  * Partial operands are restricted to the
  * final command of a sequential guard. Longer recursive expressions admit
  * complete finite domains with non-operator output bytes, preserving
@@ -1971,7 +1977,9 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * discover the preimages of an admitted literal trim, single-match literal
  * replacement (including anchored and deleting forms), nondeleting global
  * literal replacement, or a zero-offset bounded slice shorter than its
- * width.
+ * width. Repeated stable parameter reads with literal gaps can first invert
+ * the repetition to obtain the unique contribution, then use the same
+ * input inverse. Gap-free repetitions can also supply empty-output hints.
  * Only complete preimage inventories of at most
  * four distinct nonempty inputs of at most 65 bytes each are used as hints;
  * the empty category is already separate. Discovered input values may be

@@ -182,6 +182,22 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
                                   shell_test_preimages_t *out)
     SHELL_NONNULL(1, 2, 4);
 
+/* Repeated stable parameter fragments, with the original literal gaps
+ * between them. The template describes only the middle (exterior affixes
+ * are retained separately). Source and offsets borrow the admitted word. */
+enum { SHELL_TEST_REPEAT_LIMIT = 16, SHELL_TEST_REPEAT_SOURCE_BYTES = 4096 };
+typedef struct {
+  const char *source;
+  uint16_t starts[SHELL_TEST_REPEAT_LIMIT];
+  uint16_t ends[SHELL_TEST_REPEAT_LIMIT];
+  uint16_t gap_bytes;
+  uint8_t count;
+  bool input_identity; /* Identity on nonempty input, not on all states. */
+} shell_test_repeat_t;
+bool shell_test_repeat_middle(const shell_test_repeat_t *repeat,
+                              shell_dep_scalar_literal_t *middle)
+    SHELL_NONNULL(1, 2);
+
 typedef struct {
   const void *identity; /* Same current scalar, not just the same fact kind. */
   shell_dep_scalar_literal_t prefix, suffix;
@@ -189,6 +205,7 @@ typedef struct {
   /* Input exclusions are not output exclusions for a nonidentity transform. */
   shell_test_literal_inverse_t inverse;
   const shell_dep_entry_scalar_t *inverse_fact;
+  shell_test_repeat_t repeat;
   /* A default may select this literal rather than the excluded scalar.
    * For finite selectors the middle is either empty or this literal. */
   shell_dep_scalar_literal_t alternate;
