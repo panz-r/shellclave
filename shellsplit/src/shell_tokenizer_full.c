@@ -2148,14 +2148,16 @@ static bool lexical_case_data(shell_tokenizer_state_t *state) {
       state->lexical_operand_end = 0;
       return false;
     }
-    if (boundary == SHELL_SOURCE_CASE_ARM_BODY) {
+    if (boundary == SHELL_SOURCE_CASE_ARM_BODY ||
+        boundary == SHELL_SOURCE_CASE_ARM_INCOMPLETE) {
+      /* The received pattern is already in a case-word role, even before
+       * its closing ')' arrives. Keep its punctuation and reserved-looking
+       * words from inventing command groups in the public lexical stream. */
       state->lexical_case_phase = LEXICAL_CASE_PATTERN;
       state->lexical_case_data_end = arm.end;
     } else {
-      /* Diagnostic structured tokenization falls back to the ordinary stream
-       * when the case grammar is incomplete. Resume the same forward lexical
-       * roles here so an enclosing group closer after malformed case source
-       * remains structural rather than becoming an argv word. */
+      /* Resume ordinary forward lexical roles after definitively malformed
+       * case syntax, so an enclosing group closer remains structural. */
       state->lexical_case_phase = LEXICAL_CASE_NONE;
       state->lexical_case_data_end = 0;
     }
