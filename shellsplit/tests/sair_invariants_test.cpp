@@ -6322,6 +6322,199 @@ bool synthesized_pair_partitions() {
   return true;
 }
 
+/* Discover complete literal preimages, not only values copied from the
+ * comparison. All nonempty matches are retained as exact alternatives;
+ * the infinite residual is proved using exclusions on the INPUT scalar. */
+bool literal_transform_preimages() {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  size_t count = 0;
+  auto parse = [&](const std::string &script,
+                   const shell_dep_limits_t *limits) {
+    return shell_dep_graph_parse_abstract_entry_auto_partition(
+        script.data(), script.size(), "/workspace", limits, nullptr, 0, "X", 1,
+        cases.data(), &count);
+  };
+  auto guard = [](const std::string &predicate) {
+    return "if test -v X; then if " + predicate +
+           "; then cat p/yes; else cat p/no; fi; else cat p/absent; fi";
+  };
+  auto path = [](const shell_dep_graph_t &g, const char *branch) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + branch};
+  };
+  struct fixture {
+    std::string script;
+    std::vector<std::string> values;
+    bool empty_matches;
+  };
+  const fixture fixtures[] = {
+      {guard(R"SAIR(test "${X#pre}" = tail)SAIR"), {"tail", "pretail"}, false},
+      {guard(R"SAIR(test "${X%%end}" = tail)SAIR"), {"tail", "tailend"}, false},
+      {guard(R"SAIR(test "${X/a/b}" = b)SAIR"), {"b", "a"}, false},
+      {guard(R"SAIR(test "${X/#a/b}" = bc)SAIR"), {"bc", "ac"}, false},
+      {guard(R"SAIR(test "${X/%a/b}" = cb)SAIR"), {"cb", "ca"}, false},
+      {guard(R"SAIR(test "${X/a/}" = b)SAIR"), {"b", "ab", "ba"}, false},
+      {guard(R"SAIR(test "${X//a/b}" = bb)SAIR"),
+       {"bb", "ab", "ba", "aa"},
+       false},
+      {R"SAIR(if test -v X; then case ${X#p} in [ab]) cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR",
+       {"a", "pa", "b", "pb"},
+       false},
+      {guard(R"SAIR(test "p/${X#a}/s" = 'p//s')SAIR"), {"a"}, true},
+      {guard(R"SAIR(test "${X/a/b}" = ab)SAIR"), {}, false},
+      /* Candidate at offset 1 would have an earlier match. A real first
+       * match at offset 0 can leave a second occurrence unchanged. */
+      {guard(R"SAIR(test "${X/aa/b}" = ba)SAIR"), {"ba", "aaa"}, false},
+      /* The unchanged branch cannot leave a prefix that must be removed. */
+      {guard(R"SAIR(test "${X#a}" = a)SAIR"), {"aa"}, false},
+      {guard(R"SAIR(test "${X//a/b}" = a)SAIR"), {}, false},
+      {guard(R"SAIR(test "p/${X/#a/b}/s" = 'p/bc/s')SAIR"),
+       {"bc", "ac"},
+       false},
+      /* Global replacements may contract, expand, or preserve byte width.
+       * The inverse must replay the original nonoverlapping match order. */
+      {guard(R"SAIR(test "${X//aa/b}" = b)SAIR"), {"b", "aa"}, false},
+      {guard(R"SAIR(test "${X//a/bc}" = bc)SAIR"), {"bc", "a"}, false},
+      {guard(R"SAIR(test "${X//ab/cd}" = cdcd)SAIR"),
+       {"cdcd", "cdab", "abcd", "abab"},
+       false},
+      {guard(R"SAIR(test "${X//aa/b}" = ba)SAIR"), {"ba", "aaa"}, false},
+      {guard(R"SAIR(test "${X//ab/ba}" = ba)SAIR"), {"ba", "ab"}, false},
+      {guard(R"SAIR(test "${X//a/}" = a)SAIR"), {}, false},
+      {guard(R"SAIR(test "${X//a/bb}" = a)SAIR"), {}, false},
+      {guard(R"SAIR(test "${X//a/b}" = bbba)SAIR"), {}, false},
+      {guard(R"SAIR(test "${X//a/ab}" = ab)SAIR"), {"a"}, false},
+      /* A short ASCII prefix slice fixes the entire input; a nonempty
+       * negative-offset slice cannot produce a shorter ASCII value. */
+      {guard(R"SAIR(test "${X:0:2}" = a)SAIR"), {"a"}, false},
+      {guard(R"SAIR(test "${X: -2}" = a)SAIR"), {}, false},
+      {guard(R"SAIR(test "${X: -3:2}" = a)SAIR"), {}, false},
+      {R"SAIR(if test -v X; then case "${X:0:2}" in [ab]) cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR",
+       {"a", "b"},
+       false},
+      {R"SAIR(if test -v X; then case "${X//aa/b}" in [bc]) cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR",
+       {"b", "aa", "c"},
+       false},
+      {guard(R"SAIR(test "p/${X:0:3}/s" = 'p/ab/s')SAIR"), {"ab"}, false},
+  };
+  auto retained = [&](size_t i, const shell_dep_scalar_literal_t &literal,
+                      const std::string &expected) {
+    auto at = reinterpret_cast<uintptr_t>(literal.value);
+    auto begin = reinterpret_cast<uintptr_t>(caps[i].workspace);
+    return literal.value_len == expected.size() && literal.value &&
+           at >= begin && at - begin <= caps[i].workspace_size &&
+           literal.value_len <= caps[i].workspace_size - (at - begin) &&
+           std::string(literal.value, literal.value_len) == expected;
+  };
+  for (const auto &f : fixtures) {
+    if (parse(f.script, caps) != SHELL_DEP_OK || count != f.values.size() + 3 ||
+        !path(cases[0].graph, "absent") ||
+        !path(cases[1].graph, f.empty_matches ? "yes" : "no"))
+      return fail("literal transform preimage partition", f.script);
+    if (cases[0].facts[0].kind != SHELL_DEP_SCALAR_EXACT ||
+        cases[0].facts[0].value || cases[0].facts[0].value_len ||
+        cases[1].facts[0].kind != SHELL_DEP_SCALAR_EXACT ||
+        !cases[1].facts[0].value || cases[1].facts[0].value_len)
+      return fail("literal transform absent/empty categories", f.script);
+    for (size_t j = 0; j < f.values.size(); ++j) {
+      const auto &fact = cases[j + 2].facts[0];
+      if (fact.kind != SHELL_DEP_SCALAR_EXACT ||
+          !retained(j + 2, {fact.value, fact.value_len}, f.values[j]) ||
+          !path(cases[j + 2].graph, "yes"))
+        return fail("literal transform exact preimage", f.script);
+    }
+    auto &residual = cases[count - 1].facts[0];
+    if (!path(cases[count - 1].graph, "no"))
+      return fail("literal transform infinite residual", f.script);
+    if (f.values.empty()) {
+      if (residual.kind != SHELL_DEP_SCALAR_NONEMPTY)
+        return fail("impossible transformed literal residual", f.script);
+      continue;
+    }
+    if (residual.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+        residual.additional_exclusion_count + 1 != f.values.size() ||
+        !retained(count - 1, {residual.value, residual.value_len}, f.values[0]))
+      return fail("literal transform exclusion inventory", f.script);
+    for (size_t j = 1; j < f.values.size(); ++j)
+      if (!retained(count - 1, residual.additional_exclusions[j - 1],
+                    f.values[j]))
+        return fail("literal transform exclusion lifetime", f.script);
+    /* Remove each necessary exclusion separately. Keeping a well-formed
+     * but weaker entry fact must invalidate the formerly selected arm. */
+    auto saved = residual;
+    for (size_t remove = 0; remove < f.values.size(); ++remove) {
+      residual = {};
+      residual.name = saved.name;
+      residual.name_len = saved.name_len;
+      residual.kind = SHELL_DEP_SCALAR_NONEMPTY;
+      for (size_t j = 0; j < f.values.size(); ++j) {
+        if (j == remove)
+          continue;
+        auto value =
+            j ? saved.additional_exclusions[j - 1]
+              : shell_dep_scalar_literal_t{saved.value, saved.value_len};
+        if (residual.kind == SHELL_DEP_SCALAR_NONEMPTY) {
+          residual.kind = SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
+          residual.value = value.value;
+          residual.value_len = value.value_len;
+        } else
+          residual
+              .additional_exclusions[residual.additional_exclusion_count++] =
+              value;
+      }
+      if (shell_dep_graph_validate(&cases[count - 1].graph).valid)
+        return fail("literal transform residual weakened", f.script);
+    }
+    residual = saved;
+  }
+  /* Infinite or oversized preimages are not truncated to four witnesses. */
+  const std::string rejected[] = {
+      guard(R"SAIR(test "${X//a/}" = b)SAIR"),
+      guard(R"SAIR(test "${X//aa/b}" = bbb)SAIR"),
+      guard(R"SAIR(test "${X//ab/cd}" = cdcdcd)SAIR"),
+      guard(R"SAIR(test "${X//ab/}" = b)SAIR"),
+      guard(R"SAIR(test "${X:0:2}" = ab)SAIR"),
+      guard(R"SAIR(test "${X: -2}" = ab)SAIR"),
+      guard(R"SAIR(test "${X: -3:2}" = ab)SAIR"),
+      guard(R"SAIR(test "${X: -2}" = '')SAIR"),
+      guard(R"SAIR(test "${X:0:2}" = $'\xc3\xa9')SAIR"),
+      guard(R"SAIR(test "${X//a/b}" = bbb)SAIR"),
+      guard(R"SAIR(test "${X/a/}" = bbbb)SAIR"),
+      guard(R"SAIR(test "${X#a*}" = b)SAIR"),
+      R"SAIR(if test "${X/a/b}" = b; then cat p/yes; else cat p/no; fi)SAIR",
+  };
+  for (const auto &script : rejected) {
+    if (parse(script, caps) != SHELL_DEP_EUNMODELED || count)
+      return fail("unsupported literal transform preimage", script);
+    for (const auto &item : cases)
+      if (item.graph.node_count || item.graph.sair_operation_count)
+        return fail("partial literal transform partition", script);
+  }
+  auto bounded = guard("test \"${X#a}\" = " + std::string(64, 'b'));
+  if (parse(bounded, caps) != SHELL_DEP_OK || count != 5 ||
+      !path(cases[count - 1].graph, "no"))
+    return fail("65-byte preimage bound", bounded);
+  bounded = guard("test \"${X#a}\" = " + std::string(65, 'b'));
+  if (parse(bounded, caps) != SHELL_DEP_EUNMODELED || count)
+    return fail("66-byte preimage rejected", bounded);
+  bounded = guard("test \"${X//aa/b}\" = b" + std::string(63, 'z'));
+  if (parse(bounded, caps) != SHELL_DEP_OK || count != 5 ||
+      !path(cases[count - 1].graph, "no"))
+    return fail("65-byte global preimage bound", bounded);
+  bounded = guard("test \"${X//aa/b}\" = b" + std::string(64, 'z'));
+  if (parse(bounded, caps) != SHELL_DEP_EUNMODELED || count)
+    return fail("66-byte global preimage rejected", bounded);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -6358,6 +6551,7 @@ int main() {
       !quoted_case_patterns(workspace) ||
       !literal_brackets_and_encoded_selectors(workspace) ||
       !synthesized_entry_partitions() || !synthesized_pair_partitions() ||
+      !literal_transform_preimages() ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {

@@ -586,6 +586,257 @@ test_constraint_nonempty_middle(const shell_test_abstract_constraint_t *c) {
          (c->scalar_states && !(c->scalar_states & ~c->surely_nonempty_states));
 }
 
+/* ASCII literal removal/replacement cannot erase any non-ASCII byte.
+ * Thus an ASCII target has only ASCII preimages, even in UTF-8. Work and
+ * capacity failures return false (no proof), never a truncated inventory. */
+static bool test_preimage_add(shell_test_preimages_t *out, const char *bytes,
+                              size_t length) {
+  if (!length) {
+    out->empty = true;
+    return true;
+  }
+  if (length > SHELL_TEST_INVERSE_BYTES)
+    return false;
+  for (size_t i = 0; i < out->count; ++i)
+    if (out->lengths[i] == length &&
+        test_span_equal(out->bytes[i], bytes, length))
+      return true;
+  if (out->count == SHELL_DEP_SCALAR_MAX_EXCLUSIONS ||
+      !shell_source_work_charge(length))
+    return false;
+  memcpy(out->bytes[out->count], bytes, length);
+  out->lengths[out->count++] = (uint32_t)length;
+  return true;
+}
+
+/* Find the match selected by the admitted single literal operation. The
+ * inverse candidate is ASCII and has bounded length. */
+static size_t test_inverse_match(const shell_test_literal_inverse_t *inverse,
+                                 const char *bytes, size_t length) {
+  size_t width = inverse->pattern.value_len;
+  if (width > length)
+    return SIZE_MAX;
+  size_t last = length - width;
+  size_t at = inverse->mode == SHELL_TEST_INVERSE_SUFFIX ? last : 0;
+  if (inverse->mode == SHELL_TEST_INVERSE_PREFIX)
+    last = 0;
+  for (; at <= last; ++at) {
+    if (!shell_source_work_charge(width + 1u))
+      return SIZE_MAX;
+    if (!memcmp(bytes + at, inverse->pattern.value, width))
+      return at;
+  }
+  return SIZE_MAX;
+}
+
+/* A global nondeleting literal substitution maps each input segment either
+ * to one unchanged byte or to the complete replacement. Enumerate both
+ * possibilities, then replay greedy nonoverlapping matching on the candidate.
+ * Replay is necessary: a reconstructed match can start across segment
+ * boundaries, before the match guessed during inversion. All candidates and
+ * output are ASCII. No resource failure can masquerade as an empty preimage. */
+static bool
+test_global_forward_equal(const shell_test_literal_inverse_t *inverse,
+                          const char *input, size_t input_length,
+                          const char *target, size_t length) {
+  size_t at = 0, out = 0;
+  size_t p = inverse->pattern.value_len, r = inverse->replacement.value_len;
+  while (at < input_length) {
+    if (!shell_source_work_charge(p + 1u))
+      return false;
+    bool match = p <= input_length - at &&
+                 !memcmp(input + at, inverse->pattern.value, p);
+    size_t n = match ? r : 1;
+    const char *part = match ? inverse->replacement.value : input + at;
+    if (n > length - out || !test_span_equal(part, target + out, n))
+      return false;
+    out += n;
+    at += match ? p : 1;
+  }
+  return out == length;
+}
+
+typedef struct {
+  const shell_test_literal_inverse_t *inverse;
+  const char *target;
+  size_t length;
+  shell_test_preimages_t *out;
+  char input[SHELL_TEST_INVERSE_BYTES];
+  unsigned visits;
+} test_global_inverse_t;
+
+static bool test_global_inverse_walk(test_global_inverse_t *search, size_t at,
+                                     size_t used) {
+  /* Each descent consumes >=1 output byte. The independent visit cap
+   * bounds ambiguous segmentations even with a very large source budget. */
+  if (++search->visits > 4096 || !shell_source_work_charge(1))
+    return false;
+  if (at == search->length) {
+    if (test_global_forward_equal(search->inverse, search->input, used,
+                                  search->target, search->length) &&
+        !test_preimage_add(search->out, search->input, used))
+      return false;
+    return !shell_source_work_exhausted();
+  }
+  if (used == sizeof(search->input))
+    return false;
+  search->input[used] = search->target[at];
+  if (!test_global_inverse_walk(search, at + 1, used + 1))
+    return false;
+  size_t p = search->inverse->pattern.value_len;
+  size_t r = search->inverse->replacement.value_len;
+  if (r <= search->length - at &&
+      test_span_equal(search->inverse->replacement.value, search->target + at,
+                      r)) {
+    if (p > sizeof(search->input) - used || !shell_source_work_charge(p))
+      return false;
+    memcpy(search->input + used, search->inverse->pattern.value, p);
+    if (!test_global_inverse_walk(search, at + r, used + p))
+      return false;
+  }
+  return !shell_source_work_exhausted();
+}
+
+bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
+                                  const char *target, size_t length,
+                                  shell_test_preimages_t *out) {
+  *out = (shell_test_preimages_t){0};
+  size_t pattern = inverse->pattern.value_len;
+  size_t replacement = inverse->replacement.value_len;
+  if (!inverse->mode || length > SHELL_TEST_INVERSE_BYTES ||
+      pattern > SHELL_TEST_INVERSE_BYTES ||
+      replacement > SHELL_TEST_INVERSE_BYTES ||
+      !shell_source_work_charge(length + pattern + replacement + 1u))
+    return false;
+  for (size_t i = 0; i < length; ++i)
+    if (!(unsigned char)target[i] || (unsigned char)target[i] >= 128)
+      return false;
+  if (inverse->mode == SHELL_TEST_INVERSE_PREFIX_SLICE) {
+    /* An ASCII prefix shorter than its positive character limit must be
+     * the entire original scalar. At the limit an arbitrary tail is possible.
+     */
+    if (length == inverse->width)
+      return false;
+    return (length > inverse->width ||
+            test_preimage_add(out, target, length)) &&
+           !shell_source_work_exhausted();
+  }
+  if (inverse->mode == SHELL_TEST_INVERSE_TAIL_SLICE) {
+    /* A negative offset either starts out of range (empty), or leaves a
+     * fixed number of characters. A matching nonempty output of that width
+     * can have an arbitrary preceding input, so it has no finite inverse. */
+    return length && length != inverse->width;
+  }
+  if (!pattern)
+    return false;
+  if (test_literal_equal(inverse->pattern, inverse->replacement))
+    return test_preimage_add(out, target, length) &&
+           !shell_source_work_exhausted();
+  char bytes[SHELL_TEST_INVERSE_BYTES];
+  if (inverse->mode == SHELL_TEST_INVERSE_GLOBAL) {
+    if (pattern == 1) {
+      /* Every occurrence of this byte is consumed, including for deletion.
+       * If replacement contains it, it can of course reappear in output. */
+      if ((!replacement || !memchr(inverse->replacement.value,
+                                   inverse->pattern.value[0], replacement)) &&
+          memchr(target, inverse->pattern.value[0], length))
+        return true;
+    }
+    if (!replacement)
+      return false; /* A possible output has arbitrarily many erased inputs. */
+    if (pattern == 1 && replacement == 1) {
+      /* Preserve the small byte-to-byte fast path and its existing hint
+       * ordering. The impossibility check above precedes the capacity cap. */
+      size_t positions[2], n = 0;
+      for (size_t i = 0; i < length; ++i)
+        if (target[i] == inverse->replacement.value[0]) {
+          if (n == sizeof(positions) / sizeof(positions[0]))
+            return false;
+          positions[n++] = i;
+        }
+      for (unsigned mask = 0; mask < (1u << n); ++mask) {
+        if (!shell_source_work_charge(length + 1u))
+          return false;
+        memcpy(bytes, target, length);
+        for (size_t j = 0; j < n; ++j)
+          if (mask & (1u << j))
+            bytes[positions[j]] = inverse->pattern.value[0];
+        if (!test_preimage_add(out, bytes, length))
+          return false;
+      }
+      return !shell_source_work_exhausted();
+    }
+    test_global_inverse_t search = {
+        .inverse = inverse, .target = target, .length = length, .out = out};
+    return test_global_inverse_walk(&search, 0, 0);
+  }
+  if (inverse->mode != SHELL_TEST_INVERSE_FIRST &&
+      inverse->mode != SHELL_TEST_INVERSE_PREFIX &&
+      inverse->mode != SHELL_TEST_INVERSE_SUFFIX)
+    return false;
+  /* No match means the input was already the target. Otherwise replace
+   * one occurrence of the output replacement by the original pattern.
+   * For deletion, every byte boundary is a potential insertion point.
+   * Filter candidates using the original first/anchored match rule. */
+  if (test_inverse_match(inverse, target, length) == SIZE_MAX &&
+      !test_preimage_add(out, target, length))
+    return false;
+  if (replacement <= length) {
+    size_t last = length - replacement;
+    size_t at = inverse->mode == SHELL_TEST_INVERSE_SUFFIX ? last : 0;
+    if (inverse->mode == SHELL_TEST_INVERSE_PREFIX)
+      last = 0;
+    for (; at <= last; ++at) {
+      if (!shell_source_work_charge(replacement + 1u))
+        return false;
+      if (replacement &&
+          memcmp(target + at, inverse->replacement.value, replacement))
+        continue;
+      size_t size = length - replacement + pattern;
+      if (size > sizeof(bytes) || !shell_source_work_charge(size + 1u))
+        return false;
+      memcpy(bytes, target, at);
+      memcpy(bytes + at, inverse->pattern.value, pattern);
+      memcpy(bytes + at + pattern, target + at + replacement,
+             length - at - replacement);
+      if (test_inverse_match(inverse, bytes, size) == at &&
+          !test_preimage_add(out, bytes, size))
+        return false;
+    }
+  }
+  return !shell_source_work_exhausted();
+}
+
+static bool test_inverse_input_excluded(const shell_dep_entry_scalar_t *fact,
+                                        shell_dep_scalar_literal_t input) {
+  if (!fact)
+    return false;
+  if (test_literal_equal(
+          input, (shell_dep_scalar_literal_t){fact->value, fact->value_len}))
+    return true;
+  for (size_t i = 0; i < fact->additional_exclusion_count; ++i)
+    if (test_literal_equal(input, fact->additional_exclusions[i]))
+      return true;
+  return false;
+}
+
+static bool test_inverse_may_equal(const shell_test_abstract_constraint_t *c,
+                                   shell_dep_scalar_literal_t target) {
+  shell_test_preimages_t inputs;
+  if (!shell_test_literal_preimages(&c->inverse, target.value, target.value_len,
+                                    &inputs))
+    return true;
+  if (inputs.empty && (c->scalar_states & SHELL_TEST_SCALAR_EMPTY))
+    return true;
+  if (c->scalar_states & SHELL_TEST_SCALAR_NONEMPTY)
+    for (size_t i = 0; i < inputs.count; ++i)
+      if (!test_inverse_input_excluded(
+              c->inverse_fact,
+              (shell_dep_scalar_literal_t){inputs.bytes[i], inputs.lengths[i]}))
+        return true;
+  return shell_source_work_exhausted();
+}
+
 /* A literal can equal a composed value only if its affixes match, and its
  * middle is in the operand's abstract domain. In a default expression the
  * fallback is an additional possible middle, not an excluded value. */
@@ -651,6 +902,8 @@ static SHELL_NONNULL(1, 2) bool test_constraint_may_equal(
             test_literal_equal(middle, c->alternate)) ||
            ((possible & SHELL_TEST_FALSE) && !middle.value_len);
   }
+  if (c->inverse.mode && !test_inverse_may_equal(c, middle))
+    return false;
   if (c->alternate.value && test_literal_equal(middle, c->alternate))
     return true;
   if (c->exclusions) {

@@ -1767,6 +1767,17 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * bytes or assume presence when the fact is
  * missing. Finite selectors compare all feasible pairs, correlating choices
  * for the same scalar. A default fallback is included in exclusion proofs.
+ * For a single literal trim, first or anchored literal replacement (including
+ * deletion), or a nondeleting global literal replacement, bounded ASCII
+ * output preimages can be excluded using the input scalar facts. Global
+ * inversion rechecks nonoverlapping match order and has a 4096-visit cap.
+ * A global one-byte deletion can exclude outputs containing that byte.
+ * A positive-width zero-offset slice has an exact ASCII input preimage
+ * when the output is shorter than its width; a negative-offset slice
+ * excludes nonempty ASCII literals of a different resulting width.
+ * This proof admits at most four distinct nonempty inputs of at most 65
+ * bytes each, plus the empty input category. Larger or infinite preimages
+ * give no such proof. Literal affixes may surround the transformed value.
  * Partial operands are restricted to the
  * final command of a sequential guard. Longer recursive expressions admit
  * complete finite domains with non-operator output bytes, preserving
@@ -1956,6 +1967,15 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * recursive pure test templates. Unary string predicates, comparisons with
  * an empty string, and empty literal case patterns can discover the full-match
  * literal of a literal trim or single-match deleting replacement as a hint.
+ * A bounded ASCII equality or finite literal case pattern can additionally
+ * discover the preimages of an admitted literal trim, single-match literal
+ * replacement (including anchored and deleting forms), nondeleting global
+ * literal replacement, or a zero-offset bounded slice shorter than its
+ * width.
+ * Only complete preimage inventories of at most
+ * four distinct nonempty inputs of at most 65 bytes each are used as hints;
+ * the empty category is already separate. Discovered input values may be
+ * synthesized and use the same arena lifetime as decoded hints below.
  * Star-free case patterns with small positive bracket sets and literal
  * affixes may also supply their complete finite literal products (at most
  * SHELL_DEP_SCALAR_MAX_EXCLUSIONS). Larger products, negated sets and
