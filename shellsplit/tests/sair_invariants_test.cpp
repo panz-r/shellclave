@@ -413,11 +413,16 @@ bool next_boundaries(arena &workspace) {
   if (!generated(numeric_transfer, workspace, true))
     return false;
 
+  // These previously rejected local bindings now have a locale-invariant
+  // length, identity slice and literal trim. Keep them as positive checks.
+  for (const char *source : {"for x in $'\\xff'; do cat \"${#x}\"; done",
+                             "for x in $'\\xff'; do cat \"${x:0}\"; done",
+                             "for x in $'\\xff'; do cat \"${x#a}\"; done"})
+    if (!expect_status(source, limits, SHELL_DEP_OK, 1))
+      return false;
+
   const char *rejected[] = {
       "for x in a; do cat \"${#unknown}\"; done",
-      "for x in $'\\xff'; do cat \"${#x}\"; done",
-      "for x in $'\\xff'; do cat \"${x:0}\"; done",
-      "for x in $'\\xff'; do cat \"${x#a}\"; done",
       "for x in a; do cat \"${x:01}\"; done",
       "for x in a; do cat \"${x:1:01}\"; done",
       "for x in a; do cat \"${x:4294967296}\"; done",
@@ -6416,6 +6421,33 @@ bool literal_transform_preimages() {
        {"b", "aa", "c"},
        false},
       {guard(R"SAIR(test "p/${X:0:3}/s" = 'p/ab/s')SAIR"), {"ab"}, false},
+      /* ASCII transforms preserve non-ASCII bytes, not character counts.
+       * In particular deleting a can join two malformed UTF-8 fragments. */
+      {guard(R"SAIR(test "${X#a}" = 'é')SAIR"), {"é", "aé"}, false},
+      {guard(R"SAIR(test "${X%a}" = 'é')SAIR"), {"é", "éa"}, false},
+      {guard(R"SAIR(test "${X/a/}" = 'é')SAIR"),
+       {"é", "aé",
+        "\xc3"
+        "a"
+        "\xa9",
+        "éa"},
+       false},
+      {guard(R"SAIR(test "${X/a/b}" = 'bé')SAIR"), {"bé", "aé"}, false},
+      {guard(R"SAIR(test "${X/#a/b}" = 'bé')SAIR"), {"bé", "aé"}, false},
+      {guard(R"SAIR(test "${X/%a/b}" = 'éb')SAIR"), {"éb", "éa"}, false},
+      {guard(R"SAIR(test "${X//aa/b}" = 'bé')SAIR"), {"bé", "aaé"}, false},
+      {guard(R"SAIR(test "${X//a/}" = 'aé')SAIR"), {}, false},
+      {guard(R"SAIR(test "${X:0:3}" = 'é')SAIR"), {"é"}, false},
+      {guard(R"SAIR(test "${X:0:1}" = 'aé')SAIR"), {}, false},
+      {guard(R"SAIR(test "${X: -3}" = 'é')SAIR"), {}, false},
+      {guard(R"SAIR(test "${X: -1}" = 'aé')SAIR"), {}, false},
+      {guard(R"SAIR(test "${X:0:2}" = $'\xc3')SAIR"), {"\xc3"}, false},
+      {guard(R"SAIR(test "p/${X#a}:${X#a}/s" = 'p/é:é/s')SAIR"),
+       {"é", "aé"},
+       false},
+      {R"SAIR(if test -v X; then case "${X%a}" in 'é') cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR",
+       {"é", "éa"},
+       false},
   };
   auto retained = [&](size_t i, const shell_dep_scalar_literal_t &literal,
                       const std::string &expected) {
@@ -6498,6 +6530,9 @@ bool literal_transform_preimages() {
       guard(R"SAIR(test "${X: -3:2}" = ab)SAIR"),
       guard(R"SAIR(test "${X: -2}" = '')SAIR"),
       guard(R"SAIR(test "${X:0:2}" = $'\xc3\xa9')SAIR"),
+      guard(R"SAIR(test "${X: -1}" = 'é')SAIR"),
+      guard(R"SAIR(test "${X/a/}" = 'éé')SAIR"),
+      guard(R"SAIR(test "${X//a/}" = 'é')SAIR"),
       guard(R"SAIR(test "${X//a/b}" = bbb)SAIR"),
       guard(R"SAIR(test "${X/a/}" = bbbb)SAIR"),
       guard(R"SAIR(test "${X#a*}" = b)SAIR"),
@@ -7335,8 +7370,10 @@ bool abstract_integer_and_data_domains(arena &workspace) {
         abstract_value = true;
       }
     }
-    if (!abstract_value)
-      return fail("missing abstract value", source);
+    /* A single malformed byte now has an exact length in both locale
+     * families. Do not require the weaker abstract result for that case. */
+    if (abstract_value == (f.facts == &exact_bad))
+      return fail("incorrect length precision", source);
   }
   /* A known byte count does not choose between C and UTF-8 character counts. */
   const fixture negative[] = {
@@ -7522,8 +7559,9 @@ bool relational_length_orders(arena &workspace) {
         abstract_value = true;
       }
     }
-    if (!abstract_value)
-      return fail("missing abstract length", source);
+    /* Isolated non-ASCII bytes cannot reduce the character count. */
+    if (abstract_value == (f.facts == &malformed))
+      return fail("incorrect length-order precision", source);
     unsigned zreads = 0;
     for (uint32_t e = 0; e < graph.edge_count; ++e) {
       const auto &edge = graph.edges[e];
@@ -7620,6 +7658,158 @@ bool relational_length_orders(arena &workspace) {
   return true;
 }
 
+/* Exact ENV bytes do not necessarily establish character boundaries. Use
+ * only locale-invariant trims, replacements and anchored slices, and verify
+ * the actual retained assignment and composition (not just branch truth). */
+bool locale_independent_entry_transforms(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph{};
+  shell_dep_entry_scalar_t fact = {"X", nullptr, 1, 0, SHELL_DEP_SCALAR_EXACT,
+                                   0,   {}};
+  auto parse = [&](const std::string &source, const std::string &input) {
+    fact.value = input.data();
+    fact.value_len = static_cast<uint32_t>(input.size());
+    return shell_dep_graph_parse_with_entry_scalars(
+        source.data(), source.size(), "/workspace", &limits, &fact, 1, &graph);
+  };
+  struct fixture {
+    std::string input, expansion, expected;
+  };
+  const fixture positive[] = {
+      {"aéz", "${X#a}", "éz"},
+      {"aéz", "${X%z}", "aé"},
+      {"aéz", "${X##a*}", ""},
+      {"aéz", "${X%%*z}", ""},
+      {"aéabéz", "${X##a*b*}", ""},
+      {"aéabéz", "${X#[ab]*b}", "éz"},
+      {"aéabéz", "${X%[ab]*z}", "aéa"},
+      {"aéaz", "${X/a/b}", "béaz"},
+      {"aéaz", "${X//a/b}", "bébz"},
+      {"aéaz", "${X/#a/b}", "béaz"},
+      {"aéaz", "${X/%z/b}", "aéab"},
+      {"\xc3"
+       "a"
+       "\xa9",
+       "${X/a/}", "é"},
+      {"aéz", "${X:0}", "aéz"},
+      {"aéz", "${X:0:1}", "a"},
+      {"aéz", "${X:1}", "éz"},
+      {"aéz", "${X: -1}", "z"},
+      {"aéz", "${X:0:-1}", "aé"},
+      {"aéz", "${X:1:-1}", "é"},
+      {"aéz", "${X:1:100}", "éz"},
+      {"aéz", "${X:100}", ""},
+      {"aéz", "${X:4}", ""},
+      {"aéz", "${X: -100:-1}", ""},
+      {"aéz", "${X: -1:-1}", ""},
+      {"é", "${X:0:2}", "é"},
+      {"\xc3"
+       "a"
+       "\x80"
+       "b",
+       "${#X}", "4"},
+      {"\xc3"
+       "a"
+       "\x80"
+       "b",
+       "${X:1:2}",
+       "a"
+       "\x80"},
+      {"\xc3", "${#X}", "1"},
+      {"é" + std::string(64, 'a'), "${X//a/b}", "é" + std::string(64, 'b')},
+  };
+  for (const auto &f : positive) {
+    const std::string word = "\"" + f.expansion + "\"";
+    const std::string source = "for Z in " + word + "; do :; done";
+    if (parse(source, f.input) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        graph.status & (SHELL_DEP_STATUS_ABSTRACT_ARGV |
+                        SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE) ||
+        graph.scalar_assignment_count != 1)
+      return fail("locale-independent exact header", source);
+    const auto &assignment = graph.scalar_assignments[0];
+    if (!assignment.value ||
+        std::string(assignment.value, assignment.value_len) != f.expected)
+      return fail("locale-independent exact assignment bytes", source);
+    unsigned compositions = 0;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+      const auto &op = graph.sair_operations[j];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          source.compare(op.source_offset, op.source_length, word) == 0) {
+        if (op.value_kind != SHELL_SAIR_VALUE_EXACT || !op.value ||
+            std::string(op.value, op.value_len) != f.expected)
+          return fail("locale-independent exact journal bytes", source);
+        ++compositions;
+      }
+    }
+    if (compositions != 1)
+      return fail("locale-independent composition occurrence", source);
+  }
+  const fixture negative[] = {
+      {"aéz", "${X:1:1}", ""},
+      {"aéz", "${X: -2}", ""},
+      {"aéz", "${X: -4}", ""},
+      {"aéz", "${X:2:-2}", ""},
+      {"aéz", "${X:3:-1}", ""},
+      {"é", "${#X}", ""},
+      {"é", "${X#?}", ""},
+      {"é", "${X%[!a]}", ""},
+      {"é" + std::string(65, 'a'), "${X//a/b}", ""},
+  };
+  for (const auto &f : negative) {
+    const std::string source = "for Z in \"" + f.expansion + "\"; do :; done";
+    if (parse(source, f.input) == SHELL_DEP_OK || graph.node_count ||
+        graph.edge_count || graph.sair_operation_count ||
+        graph.scalar_assignment_count)
+      return fail("ambiguous or oversized locale-dependent header", source);
+  }
+  const std::string value = "aéz", changed = "béz";
+  const std::string source =
+      R"SAIR(for Z in "${X#a}"; do cat "p/$Z"; done)SAIR";
+  std::vector<std::string> paths;
+  if (parse(source, value) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid ||
+      !predicate_paths(graph, paths) ||
+      paths != std::vector<std::string>{"/workspace/p/éz"})
+    return fail("locale-independent dependency identity", source);
+  /* An external graph's formerly exact composition is not valid under a
+   * different exact assumption, even when the new value has the same size. */
+  fact.value = changed.data();
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("locale-independent composition provenance", source);
+  const std::string mixed =
+      R"SAIR(if test "${X%z}${Y-}" != z; then cat p/yes; else cat p/no; fi)SAIR";
+  fact.value = value.data();
+  paths.clear();
+  if (shell_dep_graph_parse_with_abstract_predicates(
+          mixed.data(), mixed.size(), "/workspace", &limits, &fact, 1,
+          &graph) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid ||
+      !predicate_paths(graph, paths) ||
+      paths != std::vector<std::string>{"/workspace/p/yes"})
+    return fail("locale-independent exact fragment in unknown composition",
+                mixed);
+  const std::string uncertain =
+      R"SAIR(if test "${X#a}" = 'éz'; then cat p/yes; else cat p/no; fi)SAIR";
+  if (shell_dep_graph_parse_with_abstract_predicates(
+          uncertain.data(), uncertain.size(), "/workspace", &limits, nullptr, 0,
+          &graph) == SHELL_DEP_OK ||
+      graph.sair_operation_count)
+    return fail("unknown ENV must not borrow a concrete transform", uncertain);
+  shell_dep_entry_scalar_t present = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  shell_dep_entry_analysis_t analysis;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          uncertain.data(), uncertain.size(), "/workspace", &limits, &present,
+          1, &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operation_count ||
+      graph.entry_scalar_count || !shell_dep_graph_validate(&graph).valid)
+    return fail("ambiguous non-ASCII transform fallback", uncertain);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -7661,6 +7851,7 @@ int main() {
       !relational_contribution_domains(workspace) ||
       !abstract_integer_and_data_domains(workspace) ||
       !relational_length_orders(workspace) ||
+      !locale_independent_entry_transforms(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {

@@ -20517,9 +20517,8 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
                                           parameter->operand_length);
 }
 
-/* Character counting/slicing is independent of the C/POSIX or UTF-8
- * executor locale only for ASCII. Charge the scan even when a short slice
- * is selected. Literal affix matching uses the same conservative domain. */
+/* Character-sensitive matching still needs an ASCII subject unless a
+ * separate locale-independent proof is available. */
 static SHELL_NONNULL(1) bool dep_for_value_is_ascii(const char *value,
                                                     size_t length) {
   if (!shell_source_work_charge(length))
@@ -20564,6 +20563,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_trim_single_star_pattern(
   bool prefix = parameter->op == '#';
   size_t anchored = prefix ? left : right;
   const char *anchor = prefix ? pattern : star + 1;
+  if (!shell_source_work_charge(anchored))
+    return false;
   if (memcmp(*value + (prefix ? 0 : n - anchored), anchor, anchored))
     return true;
   size_t moving = prefix ? right : left;
@@ -20627,6 +20628,19 @@ static SHELL_NONNULL(1, 3) size_t
   return count;
 }
 
+/* ASCII literals, positive ASCII bracket sets and stars do not need
+ * character counts. In a trim the extreme matching boundary is at an
+ * ASCII atom or an end of the subject (not inside a non-ASCII character).
+ * '?' and negated sets can consume a non-ASCII character and still need
+ * the stricter byte/character equivalence proof. */
+static SHELL_NONNULL(1) bool dep_pattern_character_sensitive(
+    const dep_trim_atom_t *atoms, size_t count) {
+  for (size_t j = 0; j < count; ++j)
+    if (atoms[j].kind == '?' || atoms[j].negate)
+      return true;
+  return false;
+}
+
 static SHELL_NONNULL(1, 5, 6) bool dep_match_pattern_atoms(
     const dep_trim_atom_t *atoms, size_t count, bool prefix, bool longest,
     const char **value, size_t *length, bool *full_match) {
@@ -20688,6 +20702,9 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
   dep_trim_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
   size_t count =
       dep_pattern_atoms(parameter->operand, parameter->operand_length, atoms);
+  if (dep_pattern_character_sensitive(atoms, count) &&
+      !dep_for_value_is_ascii(*value, *length))
+    return false;
   return dep_match_pattern_atoms(atoms, count, parameter->op == '#',
                                  parameter->longest, value, length, full_match);
 }
@@ -20699,8 +20716,10 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
     dep_for_replacement_plan(const shell_scalar_replacement_t *r,
                              const char *value, size_t length,
                              dep_loop_composition_t *plan, size_t *payload) {
-  if (!dep_for_value_is_ascii(value, length))
-    return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
+  /* The admitted nonempty pattern and replacement are inert ASCII.
+   * Every match starts/ends at ASCII character boundaries in both locale
+   * families; unchanged non-ASCII bytes are copied, not interpreted.
+   * The caller still enforces the original unquoted-field restriction. */
   dep_loop_replacement_plan_t *fragment = &plan->replacements[plan->count];
   *fragment =
       (dep_loop_replacement_plan_t){.replacement = r->replacement,
@@ -20747,6 +20766,60 @@ static SHELL_NONNULL(1) bool dep_for_pattern_trims_entire_value(
   return true;
 }
 
+/* Prove both substring boundaries and expansion totality for every
+ * possible character count. Byte counts are upper bounds, not character
+ * counts; an unanchored interior position is deliberately unresolved. */
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_locale_independent_slice(
+    const dep_loop_parameter_t *p, const shell_scalar_character_bounds_t *b,
+    const char **value, size_t *length) {
+  size_t n = *length, k = p->offset, limit = p->limit;
+  if (k > n || (!p->negative_offset && k == n && !p->negative_limit)) {
+    *length = 0; /* Outside the string, or at its end, in every locale. */
+    return true;
+  }
+  if (k > b->lower)
+    return false; /* May be out of range in only one locale. */
+  /* A negative length specifies an endpoint relative to the original end.
+   * Check it against the smallest possible remaining character count,
+   * before attempting to compute the byte boundaries. */
+  size_t remaining_lower = p->negative_offset ? k : b->lower - k;
+  size_t remaining_upper = p->negative_offset ? k : n - k;
+  if (p->negative_limit && limit > remaining_lower)
+    return false;
+  if (p->negative_limit && limit == remaining_lower &&
+      remaining_lower == remaining_upper) {
+    *length = 0;
+    return true;
+  }
+  size_t start, end;
+  if (p->negative_offset) {
+    if (k > b->suffix)
+      return false;
+    start = n - k;
+  } else {
+    if (k > b->prefix)
+      return false;
+    start = k;
+  }
+  if (!p->bounded || (!p->negative_limit && limit >= remaining_upper)) {
+    end = n;
+  } else if (p->negative_limit) {
+    if (limit > b->suffix)
+      return false;
+    end = n - limit;
+  } else if (p->negative_offset) {
+    /* k <= suffix, and limit < k. */
+    end = start + limit;
+  } else {
+    if (limit > b->prefix - start)
+      return false;
+    end = start + limit;
+  }
+  *value += start;
+  *length = end - start;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
     const dep_loop_parameter_t *parameter, const char **value, size_t *length,
     char *decimal) {
@@ -20772,48 +20845,37 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
              (op == 'S' && parameter->bounded && !parameter->limit) ||
              dep_for_pattern_trims_entire_value(parameter)) {
     *length = 0;
-  } else if (op == 'L' || op == 'S' || op == '#' || op == '%') {
-    if (!dep_for_value_is_ascii(*value, *length))
+  } else if (op == 'L' || op == 'S') {
+    shell_scalar_character_bounds_t bounds;
+    if (!shell_scalar_character_bounds(*value, *length, &bounds))
       return false;
     if (op == 'L') {
+      if (bounds.lower != *length)
+        return false;
       *value = dep_for_format_decimal_integer(*length, false, decimal, length);
-    } else if (op == 'S') {
-      /* Out-of-range starts yield empty. A negative length denotes an
-       * endpoint measured from the original end, not a byte count. */
-      if (parameter->offset > *length) {
-        *length = 0;
-        return true;
-      }
-      size_t offset = parameter->negative_offset ? *length - parameter->offset
-                                                 : parameter->offset;
-      size_t remaining = *length - offset;
-      if (parameter->bounded && parameter->negative_limit) {
-        if (parameter->limit > remaining)
-          return false; /* Runtime substring error, not empty output. */
-        remaining -= parameter->limit;
-      } else if (parameter->bounded && parameter->limit < remaining) {
-        remaining = parameter->limit;
-      }
-      *value += offset;
-      *length = remaining;
     } else {
-      size_t n = parameter->operand_length;
-      const char *star = memchr(parameter->operand, '*', n);
-      bool general =
-          memchr(parameter->operand, '?', n) ||
-          memchr(parameter->operand, '[', n) ||
-          (star &&
-           memchr(star + 1, '*', n - (size_t)(star - parameter->operand) - 1));
-      if (general)
-        return dep_for_pattern_trim(parameter, value, length, NULL);
-      if (star)
-        return dep_for_trim_single_star_pattern(parameter, star, value, length);
-      if (n <= *length && !memcmp(*value + (op == '%' ? *length - n : 0),
-                                  parameter->operand, n)) {
-        if (op == '#')
-          *value += n;
-        *length -= n;
-      }
+      return dep_for_locale_independent_slice(parameter, &bounds, value,
+                                              length);
+    }
+  } else if (op == '#' || op == '%') {
+    size_t n = parameter->operand_length;
+    const char *star = memchr(parameter->operand, '*', n);
+    bool general =
+        memchr(parameter->operand, '?', n) ||
+        memchr(parameter->operand, '[', n) ||
+        (star &&
+         memchr(star + 1, '*', n - (size_t)(star - parameter->operand) - 1));
+    if (general)
+      return dep_for_pattern_trim(parameter, value, length, NULL);
+    if (star)
+      return dep_for_trim_single_star_pattern(parameter, star, value, length);
+    if (n <= *length && !shell_source_work_charge(n))
+      return false;
+    if (n <= *length && !memcmp(*value + (op == '%' ? *length - n : 0),
+                                parameter->operand, n)) {
+      if (op == '#')
+        *value += n;
+      *length -= n;
     }
   }
   return true;
@@ -21927,24 +21989,15 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
      * the input fact; only the length result is abstract. No absent or
      * ASCII value uses this fallback. */
     const shell_dep_word_value_t *value = &var->value->word;
+    shell_scalar_character_bounds_t bounds;
     if (parameter.op != 'L' || !value->first ||
-        dep_for_value_is_ascii(value->first, value->first_length) ||
-        shell_source_work_exhausted())
+        !shell_scalar_character_bounds(value->first, value->first_length,
+                                       &bounds) ||
+        bounds.lower == value->first_length)
       return SHELL_DEP_SCALAR_EXACT;
     kind = SHELL_DEP_SCALAR_NONEMPTY;
     constraint->length_bytes_upper = value->first_length;
-    /* Every ASCII byte is a separate character in the executor contract.
-     * Each maximal non-ASCII run contributes at least one, including
-     * malformed UTF-8. Avoid a maximum-code-unit-width assumption. */
-    if (!shell_source_work_charge(value->first_length))
-      return SHELL_DEP_SCALAR_EXACT;
-    bool nonascii_run = false;
-    for (size_t i = 0; i < value->first_length; ++i) {
-      bool nonascii = (unsigned char)value->first[i] >= 128;
-      if (!nonascii || !nonascii_run)
-        ++constraint->length_chars_lower;
-      nonascii_run = nonascii;
-    }
+    constraint->length_chars_lower = (uint32_t)bounds.lower;
   }
   bool present =
       kind == SHELL_DEP_SCALAR_PRESENT || kind == SHELL_DEP_SCALAR_NONEMPTY;
@@ -27949,10 +28002,7 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
          * byte in either interpretation, and stars absorb complete runs
          * of other bytes. Question marks and negated sets can consume a
          * non-ASCII character, so their byte matcher still needs ASCII. */
-        bool character_sensitive = false;
-        for (size_t j = 0; j < atom_count; ++j)
-          character_sensitive |= atoms[j].kind == '?' || atoms[j].negate;
-        if (character_sensitive &&
+        if (dep_pattern_character_sensitive(atoms, atom_count) &&
             !dep_for_value_is_ascii(selector->value, selector->length))
           return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                                : SHELL_DEP_EUNMODELED;
