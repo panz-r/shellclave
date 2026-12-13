@@ -1609,7 +1609,9 @@ typedef struct {
  * Non-ASCII lengths and slices are exact only when their character counts
  * or byte boundaries are proved invariant across C/POSIX and UTF-8 locales.
  * ASCII anchors and conservative character-count bounds suffice for some
- * such proofs, even on malformed byte sequences.
+ * such proofs, even on malformed byte sequences. A strictly valid UTF-8
+ * span also gives its exact UTF-8 character count as a locale-independent
+ * lower bound, with the byte count as the upper bound.
  * Trim patterns use inert ASCII literals, stars, question marks and explicit
  * bracket sets, including !-negation. Wildcard patterns are limited to 65
  * source bytes. Ranges, character classes, escapes and expanded patterns are
@@ -1621,8 +1623,12 @@ typedef struct {
  * its anchored ASCII run, including patterns with interior stars. A
  * longest trim can erase the whole value if a wildcard block of stars
  * and question marks has sufficient character count between proved ASCII
- * flanks. Longest all-star and one-question-plus-star trims produce the
- * exact empty value for every present scalar, including abstract input.
+ * flanks. On strictly valid UTF-8 input a character-sensitive trim may
+ * also compare the selected byte-mode and UTF-8-mode removal boundaries;
+ * exact lowering requires agreement. Malformed spans do not use that
+ * two-interpretation proof. Longest all-star and one-question-plus-star
+ * trims produce the exact empty value for every present scalar, including
+ * abstract input.
  * A shortest prefix trim can omit its trailing stars, and a shortest suffix
  * trim its leading stars, before establishing the core matching boundary.
  * Literal replacement admits first, all, prefix and suffix
@@ -1819,8 +1825,9 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * ASCII whitespace). The length domain is nonnegative, positive for a
  * nonempty scalar, and bounded by INTMAX_MAX. Exact non-ASCII input bytes
  * additionally bound the character count above by the byte length and below
- * by the number of ASCII bytes plus maximal non-ASCII runs, without selecting
- * an executor locale. Identical current scalar lengths with the same sign
+ * by the number of ASCII bytes plus maximal non-ASCII runs (or the exact
+ * UTF-8 character count for a strictly valid span), without selecting an
+ * executor locale. Identical current scalar lengths with the same sign
  * compare numerically equal, regardless of padding. Within each feasible
  * scalar-category tuple, a bounded order partition of up to three lengths
  * splits their domains at comparison literals and range endpoints. At most
@@ -1899,7 +1906,10 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * bounds can constrain its language. A small positive bracket pattern
  * with at most SHELL_DEP_SCALAR_MAX_EXCLUSIONS distinct literal products
  * can be ruled out by the existing literal exclusions; an unrestricted
- * wildcard is not a finite literal exclusion.
+ * wildcard is not a finite literal exclusion. For a strictly valid
+ * UTF-8 exact selector, byte-mode and UTF-8-mode case dispatch may also
+ * prove the same first matching arm (or no match), even when individual
+ * character-sensitive alternatives differ between the modes.
  * SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE marks those
  * non-command values, not abstract argv. Command-only signatures can
  * still be concrete. All entry

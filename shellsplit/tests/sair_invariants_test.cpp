@@ -7731,6 +7731,20 @@ bool locale_independent_entry_transforms(arena &workspace) {
     std::string input, expansion, expected;
   };
   const fixture positive[] = {
+      // Strict UTF-8 and byte matching agree on the removal boundary.
+      // Neither interpretation is used as an arbitrary input witness.
+      {"éa", "${X#*?a}", ""},
+      {"aé", "${X%a?*}", ""},
+      {"éaé", "${X#*?a}", "é"},
+      {"éaé", "${X%a?*}", "é"},
+      {"éaé", "${X##*?a?*}", ""},
+      {"éa", "${X#?*a}", ""},
+      {"éaé", "${X#*?b}", "éaé"},
+      {"éaé", "${X%a?b*}", "éaé"},
+      {"éaé", "${X#*[!a]a}", "é"},
+      {"éabz", "${X##?*a?}", "z"},
+      {"éé", "${X##??*}", ""},
+      {"éé", "${X: -2:-2}", ""},
       {"aéz", "${X#a}", "éz"},
       {"aéz", "${X%z}", "aé"},
       {"aéz", "${X##a*}", ""},
@@ -7835,6 +7849,11 @@ bool locale_independent_entry_transforms(arena &workspace) {
       return fail("locale-independent composition occurrence", source);
   }
   const fixture negative[] = {
+      {"éa", "${X##?a}", ""},
+      {"aé", "${X%%a?}", ""},
+      {"\xc0\xaf", "${X#*?}", ""},
+      {"\xed\xa0\x80", "${X#*?}", ""},
+      {"\xf4\x90\x80\x80", "${X#*?}", ""},
       {"aéz", "${X:1:1}", ""},
       {"aéz", "${X: -2}", ""},
       {"aéz", "${X: -4}", ""},
@@ -7859,6 +7878,64 @@ bool locale_independent_entry_transforms(arena &workspace) {
         graph.scalar_assignment_count)
       return fail("ambiguous or oversized locale-dependent header", source);
   }
+  // Individual alternatives may depend on the locale, while the first
+  // selected arm is invariant. Compare the whole dispatch, not a union
+  // of individual possible matches across inconsistent interpretations.
+  struct case_fixture {
+    const char *input, *pattern, *branch;
+  };
+  const case_fixture case_positive[] = {
+      {"é", "?|??", "yes"},    {"éé", "??|????", "yes"},
+      {"éa", "?a|??a", "yes"}, {"éa", "a?|a??", "no"},
+      {"éé", "???", "no"},     {"éaé", "*?a?*", "yes"},
+      {"éaé", "*?b?*", "no"},  {"é", "[!a]|[!a][!a]", "yes"},
+  };
+  for (const auto &f : case_positive) {
+    const std::string source = "case \"$X\" in " + std::string(f.pattern) +
+                               ") cat p/yes;; *) cat p/no;; esac";
+    std::vector<std::string> paths;
+    const std::string input = f.input;
+    if (parse(source, input) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, paths) ||
+        paths !=
+            std::vector<std::string>{std::string("/workspace/p/") + f.branch})
+      return fail("byte/UTF-8 case dispatch agreement", source);
+  }
+  const std::string split_case =
+      R"SAIR(case "$X" in ?) cat p/yes;; ??) cat p/no;; esac)SAIR";
+  const std::string one = "é", two = "éé", malformed = "\xc0\xaf";
+  if (parse(split_case, one) == SHELL_DEP_OK || graph.sair_operation_count)
+    return fail("locale-dependent first case arm", split_case);
+  const std::string union_case =
+      R"SAIR(case "$X" in ?|??) cat p/yes;; *) cat p/no;; esac)SAIR";
+  if (parse(union_case, malformed) == SHELL_DEP_OK ||
+      graph.sair_operation_count)
+    return fail("malformed UTF-8 cannot use strict matching", union_case);
+  if (parse(union_case, one) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("locale-invariant arm union", union_case);
+  fact.value = two.data();
+  fact.value_len = static_cast<uint32_t>(two.size());
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("locale-invariant arm union lost input proof", union_case);
+  // Valid UTF-8 counts each codepoint, not one character per high-byte run.
+  const std::string length_guard =
+      R"SAIR(if test "${#X}" -ge 2; then cat p/yes; else cat p/no; fi)SAIR";
+  fact.value = two.data();
+  fact.value_len = static_cast<uint32_t>(two.size());
+  std::vector<std::string> length_paths;
+  if (shell_dep_graph_parse_with_abstract_predicates(
+          length_guard.data(), length_guard.size(), "/workspace", &limits,
+          &fact, 1, &graph) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid ||
+      !predicate_paths(graph, length_paths) ||
+      length_paths != std::vector<std::string>{"/workspace/p/yes"})
+    return fail("strict UTF-8 length lower bound", length_guard);
+  fact.value = one.data();
+  fact.value_len = static_cast<uint32_t>(one.size());
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("strict UTF-8 length assumption weakened", length_guard);
   // The result is exact for every *present* scalar, even when its bytes
   // are unknown. Presence is still necessary under the nounset contract.
   for (const char *expansion :

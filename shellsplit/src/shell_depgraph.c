@@ -20606,64 +20606,11 @@ static SHELL_NONNULL(1) bool dep_pattern_character_sensitive(
   return false;
 }
 
-/* A fixed atom on an established ASCII character is exact, regardless of
- * the character segmentation elsewhere in the value. */
-static SHELL_NONNULL(1) bool dep_pattern_atom_byte_matches(
-    const shell_scalar_pattern_atom_t *a, unsigned char c) {
-  return a->kind == '?' ||
-         (a->kind == '['
-              ? (memchr(a->set, c, a->set_length) != NULL) != a->negate
-              : !a->kind && a->literal == c);
-}
-
 static SHELL_NONNULL(1, 5, 6) bool dep_match_pattern_atoms(
     const shell_scalar_pattern_atom_t *atoms, size_t count, bool prefix,
     bool longest, const char **value, size_t *length, bool *full_match) {
-  /* states[j] means the first j atoms matched the consumed bytes. Star
-   * epsilon transitions are computed left to right, including adjacent stars.
-   * One row suffices; preserve the previous row's diagonal while updating. */
-  bool states[SHELL_SCALAR_PATTERN_BYTES + 1] = {true};
-  size_t step_cost = count + 1;
-  for (size_t j = 0; j < count; ++j) {
-    const shell_scalar_pattern_atom_t *a = &atoms[prefix ? j : count - j - 1];
-    states[j + 1] = states[j] && a->kind == '*';
-    step_cost += a->set_length;
-  }
-  bool found = states[count];
-  size_t matched = 0;
-  for (size_t n = 0; n < *length && (!found || longest); ++n) {
-    if (!shell_source_work_charge(step_cost))
-      return false;
-    unsigned char c = (unsigned char)(*value)[prefix ? n : *length - n - 1];
-    bool diagonal = states[0];
-    states[0] = false;
-    bool live = false;
-    for (size_t j = 0; j < count; ++j) {
-      const shell_scalar_pattern_atom_t *a = &atoms[prefix ? j : count - j - 1];
-      bool old = states[j + 1];
-      if (a->kind == '*')
-        states[j + 1] = old || states[j];
-      else {
-        states[j + 1] = diagonal && dep_pattern_atom_byte_matches(a, c);
-      }
-      live |= states[j + 1];
-      diagonal = old;
-    }
-    if (states[count]) {
-      found = true;
-      matched = n + 1;
-    }
-    if (!live)
-      break;
-  }
-  if (full_match)
-    *full_match = found && matched == *length;
-  if (found) {
-    if (prefix)
-      *value += matched;
-    *length -= matched;
-  }
-  return true;
+  return shell_scalar_pattern_match(atoms, count, prefix, longest, false, value,
+                                    length, full_match);
 }
 
 /* A mismatch before the first star, within the established anchored
@@ -20677,7 +20624,7 @@ static SHELL_NONNULL(1, 3) bool dep_pattern_anchor_disjoint(
       break;
     if (!shell_source_work_charge(a->set_length + 1u))
       return false;
-    if (!dep_pattern_atom_byte_matches(
+    if (!shell_scalar_pattern_atom_matches(
             a, (unsigned char)value[prefix ? j : length - j - 1]))
       return true;
   }
@@ -20716,14 +20663,14 @@ static SHELL_NONNULL(1, 3, 5) bool dep_pattern_full_match_proved(
     return false;
   for (size_t j = 0; j < first; ++j) {
     if (!shell_source_work_charge(atoms[j].set_length + 1u) ||
-        !dep_pattern_atom_byte_matches(&atoms[j], (unsigned char)value[j]))
+        !shell_scalar_pattern_atom_matches(&atoms[j], (unsigned char)value[j]))
       return false;
   }
   for (size_t j = 0; j < tail; ++j) {
     const shell_scalar_pattern_atom_t *a = &atoms[after + j];
     if (!shell_source_work_charge(a->set_length + 1u) ||
-        !dep_pattern_atom_byte_matches(a,
-                                       (unsigned char)value[length - tail + j]))
+        !shell_scalar_pattern_atom_matches(
+            a, (unsigned char)value[length - tail + j]))
       return false;
   }
   return true;
@@ -20797,8 +20744,27 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
         }
       }
       /* A fixed-width match contained in the anchored run is exact. */
-      if (star || count > run)
-        return false;
+      if (star || count > run) {
+        if (!bounds.utf8_valid)
+          return false;
+        const char *byte_value = *value, *utf8_value = *value;
+        size_t byte_length = *length, utf8_length = *length;
+        bool byte_full, utf8_full;
+        if (!shell_scalar_pattern_match(atoms, count, prefix,
+                                        parameter->longest, false, &byte_value,
+                                        &byte_length, &byte_full) ||
+            !shell_scalar_pattern_match(atoms, count, prefix,
+                                        parameter->longest, true, &utf8_value,
+                                        &utf8_length, &utf8_full) ||
+            byte_length != utf8_length || byte_full != utf8_full)
+          return false;
+        /* The two locale families selected the same byte boundary. */
+        *value = byte_value;
+        *length = byte_length;
+        if (full_match)
+          *full_match = byte_full;
+        return true;
+      }
     }
   }
   return dep_match_pattern_atoms(atoms, count, parameter->op == '#',
@@ -21978,7 +21944,7 @@ static SHELL_NONNULL(1, 2) bool dep_case_machine_add(
                                   (a->set_length + 1u)))
       return false;
     for (unsigned ch = 1; ch <= DEP_CASE_MACHINE_ALPHABET; ++ch)
-      if (dep_pattern_atom_byte_matches(a, (unsigned char)ch))
+      if (shell_scalar_pattern_atom_matches(a, (unsigned char)ch))
         m->matches[ch - 1] |= bit;
     if (byte_language && (a->kind == '?' || a->negate)) {
       /* A character-sensitive atom may consume multiple high bytes in
@@ -22018,7 +21984,8 @@ static uint64_t dep_case_machine_step(const dep_case_machine_t *m,
 
 /* Literal and bounded positive-set trims remove a fixed byte width in
  * both admitted locale families. A finite set is inverted as a union,
- * not as independent single-pattern trims. */
+ * not as independent single-pattern trims. A longest ASCII wildcard
+ * trim can also have a finite inverse of a nonempty output. */
 static shell_test_literal_inverse_t
 dep_partial_trim_inverse(const dep_loop_parameter_t *p) {
   shell_test_literal_inverse_t inverse = {0};
@@ -28265,13 +28232,13 @@ enum {
 static SHELL_NONNULL(1) bool dep_case_atom_character(
     const shell_scalar_pattern_atom_t *atom, int c, bool universal) {
   if (c >= 0)
-    return dep_pattern_atom_byte_matches(atom, (unsigned char)c);
+    return shell_scalar_pattern_atom_matches(atom, (unsigned char)c);
   if (c == DEP_CASE_ANY_CHAR)
     return universal ? atom->kind == '?' : true;
   bool any = false, all = true;
   for (unsigned char digit = c == DEP_CASE_POSITIVE_DIGIT_CHAR ? '1' : '0';
        digit <= '9'; ++digit) {
-    bool matches = dep_pattern_atom_byte_matches(atom, digit);
+    bool matches = shell_scalar_pattern_atom_matches(atom, digit);
     any |= matches;
     all &= matches;
   }
@@ -28606,11 +28573,20 @@ dep_case_arm_language(const char *source, const shell_loop_span_t *arm,
   return dep_case_machine_match(&machine, constraint);
 }
 
-/* An earlier possible match prevents a unique choice of a later arm. */
+typedef enum {
+  DEP_CASE_MATCH_INVARIANT,
+  DEP_CASE_MATCH_BYTES,
+  DEP_CASE_MATCH_UTF8
+} dep_case_match_mode_t;
+
+/* An earlier possible match prevents a unique choice of a later arm.
+ * The two concrete interpretations are used only for a proved-exact,
+ * strictly valid UTF-8 selector and must agree on the complete dispatch. */
 static shell_dep_error_t
-dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
-                         size_t count, size_t owner,
-                         const dep_sair_selector_t *selector, size_t *chosen) {
+dep_sair_case_choose_mode(const char *source, const shell_loop_span_t *spans,
+                          size_t count, size_t owner,
+                          const dep_sair_selector_t *selector, size_t *chosen,
+                          dep_case_match_mode_t mode) {
   *chosen = SIZE_MAX;
   bool uncertain = false;
   for (size_t i = owner + 1; i < count && spans[i].start < spans[owner].end;
@@ -28648,7 +28624,8 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
          * non-ASCII character, so require proved one-byte units or a
          * separate invariant match/nonmatch proof. */
         bool full = false, proved = false;
-        if (dep_pattern_character_sensitive(atoms, atom_count)) {
+        if (mode == DEP_CASE_MATCH_INVARIANT &&
+            dep_pattern_character_sensitive(atoms, atom_count)) {
           shell_scalar_character_bounds_t bounds;
           if (!shell_scalar_character_bounds(selector->value, selector->length,
                                              &bounds))
@@ -28683,8 +28660,9 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
         if (!proved) {
           const char *value = selector->value;
           size_t length = selector->length;
-          if (!dep_match_pattern_atoms(atoms, atom_count, true, true, &value,
-                                       &length, &full))
+          if (!shell_scalar_pattern_match(atoms, atom_count, true, true,
+                                          mode == DEP_CASE_MATCH_UTF8, &value,
+                                          &length, &full))
             return SHELL_DEP_ETRUNC;
         }
         matches |= full;
@@ -28743,6 +28721,39 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
   if (shell_source_work_exhausted() || shell_source_structural_exhausted())
     return SHELL_DEP_ETRUNC;
   return uncertain ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK;
+}
+
+/* A locale-dependent individual pattern need not imply a locale-dependent
+ * selected arm. Validate the complete first-match dispatch separately
+ * in byte mode and strict UTF-8 mode, and require the same arm. */
+static shell_dep_error_t
+dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
+                         size_t count, size_t owner,
+                         const dep_sair_selector_t *selector, size_t *chosen) {
+  shell_dep_error_t status = dep_sair_case_choose_mode(
+      source, spans, count, owner, selector, chosen, DEP_CASE_MATCH_INVARIANT);
+  if (status != SHELL_DEP_EUNMODELED ||
+      selector->kind != SHELL_SAIR_VALUE_EXACT)
+    return status;
+  shell_scalar_character_bounds_t bounds;
+  if (!shell_scalar_character_bounds(selector->value, selector->length,
+                                     &bounds))
+    return SHELL_DEP_ETRUNC;
+  if (!bounds.utf8_valid || bounds.lower == selector->length)
+    return status;
+  size_t byte_arm, utf8_arm;
+  status = dep_sair_case_choose_mode(source, spans, count, owner, selector,
+                                     &byte_arm, DEP_CASE_MATCH_BYTES);
+  if (status != SHELL_DEP_OK)
+    return status;
+  status = dep_sair_case_choose_mode(source, spans, count, owner, selector,
+                                     &utf8_arm, DEP_CASE_MATCH_UTF8);
+  if (status != SHELL_DEP_OK)
+    return status;
+  if (byte_arm != utf8_arm)
+    return SHELL_DEP_EUNMODELED;
+  *chosen = byte_arm;
+  return SHELL_DEP_OK;
 }
 
 /* A finite selector has at most two possible strings. Dispatch each
