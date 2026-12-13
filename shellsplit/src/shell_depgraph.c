@@ -21792,6 +21792,50 @@ static bool dep_partial_trim_excluded(const dep_loop_parameter_t *p,
              fact);
 }
 
+/* Only literal, total transforms have a finite inverse in this slice.
+ * The parser already excludes wildcard replacement patterns and expanded
+ * replacement bytes. Literal trims are equivalent to anchored deletion. */
+static shell_test_literal_inverse_t
+dep_partial_literal_inverse(const dep_loop_parameter_t *p) {
+  shell_test_literal_inverse_t inverse = {0};
+  if ((p->op == '#' || p->op == '%') && p->operand_length &&
+      dep_for_bytes_are_inert_unquoted(p->operand, p->operand_length)) {
+    inverse.mode =
+        p->op == '#' ? SHELL_TEST_INVERSE_PREFIX : SHELL_TEST_INVERSE_SUFFIX;
+    inverse.pattern =
+        (shell_dep_scalar_literal_t){p->operand, (uint32_t)p->operand_length};
+  } else if (p->op == 'S' && !p->negative_limit) {
+    if (!p->offset && p->bounded && p->limit) {
+      inverse.mode = SHELL_TEST_INVERSE_PREFIX_SLICE;
+      inverse.width = p->limit;
+    } else if (p->negative_offset && p->offset && (!p->bounded || p->limit)) {
+      inverse.mode = SHELL_TEST_INVERSE_TAIL_SLICE;
+      inverse.width = p->bounded && p->limit < p->offset ? p->limit : p->offset;
+    }
+  } else if (p->op == 'R') {
+    const shell_scalar_replacement_t *r = &p->replacement;
+    switch (r->mode) {
+    case SHELL_SCALAR_REPLACE_FIRST:
+      inverse.mode = SHELL_TEST_INVERSE_FIRST;
+      break;
+    case SHELL_SCALAR_REPLACE_PREFIX:
+      inverse.mode = SHELL_TEST_INVERSE_PREFIX;
+      break;
+    case SHELL_SCALAR_REPLACE_SUFFIX:
+      inverse.mode = SHELL_TEST_INVERSE_SUFFIX;
+      break;
+    case SHELL_SCALAR_REPLACE_ALL:
+      inverse.mode = SHELL_TEST_INVERSE_GLOBAL;
+      break;
+    }
+    inverse.pattern =
+        (shell_dep_scalar_literal_t){r->pattern, (uint32_t)r->pattern_length};
+    inverse.replacement = (shell_dep_scalar_literal_t){
+        r->replacement, (uint32_t)r->replacement_length};
+  }
+  return inverse;
+}
+
 /* Classify one already parsed side-effect-free parameter fragment. A
  * missing fact is unknown, not absent; a direct reference or a transform
  * that can fail under nounset remains outside the proof. */
@@ -21897,6 +21941,10 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
           (parameter.operand_length ? SHELL_TEST_SCALAR_ABSENT : 0);
     } else
       return SHELL_DEP_SCALAR_EXACT;
+  }
+  if (!unchanged && present) {
+    constraint->inverse = dep_partial_literal_inverse(&parameter);
+    constraint->inverse_fact = var->exclusion;
   }
   if (unchanged) {
     surely = SHELL_TEST_SCALAR_NONEMPTY;
@@ -29291,6 +29339,18 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
     dep_discover_add_literal(discovery, literal, !backed);
     return;
   }
+  shell_test_literal_inverse_t inverse =
+      dep_partial_literal_inverse(&parameter);
+  shell_test_preimages_t inputs;
+  if (!inverse.mode || !shell_test_literal_preimages(
+                           &inverse, literal.value, literal.value_len, &inputs))
+    return;
+  /* Empty is already an axis category. Retain the complete bounded set
+   * of nonempty inputs; inverse candidates may be synthesized bytes. */
+  for (size_t i = 0; i < inputs.count; ++i)
+    dep_discover_add_literal(
+        discovery,
+        (shell_dep_scalar_literal_t){inputs.bytes[i], inputs.lengths[i]}, true);
 }
 
 static void dep_discover_equality(const shell_test_value_t *dynamic,

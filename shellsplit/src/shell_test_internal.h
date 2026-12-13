@@ -153,10 +153,42 @@ static inline SHELL_NONNULL(1) bool shell_test_category_complete(
   return v->domain && v->states == v->domain;
 }
 
+/* Invert a restricted literal transform against one concrete output. A
+ * successful enumeration covers every possible input, not a witness set.
+ * Empty is a separate category and does not consume an exclusion slot. */
+enum {
+  SHELL_TEST_INVERSE_NONE,
+  SHELL_TEST_INVERSE_FIRST,
+  SHELL_TEST_INVERSE_PREFIX,
+  SHELL_TEST_INVERSE_SUFFIX,
+  SHELL_TEST_INVERSE_GLOBAL,
+  SHELL_TEST_INVERSE_PREFIX_SLICE,
+  SHELL_TEST_INVERSE_TAIL_SLICE,
+  SHELL_TEST_INVERSE_BYTES = 65,
+};
+typedef struct {
+  unsigned mode;
+  shell_dep_scalar_literal_t pattern, replacement;
+  size_t width; /* Character count for a bounded prefix or tail slice. */
+} shell_test_literal_inverse_t;
+typedef struct {
+  size_t count;
+  bool empty;
+  uint32_t lengths[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
+  char bytes[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_TEST_INVERSE_BYTES];
+} shell_test_preimages_t;
+bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
+                                  const char *target, size_t length,
+                                  shell_test_preimages_t *out)
+    SHELL_NONNULL(1, 2, 4);
+
 typedef struct {
   const void *identity; /* Same current scalar, not just the same fact kind. */
   shell_dep_scalar_literal_t prefix, suffix;
   const shell_dep_entry_scalar_t *exclusions;
+  /* Input exclusions are not output exclusions for a nonidentity transform. */
+  shell_test_literal_inverse_t inverse;
+  const shell_dep_entry_scalar_t *inverse_fact;
   /* A default may select this literal rather than the excluded scalar.
    * For finite selectors the middle is either empty or this literal. */
   shell_dep_scalar_literal_t alternate;
