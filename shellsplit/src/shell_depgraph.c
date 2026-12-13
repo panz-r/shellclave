@@ -20627,13 +20627,9 @@ static SHELL_NONNULL(1, 3) size_t
   return count;
 }
 
-static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
-    const dep_loop_parameter_t *parameter, const char **value, size_t *length,
-    bool *full_match) {
-  dep_trim_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
-  size_t count =
-      dep_pattern_atoms(parameter->operand, parameter->operand_length, atoms);
-  bool prefix = parameter->op == '#';
+static SHELL_NONNULL(1, 5, 6) bool dep_match_pattern_atoms(
+    const dep_trim_atom_t *atoms, size_t count, bool prefix, bool longest,
+    const char **value, size_t *length, bool *full_match) {
   /* states[j] means the first j atoms matched the consumed bytes. Star
    * epsilon transitions are computed left to right, including adjacent stars.
    * One row suffices; preserve the previous row's diagonal while updating. */
@@ -20646,7 +20642,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
   }
   bool found = states[count];
   size_t matched = 0;
-  for (size_t n = 0; n < *length && (!found || parameter->longest); ++n) {
+  for (size_t n = 0; n < *length && (!found || longest); ++n) {
     if (!shell_source_work_charge(step_cost))
       return false;
     unsigned char c = (unsigned char)(*value)[prefix ? n : *length - n - 1];
@@ -20684,6 +20680,16 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
     *length -= matched;
   }
   return true;
+}
+
+static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
+    const dep_loop_parameter_t *parameter, const char **value, size_t *length,
+    bool *full_match) {
+  dep_trim_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  size_t count =
+      dep_pattern_atoms(parameter->operand, parameter->operand_length, atoms);
+  return dep_match_pattern_atoms(atoms, count, parameter->op == '#',
+                                 parameter->longest, value, length, full_match);
 }
 
 /* Charge all candidate comparisons, retain disjoint matches in ascending
@@ -26949,16 +26955,100 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
-/* Reuse the bounded scalar pattern grammar for unquoted patterns outside
- * the literal and single-star fast path. */
+/* Static extended case patterns preserve quote/escape provenance. The
+ * original literal/single-star fast path is unchanged. For the extended
+ * path, project one complete word using the existing source decoder, then
+ * compile active atoms. Quoted metacharacters outside a bracket are literal;
+ * bracket members are explicit ASCII literals (no active ranges, classes,
+ * or collating elements). */
+typedef struct {
+  unsigned char *bytes;
+  bool protected_byte[SHELL_SCALAR_PATTERN_BYTES];
+  size_t length;
+} dep_case_pattern_projection_t;
+
+static bool dep_case_pattern_byte(unsigned char byte, bool quoted,
+                                  void *context) {
+  dep_case_pattern_projection_t *p = context;
+  if (!byte || byte >= 128 || p->length == SHELL_SCALAR_PATTERN_BYTES ||
+      !shell_source_work_charge(1))
+    return false;
+  p->bytes[p->length] = byte;
+  p->protected_byte[p->length++] = quoted;
+  return true;
+}
+
+static bool dep_case_compile_extended(const char *word, size_t length,
+                                      unsigned char *storage,
+                                      dep_trim_atom_t *atoms, size_t *count) {
+  dep_case_pattern_projection_t p = {.bytes = storage};
+  if (length > SHELL_SCALAR_PATTERN_BYTES ||
+      shell_source_word_has_dynamic_syntax_in_context(word, length,
+                                                      SHELL_SOURCE_WORD_CASE) ||
+      !shell_source_visit_quoted_word(word, length, dep_case_pattern_byte, &p))
+    return false;
+  *count = 0;
+  for (size_t i = 0; i < p.length; ++i) {
+    unsigned char c = p.bytes[i];
+    dep_trim_atom_t a = {.literal = c};
+    if (!p.protected_byte[i]) {
+      if (c == '*' || c == '?') {
+        a.kind = c;
+      } else if (c == '[') {
+        a.kind = c;
+        ++i;
+        if (i < p.length && !p.protected_byte[i] &&
+            (p.bytes[i] == '!' || p.bytes[i] == '^')) {
+          a.negate = true;
+          ++i;
+        }
+        size_t first = i;
+        /* An initial ] is a member, not the terminator (also after
+         * negation). A hyphen is literal when protected or at either
+         * end of the set. Reject active interior hyphens and bracket
+         * constructs such as POSIX classes, collating/equivalence elements.
+         * Quoted ASCII punctuation is ordinary data, including glob bytes. */
+        if (i < p.length && p.bytes[i] == ']')
+          ++i;
+        while (i < p.length && (p.protected_byte[i] || p.bytes[i] != ']')) {
+          unsigned char member = p.bytes[i];
+          if (!p.protected_byte[i] &&
+              (member == '[' ||
+               (member == '-' && i != first &&
+                (i + 1 == p.length || p.protected_byte[i + 1] ||
+                 p.bytes[i + 1] != ']'))))
+            return false;
+          ++i;
+        }
+        if (i == first || i == p.length)
+          return false;
+        a.set = (const char *)p.bytes + first;
+        a.set_length = i - first;
+      } else if (!shell_scalar_inert_byte(c)) {
+        /* Permit additional ordinary punctuation, but do not admit extglob
+         * operators or unframed syntax through this path. */
+        if (!strchr(":=,+%@!^", c))
+          return false;
+      }
+    }
+    atoms[(*count)++] = a;
+  }
+  return true;
+}
+
+/* Extended set pointers borrow storage or the original source for the
+ * duration of the match. Discovery must separately locate immutable
+ * source bytes before retaining literal hints. */
 static shell_dep_error_t
 dep_sair_case_pattern(const char *source, size_t start, size_t end,
                       unsigned char storage[SHELL_CASE_LOCAL_BYTES],
                       shell_case_pattern_t *pattern, bool *catchall,
-                      bool *extended) {
+                      bool *extended, dep_trim_atom_t *atoms,
+                      size_t *atom_count) {
   size_t length = end - start;
   *extended = false;
   *catchall = false;
+  *atom_count = 0;
   if (!length || length > SHELL_CASE_LOCAL_BYTES)
     return SHELL_DEP_EUNMODELED;
   if (shell_case_pattern_compile(source + start, length, storage, pattern)) {
@@ -26968,9 +27058,14 @@ dep_sair_case_pattern(const char *source, size_t start, size_t end,
   }
   if (!shell_source_work_charge(length))
     return SHELL_DEP_ETRUNC;
-  if (length > SHELL_SCALAR_PATTERN_BYTES ||
-      !shell_scalar_trim_pattern(source + start, length))
-    return SHELL_DEP_EUNMODELED;
+  if (length <= SHELL_SCALAR_PATTERN_BYTES &&
+      shell_scalar_trim_pattern(source + start, length)) {
+    *atom_count = dep_pattern_atoms(source + start, length, atoms);
+  } else if (!dep_case_compile_extended(source + start, length, storage, atoms,
+                                        atom_count)) {
+    return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                         : SHELL_DEP_EUNMODELED;
+  }
   *extended = true;
   return SHELL_DEP_OK;
 }
@@ -27228,6 +27323,226 @@ static SHELL_NONNULL(1, 3) dep_case_abstract_match_t
   return DEP_CASE_MAY_MATCH;
 }
 
+/* The anchored fast path cannot establish coverage by a union of patterns,
+ * or rule out an impossible interior atom. For small arms, determinize
+ * the union of the already admitted pattern NFAs on demand. Every ASCII
+ * character and a single class for all non-ASCII characters suffice: the
+ * admitted atoms distinguish only explicit ASCII literals/sets. For a
+ * malformed multibyte subject Bash may use bytes instead of characters;
+ * arbitrary sequences in this alphabet overapproximate both interpretations.
+ * Do not apply a multi-character substring bound to that language. */
+#define DEP_CASE_MACHINE_STATES 64u
+#define DEP_CASE_MACHINE_SUBSETS 128u
+#define DEP_CASE_MACHINE_ALPHABET 128u
+
+typedef struct {
+  uint64_t start, accept, stars;
+  uint64_t matches[DEP_CASE_MACHINE_ALPHABET]; /* 1..127, then OTHER */
+  unsigned count;
+} dep_case_machine_t;
+
+static bool dep_case_machine_add(dep_case_machine_t *m,
+                                 const dep_trim_atom_t *atoms, size_t count) {
+  if (count + 1u > DEP_CASE_MACHINE_STATES - m->count)
+    return false;
+  m->start |= UINT64_C(1) << m->count;
+  for (size_t j = 0; j < count; ++j) {
+    const dep_trim_atom_t *a = &atoms[j];
+    uint64_t bit = UINT64_C(1) << m->count++;
+    if (a->kind == '*') {
+      m->stars |= bit;
+      continue;
+    }
+    if (!a->kind && (a->literal == 0 || a->literal >= 128))
+      return false;
+    if (!shell_source_work_charge(DEP_CASE_MACHINE_ALPHABET *
+                                  (a->set_length + 1u)))
+      return false;
+    for (unsigned ch = 1; ch <= DEP_CASE_MACHINE_ALPHABET; ++ch)
+      if (dep_case_atom_byte(a, (unsigned char)ch))
+        m->matches[ch - 1] |= bit;
+  }
+  m->accept |= UINT64_C(1) << m->count++;
+  return true;
+}
+
+static uint64_t dep_case_machine_close(const dep_case_machine_t *m,
+                                       uint64_t states) {
+  /* Epsilon transitions advance only across star atoms, never across an
+   * accepting state into the next alternative. Charge the bounded closure. */
+  uint64_t next;
+  do {
+    if (!shell_source_work_charge(1))
+      return 0;
+    next = states | ((states & m->stars) << 1);
+    if (next == states)
+      break;
+    states = next;
+  } while (true);
+  return states;
+}
+
+static uint64_t dep_case_machine_step(const dep_case_machine_t *m,
+                                      uint64_t states, uint64_t matches) {
+  return dep_case_machine_close(m, (states & m->stars) |
+                                       ((states & matches) << 1));
+}
+
+static uint64_t dep_case_machine_affix(const dep_case_machine_t *m,
+                                       uint64_t states,
+                                       shell_dep_scalar_literal_t affix) {
+  for (size_t i = 0; states && i < affix.value_len; ++i)
+    states = dep_case_machine_step(
+        m, states, m->matches[(unsigned char)affix.value[i] - 1u]);
+  return states;
+}
+
+/* A queue entry is a deterministic subset of the union NFA. Identical
+ * subsets have identical behavior for all future suffixes; visiting each
+ * once proves arbitrary-length middle strings without enumerating them. */
+static bool dep_case_machine_enqueue(uint64_t *queue, size_t *used,
+                                     uint64_t states) {
+  if (!shell_source_work_charge(*used + 1u))
+    return false;
+  for (size_t i = 0; i < *used; ++i)
+    if (queue[i] == states)
+      return true;
+  if (*used == DEP_CASE_MACHINE_SUBSETS)
+    return false;
+  queue[(*used)++] = states;
+  return true;
+}
+
+static unsigned dep_case_machine_outcome(const dep_case_machine_t *m,
+                                         uint64_t states,
+                                         shell_dep_scalar_literal_t suffix) {
+  return dep_case_machine_affix(m, states, suffix) & m->accept
+             ? SHELL_TEST_TRUE
+             : SHELL_TEST_FALSE;
+}
+
+static dep_case_abstract_match_t
+dep_case_machine_match(const dep_case_machine_t *m,
+                       const shell_test_abstract_constraint_t *c) {
+  /* Only non-NUL ASCII affixes give stable character boundaries in both
+   * locale families, and also fit the transition alphabet. */
+  shell_dep_scalar_literal_t affixes[] = {c->prefix, c->suffix};
+  for (size_t i = 0; i < 2; ++i) {
+    if (!shell_source_work_charge(affixes[i].value_len))
+      return DEP_CASE_MAY_MATCH;
+    for (size_t j = 0; j < affixes[i].value_len; ++j) {
+      unsigned char ch = (unsigned char)affixes[i].value[j];
+      if (!ch || ch >= 128)
+        return DEP_CASE_MAY_MATCH;
+    }
+  }
+  uint64_t start =
+      dep_case_machine_affix(m, dep_case_machine_close(m, m->start), c->prefix);
+  bool decimal = c->transform == 'L';
+  bool single = !decimal && c->middle_max_chars == 1;
+  unsigned outcomes = 0;
+  if (decimal) {
+    /* A canonical length is exactly "0" or a nonzero digit followed by
+     * zero or more digits. In particular "00" is not a possible value. */
+    if (!c->decimal_nonzero)
+      outcomes |= dep_case_machine_outcome(
+          m, dep_case_machine_step(m, start, m->matches['0' - 1]), c->suffix);
+  } else if (!c->middle_nonempty) {
+    outcomes |= dep_case_machine_outcome(m, start, c->suffix);
+  }
+
+  /* Collapse alphabet symbols with the same transition mask. This preserves
+   * the full language while keeping short literal/set patterns cheap. */
+  uint64_t alphabet[DEP_CASE_MACHINE_ALPHABET];
+  size_t letters = 0;
+  unsigned low = decimal ? '0' : 1;
+  unsigned high = decimal ? '9' : DEP_CASE_MACHINE_ALPHABET;
+  for (unsigned ch = low; ch <= high; ++ch) {
+    uint64_t mask = m->matches[ch - 1];
+    size_t i = 0;
+    if (!shell_source_work_charge(letters + 1u))
+      return DEP_CASE_MAY_MATCH;
+    while (i < letters && alphabet[i] != mask)
+      ++i;
+    if (i == letters)
+      alphabet[letters++] = mask;
+  }
+  uint64_t queue[DEP_CASE_MACHINE_SUBSETS];
+  size_t used = 0;
+  if (decimal) {
+    for (unsigned ch = '1'; ch <= '9'; ++ch)
+      if (!dep_case_machine_enqueue(
+              queue, &used,
+              dep_case_machine_step(m, start, m->matches[ch - 1])))
+        return DEP_CASE_MAY_MATCH;
+  } else {
+    for (size_t i = 0; i < letters; ++i)
+      if (!dep_case_machine_enqueue(
+              queue, &used, dep_case_machine_step(m, start, alphabet[i])))
+        return DEP_CASE_MAY_MATCH;
+  }
+  for (size_t i = 0; i < used; ++i) {
+    outcomes |= dep_case_machine_outcome(m, queue[i], c->suffix);
+    if (outcomes == (SHELL_TEST_TRUE | SHELL_TEST_FALSE) ||
+        shell_source_work_exhausted())
+      return DEP_CASE_MAY_MATCH;
+    if (!single)
+      for (size_t j = 0; j < letters; ++j)
+        if (!dep_case_machine_enqueue(
+                queue, &used, dep_case_machine_step(m, queue[i], alphabet[j])))
+          return DEP_CASE_MAY_MATCH;
+  }
+  if (shell_source_work_exhausted())
+    return DEP_CASE_MAY_MATCH;
+  return outcomes == SHELL_TEST_TRUE    ? DEP_CASE_MUST_MATCH
+         : outcomes == SHELL_TEST_FALSE ? DEP_CASE_CANNOT_MATCH
+                                        : DEP_CASE_MAY_MATCH;
+}
+
+/* Only attempt the optional union proof after the ordinary individual
+ * pattern proofs were inconclusive. The same source admission is repeated;
+ * unsupported patterns and resource limits never become a no-match proof. */
+static dep_case_abstract_match_t
+dep_case_arm_language(const char *source, const shell_loop_span_t *arm,
+                      const shell_test_abstract_constraint_t *constraint) {
+  dep_case_machine_t machine = {0};
+  for (size_t cursor = arm->words_start;;) {
+    size_t end;
+    if (!shell_source_skip_shell_word(source, arm->words_end, cursor, &end))
+      return DEP_CASE_MAY_MATCH;
+    unsigned char storage[SHELL_CASE_LOCAL_BYTES];
+    shell_case_pattern_t pattern;
+    bool catchall, extended;
+    dep_trim_atom_t atoms[DEP_CASE_ATOM_CAPACITY];
+    size_t count;
+    if (dep_sair_case_pattern(source, cursor, end, storage, &pattern, &catchall,
+                              &extended, atoms, &count) != SHELL_DEP_OK)
+      return DEP_CASE_MAY_MATCH;
+    if (!extended) {
+      for (size_t j = 0; j < pattern.prefix_length; ++j)
+        atoms[count++] = (dep_trim_atom_t){.literal = storage[j]};
+      if (pattern.has_star)
+        atoms[count++] = (dep_trim_atom_t){.kind = '*'};
+      for (size_t j = 0; j < pattern.suffix_length; ++j)
+        atoms[count++] =
+            (dep_trim_atom_t){.literal = storage[pattern.prefix_length + j]};
+    }
+    if (!dep_case_machine_add(&machine, atoms, count))
+      return DEP_CASE_MAY_MATCH;
+    size_t next =
+        shell_source_skip_inline_continuations(source, arm->words_end, end);
+    if (next == arm->words_end)
+      break;
+    if (source[next] != '|')
+      return DEP_CASE_MAY_MATCH;
+    cursor = shell_source_skip_inline_continuations(source, arm->words_end,
+                                                    next + 1);
+    if (cursor == arm->words_end)
+      return DEP_CASE_MAY_MATCH;
+  }
+  return dep_case_machine_match(&machine, constraint);
+}
+
 /* An earlier possible match prevents a unique choice of a later arm. */
 static shell_dep_error_t
 dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
@@ -27251,8 +27566,11 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
       unsigned char storage[SHELL_CASE_LOCAL_BYTES];
       shell_case_pattern_t pattern;
       bool catchall, extended;
-      shell_dep_error_t status = dep_sair_case_pattern(
-          source, cursor, end, storage, &pattern, &catchall, &extended);
+      dep_trim_atom_t atoms[DEP_CASE_ATOM_CAPACITY];
+      size_t atom_count;
+      shell_dep_error_t status =
+          dep_sair_case_pattern(source, cursor, end, storage, &pattern,
+                                &catchall, &extended, atoms, &atom_count);
       if (status != SHELL_DEP_OK)
         return status;
       size_t next =
@@ -27260,45 +27578,46 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
       if (catchall) {
         matches = true;
       } else if (selector->kind == SHELL_SAIR_VALUE_EXACT && extended) {
-        if (!dep_for_value_is_ascii(selector->value, selector->length))
+        /* ASCII literals, positive ASCII sets, and stars are insensitive
+         * to the C/UTF-8 character partition: ASCII matches consume one
+         * byte in either interpretation, and stars absorb complete runs
+         * of other bytes. Question marks and negated sets can consume a
+         * non-ASCII character, so their byte matcher still needs ASCII. */
+        bool character_sensitive = false;
+        for (size_t j = 0; j < atom_count; ++j)
+          character_sensitive |= atoms[j].kind == '?' || atoms[j].negate;
+        if (character_sensitive &&
+            !dep_for_value_is_ascii(selector->value, selector->length))
           return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                                : SHELL_DEP_EUNMODELED;
-        dep_loop_parameter_t parameter = {.operand = source + cursor,
-                                          .operand_length = end - cursor,
-                                          .op = '#',
-                                          .longest = true};
         const char *value = selector->value;
         size_t length = selector->length;
         bool full;
-        if (!dep_for_pattern_trim(&parameter, &value, &length, &full))
+        if (!dep_match_pattern_atoms(atoms, atom_count, true, true, &value,
+                                     &length, &full))
           return SHELL_DEP_ETRUNC;
         matches |= full;
       } else if (selector->kind == SHELL_SAIR_VALUE_EXACT) {
         if (pattern.has_star &&
-            (!dep_for_value_is_ascii(selector->value, selector->length) ||
-             !dep_for_value_is_ascii((const char *)storage,
-                                     pattern.prefix_length +
-                                         pattern.suffix_length)))
+            !dep_for_value_is_ascii((const char *)storage,
+                                    pattern.prefix_length +
+                                        pattern.suffix_length))
           return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                                : SHELL_DEP_EUNMODELED;
         matches |= shell_case_pattern_matches(&pattern, selector->value,
                                               selector->length);
       } else {
         if (extended || pattern.has_star) {
-          dep_trim_atom_t atoms[DEP_CASE_ATOM_CAPACITY];
-          size_t count = 0;
-          if (extended) {
-            count = dep_pattern_atoms(source + cursor, end - cursor, atoms);
-          } else {
+          if (!extended) {
             for (size_t j = 0; j < pattern.prefix_length; ++j)
-              atoms[count++] = (dep_trim_atom_t){.literal = storage[j]};
-            atoms[count++] = (dep_trim_atom_t){.kind = '*'};
+              atoms[atom_count++] = (dep_trim_atom_t){.literal = storage[j]};
+            atoms[atom_count++] = (dep_trim_atom_t){.kind = '*'};
             for (size_t j = 0; j < pattern.suffix_length; ++j)
-              atoms[count++] = (dep_trim_atom_t){
+              atoms[atom_count++] = (dep_trim_atom_t){
                   .literal = storage[pattern.prefix_length + j]};
           }
-          dep_case_abstract_match_t match =
-              dep_case_abstract_pattern(atoms, count, &selector->constraint);
+          dep_case_abstract_match_t match = dep_case_abstract_pattern(
+              atoms, atom_count, &selector->constraint);
           matches |= match == DEP_CASE_MUST_MATCH;
           possible |= match == DEP_CASE_MAY_MATCH;
         } else {
@@ -27317,6 +27636,12 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
         return SHELL_DEP_EUNMODELED;
     }
     if (*chosen == SIZE_MAX) {
+      if (!matches && possible && selector->kind != SHELL_SAIR_VALUE_EXACT) {
+        dep_case_abstract_match_t match =
+            dep_case_arm_language(source, arm, &selector->constraint);
+        matches = match == DEP_CASE_MUST_MATCH;
+        possible = match == DEP_CASE_MAY_MATCH;
+      }
       if (matches)
         *chosen = i;
       else if (possible)
@@ -28913,8 +29238,11 @@ dep_discover_values(const char *cmd, size_t length,
           unsigned char storage[SHELL_CASE_LOCAL_BYTES];
           shell_case_pattern_t pattern;
           bool catchall, extended;
+          dep_trim_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+          size_t n;
           if (dep_sair_case_pattern(cmd, cursor, end, storage, &pattern,
-                                    &catchall, &extended) == SHELL_DEP_OK &&
+                                    &catchall, &extended, atoms,
+                                    &n) == SHELL_DEP_OK &&
               !extended && !pattern.has_star) {
             shell_test_value_t literal;
             if (shell_test_prepare_value(cmd + cursor, end - cursor, &literal))

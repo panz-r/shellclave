@@ -1657,9 +1657,16 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * admits stable simple-command lists and their mixtures with explicit for,
  * while/until and if/elif/else compounds within the limits for loop lowering.
  * This entry-aware path admits literal case alternatives and patterns with one
- * active star after collapsing adjacent stars. Unquoted patterns may also
- * use the bounded scalar trim grammar, including question marks and explicit
- * bracket sets. Nontrivial wildcard matching requires ASCII bytes.
+ * active star after collapsing adjacent stars. Extended static patterns
+ * (at most 65 source bytes) may mix active stars, question marks, explicit
+ * ASCII bracket sets (including ! or ^ negation) and quoted or escaped
+ * literal fragments. Bracket members are explicit non-NUL ASCII bytes;
+ * literal initial closing brackets and protected or edge-position hyphens
+ * are supported, but active ranges, classes and collating elements are not.
+ * Exact matching with ASCII literals, stars and positive ASCII sets supports
+ * non-ASCII subjects under the C/POSIX or UTF-8 executor contract. Question
+ * marks and negated sets still require ASCII subjects. Abstract matching
+ * uses the bounded symbolic character model.
  * The first matching arm wins,
  * and the final arm may omit `;;`. Dynamic patterns and fallthrough remain
  * unsupported. The caller must disable `nocasematch`. Case selectors expand
@@ -1781,6 +1788,10 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * a wildcard matches every feasible value or none. A positive decimal
  * length has a nonzero first digit. A partial selector projection may
  * combine exact and abstract tuple proofs when all select the same arm.
+ * A bounded symbolic pattern-union proof can establish coverage or
+ * disjointness of a whole arm (up to 64 pattern NFA states and 128 reachable
+ * subsets). Canonical decimal lengths and single-character substring
+ * bounds can constrain its language.
  * SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE marks those
  * non-command values, not abstract argv. Command-only signatures can
  * still be concrete. All entry

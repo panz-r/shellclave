@@ -5523,6 +5523,417 @@ bool category_affix_projections(arena &workspace) {
   return true;
 }
 
+/* The arms below require language inclusion or disjointness rather than
+ * one individually universal wildcard. No representative ENV bytes are
+ * substituted for the unknown middle. */
+bool case_language_proofs(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *facts = nullptr,
+                   size_t count = 0) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, facts, count,
+        &graph);
+  };
+  auto path = [&](const char *name) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&graph).valid &&
+           predicate_paths(graph, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + name};
+  };
+  auto empty = [&]() {
+    return !graph.node_count && !graph.edge_count && !graph.entry_scalars &&
+           !graph.scalar_assignments && !graph.sair_operations;
+  };
+  const std::string unknown[] = {
+      "case \"${X-}\" in ''|[a]*|[!a]*) cat p/yes;; *) cat p/no;; esac",
+      "case \"${X:-a}\" in [a]*|[!a]*) cat p/yes;; *) cat p/no;; esac",
+      "case \"a${X-}b\" in ab|a[ab]*b|a[!ab]*b) cat p/yes;; *) cat p/no;; esac",
+      "case \"${X-}\" in ''|?|??*) cat p/yes;; *) cat p/no;; esac",
+      "case \"${X-}\" in ''|*a*|*[!a]*) cat p/yes;; *) cat p/no;; esac",
+      "case ${X+a}${Y-b}${Z-} in ''|[ab]*|[!ab]*) cat p/yes;; *) cat p/no;; "
+      "esac",
+  };
+  for (const auto &source : unknown) {
+    if (parse(source) != SHELL_DEP_OK || !path("yes"))
+      return fail("abstract case language coverage", source);
+    bool abstract_value = false;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          op.value_kind != SHELL_SAIR_VALUE_EXACT) {
+        if (op.value || op.value_len)
+          return fail("case language invented bytes", source);
+        abstract_value = true;
+      }
+    }
+    if (!abstract_value)
+      return fail("case language lost abstract observation", source);
+    const char *values[] = {nullptr, "", "a", "b", "ab", "z", "a b", "-n"};
+    for (const char *x : values)
+      for (const char *y : values)
+        for (const char *z : values) {
+          const shell_dep_entry_scalar_t facts[] = {
+              {"X",
+               x,
+               1,
+               x ? static_cast<uint32_t>(strlen(x)) : 0,
+               SHELL_DEP_SCALAR_EXACT,
+               0,
+               {}},
+              {"Y",
+               y,
+               1,
+               y ? static_cast<uint32_t>(strlen(y)) : 0,
+               SHELL_DEP_SCALAR_EXACT,
+               0,
+               {}},
+              {"Z",
+               z,
+               1,
+               z ? static_cast<uint32_t>(strlen(z)) : 0,
+               SHELL_DEP_SCALAR_EXACT,
+               0,
+               {}}};
+          if (parse(source, facts, 3) != SHELL_DEP_OK || !path("yes"))
+            return fail("case language concrete refinement", source);
+        }
+  }
+  shell_dep_entry_scalar_t fact = {"X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT,
+                                   0,   {}};
+  const std::string present[] = {
+      "case \"${#X}\" in *[!0123456789]*) cat p/no;; *) cat p/yes;; esac",
+      "case \"${#X}\" in 0|[1234]*|[56789]*) cat p/yes;; *) cat p/no;; esac",
+      "case \"${#X}\" in *[02468]|*[13579]) cat p/yes;; *) cat p/no;; esac",
+      "case \"${#X}\" in *[!0123456789]*|0?*) cat p/no;; *) cat p/yes;; esac",
+      "case \"${X:0:1}\" in ''|[a]|[!a]) cat p/yes;; *) cat p/no;; esac",
+      "case \"a${X:0:1}b\" in *c*d*) cat p/no;; *) cat p/yes;; esac",
+      "case \"${#X}\" in 0|[123456789][0123456789]*|[123456789]) cat p/yes;; "
+      "*) cat p/no;; esac",
+  };
+  for (const auto &source : present) {
+    if (parse(source, &fact, 1) != SHELL_DEP_OK || !path("yes"))
+      return fail("decimal or single-character case language", source);
+    for (const char *v : {"", "a", "b", "cd", "a b", "0123456789"}) {
+      shell_dep_entry_scalar_t exact = {
+          "X", v, 1, static_cast<uint32_t>(strlen(v)), SHELL_DEP_SCALAR_EXACT,
+          0,   {}};
+      if (parse(source, &exact, 1) != SHELL_DEP_OK || !path("yes"))
+        return fail("decimal or slice concrete refinement", source);
+    }
+  }
+  const std::string nonempty =
+      "case \"$X\" in [a]*|[!a]*) cat p/yes;; *) cat p/no;; esac";
+  fact.kind = SHELL_DEP_SCALAR_NONEMPTY;
+  if (parse(nonempty, &fact, 1) != SHELL_DEP_OK || !path("yes"))
+    return fail("nonempty union", nonempty);
+  fact.kind = SHELL_DEP_SCALAR_PRESENT;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("case union survives weakening", nonempty);
+  const std::string uncertain[] = {
+      "case \"${X-}\" in [a]*|[!a]*) cat p/yes;; *) cat p/no;; esac",
+      "case \"${X-}\" in ''|[a]*|[b]*) cat p/yes;; *) cat p/no;; esac",
+      "case \"${X-}\" in [a]*) cat p/no;; ''|[a]*|[!a]*) cat p/yes;; esac",
+      "case \"${X-}\" in ''|[a]*) cat p/yes;; [!a]*) cat p/no;; esac",
+      "case \"${X-}\" in ''|[a]*|[!a]*|\"$Y\") cat p/yes;; *) cat p/no;; esac",
+  };
+  for (const auto &source : uncertain)
+    if (parse(source) == SHELL_DEP_OK || !empty())
+      return fail("ambiguous or unsupported case language admitted", source);
+  const std::string uncertain_present[] = {
+      "case \"${#X}\" in *0*) cat p/no;; *) cat p/yes;; esac",
+      "case \"${#X}\" in 0|[1234]*) cat p/yes;; *) cat p/no;; esac",
+      "case \"${X:0:1}\" in [a]|[!a]) cat p/yes;; *) cat p/no;; esac",
+      /* Mixed malformed and valid UTF-8 bytes can invalidate a wildcard
+       * upper bound for a slice longer than one character. */
+      ("case \"${X:0:2}\" in ''|[a]|[!a]|?"
+       "?) cat p/yes;; *) cat p/no;; esac"),
+  };
+  for (const auto &source : uncertain_present)
+    if (parse(source, &fact, 1) == SHELL_DEP_OK || !empty())
+      return fail("incomplete case language or unsafe character bound", source);
+  /* The union uses 7 states, plus the extra literal's length + 1.
+   * Exhausting the optional NFA capacity must not prove coverage. */
+  auto bounded = [](size_t n) {
+    return "case \"${X-}\" in ''|[a]*|[!a]*|" + std::string(n, 'q') +
+           ") cat p/yes;; *) cat p/no;; esac";
+  };
+  auto source = bounded(56);
+  if (parse(source) != SHELL_DEP_OK || !path("yes"))
+    return fail("64-state case language", source);
+  source = bounded(57);
+  if (parse(source) == SHELL_DEP_OK || !empty())
+    return fail("case language state cap", source);
+  shell_dep_entry_analysis_t analysis;
+  /* The ordinary source-only grammar does not admit extended bracket
+   * patterns. The fallback must fail closed rather than publish an exact
+   * graph. A simple-star union can use the existing source-only model. */
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          uncertain[0].data(), uncertain[0].size(), "/workspace", &limits,
+          nullptr, 0, &graph, &analysis) == SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_NONE || !empty())
+    return fail("ambiguous extended union fallback", uncertain[0]);
+  source = "case \"${X-}\" in a*|b*) cat p/yes;; *) cat p/no;; esac";
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          source.data(), source.size(), "/workspace", &limits, nullptr, 0,
+          &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operations ||
+      graph.entry_scalars || !shell_dep_graph_validate(&graph).valid)
+    return fail("ambiguous simple union fallback", source);
+  return true;
+}
+
+/* Static pattern projection must retain protection of individual bytes,
+ * and all entry categories must still agree on the first selected arm. */
+bool quoted_case_patterns(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *facts = nullptr,
+                   size_t count = 0) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, facts, count,
+        &graph);
+  };
+  auto path = [](const shell_dep_graph_t &g, const char *branch) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + branch};
+  };
+  const struct {
+    const char *source, *value;
+  } positives[] = {
+      {R"SAIR(case "$X" in 'p/'*a*'b') cat p/yes;; *) cat p/no;; esac)SAIR",
+       "p/xaYb"},
+      {R"SAIR(case "$X" in "a b"?*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "a bx"},
+      {R"SAIR(case "$X" in \*?*) cat p/yes;; *) cat p/no;; esac)SAIR", "*a"},
+      {R"SAIR(case "$X" in \[?*\]) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "[ab]"},
+      {R"SAIR(case "$X" in ['a'b]?) cat p/yes;; *) cat p/no;; esac)SAIR", "ax"},
+      {R"SAIR(case "$X" in a*''?*b) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "axb"},
+      {R"SAIR(case "$X" in $'\x61'?*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "ab"},
+      {R"SAIR(case "$X" in key:*?*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "key:x"},
+      {R"SAIR(case "$X" in a\ b?*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "a bx"},
+      {R"SAIR(case "$X" in '\'?*) cat p/yes;; *) cat p/no;; esac)SAIR", "\\a"},
+      {R"SAIR(case "a b${X-}" in "a b"?*|"a b") cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case "${X-}" in ''|['a']*|[!'a']*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case "*${X-}" in \*|\*?*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case "[${X-}]" in \[\]|\[?*\]) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case "a${X-}" in $'\x61'|$'\x61'?*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case "key:${X-}" in key:|key:?*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case "a b${X-}" in a\ b|a\ b?*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case "a b${X-}c" in "a b"*?*c|"a b"c) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case "$X" in [^a]?) cat p/yes;; *) cat p/no;; esac)SAIR", "bx"},
+      {R"SAIR(case "${X-}" in ''|[a]*|[^a]*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case "$X" in a*\
+?*b) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "axb"},
+      {R"SAIR(case "$X" in [a\
+b]?) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "bx"},
+      {R"SAIR(case "$X" in '?'?*) cat p/yes;; *) cat p/no;; esac)SAIR", "?a"},
+      {R"SAIR(case "$X" in [a\b]?) cat p/yes;; *) cat p/no;; esac)SAIR", "bx"},
+  };
+  for (const auto &ex : positives) {
+    shell_dep_entry_scalar_t fact = {
+        "X",
+        ex.value,
+        1,
+        ex.value ? static_cast<uint32_t>(strlen(ex.value)) : 0,
+        SHELL_DEP_SCALAR_EXACT,
+        0,
+        {}};
+    if (parse(ex.source, ex.value ? &fact : nullptr, ex.value ? 1 : 0) !=
+            SHELL_DEP_OK ||
+        !path(graph, "yes"))
+      return fail("quote-aware case pattern", ex.source);
+  }
+  /* Quoted and escaped wildcard bytes are literal, not additional active
+   * wildcard operators. Compare both a match and an exact nonmatch. */
+  const struct {
+    const char *source, *value;
+  } nonmatches[] = {
+      {R"SAIR(case "$X" in \*?*) cat p/no;; *) cat p/yes;; esac)SAIR", "ab"},
+      {R"SAIR(case "$X" in '?'?*) cat p/no;; *) cat p/yes;; esac)SAIR", "ab"},
+      {R"SAIR(case "$X" in \[?*\]) cat p/no;; *) cat p/yes;; esac)SAIR", "abc"},
+      {R"SAIR(case "$X" in [^a]?) cat p/no;; *) cat p/yes;; esac)SAIR", "ax"},
+      {R"SAIR(case "$X" in ['a'b]?) cat p/no;; *) cat p/yes;; esac)SAIR", "cx"},
+  };
+  for (const auto &ex : nonmatches) {
+    shell_dep_entry_scalar_t fact = {"X",
+                                     ex.value,
+                                     1,
+                                     static_cast<uint32_t>(strlen(ex.value)),
+                                     SHELL_DEP_SCALAR_EXACT,
+                                     0,
+                                     {}};
+    if (parse(ex.source, &fact, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+      return fail("protected pattern nonmatch", ex.source);
+  }
+  const std::string proof =
+      R"SAIR(case "*${X}" in \*?*) cat p/yes;; *) cat p/no;; esac)SAIR";
+  shell_dep_entry_scalar_t fact = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  if (parse(proof, &fact, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("protected prefix with unknown middle", proof);
+  fact.kind = SHELL_DEP_SCALAR_PRESENT;
+  if (shell_dep_graph_validate(&graph).valid ||
+      parse(proof, &fact, 1) == SHELL_DEP_OK || graph.sair_operations)
+    return fail("weakened protected wildcard proof", proof);
+  const char *uncertain[] = {
+      R"SAIR(case "${X-}" in \*?*) cat p/yes;; *) cat p/no;; esac)SAIR",
+      R"SAIR(case "${X-}" in ['a']*) cat p/no;; ''|['a']*|[^a]*) cat p/yes;; esac)SAIR",
+      R"SAIR(case "${X-}" in *) cat p/yes;; "$Y"?*) cat p/no;; esac)SAIR",
+      R"SAIR(case "${X-}" in *) cat p/yes;; ['a'-z]?) cat p/no;; esac)SAIR",
+      R"SAIR(case "${X-}" in *) cat p/yes;; [[:alpha:]]?) cat p/no;; esac)SAIR",
+      R"SAIR(case "${X-}" in *) cat p/yes;; +(a)?) cat p/no;; esac)SAIR",
+      R"SAIR(case "${X-}" in *) cat p/yes;; [a-b-c]?) cat p/no;; esac)SAIR",
+  };
+  for (const char *source : uncertain)
+    if (parse(source) == SHELL_DEP_OK || graph.node_count || graph.edge_count ||
+        graph.sair_operations || graph.entry_scalars)
+      return fail("uncertain or unsupported quoted pattern", source);
+  /* Keep the 65-source-byte extended bound (including quote delimiters). */
+  auto bounded = [](size_t n) {
+    return "case \"${X-}\" in '" + std::string(n, 'a') +
+           "'?*) cat p/no;; *) cat p/yes;; esac";
+  };
+  fact = {"X", "z", 1, 1, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  auto source = bounded(61);
+  if (parse(source, &fact, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("65-byte quote-aware pattern", source);
+  source = bounded(62);
+  if (parse(source, &fact, 1) == SHELL_DEP_OK || graph.sair_operations)
+    return fail("66-byte quote-aware pattern", source);
+
+  return true;
+}
+
+/* Explicit literal bracket punctuation and ASCII-anchored wildcard
+ * matching are independent of exact ENV encoding. Character-sensitive
+ * wildcard matching remains deliberately restricted. */
+bool literal_brackets_and_encoded_selectors(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  auto path = [&](const char *branch) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&graph).valid &&
+           predicate_paths(graph, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + branch};
+  };
+  auto source = [](const char *pattern) {
+    return std::string("case \"$X\" in ") + pattern +
+           ") cat p/yes;; *) cat p/no;; esac";
+  };
+  auto parse = [&](const std::string &script, const char *value) {
+    shell_dep_entry_scalar_t f = {"X",
+                                  value,
+                                  1,
+                                  static_cast<uint32_t>(strlen(value)),
+                                  SHELL_DEP_SCALAR_EXACT,
+                                  0,
+                                  {}};
+    // Validate before the borrowed fact leaves scope.
+    auto status = shell_dep_graph_parse_with_abstract_predicates(
+        script.data(), script.size(), "/workspace", &limits, &f, 1, &graph);
+    if (status != SHELL_DEP_OK)
+      return -1;
+    return path("yes") ? 1 : path("no") ? 0 : -2;
+  };
+  struct fixture {
+    const char *pattern, *match, *miss;
+  };
+  const fixture fixtures[] = {
+      {"[-a]", "-", "b"},
+      {"[a-]", "-", "b"},
+      {R"([a\-b])", "-", "c"},
+      {"[a'-'b]", "-", "c"},
+      {"[!a-]", "b", "-"},
+      {"[]a]", "]", "b"},
+      {"[!]a]", "b", "]"},
+      {R"([\]a])", "]", "b"},
+      {R"([\[a])", "[", "]"},
+      {"[*?]", "*", "a"},
+      {"[' 'a]", " ", "b"},
+      {R"([a\ b])", " ", "c"},
+      {"[a!^]", "!", "b"},
+      {"[^a-]", "b", "-"},
+      {R"([\^a])", "^", "b"},
+      {"['$'a]", "$", "b"},
+      {R"(['\'a])", "\\", "b"},
+      {"a*", "a\xc3\xa9", "\xc3\xa9"},
+      {"*b",
+       "\xc3\xa9"
+       "b",
+       "\xc3\xa9"
+       "a"},
+      {"a*b*",
+       "a\xc3\xa9"
+       "b",
+       "a\xc3\xa9"
+       "c"},
+      {"[ab]*b*",
+       "a\x82"
+       "b",
+       "a\x82"
+       "c"},
+      {"*[ab]*",
+       "\xdb\x91"
+       "a",
+       "\xdb\x91"},
+      {"[ab]", "a", "\xc3\xa9"},
+  };
+  for (const auto &f : fixtures) {
+    auto script = source(f.pattern);
+    if (parse(script, f.match) != 1 || parse(script, f.miss) != 0)
+      return fail("literal bracket or ASCII anchored exact case", script);
+  }
+  const char *unknown[] = {
+      "case \"${X-}\" in ''|[-a]*|[!-a]*) cat p/yes;; *) cat p/no;; esac",
+      "case \"${X-}\" in ''|[]a]*|[!]a]*) cat p/yes;; *) cat p/no;; esac",
+      "case \"${X-}\" in ''|[*?]*|[!*?]*) cat p/yes;; *) cat p/no;; esac",
+      "case \"${X-}\" in ''|[' 'a]*|[!' 'a]*) cat p/yes;; *) cat p/no;; esac",
+  };
+  for (const char *script : unknown)
+    if (shell_dep_graph_parse_with_abstract_predicates(
+            script, strlen(script), "/workspace", &limits, nullptr, 0,
+            &graph) != SHELL_DEP_OK ||
+        !path("yes"))
+      return fail("literal punctuation bracket union", script);
+  for (const char *pattern :
+       {"[a-z]", "[[:alpha:]]", "[[.a.]]", "[a--]", "a?*", "[!a]*"}) {
+    auto script = source(pattern);
+    if (parse(script, "a\xc3\xa9") != -1 || graph.sair_operations)
+      return fail("unsupported range or character-sensitive non-ASCII case",
+                  script);
+  }
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -5554,6 +5965,8 @@ int main() {
       !multi_axis_category_projections(workspace) ||
       !partial_joint_projections(workspace) ||
       !category_affix_projections(workspace) ||
+      !case_language_proofs(workspace) || !quoted_case_patterns(workspace) ||
+      !literal_brackets_and_encoded_selectors(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
