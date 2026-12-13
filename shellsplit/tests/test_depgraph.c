@@ -8690,7 +8690,90 @@ TEST(validation_rejects_oob_topology_and_control_cycles) {
   pass_count++;
 }
 
-/* --- COMPLEX COMMANDS --- */
+/* Setup effects are independent of whether the modeled builtin uses the
+ * resulting descriptor. In particular, test/[ may open files and pipes
+ * without consuming stdin or writing stdout. */
+TEST(test_unused_output_file_setup) {
+  static const struct {
+    const char *source;
+    uint32_t fd;
+    bool append;
+    bool read_write;
+  } cases[] = {{"test -n hi >f", 1, false, false},
+               {"test -n hi >>f", 1, true, false},
+               {"test -n hi 3>f", 3, false, false},
+               {"test -n hi <>f", 0, false, true},
+               {"[ -n hi ] >f", 1, false, false}};
+  shell_dep_graph_t g;
+  for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+    ASSERT(parse(cases[c].source, &g) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&g).valid);
+    int owner = find_first_cmd(&g), file = find_file_doc(&g, "f");
+    ASSERT(owner >= 0 && file >= 0);
+    ASSERT(g.nodes[file].doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT);
+    bool opened = false;
+    for (uint32_t i = 0; i < g.edge_count; ++i) {
+      const shell_dep_edge_t *e = &g.edges[i];
+      if (e->from == (uint32_t)owner && e->to == (uint32_t)file) {
+        ASSERT(e->type == SHELL_EDGE_FD_OPEN);
+        ASSERT(e->source_fd == cases[c].fd &&
+               e->target_fd == SHELL_DEP_FD_NONE);
+        ASSERT(((e->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND) != 0) ==
+               cases[c].append);
+        opened = true;
+      }
+    }
+    ASSERT(opened);
+    if (cases[c].read_write)
+      ASSERT(has_edge_fds(&g, SHELL_EDGE_FD_OPEN, (uint32_t)file,
+                          (uint32_t)owner, SHELL_DEP_FD_NONE, 0));
+  }
+  /* A stderr alias still supplies bytes, while stdout setup is retained. */
+  ASSERT(parse("test -n hi >f 2>&1", &g) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  int owner = find_first_cmd(&g), file = find_file_doc(&g, "f");
+  ASSERT(owner >= 0 && file >= 0);
+  ASSERT(has_edge_fds(&g, SHELL_EDGE_FD_OPEN, (uint32_t)owner, (uint32_t)file,
+                      1, SHELL_DEP_FD_NONE));
+  ASSERT(has_edge_fds(&g, SHELL_EDGE_WRITE, (uint32_t)owner, (uint32_t)file, 2,
+                      SHELL_DEP_FD_NONE));
+  ASSERT(!(g.nodes[file].doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT));
+  pass_count++;
+}
+
+TEST(test_unused_process_descriptor_setup) {
+  shell_dep_graph_t g;
+  ASSERT(parse("test -n hi < <(cat)", &g) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  int owner = find_nth_cmd(&g, 0), child = find_nth_cmd(&g, 1);
+  ASSERT(owner >= 0 && child >= 0);
+  ASSERT(has_edge_fds(&g, SHELL_EDGE_FD_OPEN, (uint32_t)child, (uint32_t)owner,
+                      1, 0));
+  ASSERT(!has_edge(&g, SHELL_EDGE_SUBST, (uint32_t)child, (uint32_t)owner));
+  static const char *const output[] = {"test -n hi > >(cat)",
+                                       "test -n hi > >(cat) 2>&1"};
+  for (size_t c = 0; c < sizeof(output) / sizeof(output[0]); ++c) {
+    ASSERT(parse(output[c], &g) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&g).valid);
+    owner = find_nth_cmd(&g, 0);
+    child = find_nth_cmd(&g, 1);
+    ASSERT(owner >= 0 && child >= 0);
+    int endpoint = -1;
+    for (uint32_t n = 0; n < g.node_count; ++n)
+      if (g.nodes[n].type == SHELL_NODE_ENDPOINT)
+        endpoint = (int)n;
+    ASSERT(endpoint >= 0);
+    ASSERT(has_edge_fds(&g, SHELL_EDGE_FD_OPEN, (uint32_t)owner,
+                        (uint32_t)endpoint, 1, SHELL_DEP_FD_NONE));
+    ASSERT(has_edge_fds(&g, SHELL_EDGE_SUBST, (uint32_t)endpoint,
+                        (uint32_t)child, SHELL_DEP_FD_NONE, 0));
+    ASSERT(!has_edge_fds(&g, SHELL_EDGE_WRITE, (uint32_t)owner,
+                         (uint32_t)endpoint, 1, SHELL_DEP_FD_NONE));
+    ASSERT(has_edge_fds(&g, SHELL_EDGE_WRITE, (uint32_t)owner,
+                        (uint32_t)endpoint, 2, SHELL_DEP_FD_NONE) == (c != 0));
+  }
+  pass_count++;
+}
 
 TEST(graph_dump_contract) {
   FILE *output = tmpfile();
@@ -22758,6 +22841,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_retained_alias_mode_conflict);
   RUN(validation_rejects_foreign_file_setup_operand);
   RUN(validation_rejects_argv_as_file_setup_operand);
+  RUN(test_unused_output_file_setup);
+  RUN(test_unused_process_descriptor_setup);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

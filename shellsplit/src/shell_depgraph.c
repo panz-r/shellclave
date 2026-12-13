@@ -16008,7 +16008,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     }
     bool precise_input =
         graph->nodes[owner].type == SHELL_NODE_CMD && stdin_source->read.active;
-    if (descriptor_exec || precise_input ||
+    bool test_body = graph->nodes[owner].type == SHELL_NODE_CMD &&
+                     stdin_source->test != NULL;
+    if (descriptor_exec || precise_input || test_body ||
         (graph->nodes[owner].type == SHELL_NODE_CMD &&
          graph->nodes[owner].cmd.token_count == 0)) {
       for (uint32_t op = 0; op < reached_op_count; op++)
@@ -16018,10 +16020,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
             ops[op].edge_index < original_edge_count) {
           const shell_dep_edge_t *original =
               &original_edges[ops[op].edge_index];
-          /* A null command installs process descriptors without transferring
-           * body bytes. FILE/document redirects keep their setup effects. */
+          /* Null commands and test/[ install process descriptors even when
+           * the body cannot transfer bytes. A test can still write stderr.
+           * FILE/document redirects keep their setup effects below. */
           if (descriptor_exec || original->type == SHELL_EDGE_SUBST ||
-              (!precise_input &&
+              (!precise_input && (!test_body || ops[op].fd != 2) &&
                graph->nodes[original->to].type == SHELL_NODE_ENDPOINT))
             setup_only_edges[ops[op].edge_index] = true;
         }
@@ -16356,12 +16359,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       continue;
     if (context->owner_setup_stop[owner] == UINT32_MAX &&
         owner_edges->effective_document[edge] && !setup_only_edges[edge] &&
-        (original->type != SHELL_EDGE_READ || workspace->generic_read[owner] ||
-         !external_eligible[owner]) &&
+        (original->type == SHELL_EDGE_READ
+             ? workspace->generic_read[owner] || !external_eligible[owner]
+             : !workspace->test_body[owner] || original->source_fd == 2 ||
+                   !external_eligible[owner]) &&
         !(graph->nodes[owner].type == SHELL_NODE_CMD &&
           graph->nodes[owner].cmd.kind != SHELL_COMMAND_SIMPLE)) {
-      /* An argv-less stage has no body. Its explicit document binding still
-       * represents reached redirect setup, unlike an inherited default use. */
+      /* Elide setup only when publication retains its effective byte route.
+       * In particular, test/[ suppresses every non-stderr body write, so its
+       * unused output opens must pass through to FD_OPEN below. An argv-less
+       * stage retains its explicit binding without default body I/O. */
       if (!external_eligible[owner])
         dep_add_resolved_edge_refs(
             graph, max_edges, original->from, original->to, original->type,
@@ -16503,7 +16510,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                                        ? SHELL_DEP_EDGE_FLAG_NONE
                                        : original->flags;
           if (setup_only_edges[original_edge] &&
-              (original->from == owner || original->to == owner))
+              (original->from == owner || original->to == owner) &&
+              !(workspace->test_body[owner] &&
+                direction == DEP_FD_ACCESS_WRITE && fd.value == 2))
             continue;
           if (route.kind == DEP_ROUTE_DOC &&
               (original->type == SHELL_EDGE_READ ||
