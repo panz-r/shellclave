@@ -61,6 +61,9 @@ typedef struct {
 typedef struct {
   shell_analysis_argument_view_t view;
   shell_dep_word_resolver_t resolver;
+  /* Only the lowered, independently proved pure predicate may retain its
+   * data-role grammar instead of reinterpreting unknown argv bytes. */
+  bool preserve_test_grammar;
 } shell_dep_for_arguments_t;
 
 /* Use a word's original source pointer to find its occurrence-local value.

@@ -5069,9 +5069,6 @@ bool multi_axis_category_projections(arena &workspace) {
       branch("test -z \"${X+a}\" -o -n \"${X+-a}\""),
       branch("test \"${X+a}${Y+b}${Z+c}${W+d}\" != z"),
       "case \"${X+a}${Y+b}\" in a) cat p/yes;; *) cat p/no;; esac",
-      // A pure finite predicate proof must not publish the general graph
-      // builder's conservative, incompatible unary file-test edges.
-      branch("test \"${X:+x}${Y:+y}$((1+2))\" != \"${Y+b}${Z+a}\" -a 0"),
   };
   for (const auto &source : uncertain)
     if (parse(source, nullptr, 0, true) == SHELL_DEP_OK || !unpublished())
@@ -5080,10 +5077,25 @@ bool multi_axis_category_projections(arena &workspace) {
   shell_dep_entry_scalar_t nullish[] = {
       {"X", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}},
       {"Y", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}}};
+  // Previously these proved pure guards had to reject the ordinary
+  // builder's incompatible file-test edges. Retain the proved grammar.
+  const std::string compatible =
+      branch("test \"${X:+x}${Y:+y}$((1+2))\" != \"${Y+b}${Z+a}\" -a 0");
   const std::string incompatible =
       branch("test \"${Y+a}${X+a}\" = \"${X+a}p${Y+b}\" -a z");
-  if (parse(incompatible, nullish, 1, true) == SHELL_DEP_OK || !unpublished())
-    return fail("multi-axis incompatible general segment", incompatible);
+  auto no_file_predicates = [&]() {
+    for (uint32_t e = 0; e < graph.edge_count; ++e)
+      if (graph.edges[e].type >= SHELL_EDGE_FILE_TEST &&
+          graph.edges[e].type <= SHELL_EDGE_FILE_RIGHT)
+        return false;
+    return true;
+  };
+  if (parse(compatible, nullptr, 0, true) != SHELL_DEP_OK ||
+      !paths_are({"/workspace/p/yes"}) || !no_file_predicates())
+    return fail("proved pure finite grammar", compatible);
+  if (parse(incompatible, nullish, 1, true) != SHELL_DEP_OK ||
+      !paths_are({"/workspace/p/no"}) || !no_file_predicates())
+    return fail("proved pure mixed grammar", incompatible);
   struct exact_fixture {
     std::string source;
     std::vector<std::string> paths;

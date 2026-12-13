@@ -21726,6 +21726,7 @@ static SHELL_NONNULL(1) bool dep_loop_test_requires_data(
 typedef struct {
   uint64_t present, nonempty;
   shell_conditional_truth_t truth; /* Before pipeline negation. */
+  bool preserve_test_grammar; /* All abstract data are proved non-operators. */
 } dep_partial_test_t;
 
 typedef struct {
@@ -22647,10 +22648,11 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_dep_error_t
                     &program, abstract >> 1, proof->nonempty >> 1, constraints,
                     projections, dep_partial_lookup, &state)
               : SHELL_TEST_ERROR_RESULT;
-      if (outcomes == SHELL_TEST_TRUE || outcomes == SHELL_TEST_FALSE)
+      if (outcomes == SHELL_TEST_TRUE || outcomes == SHELL_TEST_FALSE) {
         proof->truth = outcomes == SHELL_TEST_TRUE ? SHELL_CONDITIONAL_TRUE
                                                    : SHELL_CONDITIONAL_FALSE;
-      else
+        proof->preserve_test_grammar = grammar_data;
+      } else
         status = SHELL_DEP_EUNMODELED;
     }
   }
@@ -22827,7 +22829,8 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
     goto failed;
   *arguments = (shell_dep_for_arguments_t){
       .view = {entries, count},
-      .resolver = {dep_for_lookup_resolved_argument, arguments}};
+      .resolver = {dep_for_lookup_resolved_argument, arguments},
+      .preserve_test_grammar = partial && partial->preserve_test_grammar};
   return SHELL_DEP_OK;
 
 failed:
@@ -24941,7 +24944,29 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           changed = true;
         }
       }
-      if (changed && !shell_test_refresh(assignment_source->test))
+      if (resolver && resolver->expand == dep_for_lookup_resolved_argument &&
+          ((const shell_dep_for_arguments_t *)resolver->context)
+              ->preserve_test_grammar) {
+        /* The SAIR proof established the source-static pure grammar with
+         * every abstract word in an operator-free data domain. Preserve
+         * that grammar for dependency extraction, rather than inventing
+         * possible file predicates from unknown bytes. A temporary data
+         * marker is used only for the existing grammar compiler, never
+         * for effects, truth evaluation, retained argv or observations. */
+        shell_test_program_t *program = assignment_source->test;
+        shell_test_value_t actual[SHELL_DEP_MAX_TOKENS];
+        memcpy(actual, program->words, program->word_count * sizeof(*actual));
+        for (uint32_t i = 0; i < program->word_count; ++i)
+          if (!program->words[i].known)
+            shell_test_set_value(&program->words[i], ".", 1);
+        bool compiled = shell_test_refresh(program);
+        bool pure = compiled && shell_test_is_pure_scalar(program);
+        memcpy(program->words, actual, program->word_count * sizeof(*actual));
+        if (!compiled)
+          return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
+        if (!pure)
+          return dep_stop_graph_construction(out, SHELL_DEP_EUNMODELED);
+      } else if (changed && !shell_test_refresh(assignment_source->test))
         return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
     }
 
