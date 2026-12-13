@@ -735,6 +735,58 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
      * can have an arbitrary preceding input, so it has no finite inverse. */
     return length && (length < inverse->width || bounds.lower > inverse->width);
   }
+  if (inverse->mode == SHELL_TEST_INVERSE_LONGEST_PREFIX ||
+      inverse->mode == SHELL_TEST_INVERSE_LONGEST_SUFFIX) {
+    /* The pattern has a star and only character-insensitive ASCII atoms.
+     * After a successful removal, that star could absorb additional input
+     * up to ANY occurrence of the fixed free-end portion in the remaining
+     * value. Such a target cannot be the result of a nonempty longest
+     * removal. The empty free-end portion (a free-end star) always gives
+     * this contradiction for a nonempty target. Only an unchanged target
+     * can then be a preimage, and only if it has no nonempty anchored match.
+     * This is a sufficient condition for a finite inverse; other targets
+     * retain their unbounded domain. */
+    if (!length || !pattern)
+      return false;
+    shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+    size_t count =
+        shell_scalar_pattern_atoms(inverse->pattern.value, pattern, atoms);
+    bool prefix = inverse->mode == SHELL_TEST_INVERSE_LONGEST_PREFIX;
+    size_t fixed = 0;
+    while (fixed < count &&
+           atoms[prefix ? count - 1u - fixed : fixed].kind != '*')
+      ++fixed;
+    if (fixed == count || fixed > length)
+      return false;
+    bool can_extend = false;
+    for (size_t at = 0; at <= length - fixed; ++at) {
+      bool match = true;
+      for (size_t j = 0; j < fixed; ++j) {
+        const shell_scalar_pattern_atom_t *a =
+            &atoms[(prefix ? count - fixed : 0u) + j];
+        if (!shell_source_work_charge(a->set_length + 1u))
+          return false;
+        if (!shell_scalar_pattern_atom_matches(a,
+                                               (unsigned char)target[at + j])) {
+          match = false;
+          break;
+        }
+      }
+      if (match) {
+        can_extend = true;
+        break;
+      }
+    }
+    if (!can_extend)
+      return false;
+    const char *rest = target;
+    size_t remaining = length;
+    if (!shell_scalar_pattern_match(atoms, count, prefix, true, false, &rest,
+                                    &remaining, NULL))
+      return false;
+    return (remaining != length || test_preimage_add(out, target, length)) &&
+           !shell_source_work_exhausted();
+  }
   if (inverse->mode == SHELL_TEST_INVERSE_SET_PREFIX ||
       inverse->mode == SHELL_TEST_INVERSE_SET_SUFFIX) {
     /* Every admitted finite trim member has one fixed ASCII byte width.

@@ -1851,6 +1851,11 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * scalar facts. Global inversion rechecks nonoverlapping match order and
  * has a 4096-visit cap.
  * A global one-byte deletion can exclude outputs containing that byte.
+ * A longest trim of ASCII literals, stars and explicit positive ASCII
+ * sets may invert a nonempty output when its fixed free-end portion could
+ * extend any successful removal into that output. The only possible
+ * input is then the unchanged target, and only if no anchored nonempty
+ * match removes part of it. Other targets need a different proof.
  * A positive-width zero-offset slice has an exact input preimage when
  * the output's byte count is shorter than its character width. A slice
  * excludes nonempty targets of incompatible character width using the
@@ -2076,8 +2081,9 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * A bounded equality or finite literal case pattern can additionally
  * discover the preimages of an admitted literal or finite positive-set trim,
  * single-match literal replacement (including anchored and deleting forms),
- * nondeleting global
- * literal replacement, or a zero-offset bounded slice shorter than its
+ * nondeleting global literal replacement, a longest wildcard trim with
+ * an established extension witness in its nonempty output, or a
+ * zero-offset bounded slice shorter than its
  * width. Repeated stable parameter reads with literal gaps can first invert
  * the repetition to obtain the unique contribution, then use the same
  * input inverse. Gap-free compositions can also supply empty-output hints:
