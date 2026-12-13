@@ -20890,6 +20890,58 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_locale_independent_slice(
   return true;
 }
 
+/* Compute substring bounds in one character interpretation. Outside-range
+ * starts yield empty; an in-range negative endpoint preceding the start is
+ * an expansion error, not empty output. */
+static SHELL_NONNULL(1, 3, 4) bool dep_for_slice_indices(
+    const dep_loop_parameter_t *p, size_t count, size_t *start, size_t *end) {
+  if (p->offset > count) {
+    *start = *end = count;
+    return true;
+  }
+  *start = p->negative_offset ? count - p->offset : p->offset;
+  if (!p->bounded)
+    *end = count;
+  else if (p->negative_limit) {
+    if (p->limit > count - *start)
+      return false;
+    *end = count - p->limit;
+  } else
+    *end = p->limit >= count - *start ? count : *start + p->limit;
+  return true;
+}
+
+/* The two selected spans need not have the same offsets: only their bytes
+ * must agree. Restrict this optional proof to strictly valid UTF-8 input;
+ * malformed byte spans keep the established invariant-boundary path. */
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_slice_mode_agreement(
+    const dep_loop_parameter_t *p, const shell_scalar_character_bounds_t *b,
+    const char **value, size_t *length) {
+  size_t byte_start, byte_end, char_start, char_end;
+  if (!b->utf8_valid ||
+      !dep_for_slice_indices(p, *length, &byte_start, &byte_end) ||
+      !dep_for_slice_indices(p, b->lower, &char_start, &char_end))
+    return false;
+  if (!shell_source_work_charge(*length))
+    return false;
+  size_t at = 0, index = 0, utf8_start = 0;
+  while (index < char_end) {
+    if (index == char_start)
+      utf8_start = at;
+    at += shell_scalar_utf8_width(*value + at, *length - at);
+    ++index;
+  }
+  if (char_start == char_end)
+    utf8_start = at;
+  size_t output = byte_end - byte_start;
+  if (output != at - utf8_start || !shell_source_work_charge(output) ||
+      memcmp(*value + byte_start, *value + utf8_start, output))
+    return false;
+  *value += byte_start;
+  *length = output;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
     const dep_loop_parameter_t *parameter, const char **value, size_t *length,
     char *decimal) {
@@ -20925,7 +20977,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
       *value = dep_for_format_decimal_integer(*length, false, decimal, length);
     } else {
       return dep_for_locale_independent_slice(parameter, &bounds, value,
-                                              length);
+                                              length) ||
+             dep_for_slice_mode_agreement(parameter, &bounds, value, length);
     }
   } else if (op == '#' || op == '%') {
     size_t n = parameter->operand_length;
@@ -22720,7 +22773,8 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
       return SHELL_DEP_SCALAR_EXACT;
     kind = SHELL_DEP_SCALAR_NONEMPTY;
     constraint->length_bytes_upper = value->first_length;
-    constraint->length_chars_lower = (uint32_t)bounds.lower;
+    constraint->length_chars_lower = bounds.lower;
+    constraint->length_two_modes = bounds.utf8_valid;
   }
   bool present =
       kind == SHELL_DEP_SCALAR_PRESENT || kind == SHELL_DEP_SCALAR_NONEMPTY;
@@ -23063,6 +23117,7 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
       repeat.max_chars = part.middle_max_chars;
       repeat.length_bytes_upper = part.length_bytes_upper;
       repeat.length_chars_lower = part.length_chars_lower;
+      repeat.length_two_modes = part.length_two_modes;
       repeat.transform = part.transform;
       repeat.finite = part.finite;
       repeat.alternate = part.alternate;
@@ -28774,6 +28829,29 @@ static shell_dep_error_t dep_sair_case_choose_abstract(
   if (selector->kind == SHELL_SAIR_VALUE_EXACT)
     return dep_sair_case_choose_one(source, spans, count, owner, selector,
                                     chosen);
+  /* A strictly valid exact input has two possible length representations.
+   * Compare whole ordered dispatches, without publishing either value. */
+  char locale_bytes[2][SHELL_TEST_CATEGORY_VALUE_BYTES];
+  size_t locale_lengths[2];
+  if (shell_test_locale_length_word(c, false, locale_bytes[0],
+                                    &locale_lengths[0]) &&
+      shell_test_locale_length_word(c, true, locale_bytes[1],
+                                    &locale_lengths[1])) {
+    size_t arms[2];
+    for (unsigned mode = 0; mode < 2; ++mode) {
+      dep_sair_selector_t exact = {.value = locale_bytes[mode],
+                                   .length = locale_lengths[mode],
+                                   .kind = SHELL_SAIR_VALUE_EXACT};
+      shell_dep_error_t status = dep_sair_case_choose_one(
+          source, spans, count, owner, &exact, &arms[mode]);
+      if (status != SHELL_DEP_OK)
+        return status;
+    }
+    if (arms[0] != arms[1])
+      return SHELL_DEP_EUNMODELED;
+    *chosen = arms[0];
+    return SHELL_DEP_OK;
+  }
   if (!c->finite) {
     shell_dep_error_t status =
         dep_sair_case_choose_one(source, spans, count, owner, selector, chosen);

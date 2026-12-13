@@ -7775,6 +7775,14 @@ bool locale_independent_entry_transforms(arena &workspace) {
       {"éabz", "${X##?*a?}", "z"},
       {"éé", "${X##??*}", ""},
       {"éé", "${X: -2:-2}", ""},
+      // Both character interpretations yield the same bytes at distinct
+      // offsets, even though no invariant character boundary is known.
+      {"éaaaa", "${X:3:1}", "a"},
+      {"éaaaa", "${X:4:1}", "a"},
+      {"aaaaé", "${X: -4:1}", "a"},
+      {"aaaaé", "${X: -3:1}", "a"},
+      {"aaaaé", "${X: -4:-2}", "aa"},
+      {"éaa", "${X:2:1}", "a"},
       {"aéz", "${X#a}", "éz"},
       {"aéz", "${X%z}", "aé"},
       {"aéz", "${X##a*}", ""},
@@ -7889,6 +7897,7 @@ bool locale_independent_entry_transforms(arena &workspace) {
       {"aéz", "${X: -4}", ""},
       {"aéz", "${X:2:-2}", ""},
       {"aéz", "${X:3:-1}", ""},
+      {"é", "${X:1:-1}", ""},
       {"é", "${#X}", ""},
       {"é", "${X#?}", ""},
       {"é", "${X#?*}", ""},
@@ -8425,6 +8434,175 @@ bool symbolic_trim_intersections(arena &workspace) {
   return true;
 }
 
+/* Exact input bytes can leave a two-value length domain. Every length in
+ * a predicate uses the same executor mode; unknown scalars remain unknown.
+ * These tests inspect the published graph and never execute submitted source.
+ */
+bool locale_length_domains(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  const shell_dep_entry_scalar_t known[] = {
+      {"X", "éé", 1, 4, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"Y", "漢", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}}};
+  const shell_dep_entry_scalar_t present = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  shell_dep_graph_t graph{};
+  auto predicate = [](const std::string &p) {
+    return "if " + p + "; then cat p/yes; else cat p/no; fi";
+  };
+  auto path = [](const shell_dep_graph_t &g, const char *branch) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + branch};
+  };
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *facts, size_t count) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, facts, count,
+        &graph);
+  };
+  struct fixture {
+    const char *predicate;
+    size_t facts;
+    const char *branch;
+  };
+  const fixture positive[] = {
+      {R"SAIR(test "${#X}" -ne 3)SAIR", 1, "yes"},
+      {R"SAIR(test "${#X}" -eq 3)SAIR", 1, "no"},
+      {R"SAIR(test "${#X}" != 3)SAIR", 1, "yes"},
+      {R"SAIR(test "-${#X}" -ne -3)SAIR", 1, "yes"},
+      {R"SAIR(test "${#X}:${#X}" != 3:3)SAIR", 1, "yes"},
+      {R"SAIR(test "1${#X}" -gt 10)SAIR", 1, "yes"},
+      {R"SAIR(test "${#X}${#X}" -gt 20)SAIR", 1, "yes"},
+      {R"SAIR(test "${#X}" -gt "${#Y}")SAIR", 2, "yes"},
+      {R"SAIR(test "${#X}" != "${#Y}")SAIR", 2, "yes"},
+      {R"SAIR(test "${#X}" = 2 -o "${#Y}" = 3)SAIR", 2, "yes"},
+      {R"SAIR(test "${#X}" -ne "3${Y:+0}")SAIR", 1, "yes"},
+  };
+  for (const auto &f : positive) {
+    const auto source = predicate(f.predicate);
+    if (parse(source, known, f.facts) != SHELL_DEP_OK || !path(graph, f.branch))
+      return fail("locale-correlated length predicate", source);
+    bool abstract_value = false;
+    for (size_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          (op.value_kind == SHELL_SAIR_VALUE_NONEMPTY ||
+           op.value_kind == SHELL_SAIR_VALUE_PRESENT)) {
+        if (op.value || op.value_len)
+          return fail("locale-specific bytes escaped proof storage", source);
+        abstract_value = true;
+      }
+    }
+    if (!abstract_value)
+      return fail("locale-dependent value incorrectly exact", source);
+  }
+  for (
+      const auto &p :
+      {R"SAIR(case "${#X}" in 2|4) cat p/yes ;; *) cat p/no ;; esac)SAIR",
+       R"SAIR(case "${#X}" in 3|5) cat p/no ;; *) cat p/yes ;; esac)SAIR",
+       R"SAIR(case "${#X}:${#X}" in 2:2|4:4) cat p/yes ;; *) cat p/no ;; esac)SAIR",
+       R"SAIR(case "len:${#X}" in len:2|len:4) cat p/yes ;; *) cat p/no ;; esac)SAIR"}) {
+    std::string source = p;
+    if (parse(source, known, 1) != SHELL_DEP_OK || !path(graph, "yes") ||
+        !(graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE))
+      return fail("locale-correlated length selector", source);
+  }
+  /* Unknown bytes can still exclude literals that require more characters
+   * than the substring. A multibyte character alone is not excluded. */
+  for (
+      const auto &source :
+      {predicate(R"SAIR(test "${X:1:1}" != éé)SAIR"),
+       std::string(
+           R"SAIR(case "${X:1:1}" in éé) cat p/no ;; *) cat p/yes ;; esac)SAIR")}) {
+    if (parse(source, &present, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+      return fail("abstract non-ASCII substring lower bound", source);
+  }
+  auto reject = [&](const std::string &source,
+                    const shell_dep_entry_scalar_t *facts, size_t count) {
+    return parse(source, facts, count) != SHELL_DEP_OK && !graph.node_count &&
+           !graph.sair_operation_count;
+  };
+  for (const auto &f :
+       {fixture{R"SAIR(test "${#X}" -eq 2)SAIR", 1, ""},
+        fixture{R"SAIR(test "${#X}" = 2 -o "${#Y}" = 1)SAIR", 2, ""},
+        fixture{R"SAIR(test "${#X}${#X}" -gt 30)SAIR", 1, ""},
+        fixture{R"SAIR(test "${#X}" -eq "2${Y:+0}")SAIR", 1, ""},
+        fixture{R"SAIR(test "${#X}x" -gt 0)SAIR", 1, ""}}) {
+    const auto source = predicate(f.predicate);
+    if (!reject(source, known, f.facts))
+      return fail("ambiguous or erroneous locale length predicate", source);
+  }
+  const std::string ambiguous_case =
+      R"SAIR(case "${#X}" in 2) cat p/yes ;; 4) cat p/no ;; esac)SAIR";
+  if (!reject(ambiguous_case, known, 1) ||
+      !reject(predicate(R"SAIR(test "${X:1:1}" != é)SAIR"), &present, 1) ||
+      !reject(predicate(R"SAIR(test "${#X}" -ne 3)SAIR"), &present, 1) ||
+      !reject(predicate(R"SAIR(test "${#X}" -ne 3)SAIR"), nullptr, 0))
+    return fail("weaker or ambiguous locale domain admitted", ambiguous_case);
+  auto malformed = known[0];
+  malformed.value = "\xc3\xa9\xc3";
+  malformed.value_len = 3;
+  if (!reject(predicate(R"SAIR(test "${#X}" -ne 2)SAIR"), &malformed, 1))
+    return fail("malformed span received strict two-mode proof", "");
+  if (INTMAX_MAX == INT64_MAX) {
+    auto overflow = known[0];
+    overflow.value = "éééé";
+    overflow.value_len = 8;
+    const auto source =
+        predicate(R"SAIR(test "922337203685477580${#X}" -gt 0)SAIR");
+    if (!reject(source, &overflow, 1))
+      return fail("one-mode numeric overflow admitted", source);
+  }
+
+  /* Admission must not survive a change from the exact two-mode domain to
+   * a wider fact, or a different exact input that changes the branch. */
+  auto fact = known[0];
+  auto source = predicate(R"SAIR(test "${#X}" -ne 3)SAIR");
+  if (parse(source, &fact, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("locale-domain mutation setup", source);
+  fact = present;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("locale-domain proof survived weakening", source);
+  fact = known[0];
+  if (!shell_dep_graph_validate(&graph).valid)
+    return fail("locale-domain proof failed after restoration", source);
+  fact.value = "abc";
+  fact.value_len = 3;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("locale-domain proof survived changed input", source);
+
+  /* The same bound establishes an exhaustive unknown-ENV partition. */
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  source = "if test -v X; then " +
+           predicate(R"SAIR(test "${X:1:1}" != éé)SAIR") +
+           "; else cat p/absent; fi";
+  size_t count = 0;
+  if (shell_dep_graph_parse_abstract_entry_auto_partition(
+          source.data(), source.size(), "/workspace", caps, nullptr, 0, "X", 1,
+          cases.data(), &count) != SHELL_DEP_OK ||
+      count != 3 || !path(cases[0].graph, "absent") ||
+      !path(cases[1].graph, "yes") || !path(cases[2].graph, "yes"))
+    return fail("unknown-ENV substring partition", source);
+  source = predicate(R"SAIR(test "${#X}" -ne 3)SAIR");
+  shell_dep_entry_analysis_t analysis;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          source.data(), source.size(), "/workspace", &limits, &present, 1,
+          &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operation_count ||
+      graph.entry_scalar_count || !shell_dep_graph_validate(&graph).valid)
+    return fail("unknown length fallback", source);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -8466,6 +8644,7 @@ int main() {
       !relational_contribution_domains(workspace) ||
       !abstract_integer_and_data_domains(workspace) ||
       !relational_length_orders(workspace) ||
+      !locale_length_domains(workspace) ||
       !locale_independent_entry_transforms(workspace) ||
       !symbolic_trim_intersections(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())

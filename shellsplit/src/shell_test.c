@@ -1165,18 +1165,13 @@ test_middle_shape_may_equal(const shell_test_abstract_constraint_t *c,
       (test_constraint_empty_middle(c) && middle.value_len))
     return false;
   if (c->middle_max_chars && middle.value_len > c->middle_max_chars) {
-    /* Bytes are not characters for UTF-8. An ASCII literal has the same
-     * length in both admitted locale families. For other literals, leave
-     * the equality possible. */
-    if (!shell_source_work_charge(middle.value_len))
+    /* The target's own character lower bound applies to any contiguous
+     * substring yielding these bytes. Do not equate its byte length with
+     * character count, including on malformed multibyte input. */
+    shell_scalar_character_bounds_t bounds;
+    if (!shell_scalar_character_bounds(middle.value, middle.value_len, &bounds))
       return true;
-    bool ascii = true;
-    for (size_t i = 0; i < middle.value_len; ++i)
-      if ((unsigned char)middle.value[i] >= 128) {
-        ascii = false;
-        break;
-      }
-    if (ascii)
+    if (bounds.lower > c->middle_max_chars)
       return false;
   }
   if (c->transform == 'L') {
@@ -1197,7 +1192,9 @@ test_middle_shape_may_equal(const shell_test_abstract_constraint_t *c,
     /* Bash emits an intmax_t length. Exact input bytes additionally bound
      * the number of characters, even without choosing an executor locale. */
     if (number.invalid || number.magnitude < c->length_chars_lower ||
-        (c->length_bytes_upper && number.magnitude > c->length_bytes_upper))
+        (c->length_bytes_upper && number.magnitude > c->length_bytes_upper) ||
+        (c->length_two_modes && number.magnitude != c->length_chars_lower &&
+         number.magnitude != c->length_bytes_upper))
       return false;
   }
   if (c->finite) {
@@ -1225,6 +1222,7 @@ test_repeat_part_may_equal(const shell_test_abstract_constraint_t *c,
       .middle_max_chars = r->max_chars,
       .length_bytes_upper = r->length_bytes_upper,
       .length_chars_lower = r->length_chars_lower,
+      .length_two_modes = r->length_two_modes,
       .transform = r->transform,
       .decimal_nonzero =
           r->transform == 'L' && c->scalar_states == SHELL_TEST_SCALAR_NONEMPTY,
@@ -1309,6 +1307,58 @@ bool shell_test_abstract_may_equal_literal(
   shell_test_value_t literal = {
       .value = bytes, .value_length = length, .known = true};
   return test_constraint_may_equal(constraint, &literal);
+}
+
+/* The source template has already established literal gaps, one field,
+ * totality, and equality of all repeated length contributions. Keep these
+ * exact outputs local to a selected locale proof. */
+bool shell_test_locale_length_word(const shell_test_abstract_constraint_t *c,
+                                   bool utf8,
+                                   char bytes[SHELL_TEST_CATEGORY_VALUE_BYTES],
+                                   size_t *length) {
+  const shell_test_repeat_t *r = &c->repeat;
+  bool repeated = c->stable_word.value_len && r->count > 1;
+  if (repeated ? (!r->length_two_modes || r->transform != 'L')
+               : (!c->length_two_modes || c->transform != 'L' ||
+                  c->stable_word.value_len))
+    return false;
+  size_t count = repeated
+                     ? (utf8 ? r->length_chars_lower : r->length_bytes_upper)
+                     : (utf8 ? c->length_chars_lower : c->length_bytes_upper);
+  char decimal[3 * sizeof(size_t) + 1];
+  char *start = decimal + sizeof(decimal);
+  do {
+    *--start = (char)('0' + count % 10);
+    count /= 10;
+  } while (count);
+  size_t digits = (size_t)(decimal + sizeof(decimal) - start);
+  unsigned copies = repeated ? r->count : 1;
+  size_t middle = copies * digits + (repeated ? r->gap_bytes : 0);
+  const size_t cap = SHELL_TEST_CATEGORY_VALUE_BYTES;
+  if (middle > cap || c->prefix.value_len > cap - middle ||
+      c->suffix.value_len > cap - middle - c->prefix.value_len)
+    return false;
+  size_t total = middle + c->prefix.value_len + c->suffix.value_len;
+  if (!shell_source_work_charge(total + copies))
+    return false;
+  char *out = bytes;
+  if (c->prefix.value_len) {
+    memcpy(out, c->prefix.value, c->prefix.value_len);
+    out += c->prefix.value_len;
+  }
+  for (unsigned i = 0; i < copies; ++i) {
+    if (i) {
+      size_t gap = r->starts[i] - r->ends[i - 1];
+      memcpy(out, r->source + r->ends[i - 1], gap);
+      out += gap;
+    }
+    memcpy(out, start, digits);
+    out += digits;
+  }
+  if (c->suffix.value_len)
+    memcpy(out, c->suffix.value, c->suffix.value_len);
+  *length = total;
+  return true;
 }
 
 /* Every operator in the shared test vocabulary is one ASCII byte, a
@@ -1402,7 +1452,21 @@ static bool test_length_range(const shell_test_abstract_constraint_t *c,
 
 bool shell_test_abstract_integer(const shell_test_abstract_constraint_t *c) {
   test_integer_range_t range;
-  return test_length_range(c, &range);
+  if (test_length_range(c, &range))
+    return true;
+  char bytes[SHELL_TEST_CATEGORY_VALUE_BYTES];
+  size_t length;
+  for (unsigned mode = 0; mode < 2; ++mode) {
+    if (!shell_test_locale_length_word(c, mode != 0, bytes, &length))
+      return false;
+    shell_test_value_t value = {0};
+    if (!shell_source_work_charge(length))
+      return false;
+    shell_test_set_value(&value, bytes, length);
+    if (!value.number)
+      return false;
+  }
+  return true;
 }
 
 static bool
@@ -2352,8 +2416,42 @@ unsigned shell_test_evaluate_abstract(
   }
   if (!pure_scalar_program(program, abstract, numeric))
     return SHELL_TEST_ERROR_RESULT;
-  return test_evaluate_correlated_states(program, nonempty, constraints,
-                                         projections, lookup, context);
+  /* The executor locale is shared by all operands, not an independent
+   * per-scalar choice. Use the existing category evaluator under each
+   * interpretation; other ENV values remain abstract. */
+  bool locale_words = false;
+  for (unsigned w = 0; w < program->word_count; ++w)
+    locale_words |= (abstract & (UINT64_C(1) << w)) &&
+                    (constraints[w].length_two_modes ||
+                     constraints[w].repeat.length_two_modes);
+  if (!locale_words)
+    return test_evaluate_correlated_states(program, nonempty, constraints,
+                                           projections, lookup, context);
+  unsigned outcomes = 0;
+  for (unsigned mode = 0; mode < 2; ++mode) {
+    shell_test_value_t words[SHELL_DEP_MAX_TOKENS];
+    char bytes[SHELL_DEP_MAX_TOKENS][SHELL_TEST_CATEGORY_VALUE_BYTES];
+    memcpy(words, program->words, program->word_count * sizeof(*words));
+    shell_test_program_t selected = *program;
+    selected.words = words;
+    for (unsigned w = 0; w < program->word_count; ++w) {
+      size_t length;
+      if ((abstract & (UINT64_C(1) << w)) &&
+          shell_test_locale_length_word(&constraints[w], mode != 0, bytes[w],
+                                        &length)) {
+        if (!shell_source_work_charge(length))
+          return SHELL_TEST_ERROR_RESULT;
+        shell_test_set_value(&words[w], bytes[w], length);
+      }
+    }
+    outcomes |= test_evaluate_correlated_states(
+        &selected, nonempty, constraints, projections, lookup, context);
+    if (shell_source_work_exhausted() || (outcomes & SHELL_TEST_ERROR_RESULT))
+      return SHELL_TEST_ERROR_RESULT;
+    if (outcomes == (SHELL_TEST_TRUE | SHELL_TEST_FALSE))
+      break;
+  }
+  return outcomes;
 }
 
 unsigned shell_test_evaluate(const shell_test_program_t *program,
