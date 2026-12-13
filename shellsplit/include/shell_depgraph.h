@@ -1833,25 +1833,28 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * UTF-8 character count for a strictly valid span), without selecting an
  * executor locale. Strictly valid UTF-8 exact input also gives a two-value
  * domain, correlated by the one executor locale across every operand.
- * Bounded literal compositions and repeated lengths (up to 256 output
- * bytes) may use the two exact words in temporary predicate proofs,
- * including numeric forms valid in both modes. Unknown input still uses
- * the ordinary abstract domains. A substring's character-count upper
- * bound can exclude a literal with a greater conservative character lower
- * bound, not merely an oversized ASCII literal. Identical current scalar
- * lengths with the same sign
- * compare numerically equal, regardless of padding. Within each feasible
- * scalar-category tuple, a bounded order partition of up to three lengths
- * splits their domains at comparison literals and range endpoints. At most
- * 512 cell/rank combinations are examined; the ranks preserve all possible
- * weak orders, not concrete input values. This permits correlated Boolean
- * comparisons, including canonical length string equalities with fixed
- * affixes, while leaving unresolved predicates conservative.
- * Argument errors remain errors. Longer grouped and recursive predicates
- * may consume abstract data proved disjoint from every test operator
- * spelling; the pure grammar and total expansion must still be established.
- * For such proved pure predicates, dependency extraction retains the
- * established grammar rather than redispatching unknown data as operators.
+ * Bounded compositions (up to 256 output bytes per mode) may use two
+ * complete word plans in temporary predicate proofs, including strictly
+ * valid UTF-8 length, substring and trim contributions. Both plans must
+ * establish totality and preserve the admitted predicate argument roles.
+ * Different words remain abstract; equal complete fields may use the
+ * ordinary exact lowering, even if individual fragment bytes differ.
+ * Unknown input still uses the ordinary abstract domains; it is never
+ * replaced by a representative value for either locale. A substring's
+ * character-count upper bound can exclude a literal with a greater conservative
+ * character lower bound, not merely an oversized ASCII literal. Identical
+ * current scalar lengths with the same sign compare numerically equal,
+ * regardless of padding. Within each feasible scalar-category tuple, a bounded
+ * order partition of up to three lengths splits their domains at comparison
+ * literals and range endpoints. At most 512 cell/rank combinations are
+ * examined; the ranks preserve all possible weak orders, not concrete input
+ * values. This permits correlated Boolean comparisons, including canonical
+ * length string equalities with fixed affixes, while leaving unresolved
+ * predicates conservative. Argument errors remain errors. Longer grouped and
+ * recursive predicates may consume abstract data proved disjoint from every
+ * test operator spelling; the pure grammar and total expansion must still be
+ * established. For such proved pure predicates, dependency extraction retains
+ * the established grammar rather than redispatching unknown data as operators.
  * These proofs do not materialize unknown bytes or assume presence when
  * the fact is missing. Finite selectors compare all feasible pairs, correlating
  * choices for the same scalar. A default fallback is included in exclusion
@@ -1912,8 +1915,10 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * or when all feasible finite values select the same arm or all miss. A
  * simple finite selector has at most two values; a composed selector may
  * have up to 27 category-specific values, each at most 256 bytes. The two
- * locale-specific length-word projections can similarly prove agreement of
- * first matching arms without publishing either word as exact. For
+ * locale-specific word projections can similarly prove agreement of first
+ * matching arms, matching each projected word in its own executor mode.
+ * Malformed UTF-8 output requires an invariant match proof in UTF-8 mode.
+ * Differing projected words are never published as exact. For
  * unknown strings, ASCII affixes and a guaranteed middle character can prove
  * that
  * a wildcard matches every feasible value or none. A positive decimal

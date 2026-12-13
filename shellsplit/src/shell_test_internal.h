@@ -137,7 +137,15 @@ typedef struct {
   char prefix[SHELL_TEST_CATEGORY_AFFIX_BYTES];
   char suffix[SHELL_TEST_CATEGORY_AFFIX_BYTES];
 } shell_test_category_affix_t;
+/* Exact temporary word outputs for the two executor character modes.
+ * These are not published graph values. */
 typedef struct {
+  uint16_t lengths[2];
+  char bytes[2][SHELL_TEST_CATEGORY_VALUE_BYTES];
+} shell_test_locale_values_t;
+
+typedef struct {
+  shell_test_locale_values_t locale;
   /* Base 3, first axis least significant. Domain includes every feasible
    * tuple; states marks those with proved exact outputs. */
   unsigned domain, states, axis_count;
@@ -273,6 +281,7 @@ typedef struct {
   /* Optional additional constraints for one selected category tuple. The
    * projection owns these bytes for the duration of the proof. */
   const shell_test_category_affix_t *projected_affix;
+  const shell_test_locale_values_t *locale_values; /* Borrow proof storage. */
 } shell_test_abstract_constraint_t;
 enum {
   SHELL_TEST_SCALAR_ABSENT = 1u,
@@ -292,12 +301,13 @@ bool shell_test_abstract_data_only(
 bool shell_test_abstract_integer(
     const shell_test_abstract_constraint_t *constraint) SHELL_NONNULL(1);
 /* Render the complete admitted word for a fixed executor character mode.
- * Only length contributions of strictly valid exact UTF-8 input qualify.
- * The result is temporary proof storage, never a published argv value. */
-bool shell_test_locale_length_word(
-    const shell_test_abstract_constraint_t *constraint, bool utf8,
-    char bytes[SHELL_TEST_CATEGORY_VALUE_BYTES], size_t *length)
-    SHELL_NONNULL(1, 3, 4);
+ * Finite mode projections or length contributions of strictly valid exact
+ * UTF-8 input qualify. The result is temporary proof storage, never a
+ * published argv value. */
+bool shell_test_locale_word(const shell_test_abstract_constraint_t *constraint,
+                            bool utf8,
+                            char bytes[SHELL_TEST_CATEGORY_VALUE_BYTES],
+                            size_t *length) SHELL_NONNULL(1, 3, 4);
 /* SAIR-only stable scalar lookups: repeated presence tests share a state. */
 unsigned shell_test_evaluate_stable_scalars(const shell_test_program_t *program,
                                             shell_test_lookup_t lookup,
