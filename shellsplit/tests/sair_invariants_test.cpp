@@ -6116,6 +6116,16 @@ bool literal_brackets_and_encoded_selectors(arena &workspace) {
        "a",
        "\xdb\x91"},
       {"[ab]", "a", "\xc3\xa9"},
+      {"?", "\xff",
+       "\xff"
+       "a"},
+      {"[!a]", "\xc3", "a"},
+      {"?a?",
+       "\xc3"
+       "a"
+       "\x80",
+       "\xff"},
+      {"???", "abc", "é"},
   };
   for (const auto &f : fixtures) {
     auto script = source(f.pattern);
@@ -6448,6 +6458,38 @@ bool literal_transform_preimages() {
       {R"SAIR(if test -v X; then case "${X%a}" in 'é') cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR",
        {"é", "éa"},
        false},
+      /* Fixed-width positive sets share one anchored match width. A
+       * target matching any member cannot be an unchanged input. */
+      {guard(R"SAIR(test "${X#[ab]}" = z)SAIR"), {"z", "az", "bz"}, false},
+      {guard(R"SAIR(test "${X##[ab]}" = a)SAIR"), {"aa", "ba"}, false},
+      {guard(R"SAIR(test "${X%[ab]}" = z)SAIR"), {"z", "za", "zb"}, false},
+      {guard(R"SAIR(test "${X%%[ab]}" = b)SAIR"), {"ba", "bb"}, false},
+      {guard(R"SAIR(test "${X#[ab][cd]}" = ac)SAIR"),
+       {"acac", "bcac", "adac", "bdac"},
+       false},
+      {guard(R"SAIR(test "${X#[aaab]}" = 'é')SAIR"), {"é", "aé", "bé"}, false},
+      {guard(R"SAIR(test "p/${X#[ab]}/s" = 'p/z/s')SAIR"),
+       {"z", "az", "bz"},
+       false},
+      {guard(R"SAIR(test "${X#[ab]}:${X#[ab]}" = 'z:z')SAIR"),
+       {"z", "az", "bz"},
+       false},
+      {R"SAIR(if test -v X; then case "${X#[ab]}" in z) cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR",
+       {"z", "az", "bz"},
+       false},
+      {guard(R"SAIR(test -z "${X#[ab]}")SAIR"), {"a", "b"}, true},
+      {guard(R"SAIR(test "${X%[ab][cd]}" = '')SAIR"),
+       {"ac", "bc", "ad", "bd"},
+       true},
+      {R"SAIR(if test -v X; then case "${X#[ab]}" in '') cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR",
+       {"a", "b"},
+       true},
+      {guard(R"SAIR(test -z "${X#[ab]}${X%[bc]}")SAIR"), {"b"}, true},
+      {guard(R"SAIR(test -z "${X#[ab]}${X%[bc]}${X#[ac]}")SAIR"), {}, true},
+      {guard(R"SAIR(test -z "${X#[ab]}${X//b/}")SAIR"), {"b"}, true},
+      {guard(R"SAIR(test -z "${X#[ab]}${X%[cd]}")SAIR"), {}, true},
+      {guard(R"SAIR(test -z "${X#[ab]}${X//c/}")SAIR"), {}, true},
+      {guard(R"SAIR(test -z "${X#[ab]}${X%c}")SAIR"), {}, true},
   };
   auto retained = [&](size_t i, const shell_dep_scalar_literal_t &literal,
                       const std::string &expected) {
@@ -6535,6 +6577,10 @@ bool literal_transform_preimages() {
       guard(R"SAIR(test "${X//a/}" = 'é')SAIR"),
       guard(R"SAIR(test "${X//a/b}" = bbb)SAIR"),
       guard(R"SAIR(test "${X/a/}" = bbbb)SAIR"),
+      guard(R"SAIR(test "${X#[ab][cd]}" = z)SAIR"),
+      guard(R"SAIR(test "${X#[abcde]}" = '')SAIR"),
+      guard(R"SAIR(test "${X#[!a]}" = z)SAIR"),
+      guard(R"SAIR(test "${X#[ab]*}" = z)SAIR"),
       guard(R"SAIR(test "${X#a*}" = b)SAIR"),
       R"SAIR(if test "${X/a/b}" = b; then cat p/yes; else cat p/no; fi)SAIR",
   };
@@ -7719,6 +7765,20 @@ bool locale_independent_entry_transforms(arena &workspace) {
        "\x80"},
       {"\xc3", "${#X}", "1"},
       {"é" + std::string(64, 'a'), "${X//a/b}", "é" + std::string(64, 'b')},
+      {"aéz", "${X#?}", "éz"},
+      {"aéz", "${X%?}", "aé"},
+      {"aéz", "${X#[!b]}", "éz"},
+      {"aéz", "${X%%[!z]}", "aéz"},
+      {"abé", "${X##a?}", "é"},
+      {"éab", "${X%%?b}", "é"},
+      {"é", "${X#???}", "é"},
+      {"\xff", "${X#?}", ""},
+      {"\xc3"
+       "a"
+       "\x80",
+       "${X%[!b]}",
+       "\xc3"
+       "a"},
   };
   for (const auto &f : positive) {
     const std::string word = "\"" + f.expansion + "\"";
@@ -7757,6 +7817,9 @@ bool locale_independent_entry_transforms(arena &workspace) {
       {"é", "${X#?}", ""},
       {"é", "${X%[!a]}", ""},
       {"é" + std::string(65, 'a'), "${X//a/b}", ""},
+      {"aéz", "${X#??}", ""},
+      {"aéz", "${X%??}", ""},
+      {"aéz", "${X##?*}", ""},
   };
   for (const auto &f : negative) {
     const std::string source = "for Z in \"" + f.expansion + "\"; do :; done";

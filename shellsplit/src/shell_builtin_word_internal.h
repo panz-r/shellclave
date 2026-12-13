@@ -129,7 +129,8 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_character_bounds(
 /* The scalar pattern alphabet is deliberately byte-oriented. Bracket sets
  * contain explicit inert characters, not locale-dependent ranges/classes,
  * collating symbols or escapes. Character-sensitive atoms require ASCII
- * subjects; ASCII literals, stars and positive sets also admit non-ASCII
+ * subjects unless character boundaries or a nonmatch are independently
+ * proved; ASCII literals, stars and positive sets also admit non-ASCII
  * subjects in the C/POSIX or UTF-8 executor contract. */
 #define SHELL_SCALAR_PATTERN_BYTES 65u
 static inline bool shell_scalar_inert_byte(unsigned char c) {
