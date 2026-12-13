@@ -157,6 +157,8 @@ typedef struct {
   /* A partial joint grid can prove an individual mode's output without
    * proving the other mode. These bits index physical output slots. */
   unsigned mode_states;
+  bool data_only; /* Every feasible output was proved non-operator data. */
+  shell_test_category_affix_t decoded; /* Owned complete literal affixes. */
   unsigned nonempty; /* Proven nonempty output, including incomplete tuples. */
   shell_dep_scalar_literal_t names[SHELL_TEST_CATEGORY_VALUE_AXES];
   unsigned categories[SHELL_TEST_CATEGORY_VALUE_AXES];

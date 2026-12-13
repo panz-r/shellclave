@@ -1755,9 +1755,16 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * double-quoted ordinary scalar references and literal default/alternate
  * operators, including compositions of up to 16 total fragments. Each
  * fragment must be safe over all represented states, or exactly resolved
- * (including constant, pure arithmetic). Quoted literal gaps may include
- * ASCII punctuation and whitespace, but not quote transitions, escapes, or
- * expansion introducers. A known-present
+ * (including constant, pure arithmetic). Ordinary literal gaps may use
+ * mixed single/double quoting, escapes and erased continuations, including
+ * protected non-ASCII bytes. The bounded single-parameter decoded proof
+ * retains complete affixes of at most 32 bytes each; a projected category
+ * proof can instead retain bounded anchors and a minimum byte length.
+ * Unknown command-argument contributions in the decoded proof must be
+ * double quoted; case selectors may use unquoted scalar contributions.
+ * Every fragment must still establish totality and one field, and a
+ * partial predicate projection must exclude operator spellings.
+ * Unrecognized expansion introducers are not literal gaps. A known-present
  * unchanged scalar can be compared with
  * itself (including identical affixes) or a literal it excludes. Literal
  * affixes also establish disjoint strings and minimum lengths; uncertain
@@ -2101,7 +2108,8 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
 /* Discover comparison hints for one caller-selected ordinary scalar from
  * the final test/[ command in qualified if/elif/while/until guards. Supports
  * direct quoted references, identity transforms and literal default operators
- * with context-admitted affixes, either operand orientation, and admitted
+ * with context-admitted affixes, including bounded complete decoded
+ * single-parameter affixes, either operand orientation, and admitted
  * recursive pure test templates. Unary string predicates, comparisons with
  * an empty string, and empty literal case patterns can discover the full-match
  * literal of a literal trim or single-match deleting replacement as a hint,

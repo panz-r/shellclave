@@ -23489,6 +23489,106 @@ static SHELL_NONNULL(1, 2, 3, 5) void dep_partial_category_affixes(
   *out = a;
 }
 
+/* Decode only literal gaps with the ordinary quote/escape steps of the
+ * exact planner. A dynamic introducer left outside a scanned fragment is
+ * not literal data. Preserve field cardinality by admitting unknown
+ * contributions only inside double quotes or in a case selector. */
+static bool dep_partial_decoded_gap(const char *word, size_t start, size_t end,
+                                    char *quote, bool middle,
+                                    shell_test_category_affix_t *a) {
+  if (!shell_source_work_charge(end - start))
+    return false;
+  while (start < end) {
+    unsigned char byte;
+    bool protected_byte;
+    char raw = word[start];
+    if (*quote != '\'' && (raw == '$' || raw == '`'))
+      return false;
+    if (shell_word_literal_step(word, end, &start, quote, &byte,
+                                &protected_byte)) {
+      if (!byte || (!protected_byte && !dep_for_unquoted_byte_is_inert(byte)))
+        return false;
+      char literal = (char)byte;
+      dep_partial_append_affix(a, middle, &literal, 1);
+    }
+  }
+  return true;
+}
+
+/* Single-contribution words keep the original scalar domain, including
+ * its input exclusions and inverse. Store complete decoded affixes, not
+ * truncated anchors, in caller-owned proof storage. */
+static bool dep_partial_single_decoded_parts(
+    const dep_token_t *word, bool case_word, dep_loop_parameter_t *parameter,
+    shell_word_fragment_view_t *fragment, shell_test_category_affix_t *a) {
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t extra;
+  char quote = 0;
+  *a = (shell_test_category_affix_t){0};
+  return word->len <= SHELL_TEST_REPEAT_SOURCE_BYTES &&
+         shell_source_next_word_fragment(word->start, word->len, &scan,
+                                         fragment) &&
+         dep_partial_parse_fragment(word, fragment, parameter) &&
+         (fragment->quote == '"' || (!fragment->quote && case_word)) &&
+         dep_partial_decoded_gap(word->start, 0, fragment->start, &quote, false,
+                                 a) &&
+         quote == fragment->quote &&
+         !shell_source_next_word_fragment(word->start, word->len, &scan,
+                                          &extra) &&
+         scan.position == word->len &&
+         dep_partial_decoded_gap(word->start, fragment->after, word->len,
+                                 &quote, true, a) &&
+         !quote && !a->middle_nonempty && !shell_source_work_exhausted() &&
+         !shell_source_structural_exhausted();
+}
+
+static shell_dep_scalar_fact_kind_t dep_partial_single_decoded(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables,
+    shell_test_abstract_constraint_t *constraint,
+    shell_test_category_values_t *projection, bool case_word) {
+  dep_loop_parameter_t parameter;
+  shell_word_fragment_view_t fragment;
+  shell_test_category_affix_t a;
+  if (!dep_partial_single_decoded_parts(word, case_word, &parameter, &fragment,
+                                        &a))
+    return SHELL_DEP_SCALAR_EXACT;
+  shell_test_abstract_constraint_t c = {0};
+  shell_dep_scalar_fact_kind_t kind = dep_partial_parameter(
+      parameter, variables,
+      (shell_dep_scalar_literal_t){word->start + fragment.start,
+                                   (uint32_t)(fragment.after - fragment.start)},
+      &c);
+  if (kind == SHELL_DEP_SCALAR_EXACT)
+    return kind;
+  *projection = (shell_test_category_values_t){0};
+  projection->decoded = a;
+  c.prefix =
+      (shell_dep_scalar_literal_t){projection->decoded.prefix, a.prefix_length};
+  c.suffix =
+      (shell_dep_scalar_literal_t){projection->decoded.suffix, a.suffix_length};
+  *constraint = c;
+  return kind == SHELL_DEP_SCALAR_NONEMPTY || a.prefix_length || a.suffix_length
+             ? SHELL_DEP_SCALAR_NONEMPTY
+             : SHELL_DEP_SCALAR_PRESENT;
+}
+
+/* A cheap eligibility filter, not an admission proof. */
+static bool dep_partial_extended_spelling(const dep_token_t *word) {
+  if (word->len > SHELL_TEST_REPEAT_SOURCE_BYTES ||
+      !shell_source_work_charge(word->len))
+    return false;
+  unsigned quotes = 0;
+  for (size_t i = 0; i < word->len; ++i) {
+    unsigned char c = (unsigned char)word->start[i];
+    if (c == '\\' || c == '\'' || c >= 128)
+      return true;
+    if (c == '"')
+      ++quotes;
+  }
+  return quotes && (quotes != 2 || word->start[0] != '"' ||
+                    word->start[word->len - 1] != '"');
+}
+
 /* Establish a total one-string word in a refined category and one locale.
  * Unlike the optional invariant affix pass, this is itself an admission
  * proof: check every literal gap and fragment, including unresolved ones.
@@ -23496,11 +23596,10 @@ static SHELL_NONNULL(1, 2, 3, 5) void dep_partial_category_affixes(
  * fragment plan. Never treat a failed expansion as an empty value. */
 static SHELL_NONNULL(1, 2, 4) bool dep_partial_locale_affixes(
     const dep_token_t *word, const dep_loop_variable_view_t *view,
-    dep_word_mode_t mode, shell_test_category_affix_t *out) {
+    dep_word_mode_t mode, shell_test_category_affix_t *out, bool case_word) {
   shell_test_category_affix_t a = {0};
-  bool quoted = word->len >= 2 && word->start[0] == '"' &&
-                word->start[word->len - 1] == '"';
-  size_t cursor = quoted ? 1 : 0, end = word->len - cursor;
+  char quote = 0;
+  size_t cursor = 0, end = word->len;
   bool middle = false, abstract = false;
   size_t fragments = 0;
   shell_word_fragment_scan_t scan = {0};
@@ -23508,12 +23607,12 @@ static SHELL_NONNULL(1, 2, 4) bool dep_partial_locale_affixes(
   while (shell_source_next_word_fragment(word->start, word->len, &scan,
                                          &fragment)) {
     if (++fragments > DEP_LOOP_WORD_FRAGMENT_LIMIT ||
-        fragment.quote != (quoted ? '"' : 0) || fragment.start < cursor ||
-        fragment.after > end ||
-        !dep_partial_gap(word->start + cursor, fragment.start - cursor, quoted))
+        (fragment.quote != '"' && (fragment.quote || !case_word)) ||
+        fragment.start < cursor || fragment.after > end ||
+        !dep_partial_decoded_gap(word->start, cursor, fragment.start, &quote,
+                                 middle, &a) ||
+        quote != fragment.quote)
       return false;
-    dep_partial_append_affix(&a, middle, word->start + cursor,
-                             fragment.start - cursor);
     dep_token_t token = {word->start + fragment.start,
                          (uint32_t)(fragment.after - fragment.start)};
     dep_loop_composition_t plan;
@@ -23555,12 +23654,11 @@ static SHELL_NONNULL(1, 2, 4) bool dep_partial_locale_affixes(
     }
     cursor = fragment.after;
   }
-  if (!abstract || fragments < 2 || scan.position != word->len ||
-      cursor > end ||
-      !dep_partial_gap(word->start + cursor, end - cursor, quoted) ||
-      shell_source_work_exhausted() || shell_source_structural_exhausted())
+  if (!abstract || !fragments || scan.position != word->len || cursor > end ||
+      !dep_partial_decoded_gap(word->start, cursor, end, &quote, middle, &a) ||
+      quote || shell_source_work_exhausted() ||
+      shell_source_structural_exhausted())
     return false;
-  dep_partial_append_affix(&a, middle, word->start + cursor, end - cursor);
   *out = a;
   return true;
 }
@@ -23569,23 +23667,22 @@ static SHELL_NONNULL(1, 2, 4) bool dep_partial_locale_affixes(
  * abstract. The exact planner is preferred for every complete word. No
  * incomplete attempt is published: every feasible slot must establish
  * totality, field cardinality and (for predicates) non-operator data. */
-static SHELL_NONNULL(1, 2, 3, 5) bool dep_partial_category_locale_values(
+static SHELL_NONNULL(1, 2, 3, 5) bool dep_partial_category_projected_values(
     const dep_token_t *word, const dep_loop_variable_view_t *variables,
     const dep_category_axes_t *axes, bool case_word,
-    shell_test_category_values_t *values) {
-  if (!axes->count || axes->count > SHELL_TEST_CATEGORY_LOCALE_AXES ||
-      !dep_word_locale_candidate(word, variables) ||
-      (!case_word && (word->len < 2 || word->start[0] != '"' ||
-                      word->start[word->len - 1] != '"')))
+    shell_test_category_values_t *values, bool locale) {
+  if (!axes->count || (locale && axes->count > SHELL_TEST_CATEGORY_LOCALE_AXES))
     return false;
   unsigned combinations = dep_category_grid_domain(axes, values);
-  values->locale_paired = true;
+  values->locale_paired = locale;
   for (unsigned k = 0; k < combinations; ++k) {
     if (!(values->domain & (1u << k)))
       continue;
     bool exact = true, nonempty = true;
-    for (unsigned m = 0; m < 2; ++m) {
-      dep_word_mode_t mode = m ? DEP_WORD_UTF8 : DEP_WORD_BYTES;
+    for (unsigned m = 0; m < (locale ? 2u : 1u); ++m) {
+      dep_word_mode_t mode = !locale ? DEP_WORD_INVARIANT
+                             : m     ? DEP_WORD_UTF8
+                                     : DEP_WORD_BYTES;
       unsigned slot = shell_test_category_slot(values, k, m != 0);
       dep_loop_composition_t plan;
       shell_dep_error_t status = dep_for_plan_categories(
@@ -23610,7 +23707,7 @@ static SHELL_NONNULL(1, 2, 3, 5) bool dep_partial_category_locale_values(
             dep_category_refined_view(variables, axes, k, bindings, refined);
         shell_test_category_affix_t *a = &values->affixes[slot];
         if (status != SHELL_DEP_EPARSE ||
-            !dep_partial_locale_affixes(word, &view, mode, a))
+            !dep_partial_locale_affixes(word, &view, mode, a, case_word))
           return false;
         exact = false;
         nonempty &= a->min_bytes != 0;
@@ -23625,8 +23722,9 @@ static SHELL_NONNULL(1, 2, 3, 5) bool dep_partial_category_locale_values(
     if (nonempty)
       values->nonempty |= 1u << k;
   }
-  return values->domain && !shell_test_category_complete(values) &&
-         !shell_source_work_exhausted() && !shell_source_structural_exhausted();
+  values->data_only = !case_word;
+  return values->domain && !shell_source_work_exhausted() &&
+         !shell_source_structural_exhausted();
 }
 
 /* Try a two-mode whole-word proof only for a bounded word containing an
@@ -23772,9 +23870,19 @@ dep_partial_operand(const dep_token_t *word,
       !shell_source_work_exhausted() && !shell_source_structural_exhausted()) {
     dep_category_axes_t axes = {0};
     shell_test_category_values_t grid = {0};
-    if (dep_for_category_axes(word, variables, &axes) &&
-        dep_partial_category_locale_values(word, variables, &axes, case_word,
-                                           &grid)) {
+    bool locale = dep_word_locale_candidate(word, variables);
+    bool extended = dep_partial_extended_spelling(word);
+    if (extended) {
+      shell_dep_scalar_fact_kind_t single = dep_partial_single_decoded(
+          word, variables, constraint, projection, case_word);
+      if (single != SHELL_DEP_SCALAR_EXACT)
+        return single;
+    }
+    unsigned first;
+    if ((locale || extended) && dep_for_category_axes(word, variables, &axes) &&
+        dep_partial_category_projected_values(word, variables, &axes, case_word,
+                                              &grid, locale) &&
+        !dep_category_common_value(&grid, &first)) {
       *constraint = (shell_test_abstract_constraint_t){
           .stable_word = {word->start, word->len}};
       *projection = grid;
@@ -23841,7 +23949,7 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_dep_error_t
     if (!shell_test_category_complete(v)) {
       /* Partial joint admission checked every slot's data roles, not just
        * the exact ones. Other incomplete grids need the old grammar proof. */
-      if (v->locale_paired)
+      if (v->data_only || v->locale_paired)
         continue;
       if (end > 4 && shell_test_abstract_data_only(&constraints[t - 1]))
         continue;
@@ -29480,10 +29588,16 @@ dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
     if (status == SHELL_DEP_EUNMODELED && !(v->states & (1u << i))) {
       const shell_test_category_affix_t *a = &v->affixes[i];
       if (a->min_bytes || a->prefix_length || a->suffix_length) {
+        size_t p = 0, s = a->suffix_length;
+        while (p < a->prefix_length && (unsigned char)a->prefix[p] < 128)
+          ++p;
+        while (s && (unsigned char)a->suffix[s - 1] < 128)
+          --s;
         projected.constraint = (shell_test_abstract_constraint_t){
-            .prefix = {a->prefix, a->prefix_length},
-            .suffix = {a->suffix, a->suffix_length},
-            .middle_nonempty = a->middle_nonempty,
+            .prefix = {a->prefix, (uint32_t)p},
+            .suffix = {a->suffix + s, a->suffix_length - s},
+            .middle_nonempty =
+                a->middle_nonempty || p < a->prefix_length || s != 0,
             .projected_affix = a};
         status = dep_sair_case_choose_abstract(source, spans, count, owner,
                                                &projected, &arm);
@@ -30783,6 +30897,33 @@ static SHELL_NONNULL(1) void dep_discover_add_literal(
   discovery->literals[discovery->count++] = literal;
 }
 
+/* Optional hints for a single contribution. The residual domain must
+ * independently prove every reached decision. */
+static void dep_discover_parameter_value(const dep_loop_parameter_t *parameter,
+                                         shell_dep_scalar_literal_t literal,
+                                         bool copy,
+                                         dep_discovered_values_t *discovery) {
+  if (parameter->name_length != discovery->key->name_len ||
+      !shell_source_work_charge(parameter->name_length) ||
+      memcmp(parameter->name, discovery->key->name, parameter->name_length))
+    return;
+  if (!parameter->op || parameter->op == '-' || parameter->op == 'D' ||
+      dep_partial_identity_transform(parameter)) {
+    dep_discover_add_literal(discovery, literal, copy);
+    return;
+  }
+  shell_test_literal_inverse_t inverse = dep_partial_literal_inverse(parameter);
+  shell_test_preimages_t inputs;
+  if (!inverse.mode || !shell_test_literal_preimages(
+                           &inverse, literal.value, literal.value_len, &inputs))
+    return;
+  /* Empty is already an axis category. Retain all bounded nonempty inputs. */
+  for (size_t i = 0; i < inputs.count; ++i)
+    dep_discover_add_literal(
+        discovery,
+        (shell_dep_scalar_literal_t){inputs.bytes[i], inputs.lengths[i]}, true);
+}
+
 /* An empty composition with no literal gaps needs EVERY fragment to be
  * empty. A finite necessary input domain for the selected axis supplies
  * optional partition hints, even if other fragments have infinite empty
@@ -30792,6 +30933,17 @@ static SHELL_NONNULL(1) void dep_discover_add_literal(
 static void dep_discover_empty_transform(const dep_token_t *word,
                                          dep_discovered_values_t *discovery,
                                          bool case_word) {
+  if (dep_partial_extended_spelling(word)) {
+    dep_loop_parameter_t p;
+    shell_word_fragment_view_t fragment;
+    shell_test_category_affix_t a;
+    if (dep_partial_single_decoded_parts(word, case_word, &p, &fragment, &a)) {
+      if (!a.min_bytes)
+        dep_discover_parameter_value(&p, (shell_dep_scalar_literal_t){"", 0},
+                                     false, discovery);
+      return;
+    }
+  }
   bool quoted = word->len >= 4 && word->start[0] == '"' &&
                 word->start[word->len - 1] == '"';
   if (!quoted && !case_word)
@@ -30878,6 +31030,27 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
                                         (uint32_t)value_len};
   const char *word = dynamic->source;
   size_t length = dynamic->length;
+  if (length <= SHELL_TEST_REPEAT_SOURCE_BYTES) {
+    dep_token_t token = {word, (uint32_t)length};
+    dep_loop_parameter_t p;
+    shell_word_fragment_view_t fragment;
+    shell_test_category_affix_t a;
+    if (dep_partial_extended_spelling(&token) &&
+        dep_partial_single_decoded_parts(&token, case_word, &p, &fragment,
+                                         &a)) {
+      size_t prefix = a.prefix_length, suffix = a.suffix_length;
+      if (prefix <= literal.value_len && suffix <= literal.value_len - prefix &&
+          shell_source_work_charge(prefix + suffix) &&
+          !memcmp(a.prefix, literal.value, prefix) &&
+          !memcmp(a.suffix, literal.value + literal.value_len - suffix,
+                  suffix)) {
+        literal.value += prefix;
+        literal.value_len -= (uint32_t)(prefix + suffix);
+        dep_discover_parameter_value(&p, literal, !backed, discovery);
+      }
+      return;
+    }
+  }
   bool quoted = length >= 4 && word[0] == '"' && word[length - 1] == '"';
   if (!quoted && !case_word)
     return;
@@ -30919,23 +31092,7 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
   literal.value_len -= (uint32_t)(prefix + suffix);
   if (repeat.count && !shell_test_repeat_middle(&repeat, &literal))
     return;
-  if (!parameter.op || parameter.op == '-' || parameter.op == 'D' ||
-      dep_partial_identity_transform(&parameter)) {
-    dep_discover_add_literal(discovery, literal, !backed);
-    return;
-  }
-  shell_test_literal_inverse_t inverse =
-      dep_partial_literal_inverse(&parameter);
-  shell_test_preimages_t inputs;
-  if (!inverse.mode || !shell_test_literal_preimages(
-                           &inverse, literal.value, literal.value_len, &inputs))
-    return;
-  /* Empty is already an axis category. Retain the complete bounded set
-   * of nonempty inputs; inverse candidates may be synthesized bytes. */
-  for (size_t i = 0; i < inputs.count; ++i)
-    dep_discover_add_literal(
-        discovery,
-        (shell_dep_scalar_literal_t){inputs.bytes[i], inputs.lengths[i]}, true);
+  dep_discover_parameter_value(&parameter, literal, !backed, discovery);
 }
 
 static void dep_discover_equality(const shell_test_value_t *dynamic,
