@@ -22010,7 +22010,14 @@ dep_partial_trim_inverse(const dep_loop_parameter_t *p) {
   }
   if (!length || !shell_source_work_charge(p->operand_length))
     return inverse;
-  if (dep_for_bytes_are_inert_unquoted(pattern, length))
+  if (p->longest && length <= SHELL_SCALAR_PATTERN_BYTES &&
+      memchr(pattern, '*', length)) {
+    shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+    size_t count = shell_scalar_pattern_atoms(pattern, length, atoms);
+    if (!dep_pattern_character_sensitive(atoms, count))
+      inverse.mode = p->op == '#' ? SHELL_TEST_INVERSE_LONGEST_PREFIX
+                                  : SHELL_TEST_INVERSE_LONGEST_SUFFIX;
+  } else if (dep_for_bytes_are_inert_unquoted(pattern, length))
     inverse.mode =
         p->op == '#' ? SHELL_TEST_INVERSE_PREFIX : SHELL_TEST_INVERSE_SUFFIX;
   else if (length <= SHELL_SCALAR_PATTERN_BYTES && memchr(pattern, '[', length))

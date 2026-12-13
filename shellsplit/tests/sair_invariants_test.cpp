@@ -6390,6 +6390,29 @@ bool literal_transform_preimages() {
     bool empty_matches;
   };
   const fixture fixtures[] = {
+      // Longest wildcard inverses: an extendible remaining target cannot
+      // follow a nonempty removal. The only possible input is unchanged.
+      {guard(R"SAIR(test "${X##prod*}" = dev)SAIR"), {"dev"}, false},
+      {guard(R"SAIR(test "${X%%*prod}" = dev)SAIR"), {"dev"}, false},
+      {guard(R"SAIR(test "${X##a*b}" = xb)SAIR"), {"xb"}, false},
+      {guard(R"SAIR(test "${X%%a*b}" = ax)SAIR"), {"ax"}, false},
+      {guard(R"SAIR(test "${X##*a}" = ba)SAIR"), {}, false},
+      {guard(R"SAIR(test "${X%%a*}" = ab)SAIR"), {}, false},
+      {guard(R"SAIR(test "${X##a*b}" = ab)SAIR"), {}, false},
+      {guard(R"SAIR(test "${X%%a*b}" = ab)SAIR"), {}, false},
+      {guard(R"SAIR(test "${X##[ab]*}" = z)SAIR"), {"z"}, false},
+      {guard(R"SAIR(test "${X%%*[ab]}" = z)SAIR"), {"z"}, false},
+      {guard(R"SAIR(test "${X##a*[bc]}" = xb)SAIR"), {"xb"}, false},
+      {guard(R"SAIR(test "${X%%[bc]*a}" = bx)SAIR"), {"bx"}, false},
+      {guard(R"SAIR(test "${X##a*}" = a)SAIR"), {}, false},
+      {guard(R"SAIR(test "${X%%*a}" = a)SAIR"), {}, false},
+      {guard(R"SAIR(test "${X##a*}" = 'é')SAIR"), {"é"}, false},
+      {guard(R"SAIR(test "${X%%*a}" = $'\xc3')SAIR"), {"\xc3"}, false},
+      {guard(R"SAIR(test "p/${X##a*}/s" = p/z/s)SAIR"), {"z"}, false},
+      {guard(R"SAIR(test "${X##a*}:${X##a*}" = z:z)SAIR"), {"z"}, false},
+      {R"SAIR(if test -v X; then case "${X##a*}" in [bc]) cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR",
+       {"b", "c"},
+       false},
       {guard(R"SAIR(test "${X#pre}" = tail)SAIR"), {"tail", "pretail"}, false},
       {guard(R"SAIR(test "${X%%end}" = tail)SAIR"), {"tail", "tailend"}, false},
       {guard(R"SAIR(test "${X/a/b}" = b)SAIR"), {"b", "a"}, false},
@@ -6570,6 +6593,13 @@ bool literal_transform_preimages() {
   }
   /* Infinite or oversized preimages are not truncated to four witnesses. */
   const std::string rejected[] = {
+      // When no extension witness exists, the longest trim may have
+      // arbitrarily many preimages. Empty outputs also need other proofs.
+      guard(R"SAIR(test "${X##*a}" = b)SAIR"),
+      guard(R"SAIR(test "${X%%a*}" = b)SAIR"),
+      guard(R"SAIR(test "${X##a*b}" = x)SAIR"),
+      guard(R"SAIR(test "${X##a*}" = '')SAIR"),
+      guard(R"SAIR(test "${X##[!a]*}" = z)SAIR"),
       guard(R"SAIR(test "${X//a/}" = b)SAIR"),
       guard(R"SAIR(test "${X//aa/b}" = bbb)SAIR"),
       guard(R"SAIR(test "${X//ab/cd}" = cdcdcd)SAIR"),
