@@ -7929,6 +7929,15 @@ bool symbolic_trim_intersections(arena &workspace) {
       "${X##[!a]*}${X##[!b]*}${X##[ab]*}",
       "${X%%*[ab]}${X%%*[bc]}${X%%*[ac]}",
       "${X##[abc]*}${X##[abd]*}${X##[acd]*}${X##[bcd]*}",
+      // Exact shortest-match languages exclude an earlier successful trim.
+      "${X#*a}${X##aa*}",
+      "${X%a*}${X%%*aa}",
+      "${X#*[ab]}${X//ab/}",
+      "${X%[ab]*}${X//ab/}",
+      "${X#*a}${X//a/}${X//aa/}",
+      "${X#*ab}${X//abab/}",
+      // Every four-language subset overlaps, but all five do not.
+      "${X##[abcd]*}${X##[abce]*}${X##[abde]*}${X##[acde]*}${X##[bcde]*}",
       "${X##a*}${Y-}${X##b*}",
       "${Y-}${X##[ab]*}${X##[bc]*}${X##[ac]*}",
       "${X#a}${Y-}${X#b}",
@@ -7967,6 +7976,10 @@ bool symbolic_trim_intersections(arena &workspace) {
       "${X:1}${X##?*}",         // high-byte input cannot be finitely enumerated
       "${X##[abc]*}${X##[bcd]*}${X##[abc]*}", // overlapping infinite product
       "${X:5}${X//a/}",        // finite but too many distinct inputs
+      "${X#*a}${X##b*}",       // ba is a counterexample; infinitely many others
+      "${X#*a}${X%a*}",        // a is a counterexample
+      "${X#*?}${X//a/}",       // a is a counterexample; sensitive match remains
+                               // conservative
       "${X##a*}${Y-}${X##a*}", // a remains a counterexample
       "${Y-}${X##a*}${X%%*b}", // ab remains a counterexample
       "${X##a" + std::string(32, '?') + "*}${X##a" + std::string(33, '?') +
@@ -7990,9 +8003,10 @@ bool symbolic_trim_intersections(arena &workspace) {
   // The empty-output proof may use a same-name subgroup even when another
   // present scalar is itself transformed and can independently erase bytes.
   pair[1].kind = SHELL_DEP_SCALAR_PRESENT;
-  for (const char *word : {"${X##a*}${Y#a}${X##b*}", "${Y#a}${X#a}${X#b}",
-                           "${X##a*}${Y//a/}${X##b*}",
-                           "${X##[ab]*}${Y#?}${X##[bc]*}${X##[ac]*}"}) {
+  for (const char *word :
+       {"${X##a*}${Y#a}${X##b*}", "${Y#a}${X#a}${X#b}",
+        "${X##a*}${Y//a/}${X##b*}", "${X##[ab]*}${Y#?}${X##[bc]*}${X##[ac]*}",
+        "${X#*a}${Y#a}${X##aa*}", "${Y#a}${X%a*}${X%%*aa}"}) {
     auto source = predicate(word, true);
     pair[0].kind = SHELL_DEP_SCALAR_NONEMPTY;
     if (shell_dep_graph_parse_with_abstract_predicates(
@@ -8036,7 +8050,20 @@ bool symbolic_trim_intersections(arena &workspace) {
     std::vector<std::string> values;
     const char *empty;
   };
+  // All proper sub-intersections contain a first character; the entire
+  // product does not. Exercise the new eight-language bound and the
+  // transactional failure beyond it, without increasing the literal cap.
+  auto missing_member = [](size_t n) {
+    const std::string alphabet = std::string("abcdefghi").substr(0, n);
+    std::string word;
+    for (size_t i = 0; i < n; ++i)
+      word += "${X##[" + alphabet.substr(0, i) + alphabet.substr(i + 1) + "]*}";
+    return word;
+  };
   const fixture partitions[] = {
+      {guarded(predicate(missing_member(6), false)), {}, "yes"},
+      {guarded(predicate(missing_member(7), false)), {}, "yes"},
+      {guarded(predicate(missing_member(8), false)), {}, "yes"},
       {guarded(equality("${X#a*}", "z")), {"az", "z"}, "no"},
       {guarded(equality("${X#a**}", "a")), {"aa"}, "no"},
       {guarded(equality("${X%*a}", "z")), {"z", "za"}, "no"},
@@ -8054,6 +8081,40 @@ bool symbolic_trim_intersections(arena &workspace) {
       {guarded(predicate("${X%%*a}${X//ab/}", false)), {}, "yes"},
       {guarded(predicate("${X:1}${X##ab*}", false)), {}, "yes"},
       {guarded(predicate("${X##a*}${X#[ab]}", false)), {"a"}, "yes"},
+      // The exact shortest-match intersection can be finite although the
+      // corresponding full-match intersection contains infinitely many inputs.
+      {guarded(predicate("${X#*a}${X//a/}", false)), {"a"}, "yes"},
+      {guarded(predicate("${X%a*}${X//a/}", false)), {"a"}, "yes"},
+      {guarded(predicate("${X#*ab}${X//ab/}", false)), {"ab"}, "yes"},
+      {guarded(predicate("${X%ab*}${X//ab/}", false)), {"ab"}, "yes"},
+      {guarded(predicate("${X#*a}${X##aa*}", false)), {}, "yes"},
+      {guarded(predicate("${X%a*}${X%%*aa}", false)), {}, "yes"},
+      {guarded(predicate("${X#*ab}${X##ab*}", false)), {"ab"}, "yes"},
+      {guarded(predicate("${X#*a}${X%a*}", false)), {"a"}, "yes"},
+      {guarded(predicate("${X#*ab}${X%ab*}", false)), {"ab"}, "yes"},
+      {guarded(predicate("${X#*[ab]}${X//ab/}", false)), {}, "yes"},
+      {guarded(predicate("${X%[ab]*}${X//ab/}", false)), {}, "yes"},
+      {guarded(predicate("${X#*a}${X##[ab]*}${X%%*a}${X//a/}", false)),
+       {"a"},
+       "yes"},
+      {guarded(predicate(
+           "${X##[abcd]*}${X##[abce]*}${X##[abde]*}${X##[acde]*}${X##[bcde]*}",
+           false)),
+       {},
+       "yes"},
+      {guarded(predicate("${X#*a}${X//a/}${X//aa/}", false)), {}, "yes"},
+      {guarded(predicate("${X#*a}${X##a*}${X%%*a}", false)), {"a"}, "yes"},
+      {guarded(predicate("${X#*a}${X##a*}${X##[ab]*}${X##[ac]*}${X##[ad]*}",
+                         false)),
+       {"a"},
+       "yes"},
+      {guarded(predicate("${X#*ab}${X##ab*}${X%%*ab}", false)), {"ab"}, "yes"},
+      {guarded(predicate("${X#*ab}${X//abab/}", false)), {}, "yes"},
+      {guarded(predicate("${X#*[ab]}${X%[ab]*}", false)), {"a", "b"}, "yes"},
+      {guarded(
+           "case \"${X#*a}${X//a/}\" in '') cat p/yes ;; *) cat p/no ;; esac"),
+       {"a"},
+       "yes"},
       {guarded(predicate("${X##[ab]*}${X##[bc]*}${X##[ac]*}", false)),
        {},
        "yes"},
@@ -8160,9 +8221,13 @@ bool symbolic_trim_intersections(arena &workspace) {
     }
   }
   for (const auto &source :
-       {guarded(predicate("${X##a*}", false)),
+       {guarded(predicate(missing_member(9), false)),
+        guarded(predicate("${X##a*}", false)),
         guarded(equality("${X#*a}", "z")),
         guarded(predicate("${X##a*}${X%%*b}", false)),
+        guarded(predicate("${X#*a}${X##b*}", false)),
+        guarded(predicate("${X#*[abcde]}${X%[abcde]*}", false)),
+        guarded(predicate("${X#*?}${X##a*}", false)),
         guarded(predicate("${X:1}${X##?*}", false)),
         guarded(predicate("${X:5}${X//a/}", false)),
         guarded(predicate("${X##[abc]*}${X##[bcd]*}${X##[abc]*}", false)),
