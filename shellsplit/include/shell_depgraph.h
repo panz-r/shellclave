@@ -1773,9 +1773,16 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * (leading ASCII whitespace, optional sign and zero padding, trailing
  * ASCII whitespace). The length domain is nonnegative, positive for a
  * nonempty scalar, and bounded by INTMAX_MAX. Exact non-ASCII input bytes
- * additionally bound the character count by the byte length without
- * selecting an executor locale. Identical current scalar lengths with
- * the same sign compare numerically equal, regardless of padding.
+ * additionally bound the character count above by the byte length and below
+ * by the number of ASCII bytes plus maximal non-ASCII runs, without selecting
+ * an executor locale. Identical current scalar lengths with the same sign
+ * compare numerically equal, regardless of padding. Within each feasible
+ * scalar-category tuple, a bounded order partition of up to three lengths
+ * splits their domains at comparison literals and range endpoints. At most
+ * 512 cell/rank combinations are examined; the ranks preserve all possible
+ * weak orders, not concrete input values. This permits correlated Boolean
+ * comparisons, including canonical length string equalities with fixed
+ * affixes, while leaving unresolved predicates conservative.
  * Argument errors remain errors. Longer grouped and recursive predicates
  * may consume abstract data proved disjoint from every test operator
  * spelling; the pure grammar and total expansion must still be established.

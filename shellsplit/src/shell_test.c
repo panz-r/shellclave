@@ -1098,7 +1098,7 @@ test_middle_shape_may_equal(const shell_test_abstract_constraint_t *c,
     }
     /* Bash emits an intmax_t length. Exact input bytes additionally bound
      * the number of characters, even without choosing an executor locale. */
-    if (number.invalid ||
+    if (number.invalid || number.magnitude < c->length_chars_lower ||
         (c->length_bytes_upper && number.magnitude > c->length_bytes_upper))
       return false;
   }
@@ -1126,6 +1126,7 @@ test_repeat_part_may_equal(const shell_test_abstract_constraint_t *c,
       .surely_nonempty_states = r->surely_nonempty_states,
       .middle_max_chars = r->max_chars,
       .length_bytes_upper = r->length_bytes_upper,
+      .length_chars_lower = r->length_chars_lower,
       .transform = r->transform,
       .decimal_nonzero =
           r->transform == 'L' && c->scalar_states == SHELL_TEST_SCALAR_NONEMPTY,
@@ -1259,10 +1260,26 @@ typedef struct {
   int sign; /* +/-1 for the underlying length, zero for concrete operands. */
 } test_integer_range_t;
 
-static bool test_length_range(const shell_test_abstract_constraint_t *c,
-                              test_integer_range_t *range) {
+static bool test_length_magnitude(const shell_test_abstract_constraint_t *c,
+                                  intmax_t *low, intmax_t *high) {
   if (c->transform != 'L' || c->stable_word.value_len || !c->scalar_states ||
       (c->scalar_states & SHELL_TEST_SCALAR_ABSENT))
+    return false;
+  *low = (c->decimal_nonzero || c->scalar_states == SHELL_TEST_SCALAR_NONEMPTY)
+             ? 1
+             : 0;
+  *high = c->scalar_states == SHELL_TEST_SCALAR_EMPTY ? 0 : INTMAX_MAX;
+  if (c->length_chars_lower > (uintmax_t)*low)
+    *low = (intmax_t)c->length_chars_lower;
+  if (c->length_bytes_upper && (uintmax_t)*high > c->length_bytes_upper)
+    *high = (intmax_t)c->length_bytes_upper;
+  return *low <= *high;
+}
+
+static bool test_length_range(const shell_test_abstract_constraint_t *c,
+                              test_integer_range_t *range) {
+  intmax_t low, high;
+  if (!test_length_magnitude(c, &low, &high))
     return false;
   if (!shell_source_work_charge((size_t)c->prefix.value_len +
                                 c->suffix.value_len))
@@ -1280,14 +1297,6 @@ static bool test_length_range(const shell_test_abstract_constraint_t *c,
   for (i = 0; i < c->suffix.value_len; ++i)
     if (!test_number_space((unsigned char)c->suffix.value[i]))
       return false;
-  intmax_t low =
-      (c->decimal_nonzero || c->scalar_states == SHELL_TEST_SCALAR_NONEMPTY)
-          ? 1
-          : 0;
-  intmax_t high =
-      (c->scalar_states == SHELL_TEST_SCALAR_EMPTY) ? 0 : INTMAX_MAX;
-  if (c->length_bytes_upper && (uintmax_t)high > c->length_bytes_upper)
-    high = (intmax_t)c->length_bytes_upper;
   *range = sign > 0 ? (test_integer_range_t){low, high, sign}
                     : (test_integer_range_t){-high, -low, sign};
   return true;
@@ -1484,13 +1493,112 @@ test_equation_relation(const shell_test_abstract_constraint_t *a,
   return SHELL_TEST_TRUE | SHELL_TEST_FALSE;
 }
 
+/* Ordered cells are proof domains, never substituted argv or ENV bytes.
+ * Within one non-singleton cell, ranks enumerate all weak orders of the
+ * participating magnitudes. Distinct cells are already ordered. */
+#define TEST_LENGTH_AXES 3u
+#define TEST_LENGTH_CUTS (SHELL_DEP_MAX_TOKENS + 2 * TEST_LENGTH_AXES + 1)
+#define TEST_LENGTH_CELLS (2 * TEST_LENGTH_CUTS - 1)
+#define TEST_LENGTH_VISITS 512u
+typedef struct {
+  intmax_t low, high;
+  unsigned rank;
+} test_length_cell_t;
+typedef struct {
+  unsigned axis_of[SHELL_DEP_MAX_TOKENS]; /* 1-based, zero means unrefined. */
+  test_length_cell_t selected[TEST_LENGTH_AXES];
+} test_length_order_t;
+
+static const test_length_cell_t *
+test_length_selected(const test_length_order_t *order, unsigned word) {
+  return order && order->axis_of[word]
+             ? &order->selected[order->axis_of[word] - 1]
+             : NULL;
+}
+
+static void test_length_narrow(test_integer_range_t *r,
+                               const test_length_cell_t *c) {
+  if (c && r->sign) {
+    r->low = r->sign > 0 ? c->low : -c->high;
+    r->high = r->sign > 0 ? c->high : -c->low;
+  }
+}
+
+/* A string comparison with a single canonical length and literal affixes
+ * can match at most one magnitude. Check the source-independent bytes of
+ * the known operand, not a decimal spelling synthesized from a rank. */
+static bool
+test_length_literal_target(const shell_test_abstract_constraint_t *c,
+                           const shell_test_value_t *v, intmax_t *target) {
+  intmax_t low, high;
+  if (!v->known || !test_length_magnitude(c, &low, &high) ||
+      c->prefix.value_len > v->value_length ||
+      c->suffix.value_len >= v->value_length - c->prefix.value_len ||
+      !shell_source_work_charge(v->value_length) ||
+      !test_span_equal(c->prefix.value, v->value, c->prefix.value_len) ||
+      !test_span_equal(c->suffix.value,
+                       v->value + v->value_length - c->suffix.value_len,
+                       c->suffix.value_len))
+    return false;
+  size_t length = v->value_length - c->prefix.value_len - c->suffix.value_len;
+  const char *bytes = v->value + c->prefix.value_len;
+  if (bytes[0] == '0' && length != 1)
+    return false;
+  shell_test_number_t number = {0};
+  for (size_t i = 0; i < length; ++i) {
+    if (!shell_ascii_digit((unsigned char)bytes[i]))
+      return false;
+    shell_test_number_byte(&number, (unsigned char)bytes[i]);
+  }
+  if (number.invalid)
+    return false;
+  *target = (intmax_t)number.magnitude;
+  return true;
+}
+
+static bool
+test_length_same_affixes(const shell_test_abstract_constraint_t *a,
+                         const shell_test_abstract_constraint_t *b) {
+  return test_literal_equal(a->prefix, b->prefix) &&
+         test_literal_equal(a->suffix, b->suffix);
+}
+
+static unsigned test_length_cell_equality(const test_length_cell_t *a,
+                                          const test_length_cell_t *b) {
+  if (a->low != b->low || a->high != b->high || a->rank != b->rank)
+    return SHELL_TEST_FALSE;
+  return SHELL_TEST_TRUE;
+}
+
+/* Only consume the selected domains for a string equality whose result
+ * is completely determined by the canonical length(s). Other string
+ * predicates keep their existing conservative outcome sets. */
+static unsigned test_length_string_relation(
+    const shell_test_value_t *a, const shell_test_value_t *b,
+    const shell_test_abstract_constraint_t *ca,
+    const shell_test_abstract_constraint_t *cb, const test_length_cell_t *ac,
+    const test_length_cell_t *bc) {
+  if (ac && bc && test_length_same_affixes(ca, cb))
+    return test_length_cell_equality(ac, bc);
+  intmax_t target;
+  const test_length_cell_t *cell = ac ? ac : bc;
+  if (!cell || !test_length_literal_target(ac ? ca : cb, ac ? b : a, &target))
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+  if (target < cell->low || target > cell->high)
+    return SHELL_TEST_FALSE;
+  if (cell->low == cell->high)
+    return SHELL_TEST_TRUE;
+  return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+}
+
 /* Use interval order only for independently established valid integers.
  * Two views of the same stable length with the same sign are correlated,
  * even when their literal padding differs. No concrete witness is needed. */
 static unsigned test_numeric_range_relation(
     shell_numeric_comparison_t comparison, const shell_test_value_t *a,
     const shell_test_value_t *b, const shell_test_abstract_constraint_t *ca,
-    const shell_test_abstract_constraint_t *cb) {
+    const shell_test_abstract_constraint_t *cb, const test_length_cell_t *ac,
+    const test_length_cell_t *bc) {
   test_integer_range_t ar = {a->integer, a->integer, 0};
   test_integer_range_t br = {b->integer, b->integer, 0};
   if ((!a->known && !test_length_range(ca, &ar)) ||
@@ -1499,6 +1607,14 @@ static unsigned test_numeric_range_relation(
   if (ar.sign && ar.sign == br.sign && test_constraint_same_scalar(ca, cb))
     return shell_numeric_compare(comparison, 0, 0) ? SHELL_TEST_TRUE
                                                    : SHELL_TEST_FALSE;
+  if (ac && bc && ar.sign && ar.sign == br.sign && ac->low == bc->low &&
+      ac->high == bc->high)
+    return shell_numeric_compare(comparison, (intmax_t)ac->rank * ar.sign,
+                                 (intmax_t)bc->rank * br.sign)
+               ? SHELL_TEST_TRUE
+               : SHELL_TEST_FALSE;
+  test_length_narrow(&ar, ac);
+  test_length_narrow(&br, bc);
   if (comparison == SHELL_NUMERIC_EQUAL ||
       comparison == SHELL_NUMERIC_NOT_EQUAL) {
     unsigned equal = ar.high < br.low || br.high < ar.low ? SHELL_TEST_FALSE
@@ -1520,7 +1636,8 @@ static unsigned test_numeric_range_relation(
 static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
     const shell_test_program_t *p, shell_test_lookup_t lookup, void *context,
     unsigned *results, uint64_t nonempty,
-    const shell_test_abstract_constraint_t *constraints) {
+    const shell_test_abstract_constraint_t *constraints,
+    const test_length_order_t *order) {
   for (unsigned i = 0; i < p->count; ++i) {
     SHELL_SOURCE_WORD_SCAN(1);
     shell_test_node_t n = p->nodes[i];
@@ -1600,6 +1717,13 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
                  (test_constraint_empty_middle(cb) ||
                   choices == SHELL_TEST_TRUE || choices == SHELL_TEST_FALSE);
         }
+        if (order && !same && !excluded) {
+          unsigned relation = test_length_string_relation(
+              a, b, ca, cb, test_length_selected(order, n.left),
+              test_length_selected(order, n.right));
+          same = relation == SHELL_TEST_TRUE;
+          excluded = relation == SHELL_TEST_FALSE;
+        }
         if (shell_source_work_exhausted())
           return SHELL_TEST_ERROR_RESULT;
       }
@@ -1663,7 +1787,9 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
                          : SHELL_TEST_FALSE;
           else if (constraints)
             result = test_numeric_range_relation(
-                comparison, a, b, &constraints[n.left], &constraints[n.right]);
+                comparison, a, b, &constraints[n.left], &constraints[n.right],
+                test_length_selected(order, n.left),
+                test_length_selected(order, n.right));
           else
             result =
                 SHELL_TEST_FALSE | SHELL_TEST_TRUE | SHELL_TEST_ERROR_RESULT;
@@ -1844,6 +1970,161 @@ static unsigned test_correlated_state_lookup(const char *name, size_t length,
   return state->lookup(name, length, state->context);
 }
 
+/* Add a magnitude cut point in sorted order. Equal cuts need no new cell. */
+static bool test_length_cut(intmax_t *cuts, unsigned *count, intmax_t value) {
+  unsigned i = 0;
+  while (i < *count && cuts[i] < value) {
+    if (!shell_source_work_charge(1))
+      return false;
+    ++i;
+  }
+  if (i < *count && cuts[i] == value)
+    return true;
+  if (*count == TEST_LENGTH_CUTS || !shell_source_work_charge(*count - i + 1))
+    return false;
+  memmove(cuts + i + 1, cuts + i, (*count - i) * sizeof(*cuts));
+  cuts[i] = value;
+  ++*count;
+  return true;
+}
+
+/* Partition all participating lengths at the exact comparison magnitudes
+ * and the endpoints of their admitted ranges. Each cell has the same
+ * relationship to every concrete threshold. Within a shared cell, enumerate
+ * up to one rank per independent scalar, respecting its finite cardinality.
+ * Any feasible assignment has a corresponding tuple and weak order. The
+ * extra (possibly infeasible) tuples are an overapproximation, never a proof
+ * by representative input or by treating unresolved bytes as concrete. */
+static unsigned test_evaluate_length_order(
+    const shell_test_program_t *p, shell_test_lookup_t lookup, void *context,
+    unsigned *results, uint64_t nonempty,
+    const shell_test_abstract_constraint_t *constraints, unsigned initial) {
+  if (!constraints || initial != (SHELL_TEST_FALSE | SHELL_TEST_TRUE))
+    return initial;
+  test_length_order_t order = {0};
+  test_length_cell_t ranges[TEST_LENGTH_AXES];
+  shell_dep_scalar_literal_t names[TEST_LENGTH_AXES];
+  unsigned axes = 0, nc = 0, comparisons = 0;
+  intmax_t cuts[TEST_LENGTH_CUTS];
+  if (!test_length_cut(cuts, &nc, 0))
+    return initial;
+  for (unsigned i = 0; i < p->count; ++i) {
+    const shell_test_node_t *n = &p->nodes[i];
+    bool numeric = n->operation >= TEST_NUMERIC_EQUAL &&
+                   n->operation <= TEST_NUMERIC_GREATER_EQUAL;
+    bool string = n->operation == TEST_EQUAL || n->operation == TEST_NOT_EQUAL;
+    if (!numeric && !string)
+      continue;
+    unsigned operands[] = {n->left, n->right};
+    bool has_length = false;
+    for (unsigned j = 0; j < 2; ++j) {
+      unsigned w = operands[j];
+      const shell_test_value_t *v = &p->words[w];
+      const shell_test_abstract_constraint_t *c = &constraints[w];
+      if (v->known) {
+        if (numeric && !v->number)
+          return initial;
+        if (numeric && v->integer != INTMAX_MIN &&
+            !test_length_cut(cuts, &nc,
+                             v->integer < 0 ? -v->integer : v->integer))
+          return initial;
+        continue;
+      }
+      intmax_t low, high;
+      test_integer_range_t signed_range;
+      if (!test_length_magnitude(c, &low, &high) ||
+          (numeric && !test_length_range(c, &signed_range))) {
+        if (numeric)
+          return initial;
+        continue;
+      }
+      has_length = true;
+      unsigned axis = 0;
+      while (axis < axes && !test_literal_equal(names[axis], c->scalar_name))
+        ++axis;
+      if (axis == axes) {
+        if (axes == TEST_LENGTH_AXES)
+          return initial;
+        names[axes] = c->scalar_name;
+        ranges[axes++] = (test_length_cell_t){low, high, 0};
+      } else {
+        if (low > ranges[axis].low)
+          ranges[axis].low = low;
+        if (high < ranges[axis].high)
+          ranges[axis].high = high;
+        if (ranges[axis].low > ranges[axis].high)
+          return initial;
+      }
+      order.axis_of[w] = axis + 1;
+      intmax_t target;
+      if (string &&
+          test_length_literal_target(c, &p->words[operands[1 - j]], &target) &&
+          !test_length_cut(cuts, &nc, target))
+        return initial;
+    }
+    comparisons += has_length;
+  }
+  /* A single comparison has already received the interval proof. */
+  if (!axes || comparisons < 2 || shell_source_work_exhausted())
+    return initial;
+  for (unsigned i = 0; i < axes; ++i)
+    if (!test_length_cut(cuts, &nc, ranges[i].low) ||
+        !test_length_cut(cuts, &nc, ranges[i].high))
+      return initial;
+  test_length_cell_t cells[TEST_LENGTH_CELLS];
+  unsigned count = 0;
+  for (unsigned i = 0; i < nc; ++i) {
+    if (i && cuts[i] - cuts[i - 1] > 1)
+      cells[count++] = (test_length_cell_t){cuts[i - 1] + 1, cuts[i] - 1, 0};
+    cells[count++] = (test_length_cell_t){cuts[i], cuts[i], 0};
+  }
+  /* Each axis enumerates its own feasible cell/rank pairs. Include at most
+   * `axes` ranks in a cell, or its actual cardinality when smaller. */
+  struct {
+    uint16_t cell;
+    uint8_t rank;
+  } choices[TEST_LENGTH_AXES][TEST_LENGTH_CELLS * TEST_LENGTH_AXES];
+  unsigned counts[TEST_LENGTH_AXES] = {0};
+  unsigned visits = 1;
+  for (unsigned a = 0; a < axes; ++a) {
+    for (unsigned i = 0; i < count; ++i) {
+      if (!shell_source_work_charge(1))
+        return initial;
+      if (cells[i].low < ranges[a].low || cells[i].high > ranges[a].high)
+        continue;
+      intmax_t span = cells[i].high - cells[i].low;
+      unsigned ranks = span >= (intmax_t)axes - 1 ? axes : (unsigned)span + 1;
+      for (unsigned r = 0; r < ranks; ++r) {
+        unsigned at = counts[a]++;
+        choices[a][at].cell = (uint16_t)i;
+        choices[a][at].rank = (uint8_t)r;
+      }
+    }
+    if (!counts[a] || counts[a] > TEST_LENGTH_VISITS / visits)
+      return initial;
+    visits *= counts[a];
+  }
+  unsigned outcomes = 0;
+  for (unsigned v = 0; v < visits; ++v) {
+    if (!shell_source_work_charge(p->count + axes))
+      return SHELL_TEST_ERROR_RESULT;
+    unsigned rank = v;
+    for (unsigned a = 0; a < axes; ++a) {
+      unsigned selected = rank % counts[a];
+      rank /= counts[a];
+      order.selected[a] = cells[choices[a][selected].cell];
+      order.selected[a].rank = choices[a][selected].rank;
+    }
+    outcomes |=
+        evaluate(p, lookup, context, results, nonempty, constraints, &order);
+    if (shell_source_work_exhausted())
+      return SHELL_TEST_ERROR_RESULT;
+    if (outcomes != SHELL_TEST_TRUE && outcomes != SHELL_TEST_FALSE)
+      return initial; /* No universal Boolean proof. */
+  }
+  return outcomes ? outcomes : initial;
+}
+
 static unsigned test_evaluate_correlated_states(
     const shell_test_program_t *program, uint64_t nonempty,
     const shell_test_abstract_constraint_t *constraints,
@@ -1851,7 +2132,7 @@ static unsigned test_evaluate_correlated_states(
     void *context) {
   unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
   unsigned initial =
-      evaluate(program, lookup, context, results, nonempty, constraints);
+      evaluate(program, lookup, context, results, nonempty, constraints, NULL);
   if (initial == SHELL_TEST_TRUE || initial == SHELL_TEST_FALSE ||
       initial == SHELL_TEST_ERROR_RESULT)
     return initial;
@@ -1931,9 +2212,12 @@ static unsigned test_evaluate_correlated_states(
         }
       }
     }
-    outcomes |=
-        evaluate(&selected_program, test_correlated_state_lookup, &state,
-                 results, selected_nonempty, constraints ? refined : NULL);
+    unsigned selected_outcomes = evaluate(
+        &selected_program, test_correlated_state_lookup, &state, results,
+        selected_nonempty, constraints ? refined : NULL, NULL);
+    outcomes |= test_evaluate_length_order(
+        &selected_program, test_correlated_state_lookup, &state, results,
+        selected_nonempty, constraints ? refined : NULL, selected_outcomes);
     if (shell_source_work_exhausted())
       return SHELL_TEST_ERROR_RESULT;
     if (outcomes & SHELL_TEST_ERROR_RESULT || outcomes == 3u)
@@ -1977,7 +2261,7 @@ unsigned shell_test_evaluate_abstract(
 unsigned shell_test_evaluate(const shell_test_program_t *program,
                              shell_test_lookup_t lookup, void *context) {
   unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
-  return evaluate(program, lookup, context, results, 0, NULL);
+  return evaluate(program, lookup, context, results, 0, NULL, NULL);
 }
 
 void shell_test_observe_files(const shell_test_program_t *program,
@@ -2109,7 +2393,7 @@ bool shell_test_require(const shell_test_program_t *program, unsigned desired,
                         shell_test_lookup_t lookup, shell_test_assume_t assume,
                         void *context) {
   unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
-  unsigned all = evaluate(program, lookup, context, results, 0, NULL);
+  unsigned all = evaluate(program, lookup, context, results, 0, NULL, NULL);
   if (!(all & desired))
     return true;
   if (desired == SHELL_TEST_FALSE && (all & SHELL_TEST_ERROR_RESULT))

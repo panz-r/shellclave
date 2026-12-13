@@ -7425,6 +7425,201 @@ bool abstract_integer_and_data_domains(arena &workspace) {
   return true;
 }
 
+bool relational_length_orders(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_entry_scalar_t present[] = {
+      {"X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}},
+      {"Y", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}},
+      {"Z", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}}};
+  shell_dep_entry_scalar_t nonempty[] = {present[0], present[1], present[2]};
+  for (auto &fact : nonempty)
+    fact.kind = SHELL_DEP_SCALAR_NONEMPTY;
+  shell_dep_entry_scalar_t utf8 = {
+      "X", "\xc3\xa9", 1, 2, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  shell_dep_entry_scalar_t mixed = {
+      "X", "a\xc3\xa9z", 1, 4, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  shell_dep_entry_scalar_t malformed = {"X",
+                                        "\xc3"
+                                        "a"
+                                        "\x80"
+                                        "b",
+                                        1,
+                                        4,
+                                        SHELL_DEP_SCALAR_EXACT,
+                                        0,
+                                        {}};
+  shell_dep_graph_t graph{};
+  auto script = [](const std::string &guard) {
+    return "if " + guard + "; then cat p/yes; else cat p/no; fi";
+  };
+  auto path = [](const shell_dep_graph_t &g, const char *branch) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + branch};
+  };
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *facts, size_t count) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, facts, count,
+        &graph);
+  };
+  struct fixture {
+    const char *guard;
+    const shell_dep_entry_scalar_t *facts;
+    size_t count;
+    const char *branch;
+    bool check_presence_read = false;
+  };
+  const fixture positive[] = {
+      {R"SAIR(test "${#X}" -le 3 -o "${#X}" -gt 3)SAIR", present, 1, "yes"},
+      {R"SAIR(test "${#X}" -ge 5 -a "${#X}" -lt 5)SAIR", present, 1, "no"},
+      {R"SAIR(test "${#X}" -lt 3 -o "${#X}" -eq 3 -o "${#X}" -gt 3)SAIR",
+       present, 1, "yes"},
+      {R"SAIR(test "+00${#X}" -ge 4 -o "-${#X}" -gt -4)SAIR", present, 1,
+       "yes"},
+      {R"SAIR(test "${#X}" -lt "${#Y}" -o "${#X}" -ge "${#Y}")SAIR", present, 2,
+       "yes"},
+      {R"SAIR(test "${#X}" -lt "${#Y}" -a "${#Y}" -lt "${#Z}" -a "${#Z}" -le "${#X}")SAIR",
+       nonempty, 3, "no"},
+      {R"SAIR(test "${#X}" -ne "${#Y}" -o "${#Y}" -ne "${#Z}" -o "${#X}" -eq "${#Z}")SAIR",
+       present, 3, "yes"},
+      {R"SAIR(test "-${#X}" -le "-${#Y}" -o "${#X}" -lt "${#Y}")SAIR", present,
+       2, "yes"},
+      {R"SAIR(test "${#X}" -gt "1${Y:+0}" -o "${#X}" -le "1${Y:+0}")SAIR",
+       present, 1, "yes"},
+      {R"SAIR(test "${#X}" = 3 -o "${#X}" -ne 3)SAIR", present, 1, "yes"},
+      {R"SAIR(test "length:${#X}" != length:3 -o "${#X}" -eq 3)SAIR", present,
+       1, "yes"},
+      {R"SAIR(test "len:${#X}" != "len:${#Y}" -o "${#X}" -eq "${#Y}")SAIR",
+       present, 2, "yes"},
+      {R"SAIR(test "0${#X}" = 03 -o "${#X}" -ne 3)SAIR", present, 1, "yes"},
+      {R"SAIR(test "${#X}" -lt 2 -o "${#X}" -eq 2)SAIR", &utf8, 1, "yes"},
+      {R"SAIR(test "${#X}" = 3 -o "${#X}" -ge 4 -o "${#X}" -lt 3)SAIR", present,
+       1, "yes"},
+      {R"SAIR(test "${#X}" -ge 3)SAIR", &mixed, 1, "yes"},
+      {R"SAIR(test "${#X}" != 2)SAIR", &mixed, 1, "yes"},
+      {R"SAIR(test "${#X}${#X}" != 22)SAIR", &mixed, 1, "yes"},
+      {R"SAIR(test "${#X}" -eq 4)SAIR", &malformed, 1, "yes"},
+      {R"SAIR(test -v Z -o "${#X}" -lt "${#Y}" -o "${#X}" -ge "${#Y}")SAIR",
+       present, 2, "yes", true},
+  };
+  for (const auto &f : positive) {
+    const auto source = script(f.guard);
+    if (parse(source, f.facts, f.count) != SHELL_DEP_OK ||
+        !path(graph, f.branch))
+      return fail("relational length order", source);
+    bool abstract_value = false;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          (op.value_kind == SHELL_SAIR_VALUE_PRESENT ||
+           op.value_kind == SHELL_SAIR_VALUE_NONEMPTY)) {
+        if (op.value || op.value_len)
+          return fail("length order fabricated bytes", source);
+        abstract_value = true;
+      }
+    }
+    if (!abstract_value)
+      return fail("missing abstract length", source);
+    unsigned zreads = 0;
+    for (uint32_t e = 0; e < graph.edge_count; ++e) {
+      const auto &edge = graph.edges[e];
+      if (edge.type >= SHELL_EDGE_FILE_TEST &&
+          edge.type <= SHELL_EDGE_FILE_RIGHT)
+        return fail("pure length grammar introduced a file test", source);
+      if (f.check_presence_read && edge.type == SHELL_EDGE_ENV &&
+          edge.flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+        const auto &doc = graph.nodes[edge.from].doc;
+        if (doc.kind == SHELL_DOC_ENVVAR && doc.name_len == 1 &&
+            doc.name[0] == 'Z')
+          ++zreads;
+      }
+    }
+    if (f.check_presence_read && zreads != 1)
+      return fail("pure grammar lost literal presence read", source);
+  }
+  const fixture negative[] = {
+      {R"SAIR(test "${#X}" -gt 3 -a "${#X}" -le 4)SAIR", present, 1, ""},
+      {R"SAIR(test "${#X}" -lt "${#Y}" -o "${#X}" -gt "${#Y}")SAIR", present, 2,
+       ""},
+      {R"SAIR(test "${#X}" -ge 3 -o "${#X}" -lt bad)SAIR", present, 1, ""},
+      {R"SAIR(test "${#X}" -gt "${Y:+0}" -o "${#X}" -le "${Y:+0}")SAIR",
+       present, 1, ""},
+      {R"SAIR(test "${#X}" -lt 3 -o "${#X}" -gt 3)SAIR", present, 1, ""},
+      {R"SAIR(test "${#X}" = "${#Y}" -o "${#X}" -gt "${#Y}")SAIR", present, 2,
+       ""},
+      {R"SAIR(test "${#X}" = 03 -o "${#X}" -ne 3)SAIR", present, 1, ""},
+      {R"SAIR(test "${#X}" -eq 3)SAIR", &mixed, 1, ""},
+      // Above the optional cell/rank visit bound, retain uncertainty.
+      {R"SAIR(test "${#X}" -lt 2 -o "${#X}" -ge 2 -o "${#Y}" -eq 4 -o "${#Z}" -eq 6)SAIR",
+       nonempty, 3, ""},
+      {R"SAIR(test "${#X}" -lt 3 -o "${#X}" -ge 3)SAIR", nullptr, 0, ""},
+  };
+  for (const auto &f : negative) {
+    const auto source = script(f.guard);
+    if (parse(source, f.facts, f.count) != SHELL_DEP_EUNMODELED ||
+        graph.node_count || graph.edge_count || graph.sair_operation_count)
+      return fail("uncertain or invalid length order", source);
+  }
+  const std::string case_source =
+      R"SAIR(case "${#X}" in 2) cat p/no ;; *) cat p/yes ;; esac)SAIR";
+  if (parse(case_source, &mixed, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("exact input lower character bound in case", case_source);
+  const std::string loop =
+      R"SAIR(while test "${#X}" -gt 0 -a \( "${#X}" -lt 3 -o "${#X}" -ge 3 \); do for X in ''; do :; done; done; cat p/yes)SAIR";
+  if (parse(loop, nonempty, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("relational length loop", loop);
+  unsigned guards = 0;
+  for (uint32_t i = 0; i < graph.sair_operation_count; ++i)
+    guards += graph.sair_operations[i].kind == SHELL_SAIR_PREDICATE_EVALUATION;
+  if (guards != 2)
+    return fail("relational length loop guard visits", loop);
+  auto fact = mixed;
+  auto source = script(R"SAIR(test "${#X}" -ge 3)SAIR");
+  if (parse(source, &fact, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("length lower bound mutation fixture", source);
+  fact = utf8;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("changed exact lower bound", source);
+  source = script(R"SAIR(test "${#X}" -lt 2 -o "${#X}" -eq 2)SAIR");
+  fact = utf8;
+  if (parse(source, &fact, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("length order mutation fixture", source);
+  fact = present[0];
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("weakened length order bound", source);
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  const std::string partition =
+      "if test -v X; then " +
+      script(R"SAIR(test "${#X}" -le 3 -o "${#X}" -gt 3)SAIR") +
+      "; else cat p/absent; fi";
+  size_t count = 0;
+  if (shell_dep_graph_parse_abstract_entry_auto_partition(
+          partition.data(), partition.size(), "/workspace", caps, nullptr, 0,
+          "X", 1, cases.data(), &count) != SHELL_DEP_OK ||
+      count != 3 || !path(cases[0].graph, "absent") ||
+      !path(cases[1].graph, "yes") || !path(cases[2].graph, "yes"))
+    return fail("relational length exhaustive entry partition", partition);
+  source = script(R"SAIR(test "${#X}" -lt 3 -o "${#X}" -gt 3)SAIR");
+  shell_dep_entry_analysis_t analysis;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          source.data(), source.size(), "/workspace", &limits, present, 1,
+          &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operation_count ||
+      graph.entry_scalar_count || !shell_dep_graph_validate(&graph).valid)
+    return fail("relational length ambiguous source fallback", source);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -7465,6 +7660,7 @@ int main() {
       !relational_word_equations(workspace) ||
       !relational_contribution_domains(workspace) ||
       !abstract_integer_and_data_domains(workspace) ||
+      !relational_length_orders(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
