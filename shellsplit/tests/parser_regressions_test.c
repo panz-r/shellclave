@@ -37,6 +37,98 @@
 
 static shell_source_result_t draft;
 
+/* An incomplete case pattern remains pattern data. Appending its closer
+ * must not retroactively remove a subshell or an if-group from earlier
+ * lexical tokens. The allocating diagnostic recovery is separate. */
+static bool received_case_pattern_group_context(void) {
+  static const struct {
+    const char *prefix, *suffix;
+    size_t depth;
+    uint8_t kinds;
+  } contexts[] = {
+      {"case x in ", ") :;; esac", 1, SHELL_GROUP_CASE},
+      {"case x in x) :;; ", ") :;; esac", 1, SHELL_GROUP_CASE},
+      {"case x in x) :;& ", ") :;; esac", 1, SHELL_GROUP_CASE},
+      {"case x in x) :;;& ", ") :;; esac", 1, SHELL_GROUP_CASE},
+      {"{ case x in ", ") :;; esac; }", 2,
+       SHELL_GROUP_BRACE | SHELL_GROUP_CASE},
+      {"( case x in ", ") :;; esac )", 2,
+       SHELL_GROUP_SUBSHELL | SHELL_GROUP_CASE},
+      {"case x in x) case y in ", ") :;; esac;; esac", 2, SHELL_GROUP_CASE},
+      {"cat <<E; case x in\nignored\nE\n", ") :;; esac", 1, SHELL_GROUP_CASE},
+  };
+  static const struct {
+    const char *received, *repair;
+  } patterns[] = {
+      {"(", "x"},
+      {"(foo", ""},
+      {"(foo|", "x"},
+      {"(foo|bar", ""},
+      {"(if", ""},
+      {"(case", ""},
+      {"(while", ""},
+      {"(for", ""},
+      {"(time", ""},
+      {"(foo|if", ""},
+      {"(foo|case", ""},
+      {"(foo|{", ""},
+      {"foo|if", ""},
+      {"foo|case", ""},
+      {"foo|{", ""},
+      {"(foo|!", ""},
+      {"(foo|[[", ""},
+      {"(foo|\"q", "\""},
+      {"(foo|$(echo x", ")"},
+      {"(foo|@(a|b", ")"},
+      {"(foo|\\\n", "x"},
+  };
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  unsigned failures = 0;
+  for (size_t c = 0; c < sizeof(contexts) / sizeof(*contexts); ++c) {
+    for (size_t p = 0; p < sizeof(patterns) / sizeof(*patterns); ++p) {
+      char source[256];
+      size_t start = strlen(contexts[c].prefix);
+      size_t received_end = start + strlen(patterns[p].received);
+      for (unsigned complete = 0; complete <= 1; ++complete) {
+        int n =
+            snprintf(source, sizeof(source), "%s%s%s%s", contexts[c].prefix,
+                     patterns[p].received, complete ? patterns[p].repair : "",
+                     complete ? contexts[c].suffix : "");
+        CHECK(n > 0 && (size_t)n < sizeof(source));
+        shell_tokenizer_state_t state;
+        shell_token_t token;
+        CHECK(shell_tokenizer_init(&state, source, (size_t)n, NULL));
+        size_t seen = 0;
+        bool correct = true;
+        while (shell_tokenizer_next(&state, &token)) {
+          if (token.position < start || token.position >= received_end)
+            continue;
+          seen++;
+          correct &= token.group_depth == contexts[c].depth &&
+                     token.group_kinds == contexts[c].kinds &&
+                     token.type != SHELL_TOKEN_PIPE_NEGATE &&
+                     token.type != SHELL_TOKEN_CONDITIONAL_COMMAND &&
+                     token.type != SHELL_TOKEN_ARITHMETIC_COMMAND;
+        }
+        if (!correct || !seen || state.heredoc_error) {
+          fprintf(stderr, "case pattern context (%u): %s\n", complete, source);
+          ++failures;
+        }
+        shell_parse_result_t result;
+        shell_error_t status =
+            shell_parse_fast(source, (size_t)n, &strict, &result);
+        CHECK(status == (complete ? SHELL_OK : SHELL_EPARSE));
+      }
+    }
+  }
+  CHECK(failures == 0);
+  return true;
+}
+
+/* The complete-source grammar already identifies these as repairable
+ * shorthand declarators. Their received opening punctuation must carry the
+ * same enclosing group as the completed empty pair, not a new subshell. */
 static bool malformed_compound_redirect(void) {
   static const char source[] = "{ :; } > <x y";
   CHECK(shell_parse_draft(source, sizeof(source) - 1, NULL, &draft) ==
@@ -16482,6 +16574,8 @@ int main(void) {
       {"round18 operand nested process", round18_operand_nested_process},
       {"round18 operand nested quoted", round18_operand_nested_quoted},
       {"round18 operand nested parameter", round18_operand_nested_parameter},
+      {"received case pattern group context",
+       received_case_pattern_group_context},
       {"round18 operand selector pipe", round18_operand_selector_pipe},
       {"round18 operand selector background",
        round18_operand_selector_background},
