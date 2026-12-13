@@ -194,6 +194,14 @@ typedef struct {
   uint8_t count;
   bool input_identity; /* Identity on nonempty input, not on all states. */
   bool direct;         /* Ordinary direct reference, independent of spelling. */
+  bool nonempty_only;  /* Mixed identities agree only on the nonempty axis. */
+  /* Properties of ONE contribution, not of its concatenated repetitions.
+   * Initialized by the abstract proof adapter, not by syntax discovery. */
+  unsigned maybe_nonempty_states, surely_nonempty_states;
+  uint32_t max_chars;
+  char transform;
+  bool finite;
+  shell_dep_scalar_literal_t alternate;
 } shell_test_repeat_t;
 bool shell_test_repeat_middle(const shell_test_repeat_t *repeat,
                               shell_dep_scalar_literal_t *middle)

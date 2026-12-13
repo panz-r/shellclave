@@ -21770,6 +21770,78 @@ static bool dep_partial_identity_transform(const dep_loop_parameter_t *p) {
   return false;
 }
 
+/* Defaults are identities on nonempty input, even when they differ on
+ * absent or empty input. Other admitted identities preserve present bytes. */
+static bool dep_partial_input_identity(const dep_loop_parameter_t *p) {
+  return !p->op || p->op == '-' || p->op == 'D' ||
+         dep_partial_identity_transform(p);
+}
+
+/* A literal trim or deleting replacement can erase a nonempty scalar
+ * only if its entire input is the removed literal (single/anchored) or
+ * a positive repetition of that literal (global). These are necessary
+ * input languages for a zero output, independent of unknown value bytes. */
+typedef struct {
+  shell_dep_scalar_literal_t literal;
+  bool repeated;
+} dep_empty_input_t;
+
+static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
+                                    dep_empty_input_t *out) {
+  *out = (dep_empty_input_t){0};
+  if ((p->op == '#' || p->op == '%') && p->operand_length &&
+      dep_for_bytes_are_inert_unquoted(p->operand, p->operand_length)) {
+    out->literal =
+        (shell_dep_scalar_literal_t){p->operand, (uint32_t)p->operand_length};
+    return true;
+  }
+  if (p->op != 'R' || p->replacement.replacement_length ||
+      !p->replacement.pattern_length)
+    return false;
+  out->literal = (shell_dep_scalar_literal_t){
+      p->replacement.pattern, (uint32_t)p->replacement.pattern_length};
+  out->repeated = p->replacement.mode == SHELL_SCALAR_REPLACE_ALL;
+  return true;
+}
+
+/* Intersect the two necessary nonempty-input languages. Fixed literals
+ * intersect by equality/membership; two positive repetition languages
+ * intersect iff their generators commute (share a primitive root).
+ * Work exhaustion remains a failure of the enclosing proof. */
+static bool dep_partial_empty_disjoint(dep_empty_input_t a,
+                                       dep_empty_input_t b) {
+  if (!a.repeated && !b.repeated) {
+    bool equal = dep_scalar_literal_equal(a.literal, b.literal, true);
+    return !shell_source_work_exhausted() && !equal;
+  }
+  if (a.repeated && b.repeated) {
+    size_t al = a.literal.value_len, bl = b.literal.value_len;
+    if (!shell_source_work_charge(al + bl))
+      return false;
+    for (size_t i = 0; i < al + bl; ++i) {
+      char x = i < al ? a.literal.value[i] : b.literal.value[i - al];
+      char y = i < bl ? b.literal.value[i] : a.literal.value[i - bl];
+      if (x != y)
+        return true;
+    }
+    return false;
+  }
+  if (a.repeated) {
+    dep_empty_input_t tmp = a;
+    a = b;
+    b = tmp;
+  }
+  size_t al = a.literal.value_len, bl = b.literal.value_len;
+  if (al % bl)
+    return true;
+  if (!shell_source_work_charge(al))
+    return false;
+  for (size_t i = 0; i < al; ++i)
+    if (a.literal.value[i] != b.literal.value[i % bl])
+      return true;
+  return false;
+}
+
 /* Consult only the retained exclusions, never a concrete witness. */
 static bool dep_partial_literal_excluded(shell_dep_scalar_literal_t literal,
                                          const shell_dep_entry_scalar_t *fact) {
@@ -22027,16 +22099,22 @@ static SHELL_NONNULL(1, 3, 4) bool dep_partial_repeat_template(
     if (!repeat->count) {
       *parameter = p;
       first = spelling;
+      repeat->direct = !p.op;
+      repeat->input_identity = dep_partial_input_identity(&p);
     } else {
-      bool direct =
-          !p.op && !parameter->op &&
-          dep_scalar_literal_equal(
-              (shell_dep_scalar_literal_t){p.name, (uint32_t)p.name_length},
-              (shell_dep_scalar_literal_t){parameter->name,
-                                           (uint32_t)parameter->name_length},
-              true);
-      if (!direct && !dep_scalar_literal_equal(first, spelling, true))
-        return false;
+      bool same_name = dep_scalar_literal_equal(
+          (shell_dep_scalar_literal_t){p.name, (uint32_t)p.name_length},
+          (shell_dep_scalar_literal_t){parameter->name,
+                                       (uint32_t)parameter->name_length},
+          true);
+      bool direct = !p.op && !parameter->op && same_name;
+      if (!direct && !dep_scalar_literal_equal(first, spelling, true)) {
+        if (!same_name || !repeat->input_identity ||
+            !dep_partial_input_identity(&p))
+          return false;
+        repeat->nonempty_only = true;
+      }
+      repeat->direct &= !p.op;
       repeat->gap_bytes += (uint16_t)(fragment.start - cursor);
     }
     repeat->starts[repeat->count] = (uint16_t)fragment.start;
@@ -22047,10 +22125,6 @@ static SHELL_NONNULL(1, 3, 4) bool dep_partial_repeat_template(
       !dep_partial_gap(word->start + cursor, end - cursor, quoted))
     return false;
   repeat->source = word->start;
-  repeat->direct = !parameter->op;
-  repeat->input_identity = !parameter->op || parameter->op == '-' ||
-                           parameter->op == 'D' ||
-                           dep_partial_identity_transform(parameter);
   return !shell_source_work_exhausted();
 }
 
@@ -22070,6 +22144,9 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
   bool abstract = false, nonempty = false, relational = true;
   unsigned states = SHELL_TEST_SCALAR_ANY, maybe = 0, surely = 0;
   shell_dep_scalar_literal_t name = {0};
+  dep_empty_input_t empty_inputs[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  size_t empty_count = 0;
+  bool empty_disjoint = false;
   while (shell_source_next_word_fragment(word->start, word->len, &scan,
                                          &fragment)) {
     dep_loop_parameter_t parameter;
@@ -22117,6 +22194,21 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
       states &= part.scalar_states;
       maybe |= part.maybe_nonempty_states;
       surely |= part.surely_nonempty_states;
+      /* Both fragments must produce empty for their concatenation to be
+       * empty. On a shared nonempty scalar, disjoint necessary input
+       * languages rule that out. Do not correlate distinct names. */
+      dep_empty_input_t input;
+      if (relational && !empty_disjoint &&
+          (part.scalar_states & SHELL_TEST_SCALAR_NONEMPTY) &&
+          !(surely & SHELL_TEST_SCALAR_NONEMPTY) &&
+          dep_partial_empty_input(&parameter, &input)) {
+        for (size_t i = 0; i < empty_count; ++i)
+          if (dep_partial_empty_disjoint(input, empty_inputs[i])) {
+            empty_disjoint = true;
+            break;
+          }
+        empty_inputs[empty_count++] = input;
+      }
     }
     cursor = fragment.after;
   }
@@ -22126,6 +22218,8 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
   constraint->suffix = (shell_dep_scalar_literal_t){word->start + cursor,
                                                     (uint32_t)(end - cursor)};
   if (relational && states) {
+    if (empty_disjoint)
+      surely |= SHELL_TEST_SCALAR_NONEMPTY;
     constraint->scalar_name = name;
     constraint->scalar_states = states;
     constraint->maybe_nonempty_states = (nonempty ? states : maybe) & states;
@@ -22145,6 +22239,15 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
             (shell_dep_scalar_literal_t){word->start + repeat.starts[0],
                                          repeat.ends[0] - repeat.starts[0]},
             &part) != SHELL_DEP_SCALAR_EXACT) {
+      /* The first fragment's properties describe every contribution only
+       * where the template establishes a shared value. A mixed identity
+       * template is consumed exclusively on the nonempty category. */
+      repeat.maybe_nonempty_states = part.maybe_nonempty_states;
+      repeat.surely_nonempty_states = part.surely_nonempty_states;
+      repeat.max_chars = part.middle_max_chars;
+      repeat.transform = part.transform;
+      repeat.finite = part.finite;
+      repeat.alternate = part.alternate;
       constraint->repeat = repeat;
       constraint->inverse = part.inverse;
       constraint->inverse_fact = part.inverse_fact;
@@ -22207,9 +22310,7 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand_base(
         .ends = {(uint16_t)fragment.after},
         .count = 1,
         .direct = !parameter.op,
-        .input_identity = !parameter.op || parameter.op == '-' ||
-                          parameter.op == 'D' ||
-                          dep_partial_identity_transform(&parameter)};
+        .input_identity = dep_partial_input_identity(&parameter)};
   }
   return kind == SHELL_DEP_SCALAR_NONEMPTY || constraint->prefix.value_len ||
                  constraint->suffix.value_len
@@ -29325,9 +29426,12 @@ static SHELL_NONNULL(1) void dep_discover_add_literal(
   discovery->literals[discovery->count++] = literal;
 }
 
-/* A literal trim or single deleting replacement is empty precisely for
- * the empty scalar or the whole literal match. Global deletion can also
- * erase repeated patterns, so it has no such finite partition boundary. */
+/* An empty composition with no literal gaps needs EVERY fragment to be
+ * empty. One fixed nonempty-input candidate for the selected axis suffices
+ * as an optional partition hint, even if other fragments use different
+ * total transforms or have infinite empty preimages. Disjoint candidates
+ * on that axis mean no nonempty literal hint is needed. The resulting
+ * graphs must still establish totality and all reached predicates. */
 static void dep_discover_empty_transform(const dep_token_t *word,
                                          dep_discovered_values_t *discovery,
                                          bool case_word) {
@@ -29335,38 +29439,39 @@ static void dep_discover_empty_transform(const dep_token_t *word,
                 word->start[word->len - 1] == '"';
   if (!quoted && !case_word)
     return;
-  size_t begin = quoted ? 1 : 0, end = word->len - begin;
+  size_t cursor = quoted ? 1 : 0, end = word->len - cursor;
   shell_word_fragment_scan_t scan = {0};
-  shell_word_fragment_view_t fragment, extra;
-  dep_loop_parameter_t p;
-  if (!shell_source_next_word_fragment(word->start, word->len, &scan,
-                                       &fragment) ||
-      fragment.start != begin || fragment.quote != (quoted ? '"' : 0))
-    return;
-  if (shell_source_next_word_fragment(word->start, word->len, &scan, &extra)) {
-    shell_test_repeat_t repeat;
-    if (!dep_partial_repeat_template(word, quoted, &repeat, &p) ||
-        repeat.gap_bytes || repeat.ends[repeat.count - 1] != end)
+  shell_word_fragment_view_t fragment;
+  dep_empty_input_t inputs[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  size_t count = 0, fragments = 0;
+  shell_dep_scalar_literal_t fixed = {0};
+  while (shell_source_next_word_fragment(word->start, word->len, &scan,
+                                         &fragment)) {
+    dep_loop_parameter_t p;
+    if (++fragments > DEP_LOOP_WORD_FRAGMENT_LIMIT ||
+        fragment.start != cursor || fragment.after > end ||
+        fragment.quote != (quoted ? '"' : 0) ||
+        !dep_partial_parse_fragment(word, &fragment, &p))
       return;
-  } else if (fragment.after != end ||
-             !dep_partial_parse_fragment(word, &fragment, &p))
-    return;
-  if (p.name_length != discovery->key->name_len ||
-      !shell_source_work_charge(p.name_length) ||
-      memcmp(p.name, discovery->key->name, p.name_length))
-    return;
-  shell_dep_scalar_literal_t literal;
-  if ((p.op == '#' || p.op == '%') && p.operand_length &&
-      dep_for_bytes_are_inert_unquoted(p.operand, p.operand_length))
-    literal =
-        (shell_dep_scalar_literal_t){p.operand, (uint32_t)p.operand_length};
-  else if (p.op == 'R' && !p.replacement.replacement_length &&
-           p.replacement.mode != SHELL_SCALAR_REPLACE_ALL)
-    literal = (shell_dep_scalar_literal_t){
-        p.replacement.pattern, (uint32_t)p.replacement.pattern_length};
-  else
-    return;
-  dep_discover_add_literal(discovery, literal, false);
+    cursor = fragment.after;
+    if (!dep_scalar_literal_equal(
+            (shell_dep_scalar_literal_t){p.name, (uint32_t)p.name_length},
+            (shell_dep_scalar_literal_t){discovery->key->name,
+                                         (uint32_t)discovery->key->name_len},
+            true))
+      continue;
+    dep_empty_input_t input;
+    if (!dep_partial_empty_input(&p, &input))
+      continue;
+    for (size_t i = 0; i < count; ++i)
+      if (dep_partial_empty_disjoint(input, inputs[i]))
+        return;
+    inputs[count++] = input;
+    if (!input.repeated)
+      fixed = input.literal;
+  }
+  if (cursor == end && scan.position == word->len && fixed.value_len)
+    dep_discover_add_literal(discovery, fixed, false);
 }
 
 static void dep_discover_nullness(const shell_test_value_t *word,
