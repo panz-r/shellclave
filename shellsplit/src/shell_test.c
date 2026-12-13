@@ -863,6 +863,160 @@ bool shell_test_repeat_middle(const shell_test_repeat_t *repeat,
   return !shell_source_work_exhausted();
 }
 
+/* Slots are literal bytes; occurrence positions share one unknown byte
+ * sequence. All templates borrow the already admitted immutable word. */
+static shell_dep_scalar_literal_t
+test_equation_slot(const shell_test_repeat_t *r,
+                   shell_dep_scalar_literal_t prefix,
+                   shell_dep_scalar_literal_t suffix, unsigned slot) {
+  if (!slot)
+    return prefix;
+  if (slot == r->count)
+    return suffix;
+  return (shell_dep_scalar_literal_t){
+      r->source + r->ends[slot - 1],
+      (uint32_t)(r->starts[slot] - r->ends[slot - 1])};
+}
+
+typedef struct {
+  const shell_test_repeat_t *repeat;
+  shell_dep_scalar_literal_t prefix, suffix;
+  size_t width, offset;
+  unsigned piece; /* Even: literal slot. Odd: variable occurrence. */
+} test_equation_cursor_t;
+
+/* Return literal byte 1..255 or variable position 256+i. The caller has
+ * established equal total lengths, so zero means both words ended. */
+static unsigned test_equation_next(test_equation_cursor_t *c) {
+  while (c->piece <= 2u * c->repeat->count) {
+    if (c->piece & 1u) {
+      if (c->offset < c->width)
+        return 256u + (unsigned)c->offset++;
+    } else {
+      shell_dep_scalar_literal_t s =
+          test_equation_slot(c->repeat, c->prefix, c->suffix, c->piece / 2u);
+      if (c->offset < s.value_len)
+        return (unsigned char)s.value[c->offset++];
+    }
+    ++c->piece;
+    c->offset = 0;
+  }
+  return 0;
+}
+
+static unsigned test_equation_root(unsigned char *parents, unsigned i) {
+  while (parents[i] != i) {
+    if (!shell_source_work_charge(1))
+      return i;
+    parents[i] = parents[parents[i]];
+    i = parents[i];
+  }
+  return i;
+}
+
+void shell_test_word_equation(const shell_test_repeat_t *a,
+                              shell_dep_scalar_literal_t ap,
+                              shell_dep_scalar_literal_t as,
+                              const shell_test_repeat_t *b,
+                              shell_dep_scalar_literal_t bp,
+                              shell_dep_scalar_literal_t bs,
+                              shell_test_word_equation_t *out) {
+  *out = (shell_test_word_equation_t){0};
+  if (!a->count || !b->count)
+    return;
+  size_t al = (size_t)ap.value_len + as.value_len + a->gap_bytes;
+  size_t bl = (size_t)bp.value_len + bs.value_len + b->gap_bytes;
+  if (a->count == b->count) {
+    if (al != bl) {
+      out->kind = SHELL_TEST_EQUATION_DISJOINT;
+      return;
+    }
+    if (!shell_source_work_charge(a->count + 1u))
+      return;
+    bool identical = true;
+    for (unsigned i = 0; i <= a->count; ++i) {
+      shell_dep_scalar_literal_t x = test_equation_slot(a, ap, as, i);
+      shell_dep_scalar_literal_t y = test_equation_slot(b, bp, bs, i);
+      /* Equal slot lengths align all literals for ANY contribution width.
+       * Do not interpret misaligned slots as contradictions. */
+      if (x.value_len != y.value_len)
+        return;
+      identical &= test_literal_equal(x, y);
+    }
+    if (!shell_source_work_exhausted())
+      out->kind = identical ? SHELL_TEST_EQUATION_IDENTICAL
+                            : SHELL_TEST_EQUATION_DISJOINT;
+    return;
+  }
+  /* nA*w+literalA == nB*w+literalB. Avoid signed size conversions. */
+  unsigned delta =
+      a->count > b->count ? a->count - b->count : b->count - a->count;
+  bool left_more = a->count > b->count;
+  if ((left_more && al > bl) || (!left_more && bl > al)) {
+    out->kind = SHELL_TEST_EQUATION_DISJOINT;
+    return;
+  }
+  size_t diff = left_more ? bl - al : al - bl;
+  if (diff % delta) {
+    out->kind = SHELL_TEST_EQUATION_DISJOINT;
+    return;
+  }
+  size_t width = diff / delta;
+  if (width > SHELL_TEST_INVERSE_BYTES)
+    return;
+  if (!shell_source_work_charge(al + bl + (a->count + b->count) * width +
+                                2u * (a->count + b->count) + 2u * width + 1u))
+    return;
+  unsigned char parents[SHELL_TEST_INVERSE_BYTES];
+  unsigned char fixed[SHELL_TEST_INVERSE_BYTES] = {0};
+  for (size_t i = 0; i < width; ++i)
+    parents[i] = (unsigned char)i;
+  test_equation_cursor_t ac = {a, ap, as, width, 0, 0};
+  test_equation_cursor_t bc = {b, bp, bs, width, 0, 0};
+  for (;;) {
+    unsigned x = test_equation_next(&ac), y = test_equation_next(&bc);
+    if (!x || !y) {
+      if (x != y)
+        return; /* Defensive; admitted lengths always agree. */
+      break;
+    }
+    if (x < 256 && y < 256) {
+      if (x != y)
+        goto contradiction;
+    } else if (x >= 256 && y >= 256) {
+      unsigned l = test_equation_root(parents, x - 256);
+      unsigned r = test_equation_root(parents, y - 256);
+      if (shell_source_work_exhausted())
+        return;
+      if (fixed[l] && fixed[r] && fixed[l] != fixed[r])
+        goto contradiction;
+      parents[r] = (unsigned char)l;
+      if (!fixed[l])
+        fixed[l] = fixed[r];
+    } else {
+      unsigned v = x >= 256 ? x : y, literal = x < 256 ? x : y;
+      unsigned root = test_equation_root(parents, v - 256);
+      if (shell_source_work_exhausted())
+        return;
+      if (fixed[root] && fixed[root] != literal)
+        goto contradiction;
+      fixed[root] = (unsigned char)literal;
+    }
+  }
+  out->width = width;
+  out->kind = SHELL_TEST_EQUATION_FIXED;
+  for (size_t i = 0; i < width; ++i) {
+    out->bytes[i] = (char)fixed[test_equation_root(parents, (unsigned)i)];
+    if (!out->bytes[i])
+      out->kind = SHELL_TEST_EQUATION_WIDTH;
+  }
+  if (shell_source_work_exhausted())
+    out->kind = SHELL_TEST_EQUATION_UNKNOWN;
+  return;
+contradiction:
+  out->kind = SHELL_TEST_EQUATION_DISJOINT;
+}
+
 /* A literal can equal a composed value only if its affixes match, and its
  * middle is in the operand's abstract domain. In a default expression the
  * fallback is an additional possible middle, not an excluded value. */
@@ -928,7 +1082,7 @@ static SHELL_NONNULL(1, 2) bool test_constraint_may_equal(
             test_literal_equal(middle, c->alternate)) ||
            ((possible & SHELL_TEST_FALSE) && !middle.value_len);
   }
-  if (c->repeat.count) {
+  if (c->repeat.count > 1) {
     shell_dep_scalar_literal_t part = middle;
     if (!shell_test_repeat_middle(&c->repeat, &part))
       return shell_source_work_exhausted();
@@ -1077,6 +1231,79 @@ static SHELL_NONNULL(1, 2) bool test_constraint_conflict(
                                      bs.value + bs.value_len - suffix, suffix));
 }
 
+/* Identical spelling in the same current scalar state denotes the same
+ * contribution. Nonempty defaults and admitted identity transforms also
+ * coincide with a direct read, but not on the absent/empty categories. */
+static bool
+test_equation_same_contribution(const shell_test_abstract_constraint_t *a,
+                                const shell_test_abstract_constraint_t *b) {
+  const shell_test_repeat_t *ar = &a->repeat, *br = &b->repeat;
+  if (!ar->count || !br->count || !test_constraint_same_scalar(a, b))
+    return false;
+  return (ar->direct && br->direct) ||
+         (ar->input_identity && br->input_identity &&
+          a->scalar_states == SHELL_TEST_SCALAR_NONEMPTY &&
+          b->scalar_states == SHELL_TEST_SCALAR_NONEMPTY) ||
+         test_literal_equal(
+             (shell_dep_scalar_literal_t){
+                 ar->source + ar->starts[0],
+                 (uint32_t)(ar->ends[0] - ar->starts[0])},
+             (shell_dep_scalar_literal_t){
+                 br->source + br->starts[0],
+                 (uint32_t)(br->ends[0] - br->starts[0])});
+}
+
+/* A fixed solution is a necessary contribution, not a concrete input.
+ * Check its complete rendered word with the existing constraint/inverse
+ * machinery. Rendering is bounded by the admitted template and width. */
+static bool test_equation_possible(const shell_test_abstract_constraint_t *c,
+                                   const shell_test_word_equation_t *eq) {
+  size_t middle = c->repeat.count * eq->width + c->repeat.gap_bytes;
+  size_t length = middle + c->prefix.value_len + c->suffix.value_len;
+  if ((test_constraint_nonempty_middle(c) && !middle) ||
+      (test_constraint_empty_middle(c) && middle) ||
+      (c->projected_affix && c->projected_affix->min_bytes > length))
+    return false;
+  if (eq->kind != SHELL_TEST_EQUATION_FIXED)
+    return true;
+  char bytes[SHELL_TEST_REPEAT_SOURCE_BYTES +
+             SHELL_TEST_REPEAT_LIMIT * SHELL_TEST_INVERSE_BYTES];
+  if (length > sizeof(bytes) || !shell_source_work_charge(length + 1u))
+    return true;
+  size_t at = 0;
+  for (unsigned i = 0; i <= c->repeat.count; ++i) {
+    shell_dep_scalar_literal_t slot =
+        test_equation_slot(&c->repeat, c->prefix, c->suffix, i);
+    if (slot.value_len) {
+      memcpy(bytes + at, slot.value, slot.value_len);
+      at += slot.value_len;
+    }
+    if (i < c->repeat.count && eq->width) {
+      memcpy(bytes + at, eq->bytes, eq->width);
+      at += eq->width;
+    }
+  }
+  return shell_test_abstract_may_equal_literal(c, bytes, at);
+}
+
+static unsigned
+test_equation_relation(const shell_test_abstract_constraint_t *a,
+                       const shell_test_abstract_constraint_t *b) {
+  if (!test_equation_same_contribution(a, b))
+    return SHELL_TEST_TRUE | SHELL_TEST_FALSE;
+  shell_test_word_equation_t eq;
+  shell_test_word_equation(&a->repeat, a->prefix, a->suffix, &b->repeat,
+                           b->prefix, b->suffix, &eq);
+  if (eq.kind == SHELL_TEST_EQUATION_IDENTICAL)
+    return SHELL_TEST_TRUE;
+  if (eq.kind == SHELL_TEST_EQUATION_DISJOINT ||
+      ((eq.kind == SHELL_TEST_EQUATION_FIXED ||
+        eq.kind == SHELL_TEST_EQUATION_WIDTH) &&
+       (!test_equation_possible(a, &eq) || !test_equation_possible(b, &eq))))
+    return SHELL_TEST_FALSE;
+  return SHELL_TEST_TRUE | SHELL_TEST_FALSE;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
     const shell_test_program_t *p, shell_test_lookup_t lookup, void *context,
     unsigned *results, uint64_t nonempty,
@@ -1137,6 +1364,11 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
                      (test_constraint_same_middle(ca, cb) &&
                       (size_t)ca->prefix.value_len + ca->suffix.value_len !=
                           (size_t)cb->prefix.value_len + cb->suffix.value_len);
+          if (!same && !excluded) {
+            unsigned relation = test_equation_relation(ca, cb);
+            same = relation == SHELL_TEST_TRUE;
+            excluded = relation == SHELL_TEST_FALSE;
+          }
           if (!same && !excluded) {
             unsigned finite = test_finite_relation(ca, cb);
             same = finite == SHELL_TEST_TRUE;

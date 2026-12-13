@@ -6809,6 +6809,217 @@ bool repeated_scalar_preimages(arena &workspace) {
   return true;
 }
 
+/* Word equations relate two complete abstract words to the same stable
+ * byte contribution. A fixed solution is a necessary value, not a witness. */
+bool relational_word_equations(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  const shell_dep_entry_scalar_t present = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  const shell_dep_entry_scalar_t nonempty = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const shell_dep_entry_scalar_t excluded = {
+      "X", "ab", 1, 2, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  const shell_dep_entry_scalar_t trim_excluded = {
+      "X", "b", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 1, {{"ab", 2}}};
+  auto predicate = [](const std::string &p) {
+    return "if " + p + "; then cat p/yes; else cat p/no; fi";
+  };
+  auto path = [](const shell_dep_graph_t &g, const char *branch) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + branch};
+  };
+  auto parse = [&](const std::string &script,
+                   const shell_dep_entry_scalar_t *fact, shell_dep_graph_t &g) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        script.data(), script.size(), "/workspace", &limits, fact, fact ? 1 : 0,
+        &g);
+  };
+  struct fixture {
+    const char *p;
+    const shell_dep_entry_scalar_t *fact;
+  };
+  const fixture positive[] = {
+      {R"SAIR(test "${X-}${X-}" != "${X-}:${X-}")SAIR", nullptr},
+      {R"SAIR(test "${X-}:${X-}" != "${X-}-${X-}")SAIR", nullptr},
+      {R"SAIR(test "$X:$X" = "${X}:${X}")SAIR", &present},
+      {R"SAIR(test "$X:$X" = "${X:-a}:${X:-a}")SAIR", &nonempty},
+      {R"SAIR(test "${X-}a${X-}" != "${X-}")SAIR", nullptr},
+      {R"SAIR(test "${X-}${X-}${X-}" != "a${X-}")SAIR", nullptr},
+      {R"SAIR(test "${X-}a${X-}" != "bb${X-}")SAIR", nullptr},
+      {R"SAIR(test "${X-}${X-}" != "a${X-}b")SAIR", nullptr},
+      {R"SAIR(test "${X-}${X-}" != "ab${X-}")SAIR", &excluded},
+      {R"SAIR(test "${X}${X}" != "$X")SAIR", &nonempty},
+      {R"SAIR(test "${X#a}${X#a}" != "b${X#a}")SAIR", &trim_excluded},
+      {R"SAIR(test "${#X}${#X}" != "${#X}")SAIR", &present},
+  };
+  shell_dep_graph_t graph{};
+  for (const auto &f : positive) {
+    auto script = predicate(f.p);
+    if (parse(script, f.fact, graph) != SHELL_DEP_OK || !path(graph, "yes"))
+      return fail("relational equation proof", script);
+  }
+  /* The fixed contribution is constrained by ALL inverse preimages. */
+  auto script = predicate(positive[10].p);
+  shell_dep_entry_scalar_t weakened = trim_excluded;
+  if (parse(script, &weakened, graph) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("relational inverse fixture", script);
+  auto *retained = const_cast<shell_dep_entry_scalar_t *>(graph.entry_scalars);
+  const auto saved = *retained;
+  retained->additional_exclusion_count = 0;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("relational inverse weakened", script);
+  *retained = saved;
+  retained->value = "ab";
+  retained->value_len = 2;
+  retained->additional_exclusion_count = 0;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("relational inverse other exclusion weakened", script);
+  *retained = saved;
+  /* Exact entry values must agree with the abstract inverse. */
+  auto exact_source = predicate(R"SAIR(test "${X-}${X-}" = "a${X-}")SAIR");
+  for (const char *value : {static_cast<const char *>(nullptr), "", "a", "b"}) {
+    shell_dep_entry_scalar_t exact = {
+        "X",
+        value,
+        1,
+        value ? static_cast<uint32_t>(strlen(value)) : 0u,
+        SHELL_DEP_SCALAR_EXACT,
+        0,
+        {}};
+    if (parse(exact_source, &exact, graph) != SHELL_DEP_OK ||
+        !path(graph, value && !strcmp(value, "a") ? "yes" : "no"))
+      return fail("relational equation exact refinement", exact_source);
+  }
+  /* Nonempty is essential to equating the different default spellings. */
+  script = predicate(positive[3].p);
+  weakened = nonempty;
+  if (parse(script, &weakened, graph) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("relational default identity fixture", script);
+  retained = const_cast<shell_dep_entry_scalar_t *>(graph.entry_scalars);
+  *retained = present;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("relational default identity weakened", script);
+  *retained = nonempty;
+  /* The byte-width cap limits precision, not the admitted scalar length. */
+  for (size_t width : {65u, 66u}) {
+    std::string value(width, 'a');
+    auto source = predicate("test \"${X-}${X-}\" != \"${X-}" + value + "\"");
+    shell_dep_entry_scalar_t exclude = {"X",
+                                        value.data(),
+                                        1,
+                                        static_cast<uint32_t>(width),
+                                        SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES,
+                                        0,
+                                        {}};
+    auto status = parse(source, &exclude, graph);
+    if (width == 65 ? status != SHELL_DEP_OK || !path(graph, "yes")
+                    : status != SHELL_DEP_EUNMODELED || graph.node_count ||
+                          graph.sair_operation_count)
+      return fail("relational equation width boundary", source);
+  }
+  const fixture negative[] = {
+      {R"SAIR(test "${X-}${X-}" = "${X-}")SAIR", nullptr},
+      {R"SAIR(test "${X-}${X-}" != "${X-}a")SAIR", nullptr},
+      {R"SAIR(test "${X-}${Y-}" != "${X-}")SAIR", nullptr},
+      {R"SAIR(test "${X#a}${X#a}" != "b${X#b}")SAIR", &present},
+      {R"SAIR(test "$X:$X" = "${X:-a}:${X:-a}")SAIR", &present},
+      {R"SAIR(test "a${X-}" = "${X-}a")SAIR", nullptr},
+      {R"SAIR(test "${X-}${X-}" != "ab${X-}")SAIR", &nonempty},
+  };
+  for (const auto &f : negative) {
+    auto source = predicate(f.p);
+    if (parse(source, f.fact, graph) != SHELL_DEP_EUNMODELED ||
+        graph.node_count || graph.sair_operation_count)
+      return fail("ambiguous relational equation", source);
+  }
+  auto ambiguous = predicate(negative[0].p);
+  shell_dep_entry_analysis_t analysis;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          ambiguous.data(), ambiguous.size(), "/workspace", &limits, nullptr, 0,
+          &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operation_count ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("relational equation source fallback", ambiguous);
+
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  struct partition_fixture {
+    const char *p;
+    std::vector<std::string> values;
+    bool empty_matches, guard;
+  };
+  const partition_fixture partitions[] = {
+      {R"SAIR(test "${X-}${X-}" = "${X-}")SAIR", {}, true, false},
+      {R"SAIR(test "${X-}${X-}" = "a${X-}")SAIR", {"a"}, false, false},
+      {R"SAIR(test "${X-}${X-}" = "a${X-}a")SAIR", {"aa"}, false, false},
+      {R"SAIR(test "${X#a}${X#a}" = "b${X#a}")SAIR", {"b", "ab"}, false, true},
+      {R"SAIR(test "${X/a/b}${X/a/b}" = "b${X/a/b}")SAIR",
+       {"b", "a"},
+       false,
+       true},
+      {R"SAIR(test "${X:0:2}${X:0:2}" = "a${X:0:2}")SAIR", {"a"}, false, true},
+      {R"SAIR(test "${X-}${X-}" = "${X:-a}a")SAIR", {"a"}, false, false},
+  };
+  for (const auto &f : partitions) {
+    auto source = predicate(f.p);
+    if (f.guard)
+      source = "if test -v X; then " + source + "; else cat p/absent; fi";
+    size_t count = 0;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            source.data(), source.size(), "/workspace", caps, nullptr, 0, "X",
+            1, cases.data(), &count) != SHELL_DEP_OK ||
+        count != f.values.size() + 3 ||
+        !path(cases[0].graph, f.guard           ? "absent"
+                              : f.empty_matches ? "yes"
+                                                : "no") ||
+        !path(cases[1].graph, f.empty_matches ? "yes" : "no") ||
+        !path(cases[count - 1].graph, "no"))
+      return fail("relational equation partition", source);
+    for (size_t j = 0; j < f.values.size(); ++j) {
+      const auto &fact = cases[j + 2].facts[0];
+      if (fact.kind != SHELL_DEP_SCALAR_EXACT || !fact.value ||
+          std::string(fact.value, fact.value_len) != f.values[j] ||
+          !path(cases[j + 2].graph, "yes"))
+        return fail("relational equation partition value", source);
+    }
+    auto &residual = cases[count - 1].facts[0];
+    if (!f.values.empty()) {
+      if (residual.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+          residual.additional_exclusion_count + 1 != f.values.size())
+        return fail("relational equation residual inventory", source);
+      auto old = residual;
+      residual = nonempty;
+      if (shell_dep_graph_validate(&cases[count - 1].graph).valid)
+        return fail("relational equation residual weakened", source);
+      residual = old;
+    }
+  }
+  /* A width reaching the substring limit has an infinite inverse. */
+  auto infinite =
+      "if test -v X; then " +
+      predicate(R"SAIR(test "${X:0:1}${X:0:1}" = "a${X:0:1}")SAIR") +
+      "; else cat p/absent; fi";
+  size_t count = 0;
+  if (shell_dep_graph_parse_abstract_entry_auto_partition(
+          infinite.data(), infinite.size(), "/workspace", caps, nullptr, 0, "X",
+          1, cases.data(), &count) != SHELL_DEP_EUNMODELED ||
+      count)
+    return fail("infinite relational inverse", infinite);
+  for (const auto &item : cases)
+    if (item.graph.node_count || item.graph.sair_operation_count)
+      return fail("partial relational partition", infinite);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -6846,6 +7057,7 @@ int main() {
       !literal_brackets_and_encoded_selectors(workspace) ||
       !synthesized_entry_partitions() || !synthesized_pair_partitions() ||
       !literal_transform_preimages() || !repeated_scalar_preimages(workspace) ||
+      !relational_word_equations(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
