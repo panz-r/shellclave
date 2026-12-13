@@ -1707,10 +1707,21 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
         (state->lexical_prefix & LEXICAL_ASSIGNMENT_ALLOWED) != 0,
         (state->lexical_prefix & LEXICAL_SUBSCRIPT_BLOCKED) != 0, &after);
     size_t compound_open = after;
+    bool compound_complete = true;
     if (array == ARRAY_WORD_COMPOUND &&
         !shell_source_find_balanced_parentheses(state->input, state->length,
-                                                after, &after))
-      array = ARRAY_WORD_UNCLASSIFIED;
+                                                after, &after)) {
+      if (public_diagnostics) {
+        /* The assignment role and opening parenthesis are established even
+         * when its closing delimiter has not arrived. Keep the received
+         * array body opaque to outer command-group and list grammar. The
+         * unstructured validator still owns incomplete-array admission. */
+        after = state->length;
+        compound_complete = false;
+      } else {
+        array = ARRAY_WORD_UNCLASSIFIED;
+      }
+    }
     /* COPROC WORD gives an indexed argument contextual word framing,
      * not the pathname-suppression role of an assignment prefix. Compound
      * arrays still need their own token. */
@@ -1730,7 +1741,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       if (array == ARRAY_WORD_COMPOUND &&
           metadata != (WORD_REGION_ESCAPED | WORD_REGION_QUOTED))
         metadata |= word_region_metadata(
-            state->input, compound_open + 1, after - 1, false, false, false, 0,
+            state->input, compound_open + 1,
+            compound_complete ? after - 1 : after, false, false, false, 0,
             (WORD_REGION_ESCAPED | WORD_REGION_QUOTED) & ~metadata, true);
       token->is_quoted = (metadata & WORD_REGION_QUOTED) != 0;
       token->is_escaped = (metadata & WORD_REGION_ESCAPED) != 0;

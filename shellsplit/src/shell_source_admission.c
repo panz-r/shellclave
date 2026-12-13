@@ -340,10 +340,16 @@ static admission_task_step_t admission_array_step(admission_array_task_t *task,
       task->task.status = SHELL_SOURCE_TRUNCATED;
       return ADMISSION_TASK_DONE;
     }
-    /* A compound-array token has a complete closing parenthesis. */
+    /* The last byte can close a nested construct. Use the same framing
+     * decision as the lexer to find the outer array's close. */
+    size_t after;
+    bool complete = shell_source_find_balanced_parentheses(
+                        task->body, task->body_length, open, &after) &&
+                    after == task->body_length;
+    task->received = !complete;
     task->elements = (shell_source_array_elements_t){0};
     task->body += open + 1;
-    task->body_length -= open + 2;
+    task->body_length -= open + 1 + (size_t)complete;
     return ADMISSION_TASK_YIELD;
   }
   if (task->phase == ADMISSION_ARRAY_INDEX) {

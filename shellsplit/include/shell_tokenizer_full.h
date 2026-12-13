@@ -228,8 +228,10 @@ bool shell_tokenizer_init(shell_tokenizer_state_t *state, const char *input,
  * SHELL_TOKEN_HEREDOC token spanning `<<` and its delimiter; its body and
  * terminator are opaque data and are skipped after the declaration line.
  * Unfinished substitution prefixes retain their received child source rather
- * than exposing nested list punctuation as outer grammar. Lexical tokens
- * alone do not establish complete-source syntax admission.
+ * than exposing nested list punctuation as outer grammar. A received
+ * compound array assignment in an established assignment or declaration
+ * role likewise retains its unfinished element list as one array token.
+ * Lexical tokens alone do not establish complete-source syntax admission.
  * State must be initialized by shell_tokenizer_init(); both pointers are
  * required. At exhaustion, token is cleared and set to SHELL_TOKEN_END.
  */
