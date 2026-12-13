@@ -125,7 +125,17 @@ enum {
   SHELL_TEST_CATEGORY_VALUE_BYTES = 256,
   SHELL_TEST_CATEGORY_VALUE_AXES = 3,
   SHELL_TEST_CATEGORY_VALUE_COUNT = 27,
+  SHELL_TEST_CATEGORY_AFFIX_BYTES = 32,
 };
+/* Disjoint guaranteed runs at the ends of an otherwise unknown output.
+ * The middle is never populated with a representative scalar value. */
+typedef struct {
+  uint16_t min_bytes; /* Saturating lower bound; not a character count. */
+  uint8_t prefix_length, suffix_length;
+  bool middle_nonempty;
+  char prefix[SHELL_TEST_CATEGORY_AFFIX_BYTES];
+  char suffix[SHELL_TEST_CATEGORY_AFFIX_BYTES];
+} shell_test_category_affix_t;
 typedef struct {
   /* Base 3, first axis least significant. Domain includes every feasible
    * tuple; states marks those with proved exact outputs. */
@@ -135,6 +145,7 @@ typedef struct {
   unsigned categories[SHELL_TEST_CATEGORY_VALUE_AXES];
   uint16_t lengths[SHELL_TEST_CATEGORY_VALUE_COUNT];
   char bytes[SHELL_TEST_CATEGORY_VALUE_COUNT][SHELL_TEST_CATEGORY_VALUE_BYTES];
+  shell_test_category_affix_t affixes[SHELL_TEST_CATEGORY_VALUE_COUNT];
 } shell_test_category_values_t;
 
 static inline SHELL_NONNULL(1) bool shell_test_category_complete(
@@ -164,6 +175,9 @@ typedef struct {
   /* Identical complete, total, side-effect-free multi-fragment expressions
    * at the same scalar state have identical output, even without facts. */
   shell_dep_scalar_literal_t stable_word;
+  /* Optional additional constraints for one selected category tuple. The
+   * projection owns these bytes for the duration of the proof. */
+  const shell_test_category_affix_t *projected_affix;
 } shell_test_abstract_constraint_t;
 enum {
   SHELL_TEST_SCALAR_ABSENT = 1u,

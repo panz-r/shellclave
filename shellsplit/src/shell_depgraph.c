@@ -22074,6 +22074,117 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand_base(
              : SHELL_DEP_SCALAR_PRESENT;
 }
 
+/* Concatenation preserves the sum of byte lower bounds, including across
+ * malformed multibyte fragments. It need not preserve character counts. */
+static SHELL_NONNULL(1) void dep_partial_add_min_bytes(
+    shell_test_category_affix_t *a, size_t length) {
+  a->min_bytes = length > (size_t)UINT16_MAX - a->min_bytes
+                     ? UINT16_MAX
+                     : (uint16_t)(a->min_bytes + length);
+}
+
+/* Append a deterministic contribution to the known initial run, or keep
+ * the last bounded bytes of the run following the most recent unknown
+ * fragment. Both anchors are disjoint, even if the unknown word is empty.
+ * The cap limits precision, not the size of an admissible scalar. */
+static SHELL_NONNULL(1, 3) void dep_partial_append_affix(
+    shell_test_category_affix_t *a, bool middle, const char *bytes,
+    size_t length) {
+  const size_t cap = SHELL_TEST_CATEGORY_AFFIX_BYTES;
+  dep_partial_add_min_bytes(a, length);
+  if (!middle) {
+    size_t take = cap - a->prefix_length;
+    if (take > length)
+      take = length;
+    if (take)
+      memcpy(a->prefix + a->prefix_length, bytes, take);
+    a->prefix_length += (uint8_t)take;
+    a->middle_nonempty |= take < length;
+  } else {
+    size_t take = length > cap ? cap : length;
+    size_t keep = a->suffix_length;
+    if (keep > cap - take)
+      keep = cap - take;
+    a->middle_nonempty |= keep < a->suffix_length || take < length;
+    if (keep)
+      memmove(a->suffix, a->suffix + a->suffix_length - keep, keep);
+    if (take)
+      memcpy(a->suffix + keep, bytes + length - take, take);
+    a->suffix_length = (uint8_t)(keep + take);
+  }
+}
+
+/* The caller has already proved totality of this composed word using the
+ * base abstraction. Refine its input categories, then reuse the existing
+ * exact fragment planner to obtain additional literal anchors. Failure to
+ * resolve an individual fragment simply ends the current known run. The
+ * original totality/identity/nullness constraints remain independent. */
+static SHELL_NONNULL(1, 2, 3, 5) void dep_partial_category_affixes(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables,
+    const dep_category_axes_t *axes, unsigned rank,
+    shell_test_category_affix_t *out) {
+  shell_dep_for_binding_t bindings[SHELL_TEST_CATEGORY_VALUE_AXES] = {0};
+  dep_loop_variable_t refined[SHELL_TEST_CATEGORY_VALUE_AXES];
+  dep_loop_variable_view_t view =
+      dep_category_refined_view(variables, axes, rank, bindings, refined);
+  shell_test_category_affix_t a = {0};
+  bool quoted = word->start[0] == '"' && word->start[word->len - 1] == '"';
+  size_t cursor = quoted ? 1 : 0, end = word->len - cursor;
+  bool middle = false;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  while (shell_source_next_word_fragment(word->start, word->len, &scan,
+                                         &fragment)) {
+    if (fragment.start < cursor || fragment.after > end ||
+        !shell_source_work_charge(fragment.start - cursor))
+      return;
+    dep_partial_append_affix(&a, middle, word->start + cursor,
+                             fragment.start - cursor);
+    dep_token_t token = {word->start + fragment.start,
+                         (uint32_t)(fragment.after - fragment.start)};
+    dep_loop_composition_t plan;
+    shell_dep_error_t status =
+        dep_for_plan_scalar_composition_base(&token, &view, true, true, &plan);
+    if (status == SHELL_DEP_OK &&
+        plan.payload <= SHELL_TEST_CATEGORY_AFFIX_BYTES) {
+      char bytes[SHELL_TEST_CATEGORY_AFFIX_BYTES], *write = bytes;
+      if (!shell_source_work_charge(plan.payload))
+        return;
+      dep_for_emit_composed_field(&token, &plan,
+                                  dep_for_copy_composed_field_bytes, &write);
+      dep_partial_append_affix(&a, middle, bytes, plan.payload);
+    } else {
+      /* Do not borrow plan-local decimal buffers or category bindings. A
+       * long exact contribution can safely be treated as an unknown middle. */
+      a.middle_nonempty |= a.suffix_length != 0;
+      a.suffix_length = 0;
+      middle = true;
+      if (status == SHELL_DEP_OK) {
+        a.middle_nonempty |= plan.payload != 0;
+        dep_partial_add_min_bytes(&a, plan.payload);
+      } else {
+        dep_loop_parameter_t parameter;
+        shell_test_abstract_constraint_t partial = {0};
+        if (dep_partial_parse_fragment(word, &fragment, &parameter) &&
+            dep_partial_parameter(
+                parameter, &view,
+                (shell_dep_scalar_literal_t){token.start, token.len},
+                &partial) == SHELL_DEP_SCALAR_NONEMPTY) {
+          a.middle_nonempty = true;
+          dep_partial_add_min_bytes(&a, 1);
+        }
+      }
+    }
+    cursor = fragment.after;
+  }
+  if (!middle || scan.position != word->len || cursor > end ||
+      !shell_source_work_charge(end - cursor) ||
+      shell_source_work_exhausted() || shell_source_structural_exhausted())
+    return;
+  dep_partial_append_affix(&a, middle, word->start + cursor, end - cursor);
+  *out = a;
+}
+
 /* Preserve category-specific exact outputs of a total admitted expression.
  * This is a private proof aid; the published composition stays abstract
  * unless the ordinary exact planner proves one common field. */
@@ -22142,6 +22253,20 @@ dep_partial_operand(const dep_token_t *word,
         *projection = grid;
       }
     }
+  }
+  if (kind != SHELL_DEP_SCALAR_EXACT && constraint->stable_word.value_len &&
+      projection->domain && !shell_test_category_complete(projection)) {
+    dep_category_axes_t axes = {.count = projection->axis_count};
+    for (unsigned i = 0; i < axes.count; ++i) {
+      axes.names[i] = projection->names[i];
+      axes.categories[i] = projection->categories[i];
+      axes.original[i] = dep_for_find_bound_variable(
+          variables, axes.names[i].value, axes.names[i].value_len);
+    }
+    for (unsigned k = 0; k < SHELL_TEST_CATEGORY_VALUE_COUNT; ++k)
+      if ((projection->domain & (1u << k)) && !(projection->states & (1u << k)))
+        dep_partial_category_affixes(word, variables, &axes, k,
+                                     &projection->affixes[k]);
   }
   return kind;
 }
@@ -27356,6 +27481,18 @@ dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
     size_t arm;
     shell_dep_error_t status = dep_sair_case_choose_abstract(
         source, spans, count, owner, &projected, &arm);
+    if (status == SHELL_DEP_EUNMODELED && !(v->states & (1u << i))) {
+      const shell_test_category_affix_t *a = &v->affixes[i];
+      if (a->min_bytes || a->prefix_length || a->suffix_length) {
+        projected.constraint = (shell_test_abstract_constraint_t){
+            .prefix = {a->prefix, a->prefix_length},
+            .suffix = {a->suffix, a->suffix_length},
+            .middle_nonempty = a->middle_nonempty,
+            .projected_affix = a};
+        status = dep_sair_case_choose_abstract(source, spans, count, owner,
+                                               &projected, &arm);
+      }
+    }
     /* Preserve prior universal wildcard proofs if a concrete non-ASCII
      * matcher cannot establish the optional complete finite proof. */
     if (status == SHELL_DEP_EUNMODELED && complete)
