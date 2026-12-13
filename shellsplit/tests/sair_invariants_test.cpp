@@ -5361,6 +5361,168 @@ bool partial_joint_projections(arena &workspace) {
   return true;
 }
 
+/* Category-specific anchors and byte lower bounds constrain unknown output
+ * bytes. These fixtures were not admitted by the previous finite grid. */
+bool category_affix_projections(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  auto branch = [](const char *guard) {
+    return std::string("if ") + guard + "; then cat p/yes; else cat p/no; fi";
+  };
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *facts, size_t count) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, facts, count,
+        &graph);
+  };
+  auto yes = [&]() {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&graph).valid &&
+           predicate_paths(graph, paths) &&
+           paths == std::vector<std::string>{"/workspace/p/yes"};
+  };
+  auto empty = [&]() {
+    return !graph.node_count && !graph.edge_count && !graph.entry_scalars &&
+           !graph.scalar_assignments && !graph.sair_operations;
+  };
+  const std::string positive[] = {
+      branch("test -v X -o z != \"${X-q}${Y-}\""),
+      branch("test -v X -o z != \"${Y-}${X-q}\""),
+      branch("test \"${X+a}${X-a}${Y-}\" != \"${X+b}${X-b}${Z-}\""),
+      branch("test \" $((1+2))${X-}\" != ' 4'"),
+      branch("test \"${X:-a}${Y:-b}\" != z"),
+      branch("test \"${X:-a}${Y:-b}${Z:-c}\" != ab"),
+      "case \"${X+a}${X-b}${Y-}\" in a*|b*) cat p/yes;; *) cat p/no;; esac",
+      "case \"${Y-}${X-b}${X+a}\" in *a|*b) cat p/yes;; *) cat p/no;; esac",
+      "case \"${X+a}${X-b}${Y-}/tail\" in a*/tail|b*/tail) cat p/yes;; *) cat "
+      "p/no;; esac",
+      "case \"${X+a}${X-b}${Y-}\" in z*) cat p/no;; *) cat p/yes;; esac",
+      "case ${X+a}${X-b}${Y-}${Z-} in a*|b*) cat p/yes;; *) cat p/no;; esac",
+      "case \"${X:-a}${Y:-b}\" in a) cat p/no;; *) cat p/yes;; esac",
+  };
+  for (const auto &source : positive) {
+    if (parse(source, nullptr, 0) != SHELL_DEP_OK || !yes())
+      return fail("category affix or byte lower bound", source);
+    bool abstract_value = false;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          op.value_kind != SHELL_SAIR_VALUE_EXACT) {
+        if (op.value || op.value_len)
+          return fail("affix invented value", source);
+        abstract_value = true;
+      }
+    }
+    if (!abstract_value)
+      return fail("affix lost abstract value", source);
+    /* The exact planner deliberately rejects non-ASCII wildcard operands.
+     * Compare admitted concrete refinements on the supported ASCII domain. */
+    const char *values[] = {nullptr, "", "a", "b", "z", "a b"};
+    for (const char *x : values)
+      for (const char *y : values)
+        for (const char *z : values) {
+          const shell_dep_entry_scalar_t facts[] = {
+              {"X",
+               x,
+               1,
+               x ? static_cast<uint32_t>(strlen(x)) : 0,
+               SHELL_DEP_SCALAR_EXACT,
+               0,
+               {}},
+              {"Y",
+               y,
+               1,
+               y ? static_cast<uint32_t>(strlen(y)) : 0,
+               SHELL_DEP_SCALAR_EXACT,
+               0,
+               {}},
+              {"Z",
+               z,
+               1,
+               z ? static_cast<uint32_t>(strlen(z)) : 0,
+               SHELL_DEP_SCALAR_EXACT,
+               0,
+               {}}};
+          if (parse(source, facts, 3) != SHELL_DEP_OK || !yes())
+            return fail("category affix concrete refinement", source);
+        }
+  }
+  shell_dep_entry_scalar_t fact = {"X", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH,
+                                   0,   {}};
+  auto source = branch("test \"${Y-}${X+a}${X-a}\" != \"${Z-}${X+b}${X-b}\"");
+  if (parse(source, &fact, 1) != SHELL_DEP_OK || !yes())
+    return fail("disjoint projected suffixes", source);
+  fact.kind = SHELL_DEP_SCALAR_PRESENT;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("projected suffix survives weakening", source);
+  fact = {"A", "a", 1, 1, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const std::string exact_anchors[] = {
+      branch("test \"${A}${X-}\" != q"),
+      branch("test \"${X-}${A/a/b}\" != a"),
+      "case \"${A/a/b}${X-}\" in b*) cat p/yes;; *) cat p/no;; esac",
+  };
+  for (const auto &script : exact_anchors)
+    if (parse(script, &fact, 1) != SHELL_DEP_OK || !yes())
+      return fail("anchor from known entry value", script);
+  fact = {"A", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("known anchor survives weakening", exact_anchors[2]);
+  fact = {"Y", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const std::string nonempty[] = {
+      branch("test \"${X+a}${X-a}${Y}\" != a"),
+      branch("test \"${Y}${X+a}${X-a}\" != a"),
+      "case \"${X+a}${X-b}${Z-}${Y}\" in a?*|b?*) cat p/yes;; *) cat p/no;; "
+      "esac",
+  };
+  for (const auto &script : nonempty)
+    if (parse(script, &fact, 1) != SHELL_DEP_OK || !yes())
+      return fail("nonempty unknown middle or interior byte bound", script);
+  fact.kind = SHELL_DEP_SCALAR_PRESENT;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("nonempty middle survives weakening", nonempty[2]);
+  const std::string uncertain[] = {
+      branch("test -v X -o q != \"${X-q}${Y-}\""),
+      branch("test -v X -o q != \"${Y-}${X-q}\""),
+      branch("test -v X -o z != \"${X-q}${Y}\""),
+      branch("test -v X -o z != \"${X-q}$((1/0))${Y-}\""),
+      branch("test -v X -o z != ${X-q}${Y-}"),
+      branch("test \"${X:-a}${Y:-b}\" != ab"),
+      "case \"${X+a}${X-b}${Y-}\" in ab*) cat p/no;; a*|b*) cat p/yes;; *) cat "
+      "p/no;; esac",
+      "case \"${X+a}${X-b}${Y-}\" in a*) cat p/yes;; b*) cat p/no;; esac",
+      "case \"${X+a}${X-b}${Y-}/tail\" in a*/tail|b*/wrong) cat p/yes;; *) cat "
+      "p/no;; esac",
+      "case \"${X+a}${X-b}${Y-}\" in a?*|b?*) cat p/yes;; *) cat p/no;; esac",
+      /* C3 and A9 in independent values concatenate into one UTF-8 character.
+       * Two bytes never establish two wildcard characters. */
+      "case \"${X:-a}${Y:-b}\" in ?) cat p/no;; *) cat p/yes;; esac",
+  };
+  for (const auto &script : uncertain)
+    if (parse(script, nullptr, 0) == SHELL_DEP_OK || !empty())
+      return fail("category affix uncertainty or error admitted", script);
+  /* Capped anchors are not complete values. The last byte of a long known
+   * initial run cannot be compared at the wrong offset. */
+  const std::string run(32, 'a');
+  source = "if test -v X -o " + run + "q != \"${X-" + run +
+           "q}${Y-}\"; then cat p/yes; else cat p/no; fi";
+  if (parse(source, nullptr, 0) == SHELL_DEP_OK || !empty())
+    return fail("long prefix uncertainty admitted", source);
+  source = "case \"${X+a}${X-b}" + run +
+           "${Y-}\" in a*|b*) cat p/yes;; *) cat p/no;; esac";
+  if (parse(source, nullptr, 0) != SHELL_DEP_OK || !yes())
+    return fail("truncated known initial run", source);
+  shell_dep_entry_analysis_t analysis;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          uncertain[0].data(), uncertain[0].size(), "/workspace", &limits,
+          nullptr, 0, &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operations ||
+      graph.entry_scalars || !shell_dep_graph_validate(&graph).valid)
+    return fail("uncertain anchor source fallback", uncertain[0]);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -5391,6 +5553,7 @@ int main() {
       !category_value_projections(workspace) ||
       !multi_axis_category_projections(workspace) ||
       !partial_joint_projections(workspace) ||
+      !category_affix_projections(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {

@@ -1749,6 +1749,11 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * bytes each) and category-specific default or transform results. Partial grids
  * may refine a separately proved total word without assuming the remaining
  * outputs are exact; a tuple can prove nonemptiness without exact bytes.
+ * Total composed words can additionally establish disjoint initial/final
+ * byte runs (up to 32 bytes per end) and a lower byte-length bound for a
+ * tuple from its resolved fragments and nonempty unknown fragments. These
+ * strengthen literal comparisons and ASCII-anchored case proofs without
+ * assuming that concatenated byte lengths are character counts.
  * Signed-decimal comparisons in the admitted pure grammar may consume an
  * abstract operand only if its output is exact in every feasible tuple;
  * argument errors remain errors. These proofs do not materialize unknown

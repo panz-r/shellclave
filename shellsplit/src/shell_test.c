@@ -600,6 +600,15 @@ static SHELL_NONNULL(1, 2) bool test_constraint_may_equal(
                        literal->value + length - c->suffix.value_len,
                        c->suffix.value_len))
     return false;
+  const shell_test_category_affix_t *a = c->projected_affix;
+  if (a &&
+      (a->min_bytes > length ||
+       (size_t)a->prefix_length + a->suffix_length + a->middle_nonempty >
+           length ||
+       !test_span_equal(a->prefix, literal->value, a->prefix_length) ||
+       !test_span_equal(a->suffix, literal->value + length - a->suffix_length,
+                        a->suffix_length)))
+    return false;
   size_t middle_length = length - c->prefix.value_len - c->suffix.value_len;
   /* The proof adapter limits concrete operands to its argv budget. */
   if (middle_length > UINT32_MAX)
@@ -757,17 +766,23 @@ test_finite_relation(const shell_test_abstract_constraint_t *a,
 static SHELL_NONNULL(1, 2) bool test_constraint_conflict(
     const shell_test_abstract_constraint_t *a,
     const shell_test_abstract_constraint_t *b) {
-  size_t prefix = a->prefix.value_len < b->prefix.value_len
-                      ? a->prefix.value_len
-                      : b->prefix.value_len;
-  size_t suffix = a->suffix.value_len < b->suffix.value_len
-                      ? a->suffix.value_len
-                      : b->suffix.value_len;
-  return !test_span_equal(a->prefix.value, b->prefix.value, prefix) ||
-         (suffix &&
-          !test_span_equal(a->suffix.value + a->suffix.value_len - suffix,
-                           b->suffix.value + b->suffix.value_len - suffix,
-                           suffix));
+  shell_dep_scalar_literal_t ap = a->prefix, as = a->suffix;
+  shell_dep_scalar_literal_t bp = b->prefix, bs = b->suffix;
+  const shell_test_category_affix_t *aa = a->projected_affix;
+  const shell_test_category_affix_t *ba = b->projected_affix;
+  if (aa && aa->prefix_length > ap.value_len)
+    ap = (shell_dep_scalar_literal_t){aa->prefix, aa->prefix_length};
+  if (aa && aa->suffix_length > as.value_len)
+    as = (shell_dep_scalar_literal_t){aa->suffix, aa->suffix_length};
+  if (ba && ba->prefix_length > bp.value_len)
+    bp = (shell_dep_scalar_literal_t){ba->prefix, ba->prefix_length};
+  if (ba && ba->suffix_length > bs.value_len)
+    bs = (shell_dep_scalar_literal_t){ba->suffix, ba->suffix_length};
+  size_t prefix = ap.value_len < bp.value_len ? ap.value_len : bp.value_len;
+  size_t suffix = as.value_len < bs.value_len ? as.value_len : bs.value_len;
+  return !test_span_equal(ap.value, bp.value, prefix) ||
+         (suffix && !test_span_equal(as.value + as.value_len - suffix,
+                                     bs.value + bs.value_len - suffix, suffix));
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
@@ -1164,6 +1179,7 @@ static unsigned test_evaluate_correlated_states(
           }
           if (v->nonempty & (1u << slot))
             selected_nonempty |= UINT64_C(1) << w;
+          refined[w].projected_affix = &v->affixes[slot];
           if (v->states & (1u << slot)) {
             if (!shell_source_work_charge(v->lengths[slot]))
               return SHELL_TEST_ERROR_RESULT;
