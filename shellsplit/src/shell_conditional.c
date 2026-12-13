@@ -140,7 +140,7 @@ static SHELL_NONNULL(1) bool misplaced_supported_operator(const char *s,
   if (s[p] == '(')
     return true;
   size_t end;
-  if (!shell_source_skip_shell_word_impl(s, n, p, &end, true))
+  if (!shell_source_skip_pattern_context_word(s, n, p, &end))
     return false;
   for (unsigned op = 0;
        op < sizeof(binary_operators) / sizeof(binary_operators[0]); ++op)
@@ -173,7 +173,7 @@ static SHELL_NONNULL(1, 5, 6) bool operand(const char *s, size_t n, size_t p,
   r->operand_count = (uint8_t)(index + 1);
   r->operands[index] = p;
   r->operand_lengths[index] = n - p;
-  if (!shell_source_skip_shell_word_impl(s, n, p, end, true))
+  if (!shell_source_skip_pattern_context_word(s, n, p, end))
     return false;
   /* A pending process opener can begin or continue the received operand. */
   if (shell_source_pending_process_opener(s, n, *end))
@@ -632,7 +632,7 @@ static SHELL_NONNULL(1) uint16_t condition_expression(condition_parser_t *p) {
          * substitution is also data. Only a complete standalone lexical word
          * selects negation, as in the primary recognizer. */
         size_t word_end;
-        if (!shell_source_skip_shell_word_impl(s, n, start, &word_end, true) ||
+        if (!shell_source_skip_pattern_context_word(s, n, start, &word_end) ||
             !plain(s, n, start, word_end, "!"))
           break;
         negated = !negated;

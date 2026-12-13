@@ -1364,8 +1364,12 @@ static bool case_special_parameter_tail(const shell_tokenizer_state_t *state,
   if (position >= end || state->input[position] != '$')
     return false;
   size_t sigil = shell_source_logical_following(state->input, end, position);
-  return sigil < end && strchr("@*?!", state->input[sigil]) &&
-         shell_source_skip_extglob(state->input, end, sigil, after);
+  if (sigil >= end || !strchr("@*?!", state->input[sigil]) ||
+      !shell_source_extglob_open(state->input, end, sigil, NULL))
+    return false;
+  if (!shell_source_skip_extglob(state->input, end, sigil, after))
+    *after = end;
+  return true;
 }
 
 static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
@@ -2222,11 +2226,13 @@ static void lexical_case_open(shell_tokenizer_state_t *state) {
       shell_tokenizer_case_header(state, position, &header);
   state->position = position;
   state->pending_heredoc_count = pending;
-  state->lexical_case_phase = status == SHELL_SOURCE_CASE_COMPLETE
+  /* Even before `in` arrives, the selector owns its received word bytes.
+   * Do not give its pattern punctuation ordinary command-list roles. */
+  state->lexical_case_phase = status != SHELL_SOURCE_CASE_INVALID
                                   ? LEXICAL_CASE_HEADER
                                   : LEXICAL_CASE_NONE;
   state->lexical_case_data_end =
-      status == SHELL_SOURCE_CASE_COMPLETE ? header.end : 0;
+      status != SHELL_SOURCE_CASE_INVALID ? header.end : 0;
   state->lexical_command_position = false;
   state->lexical_prefix = 0;
 }

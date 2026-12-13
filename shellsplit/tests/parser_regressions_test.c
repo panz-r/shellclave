@@ -15833,6 +15833,156 @@ static bool nested_arithmetic_frame_limit(void) {
   return true;
 }
 
+/* The complete case and conditional grammars already frame a special
+ * parameter followed by an extglob-shaped tail as one word. An unfinished
+ * tail must not be reinterpreted as outer list punctuation or an invalid
+ * grammar. Ordinary argv handling retains its existing admission policy. */
+static bool received_pattern_context_grammar(void) {
+  static const struct {
+    const char *before, *after;
+  } contexts[] = {
+      {"case ", " in esac"},
+      {"case x in ", ") :;; esac"},
+      {"case x in (", ") :;; esac"},
+      {"[[ -n ", " ]]"},
+      {"[[ ", " ]]"},
+      {"[[ ! ", " ]]"},
+      {"[[ ( ", " ) ]]"},
+      {"[[ x == ", " ]]"},
+      {"[[ ", " == x ]]"},
+      {"[[ x != ", " ]]"},
+  };
+  static const char *const prefixes[] = {"", "x", "x$$"};
+  static const char *const bodies[] = {
+      "a",          "a|b",  "a\"q\"", "a\\ b",  "a@(b|c)",
+      "a$(echo x)", "a; b", "a&&b",   "a\\\nb", "",
+  };
+  static const char *const joins[] = {"", "\\\n"};
+  static const char sigils[] = "!?@*";
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  unsigned failures = 0;
+  for (size_t c = 0; c < sizeof(contexts) / sizeof(*contexts); ++c)
+    for (size_t p = 0; p < sizeof(prefixes) / sizeof(*prefixes); ++p)
+      for (size_t b = 0; b < sizeof(bodies) / sizeof(*bodies); ++b)
+        for (size_t j = 0; j < sizeof(joins) / sizeof(*joins); ++j)
+          for (size_t s = 0; s < sizeof(sigils) - 1; ++s) {
+            char source[256];
+            int n = snprintf(source, sizeof(source), "%s%s$%s%c(%s)%s",
+                             contexts[c].before, prefixes[p], joins[j],
+                             sigils[s], bodies[b], contexts[c].after);
+            CHECK(n > 0 && (size_t)n < sizeof(source));
+            size_t prefix = (size_t)n - strlen(contexts[c].after) - 1;
+            shell_parse_result_t result;
+            CHECK(shell_parse_fast(source, (size_t)n, &strict, &result) ==
+                  SHELL_OK);
+            CHECK(shell_parse_fast(source, prefix, &strict, &result) ==
+                  SHELL_EPARSE);
+            shell_source_status_t draft_status =
+                shell_parse_draft(source, prefix, NULL, &draft);
+            shell_command_t *commands = NULL;
+            size_t count = 0;
+            shell_tokenize_status_t status =
+                shell_tokenize_commands(source, prefix, &commands, &count);
+            shell_commands_free(commands, count);
+            if (draft_status != SHELL_SOURCE_INCOMPLETE ||
+                status != SHELL_TOKENIZE_OK) {
+              fprintf(stderr, "received pattern word: %.*s\n", (int)prefix,
+                      source);
+              ++failures;
+            }
+          }
+  /* The special tail remains outside ordinary argv admission. */
+  for (size_t s = 0; s < sizeof(sigils) - 1; ++s) {
+    char source[] = "echo $!(a)";
+    source[6] = sigils[s];
+    CHECK(shell_parse_draft(source, sizeof(source) - 2, NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+    CHECK(shell_parse_draft(source, sizeof(source) - 1, NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+  }
+  CHECK(failures == 0);
+  return true;
+}
+
+/* A fully framed selector must retain its word role while `in` is pending.
+ * This is independent of whether the selector's own pattern is complete. */
+static bool received_case_selector_word_context(void) {
+  static const char *const markers[] = {"", " ", " i", "\n", " # c\n i"};
+  static const char *const bodies[] = {"a", "a|b", "a\"q\"", "a\\ b"};
+  static const char sigils[] = "!?@*";
+  unsigned failures = 0;
+  for (size_t m = 0; m < sizeof(markers) / sizeof(*markers); ++m)
+    for (size_t b = 0; b < sizeof(bodies) / sizeof(*bodies); ++b)
+      for (size_t s = 0; s < sizeof(sigils) - 1; ++s) {
+        char source[128];
+        int n = snprintf(source, sizeof(source), "case $%c(%s)%s", sigils[s],
+                         bodies[b], markers[m]);
+        CHECK(n > 0 && (size_t)n < sizeof(source));
+        size_t end = (size_t)n - strlen(markers[m]);
+        shell_tokenizer_state_t state;
+        shell_token_t token;
+        CHECK(shell_tokenizer_init(&state, source, (size_t)n, NULL));
+        bool correct = true;
+        size_t seen = 0;
+        while (shell_tokenizer_next(&state, &token)) {
+          if (token.position < 5 || token.position >= end)
+            continue;
+          ++seen;
+          correct &= token.position == 5 && token.length == end - 5 &&
+                     token.group_depth == 1 &&
+                     token.group_kinds == SHELL_GROUP_CASE;
+        }
+        if (!correct || seen != 1 || state.paren_depth || state.heredoc_error) {
+          fprintf(stderr, "received selector context: %s\n", source);
+          ++failures;
+        }
+      }
+  CHECK(failures == 0);
+  return true;
+}
+
+/* Retaining case group depth alone is insufficient: a recognized unfinished
+ * special-parameter tail must not yield list connectors or group tokens. */
+static bool received_case_special_tail_tokens(void) {
+  static const char *const prefixes[] = {"case ", "case x in ",
+                                         "case x in x) :;; "};
+  static const char *const bodies[] = {"",     "a",      "a|b",   "a&&b",
+                                       "a; b", "a\"q\"", "a\\ b", "a@(x|y)"};
+  static const char sigils[] = "!?@*";
+  unsigned failures = 0;
+  for (size_t p = 0; p < sizeof(prefixes) / sizeof(*prefixes); ++p)
+    for (size_t b = 0; b < sizeof(bodies) / sizeof(*bodies); ++b)
+      for (size_t s = 0; s < sizeof(sigils) - 1; ++s) {
+        char source[128];
+        size_t start = strlen(prefixes[p]);
+        int n = snprintf(source, sizeof(source), "%s$%c(%s", prefixes[p],
+                         sigils[s], bodies[b]);
+        CHECK(n > 0 && (size_t)n < sizeof(source));
+        shell_tokenizer_state_t state;
+        shell_token_t token;
+        CHECK(shell_tokenizer_init(&state, source, (size_t)n, NULL));
+        bool correct = true;
+        size_t seen = 0;
+        while (shell_tokenizer_next(&state, &token)) {
+          if (token.position < start)
+            continue;
+          ++seen;
+          correct &=
+              token.position == start && token.length == (size_t)n - start &&
+              token.group_depth == 1 && token.group_kinds == SHELL_GROUP_CASE &&
+              (token.type == SHELL_TOKEN_COMMAND ||
+               token.type == SHELL_TOKEN_GLOB);
+        }
+        if (!correct || seen != 1 || state.paren_depth || state.heredoc_error) {
+          fprintf(stderr, "received special case tail: %s\n", source);
+          ++failures;
+        }
+      }
+  CHECK(failures == 0);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -17020,6 +17170,10 @@ int main(void) {
        round18_operand_selector_here_string},
       {"round18 operand selector combined", round18_operand_selector_combined},
       {"round18 operand controls", round18_operand_controls},
+      {"received pattern context grammar", received_pattern_context_grammar},
+      {"received case selector word context",
+       received_case_selector_word_context},
+      {"received case special tail tokens", received_case_special_tail_tokens},
   };
   unsigned failures = 0;
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

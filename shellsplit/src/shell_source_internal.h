@@ -1813,6 +1813,7 @@ typedef enum {
   SHELL_SCAN_ARITHMETIC_COMMAND,
   SHELL_SCAN_WORD,
   SHELL_SCAN_WORD_ALLOW_PARENS,
+  SHELL_SCAN_PATTERN_WORD,
   SHELL_SCAN_HEREDOC_WORD,
   SHELL_SCAN_PREFIX,
 } shell_source_scan_step_t;
@@ -2051,6 +2052,7 @@ shell_source_scan_counts_depth(shell_source_scan_step_t kind) {
   case SHELL_SCAN_LEGACY_ARRAY:
   case SHELL_SCAN_ARITHMETIC_COMMAND:
   case SHELL_SCAN_WORD:
+  case SHELL_SCAN_PATTERN_WORD:
   case SHELL_SCAN_WORD_ALLOW_PARENS:
   case SHELL_SCAN_HEREDOC_WORD:
   case SHELL_SCAN_PREFIX:
@@ -2088,7 +2090,9 @@ static inline SHELL_NONNULL(4) shell_source_scan_step_t
     shell_source_scan_step_t result = SHELL_SCAN_INCOMPLETE;
     bool array = kind == SHELL_SCAN_ARRAY || kind == SHELL_SCAN_LEGACY_ARRAY;
     bool arithmetic_command = kind == SHELL_SCAN_ARITHMETIC_COMMAND;
-    bool word = kind == SHELL_SCAN_WORD || kind == SHELL_SCAN_WORD_ALLOW_PARENS;
+    bool word = kind == SHELL_SCAN_WORD ||
+                kind == SHELL_SCAN_WORD_ALLOW_PARENS ||
+                kind == SHELL_SCAN_PATTERN_WORD;
     bool prefix = kind == SHELL_SCAN_PREFIX;
     bool counts_depth = shell_source_scan_counts_depth(kind);
     if (arithmetic_nesting > SHELL_SOURCE_MAX_ARITHMETIC_NESTING) {
@@ -2226,6 +2230,7 @@ static inline SHELL_NONNULL(4) shell_source_scan_step_t
                                                   child_failed, &boundary);
           break;
         case SHELL_SCAN_WORD:
+        case SHELL_SCAN_PATTERN_WORD:
         case SHELL_SCAN_WORD_ALLOW_PARENS:
           result = shell_source_scan_word_frame(input, length, frame,
                                                 child_failed, &boundary);
@@ -2740,6 +2745,12 @@ static inline bool shell_source_skip_shell_word(const char *input,
                                                 size_t length, size_t position,
                                                 size_t *after);
 
+/* Pattern contexts retain unfinished extglobs after special parameters. */
+static inline bool shell_source_skip_pattern_context_word(const char *input,
+                                                          size_t length,
+                                                          size_t position,
+                                                          size_t *after);
+
 typedef struct {
   size_t selector_start;
   size_t selector_end;
@@ -2791,7 +2802,7 @@ static inline SHELL_NONNULL(1, 4) shell_source_case_header_status_t
   if (input[position] == '#')
     return SHELL_SOURCE_CASE_INVALID;
   size_t end;
-  if (!shell_source_skip_shell_word(input, length, position, &end)) {
+  if (!shell_source_skip_pattern_context_word(input, length, position, &end)) {
     header->selector_end = length;
     return SHELL_SOURCE_CASE_INCOMPLETE;
   }
@@ -2920,7 +2931,7 @@ static inline SHELL_NONNULL(1, 4) shell_source_case_arm_boundary_t
     if (input[position] == '#')
       return SHELL_SOURCE_CASE_ARM_UNFRAMED;
     size_t end;
-    if (!shell_source_skip_shell_word(input, length, position, &end))
+    if (!shell_source_skip_pattern_context_word(input, length, position, &end))
       return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
     size_t next;
     boundary =
@@ -3687,7 +3698,8 @@ static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
       if (next == length || input[next] == '#')
         return SHELL_SCAN_INCOMPLETE;
       state->word_start = next;
-      return shell_source_scan_suspend(frame, SHELL_SCAN_WORD, next, next);
+      return shell_source_scan_suspend(frame, SHELL_SCAN_PATTERN_WORD, next,
+                                       next);
     }
     if (arm_boundary != SHELL_SOURCE_CASE_ARM_BODY ||
         (adjacent_process_openers && input[state->arm.start] != '('))
@@ -3771,8 +3783,8 @@ static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
               return SHELL_SCAN_INCOMPLETE;
             state->phase = SHELL_PARENS_CASE_PATTERN;
             state->word_start = start;
-            return shell_source_scan_suspend(frame, SHELL_SCAN_WORD, start,
-                                             start);
+            return shell_source_scan_suspend(frame, SHELL_SCAN_PATTERN_WORD,
+                                             start, start);
           }
           if (boundary != SHELL_SOURCE_CASE_ARM_END)
             return SHELL_SCAN_INCOMPLETE;
@@ -3892,8 +3904,8 @@ static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
             return SHELL_SCAN_INCOMPLETE;
           state->phase = SHELL_PARENS_CASE_SELECTOR;
           state->word_start = selector;
-          return shell_source_scan_suspend(frame, SHELL_SCAN_WORD, selector,
-                                           selector);
+          return shell_source_scan_suspend(frame, SHELL_SCAN_PATTERN_WORD,
+                                           selector, selector);
         }
         if (c == '!' || c == 't') {
           shell_source_pipeline_prefix_t prefix =
@@ -6928,7 +6940,8 @@ static inline SHELL_NONNULL(1, 3, 5) shell_source_scan_step_t
                                  bool child_failed, size_t *after) {
   size_t position = frame->cursor;
   if (child_failed) {
-    if (!shell_source_extglob_is_parameter_tail(input, position))
+    if (frame->kind == SHELL_SCAN_PATTERN_WORD ||
+        !shell_source_extglob_is_parameter_tail(input, position))
       return SHELL_SCAN_INCOMPLETE;
     ++position;
   }
@@ -6996,7 +7009,8 @@ static inline SHELL_NONNULL(1, 3, 5) shell_source_scan_step_t
       return shell_source_scan_suspend(frame, SHELL_SCAN_PARENS, position,
                                        open);
     }
-    if ((frame->kind == SHELL_SCAN_WORD && (c == '(' || c == ')')) ||
+    if ((frame->kind != SHELL_SCAN_WORD_ALLOW_PARENS &&
+         (c == '(' || c == ')')) ||
         shell_source_space((unsigned char)c) || c == '|' || c == ';' ||
         c == '&' || c == '<' || c == '>' || c == '\n')
       break;
@@ -7023,6 +7037,16 @@ static inline bool shell_source_skip_shell_word(const char *input,
                                                 size_t *after) {
   return shell_source_skip_shell_word_impl(input, length, position, after,
                                            true);
+}
+
+static inline bool shell_source_skip_pattern_context_word(const char *input,
+                                                          size_t length,
+                                                          size_t position,
+                                                          size_t *after) {
+  return input && after && position <= length &&
+         shell_source_scan_frames(input, length, position, after,
+                                  SHELL_SCAN_PATTERN_WORD) ==
+             SHELL_SCAN_COMPLETE;
 }
 
 /* The word scanner reports a final lone backslash incomplete, since received
