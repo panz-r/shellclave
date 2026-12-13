@@ -1779,6 +1779,8 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * Argument errors remain errors. Longer grouped and recursive predicates
  * may consume abstract data proved disjoint from every test operator
  * spelling; the pure grammar and total expansion must still be established.
+ * For such proved pure predicates, dependency extraction retains the
+ * established grammar rather than redispatching unknown data as operators.
  * These proofs do not materialize unknown bytes or assume presence when
  * the fact is missing. Finite selectors compare all feasible pairs, correlating
  * choices for the same scalar. A default fallback is included in exclusion
