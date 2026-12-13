@@ -1090,7 +1090,8 @@ static unsigned test_correlated_state_lookup(const char *name, size_t length,
 static unsigned test_evaluate_correlated_states(
     const shell_test_program_t *program, uint64_t nonempty,
     const shell_test_abstract_constraint_t *constraints,
-    shell_test_lookup_t lookup, void *context) {
+    const shell_test_category_values_t *projections, shell_test_lookup_t lookup,
+    void *context) {
   unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
   unsigned initial =
       evaluate(program, lookup, context, results, nonempty, constraints);
@@ -1111,7 +1112,7 @@ static unsigned test_evaluate_correlated_states(
       if (c->scalar_states)
         axis_of[w] = test_correlated_state_axis(&state, c->scalar_name,
                                                 c->scalar_states);
-      const shell_test_category_values_t *v = &c->category_values;
+      const shell_test_category_values_t *v = &projections[w];
       for (unsigned i = 0; i < v->axis_count; ++i)
         grid_axis[w][i] =
             test_correlated_state_axis(&state, v->names[i], v->categories[i]);
@@ -1137,6 +1138,7 @@ static unsigned test_evaluate_correlated_states(
     shell_test_abstract_constraint_t refined[SHELL_DEP_MAX_TOKENS];
     shell_test_value_t words[SHELL_DEP_MAX_TOKENS];
     shell_test_program_t selected_program = *program;
+    uint64_t selected_nonempty = nonempty;
     if (constraints) {
       memcpy(refined, constraints, program->word_count * sizeof(*refined));
       memcpy(words, program->words, program->word_count * sizeof(*words));
@@ -1146,8 +1148,11 @@ static unsigned test_evaluate_correlated_states(
           refined[w].scalar_states = state.axes[axis_of[w] - 1].selected;
           if (refined[w].finite)
             refined[w].finite_states = refined[w].scalar_states;
+          if (refined[w].transform == 'L' &&
+              refined[w].scalar_states == SHELL_TEST_SCALAR_NONEMPTY)
+            refined[w].decimal_nonzero = true;
         }
-        const shell_test_category_values_t *v = &constraints[w].category_values;
+        const shell_test_category_values_t *v = &projections[w];
         if (!words[w].known && v->axis_count) {
           unsigned slot = 0, stride = 1;
           for (unsigned i = 0; i < v->axis_count; ++i) {
@@ -1157,6 +1162,8 @@ static unsigned test_evaluate_correlated_states(
                                                                     : 2u);
             stride *= 3;
           }
+          if (v->nonempty & (1u << slot))
+            selected_nonempty |= UINT64_C(1) << w;
           if (v->states & (1u << slot)) {
             if (!shell_source_work_charge(v->lengths[slot]))
               return SHELL_TEST_ERROR_RESULT;
@@ -1168,7 +1175,7 @@ static unsigned test_evaluate_correlated_states(
     }
     outcomes |=
         evaluate(&selected_program, test_correlated_state_lookup, &state,
-                 results, nonempty, constraints ? refined : NULL);
+                 results, selected_nonempty, constraints ? refined : NULL);
     if (shell_source_work_exhausted())
       return SHELL_TEST_ERROR_RESULT;
     if (outcomes & SHELL_TEST_ERROR_RESULT || outcomes == 3u)
@@ -1182,13 +1189,15 @@ unsigned shell_test_evaluate_stable_scalars(const shell_test_program_t *program,
                                             void *context) {
   if (!pure_scalar_program(program, 0, 0))
     return SHELL_TEST_ERROR_RESULT;
-  return test_evaluate_correlated_states(program, 0, NULL, lookup, context);
+  return test_evaluate_correlated_states(program, 0, NULL, NULL, lookup,
+                                         context);
 }
 
 unsigned shell_test_evaluate_abstract(
     const shell_test_program_t *program, uint64_t abstract, uint64_t nonempty,
     const shell_test_abstract_constraint_t *constraints,
-    shell_test_lookup_t lookup, void *context) {
+    const shell_test_category_values_t *projections, shell_test_lookup_t lookup,
+    void *context) {
   if (!abstract || (nonempty & ~abstract) || (abstract >> program->word_count))
     return SHELL_TEST_ERROR_RESULT;
   /* Numeric operands need complete category projections. A nonnumeric
@@ -1198,14 +1207,13 @@ unsigned shell_test_evaluate_abstract(
   uint64_t finite_numeric = 0;
   for (unsigned w = 0; w < program->word_count; ++w) {
     uint64_t bit = UINT64_C(1) << w;
-    const shell_test_abstract_constraint_t *c = &constraints[w];
-    if ((abstract & bit) && shell_test_category_complete(&c->category_values))
+    if ((abstract & bit) && shell_test_category_complete(&projections[w]))
       finite_numeric |= bit;
   }
   if (!pure_scalar_program(program, abstract, finite_numeric))
     return SHELL_TEST_ERROR_RESULT;
-  return test_evaluate_correlated_states(program, nonempty, constraints, lookup,
-                                         context);
+  return test_evaluate_correlated_states(program, nonempty, constraints,
+                                         projections, lookup, context);
 }
 
 unsigned shell_test_evaluate(const shell_test_program_t *program,

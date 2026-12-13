@@ -21067,14 +21067,13 @@ typedef struct {
   unsigned categories[SHELL_TEST_CATEGORY_VALUE_AXES];
 } dep_category_axes_t;
 
-static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t
-    dep_for_plan_categories(const dep_token_t *word,
-                            const dep_loop_variable_view_t *variables,
-                            const dep_category_axes_t *axes, unsigned rank,
-                            bool default_ifs, bool case_word,
-                            dep_loop_composition_t *plan) {
-  shell_dep_for_binding_t bindings[SHELL_TEST_CATEGORY_VALUE_AXES] = {0};
-  dep_loop_variable_t refined[SHELL_TEST_CATEGORY_VALUE_AXES];
+/* Refine only the input categories; retain exclusions on the nonempty
+ * category and never substitute a witness value for it. */
+static dep_loop_variable_view_t dep_category_refined_view(
+    const dep_loop_variable_view_t *variables, const dep_category_axes_t *axes,
+    unsigned rank,
+    shell_dep_for_binding_t bindings[SHELL_TEST_CATEGORY_VALUE_AXES],
+    dep_loop_variable_t refined[SHELL_TEST_CATEGORY_VALUE_AXES]) {
   for (unsigned i = 0; i < axes->count; ++i) {
     unsigned state = 1u << (rank % 3);
     rank /= 3;
@@ -21089,6 +21088,19 @@ static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t
   dep_loop_variable_view_t view = *variables;
   view.refined = refined;
   view.refined_count = axes->count;
+  return view;
+}
+
+static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t
+    dep_for_plan_categories(const dep_token_t *word,
+                            const dep_loop_variable_view_t *variables,
+                            const dep_category_axes_t *axes, unsigned rank,
+                            bool default_ifs, bool case_word,
+                            dep_loop_composition_t *plan) {
+  shell_dep_for_binding_t bindings[SHELL_TEST_CATEGORY_VALUE_AXES] = {0};
+  dep_loop_variable_t refined[SHELL_TEST_CATEGORY_VALUE_AXES];
+  dep_loop_variable_view_t view =
+      dep_category_refined_view(variables, axes, rank, bindings, refined);
   shell_dep_error_t status = dep_for_plan_scalar_composition_base(
       word, &view, default_ifs, case_word, plan);
   if (status != SHELL_DEP_OK)
@@ -21143,12 +21155,14 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_for_category_values(
                                 &write);
     values->lengths[k] = (uint16_t)plan.payload;
     values->states |= 1u << k;
+    if (plan.payload)
+      values->nonempty |= 1u << k;
   }
 }
 
-/* Find at most two uncertain ordinary scalar names. All their feasible
- * category combinations must pass the ordinary one-field planner; a
- * nonempty input is never replaced with a representative string. */
+/* Find at most three uncertain ordinary scalar names. All their feasible
+ * category combinations are considered; a nonempty input is never
+ * replaced with a representative string. */
 static SHELL_NONNULL(1, 2, 3) bool dep_for_category_axes(
     const dep_token_t *word, const dep_loop_variable_view_t *variables,
     dep_category_axes_t *axes) {
@@ -21728,8 +21742,7 @@ static unsigned dep_partial_lookup(const char *name, size_t length,
  * removal with an empty/all-star pattern always chooses the empty match;
  * literal substitution by the very same bytes cannot change the string.
  * Do not apply this to an absent scalar (nounset). */
-static SHELL_NONNULL(1) bool dep_partial_identity_transform(
-    const dep_loop_parameter_t *p) {
+static bool dep_partial_identity_transform(const dep_loop_parameter_t *p) {
   if (p->op == 'S')
     return !p->offset && !p->bounded;
   if (p->op == '#' || p->op == '%') {
@@ -21751,6 +21764,7 @@ static SHELL_NONNULL(1) bool dep_partial_identity_transform(
   return false;
 }
 
+/* Consult only the retained exclusions, never a concrete witness. */
 static bool dep_partial_literal_excluded(shell_dep_scalar_literal_t literal,
                                          const shell_dep_entry_scalar_t *fact) {
   if (!fact || !literal.value_len)
@@ -21761,9 +21775,10 @@ static bool dep_partial_literal_excluded(shell_dep_scalar_literal_t literal,
   return false;
 }
 
-/* A literal trim empties a nonempty scalar only on a whole-value match. */
-static SHELL_NONNULL(1) bool dep_partial_trim_excluded(
-    const dep_loop_parameter_t *p, const shell_dep_entry_scalar_t *fact) {
+/* A literal trim can produce empty from a nonempty value only when the
+ * entire value equals its pattern. Wildcards are intentionally excluded. */
+static bool dep_partial_trim_excluded(const dep_loop_parameter_t *p,
+                                      const shell_dep_entry_scalar_t *fact) {
   return dep_for_bytes_are_inert_unquoted(p->operand, p->operand_length) &&
          dep_partial_literal_excluded(
              (shell_dep_scalar_literal_t){p->operand,
@@ -21774,11 +21789,11 @@ static SHELL_NONNULL(1) bool dep_partial_trim_excluded(
 /* Classify one already parsed side-effect-free parameter fragment. A
  * missing fact is unknown, not absent; a direct reference or a transform
  * that can fail under nounset remains outside the proof. */
-static SHELL_NONNULL(2, 4) shell_dep_scalar_fact_kind_t
-    dep_partial_parameter(dep_loop_parameter_t parameter,
-                          const dep_loop_variable_view_t *variables,
-                          shell_dep_scalar_literal_t spelling,
-                          shell_test_abstract_constraint_t *constraint) {
+static shell_dep_scalar_fact_kind_t
+dep_partial_parameter(dep_loop_parameter_t parameter,
+                      const dep_loop_variable_view_t *variables,
+                      shell_dep_scalar_literal_t spelling,
+                      shell_test_abstract_constraint_t *constraint) {
   const dep_loop_variable_t *var = dep_for_find_bound_variable(
       variables, parameter.name, parameter.name_length);
   shell_dep_scalar_fact_kind_t kind =
@@ -22062,9 +22077,11 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand_base(
 /* Preserve category-specific exact outputs of a total admitted expression.
  * This is a private proof aid; the published composition stays abstract
  * unless the ordinary exact planner proves one common field. */
-static shell_dep_scalar_fact_kind_t dep_partial_operand(
-    const dep_token_t *word, const dep_loop_variable_view_t *variables,
-    shell_test_abstract_constraint_t *constraint, bool case_word) {
+static shell_dep_scalar_fact_kind_t
+dep_partial_operand(const dep_token_t *word,
+                    const dep_loop_variable_view_t *variables,
+                    shell_test_abstract_constraint_t *constraint,
+                    shell_test_category_values_t *projection, bool case_word) {
   shell_dep_scalar_fact_kind_t kind =
       dep_partial_operand_base(word, variables, constraint, case_word);
   /* Preserve single-axis partial projections, even if some outputs are
@@ -22078,17 +22095,17 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand(
                                     constraint->scalar_name.value_len)},
                                 .categories = {constraint->scalar_states}};
     dep_for_category_values(word, variables, &axis, true, case_word,
-                            &constraint->category_values);
+                            projection);
   }
-  /* Complete finite grids extend abstract operands in the admitted quoted
-   * or case-selector contexts. Ordinary unquoted fields still need a
-   * common exact output from the one-field planner. */
+  /* A complete grid may establish totality even if the basic abstraction
+   * cannot. An incomplete grid is useful only after the basic abstraction
+   * has independently established totality over all input states. */
   if ((case_word || (word->len >= 2 && word->start[0] == '"' &&
                      word->start[word->len - 1] == '"')) &&
-      !shell_test_category_complete(&constraint->category_values)) {
+      !shell_test_category_complete(projection)) {
     dep_category_axes_t axes = {0};
     if (dep_for_category_axes(word, variables, &axes) &&
-        (axes.count == 2 || kind == SHELL_DEP_SCALAR_EXACT)) {
+        (axes.count > 1 || kind == SHELL_DEP_SCALAR_EXACT)) {
       shell_test_category_values_t grid = {0};
       dep_for_category_values(word, variables, &axes, true, case_word, &grid);
       if (shell_test_category_complete(&grid)) {
@@ -22097,7 +22114,7 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand(
             !dep_category_common_value(&grid, &first)) {
           if (kind == SHELL_DEP_SCALAR_EXACT)
             *constraint = (shell_test_abstract_constraint_t){0};
-          constraint->category_values = grid;
+          *projection = grid;
           bool nonempty = true;
           for (unsigned i = 0; i < SHELL_TEST_CATEGORY_VALUE_COUNT; ++i)
             if ((grid.domain & (1u << i)) && !grid.lengths[i])
@@ -22105,6 +22122,24 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand(
           kind =
               nonempty ? SHELL_DEP_SCALAR_NONEMPTY : SHELL_DEP_SCALAR_PRESENT;
         }
+      } else if (kind != SHELL_DEP_SCALAR_EXACT) {
+        /* The base proof established totality. Try a nullness proof for
+         * each remaining tuple with its refined inputs. No bytes escape
+         * the temporary bindings; only a proven nonemptiness bit does. */
+        for (unsigned k = 0; k < SHELL_TEST_CATEGORY_VALUE_COUNT; ++k) {
+          if (!(grid.domain & (1u << k)) || (grid.states & (1u << k)))
+            continue;
+          shell_dep_for_binding_t bindings[SHELL_TEST_CATEGORY_VALUE_AXES] = {
+              0};
+          dep_loop_variable_t refined[SHELL_TEST_CATEGORY_VALUE_AXES];
+          dep_loop_variable_view_t view =
+              dep_category_refined_view(variables, &axes, k, bindings, refined);
+          shell_test_abstract_constraint_t partial = {0};
+          if (dep_partial_operand_base(word, &view, &partial, case_word) ==
+              SHELL_DEP_SCALAR_NONEMPTY)
+            grid.nonempty |= 1u << k;
+        }
+        *projection = grid;
       }
     }
   }
@@ -22123,23 +22158,16 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand(
  * Complete finite non-operator domains may use the static template in
  * recursive and grouped forms: every possible output preserves data roles.
  * The same bounded proof is used by planning and public graph validation. */
-static shell_dep_error_t
-dep_prove_partial_test(const dep_token_list_t *tokens,
-                       const dep_loop_variable_view_t *variables,
-                       dep_partial_test_t *proof) {
-  *proof = (dep_partial_test_t){0};
-  if (!tokens->count || !dep_loop_is_test_command(tokens->tokens))
-    return SHELL_DEP_EUNMODELED;
-  uint32_t end = tokens->count;
-  if (dep_token_static_equals(tokens->tokens, "[")) {
-    if (end < 2 || !dep_token_static_equals(&tokens->tokens[end - 1], "]"))
-      return SHELL_DEP_EUNMODELED;
-    --end;
-  }
+static SHELL_NONNULL(1, 2, 3, 5) shell_dep_error_t
+    dep_prove_partial_test_body(const dep_token_list_t *tokens,
+                                const dep_loop_variable_view_t *variables,
+                                dep_partial_test_t *proof, uint32_t end,
+                                shell_test_category_values_t *projections) {
   shell_test_abstract_constraint_t constraints[SHELL_DEP_MAX_TOKENS] = {0};
   for (uint32_t t = 1; t < end; ++t) {
-    shell_dep_scalar_fact_kind_t kind = dep_partial_operand(
-        &tokens->tokens[t], variables, &constraints[t - 1], false);
+    shell_dep_scalar_fact_kind_t kind =
+        dep_partial_operand(&tokens->tokens[t], variables, &constraints[t - 1],
+                            &projections[t - 1], false);
     uint64_t bit = UINT64_C(1) << t;
     if (kind == SHELL_DEP_SCALAR_PRESENT)
       proof->present |= bit;
@@ -22156,7 +22184,7 @@ dep_prove_partial_test(const dep_token_list_t *tokens,
   for (uint32_t t = 1; t < end; ++t) {
     if (!(abstract & (UINT64_C(1) << t)))
       continue;
-    const shell_test_category_values_t *v = &constraints[t - 1].category_values;
+    const shell_test_category_values_t *v = &projections[t - 1];
     if (!shell_test_category_complete(v)) {
       finite_data = false;
       break;
@@ -22232,9 +22260,9 @@ dep_prove_partial_test(const dep_token_list_t *tokens,
        * still verifies that every unknown operand occupies a pure data role. */
       unsigned outcomes =
           (finite_data || shell_test_refresh(&program))
-              ? shell_test_evaluate_abstract(&program, abstract >> 1,
-                                             proof->nonempty >> 1, constraints,
-                                             dep_partial_lookup, &state)
+              ? shell_test_evaluate_abstract(
+                    &program, abstract >> 1, proof->nonempty >> 1, constraints,
+                    projections, dep_partial_lookup, &state)
               : SHELL_TEST_ERROR_RESULT;
       if (outcomes == SHELL_TEST_TRUE || outcomes == SHELL_TEST_FALSE)
         proof->truth = outcomes == SHELL_TEST_TRUE ? SHELL_CONDITIONAL_TRUE
@@ -22249,6 +22277,36 @@ dep_prove_partial_test(const dep_token_list_t *tokens,
   if (shell_source_scratch_exhausted())
     return SHELL_DEP_EWORKSPACE;
   return status == SHELL_DEP_EPARSE ? SHELL_DEP_EUNMODELED : status;
+}
+
+static shell_dep_error_t
+dep_prove_partial_test(const dep_token_list_t *tokens,
+                       const dep_loop_variable_view_t *variables,
+                       dep_partial_test_t *proof) {
+  *proof = (dep_partial_test_t){0};
+  if (!tokens->count || !dep_loop_is_test_command(tokens->tokens))
+    return SHELL_DEP_EUNMODELED;
+  uint32_t end = tokens->count;
+  if (dep_token_static_equals(tokens->tokens, "[")) {
+    if (end < 2 || !dep_token_static_equals(&tokens->tokens[end - 1], "]"))
+      return SHELL_DEP_EUNMODELED;
+    --end;
+  }
+  if (end < 2)
+    return SHELL_DEP_EUNMODELED;
+  /* Retain output tables only for the operands in this test. The evaluator
+   * can refine its smaller constraints without copying these tables. */
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  size_t bytes = (tokens->count - 1) * sizeof(shell_test_category_values_t);
+  shell_test_category_values_t *projections =
+      shell_source_stack_push(bytes, _Alignof(shell_test_category_values_t));
+  if (!projections)
+    return SHELL_DEP_EWORKSPACE;
+  memset(projections, 0, bytes);
+  shell_dep_error_t status =
+      dep_prove_partial_test_body(tokens, variables, proof, end, projections);
+  shell_source_stack_rewind(mark);
+  return status;
 }
 
 typedef enum {
@@ -26797,6 +26855,7 @@ typedef struct {
   size_t length;
   shell_sair_value_kind_t kind;
   shell_test_abstract_constraint_t constraint;
+  shell_test_category_values_t projection;
 } dep_sair_selector_t;
 
 static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
@@ -26846,8 +26905,8 @@ static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
   if (!script->allow_abstract ||
       (status != SHELL_DEP_EUNMODELED && status != SHELL_DEP_EPARSE))
     return status;
-  shell_dep_scalar_fact_kind_t kind =
-      dep_partial_operand(&word, &variables, &selector->constraint, true);
+  shell_dep_scalar_fact_kind_t kind = dep_partial_operand(
+      &word, &variables, &selector->constraint, &selector->projection, true);
   if (kind != SHELL_DEP_SCALAR_PRESENT && kind != SHELL_DEP_SCALAR_NONEMPTY)
     return SHELL_DEP_EUNMODELED;
   selector->kind = dep_sair_value_kind(kind);
@@ -26863,7 +26922,11 @@ typedef enum {
   DEP_CASE_MUST_MATCH,
   DEP_CASE_CANNOT_MATCH
 } dep_case_abstract_match_t;
-enum { DEP_CASE_ANY_CHAR = -1, DEP_CASE_DIGIT_CHAR = -2 };
+enum {
+  DEP_CASE_ANY_CHAR = -1,
+  DEP_CASE_DIGIT_CHAR = -2,
+  DEP_CASE_POSITIVE_DIGIT_CHAR = -3
+};
 #define DEP_CASE_ATOM_CAPACITY (SHELL_CASE_LOCAL_BYTES + 1u)
 
 static SHELL_NONNULL(1) bool dep_case_atom_byte(const dep_trim_atom_t *atom,
@@ -26874,7 +26937,8 @@ static SHELL_NONNULL(1) bool dep_case_atom_byte(const dep_trim_atom_t *atom,
               : !atom->kind && atom->literal == c);
 }
 
-/* A symbolic character is one arbitrary character, or one decimal digit.
+/* A symbolic character is one arbitrary character, decimal digit, or
+ * nonzero decimal digit (the first digit of a positive length).
  * For inclusion require all possibilities to match; for disjointness it
  * suffices that none can match. */
 static SHELL_NONNULL(1) bool dep_case_atom_character(
@@ -26884,7 +26948,8 @@ static SHELL_NONNULL(1) bool dep_case_atom_character(
   if (c == DEP_CASE_ANY_CHAR)
     return universal ? atom->kind == '?' : true;
   bool any = false, all = true;
-  for (unsigned char digit = '0'; digit <= '9'; ++digit) {
+  for (unsigned char digit = c == DEP_CASE_POSITIVE_DIGIT_CHAR ? '1' : '0';
+       digit <= '9'; ++digit) {
     bool matches = dep_case_atom_byte(atom, digit);
     any |= matches;
     all &= matches;
@@ -26974,6 +27039,9 @@ static SHELL_NONNULL(1, 3) dep_case_abstract_match_t
   bool extra = c->middle_nonempty;
   int middle_char =
       c->transform == 'L' ? DEP_CASE_DIGIT_CHAR : DEP_CASE_ANY_CHAR;
+  int first_middle_char = c->transform == 'L' && c->decimal_nonzero
+                              ? DEP_CASE_POSITIVE_DIGIT_CHAR
+                              : middle_char;
   size_t required = 0;
   bool has_star = false;
   for (size_t j = 0; j < count; ++j) {
@@ -26986,7 +27054,7 @@ static SHELL_NONNULL(1, 3) dep_case_abstract_match_t
       (uint64_t)c->prefix.value_len + c->suffix.value_len + extra;
   if ((!has_star && minimum > required) ||
       dep_case_anchor_conflict(atoms, count, c->prefix, false, extra,
-                               middle_char) ||
+                               first_middle_char) ||
       dep_case_anchor_conflict(atoms, count, c->suffix, true, extra,
                                middle_char))
     return DEP_CASE_CANNOT_MATCH;
@@ -27024,7 +27092,7 @@ static SHELL_NONNULL(1, 3) dep_case_abstract_match_t
   bool left[DEP_CASE_ATOM_CAPACITY + 1u], right[DEP_CASE_ATOM_CAPACITY + 1u];
   for (unsigned side = 0; side < (extra ? 2u : 1u); ++side) {
     if (!dep_case_anchor_states(atoms, count, c->prefix, false, extra && !side,
-                                middle_char, left) ||
+                                first_middle_char, left) ||
         !dep_case_anchor_states(atoms, count, c->suffix, true, extra && side,
                                 middle_char, right))
       return DEP_CASE_MAY_MATCH;
@@ -27239,32 +27307,58 @@ static shell_dep_error_t dep_sair_case_choose_abstract(
   return first ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK;
 }
 
-/* Category outputs can exceed the old two-string selector domain. Require
- * all feasible categories to dispatch to the same first matching arm. If
- * any category still has unknown bytes, retain the previous abstract proof. */
+/* A partial projection is usable only because the base abstract proof
+ * established a total one-string selector. Refine an unresolved tuple
+ * without inventing its bytes, or claiming the tuple cannot occur. */
 static shell_dep_error_t
 dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
                      size_t count, size_t owner,
                      const dep_sair_selector_t *selector, size_t *chosen) {
   const shell_test_abstract_constraint_t *c = &selector->constraint;
-  if (selector->kind == SHELL_SAIR_VALUE_EXACT ||
-      !shell_test_category_complete(&c->category_values) || c->finite)
+  const shell_test_category_values_t *v = &selector->projection;
+  if (selector->kind == SHELL_SAIR_VALUE_EXACT || c->finite || !v->domain)
     return dep_sair_case_choose_abstract(source, spans, count, owner, selector,
                                          chosen);
+  bool complete = shell_test_category_complete(v);
+  if (!complete) {
+    shell_dep_error_t status = dep_sair_case_choose_abstract(
+        source, spans, count, owner, selector, chosen);
+    if (status != SHELL_DEP_EUNMODELED)
+      return status;
+  }
   bool first = true;
   for (unsigned i = 0; i < SHELL_TEST_CATEGORY_VALUE_COUNT; ++i) {
-    if (!(c->category_values.domain & (1u << i)))
+    if (!(v->domain & (1u << i)))
       continue;
-    dep_sair_selector_t exact = {.value = c->category_values.bytes[i],
-                                 .length = c->category_values.lengths[i],
-                                 .kind = SHELL_SAIR_VALUE_EXACT};
+    dep_sair_selector_t projected = *selector;
+    if (v->states & (1u << i)) {
+      projected.value = v->bytes[i];
+      projected.length = v->lengths[i];
+      projected.kind = SHELL_SAIR_VALUE_EXACT;
+    } else {
+      shell_test_abstract_constraint_t *r = &projected.constraint;
+      unsigned rank = i;
+      for (unsigned axis = 0; axis < v->axis_count; ++axis) {
+        unsigned state = 1u << (rank % 3);
+        rank /= 3;
+        if (r->scalar_states &&
+            dep_scalar_literal_equal(r->scalar_name, v->names[axis], true)) {
+          r->scalar_states &= state;
+          r->middle_nonempty |= (r->surely_nonempty_states & state) != 0;
+          if (r->transform == 'L' && state == SHELL_TEST_SCALAR_NONEMPTY)
+            r->decimal_nonzero = true;
+        }
+      }
+      if ((v->nonempty & (1u << i)) && !r->prefix.value_len &&
+          !r->suffix.value_len)
+        r->middle_nonempty = true;
+    }
     size_t arm;
-    shell_dep_error_t status =
-        dep_sair_case_choose_one(source, spans, count, owner, &exact, &arm);
-    /* Concrete wildcard admission deliberately excludes some non-ASCII
-     * inputs. A prior universal abstract proof (e.g. ?*) can still apply.
-     * Do not turn a failed optional precision improvement into a regression. */
-    if (status == SHELL_DEP_EUNMODELED)
+    shell_dep_error_t status = dep_sair_case_choose_abstract(
+        source, spans, count, owner, &projected, &arm);
+    /* Preserve prior universal wildcard proofs if a concrete non-ASCII
+     * matcher cannot establish the optional complete finite proof. */
+    if (status == SHELL_DEP_EUNMODELED && complete)
       return dep_sair_case_choose_abstract(source, spans, count, owner,
                                            selector, chosen);
     if (status != SHELL_DEP_OK)
@@ -33307,7 +33401,8 @@ static bool dep_sair_validate_value(const char *source,
       .value = op->value, .length = op->value_len, .kind = op->value_kind};
   if (op->value_kind != SHELL_SAIR_VALUE_EXACT) {
     shell_dep_scalar_fact_kind_t kind =
-        dep_partial_operand(&word, variables, &selector->constraint, case_word);
+        dep_partial_operand(&word, variables, &selector->constraint,
+                            &selector->projection, case_word);
     return (kind == SHELL_DEP_SCALAR_PRESENT ||
             kind == SHELL_DEP_SCALAR_NONEMPTY) &&
            dep_sair_value_kind(kind) == op->value_kind;

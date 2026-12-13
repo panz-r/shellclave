@@ -123,13 +123,14 @@ bool shell_test_is_pure_scalar(const shell_test_program_t *program)
  * of the size of an environment value, including in graph validation. */
 enum {
   SHELL_TEST_CATEGORY_VALUE_BYTES = 256,
-  SHELL_TEST_CATEGORY_VALUE_AXES = 2,
-  SHELL_TEST_CATEGORY_VALUE_COUNT = 9,
+  SHELL_TEST_CATEGORY_VALUE_AXES = 3,
+  SHELL_TEST_CATEGORY_VALUE_COUNT = 27,
 };
 typedef struct {
   /* Base 3, first axis least significant. Domain includes every feasible
    * tuple; states marks those with proved exact outputs. */
   unsigned domain, states, axis_count;
+  unsigned nonempty; /* Proven nonempty output, including incomplete tuples. */
   shell_dep_scalar_literal_t names[SHELL_TEST_CATEGORY_VALUE_AXES];
   unsigned categories[SHELL_TEST_CATEGORY_VALUE_AXES];
   uint16_t lengths[SHELL_TEST_CATEGORY_VALUE_COUNT];
@@ -163,7 +164,6 @@ typedef struct {
   /* Identical complete, total, side-effect-free multi-fragment expressions
    * at the same scalar state have identical output, even without facts. */
   shell_dep_scalar_literal_t stable_word;
-  shell_test_category_values_t category_values;
 } shell_test_abstract_constraint_t;
 enum {
   SHELL_TEST_SCALAR_ABSENT = 1u,
@@ -183,7 +183,8 @@ unsigned shell_test_evaluate_stable_scalars(const shell_test_program_t *program,
 unsigned shell_test_evaluate_abstract(
     const shell_test_program_t *program, uint64_t abstract, uint64_t nonempty,
     const shell_test_abstract_constraint_t *constraints,
-    shell_test_lookup_t lookup, void *context) SHELL_NONNULL(1, 4, 5);
+    const shell_test_category_values_t *projections, shell_test_lookup_t lookup,
+    void *context) SHELL_NONNULL(1, 4, 5, 6);
 unsigned shell_test_evaluate(const shell_test_program_t *program,
                              shell_test_lookup_t lookup, void *context)
     SHELL_NONNULL(1, 2, 3);
