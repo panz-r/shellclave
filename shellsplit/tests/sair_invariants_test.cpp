@@ -6126,6 +6126,13 @@ bool literal_brackets_and_encoded_selectors(arena &workspace) {
        "\x80",
        "\xff"},
       {"???", "abc", "é"},
+      {"?*", "é", ""},
+      {"a?*z", "aéz", "béz"},
+      {"a*[!a]c", "aébc", "aéba"},
+      {"b?*", "bé", "aé"},
+      {"*?b", "éb", "éz"},
+      {"??", "ab", "aéz"},
+      {"??*?", "aéz", "ab"},
   };
   for (const auto &f : fixtures) {
     auto script = source(f.pattern);
@@ -6145,7 +6152,7 @@ bool literal_brackets_and_encoded_selectors(arena &workspace) {
         !path("yes"))
       return fail("literal punctuation bracket union", script);
   for (const char *pattern :
-       {"[a-z]", "[[:alpha:]]", "[[.a.]]", "[a--]", "a?*", "[!a]*"}) {
+       {"[a-z]", "[[:alpha:]]", "[[.a.]]", "[a--]", "a??*", "a?"}) {
     auto script = source(pattern);
     if (parse(script, "a\xc3\xa9") != -1 || graph.sair_operations)
       return fail("unsupported range or character-sensitive non-ASCII case",
@@ -7784,6 +7791,21 @@ bool locale_independent_entry_transforms(arena &workspace) {
        "${X%[!b]}",
        "\xc3"
        "a"},
+      // Sensitive patterns with locale-invariant matches or boundaries.
+      {"aéz", "${X##?*}", ""},
+      {"aéz", "${X%%*?}", ""},
+      {"aéz", "${X##??*?}", ""},
+      {"aéz", "${X%%?*??}", ""},
+      {"é", "${X##???*}", "é"},
+      {"é", "${X%%*???}", "é"},
+      {"aéz", "${X#b?}", "aéz"},
+      {"aéz", "${X%?b}", "aéz"},
+      {"abéz", "${X#*?b}", "éz"},
+      {"aébc", "${X%b?*}", "aé"},
+      {"abéz", "${X##a?*z}", ""},
+      {"aébc", "${X%%a*[!a]c}", ""},
+      {"aéz", "${X##a?*z}", ""},
+      {"aéz", "${X%%a*?z}", ""},
   };
   for (const auto &f : positive) {
     const std::string word = "\"" + f.expansion + "\"";
@@ -7826,7 +7848,9 @@ bool locale_independent_entry_transforms(arena &workspace) {
       {"é" + std::string(65, 'a'), "${X//a/b}", ""},
       {"aéz", "${X#??}", ""},
       {"aéz", "${X%??}", ""},
-      {"aéz", "${X##?*}", ""},
+      {"é", "${X##??*}", ""},
+      {"aéz", "${X##a??*z}", ""},
+      {"aéz", "${X#*??}", ""},
   };
   for (const auto &f : negative) {
     const std::string source = "for Z in \"" + f.expansion + "\"; do :; done";
@@ -7835,6 +7859,31 @@ bool locale_independent_entry_transforms(arena &workspace) {
         graph.scalar_assignment_count)
       return fail("ambiguous or oversized locale-dependent header", source);
   }
+  // The result is exact for every *present* scalar, even when its bytes
+  // are unknown. Presence is still necessary under the nounset contract.
+  for (const char *expansion :
+       {"${X##?*}", "${X%%*?}", "${X##*?*}", "${X%%?**}"}) {
+    const std::string script =
+        "for Z in \"" + std::string(expansion) + "\"; do :; done";
+    fact = {"X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+    if (shell_dep_graph_parse_with_abstract_predicates(
+            script.data(), script.size(), "/workspace", &limits, &fact, 1,
+            &graph) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        graph.scalar_assignment_count != 1 ||
+        graph.scalar_assignments[0].value_len ||
+        (graph.status & SHELL_DEP_STATUS_ABSTRACT_ARGV))
+      return fail("universal longest wildcard trim", script);
+    fact.kind = SHELL_DEP_SCALAR_NULLISH;
+    if (shell_dep_graph_validate(&graph).valid)
+      return fail("universal trim lost presence requirement", script);
+    if (shell_dep_graph_parse_with_abstract_predicates(
+            script.data(), script.size(), "/workspace", &limits, nullptr, 0,
+            &graph) == SHELL_DEP_OK ||
+        graph.sair_operation_count)
+      return fail("universal trim assumed unknown presence", script);
+  }
+  fact.kind = SHELL_DEP_SCALAR_EXACT;
   const std::string value = "aéz", changed = "béz";
   const std::string source =
       R"SAIR(for Z in "${X#a}"; do cat "p/$Z"; done)SAIR";
@@ -7936,6 +7985,16 @@ bool symbolic_trim_intersections(arena &workspace) {
       "${X%[ab]*}${X//ab/}",
       "${X#*a}${X//a/}${X//aa/}",
       "${X#*ab}${X//abab/}",
+      // A proved proper ASCII match is enough even for sensitive patterns.
+      "${X#*?}${X##aa*}",
+      "${X%?*}${X%%*aa}",
+      "${X#*[!a]}${X##bb*}",
+      "${X%[!a]*}${X%%*bb}",
+      "${X#*a?}${X//abab/}",
+      "${X%?a*}${X//baba/}",
+      "${X#*?}${X//ab/}",
+      "${X%?*}${X//ab/}",
+      "${X#*?}${Y-}${X##aa*}",
       // Every four-language subset overlaps, but all five do not.
       "${X##[abcd]*}${X##[abce]*}${X##[abde]*}${X##[acde]*}${X##[bcde]*}",
       "${X##a*}${Y-}${X##b*}",
@@ -8111,6 +8170,21 @@ bool symbolic_trim_intersections(arena &workspace) {
       {guarded(predicate("${X#*ab}${X##ab*}${X%%*ab}", false)), {"ab"}, "yes"},
       {guarded(predicate("${X#*ab}${X//abab/}", false)), {}, "yes"},
       {guarded(predicate("${X#*[ab]}${X%[ab]*}", false)), {"a", "b"}, "yes"},
+      // Sensitive shortest matches subtract only established ASCII matches.
+      {guarded(predicate("${X#*?}${X//a/}", false)), {"a"}, "yes"},
+      {guarded(predicate("${X%?*}${X//a/}", false)), {"a"}, "yes"},
+      {guarded(predicate("${X#*[!b]}${X//a/}", false)), {"a"}, "yes"},
+      {guarded(predicate("${X%[!b]*}${X//a/}", false)), {"a"}, "yes"},
+      {guarded(predicate("${X#*a?}${X//ab/}", false)), {"ab"}, "yes"},
+      {guarded(predicate("${X%?a*}${X//ba/}", false)), {"ba"}, "yes"},
+      {guarded(predicate("${X#*?}${X##a*}", false)), {"a"}, "yes"},
+      {guarded(predicate("${X%?*}${X%%*a}", false)), {"a"}, "yes"},
+      {guarded(predicate("${X#*?}${X##a*}${X%%*a}", false)), {"a"}, "yes"},
+      {guarded(predicate("${X%?*}${X##a*}${X%%*a}", false)), {"a"}, "yes"},
+      {guarded(
+           "case \"${X#*?}${X//a/}\" in '') cat p/yes ;; *) cat p/no ;; esac"),
+       {"a"},
+       "yes"},
       {guarded(
            "case \"${X#*a}${X//a/}\" in '') cat p/yes ;; *) cat p/no ;; esac"),
        {"a"},
@@ -8227,7 +8301,8 @@ bool symbolic_trim_intersections(arena &workspace) {
         guarded(predicate("${X##a*}${X%%*b}", false)),
         guarded(predicate("${X#*a}${X##b*}", false)),
         guarded(predicate("${X#*[abcde]}${X%[abcde]*}", false)),
-        guarded(predicate("${X#*?}${X##a*}", false)),
+        guarded(predicate("${X#*?}${X%?*}", false)),
+        guarded(predicate("${X#*?}${X##[!a]*}", false)),
         guarded(predicate("${X:1}${X##?*}", false)),
         guarded(predicate("${X:5}${X//a/}", false)),
         guarded(predicate("${X##[abc]*}${X##[bcd]*}${X##[abc]*}", false)),
