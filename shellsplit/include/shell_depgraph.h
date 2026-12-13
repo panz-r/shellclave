@@ -1614,8 +1614,10 @@ typedef struct {
  * bracket sets, including !-negation. Wildcard patterns are limited to 65
  * source bytes. Ranges, character classes, escapes and expanded patterns are
  * excluded. ASCII literals, stars and positive ASCII sets can trim known
- * non-ASCII values; question marks and negated sets still require ASCII
- * values. Literal replacement admits first, all, prefix and suffix
+ * non-ASCII values. Character-sensitive atoms (question marks and negated
+ * sets) also admit known one-byte character boundaries, fixed-width trims
+ * contained in an ASCII anchor, or a proved impossible match width.
+ * Literal replacement admits first, all, prefix and suffix
  * matches against a known value using ASCII patterns. The nonempty pattern
  * has at most 64 bytes. Replacement text may be empty. A composed word can
  * replace up to 64 disjoint matches. Unquoted replacement requires an inert
@@ -1670,9 +1672,10 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * literal initial closing brackets and protected or edge-position hyphens
  * are supported, but active ranges, classes and collating elements are not.
  * Exact matching with ASCII literals, stars and positive ASCII sets supports
- * non-ASCII subjects under the C/POSIX or UTF-8 executor contract. Question
- * marks and negated sets still require ASCII subjects. Abstract matching
- * uses the bounded symbolic character model.
+ * non-ASCII subjects under the C/POSIX or UTF-8 executor contract. For
+ * question marks and negated sets, exact matching requires proved one-byte
+ * character units, or a minimum pattern width exceeding the subject bytes.
+ * Abstract matching uses the bounded symbolic character model.
  * The first matching arm wins,
  * and the final arm may omit `;;`. Dynamic patterns and fallthrough remain
  * unsupported. The caller must disable `nocasematch`. Case selectors expand
@@ -1748,17 +1751,21 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * with nonnegative lengths retain sound character-count bounds. Zero-offset
  * unbounded slices, empty/shortest all-star trims and literal identity
  * replacements preserve the scalar's identity and exclusions. Nondeleting
- * literal replacements preserve nonemptiness; literal trims and single-match
- * deleting replacements do so if the whole pattern is excluded by a
- * nonempty entry fact. Global deletion needs a stronger proof. Total admitted
- * trims and deleting replacements retain identity even when their result's
+ * literal replacements preserve nonemptiness; fixed-width literal or small
+ * positive bracket-set trims and single-match deleting replacements do so
+ * if every possible full match is excluded by a nonempty entry fact.
+ * Global deletion needs a stronger proof. Total admitted trims and deleting
+replacements retain identity even when their result's
  * nullness is unknown. A composition of total transforms of the same scalar
  * can prove nonemptiness when their necessary nonempty-input languages for
  * empty output are disjoint: literal single/anchored removals require the
- * whole literal, and global literal deletions require positive repetitions
- * of it. Different generators with no common positive repetition cannot
- * both erase the same nonempty scalar. A bounded category-wise analysis
- * correlates absence,
+ * whole literal, fixed-width finite trims require membership in their
+ * complete finite pattern language, and global literal deletions require
+ * positive repetitions of the removed literal. Different generators with
+ * no common positive repetition cannot both erase the same nonempty scalar.
+ * If one necessary language is finite, all its members can be checked
+ * against the intersection and the retained input exclusions. A bounded
+ * category-wise analysis correlates absence,
  * empty and nonempty states of the same scalar across pure predicates and
  * within composed words, including comparisons with empty middles and known
  * affixes. Different scalar names are not correlated. Where an admitted
@@ -1796,10 +1803,12 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * established grammar rather than redispatching unknown data as operators.
  * These proofs do not materialize unknown bytes or assume presence when
  * the fact is missing. Finite selectors compare all feasible pairs, correlating
- * choices for the same scalar. A default fallback is included in exclusion
- * proofs. For a single literal trim, first or anchored literal replacement
- * (including deletion), or a nondeleting global literal replacement, bounded
- * output preimages (including non-ASCII bytes) can be excluded using the input
+ * choices
+ * for the same scalar. A default fallback is included in exclusion proofs.
+ * For a single literal or small fixed-width positive bracket-set trim,
+ * first or anchored literal replacement (including deletion), or a
+ * nondeleting global literal replacement, bounded output
+ * preimages (including non-ASCII bytes) can be excluded using the input
  * scalar facts. Global inversion rechecks nonoverlapping match order and
  * has a 4096-visit cap.
  * A global one-byte deletion can exclude outputs containing that byte.
@@ -2019,17 +2028,20 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * with context-admitted affixes, either operand orientation, and admitted
  * recursive pure test templates. Unary string predicates, comparisons with
  * an empty string, and empty literal case patterns can discover the full-match
- * literal of a literal trim or single-match deleting replacement as a hint.
+ * literal of a literal trim or single-match deleting replacement as a hint,
+ * or every member of a small fixed-width positive bracket-set trim.
  * A bounded equality or finite literal case pattern can additionally
- * discover the preimages of an admitted literal trim, single-match literal
- * replacement (including anchored and deleting forms), nondeleting global
+ * discover the preimages of an admitted literal or finite positive-set trim,
+ * single-match literal replacement (including anchored and deleting forms),
+ * nondeleting global
  * literal replacement, or a zero-offset bounded slice shorter than its
  * width. Repeated stable parameter reads with literal gaps can first invert
  * the repetition to obtain the unique contribution, then use the same
  * input inverse. Gap-free compositions can also supply empty-output hints:
- * one fixed necessary nonempty input of a literal removal suffices, even
- * when another contribution has an infinite empty-input language. Disjoint
- * necessary languages on the same axis need no such nonempty hint. Mixed
+ * one finite necessary nonempty input language of a removal suffices,
+ * even when another contribution has an infinite empty-input language.
+ * Only common members of the retained necessary languages are needed.
+ * Disjoint necessary languages on the same axis need no nonempty hint. Mixed
  * identity/default repetitions are inverted only for nonempty inputs.
  * An equality or inequality between two admitted repeated/single scalar
  * words can also discover a unique necessary contribution by a bounded

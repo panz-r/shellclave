@@ -1,4 +1,5 @@
 #include "shell_builtin_word_internal.h"
+#include "shell_scalar_pattern_internal.h"
 #include "shell_source_internal.h"
 #include "shell_source_runtime_internal.h"
 #include "shell_test_internal.h"
@@ -733,6 +734,42 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
      * fixed number of characters. A matching nonempty output of that width
      * can have an arbitrary preceding input, so it has no finite inverse. */
     return length && (length < inverse->width || bounds.lower > inverse->width);
+  }
+  if (inverse->mode == SHELL_TEST_INVERSE_SET_PREFIX ||
+      inverse->mode == SHELL_TEST_INVERSE_SET_SUFFIX) {
+    /* Every admitted finite trim member has one fixed ASCII byte width.
+     * An unchanged target is possible only if NONE of the members match
+     * its anchored end. Each member concatenated with the target is an
+     * input whose selected trim has precisely that width. */
+    if (!pattern)
+      return false;
+    shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+    char members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
+    size_t width =
+        shell_scalar_pattern_atoms(inverse->pattern.value, pattern, atoms);
+    size_t count = shell_scalar_pattern_finite_literals(atoms, width, members);
+    if (!count || !width)
+      return false;
+    bool prefix = inverse->mode == SHELL_TEST_INVERSE_SET_PREFIX;
+    bool matched = false;
+    if (width <= length)
+      for (size_t i = 0; i < count; ++i)
+        matched |= test_span_equal(
+            members[i], target + (prefix ? 0 : length - width), width);
+    if (!matched && !test_preimage_add(out, target, length))
+      return false;
+    char bytes[SHELL_TEST_INVERSE_BYTES];
+    if (width > sizeof(bytes) - length)
+      return false;
+    for (size_t i = 0; i < count; ++i) {
+      if (!shell_source_work_charge(width + length))
+        return false;
+      memcpy(bytes + (prefix ? 0 : length), members[i], width);
+      memcpy(bytes + (prefix ? width : 0), target, length);
+      if (!test_preimage_add(out, bytes, width + length))
+        return false;
+    }
+    return !shell_source_work_exhausted();
   }
   if (!pattern)
     return false;

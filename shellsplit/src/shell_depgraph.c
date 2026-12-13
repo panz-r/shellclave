@@ -40,6 +40,7 @@
 #include "shell_pmap_internal.h"
 #include "shell_processor.h"
 #include "shell_processor_internal.h"
+#include "shell_scalar_pattern_internal.h"
 #include "shell_semantics_internal.h"
 #include "shell_sort_internal.h"
 #include "shell_source_admission_internal.h"
@@ -20592,49 +20593,13 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_trim_single_star_pattern(
   }
 }
 
-/* Parse an already admitted pattern into byte atoms. Suffix matching runs
- * the same automaton over reversed atoms and input bytes. No range, locale
- * classes, extglob, escape processing or host filesystem access is needed. */
-typedef struct {
-  unsigned char kind; /* '*', '?', '[', or 0 for literal */
-  unsigned char literal;
-  bool negate;
-  const char *set;
-  size_t set_length;
-} dep_trim_atom_t;
-
-static SHELL_NONNULL(1, 3) size_t
-    dep_pattern_atoms(const char *pattern, size_t length,
-                      dep_trim_atom_t *atoms) {
-  size_t count = 0;
-  for (size_t i = 0; i < length; ++i) {
-    unsigned char c = (unsigned char)pattern[i];
-    dep_trim_atom_t atom = {0};
-    if (c == '*' || c == '?')
-      atom.kind = c;
-    else if (c == '[') {
-      atom.kind = c;
-      ++i;
-      atom.negate = pattern[i] == '!';
-      i += atom.negate;
-      atom.set = pattern + i;
-      while (pattern[i] != ']')
-        ++i; /* shared admission established framing */
-      atom.set_length = (size_t)(pattern + i - atom.set);
-    } else
-      atom.literal = c;
-    atoms[count++] = atom;
-  }
-  return count;
-}
-
 /* ASCII literals, positive ASCII bracket sets and stars do not need
  * character counts. In a trim the extreme matching boundary is at an
  * ASCII atom or an end of the subject (not inside a non-ASCII character).
  * '?' and negated sets can consume a non-ASCII character and still need
- * the stricter byte/character equivalence proof. */
+ * a separate boundary, one-byte character, or nonmatch proof. */
 static SHELL_NONNULL(1) bool dep_pattern_character_sensitive(
-    const dep_trim_atom_t *atoms, size_t count) {
+    const shell_scalar_pattern_atom_t *atoms, size_t count) {
   for (size_t j = 0; j < count; ++j)
     if (atoms[j].kind == '?' || atoms[j].negate)
       return true;
@@ -20642,15 +20607,15 @@ static SHELL_NONNULL(1) bool dep_pattern_character_sensitive(
 }
 
 static SHELL_NONNULL(1, 5, 6) bool dep_match_pattern_atoms(
-    const dep_trim_atom_t *atoms, size_t count, bool prefix, bool longest,
-    const char **value, size_t *length, bool *full_match) {
+    const shell_scalar_pattern_atom_t *atoms, size_t count, bool prefix,
+    bool longest, const char **value, size_t *length, bool *full_match) {
   /* states[j] means the first j atoms matched the consumed bytes. Star
    * epsilon transitions are computed left to right, including adjacent stars.
    * One row suffices; preserve the previous row's diagonal while updating. */
   bool states[SHELL_SCALAR_PATTERN_BYTES + 1] = {true};
   size_t step_cost = count + 1;
   for (size_t j = 0; j < count; ++j) {
-    const dep_trim_atom_t *a = &atoms[prefix ? j : count - j - 1];
+    const shell_scalar_pattern_atom_t *a = &atoms[prefix ? j : count - j - 1];
     states[j + 1] = states[j] && a->kind == '*';
     step_cost += a->set_length;
   }
@@ -20664,7 +20629,7 @@ static SHELL_NONNULL(1, 5, 6) bool dep_match_pattern_atoms(
     states[0] = false;
     bool live = false;
     for (size_t j = 0; j < count; ++j) {
-      const dep_trim_atom_t *a = &atoms[prefix ? j : count - j - 1];
+      const shell_scalar_pattern_atom_t *a = &atoms[prefix ? j : count - j - 1];
       bool old = states[j + 1];
       if (a->kind == '*')
         states[j + 1] = old || states[j];
@@ -20699,12 +20664,29 @@ static SHELL_NONNULL(1, 5, 6) bool dep_match_pattern_atoms(
 static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
     const dep_loop_parameter_t *parameter, const char **value, size_t *length,
     bool *full_match) {
-  dep_trim_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
-  size_t count =
-      dep_pattern_atoms(parameter->operand, parameter->operand_length, atoms);
-  if (dep_pattern_character_sensitive(atoms, count) &&
-      !dep_for_value_is_ascii(*value, *length))
-    return false;
+  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  size_t count = shell_scalar_pattern_atoms(parameter->operand,
+                                            parameter->operand_length, atoms);
+  if (dep_pattern_character_sensitive(atoms, count)) {
+    shell_scalar_character_bounds_t bounds;
+    if (!shell_scalar_character_bounds(*value, *length, &bounds))
+      return false;
+    if (bounds.lower != *length) {
+      /* For fixed-width patterns the only possible match is at the
+       * anchored end. A sufficiently long established ASCII run proves
+       * the boundary; a width beyond the byte count cannot match. */
+      for (size_t j = 0; j < count; ++j)
+        if (atoms[j].kind == '*')
+          return false;
+      if (count > *length) {
+        if (full_match)
+          *full_match = false;
+        return true;
+      }
+      if (count > (parameter->op == '#' ? bounds.prefix : bounds.suffix))
+        return false;
+    }
+  }
   return dep_match_pattern_atoms(atoms, count, parameter->op == '#',
                                  parameter->longest, value, length, full_match);
 }
@@ -21840,13 +21822,35 @@ static bool dep_partial_input_identity(const dep_loop_parameter_t *p) {
          dep_partial_identity_transform(p);
 }
 
-/* A literal trim or deleting replacement can erase a nonempty scalar
- * only if its entire input is the removed literal (single/anchored) or
- * a positive repetition of that literal (global). These are necessary
- * input languages for a zero output, independent of unknown value bytes. */
+/* Literal and bounded positive-set trims remove a fixed byte width in
+ * both admitted locale families. A finite set is inverted as a union,
+ * not as independent single-pattern trims. */
+static shell_test_literal_inverse_t
+dep_partial_trim_inverse(const dep_loop_parameter_t *p) {
+  shell_test_literal_inverse_t inverse = {0};
+  if ((p->op != '#' && p->op != '%') || !p->operand_length)
+    return inverse;
+  if (dep_for_bytes_are_inert_unquoted(p->operand, p->operand_length))
+    inverse.mode =
+        p->op == '#' ? SHELL_TEST_INVERSE_PREFIX : SHELL_TEST_INVERSE_SUFFIX;
+  else if (p->operand_length <= SHELL_SCALAR_PATTERN_BYTES &&
+           memchr(p->operand, '[', p->operand_length))
+    inverse.mode = p->op == '#' ? SHELL_TEST_INVERSE_SET_PREFIX
+                                : SHELL_TEST_INVERSE_SET_SUFFIX;
+  if (inverse.mode)
+    inverse.pattern =
+        (shell_dep_scalar_literal_t){p->operand, (uint32_t)p->operand_length};
+  return inverse;
+}
+
+/* A fixed-width trim or deleting replacement can erase a nonempty scalar
+ * only if its entire input matches the removed literal or finite set, or
+ * is a positive repetition of the removed literal (global deletion).
+ * These are necessary languages for zero output, independent of input bytes. */
 typedef struct {
   shell_dep_scalar_literal_t literal;
   bool repeated;
+  shell_test_preimages_t finite; /* Nonempty, complete fixed-width set. */
 } dep_empty_input_t;
 
 static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
@@ -21858,6 +21862,13 @@ static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
         (shell_dep_scalar_literal_t){p->operand, (uint32_t)p->operand_length};
     return true;
   }
+  if (p->op == '#' || p->op == '%') {
+    shell_test_literal_inverse_t inverse = dep_partial_trim_inverse(p);
+    return (inverse.mode == SHELL_TEST_INVERSE_SET_PREFIX ||
+            inverse.mode == SHELL_TEST_INVERSE_SET_SUFFIX) &&
+           shell_test_literal_preimages(&inverse, "", 0, &out->finite) &&
+           out->finite.count;
+  }
   if (p->op != 'R' || p->replacement.replacement_length ||
       !p->replacement.pattern_length)
     return false;
@@ -21867,41 +21878,64 @@ static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
   return true;
 }
 
-/* Intersect the two necessary nonempty-input languages. Fixed literals
- * intersect by equality/membership; two positive repetition languages
- * intersect iff their generators commute (share a primitive root).
- * Work exhaustion remains a failure of the enclosing proof. */
-static bool dep_partial_empty_disjoint(dep_empty_input_t a,
-                                       dep_empty_input_t b) {
-  if (!a.repeated && !b.repeated) {
-    bool equal = dep_scalar_literal_equal(a.literal, b.literal, true);
-    return !shell_source_work_exhausted() && !equal;
-  }
-  if (a.repeated && b.repeated) {
-    size_t al = a.literal.value_len, bl = b.literal.value_len;
-    if (!shell_source_work_charge(al + bl))
-      return false;
-    for (size_t i = 0; i < al + bl; ++i) {
-      char x = i < al ? a.literal.value[i] : b.literal.value[i - al];
-      char y = i < bl ? b.literal.value[i] : a.literal.value[i - bl];
-      if (x != y)
+/* Membership in a necessary nonempty-input language. On exhausted work,
+ * retain possibility; exhaustion cannot establish disjointness. */
+static bool dep_empty_input_contains(const dep_empty_input_t *input,
+                                     shell_dep_scalar_literal_t value) {
+  if (input->finite.count) {
+    for (size_t i = 0; i < input->finite.count; ++i)
+      if (dep_scalar_literal_equal(
+              value,
+              (shell_dep_scalar_literal_t){input->finite.bytes[i],
+                                           input->finite.lengths[i]},
+              true))
         return true;
-    }
+    return shell_source_work_exhausted();
+  }
+  if (!input->repeated)
+    return dep_scalar_literal_equal(input->literal, value, true) ||
+           shell_source_work_exhausted();
+  size_t n = value.value_len, width = input->literal.value_len;
+  if (n % width)
     return false;
-  }
-  if (a.repeated) {
-    dep_empty_input_t tmp = a;
-    a = b;
-    b = tmp;
-  }
-  size_t al = a.literal.value_len, bl = b.literal.value_len;
-  if (al % bl)
+  if (!shell_source_work_charge(n))
     return true;
-  if (!shell_source_work_charge(al))
+  for (size_t i = 0; i < n; ++i)
+    if (value.value[i] != input->literal.value[i % width])
+      return false;
+  return true;
+}
+
+/* Intersect two finite, fixed or positive-repetition languages. Two
+ * repetition languages intersect iff their generators commute. */
+static bool dep_partial_empty_disjoint(const dep_empty_input_t *a,
+                                       const dep_empty_input_t *b) {
+  if (a->finite.count || b->finite.count) {
+    if (!a->finite.count) {
+      const dep_empty_input_t *tmp = a;
+      a = b;
+      b = tmp;
+    }
+    for (size_t i = 0; i < a->finite.count; ++i)
+      if (dep_empty_input_contains(
+              b, (shell_dep_scalar_literal_t){a->finite.bytes[i],
+                                              a->finite.lengths[i]}))
+        return false;
+    return !shell_source_work_exhausted();
+  }
+  if (!a->repeated)
+    return !dep_empty_input_contains(b, a->literal);
+  if (!b->repeated)
+    return !dep_empty_input_contains(a, b->literal);
+  size_t al = a->literal.value_len, bl = b->literal.value_len;
+  if (!shell_source_work_charge(al + bl))
     return false;
-  for (size_t i = 0; i < al; ++i)
-    if (a.literal.value[i] != b.literal.value[i % bl])
+  for (size_t i = 0; i < al + bl; ++i) {
+    char x = i < al ? a->literal.value[i] : b->literal.value[i - al];
+    char y = i < bl ? b->literal.value[i] : a->literal.value[i - bl];
+    if (x != y)
       return true;
+  }
   return false;
 }
 
@@ -21916,29 +21950,81 @@ static bool dep_partial_literal_excluded(shell_dep_scalar_literal_t literal,
   return false;
 }
 
-/* A literal trim can produce empty from a nonempty value only when the
- * entire value equals its pattern. Wildcards are intentionally excluded. */
-static bool dep_partial_trim_excluded(const dep_loop_parameter_t *p,
-                                      const shell_dep_entry_scalar_t *fact) {
-  return dep_for_bytes_are_inert_unquoted(p->operand, p->operand_length) &&
-         dep_partial_literal_excluded(
-             (shell_dep_scalar_literal_t){p->operand,
-                                          (uint32_t)p->operand_length},
-             fact);
+/* A finite necessary language can serve as the complete candidate set
+ * for the intersection of ALL the retained languages. Pairwise overlap
+ * alone does not establish a common value (e.g. ab, bc, ac). Exclusions
+ * on the original input can eliminate the remaining common members. */
+static bool dep_empty_input_common(const dep_empty_input_t *inputs,
+                                   size_t count,
+                                   shell_dep_scalar_literal_t value) {
+  for (size_t i = 0; i < count; ++i)
+    if (!dep_empty_input_contains(&inputs[i], value))
+      return false;
+  return true;
 }
 
-/* Only literal, total transforms have a finite inverse in this slice.
+static bool
+dep_empty_intersection_excluded(const dep_empty_input_t *inputs, size_t count,
+                                const shell_dep_entry_scalar_t *fact) {
+  const dep_empty_input_t *anchor = NULL;
+  for (size_t i = 0; i < count; ++i) {
+    if (inputs[i].repeated)
+      continue;
+    if (!inputs[i].finite.count) {
+      anchor = &inputs[i];
+      break;
+    }
+    if (!anchor || inputs[i].finite.count < anchor->finite.count)
+      anchor = &inputs[i];
+  }
+  if (!anchor)
+    return false;
+  size_t candidates = anchor->finite.count ? anchor->finite.count : 1;
+  for (size_t i = 0; i < candidates; ++i) {
+    shell_dep_scalar_literal_t value =
+        anchor->finite.count
+            ? (shell_dep_scalar_literal_t){anchor->finite.bytes[i],
+                                           anchor->finite.lengths[i]}
+            : anchor->literal;
+    if (!dep_partial_literal_excluded(value, fact) &&
+        dep_empty_input_common(inputs, count, value))
+      return false;
+  }
+  return !shell_source_work_exhausted();
+}
+
+/* A fixed-width trim can erase a nonempty value only when its whole
+ * input belongs to the removed pattern language. Use every member of a
+ * complete finite set, never a partial enumeration. */
+static bool dep_partial_trim_excluded(const dep_loop_parameter_t *p,
+                                      const shell_dep_entry_scalar_t *fact) {
+  if (!fact)
+    return false;
+  if (dep_for_bytes_are_inert_unquoted(p->operand, p->operand_length))
+    return dep_partial_literal_excluded(
+        (shell_dep_scalar_literal_t){p->operand, (uint32_t)p->operand_length},
+        fact);
+  shell_test_literal_inverse_t inverse = dep_partial_trim_inverse(p);
+  shell_test_preimages_t inputs;
+  if (!inverse.mode ||
+      !shell_test_literal_preimages(&inverse, "", 0, &inputs) || !inputs.count)
+    return false;
+  for (size_t i = 0; i < inputs.count; ++i)
+    if (!dep_partial_literal_excluded(
+            (shell_dep_scalar_literal_t){inputs.bytes[i], inputs.lengths[i]},
+            fact))
+      return false;
+  return !shell_source_work_exhausted();
+}
+
+/* Only bounded, total transforms have a finite inverse in this slice.
  * The parser already excludes wildcard replacement patterns and expanded
- * replacement bytes. Literal trims are equivalent to anchored deletion. */
+ * replacement bytes. Fixed-width trims are anchored deletion. */
 static shell_test_literal_inverse_t
 dep_partial_literal_inverse(const dep_loop_parameter_t *p) {
   shell_test_literal_inverse_t inverse = {0};
-  if ((p->op == '#' || p->op == '%') && p->operand_length &&
-      dep_for_bytes_are_inert_unquoted(p->operand, p->operand_length)) {
-    inverse.mode =
-        p->op == '#' ? SHELL_TEST_INVERSE_PREFIX : SHELL_TEST_INVERSE_SUFFIX;
-    inverse.pattern =
-        (shell_dep_scalar_literal_t){p->operand, (uint32_t)p->operand_length};
+  if (p->op == '#' || p->op == '%') {
+    return dep_partial_trim_inverse(p);
   } else if (p->op == 'S' && !p->negative_limit) {
     if (!p->offset && p->bounded && p->limit) {
       inverse.mode = SHELL_TEST_INVERSE_PREFIX_SLICE;
@@ -22280,7 +22366,7 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
           !(surely & SHELL_TEST_SCALAR_NONEMPTY) &&
           dep_partial_empty_input(&parameter, &input)) {
         for (size_t i = 0; i < empty_count; ++i)
-          if (dep_partial_empty_disjoint(input, empty_inputs[i])) {
+          if (dep_partial_empty_disjoint(&input, &empty_inputs[i])) {
             empty_disjoint = true;
             break;
           }
@@ -22295,6 +22381,13 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
   constraint->suffix = (shell_dep_scalar_literal_t){word->start + cursor,
                                                     (uint32_t)(end - cursor)};
   if (relational && states) {
+    if (!empty_disjoint && empty_count > 1 &&
+        !(surely & SHELL_TEST_SCALAR_NONEMPTY)) {
+      const dep_loop_variable_t *var =
+          dep_for_find_bound_variable(variables, name.value, name.value_len);
+      empty_disjoint = dep_empty_intersection_excluded(
+          empty_inputs, empty_count, var ? var->exclusion : NULL);
+    }
     if (empty_disjoint)
       surely |= SHELL_TEST_SCALAR_NONEMPTY;
     constraint->scalar_name = name;
@@ -27323,7 +27416,8 @@ static bool dep_case_pattern_byte(unsigned char byte, bool quoted,
 
 static bool dep_case_compile_extended(const char *word, size_t length,
                                       unsigned char *storage,
-                                      dep_trim_atom_t *atoms, size_t *count) {
+                                      shell_scalar_pattern_atom_t *atoms,
+                                      size_t *count) {
   dep_case_pattern_projection_t p = {.bytes = storage};
   if (length > SHELL_SCALAR_PATTERN_BYTES ||
       shell_source_word_has_dynamic_syntax_in_context(word, length,
@@ -27333,7 +27427,7 @@ static bool dep_case_compile_extended(const char *word, size_t length,
   *count = 0;
   for (size_t i = 0; i < p.length; ++i) {
     unsigned char c = p.bytes[i];
-    dep_trim_atom_t a = {.literal = c};
+    shell_scalar_pattern_atom_t a = {.literal = c};
     if (!p.protected_byte[i]) {
       if (c == '*' || c == '?') {
         a.kind = c;
@@ -27386,7 +27480,7 @@ static shell_dep_error_t
 dep_sair_case_pattern(const char *source, size_t start, size_t end,
                       unsigned char storage[SHELL_CASE_LOCAL_BYTES],
                       shell_case_pattern_t *pattern, bool *catchall,
-                      bool *extended, dep_trim_atom_t *atoms,
+                      bool *extended, shell_scalar_pattern_atom_t *atoms,
                       size_t *atom_count) {
   size_t length = end - start;
   *extended = false;
@@ -27403,7 +27497,7 @@ dep_sair_case_pattern(const char *source, size_t start, size_t end,
     return SHELL_DEP_ETRUNC;
   if (length <= SHELL_SCALAR_PATTERN_BYTES &&
       shell_scalar_trim_pattern(source + start, length)) {
-    *atom_count = dep_pattern_atoms(source + start, length, atoms);
+    *atom_count = shell_scalar_pattern_atoms(source + start, length, atoms);
   } else if (!dep_case_compile_extended(source + start, length, storage, atoms,
                                         atom_count)) {
     return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
@@ -27492,8 +27586,8 @@ enum {
 };
 #define DEP_CASE_ATOM_CAPACITY (SHELL_CASE_LOCAL_BYTES + 1u)
 
-static SHELL_NONNULL(1) bool dep_case_atom_byte(const dep_trim_atom_t *atom,
-                                                unsigned char c) {
+static SHELL_NONNULL(1) bool dep_case_atom_byte(
+    const shell_scalar_pattern_atom_t *atom, unsigned char c) {
   return atom->kind == '?' ||
          (atom->kind == '['
               ? (memchr(atom->set, c, atom->set_length) != NULL) != atom->negate
@@ -27505,7 +27599,7 @@ static SHELL_NONNULL(1) bool dep_case_atom_byte(const dep_trim_atom_t *atom,
  * For inclusion require all possibilities to match; for disjointness it
  * suffices that none can match. */
 static SHELL_NONNULL(1) bool dep_case_atom_character(
-    const dep_trim_atom_t *atom, int c, bool universal) {
+    const shell_scalar_pattern_atom_t *atom, int c, bool universal) {
   if (c >= 0)
     return dep_case_atom_byte(atom, (unsigned char)c);
   if (c == DEP_CASE_ANY_CHAR)
@@ -27526,13 +27620,14 @@ static SHELL_NONNULL(1) bool dep_case_atom_character(
  * callers never allocate that same character to both ends simultaneously.
  * Long affixes may be truncated for this sufficient proof. */
 static SHELL_NONNULL(1, 7) bool dep_case_anchor_states(
-    const dep_trim_atom_t *atoms, size_t count,
+    const shell_scalar_pattern_atom_t *atoms, size_t count,
     shell_dep_scalar_literal_t affix, bool reverse, bool extra, int middle_char,
     bool *matched) {
   bool row[DEP_CASE_ATOM_CAPACITY + 1u] = {true};
   size_t cost = count + 1;
   for (size_t j = 0; j < count; ++j) {
-    const dep_trim_atom_t *atom = &atoms[reverse ? count - j - 1 : j];
+    const shell_scalar_pattern_atom_t *atom =
+        &atoms[reverse ? count - j - 1 : j];
     row[j + 1] = row[j] && atom->kind == '*';
     cost += 10u * (atom->set_length + 1u);
   }
@@ -27553,7 +27648,8 @@ static SHELL_NONNULL(1, 7) bool dep_case_anchor_states(
     row[0] = false;
     bool live = false;
     for (size_t j = 0; j < count; ++j) {
-      const dep_trim_atom_t *atom = &atoms[reverse ? count - j - 1 : j];
+      const shell_scalar_pattern_atom_t *atom =
+          &atoms[reverse ? count - j - 1 : j];
       bool old = row[j + 1];
       row[j + 1] = atom->kind == '*'
                        ? old || row[j]
@@ -27571,11 +27667,12 @@ static SHELL_NONNULL(1, 7) bool dep_case_anchor_states(
 /* An incompatible anchored, star-free run proves disjointness regardless
  * of the arbitrary middle. A minimum length also proves some nonmatches. */
 static SHELL_NONNULL(1) bool dep_case_anchor_conflict(
-    const dep_trim_atom_t *atoms, size_t count,
+    const shell_scalar_pattern_atom_t *atoms, size_t count,
     shell_dep_scalar_literal_t affix, bool reverse, bool extra,
     int middle_char) {
   for (size_t j = 0; j < count; ++j) {
-    const dep_trim_atom_t *atom = &atoms[reverse ? count - j - 1 : j];
+    const shell_scalar_pattern_atom_t *atom =
+        &atoms[reverse ? count - j - 1 : j];
     if (atom->kind == '*' || j > affix.value_len ||
         (j == affix.value_len && !extra))
       break;
@@ -27591,73 +27688,12 @@ static SHELL_NONNULL(1) bool dep_case_anchor_conflict(
   return false;
 }
 
-/* Return distinct members borrowed from a small positive set's storage.
- * A set outside the finite domain cannot supply literal exclusions or hints. */
-static size_t dep_case_small_set(const dep_trim_atom_t *a,
-                                 const char **members) {
-  if (a->kind != '[' || a->negate || !a->set_length)
-    return 0;
-  size_t used = 0;
-  for (size_t j = 0; j < a->set_length; ++j) {
-    if (!shell_source_work_charge(used + 1u))
-      return 0;
-    size_t k = 0;
-    while (k < used && *members[k] != a->set[j])
-      ++k;
-    if (k < used)
-      continue;
-    if (used == SHELL_DEP_SCALAR_MAX_EXCLUSIONS)
-      return 0;
-    members[used++] = a->set + j;
-  }
-  return used;
-}
-
-/* A star-free pattern of literals and small positive bracket sets denotes
- * a finite set of literal strings. Enumerate only if the entire product
- * fits the exclusion domain. Negated sets and question marks do not. */
-static SHELL_NONNULL(1, 3) size_t
-    dep_case_finite_literals(const dep_trim_atom_t *atoms, size_t count,
-                             char literals[SHELL_DEP_SCALAR_MAX_EXCLUSIONS]
-                                          [SHELL_SCALAR_PATTERN_BYTES]) {
-  if (count > SHELL_SCALAR_PATTERN_BYTES)
-    return 0;
-  size_t alternatives = 1;
-  unsigned char widths[SHELL_SCALAR_PATTERN_BYTES];
-  char choices[SHELL_SCALAR_PATTERN_BYTES][SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
-  for (size_t j = 0; j < count; ++j) {
-    const dep_trim_atom_t *a = &atoms[j];
-    if (!a->kind) {
-      widths[j] = 1;
-      choices[j][0] = (char)a->literal;
-      continue;
-    }
-    const char *members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
-    size_t n = dep_case_small_set(a, members);
-    if (!n || n > SHELL_DEP_SCALAR_MAX_EXCLUSIONS / alternatives)
-      return 0;
-    widths[j] = (unsigned char)n;
-    for (size_t k = 0; k < n; ++k)
-      choices[j][k] = *members[k];
-    alternatives *= n;
-  }
-  for (size_t i = 0; i < alternatives; ++i) {
-    if (!shell_source_work_charge(count + 1u))
-      return 0;
-    size_t rank = i;
-    for (size_t j = 0; j < count; ++j) {
-      literals[i][j] = choices[j][rank % widths[j]];
-      rank /= widths[j];
-    }
-  }
-  return alternatives;
-}
-
 static bool
-dep_case_finite_pattern_disjoint(const dep_trim_atom_t *atoms, size_t count,
+dep_case_finite_pattern_disjoint(const shell_scalar_pattern_atom_t *atoms,
+                                 size_t count,
                                  const shell_test_abstract_constraint_t *c) {
   char literals[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
-  size_t n = dep_case_finite_literals(atoms, count, literals);
+  size_t n = shell_scalar_pattern_finite_literals(atoms, count, literals);
   if (!n)
     return false;
   for (size_t i = 0; i < n; ++i)
@@ -27667,7 +27703,8 @@ dep_case_finite_pattern_disjoint(const dep_trim_atom_t *atoms, size_t count,
 }
 
 static SHELL_NONNULL(1, 3) dep_case_abstract_match_t
-    dep_case_abstract_pattern(const dep_trim_atom_t *atoms, size_t count,
+    dep_case_abstract_pattern(const shell_scalar_pattern_atom_t *atoms,
+                              size_t count,
                               const shell_test_abstract_constraint_t *c) {
   if ((c->prefix.value_len &&
        !dep_for_value_is_ascii(c->prefix.value, c->prefix.value_len)) ||
@@ -27761,12 +27798,13 @@ typedef struct {
 } dep_case_machine_t;
 
 static bool dep_case_machine_add(dep_case_machine_t *m,
-                                 const dep_trim_atom_t *atoms, size_t count) {
+                                 const shell_scalar_pattern_atom_t *atoms,
+                                 size_t count) {
   if (count + 1u > DEP_CASE_MACHINE_STATES - m->count)
     return false;
   m->start |= UINT64_C(1) << m->count;
   for (size_t j = 0; j < count; ++j) {
-    const dep_trim_atom_t *a = &atoms[j];
+    const shell_scalar_pattern_atom_t *a = &atoms[j];
     uint64_t bit = UINT64_C(1) << m->count++;
     if (a->kind == '*') {
       m->stars |= bit;
@@ -27932,19 +27970,19 @@ dep_case_arm_language(const char *source, const shell_loop_span_t *arm,
     unsigned char storage[SHELL_CASE_LOCAL_BYTES];
     shell_case_pattern_t pattern;
     bool catchall, extended;
-    dep_trim_atom_t atoms[DEP_CASE_ATOM_CAPACITY];
+    shell_scalar_pattern_atom_t atoms[DEP_CASE_ATOM_CAPACITY];
     size_t count;
     if (dep_sair_case_pattern(source, cursor, end, storage, &pattern, &catchall,
                               &extended, atoms, &count) != SHELL_DEP_OK)
       return DEP_CASE_MAY_MATCH;
     if (!extended) {
       for (size_t j = 0; j < pattern.prefix_length; ++j)
-        atoms[count++] = (dep_trim_atom_t){.literal = storage[j]};
+        atoms[count++] = (shell_scalar_pattern_atom_t){.literal = storage[j]};
       if (pattern.has_star)
-        atoms[count++] = (dep_trim_atom_t){.kind = '*'};
+        atoms[count++] = (shell_scalar_pattern_atom_t){.kind = '*'};
       for (size_t j = 0; j < pattern.suffix_length; ++j)
-        atoms[count++] =
-            (dep_trim_atom_t){.literal = storage[pattern.prefix_length + j]};
+        atoms[count++] = (shell_scalar_pattern_atom_t){
+            .literal = storage[pattern.prefix_length + j]};
     }
     if (!dep_case_machine_add(&machine, atoms, count))
       return DEP_CASE_MAY_MATCH;
@@ -27985,7 +28023,7 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
       unsigned char storage[SHELL_CASE_LOCAL_BYTES];
       shell_case_pattern_t pattern;
       bool catchall, extended;
-      dep_trim_atom_t atoms[DEP_CASE_ATOM_CAPACITY];
+      shell_scalar_pattern_atom_t atoms[DEP_CASE_ATOM_CAPACITY];
       size_t atom_count;
       shell_dep_error_t status =
           dep_sair_case_pattern(source, cursor, end, storage, &pattern,
@@ -28001,11 +28039,23 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
          * to the C/UTF-8 character partition: ASCII matches consume one
          * byte in either interpretation, and stars absorb complete runs
          * of other bytes. Question marks and negated sets can consume a
-         * non-ASCII character, so their byte matcher still needs ASCII. */
-        if (dep_pattern_character_sensitive(atoms, atom_count) &&
-            !dep_for_value_is_ascii(selector->value, selector->length))
-          return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
-                                               : SHELL_DEP_EUNMODELED;
+         * non-ASCII character, so require proved one-byte units or an
+         * impossible minimum width. */
+        if (dep_pattern_character_sensitive(atoms, atom_count)) {
+          shell_scalar_character_bounds_t bounds;
+          if (!shell_scalar_character_bounds(selector->value, selector->length,
+                                             &bounds))
+            return SHELL_DEP_ETRUNC;
+          if (bounds.lower != selector->length) {
+            size_t required = 0;
+            for (size_t j = 0; j < atom_count; ++j)
+              required += atoms[j].kind != '*';
+            if (required <= selector->length)
+              return SHELL_DEP_EUNMODELED;
+            /* Even byte matching cannot consume more characters than
+             * there are bytes. The exact matcher below proves nonmatch. */
+          }
+        }
         const char *value = selector->value;
         size_t length = selector->length;
         bool full;
@@ -28026,10 +28076,11 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
         if (extended || pattern.has_star) {
           if (!extended) {
             for (size_t j = 0; j < pattern.prefix_length; ++j)
-              atoms[atom_count++] = (dep_trim_atom_t){.literal = storage[j]};
-            atoms[atom_count++] = (dep_trim_atom_t){.kind = '*'};
+              atoms[atom_count++] =
+                  (shell_scalar_pattern_atom_t){.literal = storage[j]};
+            atoms[atom_count++] = (shell_scalar_pattern_atom_t){.kind = '*'};
             for (size_t j = 0; j < pattern.suffix_length; ++j)
-              atoms[atom_count++] = (dep_trim_atom_t){
+              atoms[atom_count++] = (shell_scalar_pattern_atom_t){
                   .literal = storage[pattern.prefix_length + j]};
           }
           dep_case_abstract_match_t match = dep_case_abstract_pattern(
@@ -29529,10 +29580,10 @@ static SHELL_NONNULL(1) void dep_discover_add_literal(
 }
 
 /* An empty composition with no literal gaps needs EVERY fragment to be
- * empty. One fixed nonempty-input candidate for the selected axis suffices
- * as an optional partition hint, even if other fragments use different
- * total transforms or have infinite empty preimages. Disjoint candidates
- * on that axis mean no nonempty literal hint is needed. The resulting
+ * empty. A finite necessary input domain for the selected axis supplies
+ * optional partition hints, even if other fragments have infinite empty
+ * preimages. Intersect all retained domains to avoid unnecessary hints.
+ * Disjoint languages on that axis need no nonempty literal hint. The resulting
  * graphs must still establish totality and all reached predicates. */
 static void dep_discover_empty_transform(const dep_token_t *word,
                                          dep_discovered_values_t *discovery,
@@ -29547,6 +29598,7 @@ static void dep_discover_empty_transform(const dep_token_t *word,
   dep_empty_input_t inputs[DEP_LOOP_WORD_FRAGMENT_LIMIT];
   size_t count = 0, fragments = 0;
   shell_dep_scalar_literal_t fixed = {0};
+  const shell_test_preimages_t *finite = NULL;
   while (shell_source_next_word_fragment(word->start, word->len, &scan,
                                          &fragment)) {
     dep_loop_parameter_t p;
@@ -29566,14 +29618,27 @@ static void dep_discover_empty_transform(const dep_token_t *word,
     if (!dep_partial_empty_input(&p, &input))
       continue;
     for (size_t i = 0; i < count; ++i)
-      if (dep_partial_empty_disjoint(input, inputs[i]))
+      if (dep_partial_empty_disjoint(&input, &inputs[i]))
         return;
-    inputs[count++] = input;
-    if (!input.repeated)
+    inputs[count] = input;
+    if (input.finite.count) {
+      if (!finite || input.finite.count < finite->count)
+        finite = &inputs[count].finite;
+    } else if (!input.repeated) {
       fixed = input.literal;
+    }
+    ++count;
   }
-  if (cursor == end && scan.position == word->len && fixed.value_len)
+  if (cursor != end || scan.position != word->len)
+    return;
+  if (fixed.value_len)
     dep_discover_add_literal(discovery, fixed, false);
+  else if (finite)
+    for (size_t i = 0; i < finite->count; ++i) {
+      shell_dep_scalar_literal_t value = {finite->bytes[i], finite->lengths[i]};
+      if (dep_empty_input_common(inputs, count, value))
+        dep_discover_add_literal(discovery, value, true);
+    }
 }
 
 static void dep_discover_nullness(const shell_test_value_t *word,
@@ -29793,7 +29858,7 @@ dep_discover_values(const char *cmd, size_t length,
           unsigned char storage[SHELL_CASE_LOCAL_BYTES];
           shell_case_pattern_t pattern;
           bool catchall, extended;
-          dep_trim_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+          shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
           size_t n;
           if (dep_sair_case_pattern(cmd, cursor, end, storage, &pattern,
                                     &catchall, &extended, atoms,
@@ -29807,7 +29872,8 @@ dep_discover_values(const char *cmd, size_t length,
                * Members are decoded data, not standalone shell words. */
               char values[SHELL_DEP_SCALAR_MAX_EXCLUSIONS]
                          [SHELL_SCALAR_PATTERN_BYTES];
-              size_t members = dep_case_finite_literals(atoms, n, values);
+              size_t members =
+                  shell_scalar_pattern_finite_literals(atoms, n, values);
               for (size_t j = 0; j < members; ++j)
                 dep_discover_equality_bytes(&selector, cmd + cursor,
                                             end - cursor, values[j], n,
