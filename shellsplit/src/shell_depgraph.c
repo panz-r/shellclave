@@ -20556,35 +20556,39 @@ typedef struct {
 
 /* Lexically distinct words and derived bindings can borrow the same full
  * immutable value. The field-admission proof belongs to its bytes. */
-static SHELL_NONNULL(2) bool dep_for_binding_is_inert(
-    dep_scalar_bounds_cache_t *cache, const shell_dep_for_binding_t *binding) {
-  const shell_dep_word_value_t *word = &binding->word;
-  if (word->loop_path_known)
-    return word->loop_plain;
-  bool retain = cache && word->first_length >= 64u;
+static SHELL_NONNULL(2) bool dep_for_span_is_inert(
+    dep_scalar_bounds_cache_t *cache, const char *value, size_t length) {
+  bool retain = cache && length >= 64u;
   if (retain)
     for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
       if (!shell_source_work_charge(1))
         return false;
-      if (cache->inert[j].value == word->first &&
-          cache->inert[j].length == word->first_length)
+      if (cache->inert[j].value == value && cache->inert[j].length == length)
         return cache->inert[j].inert;
     }
-  bool inert = dep_for_field_bytes_are_inert(word->first, word->first_length);
+  bool inert = dep_for_field_bytes_are_inert(value, length);
   if (retain && !shell_source_work_exhausted()) {
     size_t j = cache->inert_next;
-    cache->inert[j].value = word->first;
-    cache->inert[j].length = word->first_length;
+    cache->inert[j].value = value;
+    cache->inert[j].length = length;
     cache->inert[j].inert = inert;
     if (inert)
       cache->inert[j].bounds =
-          (shell_scalar_character_bounds_t){.lower = word->first_length,
-                                            .prefix = word->first_length,
-                                            .suffix = word->first_length,
+          (shell_scalar_character_bounds_t){.lower = length,
+                                            .prefix = length,
+                                            .suffix = length,
                                             .utf8_valid = true};
     cache->inert_next = (j + 1u) % DEP_SCALAR_BOUNDS_CACHE_SIZE;
   }
   return inert;
+}
+
+static SHELL_NONNULL(2) bool dep_for_binding_is_inert(
+    dep_scalar_bounds_cache_t *cache, const shell_dep_for_binding_t *binding) {
+  const shell_dep_word_value_t *word = &binding->word;
+  return word->loop_path_known
+             ? word->loop_plain
+             : dep_for_span_is_inert(cache, word->first, word->first_length);
 }
 
 /* A cached census can also avoid an otherwise linear anchored slice probe. */
@@ -20607,6 +20611,64 @@ static SHELL_NONNULL(2) const shell_scalar_character_bounds_t
   return NULL;
 }
 
+/* An ASCII run established for a containing immutable span is also a
+ * proof about every contained subspan. Use integer address differences,
+ * without forming out-of-bounds pointers or adding potentially overflowing
+ * addresses. A malformed one-byte census is not an ASCII proof. */
+static bool dep_ascii_contains(const char *base, size_t size, const char *value,
+                               size_t length) {
+  uintptr_t a = (uintptr_t)base, b = (uintptr_t)value;
+  return base && b >= a && b - a <= size && length <= size - (b - a);
+}
+
+static bool dep_for_ascii_subspan(dep_scalar_bounds_cache_t *cache,
+                                  const char *value, size_t length) {
+  if (!cache)
+    return false;
+  for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
+    if (!shell_source_work_charge(1))
+      return false;
+    const dep_scalar_bounds_entry_t *e = &cache->entries[j];
+    if ((e->bounds.utf8_valid && e->bounds.lower == e->length &&
+         dep_ascii_contains(e->value, e->length, value, length)) ||
+        (cache->inert[j].inert &&
+         dep_ascii_contains(cache->inert[j].value, cache->inert[j].length,
+                            value, length)))
+      return true;
+  }
+  return false;
+}
+
+/* Reuse the disjoint ASCII prefix and suffix established by anchored
+ * substring probes. Only the unknown middle needs a character census. */
+static bool dep_for_census_with_anchors(dep_scalar_bounds_cache_t *cache,
+                                        const char *value, size_t length,
+                                        shell_scalar_character_bounds_t *out) {
+  size_t prefix = 0, suffix = 0;
+  if (cache)
+    for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
+      if (!shell_source_work_charge(1))
+        return false;
+      if (cache->anchors[j].value == value &&
+          cache->anchors[j].length == length) {
+        prefix = cache->anchors[j].prefix;
+        suffix = cache->anchors[j].suffix;
+        if (suffix > length - prefix)
+          suffix = length - prefix;
+        break;
+      }
+    }
+  size_t middle = length - prefix - suffix;
+  if (!shell_scalar_character_bounds(value + prefix, middle, out))
+    return false;
+  out->lower += prefix + suffix;
+  out->prefix = out->prefix == middle ? length : prefix + out->prefix;
+  out->suffix = out->suffix == middle ? length : suffix + out->suffix;
+  /* A complete census can establish one-byte units in malformed input,
+   * but do not claim that a prefix/suffix crosses an unknown middle. */
+  return true;
+}
+
 /* Keys are immutable entry/binding spans, not mutable variable records or
  * plan-local projections. Cache only successful complete censuses. */
 static SHELL_NONNULL(2, 4) bool dep_for_character_bounds_impl(
@@ -20622,10 +20684,21 @@ static SHELL_NONNULL(2, 4) bool dep_for_character_bounds_impl(
   }
   if (shell_source_work_exhausted())
     return false;
-  if (case_census)
-    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_CHARACTER_BOUNDS);
-  if (!shell_scalar_character_bounds(value, length, bounds))
-    return false;
+  if (length >= 64u && dep_for_ascii_subspan(cache, value, length)) {
+    *bounds = (shell_scalar_character_bounds_t){.lower = length,
+                                                .prefix = length,
+                                                .suffix = length,
+                                                .utf8_valid = true};
+  } else {
+    if (shell_source_work_exhausted())
+      return false;
+    if (case_census)
+      DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_CHARACTER_BOUNDS);
+    if (length >= 256u
+            ? !dep_for_census_with_anchors(cache, value, length, bounds)
+            : !shell_scalar_character_bounds(value, length, bounds))
+      return false;
+  }
   if (cache) {
     cache->entries[cache->next] =
         (dep_scalar_bounds_entry_t){value, length, *bounds};
@@ -22169,8 +22242,9 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
           (replacement   ? dep_for_replacement_field_is_inert(plan, selected,
                                                               selected_length)
            : inert_known ? inert
-           : selected ? dep_for_field_bytes_are_inert(selected, selected_length)
-                      : !selected_length);
+           : selected    ? dep_for_span_is_inert(variables->character_bounds,
+                                                 selected, selected_length)
+                         : !selected_length);
       if (!field_inert)
         return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                              : SHELL_DEP_EPARSE;

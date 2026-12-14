@@ -23049,6 +23049,132 @@ TEST(planned_argument_upgrades_without_transform_replay) {
   pass_count++;
 }
 
+TEST(character_census_reuses_partial_ascii_anchors) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[230000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "case \"${KEEP:220000}\" in *) :;; esac; case "
+                        "\"${#KEEP}\" in *) :;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 5 && shell_dep_graph_validate(&graph).valid);
+  size_t seen = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+      continue;
+    if (!seen)
+      ASSERT(op->value == value + 220000 && op->value_len == 10000);
+    else
+      ASSERT_STRN_EQ(op->value, op->value_len, "230000");
+    ++seen;
+  }
+  ASSERT(seen == 2);
+  /* Joining disjoint ASCII anchors around a UTF-8 middle must retain both
+   * possible lengths, not pretend the unexamined middle is ASCII. */
+  fact.value_len = 512;
+  value[255] = (char)0xc3;
+  value[256] = (char)0xa9;
+  const char mixed[] =
+      "case \"${KEEP:200:-200}\" in *) :;; esac; "
+      "case \"${#KEEP}\" in 511|512) cat p/yes;; *) cat p/no;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             mixed, sizeof(mixed) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
+TEST(character_census_reuses_contained_ascii_span) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[260000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "case \"${#KEEP}\" in *) :;; esac; for x in "
+                        "\"${KEEP:1}\"; do case \"${#x}\" in *) :;; esac; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 5 && graph.scalar_assignment_count == 1 &&
+         graph.scalar_assignments[0].value == value + 1 &&
+         graph.scalar_assignments[0].value_len == sizeof(value) - 1 &&
+         shell_dep_graph_validate(&graph).valid);
+  size_t seen = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+      continue;
+    if (!seen)
+      ASSERT_STRN_EQ(op->value, op->value_len, "260000");
+    else if (seen == 1)
+      ASSERT(op->value == value + 1 && op->value_len == sizeof(value) - 1);
+    else
+      ASSERT_STRN_EQ(op->value, op->value_len, "259999");
+    ++seen;
+  }
+  ASSERT(seen == 3);
+  /* A containing multibyte span is not a complete ASCII proof. */
+  fact.value_len = 512;
+  value[300] = (char)0xc3;
+  value[301] = (char)0xa9;
+  const char mixed[] =
+      "case \"${#KEEP}\" in *) :;; esac; for x in \"${KEEP:1}\"; do "
+      "case \"${#x}\" in 510|511) cat p/yes;; *) cat p/no;; esac; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             mixed, sizeof(mixed) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
+TEST(transformed_scalar_span_inert_reuse) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[240000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "for x in ${KEEP:1}; do :; done; for y in ${KEEP:1:239999}; do :; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.scalar_assignment_count == 2 && graph.node_count == 5 &&
+         shell_dep_graph_validate(&graph).valid);
+  for (size_t j = 0; j < 2; ++j)
+    ASSERT(graph.scalar_assignments[j].value == value + 1 &&
+           graph.scalar_assignments[j].value_len == sizeof(value) - 1);
+  /* Equal addresses are not sufficient: the longer slice includes a
+   * non-inert byte. Preserve field cardinality rejection. */
+  fact.value_len = 102;
+  value[101] = ' ';
+  const char invalid[] =
+      "for x in ${KEEP:1:100}; do :; done; for y in ${KEEP:1:101}; do :; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             invalid, sizeof(invalid) - 1, "/tmp", &limits, &fact, 1, &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(case_selector_spelling_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26148,6 +26274,9 @@ int main(int argc, char **argv) {
 
   RUN(equal_distinct_guard_spans_reuse);
   RUN(planned_argument_upgrades_without_transform_replay);
+  RUN(character_census_reuses_partial_ascii_anchors);
+  RUN(character_census_reuses_contained_ascii_span);
+  RUN(transformed_scalar_span_inert_reuse);
   RUN(case_selector_spelling_reuse);
   RUN(case_match_proofs_across_owners);
   RUN(guard_numeric_span_reuse);
