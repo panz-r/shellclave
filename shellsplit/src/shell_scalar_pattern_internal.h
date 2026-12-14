@@ -238,15 +238,15 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
     const shell_scalar_pattern_atom_t *atoms, size_t count, bool prefix,
     bool longest, bool utf8, const char **value, size_t *length,
     bool *full_match) {
-  /* A star next to a positive ASCII set needs only a boundary match
-   * or a search for a member. For a trailing set, longest removal finds
-   * the last member, whereas shortest removal finds the first. */
+  /* A star next to a bracket set needs only a boundary match or a search
+   * for a matching character. Negated sets also match non-ASCII units;
+   * walk complete units in UTF-8 mode, including when searching backwards.
+   * Longest removal finds the farthest match, shortest finds the nearest. */
   if (count == 2u && *length >= 256u) {
     const shell_scalar_pattern_atom_t *first = &atoms[prefix ? 0 : 1];
     const shell_scalar_pattern_atom_t *last = &atoms[prefix ? 1 : 0];
     const shell_scalar_pattern_atom_t *set = first->kind == '*' ? last : first;
-    if ((first->kind == '*' || last->kind == '*') && set->kind == '[' &&
-        !set->negate) {
+    if ((first->kind == '*' || last->kind == '*') && set->kind == '[') {
       bool members[128] = {0};
       if (!shell_source_work_charge(128u + set->set_length))
         return false;
@@ -254,17 +254,31 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
         members[(unsigned char)set->set[j]] = true;
       size_t matched = 0;
       bool anchored = first->kind != '*';
-      size_t extent = anchored ? 1u : *length;
-      for (size_t n = 0; n < extent; ++n) {
-        if (!shell_source_work_charge(1))
+      bool farthest = longest && !anchored;
+      bool forward = prefix != farthest;
+      for (size_t n = 0; n < *length;) {
+        size_t at = forward ? n : *length - n - 1u, width = 1u;
+        if (utf8) {
+          if (forward)
+            width = shell_scalar_utf8_width(*value + at, *length - at);
+          else
+            while (((unsigned char)(*value)[at] & 0xc0u) == 0x80u) {
+              --at;
+              ++width;
+            }
+        }
+        if (!shell_source_work_charge(width))
           return false;
-        size_t pos = longest && !anchored ? *length - n - 1u : n;
-        unsigned char c =
-            (unsigned char)(*value)[prefix ? pos : *length - pos - 1u];
-        if (c < 128u && members[c]) {
-          matched = anchored && longest ? *length : pos + 1u;
+        unsigned char c = (unsigned char)(*value)[at];
+        if ((c < 128u && members[c]) != set->negate) {
+          matched = anchored && longest ? *length
+                    : farthest          ? *length - n
+                                        : n + width;
           break;
         }
+        if (anchored)
+          break;
+        n += width;
       }
       if (full_match)
         *full_match = matched == *length;
