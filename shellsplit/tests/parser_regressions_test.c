@@ -2390,6 +2390,26 @@ static bool literal_empty_timed_background(void) {
   return true;
 }
 
+static bool literal_background_document_spacing(void) {
+  CHECK(literal_delimiter_equals("$(cat <<X &\nx\nX\n)",
+                                 "$(cat <<X &\nx\nX\n )", false));
+  CHECK(literal_delimiter_equals("$(cat <<X & :\nx\nX\n)",
+                                 "$(cat <<X &\nx\nX\n  :)", false));
+  CHECK(literal_delimiter_equals("$(cat <<X &\nx\nX\n:)",
+                                 "$(cat <<X &\nx\nX\n  :)", false));
+  CHECK(literal_delimiter_equals("$({ cat <<X & }\nx\nX\n)",
+                                 "$({ cat <<X &\nx\nX\n ; })", false));
+  CHECK(literal_delimiter_equals("$( (cat <<X &\nx\nX\n) )",
+                                 "$( ( cat <<X &\nx\nX\n  ))", false));
+  CHECK(literal_delimiter_equals("$(cat <<X | :\nx\nX\n)",
+                                 "$(cat <<X |\nx\nX\n  :)", false));
+  CHECK(literal_delimiter_equals("$(cat <<X; :\nx\nX\n)",
+                                 "$(cat <<X\nx\nX\n :)", false));
+  CHECK(literal_delimiter_equals("$(cat <<X && :\nx\nX\n)",
+                                 "$(cat <<X && \nx\nX\n :)", false));
+  return true;
+}
+
 static bool literal_group_pending_heredoc_queue(void) {
   CHECK(literal_delimiter_equals("$({ a <<Q; }\npayload\nQ\n)",
                                  "$({ a <<Q\npayload\nQ\n })", false));
@@ -17270,6 +17290,8 @@ int main(void) {
        heredoc_cache_full_declaration_key},
       {"literal heredoc tab after escape", literal_heredoc_tab_after_escape},
       {"literal empty timed background", literal_empty_timed_background},
+      {"literal background document spacing",
+       literal_background_document_spacing},
       {"literal group pending heredoc queue",
        literal_group_pending_heredoc_queue},
       {"array cache negative depth", array_cache_negative_depth},
