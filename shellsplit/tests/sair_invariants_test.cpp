@@ -13347,7 +13347,27 @@ bool loop_conditioned_partitions() {
           item.graph.entry_scalar_count != slot + 1 ||
           !shell_dep_graph_validate(&item.graph).valid)
         return fail("round 17 loop-conditioned validation", f.source);
+      // Loop-derived values are temporary during discovery. Every nonempty
+      // retained split/exclusion must borrow the original source or this
+      // graph's own arena, not the discovery stack or another case's arena.
+      auto owns = [&](const char *bytes, size_t length) {
+        auto inside = [&](const void *base, size_t size) {
+          auto p = reinterpret_cast<uintptr_t>(bytes);
+          auto start = reinterpret_cast<uintptr_t>(base);
+          return p >= start && p - start <= size &&
+                 length <= size - (p - start);
+        };
+        return !length || inside(f.source.data(), f.source.size()) ||
+               inside(limits[i].workspace, limits[i].workspace_size);
+      };
       const auto &fact = item.facts[slot];
+      if (!owns(fact.value, fact.value_len))
+        return fail("round 17 hint lifetime", f.source);
+      for (size_t j = 0; j < fact.additional_exclusion_count; ++j) {
+        const auto &e = fact.additional_exclusions[j];
+        if (!owns(e.value, e.value_len))
+          return fail("round 17 exclusion lifetime", f.source);
+      }
       if (i >= 2 && i + 1 < count)
         hints.emplace_back(fact.value, fact.value_len);
     }
@@ -13386,6 +13406,59 @@ bool loop_conditioned_partitions() {
     residual = saved;
     if (stale || !shell_dep_graph_validate(&cases[count - 1].graph).valid)
       return fail("round 17 stale exclusion", f.source);
+  }
+  // Discovery cannot make an unbound list word safe, invent a value for
+  // an unknown comparator, or truncate five necessary exact alternatives.
+  for (const auto &source : std::vector<std::string>{
+           "for y in a b c d e; do " + equal + "; done",
+           "for y in \"$z\"; do " + equal + "; done",
+           "for y in a; do " + equal + "; done; " +
+               guard(R"SAIR(test "${x-}" = "$z")SAIR"),
+           "for y in; do :; done; " + equal,
+           "for y in a; do " +
+               guard(R"SAIR(test "${x-}" = "${z:?required}")SAIR") +
+               "; done"}) {
+    if (partition(source, nullptr) == SHELL_DEP_OK || count)
+      return fail("round 17 incomplete partition", source);
+    for (const auto &item : cases)
+      if (item.graph.node_count || item.graph.edge_count ||
+          item.graph.sair_operations || item.graph.scalar_assignments ||
+          item.graph.entry_scalars || item.facts[0].name)
+        return fail("round 17 partial publication", source);
+  }
+  // A requested peer axis can itself be overwritten by the loop. Its
+  // original absent, empty and nonempty categories remain covered, even
+  // though the reached comparison uses the loop's exact value.
+  {
+    constexpr size_t pair_capacity = SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS;
+    arena pair_arenas[pair_capacity];
+    shell_dep_limits_t pair_limits[pair_capacity];
+    for (size_t i = 0; i < pair_capacity; ++i)
+      if (!pair_arenas[i].limits(8192, pair_limits[i]))
+        return false;
+    std::vector<shell_dep_entry_partition_t> pairs(pair_capacity);
+    const shell_dep_entry_partition_key_t keys[] = {{"x", 1}, {"y", 1}};
+    const std::string source = "for y in a; do " + equal + "; done";
+    count = 99;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition_pair(
+            source.data(), source.size(), "/workspace", pair_limits, nullptr, 0,
+            keys, pairs.data(), &count) != SHELL_DEP_OK ||
+        count != 12)
+      return fail("round 17 overwritten peer partition", source);
+    for (size_t i = 0; i < count; ++i) {
+      std::vector<std::string> actual;
+      const auto &item = pairs[i];
+      const auto &peer = item.facts[1];
+      bool peer_ok = i % 3 == 0
+                         ? peer.kind == SHELL_DEP_SCALAR_EXACT && !peer.value
+                     : i % 3 == 1 ? peer.kind == SHELL_DEP_SCALAR_EXACT &&
+                                        peer.value && !peer.value_len
+                                  : peer.kind == SHELL_DEP_SCALAR_NONEMPTY;
+      if (!peer_ok || item.graph.entry_scalars != item.facts ||
+          !trace(item.graph, actual) ||
+          actual != std::vector<std::string>{i / 3 == 2 ? "p/yes" : "p/no"})
+        return fail("round 17 overwritten peer trace", source);
+    }
   }
   return true;
 }
