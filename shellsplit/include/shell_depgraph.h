@@ -1830,6 +1830,9 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * The bounded single-parameter decoded proof
  * retains complete affixes of at most 32 bytes each; a projected category
  * proof can instead retain bounded anchors and a minimum byte length.
+ * Nonempty literal insertions at an empty anchored replacement pattern
+ * contribute a known prefix or suffix, preserving the underlying present
+ * scalar as an unknown middle rather than substituting a concrete value.
  * Unknown command-argument contributions in the decoded proof must be
  * double quoted; case selectors may use unquoted scalar contributions.
  * Every fragment must still establish totality and one field, and a
@@ -1953,7 +1956,10 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * nondeleting global literal replacement, bounded output
  * preimages (including non-ASCII bytes) can be excluded using the input
  * scalar facts. Global inversion rechecks nonoverlapping match order and
- * has a 4096-visit cap.
+ * has a 4096-visit cap. An empty anchored replacement has at most one
+ * preimage, obtained by stripping the inserted edge; there is no
+ * unchanged-target alternative. Non-ASCII literal matching patterns
+ * remain excluded from these abstract inverse proofs.
  * A global one-byte deletion can exclude outputs containing that byte.
  * A longest trim of ASCII literals, stars and explicit positive ASCII
  * sets may invert a nonempty output when its fixed free-end portion could

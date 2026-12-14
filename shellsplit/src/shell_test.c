@@ -854,8 +854,23 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
     }
     return !shell_source_work_exhausted();
   }
-  if (!pattern)
-    return false;
+  if (!pattern) {
+    if (inverse->mode != SHELL_TEST_INVERSE_PREFIX &&
+        inverse->mode != SHELL_TEST_INVERSE_SUFFIX)
+      return false;
+    /* Empty anchored replacement always inserts, even on empty input.
+     * There is at most one preimage; no-match identity is impossible. */
+    if (replacement > length)
+      return true;
+    bool prefix = inverse->mode == SHELL_TEST_INVERSE_PREFIX;
+    size_t at = prefix ? 0 : length - replacement;
+    if (replacement &&
+        memcmp(target + at, inverse->replacement.value, replacement))
+      return true;
+    return test_preimage_add(out, target + (prefix ? replacement : 0),
+                             length - replacement) &&
+           !shell_source_work_exhausted();
+  }
   if (test_literal_equal(inverse->pattern, inverse->replacement))
     return test_preimage_add(out, target, length) &&
            !shell_source_work_exhausted();
