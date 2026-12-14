@@ -23103,6 +23103,40 @@ TEST(published_span_validation_cache_collisions) {
   pass_count++;
 }
 
+TEST(identical_argument_spelling_across_sites) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[300000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "for x in \"${KEEP/z/b}\"; do :; done; for y in \"${KEEP/z/b}\"; do :; "
+      "done; for z in \"${KEEP/z/b}\"; do :; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 6 && graph.scalar_assignment_count == 3 &&
+         shell_dep_graph_validate(&graph).valid);
+  for (uint32_t j = 0; j < graph.scalar_assignment_count; ++j)
+    ASSERT(graph.scalar_assignments[j].value == value &&
+           graph.scalar_assignments[j].value_len == sizeof(value));
+  /* Same spelling after reassignment must not reuse a stale proof. */
+  const char changing[] =
+      "for x in p/a; do :; done; for y in \"${x/a/b}\"; do cat \"$y\"; done; "
+      "for x in p/c; do :; done; for z in \"${x/a/b}\"; do cat \"$z\"; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             changing, sizeof(changing) - 1, "/tmp", &limits, NULL, 0,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_resolved_file_value(&graph, "p/b") >= 0 &&
+         find_resolved_file_value(&graph, "p/c") >= 0);
+  pass_count++;
+}
+
 TEST(validation_proof_cache_colliding_sites) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25681,6 +25715,7 @@ int main(int argc, char **argv) {
   RUN(inert_scan_supplies_character_bounds);
   RUN(entry_span_inventory_no_eviction);
   RUN(published_span_validation_cache_collisions);
+  RUN(identical_argument_spelling_across_sites);
   RUN(validation_proof_cache_colliding_sites);
   RUN(recent_argument_cache_colliding_sites);
   RUN(materialized_iteration_snapshots_defer_framing);
