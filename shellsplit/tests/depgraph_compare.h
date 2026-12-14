@@ -214,11 +214,21 @@ static inline SHELL_NONNULL(1, 2) bool shellsplit_test_graph_equal(
     const shell_dep_entry_scalar_t *y = &b->entry_scalars[i];
     if (x->kind != y->kind || x->name_len != y->name_len ||
         x->value_len != y->value_len ||
+        x->additional_exclusion_count != y->additional_exclusion_count ||
         (x->value != NULL) != (y->value != NULL) ||
         memcmp(x->name, y->name, x->name_len) ||
         (x->value && memcmp(x->value, y->value, x->value_len))) {
       fprintf(stderr, "graph entry scalar %u differs\n", i);
       return false;
+    }
+    for (uint32_t j = 0; j < x->additional_exclusion_count; ++j) {
+      const shell_dep_scalar_literal_t *left = &x->additional_exclusions[j];
+      const shell_dep_scalar_literal_t *right = &y->additional_exclusions[j];
+      if (left->value_len != right->value_len ||
+          memcmp(left->value, right->value, left->value_len)) {
+        fprintf(stderr, "graph entry scalar %u exclusion %u differs\n", i, j);
+        return false;
+      }
     }
   }
   for (uint32_t i = 0; i < a->scalar_assignment_count; ++i) {
