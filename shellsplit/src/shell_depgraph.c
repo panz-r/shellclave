@@ -21382,10 +21382,13 @@ static SHELL_NONNULL(1, 3) bool dep_case_pattern_anchor_disjoint(
     unsigned char byte = (unsigned char)value[prefix ? j : length - j - 1];
     if (!shell_source_work_charge(a->set_length + 1u))
       return false;
-    if (byte >= 128)
-      break;
+    /* At the first non-ASCII byte, an ASCII literal or positive set
+     * cannot match the next character in either locale. If the atom can
+     * match, the subsequent byte alignment is no longer established. */
     if (!shell_scalar_pattern_atom_matches(a, byte))
       return true;
+    if (byte >= 128)
+      break;
   }
   return false;
 }

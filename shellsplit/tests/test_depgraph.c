@@ -23129,6 +23129,44 @@ TEST(longest_final_literal_run_reverse_search) {
   pass_count++;
 }
 
+TEST(nonascii_anchored_ascii_mismatch) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[200000];
+  memset(value, 'a', sizeof(value));
+  value[0] = value[sizeof(value) - 2] = (char)0xc3;
+  value[1] = value[sizeof(value) - 1] = (char)0xa9;
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char *sources[] = {
+      "case \"$KEEP\" in [a]?*) cat p/no;; *) cat p/yes;; esac",
+      "case \"$KEEP\" in *?[a]) cat p/no;; *) cat p/yes;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < 2; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(graph.node_count == 5 && shell_dep_graph_validate(&graph).valid &&
+           find_file_doc(&graph, "p/yes") >= 0 &&
+           find_file_doc(&graph, "p/no") < 0);
+  }
+  /* A non-ASCII character can match a negated ASCII set. */
+  fact.value = "\xc3\xa9"
+               "a";
+  fact.value_len = 3;
+  const char negated[] =
+      "case \"$KEEP\" in [!a]?*) cat p/yes;; *) cat p/no;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             negated, sizeof(negated) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
 TEST(recursive_guard_equal_span_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26830,6 +26868,7 @@ int main(int argc, char **argv) {
   RUN(first_and_global_replacement_proofs);
   RUN(substring_anchor_reuses_containing_ascii_proof);
   RUN(longest_final_literal_run_reverse_search);
+  RUN(nonascii_anchored_ascii_mismatch);
   RUN(recursive_guard_equal_span_reuse);
   RUN(inert_containing_span_admission);
   RUN(opposite_ascii_anchors_share_overlap);
