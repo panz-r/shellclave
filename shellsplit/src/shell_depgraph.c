@@ -19805,8 +19805,56 @@ static inline bool dep_for_unquoted_byte_is_inert(unsigned char byte) {
          byte == '/';
 }
 
-static SHELL_NONNULL(1) bool dep_for_bytes_are_inert_unquoted(const char *text,
-                                                              size_t len) {
+/* The additional punctuation cannot split or glob a field under default IFS.
+ * Do not use this broader alphabet to parse parameter-operator operands. */
+static inline bool dep_for_field_byte_is_inert(unsigned char byte) {
+  return dep_for_unquoted_byte_is_inert(byte) || byte == ':' || byte == '+' ||
+         byte == ',' || byte == '%' || byte == '@' || byte == '^';
+}
+
+/* Expansion results are not lexed again. Under default IFS only space,
+ * tab and newline split fields. With extended globbing disabled and no
+ * unprotected *, ? or opening [, a
+ * backslash or closing ] produced by expansion cannot initiate globbing.
+ * Other non-NUL bytes, including controls and high bytes, remain data in
+ * the admitted C/POSIX and UTF-8 locales. */
+static inline bool dep_for_expanded_byte_is_inert(unsigned char byte) {
+  return byte != 0 && !strchr(" \t\n*?[", byte);
+}
+
+/* These bytes are ordinary literal data within an admitted argument word.
+ * A tilde additionally requires the whole-word proof below. An unprotected
+ * opening [ is still excluded outside case, so ] cannot introduce a glob.
+ * Do not change the separate stable-command spelling proof. */
+static inline bool
+dep_for_composition_literal_byte_is_inert(unsigned char byte) {
+  return dep_for_field_byte_is_inert(byte) || (byte && strchr("=!#]~", byte));
+}
+
+static inline bool dep_for_case_literal_byte_is_inert(unsigned char byte) {
+  return dep_for_composition_literal_byte_is_inert(byte) ||
+         (byte && strchr("*?[]{}~", byte));
+}
+
+/* Tilde expansion depends on source position, unlike expansion-produced
+ * data. Argument, for-list and case words share the assignment-shaped tilde
+ * rules. Use the case scanner's tilde-only view so other expansion syntax
+ * cannot terminate the scan early; ordinary glob/brace admission is still
+ * checked independently by the composition planner. */
+static SHELL_NONNULL(1) bool dep_for_word_tilde_is_inert(
+    const dep_token_t *word) {
+  if (!shell_source_work_charge(word->len))
+    return false;
+  if (!memchr(word->start, '~', word->len))
+    return true;
+  return !shell_source_word_expansion_scan(
+              word->start, word->len, SHELL_SOURCE_WORD_CASE, false, true, true)
+              .leading_tilde &&
+         !shell_source_work_exhausted() && !shell_source_structural_exhausted();
+}
+
+static SHELL_NONNULL(1) bool dep_for_field_bytes_are_inert(const char *text,
+                                                           size_t len) {
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOOP_INERT_SCAN);
   /* Charge inspected bytes, not the unvisited suffix after rejection.
    * Bound work between charges while avoiding a call for every byte. */
@@ -19816,7 +19864,7 @@ static SHELL_NONNULL(1) bool dep_for_bytes_are_inert_unquoted(const char *text,
     size_t end = len - at < 64 ? len : at + 64;
     while (at < end) {
       unsigned char byte = (unsigned char)text[at++];
-      if (!dep_for_unquoted_byte_is_inert(byte)) {
+      if (!dep_for_expanded_byte_is_inert(byte)) {
         (void)shell_source_work_charge(at - start);
         return false;
       }
@@ -19824,6 +19872,16 @@ static SHELL_NONNULL(1) bool dep_for_bytes_are_inert_unquoted(const char *text,
     if (!shell_source_work_charge(at - start))
       return false;
   }
+  return true;
+}
+
+static SHELL_NONNULL(1) bool dep_for_bytes_are_inert_unquoted(const char *text,
+                                                              size_t len) {
+  if (!shell_source_work_charge(len))
+    return false;
+  for (size_t i = 0; i < len; ++i)
+    if (!dep_for_unquoted_byte_is_inert((unsigned char)text[i]))
+      return false;
   return true;
 }
 
@@ -19863,7 +19921,7 @@ static SHELL_NONNULL(1) bool dep_for_measure_display(
     word->display_length += shell_expand_display_byte_plain(byte) ? 1 : 4;
     path |= byte == '/' || byte == '.';
     nul_free &= byte != 0;
-    inert &= dep_for_unquoted_byte_is_inert(byte);
+    inert &= dep_for_expanded_byte_is_inert(byte);
   }
   word->loop_path_known = true;
   word->loop_path = path && nul_free;
@@ -20464,6 +20522,7 @@ typedef struct {
   dep_loop_replacement_plan_t replacements[DEP_LOOP_WORD_FRAGMENT_LIMIT];
   size_t match_offsets[DEP_LOOP_WORD_MATCH_LIMIT];
   size_t match_count, count, payload;
+  bool case_word;
 } dep_loop_composition_t;
 
 typedef void (*dep_loop_emit_bytes_t)(const char *, size_t, void *);
@@ -20472,14 +20531,16 @@ typedef void (*dep_loop_emit_bytes_t)(const char *, size_t, void *);
  * the same literal projection, including protected empty fragments. */
 static SHELL_NONNULL(1, 4, 5, 6) bool dep_for_decode_composition_literals(
     const char *word, size_t start, size_t end, char *quote, bool *quoted_word,
-    size_t *length, dep_loop_emit_bytes_t emit, void *context) {
+    size_t *length, dep_loop_emit_bytes_t emit, void *context, bool case_word) {
   while (start < end) {
     unsigned char byte;
     bool protected_byte;
     char prior = *quote;
     if (shell_word_literal_step(word, end, &start, quote, &byte,
                                 &protected_byte)) {
-      if (!protected_byte && !dep_for_unquoted_byte_is_inert(byte))
+      if (!protected_byte && byte < 0x80 &&
+          !dep_for_composition_literal_byte_is_inert(byte) &&
+          !(case_word && dep_for_case_literal_byte_is_inert(byte)))
         return false;
       if (*length == SIZE_MAX)
         return false;
@@ -21346,9 +21407,13 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
         const dep_token_t *word, const dep_loop_variable_view_t *variables,
         bool default_ifs, bool case_word, dep_loop_composition_t *plan,
         dep_word_mode_t mode) {
-  *plan = (dep_loop_composition_t){0};
+  *plan = (dep_loop_composition_t){.case_word = case_word};
   if (!shell_source_work_charge(word->len))
     return SHELL_DEP_ETRUNC;
+  if (!dep_for_word_tilde_is_inert(word))
+    return shell_source_work_exhausted() || shell_source_structural_exhausted()
+               ? SHELL_DEP_ETRUNC
+               : SHELL_DEP_EPARSE;
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t parameter;
   size_t cursor = 0;
@@ -21359,7 +21424,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     if ((parameter.quote && parameter.quote != '"') ||
         !dep_for_decode_composition_literals(
             word->start, cursor, parameter.start, &quote, &quoted_word,
-            &plan->payload, NULL, NULL) ||
+            &plan->payload, NULL, NULL, case_word) ||
         quote != parameter.quote)
       return SHELL_DEP_EPARSE;
     if (plan->count == DEP_LOOP_WORD_FRAGMENT_LIMIT)
@@ -21467,7 +21532,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     }
     if (!case_word && !quote &&
         (!default_ifs || !(inert_known ? inert
-                                       : dep_for_bytes_are_inert_unquoted(
+                                       : dep_for_field_bytes_are_inert(
                                              selected, selected_length))))
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EPARSE;
@@ -21489,7 +21554,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   if (!plan->count || scan.position != word->len ||
       !dep_for_decode_composition_literals(word->start, cursor, word->len,
                                            &quote, &quoted_word, &plan->payload,
-                                           NULL, NULL) ||
+                                           NULL, NULL, case_word) ||
       quote || (!case_word && !quoted_word && !plan->payload))
     return SHELL_DEP_EPARSE;
   return SHELL_DEP_OK;
@@ -21528,7 +21593,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_for_emit_composed_field(
     const shell_word_fragment_view_t *fragment = &plan->fragments[i];
     (void)dep_for_decode_composition_literals(
         word->start, cursor, fragment->start, &quote, &quoted_word, &length,
-        emit, context);
+        emit, context, plan->case_word);
     const dep_loop_replacement_plan_t *r = &plan->replacements[i];
     size_t consumed = 0;
     for (size_t j = 0; j < r->count; ++j) {
@@ -21542,7 +21607,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_for_emit_composed_field(
   }
   (void)dep_for_decode_composition_literals(word->start, cursor, word->len,
                                             &quote, &quoted_word, &length, emit,
-                                            context);
+                                            context, plan->case_word);
 }
 
 static SHELL_NONNULL(1, 3) void dep_for_copy_composed_field_bytes(
@@ -22065,8 +22130,8 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     if (!quoted &&
         !(binding->word.loop_path_known
               ? binding->word.loop_plain
-              : dep_for_bytes_are_inert_unquoted(binding->word.first,
-                                                 binding->word.first_length)))
+              : dep_for_field_bytes_are_inert(binding->word.first,
+                                              binding->word.first_length)))
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EPARSE;
     *value = &binding->word;
@@ -22107,8 +22172,8 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     }
   }
   if (!quoted && !binding->word.loop_path_known &&
-      !dep_for_bytes_are_inert_unquoted(binding->word.first,
-                                        binding->word.first_length))
+      !dep_for_field_bytes_are_inert(binding->word.first,
+                                     binding->word.first_length))
     return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
   if (binding->word.first_length > SIZE_MAX - prefix - suffix)
     return SHELL_DEP_ETRUNC;
@@ -22153,7 +22218,7 @@ static bool dep_for_command_byte(unsigned char byte, size_t offset,
                                  void *context) {
   (void)offset;
   bool *plain = context;
-  *plain &= dep_for_unquoted_byte_is_inert(byte);
+  *plain &= dep_for_field_byte_is_inert(byte);
   return true;
 }
 
@@ -23450,11 +23515,17 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
 
 /* A double-quoted gap can include literal punctuation/whitespace, but no
  * quote transitions, escape processing, or possible expansion introducers.
- * In unquoted case words keep the original inert alphabet. The result
- * points directly into immutable source and needs no scratch lifetime. */
+ * Unquoted case words use the same no-globbing context as the exact proof.
+ * The result points into immutable source and needs no scratch lifetime. */
 static bool dep_partial_gap(const char *bytes, size_t length, bool quoted) {
-  if (!quoted)
-    return dep_for_bytes_are_inert_unquoted(bytes, length);
+  if (!quoted) {
+    if (!shell_source_work_charge(length))
+      return false;
+    for (size_t i = 0; i < length; ++i)
+      if (!dep_for_case_literal_byte_is_inert((unsigned char)bytes[i]))
+        return false;
+    return true;
+  }
   if (!shell_source_work_charge(length))
     return false;
   for (size_t i = 0; i < length; ++i) {
@@ -23861,7 +23932,8 @@ static SHELL_NONNULL(1, 2, 3, 5) void dep_partial_category_affixes(
  * contributions only inside double quotes or in a case selector. */
 static bool dep_partial_decoded_gap(const char *word, size_t start, size_t end,
                                     char *quote, bool middle,
-                                    shell_test_category_affix_t *a) {
+                                    shell_test_category_affix_t *a,
+                                    bool case_word) {
   if (!shell_source_work_charge(end - start))
     return false;
   while (start < end) {
@@ -23872,7 +23944,9 @@ static bool dep_partial_decoded_gap(const char *word, size_t start, size_t end,
       return false;
     if (shell_word_literal_step(word, end, &start, quote, &byte,
                                 &protected_byte)) {
-      if (!byte || (!protected_byte && !dep_for_unquoted_byte_is_inert(byte)))
+      if (!byte || (!protected_byte &&
+                    !dep_for_composition_literal_byte_is_inert(byte) &&
+                    !(case_word && dep_for_case_literal_byte_is_inert(byte))))
         return false;
       char literal = (char)byte;
       dep_partial_append_affix(a, middle, &literal, 1);
@@ -23897,13 +23971,13 @@ static bool dep_partial_single_decoded_parts(
          dep_partial_parse_fragment(word, fragment, parameter) &&
          (fragment->quote == '"' || (!fragment->quote && case_word)) &&
          dep_partial_decoded_gap(word->start, 0, fragment->start, &quote, false,
-                                 a) &&
+                                 a, case_word) &&
          quote == fragment->quote &&
          !shell_source_next_word_fragment(word->start, word->len, &scan,
                                           &extra) &&
          scan.position == word->len &&
          dep_partial_decoded_gap(word->start, fragment->after, word->len,
-                                 &quote, true, a) &&
+                                 &quote, true, a, case_word) &&
          !quote && !a->middle_nonempty && !shell_source_work_exhausted() &&
          !shell_source_structural_exhausted();
 }
@@ -23976,7 +24050,7 @@ static SHELL_NONNULL(1, 2, 4) bool dep_partial_locale_affixes(
         (fragment.quote != '"' && (fragment.quote || !case_word)) ||
         fragment.start < cursor || fragment.after > end ||
         !dep_partial_decoded_gap(word->start, cursor, fragment.start, &quote,
-                                 middle, &a) ||
+                                 middle, &a, case_word) ||
         quote != fragment.quote)
       return false;
     dep_token_t token = {word->start + fragment.start,
@@ -24021,7 +24095,8 @@ static SHELL_NONNULL(1, 2, 4) bool dep_partial_locale_affixes(
     cursor = fragment.after;
   }
   if (!abstract || !fragments || scan.position != word->len || cursor > end ||
-      !dep_partial_decoded_gap(word->start, cursor, end, &quote, middle, &a) ||
+      !dep_partial_decoded_gap(word->start, cursor, end, &quote, middle, &a,
+                               case_word) ||
       quote || shell_source_work_exhausted() ||
       shell_source_structural_exhausted())
     return false;
@@ -24132,6 +24207,8 @@ dep_partial_operand(const dep_token_t *word,
                     const dep_loop_variable_view_t *variables,
                     shell_test_abstract_constraint_t *constraint,
                     shell_test_category_values_t *projection, bool case_word) {
+  if (!dep_for_word_tilde_is_inert(word))
+    return SHELL_DEP_SCALAR_EXACT;
   shell_dep_scalar_fact_kind_t kind =
       dep_partial_operand_base(word, variables, constraint, case_word);
   if (kind == SHELL_DEP_SCALAR_EXACT &&

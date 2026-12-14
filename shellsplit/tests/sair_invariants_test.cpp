@@ -3708,6 +3708,81 @@ bool additional_sair_boundaries(arena &workspace) {
       graph.scalar_assignments[1].value_len != 1 ||
       graph.scalar_assignments[1].value[0] != 'b')
     return fail("command-free scalar history", assignment_only);
+  struct word_fixture {
+    const char *source, *expected;
+  };
+  const word_fixture words[] = {
+      {"for y in $x; do echo \"$y\"; done", "a:b+v,@%^"},
+      {"for y in prefix:$x; do echo \"$y\"; done", "prefix:a:b+v,@%^"},
+      {"for y in a; do echo $x; done", "a:b+v,@%^"},
+      {"for y in a; do echo prefix:$x; done", "prefix:a:b+v,@%^"},
+  };
+  for (const auto &f : words) {
+    const std::string source = f.source;
+    if (parse(source, &entry, 1) != SHELL_DEP_OK || !valid())
+      return fail("inert exact field admission", f.source);
+    bool found = false;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      found |= op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+               op.value_kind == SHELL_SAIR_VALUE_EXACT &&
+               std::string(op.value, op.value_len) == f.expected;
+    }
+    if (!found)
+      return fail("inert exact field bytes", f.source);
+    if (parse(source) == SHELL_DEP_OK || graph.sair_operation_count)
+      return fail("unknown scalar invented a field", f.source);
+  }
+  /* Command position is a separate admission path from argv data. These
+   * names contain no active expansion, assignment, or reserved-word syntax. */
+  const char *names[] = {"tool:v2", "pkg+tool", "./tool@v2"};
+  for (const char *name : names) {
+    const std::string source =
+        std::string("for y in a; do ") + name + " \"$y\"; done";
+    if (parse(source) != SHELL_DEP_OK || !valid())
+      return fail("stable punctuation command name", source);
+    unsigned commands = 0;
+    for (uint32_t n = 0; n < graph.node_count; ++n) {
+      const auto &node = graph.nodes[n];
+      if (node.type != SHELL_NODE_CMD)
+        continue;
+      ++commands;
+      if (!node.cmd.token_count ||
+          std::string(node.cmd.tokens[0], node.cmd.token_lens[0]) != name)
+        return fail("stable command identity", source);
+    }
+    if (commands != 1)
+      return fail("stable command occurrence count", source);
+  }
+  const shell_dep_entry_scalar_t plain = {
+      "x", "a", 1, 1, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const word_fixture selectors[] = {
+      {"case $x* in 'a*') cat p/yes;; *) cat p/no;; esac", "a*"},
+      {"case $x{a,b} in 'a{a,b}') cat p/yes;; *) cat p/no;; esac", "a{a,b}"},
+      {"case $x=foo in 'a=foo') cat p/yes;; *) cat p/no;; esac", "a=foo"},
+  };
+  for (const auto &f : selectors) {
+    const std::string source = f.source;
+    std::vector<std::string> paths;
+    if (parse(source, &plain, 1) != SHELL_DEP_OK || !valid() ||
+        !predicate_paths(graph, paths) ||
+        paths != std::vector<std::string>{"/workspace/p/yes"})
+      return fail("case composition context", f.source);
+    bool found = false;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      found |= op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+               op.value_kind == SHELL_SAIR_VALUE_EXACT &&
+               std::string(op.value, op.value_len) == f.expected;
+    }
+    if (!found)
+      return fail("case composition bytes", f.source);
+  }
+  const char *unsafe[] = {"for y in $x*; do :; done",
+                          "for y in $x{a,b}; do :; done"};
+  for (const char *source : unsafe)
+    if (parse(source, &plain, 1) == SHELL_DEP_OK || graph.sair_operation_count)
+      return fail("case-only punctuation leaked into for list", source);
   return true;
 }
 

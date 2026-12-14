@@ -1647,7 +1647,14 @@ typedef struct {
  * relative to the end of the original value.
  * Arithmetic expansion requires a constant signed 64-bit value with no variable
  * reads or writes. Unprotected bytes must be inert under default IFS and
- * pathname expansion. An unquoted result must contain at least one byte.
+ * pathname expansion (extended globbing must be disabled). Expansion-produced
+ * non-NUL bytes other than space, tab, newline, *, ? and [ are field-inert
+ * under C/POSIX and UTF-8, including controls, backslashes, closing brackets
+ * and malformed high-byte spans. This does not assert a character count.
+ * Literal source affixes also admit high bytes, interior #, ] and tildes
+ * proved inactive by whole-word scanning; active source globs and brace
+ * expansion remain excluded. An unquoted result must contain at least one
+ * byte.
  * Skipped lists still undergo syntax checks. Outer-list heredocs are outside
  * the subset because deferred body bytes can cross segment cuts. Analysis
  * starts with Bash's default IFS and inherited standard descriptors. SEQ edges
