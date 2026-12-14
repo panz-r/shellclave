@@ -21263,12 +21263,9 @@ TEST(validation_rejects_missing_nested_containment) {
 TEST(validation_accepts_nested_group_process_redirects) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {
-      "( { cat; } < <(cat) )",
-      "{ { cat; } < <(cat); }",
-      "( (cat) < <(cat) )",
-      "( { exec; } < <(cat) )",
-      "( { cat; } > >(cat) )",
-      "( { exec; } > >(cat) )",
+      "( { cat; } < <(cat) )", "{ { cat; } < <(cat); }",
+      "( (cat) < <(cat) )",    "( { exec; } < <(cat) )",
+      "( { cat; } > >(cat) )", "( { exec; } > >(cat) )",
   };
   for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
     ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
