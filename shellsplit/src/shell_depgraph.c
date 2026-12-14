@@ -28444,11 +28444,11 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
           status = SHELL_DEP_EUNMODELED;
           break;
         }
-        if (!shell_source_work_charge(length)) {
+        shell_test_set_value(&program.words[i], bytes, length);
+        if (shell_source_work_exhausted()) {
           status = SHELL_DEP_ETRUNC;
           break;
         }
-        shell_test_set_value(&program.words[i], bytes, length);
       }
       if (status == SHELL_DEP_OK && shell_test_refresh(&program) &&
           shell_test_is_pure_scalar(&program))
@@ -28502,26 +28502,25 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
         else if (form == DEP_LOOP_TEST_OR)
           *success = alen != 0 || blen != 0;
         else if (form >= DEP_LOOP_TEST_NUMERIC_EQUAL) {
-          if (!shell_source_work_charge(alen) ||
-              !shell_source_work_charge(blen)) {
+          shell_test_value_t av = {0}, bv = {0};
+          shell_test_set_value(&av, a, alen);
+          shell_test_set_value(&bv, b, blen);
+          if (shell_source_work_exhausted())
             status = SHELL_DEP_ETRUNC;
-          } else {
-            shell_test_value_t av = {0}, bv = {0};
-            shell_test_set_value(&av, a, alen);
-            shell_test_set_value(&bv, b, blen);
-            if (!av.number || !bv.number)
-              status = SHELL_DEP_EUNMODELED;
-            else
-              *success = shell_numeric_compare(
-                  (shell_numeric_comparison_t)(SHELL_NUMERIC_EQUAL + form -
-                                               DEP_LOOP_TEST_NUMERIC_EQUAL),
-                  av.integer, bv.integer);
-          }
-        } else if (alen == blen && !shell_source_work_charge(alen))
-          status = SHELL_DEP_ETRUNC;
-        else
-          *success = (alen == blen && !memcmp(a, b, alen)) ==
-                     (form == DEP_LOOP_TEST_EQUAL);
+          else if (!av.number || !bv.number)
+            status = SHELL_DEP_EUNMODELED;
+          else
+            *success = shell_numeric_compare(
+                (shell_numeric_comparison_t)(SHELL_NUMERIC_EQUAL + form -
+                                             DEP_LOOP_TEST_NUMERIC_EQUAL),
+                av.integer, bv.integer);
+        } else {
+          bool equal = alen == blen && shell_test_span_equal(a, b, alen);
+          if (shell_source_work_exhausted())
+            status = SHELL_DEP_ETRUNC;
+          else
+            *success = equal == (form == DEP_LOOP_TEST_EQUAL);
+        }
       }
     } else {
       *success = (alen != 0) == (form == DEP_LOOP_TEST_NONEMPTY);
