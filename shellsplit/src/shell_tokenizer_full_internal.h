@@ -255,6 +255,7 @@ typedef struct {
   size_t case_parent;   /* owning case span index + 1 for an arm */
   bool case_terminated; /* explicit ;; or final esac */
   bool case_fallthrough; /* explicit ;& (not ;;&) */
+  bool case_retest;      /* explicit ;;& */
 } shell_loop_span_t;
 
 /* Collect explicit for-list and while/until spans in source order during

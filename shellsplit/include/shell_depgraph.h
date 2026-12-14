@@ -997,7 +997,8 @@ typedef struct {
   /* SCALAR_ASSIGNMENT: assignment index; COMMAND_OCCURRENCE: graph node ID;
    * PREDICATE_EVALUATION: final guard segment ordinal (detail is the
    * post-negation truth); CASE_SELECTION: first selected arm header offset
-   * (subsequent ;& bodies follow without retesting);
+   * (subsequent ;& bodies follow without retesting; ;;& resumes pattern
+   * matching using the original selector, not a fresh scalar read);
    * BRANCH_SELECTION: selected list start; LOOP_TRANSFER: owning loop
    * keyword offset (detail is shell_sair_transfer_kind_t). Case and branch
    * use SHELL_SAIR_NO_SELECTION for no selected list. Otherwise index/detail
@@ -1728,8 +1729,10 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * character units, or a minimum pattern width exceeding the subject bytes.
  * Abstract matching uses the bounded symbolic character model.
  * The first matching arm wins,
- * and the final arm may omit `;;`. Unconditional ;& is admitted.
- * Retests and dynamic patterns remain unsupported.
+ * and the final arm may omit `;;`. Unconditional ;& and deterministic ;;&
+ * are admitted; retests use the original selector and must have one proved
+ * next arm (or no match) for every represented state if the retest is reached.
+ * Dynamic patterns remain unsupported.
  * The caller must disable `nocasematch`. Case selectors expand
  * without field splitting or pathname expansion. Inert literal tilde affixes
  * are admitted only when whole-word source scanning excludes active tilde

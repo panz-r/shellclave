@@ -3306,7 +3306,7 @@ bool case_operations(arena &workspace) {
       paths != std::vector<std::string>{"/workspace/p/literal"})
     return fail("quoted star is literal", quoted);
   const char *rejected[] = {
-      "case \"$MODE\" in build) cat p/a ;;& *) cat p/b ;; esac",
+      "case \"$MODE\" in build) cat p/a ;;& $PATTERN) cat p/b ;; esac",
       "case \"$MODE\" in [a-z]) cat p/a ;; *) cat p/b ;; esac",
       "case \"$MODE\" in [[:alpha:]]) cat p/a ;; *) cat p/b ;; esac",
       "case \"$MODE\" in $PATTERN) cat p/a ;; *) cat p/b ;; esac",
@@ -3905,6 +3905,37 @@ bool deterministic_retests_and_scalar_extensions(arena &workspace) {
     std::vector<std::string> paths;
   };
   const fixture positives[] = {
+      // Retest the original selector, even after scalar assignments.
+      {"case \"$x\" in a) cat p/a ;;& b) cat p/no;; a) cat p/b;; esac",
+       &a,
+       {"/workspace/p/a", "/workspace/p/b"}},
+      {"case \"$x\" in a) for x in b; do :; done ;;& a) cat p/yes;; b) cat "
+       "p/no;; esac",
+       &a,
+       {"/workspace/p/yes"}},
+      {"for x in a b; do case \"$x\" in *) cat p/first ;;& a) cat p/a;; b) cat "
+       "p/b;; esac; done",
+       nullptr,
+       {"/workspace/p/a", "/workspace/p/b", "/workspace/p/first",
+        "/workspace/p/first"}},
+      {"case a in a) cat p/a ;;& a) ;& b) case c in c) cat p/b;; esac ;;& a) "
+       "cat p/c;; esac",
+       nullptr,
+       {"/workspace/p/a", "/workspace/p/b", "/workspace/p/c"}},
+      {"for x in a b; do case $x in a) continue ;;& a) cat p/no;; b) cat p/b;; "
+       "esac; done",
+       nullptr,
+       {"/workspace/p/b"}},
+      {"case a in a) cat p/a ;;& b) cat p/no;; esac",
+       nullptr,
+       {"/workspace/p/a"}},
+      {"case a in a) cat p/a ;;& esac", nullptr, {"/workspace/p/a"}},
+      {"case a in a) cat p/a ;;\\\n& a) cat p/b;; esac",
+       nullptr,
+       {"/workspace/p/a", "/workspace/p/b"}},
+      {"case ${x:+a} in *) cat p/a ;;& a|'') cat p/b;; esac",
+       nullptr,
+       {"/workspace/p/a", "/workspace/p/b"}},
       // Error operators: prove that the diagnostic/abort is unreachable.
       {"case \"${x:?required}\" in a) cat p/yes;; esac",
        &a,
@@ -3974,6 +4005,9 @@ bool deterministic_retests_and_scalar_extensions(arena &workspace) {
       return fail("round three positive SAIR extension", f.source);
   }
   const fixture negatives[] = {
+      {"case ${x:+a} in *) cat p/a ;;& a) cat p/b;; '') cat p/c;; esac",
+       nullptr,
+       {}},
       {"case \"${x:?required}\" in *) cat p/no;; esac", nullptr, {}},
       {"case \"${x:?required}\" in *) cat p/no;; esac", &present, {}},
       {"case \"${x:?required}\" in *) cat p/no;; esac", &empty, {}},
@@ -3996,6 +4030,20 @@ bool deterministic_retests_and_scalar_extensions(arena &workspace) {
       return fail("round three unsafe specialization", f.source);
   }
 
+  // Mutation with unchanged physical source offsets: a valid terminating
+  // graph cannot omit the command required by a newly introduced retest.
+  std::string source = "case a in a) cat p/a;;  a) cat p/b;; esac";
+  if (parse(source) != SHELL_DEP_OK || !shell_dep_graph_validate(&graph).valid)
+    return fail("retest omission fixture", source);
+  const size_t terminator = source.find(";;");
+  source[terminator + 2] = '&';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("missing retest command", source);
+  if (parse(source) != SHELL_DEP_OK || !shell_dep_graph_validate(&graph).valid)
+    return fail("retest extra command fixture", source);
+  source[terminator + 2] = ' ';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("spurious retest command", source);
   return true;
 }
 
@@ -4019,6 +4067,8 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
       "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
   const shell_dep_entry_scalar_t absent = {
       "x", nullptr, 1, 0, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t empty = {"x", "", 1, 0, SHELL_DEP_SCALAR_EXACT,
+                                          0,   {}};
   const shell_dep_entry_scalar_t colon = {
       "x", "p:a", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
   const shell_dep_entry_scalar_t path = {
@@ -4101,6 +4151,14 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
       {"for y in p/a=$x; do cat \"$y\"; done", &b, "p/a=b"},
       {"for y in a; do cat p/a!$x; done", &b, "p/a!b"},
       {"case ${x-}! in *'!') cat p/yes;; *) cat p/no;; esac", nullptr, "p/yes"},
+      // A retest following a direct transfer is unreachable even if its
+      // outcome would depend on the unknown input. The tail must stay dead.
+      {"for y in a; do case ${x:+b} in *) break ;;& b) cat p/no;; esac; cat "
+       "p/dead; done; cat p/yes",
+       nullptr, "p/yes"},
+      {"for y in a b; do case ${x:+b} in *) continue ;;& b) cat p/no;; esac; "
+       "cat p/dead; done; cat p/yes",
+       &present, "p/yes"},
   };
   for (const auto &f : positives) {
     const std::string source = f.source;
@@ -4138,6 +4196,8 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
       {"for y in ${x/ /_}; do cat \"$y\"; done", &more_spaces, nullptr},
       {"for y in p/a=$x; do cat \"$y\"; done", nullptr, nullptr},
       {"for y in p/a!$x; do cat \"$y\"; done", nullptr, nullptr},
+      {"for y in a; do case ${x:+b} in *) : ;;& b) cat p/no;; esac; done",
+       nullptr, nullptr},
       {"if test -n \"${x#p:}\"; then cat p/yes; else cat p/no; fi", &nonempty,
        nullptr},
       {"if test -n \"${x#[-a]}\"; then cat p/yes; else cat p/no; fi", &nonempty,
@@ -4149,9 +4209,62 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
         graph.edge_count || graph.sair_operation_count)
       return fail("round four unsafe specialization", source);
   }
+  // The unresolved suffix is not equivalent to a proven empty path.
+  // Source-only fallback must either retain all possible dependencies or
+  // fail without publishing a specialized partial graph.
+  const std::string unresolved =
+      "for y in a; do case ${x:+b} in *) : ;;& b) cat p/maybe;; esac; "
+      "done; cat p/after";
+  shell_dep_entry_analysis_t analysis = SHELL_DEP_ENTRY_NONE;
+  auto fallback = shell_dep_graph_parse_abstract_entry_or_source(
+      unresolved.data(), unresolved.size(), "/workspace", &limits, nullptr, 0,
+      &graph, &analysis);
+  if (fallback == SHELL_DEP_OK) {
+    std::vector<std::string> paths;
+    if (analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operation_count ||
+        graph.entry_scalar_count || graph.scalar_assignment_count ||
+        !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, paths) ||
+        paths != std::vector<std::string>{"/workspace/p/maybe",
+                                          "/workspace/p/after"})
+      return fail("unknown retest incomplete source fallback", unresolved);
+  } else if (analysis != SHELL_DEP_ENTRY_NONE || graph.node_count ||
+             graph.edge_count || graph.sair_operation_count ||
+             graph.entry_scalar_count || graph.scalar_assignment_count) {
+    return fail("unknown retest partial publication", unresolved);
+  }
+  // Refine the unknown input of the transfer fixture: every concrete state
+  // must still reach only the tail, and publish the same transfer count.
+  const std::string control =
+      "for y in a b; do case ${x:+b} in *) continue ;;& b) cat p/no;; esac; "
+      "cat p/dead; done; cat p/yes";
+  for (const auto *fact :
+       {static_cast<const shell_dep_entry_scalar_t *>(nullptr), &absent, &empty,
+        &a, &b, &present, &nonempty}) {
+    std::vector<std::string> paths;
+    if (parse(control, fact) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, paths) ||
+        paths != std::vector<std::string>{"/workspace/p/yes"})
+      return fail("retest transfer entry refinement", control);
+    unsigned transfers = 0;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i)
+      transfers += graph.sair_operations[i].kind == SHELL_SAIR_LOOP_TRANSFER;
+    if (transfers != 2)
+      return fail("retest transfer occurrence count", control);
+  }
+  // A changed transfer cannot certify an otherwise ambiguous retest.
+  std::string mutation = "for y in a; do case ${x:+b} in *) break ;;& b) cat "
+                         "p/no;; esac; done; cat p/yes";
+  if (parse(mutation) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("transfer retest mutation fixture", mutation);
+  memcpy(&mutation[mutation.find("break")], ":    ", 5);
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("retained path survived removal of loop transfer", mutation);
   // Coordinated value/assignment mutation: a replacement that now emits
   // splitting whitespace cannot retain one for-list field.
-  std::string mutation = "for y in ${x// /_}; do :; done";
+  mutation = "for y in ${x// /_}; do :; done";
   if (parse(mutation, &spaces) != SHELL_DEP_OK ||
       !shell_dep_graph_validate(&graph).valid ||
       graph.scalar_assignment_count != 1)
@@ -4845,8 +4958,9 @@ bool source_journal_validation(arena &workspace) {
   for (const char *source : fallthrough)
     if (shell_dep_graph_parse_with_abstract_predicates(
             source, strlen(source), "/workspace", &limits, nullptr, 0,
-            &graph) == SHELL_DEP_OK)
-      return fail("continued fallthrough admitted", source);
+            &graph) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("continued retest rejected", source);
   return true;
 }
 
