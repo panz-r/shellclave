@@ -5083,6 +5083,7 @@ enum { DEP_ROUTE_UNION_MEMO = 16384 };
  * under each fallback kind, and ownership sets. */
 enum {
   DEP_UNION_FACTS,
+  DEP_UNION_FAILURE_FACTS,
   DEP_UNION_NAMED_INHERITED,
   DEP_UNION_NAMED_DYNAMIC,
   DEP_UNION_OWNED,

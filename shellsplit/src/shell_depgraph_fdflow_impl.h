@@ -4191,6 +4191,7 @@ typedef struct {
   /* Fallback kind of the override map being joined: INHERITED or DYNAMIC. */
   dep_route_kind_t fallback;
   bool failed;
+  bool failure_cleanup;
 } dep_fd_union_t;
 
 static bool dep_route_sets_equal(const dep_route_set_t *a,
@@ -4255,10 +4256,18 @@ static bool dep_fd_force_fact(dep_fd_union_t *u, dep_fd_ref_t fd,
      * temporary descriptor changes. */
     return false;
   if (!equal && access == DEP_FD_ACCESS_PROCESS_SLOT &&
-      (!routes.count || !additional.count))
-    /* Pending is not skipped or installed. Do not lose the path on which
-     * the operation still has to make its decision. */
-    return false;
+      (!routes.count || !additional.count)) {
+    /* Only exceptional continuation skips the allocation entirely. Normal
+     * joins must preserve a pending decision. Use a distinct memo tag. */
+    if (!u->failure_cleanup)
+      return false;
+    *out = routes.count ? routes : additional;
+    dep_fd_route_t skipped = {DEP_ROUTE_ABSENT, UINT32_MAX};
+    if (u->journal->arena->allocations[fd.value - SHELL_DEP_FD_MAX - 1].role ==
+        DEP_ALLOCATION_PROCESS_GUARD)
+      skipped = (dep_fd_route_t){DEP_ROUTE_INHERITED, 0};
+    return dep_route_set_add(out, skipped);
+  }
   if (access == DEP_FD_ACCESS_EFFECT_STATE &&
       fd.value == DEP_VARIABLE_STATE_EVENT) {
     /* This is a positional mask, not a set of routes. A missing fact is
@@ -4495,7 +4504,7 @@ static bool dep_fd_union_roots(dep_route_journal_t *journal, uint32_t left,
   dep_fd_union_t u = {journal,
                       tag == DEP_UNION_NAMED_DYNAMIC ? DEP_ROUTE_DYNAMIC
                                                      : DEP_ROUTE_INHERITED,
-                      false};
+                      false, tag == DEP_UNION_FAILURE_FACTS};
   bool built = shell_pmap_union(&journal->arena->maps, left, right,
                                 dep_fd_union_leaf, &u, out, false, tag);
   if (u.failed) {
@@ -4568,7 +4577,7 @@ static bool dep_fd_force_key(dep_route_state_t *state,
         dep_fd_domain_joined(journal, left, source, fd.value, l, r);
     return dep_route_state_append_one(state, journal, fd, access, fact);
   }
-  dep_fd_union_t u = {journal, DEP_ROUTE_INHERITED, false};
+  dep_fd_union_t u = {journal, DEP_ROUTE_INHERITED, false, false};
   dep_route_set_t a = dep_fd_raw_root_own_fact(left, journal, fd, access),
                   b = dep_fd_raw_root_own_fact(source, journal, fd, access),
                   joined;
@@ -4602,7 +4611,7 @@ static bool dep_fd_context_key(void *context, dep_fd_ref_t fd,
     if (!id)
       return false;
   } else {
-    dep_fd_union_t u = {journal, DEP_ROUTE_INHERITED, false};
+    dep_fd_union_t u = {journal, DEP_ROUTE_INHERITED, false, false};
     dep_route_set_t a = dep_fd_raw_root_own_fact(walk->left_root, journal, fd,
                                                  access),
                     b = dep_fd_raw_root_own_fact(walk->right_root, journal, fd,
@@ -4641,14 +4650,20 @@ static bool dep_fd_force_context_keys(dep_route_journal_t *journal,
 
 /* The single version over-approximating the versions rooted at left and
  * right. */
-static bool dep_fd_force_join_roots(dep_route_journal_t *journal, uint32_t left,
-                                    uint32_t right, uint32_t *out) {
+static SHELL_NONNULL(1, 4) bool dep_fd_join_tagged_roots(
+    dep_route_journal_t *journal, uint32_t left, uint32_t right, uint32_t *out,
+    unsigned tag) {
   if (left == right) {
     *out = left;
     return true;
   }
-  return dep_fd_union_roots(journal, left, right, DEP_UNION_FACTS, out) &&
+  return dep_fd_union_roots(journal, left, right, tag, out) &&
          dep_fd_force_context_keys(journal, left, right, out);
+}
+
+static bool dep_fd_force_join_roots(dep_route_journal_t *journal, uint32_t left,
+                                    uint32_t right, uint32_t *out) {
+  return dep_fd_join_tagged_roots(journal, left, right, out, DEP_UNION_FACTS);
 }
 
 typedef struct {
@@ -4887,7 +4902,7 @@ static uint32_t dep_fd_exact_leaf(void *context, uint64_t key, uint32_t left,
   dep_fd_access_t access = dep_route_key_access(key);
   if (dep_fd_union_context_key(fd, access))
     return 0;
-  dep_fd_union_t defaults = {journal, exact->fallback, false};
+  dep_fd_union_t defaults = {journal, exact->fallback, false, false};
   dep_route_set_t absent = dep_fd_union_default(&defaults, fd, access);
   const dep_route_set_t *a =
       left ? &journal->arena->snapshots[left - 1] : &absent;
@@ -5111,9 +5126,9 @@ static SHELL_NONNULL(1, 2) bool dep_fd_join_root(dep_route_state_t *destination,
 }
 
 /* Join every version of source into the single version of destination. */
-static SHELL_NONNULL(1, 2, 3) bool dep_fd_join(dep_route_state_t *destination,
-                                               const dep_route_state_t *source,
-                                               dep_route_journal_t *journal) {
+static SHELL_NONNULL(1, 2, 3) bool dep_fd_join_versions(
+    dep_route_state_t *destination, const dep_route_state_t *source,
+    dep_route_journal_t *journal, unsigned tag) {
   if (destination->truncated || source->truncated)
     return false;
   dep_route_state_t joined = dep_route_state_single(destination->root);
@@ -5122,13 +5137,20 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_join(dep_route_state_t *destination,
         dep_route_iterator(side ? source : destination);
     uint32_t root;
     while (dep_route_next(&iterator, journal, &root))
-      if (!dep_fd_join_root(&joined, journal, root))
+      if (!dep_fd_join_tagged_roots(journal, joined.root, root, &joined.root,
+                                    tag))
         return false;
   }
   dep_route_state_inherit(&joined, destination);
   dep_route_state_inherit(&joined, source);
   *destination = joined;
   return true;
+}
+
+static SHELL_NONNULL(1, 2, 3) bool dep_fd_join(dep_route_state_t *destination,
+                                               const dep_route_state_t *source,
+                                               dep_route_journal_t *journal) {
+  return dep_fd_join_versions(destination, source, journal, DEP_UNION_FACTS);
 }
 
 static SHELL_NONNULL(1, 2, 3) bool dep_fd_merge_classes(
@@ -6734,7 +6756,8 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
         DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FAILURE_COMPOSITION);
         dep_route_state_t *target = &scan->pending[here][into][parent];
         if (dep_failure_bit(scan->present[here][into], parent)) {
-          if (!dep_fd_join(target, &state, journal))
+          if (!dep_fd_join_versions(target, &state, journal,
+                                    DEP_UNION_FAILURE_FACTS))
             return false;
           if (into == 0)
             scan->anchor_level[here][parent] = DEP_FAILURE_LEVELS;
@@ -6764,7 +6787,8 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
         *running = raised;
         dep_failure_set(scan->present[here][0], version);
       } else if (scan->anchor_level[here][version] == DEP_FAILURE_LEVELS) {
-        if (!dep_fd_join(running, &raised, journal))
+        if (!dep_fd_join_versions(running, &raised, journal,
+                                  DEP_UNION_FAILURE_FACTS))
           return false;
       } else {
         /* Walk the anchor's lineage back to this level: the running state
@@ -6807,7 +6831,8 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
       if (!have_failed) {
         failed = finished;
         have_failed = true;
-      } else if (!dep_fd_join(&failed, &finished, journal))
+      } else if (!dep_fd_join_versions(&failed, &finished, journal,
+                                       DEP_UNION_FAILURE_FACTS))
         return false;
     }
     if (have_failed && !dep_fd_add(failures, 1, failed, journal))
