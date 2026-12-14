@@ -771,6 +771,9 @@ static SHELL_NONNULL(1, 3) bool anomaly_schedule_source(
     const char *source, size_t source_length,
     shell_anomaly_stage_collect_t *collect) {
   anomaly_stage_work_t *work = collect->work;
+  collect->status = process_complete_status(SHELL_PROCESS_OK);
+  if (collect->status != SHELL_PROCESS_OK)
+    return false;
   if (work->current_depth >= SHELL_MAX_SUBCOMMANDS) {
     collect->status = SHELL_PROCESS_EOUTPUT_LIMIT;
     return false;
@@ -808,6 +811,9 @@ _Static_assert(SHELL_MAX_SUBCOMMANDS <= SIZE_MAX / sizeof(shell_command_t),
 
 static SHELL_NONNULL(1, 2) bool anomaly_append_stage(
     shell_anomaly_stage_collect_t *collect, shell_command_t *command) {
+  collect->status = process_complete_status(SHELL_PROCESS_OK);
+  if (collect->status != SHELL_PROCESS_OK)
+    return false;
   if (collect->stages->count >= SHELL_MAX_SUBCOMMANDS) {
     collect->status = SHELL_PROCESS_EOUTPUT_LIMIT;
     return false;
@@ -863,11 +869,10 @@ static SHELL_NONNULL(1, 5) bool anomaly_collect_expansions(
     if (!anomaly_schedule_source(content, content_length, collect))
       return false;
   }
-  if (scan_status != SHELL_SOURCE_SCAN_DONE) {
-    collect->status = SHELL_PROCESS_EPARSE;
-    return false;
-  }
-  return true;
+  collect->status = process_complete_status(
+      scan_status == SHELL_SOURCE_SCAN_DONE ? SHELL_PROCESS_OK
+                                            : SHELL_PROCESS_EPARSE);
+  return collect->status == SHELL_PROCESS_OK;
 }
 
 static SHELL_NONNULL(1, 4) bool anomaly_collect_substitutions(
@@ -1067,6 +1072,9 @@ static SHELL_NONNULL(1, 2) bool anomaly_collect_command_substitutions(
       continue;
     }
     shell_token_regions_t regions = shell_token_regions(token, true);
+    collect->status = process_complete_status(SHELL_PROCESS_OK);
+    if (collect->status != SHELL_PROCESS_OK)
+      return false;
     for (unsigned i = 0; i < regions.count; ++i) {
       const shell_token_region_t *region = &regions.regions[i];
       if (!anomaly_collect_substitutions(
@@ -1081,6 +1089,9 @@ static SHELL_NONNULL(1, 2) bool anomaly_collect_command_substitutions(
 static SHELL_NONNULL(1, 2) bool anomaly_schedule_append(
     shell_anomaly_stage_collect_t *collect, shell_command_t *command) {
   anomaly_stage_work_t *work = collect->work;
+  collect->status = process_complete_status(SHELL_PROCESS_OK);
+  if (collect->status != SHELL_PROCESS_OK)
+    return false;
   anomaly_stage_task_t *task =
       shell_source_stack_push(sizeof(*task), _Alignof(anomaly_stage_task_t));
   if (!task) {
@@ -1139,6 +1150,7 @@ static SHELL_NONNULL(1, 3) shell_process_status_t
 
 done:
   shell_commands_free(commands, count);
+  status = process_complete_status(status);
   shell_source_scope_end(previous);
   return status;
 }
@@ -2696,6 +2708,7 @@ shell_process_status_t shell_write_netargv(const shell_command_info_t *info,
 static shell_process_status_t
 measure_basic_netargv(const shell_command_t *command, size_t *total) {
   *total = 0;
+  size_t sum = 0;
   shell_processed_word_iterator_t iterator;
   shell_processed_argv_iterator_init(&iterator, command);
   shell_token_t word;
@@ -2708,11 +2721,14 @@ measure_basic_netargv(const shell_command_t *command, size_t *total) {
     size_t record_length = 0;
     if (shell_netstring_encoded_length(length, &record_length) !=
             SHELL_NETSTRING_OK ||
-        *total > SIZE_MAX - record_length)
+        sum > SIZE_MAX - record_length)
       return SHELL_PROCESS_EOVERFLOW;
-    *total += record_length;
+    sum += record_length;
   }
-  return SHELL_PROCESS_OK;
+  shell_process_status_t status = process_complete_status(SHELL_PROCESS_OK);
+  if (status == SHELL_PROCESS_OK)
+    *total = sum;
+  return status;
 }
 
 static SHELL_NONNULL(1, 2) shell_process_status_t
@@ -2917,6 +2933,9 @@ static SHELL_NONNULL(1, 4, 6, 7) shell_process_status_t
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
     goto fail_sequence;
   }
+  status = process_complete_status(SHELL_PROCESS_OK);
+  if (status != SHELL_PROCESS_OK)
+    goto fail_sequence;
   size_t allocation_size = 0;
   status = shell_process_cstring_allocation_size(total, &allocation_size);
   if (status != SHELL_PROCESS_OK)
