@@ -85,21 +85,34 @@ _Static_assert(SHELL_DEP_MAX_TOKENS < 63,
 bool shell_test_prepare_value(const char *source, size_t length,
                               shell_test_value_t *value) {
   *value = (shell_test_value_t){.source = source, .length = length};
-  if (shell_source_argument_has_dynamic_syntax(source, length))
+  bool dynamic = shell_source_argument_has_dynamic_syntax(source, length);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  if (dynamic)
     return true;
   size_t bytes;
   if (shell_process_measure_word_value(source, length, &bytes) !=
       SHELL_PROCESS_OK)
-    return true;
+    return shell_source_resource_error() == SHELL_OK;
+  size_t mark = shell_source_scratch_mark();
   char *data = shell_source_scratch_take(bytes + 1);
   if (!data)
     return false;
   size_t written;
   if (shell_process_write_word_value(source, length, data, bytes, &written) !=
-      SHELL_PROCESS_OK)
-    return true;
+      SHELL_PROCESS_OK) {
+    /* A failed second pass publishes no borrowed value. Do not retain its
+     * reservation or reinterpret a resource failure as a dynamic argument. */
+    shell_source_scratch_release(mark);
+    return shell_source_resource_error() == SHELL_OK;
+  }
   data[bytes] = 0;
   shell_test_set_value(value, data, bytes);
+  if (shell_source_resource_error() != SHELL_OK) {
+    shell_source_scratch_release(mark);
+    *value = (shell_test_value_t){.source = source, .length = length};
+    return false;
+  }
   return true;
 }
 
@@ -398,6 +411,8 @@ static SHELL_NONNULL(1, 2) uint16_t
 #include "shell_test_projection_impl.h"
 
 bool shell_test_refresh(shell_test_program_t *program) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   shell_test_value_t *words = program->words;
   size_t count = program->word_count;
   program->count = 0;
@@ -465,8 +480,19 @@ bool shell_test_refresh(shell_test_program_t *program) {
   return !program->uncertain || project_program(program, count);
 }
 
+/* Nothing in a failed initial compilation borrows the reserved scratch.
+ * Refresh operates on already retained storage and does not use this rollback.
+ */
+static SHELL_NONNULL(1) bool test_compile_abort(shell_test_program_t *program,
+                                                size_t mark) {
+  shell_source_scratch_release(mark);
+  *program = (shell_test_program_t){0};
+  return false;
+}
+
 bool shell_test_compile(shell_test_value_t *words, size_t count, bool bracket,
                         shell_test_program_t *program) {
+  size_t mark = shell_source_scratch_mark();
   *program = (shell_test_program_t){.words = words,
                                     .word_count = (uint16_t)count,
                                     .active = true,
@@ -479,10 +505,10 @@ bool shell_test_compile(shell_test_value_t *words, size_t count, bool bracket,
   program->operand_roles = shell_source_scratch_take_array(
       count, sizeof(*program->operand_roles), _Alignof(shell_test_roles_t));
   program->file_comparisons = shell_source_scratch_take(count);
-  if (!program->nodes ||
-      ((!program->operand_roles || !program->file_comparisons) && count))
-    return false;
-  return shell_test_refresh(program);
+  if (!program->nodes || !program->operand_roles ||
+      !program->file_comparisons || !shell_test_refresh(program))
+    return test_compile_abort(program, mark);
+  return true;
 }
 
 void shell_test_set_condition_result(shell_test_program_t *program,
@@ -495,6 +521,7 @@ void shell_test_set_condition_result(shell_test_program_t *program,
 bool shell_test_compile_conditional(const char *source,
                                     const shell_conditional_t *condition,
                                     shell_test_program_t *program) {
+  size_t mark = shell_source_scratch_mark();
   *program = (shell_test_program_t){.count = condition->count,
                                     .word_count = condition->count,
                                     .root = condition->root,
@@ -504,7 +531,7 @@ bool shell_test_compile_conditional(const char *source,
   program->nodes = shell_source_scratch_take_array(
       condition->count, sizeof(*program->nodes), _Alignof(shell_test_node_t));
   if (!program->words || !program->nodes)
-    return false;
+    return test_compile_abort(program, mark);
   memset(program->words, 0, condition->count * sizeof(*program->words));
   for (unsigned i = 0; i < condition->count; ++i) {
     const shell_condition_node_t *node = &condition->nodes[i];
@@ -521,13 +548,17 @@ bool shell_test_compile_conditional(const char *source,
       if (!shell_test_prepare_value(source + node->primary.operands[0],
                                     node->primary.operand_lengths[0],
                                     &program->words[i]))
-        return false;
+        return test_compile_abort(program, mark);
       program->nodes[i].operation = TEST_PRESENT;
     } else {
       shell_conditional_value_t unknown[2] = {0};
       bool truth = false;
       bool known =
           shell_conditional_evaluate(source, &node->primary, unknown, &truth);
+      /* Unknown runtime truth is a legitimate leaf; a resource-failed
+       * evaluation is not a successfully compiled conditional program. */
+      if (shell_source_resource_error() != SHELL_OK)
+        return test_compile_abort(program, mark);
       shell_test_set_condition_result(program, i, known, truth);
     }
   }
