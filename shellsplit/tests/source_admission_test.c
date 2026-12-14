@@ -1977,12 +1977,15 @@ static void source_prevalidated_resource_boundaries(void) {
   static const char list[] = "echo a; echo b; echo c; echo d";
   static const char loop[] = "for i in a b; do echo x; done";
   enum {
+    RESOURCE_FAST,
     RESOURCE_CLOSED_CHILD,
     RESOURCE_DRAFT_GRAMMAR,
     RESOURCE_RECEIVED_CHILD,
     RESOURCE_FOR_HEADER,
     RESOURCE_MODE_COUNT
   };
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
   for (unsigned mode = 0; mode < RESOURCE_MODE_COUNT; ++mode) {
     const char *source = mode == RESOURCE_FOR_HEADER ? loop : list;
     size_t length = strlen(source);
@@ -1991,6 +1994,8 @@ static void source_prevalidated_resource_boundaries(void) {
       SHELL_SOURCE_INLINE_STORAGE(storage);
       SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
       CHECK(shell_source_bytes_status(source, length) == SHELL_SOURCE_COMPLETE);
+      if (mode == RESOURCE_FAST)
+        CHECK(shell_tokenizer_syntax_status(source, length, true) == SHELL_OK);
       shell_tokenizer_state_t lexer;
       if (mode == RESOURCE_FOR_HEADER) {
         shell_tokenizer_init_prechecked(&lexer, source, length);
@@ -2000,6 +2005,20 @@ static void source_prevalidated_resource_boundaries(void) {
       }
       shell_source_work_limit(budget);
       switch (mode) {
+      case RESOURCE_FAST: {
+        shell_parse_result_t fast;
+        shell_error_t error =
+            shell_parse_prevalidated(source, length, &strict, &fast);
+        if (shell_source_work_exhausted()) {
+          CHECK(error == SHELL_ETRUNC);
+          CHECK(fast.status ==
+                (SHELL_STATUS_TRUNCATED | SHELL_STATUS_WORK_LIMIT));
+          CHECK(!fast.count && !fast.group_count && !fast.case_clause_count);
+        } else {
+          CHECK(error == SHELL_OK && fast.count == 4);
+        }
+        break;
+      }
       case RESOURCE_CLOSED_CHILD: {
         shell_error_t error =
             shell_tokenizer_closed_process_syntax_status(source, length, 1);
