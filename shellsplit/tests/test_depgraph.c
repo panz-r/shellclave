@@ -22870,6 +22870,50 @@ TEST(bounded_positive_pattern_proof_work) {
   pass_count++;
 }
 
+TEST(terminal_star_longest_pattern_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[100000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char *sources[] = {
+      "case \"$KEEP\" in a*a*a*a*a*) cat p/yes;; *) cat p/no;; esac",
+      "case \"${KEEP%%*a*a*a*a*a}\" in '') cat p/yes;; *) cat p/no;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < 2; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid &&
+           find_file_doc(&graph, "p/yes") >= 0 &&
+           find_file_doc(&graph, "p/no") < 0);
+  }
+  const char *small[] = {"case \"${KEEP#a*a*a*a*a*}\" in *) :;; esac",
+                         "case \"${KEEP##a*a*a*a*a*}\" in *) :;; esac",
+                         "case \"${KEEP%*a*a*a*a*a}\" in *) :;; esac",
+                         "case \"${KEEP%%*a*a*a*a*a}\" in *) :;; esac"};
+  for (size_t j = 0; j < 4; ++j) {
+    fact.value = j < 2 ? "aaaaab" : "baaaaa";
+    fact.value_len = 6;
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               small[j], strlen(small[j]), "/tmp", &limits, &fact, 1, &graph) ==
+           SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    review9_case_value(&graph, j & 1 ? "" : "b", j & 1 ? 0 : 1);
+  }
+  const char no_match[] = "case aaaa in a*a*z*) cat p/no;; *) cat p/yes;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             no_match, sizeof(no_match) - 1, "/tmp", &limits, NULL, 0,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
 TEST(case_character_bounds_once) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -24504,6 +24548,7 @@ int main(int argc, char **argv) {
   RUN(two_ended_anchored_substring_work);
   RUN(character_sensitive_trim_anchored_nonmatch_work);
   RUN(bounded_positive_pattern_proof_work);
+  RUN(terminal_star_longest_pattern_work);
   RUN(case_character_bounds_once);
   RUN(case_exact_selector_memo_and_validation);
   RUN(case_pattern_and_arm_index_reuse);

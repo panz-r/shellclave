@@ -135,7 +135,14 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
   }
   bool found = states[count];
   size_t matched = 0;
+  bool terminal_star = count && atoms[prefix ? count - 1 : 0].kind == '*';
   for (size_t n = 0; n < *length && (!found || longest);) {
+    /* Acceptance at the free-end star establishes acceptance of every
+     * extension. The longest boundary is already the end of the subject. */
+    if (found && terminal_star) {
+      matched = *length;
+      break;
+    }
     if (!shell_source_work_charge(step_cost))
       return false;
     /* In UTF-8 mode the caller established a strictly valid span. The
