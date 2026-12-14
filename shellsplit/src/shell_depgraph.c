@@ -25570,7 +25570,7 @@ static SHELL_NONNULL(1) shell_test_literal_inverse_t
   } else if (p->op == 'R') {
     const shell_scalar_replacement_t *r = &p->replacement;
     if (r->wildcard) {
-      if (r->all_stars || r->mode == SHELL_SCALAR_REPLACE_ALL)
+      if (r->all_stars || r->all_nonempty)
         return inverse;
       shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
       char members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
@@ -25582,7 +25582,9 @@ static SHELL_NONNULL(1) shell_test_literal_inverse_t
                          ? SHELL_TEST_INVERSE_SET_FIRST_REPLACE
                      : r->mode == SHELL_SCALAR_REPLACE_PREFIX
                          ? SHELL_TEST_INVERSE_SET_PREFIX_REPLACE
-                         : SHELL_TEST_INVERSE_SET_SUFFIX_REPLACE;
+                     : r->mode == SHELL_SCALAR_REPLACE_SUFFIX
+                         ? SHELL_TEST_INVERSE_SET_SUFFIX_REPLACE
+                         : SHELL_TEST_INVERSE_SET_GLOBAL_REPLACE;
       inverse.pattern =
           (shell_dep_scalar_literal_t){r->pattern, (uint32_t)r->pattern_length};
       inverse.replacement = (shell_dep_scalar_literal_t){

@@ -15380,6 +15380,12 @@ bool bounded_wildcard_replacements(arena &workspace) {
        "p"},
       {R"SAIR(for t in "p/${x//?/}"; do cat "$t"; done)SAIR", "ééa", nullptr,
        "p"},
+      {R"SAIR(if test "${x//[ab]/}" = a; then cat p/no; else cat p/yes; fi)SAIR",
+       nullptr, &present},
+      {R"SAIR(if test "${x//[ab]/z}" != a; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
+      {R"SAIR(if test "${x//[ab]/a}" != b; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
   };
   for (const auto &f : positives) {
     auto fact = exact(f.value);
@@ -15426,6 +15432,10 @@ bool bounded_wildcard_replacements(arena &workspace) {
       {R"SAIR(case "${x//?/z}" in z) cat p/yes;; zz) cat p/no;; esac)SAIR",
        "é"},
       {R"SAIR(for t in "p/${x//?/z}"; do cat "$t"; done)SAIR", "é"},
+      {R"SAIR(if test "${x//[ab]/a}" != a; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
+      {R"SAIR(if test "${x//p[ab]/}" != pa; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
   };
   for (const auto &f : negatives) {
     auto fact = exact(f.value);
@@ -15510,6 +15520,16 @@ bool bounded_wildcard_replacements(arena &workspace) {
     if (shell_dep_graph_validate(&graph).valid)
       return fail("round 25 stale singleton identity", source);
   }
+  {
+    std::string source =
+        R"SAIR(if test "${x//[ab]/z}" != a; then cat p/yes; else cat p/no; fi)SAIR";
+    if (parse(source, &present) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("round 25 erased-byte mutation setup", source);
+    source[source.find("/z}") + 1] = 'a';
+    if (shell_dep_graph_validate(&graph).valid)
+      return fail("round 25 erased-byte proof survived emitted member", source);
+  }
   constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
   arena arenas[capacity];
   shell_dep_limits_t partition_limits[capacity];
@@ -15549,6 +15569,31 @@ bool bounded_wildcard_replacements(arena &workspace) {
       {R"SAIR(if test -v x; then case "${x/*?/z}" in z) cat p/yes;; '') cat p/no;; esac; else cat p/absent; fi)SAIR",
        {},
        false,
+       true},
+      {R"SAIR(if test -v x; then if test "${x//[ab]/z}" = z; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"a", "b", "z"},
+       false},
+      {R"SAIR(if test -v x; then if test "${x//p[ab]/zz}" = zz; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"pa", "pb", "zz"},
+       false},
+      {R"SAIR(if test -v x; then if test "${x//[ab]/a}" = a; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"a", "b"},
+       false},
+      {R"SAIR(if test -v x; then if test "${x//[ab]/a}" = aa; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"aa", "ab", "ba", "bb"},
+       false},
+      {R"SAIR(if test -v x; then if test "${x//[a]/z}" = zz; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"aa", "az", "za", "zz"},
+       false},
+      {R"SAIR(if test -v x; then if test "${x//[ab]a/a}" = a; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"a", "aa", "ba"},
+       false},
+      {R"SAIR(if test -v x; then if test "${x//é[ab]/z}" = z; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"éa", "éb", "z"},
+       false},
+      {R"SAIR(if test -v x; then if test "${x//[ab]/}" = a; then cat p/no; else cat p/yes; fi; else cat p/absent; fi)SAIR",
+       {},
+       true,
        true},
   };
   for (const auto &f : fixtures) {
@@ -15613,6 +15658,7 @@ bool bounded_wildcard_replacements(arena &workspace) {
   for (
       const std::string source :
       {R"SAIR(if test -v x; then if test "${x/[abcd]/z}" = z; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       R"SAIR(if test -v x; then if test "${x//[ab]/z}" = zz; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
        R"SAIR(if test -v x; then if test -z "${x//[ab]/}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR"}) {
     size_t count = 99;
     if (shell_dep_graph_parse_abstract_entry_auto_partition(
