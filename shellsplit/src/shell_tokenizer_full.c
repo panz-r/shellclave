@@ -4586,6 +4586,11 @@ static shell_error_t shell_list_validate_substitutions(
                second < token_end && input[second] == ';' &&
                shell_source_skip_inline_continuations(input, token_end,
                                                       second + 1) == token_end);
+          span->case_fallthrough =
+              cases.case_terminator && input[token.position] == ';' &&
+              second < token_end && input[second] == '&' &&
+              shell_source_skip_inline_continuations(input, token_end,
+                                                     second + 1) == token_end;
           loops->arm_indices[owner] = SIZE_MAX;
         }
         if (cases.closed_case) {

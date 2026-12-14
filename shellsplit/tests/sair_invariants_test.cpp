@@ -3306,7 +3306,6 @@ bool case_operations(arena &workspace) {
       paths != std::vector<std::string>{"/workspace/p/literal"})
     return fail("quoted star is literal", quoted);
   const char *rejected[] = {
-      "case \"$MODE\" in build) cat p/a ;& *) cat p/b ;; esac",
       "case \"$MODE\" in build) cat p/a ;;& *) cat p/b ;; esac",
       "case \"$MODE\" in [a-z]) cat p/a ;; *) cat p/b ;; esac",
       "case \"$MODE\" in [[:alpha:]]) cat p/a ;; *) cat p/b ;; esac",
@@ -3783,6 +3782,86 @@ bool additional_sair_boundaries(arena &workspace) {
   for (const char *source : unsafe)
     if (parse(source, &plain, 1) == SHELL_DEP_OK || graph.sair_operation_count)
       return fail("case-only punctuation leaked into for list", source);
+  return true;
+}
+
+bool unconditional_case_fallthrough(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  const shell_dep_entry_scalar_t fact = {"x", "a", 1, 1, SHELL_DEP_SCALAR_EXACT,
+                                         0,   {}};
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *entry = nullptr) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, entry,
+        entry ? 1 : 0, &graph);
+  };
+  struct fixture {
+    const char *source;
+    std::vector<std::string> paths;
+  };
+  const fixture cases[] = {
+      {"case $x in a) cat p/a ;& b) cat p/b ;& c) cat p/c ;; *) cat p/no;; "
+       "esac",
+       {"/workspace/p/a", "/workspace/p/b", "/workspace/p/c"}},
+      {"case $x in a) ;& b) case b in b) cat p/b;; esac ;& c) cat p/c;; esac",
+       {"/workspace/p/b", "/workspace/p/c"}},
+      {"case $x in a) cat p/a ;\\\n& b) cat p/b;; esac",
+       {"/workspace/p/a", "/workspace/p/b"}},
+      {"case $x in a) cat p/a ;& esac", {"/workspace/p/a"}},
+      {"for y in a b; do case $y in a) continue ;& b) cat p/b;; esac; done",
+       {"/workspace/p/b"}},
+      {"for y in a b; do case $y in a) break ;& b) cat p/no;; esac; done; cat "
+       "p/after",
+       {"/workspace/p/after"}},
+  };
+  for (const auto &f : cases) {
+    const std::string source = f.source;
+    std::vector<std::string> paths;
+    if (parse(source, &fact) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, paths) || paths != f.paths)
+      return fail("deterministic unconditional fallthrough", f.source);
+  }
+  const std::string unknown =
+      "case $x in a) cat p/a ;& b) cat p/b;; *) cat p/other;; esac";
+  if (parse(unknown) == SHELL_DEP_OK || graph.sair_operation_count ||
+      graph.node_count)
+    return fail("unknown selector invented fallthrough", unknown);
+  shell_dep_entry_analysis_t analysis;
+  auto fallback = shell_dep_graph_parse_abstract_entry_or_source(
+      unknown.data(), unknown.size(), "/workspace", &limits, nullptr, 0, &graph,
+      &analysis);
+  if (fallback == SHELL_DEP_OK) {
+    std::vector<std::string> possible;
+    if (analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operation_count ||
+        !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, possible) ||
+        possible != std::vector<std::string>{"/workspace/p/a", "/workspace/p/b",
+                                             "/workspace/p/other"})
+      return fail("incomplete source-only fallthrough coverage", unknown);
+  } else if (analysis != SHELL_DEP_ENTRY_NONE || graph.node_count ||
+             graph.edge_count || graph.sair_operation_count) {
+    return fail("unknown fallthrough partial publication", unknown);
+  }
+  std::string invariant = "case ${x:+a} in *) cat p/a ;& b) cat p/b;; esac";
+  std::vector<std::string> paths;
+  if (parse(invariant) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid ||
+      !predicate_paths(graph, paths) ||
+      paths != std::vector<std::string>{"/workspace/p/a", "/workspace/p/b"})
+    return fail("unknown-env invariant fallthrough", invariant);
+  /* A complete graph for ;; is not a complete graph for ;&. The mutated
+   * source has identical span sizes, so local checks cannot hide omissions. */
+  std::string mutation = "case a in a) cat p/a ;; b) cat p/b;; esac";
+  if (parse(mutation) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("fallthrough omission fixture", mutation);
+  mutation[mutation.find(";;") + 1] = '&';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("missing forced fallthrough arm", mutation);
   return true;
 }
 
@@ -4738,7 +4817,7 @@ bool source_journal_validation(arena &workspace) {
   if (!rejected())
     return fail("reached case hidden by status flag", hidden_case);
   /* The second semicolon is a logical byte, not necessarily adjacent in
-   * physical source. Do not admit either fallthrough terminator. */
+   * physical source. Both fallthrough terminators are context-sensitive. */
   const std::string continued = "case x in x) : ;\\\n; esac";
   if (!parse(continued) || ops.size() != 4 ||
       ops.back().kind != SHELL_SAIR_COMMAND_OCCURRENCE)
@@ -4762,8 +4841,7 @@ bool source_journal_validation(arena &workspace) {
           1, &graph) != SHELL_DEP_OK ||
       !shell_dep_graph_validate(&graph).valid)
     return fail("large exact guard validation", large_guard);
-  const char *fallthrough[] = {"case x in x) : ;\\\n;& y) : ;; esac",
-                               "case x in x) : ;\\\n& y) : ;; esac"};
+  const char *fallthrough[] = {"case x in x) : ;\\\n;& y) : ;; esac"};
   for (const char *source : fallthrough)
     if (shell_dep_graph_parse_with_abstract_predicates(
             source, strlen(source), "/workspace", &limits, nullptr, 0,
@@ -10349,6 +10427,7 @@ int main() {
       !loop_history_validation(workspace) ||
       !source_journal_validation(workspace) ||
       !additional_sair_boundaries(workspace) ||
+      !unconditional_case_fallthrough(workspace) ||
       !deterministic_retests_and_scalar_extensions(workspace) ||
       !scalar_transform_and_transfer_extensions(workspace) ||
       !guarded_retests_and_entry_word_extensions(workspace) ||

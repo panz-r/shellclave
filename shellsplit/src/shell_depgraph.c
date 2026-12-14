@@ -29951,6 +29951,19 @@ dep_case_arm_language(dep_case_dispatch_cache_t *cache, const char *source,
   return dep_case_machine_match(&machine, constraint);
 }
 
+/* Only direct sibling arms participate in unconditional fallthrough. Nested
+ * case arms are part of the current arm's body, not its successors. */
+static size_t dep_sair_case_next_arm(const shell_loop_span_t *spans,
+                                     size_t count, size_t owner, size_t arm) {
+  if (!spans[arm].case_fallthrough)
+    return SIZE_MAX;
+  for (size_t i = arm + 1; i < count && spans[i].start < spans[owner].end; ++i)
+    if (spans[i].kind == SHELL_LOOP_CASE_ARM &&
+        spans[i].case_parent == owner + 1)
+      return i;
+  return SIZE_MAX;
+}
+
 typedef enum {
   DEP_CASE_MATCH_INVARIANT,
   DEP_CASE_MATCH_BYTES,
@@ -29994,7 +30007,7 @@ dep_sair_case_choose_mode(dep_case_dispatch_cache_t *cache, const char *source,
     DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_ARM_VISIT);
     if (!shell_source_work_charge(1))
       return SHELL_DEP_ETRUNC;
-    if (!arm->case_terminated)
+    if (!arm->case_terminated && !arm->case_fallthrough)
       return SHELL_DEP_EUNMODELED;
     bool matches = false;
     bool possible = false;
@@ -30481,6 +30494,41 @@ dep_sair_case_choose(dep_case_dispatch_cache_t *cache, const char *source,
   return first ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK;
 }
 
+/* Follow direct sibling arms in lexical order after the first match. */
+_Static_assert(SHELL_MAX_GROUPS <= 64, "case path mask must cover all spans");
+typedef struct {
+  uint64_t arms;
+} dep_sair_case_path_t;
+
+static shell_dep_error_t
+dep_sair_case_path(dep_case_dispatch_cache_t *cache, const char *source,
+                   const shell_loop_span_t *spans, size_t count, size_t owner,
+                   const dep_sair_selector_t *selector, size_t *chosen,
+                   dep_sair_case_path_t *path) {
+  *path = (dep_sair_case_path_t){0};
+  shell_dep_error_t status = dep_sair_case_choose(cache, source, spans, count,
+                                                  owner, selector, chosen);
+  if (status != SHELL_DEP_OK)
+    return status;
+  for (size_t arm = *chosen; arm != SIZE_MAX;) {
+    path->arms |= UINT64_C(1) << arm;
+    /* A direct, admitted loop transfer ends this arm on every path that
+     * reaches its tail. Nested transfers can only end it earlier. Journal
+     * replay still requires the transfer and all preceding occurrences. */
+    if (spans[arm].break_end || spans[arm].continue_end)
+      break;
+    arm = dep_sair_case_next_arm(spans, count, owner, arm);
+  }
+  return SHELL_DEP_OK;
+}
+
+static size_t dep_sair_case_path_next(uint64_t path, size_t arm, size_t count) {
+  for (size_t i = arm + 1; i < count; ++i)
+    if (path & (UINT64_C(1) << i))
+      return i;
+  return SIZE_MAX;
+}
+
 typedef enum {
   DEP_LOOP_LOWER_LIST,
   DEP_LOOP_LOWER_COMPOUND
@@ -30512,6 +30560,7 @@ typedef struct dep_loop_lower_frame {
     } list;
     struct {
       size_t owner, body_index, iteration, count, assignments_before;
+      dep_sair_case_path_t case_path;
       uint32_t variable, parent_loop_target;
     } compound;
   } as;
@@ -30692,9 +30741,10 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           if (status != SHELL_DEP_OK)
             goto fail;
           size_t chosen;
-          status = dep_sair_case_choose(&script->case_cache, script->source,
-                                        script->spans, script->span_count,
-                                        owner, &selector, &chosen);
+          status = dep_sair_case_path(&script->case_cache, script->source,
+                                      script->spans, script->span_count, owner,
+                                      &selector, &chosen,
+                                      &top->as.compound.case_path);
           if (status != SHELL_DEP_OK)
             goto fail;
           status = dep_sair_plan_value(script, span->words_start,
@@ -30726,6 +30776,7 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
             break;
           }
           script->next_span = chosen + 1;
+          top->as.compound.body_index = chosen;
           top->state = DEP_LOOP_LOWER_CASE_AFTER_ARM;
           dep_loop_lower_frame_t *child =
               dep_loop_lower_push_list(top, arm->body_start, arm->body_end,
@@ -30823,12 +30874,34 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
         complete = true;
         break;
       case DEP_LOOP_LOWER_IF_AFTER_ELSE:
-      case DEP_LOOP_LOWER_CASE_AFTER_ARM:
         top->transfer = top->child_transfer;
-        if (top->state == DEP_LOOP_LOWER_CASE_AFTER_ARM)
-          dep_loop_skip_compound_spans(script, span->end);
         complete = true;
         break;
+      case DEP_LOOP_LOWER_CASE_AFTER_ARM: {
+        top->transfer = top->child_transfer;
+        size_t next = top->transfer == DEP_LOOP_TRANSFER_NONE
+                          ? dep_sair_case_path_next(
+                                top->as.compound.case_path.arms,
+                                top->as.compound.body_index, script->span_count)
+                          : SIZE_MAX;
+        if (next == SIZE_MAX) {
+          dep_loop_skip_compound_spans(script, span->end);
+          complete = true;
+          break;
+        }
+        const shell_loop_span_t *arm = &script->spans[next];
+        script->next_span = next + 1;
+        top->as.compound.body_index = next;
+        dep_loop_lower_frame_t *child =
+            dep_loop_lower_push_list(top, arm->body_start, arm->body_end,
+                                     arm->break_end, arm->continue_end);
+        if (!child) {
+          status = SHELL_DEP_EWORKSPACE;
+          goto fail;
+        }
+        top = child;
+        break;
+      }
       case DEP_LOOP_LOWER_WHILE_GUARD: {
         if (++script->visits[owner] > DEP_SCRIPT_UNROLL_LIMIT) {
           status = SHELL_DEP_EUNMODELED;
@@ -37156,6 +37229,8 @@ typedef struct {
   size_t span_count, next_span;
   uint32_t cursor, ordinal;
   uint32_t guard_visits[SHELL_MAX_GROUPS];
+  const dep_sair_case_path_t
+      *case_paths; /* by initial CASE_SELECTION operation */
   bool stderr_piped[SHELL_DEP_MAX_NODES];
 } dep_sair_journal_t;
 
@@ -37310,6 +37385,7 @@ typedef struct dep_sair_journal_frame {
     } list;
     struct {
       size_t owner, count, iteration, body_index;
+      dep_sair_case_path_t case_path;
       bool loop;
     } compound;
   } as;
@@ -37454,7 +37530,8 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
           break;
         }
         if (span->kind == SHELL_LOOP_CASE) {
-          if (!dep_sair_journal_take(r, SHELL_SAIR_VALUE_COMPOSITION,
+          if (++r->guard_visits[owner] > DEP_SCRIPT_UNROLL_LIMIT ||
+              !dep_sair_journal_take(r, SHELL_SAIR_VALUE_COMPOSITION,
                                      span->words_start, span->words_end, true))
             goto fail;
           const shell_sair_operation_t *selection = dep_sair_journal_take(
@@ -37463,6 +37540,8 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
               r, SHELL_SAIR_BRANCH_SELECTION, span->start, span->end, false);
           if (!selection || !branch)
             goto fail;
+          top->as.compound.case_path =
+              r->case_paths[selection - r->graph->sair_operations];
           if (selection->index == SHELL_SAIR_NO_SELECTION) {
             dep_sair_journal_skip(r, span->end);
             complete = true;
@@ -37478,6 +37557,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
             goto fail;
           const shell_loop_span_t *selected = &r->spans[arm];
           r->next_span = arm + 1;
+          top->as.compound.body_index = arm;
           top->state = DEP_SAIR_JOURNAL_COMPOUND_AFTER_CASE_ARM;
           dep_sair_journal_frame_t *child = dep_sair_journal_push_list(
               top, selected->body_start, selected->body_end,
@@ -37522,11 +37602,29 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
           top->state = DEP_SAIR_JOURNAL_COMPOUND_FOR_ITERATION;
         }
         break;
-      case DEP_SAIR_JOURNAL_COMPOUND_AFTER_CASE_ARM:
+      case DEP_SAIR_JOURNAL_COMPOUND_AFTER_CASE_ARM: {
         top->transfer = top->child_transfer;
-        dep_sair_journal_skip(r, span->end);
-        complete = true;
+        size_t next = top->transfer == DEP_LOOP_TRANSFER_NONE
+                          ? dep_sair_case_path_next(
+                                top->as.compound.case_path.arms,
+                                top->as.compound.body_index, r->span_count)
+                          : SIZE_MAX;
+        if (next == SIZE_MAX) {
+          dep_sair_journal_skip(r, span->end);
+          complete = true;
+          break;
+        }
+        const shell_loop_span_t *arm = &r->spans[next];
+        r->next_span = next + 1;
+        top->as.compound.body_index = next;
+        dep_sair_journal_frame_t *child = dep_sair_journal_push_list(
+            top, arm->body_start, arm->body_end, arm->break_end,
+            arm->continue_end, top->loop_target);
+        if (!child)
+          goto fail;
+        top = child;
         break;
+      }
       case DEP_SAIR_JOURNAL_COMPOUND_GUARD: {
         bool loop = top->as.compound.loop;
         if ((loop && ++r->guard_visits[owner] > DEP_SCRIPT_UNROLL_LIMIT) ||
@@ -37724,12 +37822,20 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
   uint32_t commands = 0, assignment = 0, node = 0, last = UINT32_MAX;
   uint32_t last_command_op = UINT32_MAX;
   bool seen_case = false, seen_abstract_case = false;
-  size_t selected_arm[SHELL_MAX_GROUPS];
+  uint64_t active_case_path[SHELL_MAX_GROUPS] = {0};
+  dep_sair_case_path_t *case_paths = NULL;
+  if (case_graph) {
+    case_paths = shell_source_stack_push((size_t)graph->sair_operation_count *
+                                             sizeof(*case_paths),
+                                         _Alignof(dep_sair_case_path_t));
+    if (!case_paths) {
+      dep_validation_error(result, "SAIR case paths need traversal storage");
+      goto finish;
+    }
+  }
   dep_sair_loop_state_t loop_state[SHELL_MAX_GROUPS] = {0};
   dep_sair_guard_state_t guard_state[SHELL_MAX_GROUPS] = {0};
   bool claimed[SHELL_SAIR_MAX_OPERATIONS] = {false};
-  for (size_t i = 0; i < SHELL_MAX_GROUPS; ++i)
-    selected_arm[i] = SIZE_MAX;
   for (uint32_t i = 0; i < graph->sair_operation_count && result->valid; ++i) {
     const shell_sair_operation_t *op = &graph->sair_operations[i];
     const char *source = graph->sair_source + op->source_offset;
@@ -37779,7 +37885,7 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
       if (owner->kind != SHELL_LOOP_CASE)
         continue;
       if (op->source_offset < owner->start || op->source_offset >= owner->end) {
-        selected_arm[j] = SIZE_MAX;
+        active_case_path[j] = 0;
         continue;
       }
       if (op->source_offset == owner->start &&
@@ -37788,7 +37894,7 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
         continue;
       if (op->source_offset >= owner->words_start &&
           op->source_offset < owner->words_end) {
-        selected_arm[j] = SIZE_MAX;
+        active_case_path[j] = 0;
         if (op->kind == SHELL_SAIR_VALUE_COMPOSITION)
           ok &=
               i + 1 < graph->sair_operation_count &&
@@ -37798,9 +37904,18 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
           ok &= op->kind == SHELL_SAIR_SCALAR_READ;
         continue;
       }
-      size_t arm = selected_arm[j];
-      ok &= arm != SIZE_MAX && op->source_offset >= spans[arm].body_start &&
-            op->source_offset < spans[arm].body_end;
+      /* The independently proved path may reach more than one arm.
+       * Journal replay enforces order and completeness, including transfers. */
+      bool in_arm = false;
+      for (size_t arm = j + 1;
+           arm < span_count && spans[arm].start < owner->end; ++arm)
+        if ((active_case_path[j] & (UINT64_C(1) << arm)) &&
+            op->source_offset >= spans[arm].body_start &&
+            op->source_offset < spans[arm].body_end) {
+          in_arm = true;
+          break;
+        }
+      ok &= in_arm;
     }
     if (op->kind != SHELL_SAIR_VALUE_COMPOSITION &&
         op->kind != SHELL_SAIR_SCALAR_ASSIGNMENT &&
@@ -38037,9 +38152,9 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
             dep_sair_claim_observations(claimed, first, i) &&
             dep_sair_validate_value(graph->sair_source, value, &variable_view,
                                     SHELL_SOURCE_WORD_CASE, &selector) &&
-            dep_sair_case_choose(&case_cache, graph->sair_source, spans,
-                                 span_count, owner, &selector,
-                                 &chosen) == SHELL_DEP_OK &&
+            dep_sair_case_path(&case_cache, graph->sair_source, spans,
+                               span_count, owner, &selector, &chosen,
+                               &case_paths[i]) == SHELL_DEP_OK &&
             op->index == (chosen == SIZE_MAX ? SHELL_SAIR_NO_SELECTION
                                              : spans[chosen].start) &&
             branch->kind == SHELL_SAIR_BRANCH_SELECTION &&
@@ -38048,7 +38163,8 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
             branch->source_length == op->source_length &&
             branch->index == (chosen == SIZE_MAX ? SHELL_SAIR_NO_SELECTION
                                                  : spans[chosen].body_start);
-      selected_arm[owner] = chosen;
+      if (ok)
+        active_case_path[owner] = case_paths[i].arms;
       seen_abstract_case |= value->value_kind != SHELL_SAIR_VALUE_EXACT;
       break;
     }
@@ -38153,7 +38269,8 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
                                   .index = index,
                                   .spans = spans,
                                   .span_count = span_count,
-                                  .ordinal = 1};
+                                  .ordinal = 1,
+                                  .case_paths = case_paths};
     for (uint32_t e = 0; e < graph->edge_count; ++e)
       if (graph->edges[e].type == SHELL_EDGE_PIPE &&
           graph->edges[e].source_fd == 2)
