@@ -676,6 +676,8 @@ static SHELL_NONNULL(1, 5, 6) bool abstract_decode_value(
     return false;
   char *framed = NULL;
   if (open_quote || close_quote) {
+    if (length > SIZE_MAX - 2)
+      return false;
     framed = malloc(length + 2);
     if (!framed)
       return false;
@@ -694,10 +696,12 @@ static SHELL_NONNULL(1, 5, 6) bool abstract_decode_value(
       shell_process_measure_word_value(text, length, &measured);
   bool ok = shell_source_resource_error() == SHELL_OK;
   if (ok && measure == SHELL_PROCESS_OK) {
-    char *value = malloc(measured + 1);
+    char *value = measured == SIZE_MAX ? NULL : malloc(measured + 1);
     size_t written = 0;
-    if (value && shell_process_write_word_value(text, length, value, measured,
-                                                &written) == SHELL_PROCESS_OK) {
+    if (value &&
+        shell_process_write_word_value(text, length, value, measured,
+                                       &written) == SHELL_PROCESS_OK &&
+        written == measured) {
       value[written] = '\0';
       *path = value;
       *decoded_length = written;
@@ -769,33 +773,26 @@ build_abstracted_command(const char *original, size_t original_length,
     return *out ? SHELL_ABSTRACT_OK : SHELL_ABSTRACT_ENOMEM;
   }
 
-  // Compute required output size, including abstracted segments and untouched
-  // spans.
-  size_t output_size = 1; // null terminator
+  /* Validate the internally generated, sorted spans before using offsets
+   * for subtraction or pointer arithmetic. Count untouched bytes and
+   * placeholders in the same pass. */
+  size_t output_size = 1, last_end = 0;
   for (size_t i = 0; i < element_count; i++) {
-    size_t length = strlen(elements[i]->abstraction);
-    if (length > SIZE_MAX - output_size)
+    const shell_abstract_element_t *element = elements[i];
+    if (element->start < last_end || element->end < element->start ||
+        element->end > original_length)
+      return SHELL_ABSTRACT_EPARSE;
+    size_t gap = element->start - last_end;
+    size_t replacement = strlen(element->abstraction);
+    if (gap > SIZE_MAX - output_size ||
+        replacement > SIZE_MAX - output_size - gap)
       return SHELL_ABSTRACT_EOVERFLOW;
-    output_size += length;
+    output_size += gap + replacement;
+    last_end = element->end;
   }
-
-  // Add non-abstracted parts
-  size_t last_end = 0;
-  for (size_t i = 0; i < element_count; i++) {
-    if (elements[i]->start > last_end) {
-      size_t length = elements[i]->start - last_end;
-      if (length > SIZE_MAX - output_size)
-        return SHELL_ABSTRACT_EOVERFLOW;
-      output_size += length;
-    }
-    last_end = elements[i]->end;
-  }
-  if (last_end < original_length) {
-    size_t length = original_length - last_end;
-    if (length > SIZE_MAX - output_size)
-      return SHELL_ABSTRACT_EOVERFLOW;
-    output_size += length;
-  }
+  if (original_length - last_end > SIZE_MAX - output_size)
+    return SHELL_ABSTRACT_EOVERFLOW;
+  output_size += original_length - last_end;
 
   char *result = malloc(output_size);
   if (!result)
@@ -938,16 +935,31 @@ abstract_literal_pattern_token(const shell_token_t *token, bool suppress_glob,
   return token;
 }
 
+typedef struct {
+  shell_abstract_element_t **items;
+  size_t count, capacity;
+  shell_abstract_status_t failure;
+} abstract_element_builder_t;
+
+static SHELL_NONNULL(1) bool abstract_element_slot(
+    abstract_element_builder_t *builder) {
+  if (builder->count < builder->capacity)
+    return true;
+  builder->failure = SHELL_ABSTRACT_EOVERFLOW;
+  return false;
+}
+
 /* The count pass reserves a free element slot. type is a variable or path
  * kind in [SHELL_ABSTRACT_EV, SHELL_ABSTRACT_HP], with a matching source span.
  * in_double marks a path span read inside double quotes; open_quote and
  * close_quote frame a path span as abstract_fill_path describes. */
-static SHELL_NONNULL(1, 2, 3, 5, 12) bool compound_abstract_append(
-    shell_abstract_command_t *command, shell_abstract_element_t **elements,
-    size_t *count, shell_abstract_type_t type, const char *text, size_t length,
+static SHELL_NONNULL(1, 2, 4, 11) bool compound_abstract_append(
+    shell_abstract_command_t *command, abstract_element_builder_t *builder,
+    shell_abstract_type_t type, const char *text, size_t length,
     size_t position, bool is_quoted, bool in_double, char open_quote,
     char close_quote, size_t indices[SHELL_ABSTRACT_HP + 1]) {
-  if (shell_source_resource_error() != SHELL_OK)
+  if (shell_source_resource_error() != SHELL_OK ||
+      !abstract_element_slot(builder))
     return false;
   size_t index = ++indices[type];
   shell_abstract_element_t *element = calloc(1, sizeof(*element));
@@ -991,7 +1003,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 12) bool compound_abstract_append(
     free_abstract_element(element);
     return false;
   }
-  elements[(*count)++] = element;
+  builder->items[builder->count++] = element;
   compound_abstract_set_flag(command, type);
   return true;
 }
@@ -1052,11 +1064,12 @@ static SHELL_NONNULL(1) char *abstract_fragment_content_copy(
 
 /* A balanced substitution, arithmetic or ANSI-C string span from the iterator,
  * with room in elements for one entry. type is CS, AR or STR. */
-static SHELL_NONNULL(1, 2, 3, 4, 8) bool compound_abstract_append_fragment(
-    shell_abstract_command_t *command, shell_abstract_element_t **elements,
-    size_t *count, const char *text, size_t length, size_t position,
+static SHELL_NONNULL(1, 2, 3, 7) bool compound_abstract_append_fragment(
+    shell_abstract_command_t *command, abstract_element_builder_t *builder,
+    const char *text, size_t length, size_t position,
     shell_abstract_type_t type, size_t *index) {
-  if (shell_source_resource_error() != SHELL_OK)
+  if (shell_source_resource_error() != SHELL_OK ||
+      !abstract_element_slot(builder))
     return false;
   shell_abstract_element_t *element = calloc(1, sizeof(*element));
   if (!element)
@@ -1073,7 +1086,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 8) bool compound_abstract_append_fragment(
     free_abstract_element(element);
     return false;
   }
-  elements[(*count)++] = element;
+  builder->items[builder->count++] = element;
   if (type == SHELL_ABSTRACT_STR)
     command->has_strings = true;
   else if (type == SHELL_ABSTRACT_CS)
@@ -1269,20 +1282,18 @@ static SHELL_NONNULL(1, 7) bool compound_abstract_literal_view(
 /* Emit the path element of a literal span of a composite word, if it has one.
  * start <= end <= token->length; begin_quote and end_quote are the quote
  * states at the span's ends. The count pass reserves any entry. */
-static SHELL_NONNULL(1, 2, 3, 4, 10) bool compound_abstract_append_literal(
-    shell_abstract_command_t *command, shell_abstract_element_t **elements,
-    size_t *count, const shell_token_t *token, size_t start, size_t end,
-    char begin_quote, char end_quote, bool home_prefix,
-    size_t indices[SHELL_ABSTRACT_HP + 1]) {
+static SHELL_NONNULL(1, 2, 3, 9) bool compound_abstract_append_literal(
+    shell_abstract_command_t *command, abstract_element_builder_t *builder,
+    const shell_token_t *token, size_t start, size_t end, char begin_quote,
+    char end_quote, bool home_prefix, size_t indices[SHELL_ABSTRACT_HP + 1]) {
   compound_abstract_literal_t literal;
   return !compound_abstract_literal_view(token, start, end, begin_quote,
                                          end_quote, home_prefix, &literal) ||
          compound_abstract_append(
-             command, elements, count, literal.type,
-             token->start + literal.start, literal.end - literal.start,
-             token->position + literal.start, token->is_quoted,
-             literal.in_double, literal.open_quote, literal.close_quote,
-             indices);
+             command, builder, literal.type, token->start + literal.start,
+             literal.end - literal.start, token->position + literal.start,
+             token->is_quoted, literal.in_double, literal.open_quote,
+             literal.close_quote, indices);
 }
 
 /* start <= end <= token->length and the quotes, as supplied by the span
@@ -1632,7 +1643,9 @@ abstract_command_parse_impl(const char *command, size_t command_length,
   size_t idx_gb = 0, idx_cs = 0, idx_ar = 0, idx_str = 0, idx_rd = 0;
   size_t compound_indices[SHELL_ABSTRACT_HP + 1] = {0};
 
-  size_t element_count = 0;
+  abstract_element_builder_t builder = {.items = elements,
+                                        .capacity = max_elements,
+                                        .failure = SHELL_ABSTRACT_ENOMEM};
   bool allocation_failed = false;
 
   // Process every command stage. Token positions remain absolute offsets into
@@ -1713,9 +1726,8 @@ abstract_command_parse_impl(const char *command, size_t command_length,
                                                &iterator, &span)) {
           quote = iterator.quote;
           if (!compound_abstract_append_literal(
-                  abst, elements, &element_count, tok, literal_start,
-                  span.start, literal_quote, quote, home_prefix,
-                  compound_indices)) {
+                  abst, &builder, tok, literal_start, span.start, literal_quote,
+                  quote, home_prefix, compound_indices)) {
             allocation_failed = true;
             break;
           }
@@ -1725,17 +1737,15 @@ abstract_command_parse_impl(const char *command, size_t command_length,
             if (!abstract_variable_info(tok->start + span.start,
                                         span.after - span.start, &variable) ||
                 !compound_abstract_append(
-                    abst, elements, &element_count, variable.type,
-                    tok->start + span.start, span.after - span.start,
-                    tok->position + span.start, quote == '"', false, '\0', '\0',
-                    compound_indices)) {
+                    abst, &builder, variable.type, tok->start + span.start,
+                    span.after - span.start, tok->position + span.start,
+                    quote == '"', false, '\0', '\0', compound_indices)) {
               allocation_failed = true;
               break;
             }
           } else if (!compound_abstract_append_fragment(
-                         abst, elements, &element_count,
-                         tok->start + span.start, span.after - span.start,
-                         tok->position + span.start,
+                         abst, &builder, tok->start + span.start,
+                         span.after - span.start, tok->position + span.start,
                          span.kind == SHELL_WORD_FRAGMENT_ANSI_C
                              ? SHELL_ABSTRACT_STR
                          : span.kind == SHELL_WORD_FRAGMENT_ARITHMETIC
@@ -1756,8 +1766,8 @@ abstract_command_parse_impl(const char *command, size_t command_length,
           allocation_failed = true;
         if (compound && !allocation_failed &&
             !compound_abstract_append_literal(
-                abst, elements, &element_count, tok, literal_start, tok->length,
-                literal_quote, iterator.quote, home_prefix, compound_indices))
+                abst, &builder, tok, literal_start, tok->length, literal_quote,
+                iterator.quote, home_prefix, compound_indices))
           allocation_failed = true;
         if (allocation_failed)
           break;
@@ -1844,6 +1854,10 @@ abstract_command_parse_impl(const char *command, size_t command_length,
         break;
       }
 
+      if (!abstract_element_slot(&builder)) {
+        allocation_failed = true;
+        break;
+      }
       // Create abstract element
       shell_abstract_element_t *elem =
           calloc(1, sizeof(shell_abstract_element_t));
@@ -1939,7 +1953,7 @@ abstract_command_parse_impl(const char *command, size_t command_length,
 
       if (elem->original && elem->abstraction && detail_ok &&
           shell_source_resource_error() == SHELL_OK) {
-        elements[element_count++] = elem;
+        builder.items[builder.count++] = elem;
 
         // Set flags
         switch (ab_type) {
@@ -1995,13 +2009,14 @@ abstract_command_parse_impl(const char *command, size_t command_length,
       break;
   }
 
+  size_t element_count = builder.count;
   if (allocation_failed || shell_source_resource_error() != SHELL_OK) {
     abst->elements = elements;
     abst->element_count = element_count;
     shell_commands_free(cmds, cmd_count);
     shell_abstract_command_free(abst);
     shell_abstract_status_t resource = abstract_resource_status();
-    return resource == SHELL_ABSTRACT_OK ? SHELL_ABSTRACT_ENOMEM : resource;
+    return resource == SHELL_ABSTRACT_OK ? builder.failure : resource;
   }
 
   // Set elements in result
