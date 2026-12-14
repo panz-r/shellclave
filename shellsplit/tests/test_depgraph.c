@@ -21544,6 +21544,40 @@ TEST(entry_binding_lazy_inert_work) {
   pass_count++;
 }
 
+TEST(validation_avoids_unused_inert_scans) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[10000];
+  memset(value, 'a', sizeof(value));
+  value[0] = ' ';
+  const shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                         .name_len = 4,
+                                         .value = value,
+                                         .value_len = sizeof(value)};
+  const char source[] = "for x in \"$KEEP\"; do :; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_entry_scalars(source, sizeof(source) - 1,
+                                                  "/tmp", &limits, &fact, 1,
+                                                  &graph) == SHELL_DEP_OK);
+  ASSERT(graph.scalar_assignment_count == 1);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_LOOP_INERT_SCAN) ==
+         0);
+#endif
+  /* Unquoted validation still establishes field cardinality independently. */
+  ASSERT(parse("for x in p/a; do cat $x; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_dep_scalar_assignment_t changed = graph.scalar_assignments[0];
+  changed.value = "p a";
+  graph.scalar_assignments = &changed;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(subgraph_snapshot_copy_work) {
   const char source[] = "echo \"$(cat p/a; echo \"$(cat p/b)\")\"";
   shell_dep_limits_t limits;
@@ -22786,6 +22820,7 @@ int main(int argc, char **argv) {
   RUN(loop_predicate_read_publication_scaling);
   RUN(entry_binding_lazy_argv);
   RUN(entry_binding_lazy_inert_work);
+  RUN(validation_avoids_unused_inert_scans);
   RUN(subgraph_snapshot_copy_work);
   RUN(lowered_scalar_metadata_reuse);
   RUN(entry_name_index_scaling);
