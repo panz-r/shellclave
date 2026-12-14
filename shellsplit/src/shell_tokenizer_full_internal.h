@@ -10,6 +10,8 @@
 /* Root-list heredoc framing shared by the fast tokenizer and dependency
  * construction. The end includes the delimiter line; body_end excludes it.
  * Incomplete frames retain the opaque body through EOF. Features are optional.
+ * False includes shared resource exhaustion. Retained spans/features then
+ * are diagnostic only; callers propagate the shared resource error.
  */
 typedef struct {
   uint32_t start, end, operator_position, features, body_end;

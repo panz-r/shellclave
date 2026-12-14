@@ -2018,6 +2018,37 @@ static void source_conditional_resource_boundaries(void) {
   shell_source_operation_end();
 }
 
+static void source_heredoc_resource_boundaries(void) {
+  static const char *const inputs[] = {
+      "echo a", "cat <<EOF\n$foo\nEOF\n", "cat <<EOF\n$(echo a)\nEOF\n",
+      "cat <<EOF <<END\n$foo\nEOF\n$bar\nEND\n"};
+  static const uint32_t expected[] = {0, 1, 1, 2};
+  for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+    size_t length = strlen(inputs[i]);
+    for (unsigned features = 0; features < 2; ++features) {
+      bool finished = false;
+      for (size_t budget = 0; budget < 8192; ++budget) {
+        SHELL_SOURCE_INLINE_STORAGE(storage);
+        SHELL_SOURCE_OPERATION_BEGIN(storage, inputs[i], length);
+        shell_source_work_limit(budget);
+        shell_heredoc_body_span_t spans[2];
+        uint32_t count, combined = 0;
+        bool ok = shell_tokenizer_collect_heredoc_body_spans(
+            inputs[i], (uint32_t)length, spans, 2, &count, features != 0, 0,
+            &combined);
+        finished = shell_source_resource_error() == SHELL_OK;
+        CHECK(ok == finished);
+        if (finished)
+          CHECK(count == expected[i]);
+        shell_source_operation_end();
+        if (finished)
+          break;
+      }
+      CHECK(finished);
+    }
+  }
+}
+
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
 static void source_lexical_resource_faults(void) {
   static const char source[] = "cat <<EOF\nx\nEOF\n";
@@ -8564,6 +8595,7 @@ static int run_source(int argc, char **argv) {
   case_graph_dispatch();
   case_work_limit();
   source_conditional_resource_boundaries();
+  source_heredoc_resource_boundaries();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
   source_lexical_resource_faults();
 #endif
