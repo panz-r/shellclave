@@ -640,7 +640,6 @@ static void source_array_index_prepare(void) {
   shell_source_array_index_t *index = &source_operation.arrays;
   if (index->prepared)
     return;
-  index->prepared = true;
   const char *source = (const char *)source_operation.workspace_begin;
   size_t length =
       source_operation.workspace_end - source_operation.workspace_begin;
@@ -677,6 +676,9 @@ static void source_array_index_prepare(void) {
       entries[entry++] =
           (shell_source_array_boundary_t){.key = (uintptr_t)(source + i)};
   }
+  /* Deferred syntax validation can restore limits from before a failed
+   * reservation. Publish preparation only when every entry has backing. */
+  index->prepared = true;
   return;
 exhausted:
   source_operation.scratch_exhausted = true;
