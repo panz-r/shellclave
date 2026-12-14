@@ -1831,7 +1831,8 @@ static SHELL_NONNULL(1, 8, 9) inline bool shell_source_visit_heredoc_sequence(
     }
     pending[pending_count++] = declaration;
   }
-  if (status == SHELL_SOURCE_DECL_MALFORMED || pending_count == 0)
+  if (status == SHELL_SOURCE_DECL_MALFORMED || pending_count == 0 ||
+      shell_source_resource_error() != SHELL_OK)
     return false;
   size_t bodies = shell_source_next_line(input, length, position);
   *complete = shell_source_visit_pending_heredoc_bodies(
@@ -2954,8 +2955,10 @@ static inline SHELL_NONNULL(1) size_t
     shell_source_case_document_start(const char *input, size_t length,
                                      size_t position) {
   position = shell_source_skip_inline_continuations(input, length, position);
-  if (position < length && input[position] == '#')
-    position = shell_source_line_end(input, length, position);
+  if (shell_source_resource_error() != SHELL_OK ||
+      (position < length && input[position] == '#' &&
+       !shell_source_scan_line_end(input, length, position, &position)))
+    return 0;
   return position < length && input[position] == '\n' ? position + 1 : 0;
 }
 
@@ -3243,13 +3246,16 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) inline shell_source_declaration_status_t
   while (*cursor < length) {
     shell_source_scope_frontier(input, *cursor);
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_resource_error() != SHELL_OK)
+      return SHELL_SOURCE_DECL_MALFORMED;
     size_t position = *cursor;
     char c = input[position];
     if (c == '\n')
       return SHELL_SOURCE_DECL_LINE_END;
     if (shell_source_comment_starts(c, state->word_boundary)) {
-      *cursor = shell_source_line_end(input, length, position);
-      return SHELL_SOURCE_DECL_LINE_END;
+      return shell_source_scan_line_end(input, length, position, cursor)
+                 ? SHELL_SOURCE_DECL_LINE_END
+                 : SHELL_SOURCE_DECL_MALFORMED;
     }
     if (state->case_phase != SHELL_DECL_CASE_NONE) {
       size_t line =
@@ -3598,7 +3604,9 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) inline shell_source_declaration_status_t
                                                  operator_position, state,
                                                  pending_documents);
   shell_source_scope_end(previous);
-  return status;
+  return shell_source_resource_error() == SHELL_OK
+             ? status
+             : SHELL_SOURCE_DECL_MALFORMED;
 }
 
 /* Find the byte after a balanced shell fragment at an opening `(`. Quoting,

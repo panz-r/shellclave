@@ -2358,7 +2358,7 @@ static void source_resolved_conditional_cutoffs(void) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
 /* Unlike exact-boundary lexical helpers, these parser probes may abandon
  * their outputs after resource exhaustion. A failure must not scan the tail. */
-static void source_conditional_scan_cutoffs(void) {
+static void source_conditional_and_declaration_scan_cutoffs(void) {
   char source[4096];
   memset(source, 'x', sizeof source);
   memcpy(source, "[[ #", 4);
@@ -2398,6 +2398,51 @@ static void source_conditional_scan_cutoffs(void) {
   SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source);
   CHECK(shell_conditional_parse(source, sizeof source, 0).frame ==
         SHELL_CONDITIONAL_COMPLETE);
+  shell_source_operation_end();
+
+  /* The declaration cursor is already in ordinary argument context after
+   * the command word. Exercise a long argument and a comment separately. */
+  memset(source, 'x', sizeof source);
+  memcpy(source, "echo ", 5);
+  source[sizeof source - 1] = '\n';
+  for (unsigned comment = 0; comment < 2; ++comment) {
+    source[5] = comment ? '#' : 'x';
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source);
+    saved = shell_source_limits_save();
+    shell_source_work_limit(4);
+    shellsplit_test_source_scan_reset();
+    shell_source_pending_heredoc_t declaration;
+    size_t cursor = 5, operator_position = 0;
+    shell_source_declaration_cursor_t state = {.word_boundary = true,
+                                               .time_allowed = true};
+    CHECK(shell_source_next_heredoc_declaration(
+              source, sizeof source, &cursor, &declaration, &operator_position,
+              &state, false) == SHELL_SOURCE_DECL_MALFORMED);
+    CHECK(shell_source_work_exhausted() &&
+          shellsplit_test_source_scan_work() <= 32);
+    shell_source_limits_restore(saved);
+    cursor = 5;
+    state = (shell_source_declaration_cursor_t){.word_boundary = true,
+                                                .time_allowed = true};
+    CHECK(shell_source_next_heredoc_declaration(
+              source, sizeof source, &cursor, &declaration, &operator_position,
+              &state, false) == SHELL_SOURCE_DECL_LINE_END);
+    CHECK(cursor == sizeof source - 1);
+    shell_source_operation_end();
+  }
+
+  /* Case header lookahead must not publish the body offset of a pending
+   * here-document when the comment hiding that newline was not scanned. */
+  SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source);
+  saved = shell_source_limits_save();
+  shell_source_work_limit(4);
+  shellsplit_test_source_scan_reset();
+  CHECK(shell_source_case_document_start(source, sizeof source, 5) == 0);
+  CHECK(shell_source_work_exhausted() &&
+        shellsplit_test_source_scan_work() <= 32);
+  shell_source_limits_restore(saved);
+  CHECK(shell_source_case_document_start(source, sizeof source, 5) ==
+        sizeof source);
   shell_source_operation_end();
 }
 #endif
@@ -11960,7 +12005,7 @@ static int run_source(int argc, char **argv) {
   source_conditional_truth_resource_cutoffs();
   source_resolved_conditional_cutoffs();
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
-  source_conditional_scan_cutoffs();
+  source_conditional_and_declaration_scan_cutoffs();
 #endif
   source_test_value_resource_cutoffs();
   source_test_program_resource_cutoffs();
