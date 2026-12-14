@@ -29599,6 +29599,37 @@ static unsigned dep_loop_test_lookup(const char *name, size_t length,
              : SHELL_TEST_FALSE;
 }
 
+/* Numeric preparation depends only on immutable operand bytes, not on
+ * the predicate occurrence. Temporary decoded literals are not cache keys. */
+static void dep_guard_number(dep_scalar_bounds_cache_t *cache,
+                             shell_test_value_t *out, const char *bytes,
+                             size_t length) {
+  bool retain = cache && length >= 64u;
+  if (retain)
+    for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
+      if (!shell_source_work_charge(1))
+        return;
+      if (cache->numbers[j].value == bytes &&
+          cache->numbers[j].length == length) {
+        out->value = bytes;
+        out->value_length = length;
+        out->known = true;
+        out->number = cache->numbers[j].number;
+        out->integer = cache->numbers[j].integer;
+        return;
+      }
+    }
+  shell_test_set_value(out, bytes, length);
+  if (retain && !shell_source_work_exhausted()) {
+    size_t j = cache->number_next;
+    cache->numbers[j].value = bytes;
+    cache->numbers[j].length = length;
+    cache->numbers[j].number = out->number;
+    cache->numbers[j].integer = out->integer;
+    cache->number_next = (j + 1u) % DEP_SCALAR_BOUNDS_CACHE_SIZE;
+  }
+}
+
 /* retained, when supplied, has one slot per token (NULL for literal words).
  * All non-NULL slots are source-checked compositions for this command. */
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
@@ -29634,6 +29665,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     if (dep_loop_template_test_program(tokens->tokens, tokens->count,
                                        &program)) {
       status = SHELL_DEP_OK;
+      uint64_t numeric = shell_test_numeric_operand_mask(&program);
       for (uint32_t i = 0; i < program.word_count; ++i) {
         const dep_token_t *word = &tokens->tokens[i + 1];
         if (!shell_source_argument_has_dynamic_syntax(word->start, word->len))
@@ -29654,7 +29686,21 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
           status = SHELL_DEP_EUNMODELED;
           break;
         }
-        shell_test_set_value(&program.words[i], bytes, length);
+        /* Template admission excludes terminal tests, and the role check
+         * above prevents dynamic bytes from changing the grammar. Only
+         * numeric comparisons can consume the decimal projection. */
+        if (numeric & (UINT64_C(1) << i))
+          dep_guard_number((prepared[i + 1] || (retained && retained[i + 1]))
+                               ? variables->character_bounds
+                               : NULL,
+                           &program.words[i], bytes, length);
+        else {
+          program.words[i].value = bytes;
+          program.words[i].value_length = length;
+          program.words[i].known = true;
+          program.words[i].number = false;
+          program.words[i].integer = 0;
+        }
         if (shell_source_work_exhausted()) {
           status = SHELL_DEP_ETRUNC;
           break;
@@ -29717,8 +29763,22 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
           *success = alen != 0 || blen != 0;
         else if (form >= DEP_LOOP_TEST_NUMERIC_EQUAL) {
           shell_test_value_t av = {0}, bv = {0};
-          shell_test_set_value(&av, a, alen);
-          shell_test_set_value(&bv, b, blen);
+          dep_guard_number(
+              (retained && retained[left]) ||
+                      (cache && shell_source_argument_has_dynamic_syntax(
+                                    tokens->tokens[left].start,
+                                    tokens->tokens[left].len))
+                  ? variables->character_bounds
+                  : NULL,
+              &av, a, alen);
+          dep_guard_number(
+              (retained && retained[right]) ||
+                      (cache && shell_source_argument_has_dynamic_syntax(
+                                    tokens->tokens[right].start,
+                                    tokens->tokens[right].len))
+                  ? variables->character_bounds
+                  : NULL,
+              &bv, b, blen);
           if (shell_source_work_exhausted())
             status = SHELL_DEP_ETRUNC;
           else if (!av.number || !bv.number)

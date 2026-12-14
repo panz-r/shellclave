@@ -2117,6 +2117,17 @@ static bool pure_scalar_program(const shell_test_program_t *program,
   return used == abstract;
 }
 
+uint64_t shell_test_numeric_operand_mask(const shell_test_program_t *program) {
+  uint64_t mask = 0;
+  for (uint16_t i = 0; i < program->count; ++i) {
+    const shell_test_node_t *node = &program->nodes[i];
+    if (node->operation >= TEST_NUMERIC_EQUAL &&
+        node->operation <= TEST_NUMERIC_GREATER_EQUAL)
+      mask |= (UINT64_C(1) << node->left) | (UINT64_C(1) << node->right);
+  }
+  return mask;
+}
+
 bool shell_test_is_pure_scalar(const shell_test_program_t *program) {
   return pure_scalar_program(program, 0, 0);
 }
