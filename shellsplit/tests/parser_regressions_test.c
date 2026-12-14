@@ -10794,6 +10794,47 @@ static bool draft_for_case_punctuation(void) {
   return true;
 }
 
+/* The zero-record case exception cannot bypass rejection of unfinished
+ * lexical states that the ordinary allocating path rejects. */
+static bool empty_case_lexical_rejection(void) {
+  static const char *const invalid[] = {
+      "case x in esac >\"",
+      "case x in esac >'",
+      "case x in esac >${",
+      "case x in esac >@(",
+      "case x in esac <<<\"",
+      "{ case x in esac; } >\"",
+      "case x in esac; {",
+      "case x in esac; { case x in esac",
+      "echo >\"",
+      "echo >${",
+      "echo >@(",
+      "{ echo; } >\"",
+  };
+  CHECK(diagnostic_status_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                SHELL_TOKENIZE_EPARSE));
+  static const char *const empty[] = {
+      "case x in esac",
+      "case x in esac >\"file\"",
+      "case x in esac >${x}",
+      "case x in esac >@(x)",
+      "case x in esac <<<\"text\"",
+      "{ case x in esac; } >file",
+      "case x in esac >$(echo x)",
+      "case x in esac; (",
+  };
+  for (size_t i = 0; i < sizeof(empty) / sizeof(*empty); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(empty[i], strlen(empty[i]), &commands, &count);
+    bool cleared = !commands && !count;
+    shell_commands_free(commands, count);
+    CHECK(status == SHELL_TOKENIZE_OK && cleared);
+  }
+  return true;
+}
+
 /* A word need not be complete for its nested executable sources to be
  * inspectable. Cover both open and already closed children. */
 static bool draft_for_unfinished_word_retains_children(void) {
@@ -17646,6 +17687,7 @@ int main(void) {
       {"draft compound here-string range capacity",
        draft_compound_herestring_range_capacity},
       {"draft for case punctuation", draft_for_case_punctuation},
+      {"empty case lexical rejection", empty_case_lexical_rejection},
       {"draft for process word prefix", draft_for_process_word_prefix},
       {"draft for unfinished word retains children",
        draft_for_unfinished_word_retains_children},

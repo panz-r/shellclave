@@ -7425,6 +7425,17 @@ static shell_tokenize_status_t tokenizer_resource_status(void) {
                                     : SHELL_TOKENIZE_OK;
 }
 
+/* Both census-only results and populated records obey the same diagnostic
+ * lexical contract. Incomplete parentheses are intentionally tolerated;
+ * open quotes, patterns, braces and documents are not. */
+static SHELL_NONNULL(1, 2) bool full_lexical_rejected(
+    const shell_tokenizer_state_t *state,
+    const shell_tokenizer_case_cursor_t *cases) {
+  return cases->failed || cases->depth || state->in_quotes ||
+         state->unfinished_pattern || state->brace_depth > 0 ||
+         state->brace_group_depth > 0 || state->heredoc_error;
+}
+
 static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
     tokenize_prevalidated_commands(const char *input, size_t input_length,
                                    bool allow_initial_time,
@@ -7454,7 +7465,6 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
   shell_pipeline_prefix_state_t pipeline_prefix =
       shell_pipeline_prefix_state_initial(allow_initial_time);
 
-  shell_tokenizer_state_t temp_state = state;
   shell_tokenizer_case_cursor_t cases = {.enabled = structure_case,
                                          .selectors = selectors};
   full_if_keyword_context_t if_context = {0};
@@ -7462,21 +7472,19 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
   size_t declarator_closer = 0;
 
   for (;;) {
-    bool at_command = temp_state.lexical_command_position ||
-                      shell_tokenizer_pending_command(&temp_state);
-    bool after_compound = temp_state.lexical_compound_end;
+    bool at_command = state.lexical_command_position ||
+                      shell_tokenizer_pending_command(&state);
+    bool after_compound = state.lexical_compound_end;
     bool compound_body =
-        (temp_state.lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY ||
-         temp_state.lexical_case_phase == LEXICAL_PENDING_COPROC_BODY) &&
-        shell_tokenizer_pending_command(&temp_state);
+        (state.lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY ||
+         state.lexical_case_phase == LEXICAL_PENDING_COPROC_BODY) &&
+        shell_tokenizer_pending_command(&state);
     int case_depth_before =
-        structure_case ? (int)cases.depth : temp_state.case_depth;
-    int if_depth_before = temp_state.if_depth;
-    if (!shell_tokenizer_next_case_structured(&temp_state, &cases, &token,
-                                              NULL))
+        structure_case ? (int)cases.depth : state.case_depth;
+    int if_depth_before = state.if_depth;
+    if (!shell_tokenizer_next_case_structured(&state, &cases, &token, NULL))
       break;
-    int case_depth_after =
-        structure_case ? (int)cases.depth : temp_state.case_depth;
+    int case_depth_after = structure_case ? (int)cases.depth : state.case_depth;
     if (!full_if_keyword_context_advance(&if_context, case_depth_before,
                                          case_depth_after, if_depth_before))
       return SHELL_TOKENIZE_EOVERFLOW;
@@ -7503,14 +7511,14 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
       expect_command = true;
     /* A loop's do following a completed compound starts a new list even
      * without a separator token. Do not retain it in the condition record. */
-    if (after_compound && full_loop_introducer(&temp_state, &token)) {
+    if (after_compound && full_loop_introducer(&state, &token)) {
       expect_command = true;
       loop_header_pending = false;
       pipeline_start = true;
       pipeline_prefix = shell_pipeline_prefix_state_initial(true);
     }
     if ((expect_command || after_compound || compound_body) &&
-        full_if_keyword_syntax(input, input_length, &token, &temp_state,
+        full_if_keyword_syntax(input, input_length, &token, &state,
                                &if_context)) {
       expect_command = true;
       pipeline_start = true;
@@ -7567,7 +7575,7 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
     }
 
     if ((at_command || after_compound) &&
-        full_loop_introducer(&temp_state, &token)) {
+        full_loop_introducer(&state, &token)) {
       loop_header_pending = true;
       expect_command = true;
       pipeline_start = true;
@@ -7603,10 +7611,13 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
   /* Validation keeps an unfinished group for diagnostics. Only a source of
    * line structure alone is blank; a group opener or negation without any
    * command is malformed, as it is for Bash. */
-  if (count == 0)
+  if (count == 0) {
+    if (full_lexical_rejected(&state, &cases))
+      return SHELL_TOKENIZE_EPARSE;
     return cases.saw_case ? SHELL_TOKENIZE_OK
            : visible      ? SHELL_TOKENIZE_EPARSE
                           : SHELL_TOKENIZE_BLANK;
+  }
 
   if (count > SIZE_MAX / sizeof(shell_command_t))
     return SHELL_TOKENIZE_EOVERFLOW;
@@ -8362,9 +8373,7 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
    * allocating tokenizer deliberately retains incomplete parenthesized input
    * such as `( git`; complete-command consumers apply the strict shared source
    * validator before relying on this tolerant representation. */
-  if (cases.failed || cases.depth || state.in_quotes ||
-      state.unfinished_pattern || state.brace_depth > 0 ||
-      state.brace_group_depth > 0 || state.heredoc_error) {
+  if (full_lexical_rejected(&state, &cases)) {
     shell_commands_free(*commands, count);
     *commands = NULL;
     return SHELL_TOKENIZE_EPARSE;
