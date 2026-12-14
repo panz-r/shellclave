@@ -2948,124 +2948,137 @@ shell_process_status_t shell_build_netargv_sequence_buffer(
   return SHELL_PROCESS_OK;
 }
 
+/* A retained stage may outlive its collecting source operation. Both
+ * renderers establish the same scope before traversing a nonempty stage. */
+bool shell_stage_source_operation_begin(const shell_command_t *stage) {
+  if (!stage->token_count)
+    return false;
+  const shell_token_t *first = &stage->tokens[0];
+  const char *source = first->start - (first->position - stage->start_pos);
+  shell_source_operation_begin(source, stage->end_pos - stage->start_pos);
+  return true;
+}
+
+shell_process_status_t
+shell_stage_source_operation_end(bool active, shell_process_status_t status) {
+  status = process_complete_status(status);
+  if (active)
+    shell_source_operation_end();
+  return status;
+}
+
+/* The missing argv[0] of a structural stage is an anomaly-only empty record.
+ * An actual executable must decode to a nonempty value. Both passes use the
+ * same measurement and framing contract, within their stage source scope. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) shell_process_status_t
+    measure_raw_stage(const shell_command_t *stage, shell_token_t *token,
+                      bool *present, size_t *length, size_t *record) {
+  shell_processed_word_iterator_t iterator;
+  shell_processed_argv_iterator_init(&iterator, stage);
+  *present = shell_processed_word_iterator_next(&iterator, token);
+  *length = 0;
+  shell_process_status_t status = process_complete_status(SHELL_PROCESS_OK);
+  if (status != SHELL_PROCESS_OK)
+    return status;
+  if (*present) {
+    status =
+        shell_process_measure_word_value(token->start, token->length, length);
+    if (status != SHELL_PROCESS_OK)
+      return status;
+    if (!*length)
+      return SHELL_PROCESS_EPARSE;
+  }
+  return shell_netstring_encoded_length(*length, record) == SHELL_NETSTRING_OK
+             ? SHELL_PROCESS_OK
+             : SHELL_PROCESS_EOVERFLOW;
+}
+
+static SHELL_NONNULL(1, 2, 4) shell_process_status_t
+    write_raw_stage(const shell_command_t *stage, char *position,
+                    size_t remaining, size_t *record) {
+  shell_token_t token;
+  bool present;
+  size_t length;
+  shell_process_status_t status =
+      measure_raw_stage(stage, &token, &present, &length, record);
+  if (status != SHELL_PROCESS_OK)
+    return status;
+  if (*record > remaining)
+    return SHELL_PROCESS_EOUTPUT_LIMIT;
+  size_t prefix = 0;
+  (void)shell_netstring_write_prefix(position, *record, length, &prefix);
+  if (present) {
+    size_t written = 0;
+    status = shell_process_write_word_value(
+        token.start, token.length, position + prefix, length, &written);
+    if (status != SHELL_PROCESS_OK)
+      return status;
+    if (written != length)
+      return SHELL_PROCESS_EPARSE;
+  }
+  position[*record - 1] = ',';
+  return SHELL_PROCESS_OK;
+}
+
 shell_process_status_t shell_build_command_netseq_from_stages(
     const shell_anomaly_stages_t *stages, const shell_process_limits_t *limits,
     shell_netstring_buffer_t *sequence, size_t *subcommand_count) {
   *subcommand_count = 0;
-  shell_process_status_t status = SHELL_PROCESS_OK;
   size_t total = 0;
-  size_t rendered_count = 0;
   for (size_t i = 0; i < stages->count; i++) {
-    shell_processed_word_iterator_t iterator;
-    shell_processed_argv_iterator_init(&iterator, &stages->commands[i]);
+    const shell_command_t *stage = &stages->commands[i];
+    bool active = shell_stage_source_operation_begin(stage);
     shell_token_t token;
-    if (!shell_processed_word_iterator_next(&iterator, &token)) {
-      /* An argv-less redirect-only simple command is a real execution stage.
-       * The anomaly sequence represents its missing argv[0] as a canonical
-       * empty record. This sequence is not a policy netargv transport. */
-      size_t record_length = 0;
-      if (shell_netstring_encoded_length(0, &record_length) !=
-              SHELL_NETSTRING_OK ||
-          total > SIZE_MAX - record_length) {
-        status = SHELL_PROCESS_EOVERFLOW;
-        goto fail_commands;
-      }
-      total += record_length;
-      rendered_count++;
-      continue;
-    }
-    size_t length = 0;
-    status =
-        shell_process_measure_word_value(token.start, token.length, &length);
+    bool present;
+    size_t length, record;
+    shell_process_status_t status =
+        measure_raw_stage(stage, &token, &present, &length, &record);
+    status = shell_stage_source_operation_end(active, status);
     if (status != SHELL_PROCESS_OK)
-      goto fail_commands;
-    if (length == 0) {
-      status = SHELL_PROCESS_EPARSE;
-      goto fail_commands;
-    }
-    size_t record_length = 0;
-    if (shell_netstring_encoded_length(length, &record_length) !=
-            SHELL_NETSTRING_OK ||
-        total > SIZE_MAX - record_length) {
-      status = SHELL_PROCESS_EOVERFLOW;
-      goto fail_commands;
-    }
-    total += record_length;
-    rendered_count++;
+      return status;
+    if (total > SIZE_MAX - record)
+      return SHELL_PROCESS_EOVERFLOW;
+    total += record;
   }
   if (limits &&
-      (total > limits->max_string_bytes || total > limits->max_total_bytes)) {
-    status = SHELL_PROCESS_EOUTPUT_LIMIT;
-    goto fail_commands;
-  }
+      (total > limits->max_string_bytes || total > limits->max_total_bytes))
+    return SHELL_PROCESS_EOUTPUT_LIMIT;
   if (!shell_source_work_charge(total))
     return SHELL_PROCESS_EOUTPUT_LIMIT;
+  shell_process_status_t status = process_complete_status(SHELL_PROCESS_OK);
+  if (status != SHELL_PROCESS_OK)
+    return status;
   size_t allocation_size = 0;
   status = shell_process_cstring_allocation_size(total, &allocation_size);
   if (status != SHELL_PROCESS_OK)
-    goto fail_commands;
+    return status;
   char *encoded = malloc(allocation_size);
-  if (!encoded) {
-    status = SHELL_PROCESS_ENOMEM;
-    goto fail_commands;
-  }
+  if (!encoded)
+    return SHELL_PROCESS_ENOMEM;
   char *position = encoded;
   size_t remaining = total;
   for (size_t i = 0; i < stages->count; i++) {
-    shell_processed_word_iterator_t iterator;
-    shell_processed_argv_iterator_init(&iterator, &stages->commands[i]);
-    shell_token_t token;
-    bool present = shell_processed_word_iterator_next(&iterator, &token);
-    size_t length = 0, record = 0;
-    if (present) {
-      status =
-          shell_process_measure_word_value(token.start, token.length, &length);
-      if (status != SHELL_PROCESS_OK)
-        goto fail_emission;
-      if (!length) {
-        status = SHELL_PROCESS_EPARSE;
-        goto fail_emission;
-      }
-    }
-    if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
-      status = SHELL_PROCESS_EOUTPUT_LIMIT;
-      goto fail_emission;
-    }
-    if (shell_netstring_encoded_length(length, &record) != SHELL_NETSTRING_OK ||
-        record > remaining) {
-      status = SHELL_PROCESS_EOUTPUT_LIMIT;
-      goto fail_emission;
-    }
-    size_t prefix = 0;
-    (void)shell_netstring_write_prefix(position, record, length, &prefix);
-    if (present) {
-      size_t written = 0;
-      status = shell_process_write_word_value(
-          token.start, token.length, position + prefix, length, &written);
-      if (status != SHELL_PROCESS_OK || written != length) {
-        status = status == SHELL_PROCESS_OK ? SHELL_PROCESS_EPARSE : status;
-        goto fail_emission;
-      }
-    }
-    position[record - 1] = ',';
+    const shell_command_t *stage = &stages->commands[i];
+    bool active = shell_stage_source_operation_begin(stage);
+    size_t record;
+    status = write_raw_stage(stage, position, remaining, &record);
+    status = shell_stage_source_operation_end(active, status);
+    if (status != SHELL_PROCESS_OK)
+      goto fail;
     position += record;
     remaining -= record;
   }
-  if (remaining || shell_source_work_exhausted() ||
-      shell_source_scratch_exhausted()) {
-    status = SHELL_PROCESS_EOUTPUT_LIMIT;
-    goto fail_emission;
-  }
+  status = process_complete_status(remaining ? SHELL_PROCESS_EOUTPUT_LIMIT
+                                             : SHELL_PROCESS_OK);
+  if (status != SHELL_PROCESS_OK)
+    goto fail;
   *position = '\0';
   sequence->data = (unsigned char *)encoded;
   sequence->length = total;
-  *subcommand_count = rendered_count;
+  *subcommand_count = stages->count;
   return SHELL_PROCESS_OK;
 
-fail_emission:
+fail:
   free(encoded);
-fail_commands:
-  return shell_source_work_exhausted() || shell_source_scratch_exhausted()
-             ? SHELL_PROCESS_EOUTPUT_LIMIT
-             : status;
+  return status;
 }

@@ -2484,33 +2484,6 @@ static SHELL_NONNULL(1) size_t
   return stage->kind != SHELL_COMMAND_SIMPLE ? 8 : 3;
 }
 
-/* A retained stage may be rendered after its collecting source operation has
- * ended. Reestablish an operation over the command's immutable source span so
- * its word traversals share temporary frames and report allocation failure at
- * this rendering boundary. Empty structural stages do not inspect source. */
-static SHELL_NONNULL(1) bool stage_source_operation_begin(
-    const shell_command_t *stage) {
-  if (!stage->token_count)
-    return false;
-  const shell_token_t *first = &stage->tokens[0];
-  const char *source = first->start - (first->position - stage->start_pos);
-  shell_source_operation_begin(source, stage->end_pos - stage->start_pos);
-  return true;
-}
-
-static shell_process_status_t
-stage_source_operation_end(bool active, shell_process_status_t status) {
-  if (!active)
-    return status;
-  if (shell_source_allocation_failed())
-    status = SHELL_PROCESS_ENOMEM;
-  else if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
-           shell_source_structural_exhausted())
-    status = SHELL_PROCESS_EOUTPUT_LIMIT;
-  shell_source_operation_end();
-  return status;
-}
-
 /* Measure one typed signature and the matching raw executable record. All
  * source scanners can exhaust their operation budget, even after collection
  * has completed. Never publish results derived from a failed scan. */
@@ -2630,11 +2603,17 @@ build_typed_stages(const shell_anomaly_stages_t *stages,
   shell_process_status_t status = SHELL_PROCESS_OK;
   char *raw = NULL, *typed = NULL;
   for (size_t c = 0; c < stage_count; ++c) {
-    bool source_operation = stage_source_operation_begin(&stages->commands[c]);
+    bool source_operation =
+        shell_stage_source_operation_begin(&stages->commands[c]);
     status = measure_stage_signature(&stages->commands[c],
                                      arguments ? arguments[c] : NULL,
                                      &raw_lengths[c], &inner_lengths[c]);
-    status = stage_source_operation_end(source_operation, status);
+    if (status != SHELL_PROCESS_OK) {
+      status = shell_stage_source_operation_end(source_operation, status);
+      goto fail;
+    }
+    status =
+        shell_stage_source_operation_end(source_operation, SHELL_PROCESS_OK);
     if (status != SHELL_PROCESS_OK)
       goto fail;
     size_t framed = 0;
@@ -2684,11 +2663,12 @@ build_typed_stages(const shell_anomaly_stages_t *stages,
                                        typed_total - typed_offset,
                                        inner_lengths[c], &prefix);
     char *payload = typed + typed_offset + prefix;
-    bool source_operation = stage_source_operation_begin(&stages->commands[c]);
+    bool source_operation =
+        shell_stage_source_operation_begin(&stages->commands[c]);
     status = write_stage_signature(&stages->commands[c],
                                    arguments ? arguments[c] : NULL, payload,
                                    inner_lengths[c], raw_lengths[c]);
-    status = stage_source_operation_end(source_operation, status);
+    status = shell_stage_source_operation_end(source_operation, status);
     if (status != SHELL_PROCESS_OK)
       goto fail;
     payload[inner_lengths[c]] = ',';

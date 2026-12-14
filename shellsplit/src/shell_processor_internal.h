@@ -88,6 +88,14 @@ shell_process_status_t shell_anomaly_stages_collect_prevalidated(
     const shell_process_limits_t *limits, const shell_limits_t *source_limits,
     shell_anomaly_stages_t *stages) SHELL_NONNULL(1, 5);
 
+/* Scope a retained stage's word traversal, even when its collecting operation
+ * has ended. The returned flag is paired with end on every exit. End captures
+ * resource errors before releasing the scope. Empty stages need no scope. */
+bool shell_stage_source_operation_begin(const shell_command_t *stage)
+    SHELL_NONNULL(1);
+shell_process_status_t
+shell_stage_source_operation_end(bool active, shell_process_status_t status);
+
 /* Render a collected, unchanged stage view without reparsing its source.
  * Stages and their borrowed source remain live throughout rendering. Output
  * buffers are distinct and empty, and remain empty on failure; count is zero
