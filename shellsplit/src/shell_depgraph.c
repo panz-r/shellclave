@@ -29496,9 +29496,14 @@ dep_sair_case_pattern(const char *source, size_t start, size_t end,
 
 /* Cache only admitted immutable patterns. A cell owns its literal/set
  * storage; matching consumes it before another lookup can evict it. */
-static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
+static SHELL_NONNULL(1) bool dep_sair_skipped_case_pattern(const char *source,
+                                                           size_t start,
+                                                           size_t end);
+
+static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     dep_case_cached_pattern(dep_case_dispatch_cache_t *cache,
                             const char *source, size_t start, size_t arm_end,
+                            bool skipped,
                             const dep_case_cached_pattern_t **out) {
   if (!shell_source_work_charge(1))
     return SHELL_DEP_ETRUNC;
@@ -29519,12 +29524,17 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   shell_dep_error_t status = dep_sair_case_pattern(
       source, start, end, p->storage, &p->pattern, &p->catchall, &p->extended,
       p->atoms, &p->atom_count);
-  if (status != SHELL_DEP_OK)
-    return status;
+  if (status != SHELL_DEP_OK) {
+    if (!skipped || status != SHELL_DEP_EUNMODELED ||
+        !dep_sair_skipped_case_pattern(source, start, end))
+      return status;
+    /* A skipped spelling is never a compiled pattern for a later retest. */
+    *p = (dep_case_cached_pattern_t){0};
+  }
   p->next = shell_source_skip_inline_continuations(source, arm_end, end);
   p->start = start;
   p->arm_end = arm_end;
-  p->ready = true;
+  p->ready = status == SHELL_DEP_OK;
   *out = p;
   return SHELL_DEP_OK;
 }
@@ -29983,8 +29993,8 @@ dep_case_arm_language(dep_case_dispatch_cache_t *cache, const char *source,
   dep_case_machine_t machine = {0};
   for (size_t cursor = arm->words_start;;) {
     const dep_case_cached_pattern_t *p;
-    if (dep_case_cached_pattern(cache, source, cursor, arm->words_end, &p) !=
-        SHELL_DEP_OK)
+    if (dep_case_cached_pattern(cache, source, cursor, arm->words_end, false,
+                                &p) != SHELL_DEP_OK)
       return DEP_CASE_MAY_MATCH;
     shell_case_pattern_t pattern = p->pattern;
     const unsigned char *storage = p->storage;
@@ -30052,6 +30062,71 @@ static SHELL_NONNULL(1, 2) bool dep_case_character_info(
   return true;
 }
 
+/* A pattern after a proved match (including an arm entered by ;&) is
+ * not expanded. Still require the complete-source syntax pass and a bounded
+ * safe spelling: static words, admitted ordinary scalar transformations and
+ * checked constant arithmetic. None needs an entry value when skipped.
+ * Parentheses outside a framed arithmetic fragment remain excluded, as do
+ * command/process substitutions and unsupported extended-glob syntax. */
+static bool dep_sair_skipped_case_pattern(const char *source, size_t start,
+                                          size_t end) {
+  size_t length = end - start;
+  const char *word = source + start;
+  if (!length || length > SHELL_CASE_LOCAL_BYTES ||
+      !shell_source_work_charge(length))
+    return false;
+  if (!shell_source_word_has_dynamic_syntax_in_context(word, length,
+                                                       SHELL_SOURCE_WORD_CASE))
+    return !memchr(word, '(', length) && !memchr(word, ')', length) &&
+           !shell_source_work_exhausted() &&
+           !shell_source_structural_exhausted();
+  dep_token_t token = {word, (uint32_t)length};
+  if (!dep_for_word_tilde_is_inert(&token))
+    return false;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  char quote = 0;
+  bool quoted = false;
+  size_t cursor = 0, bytes = 0, count = 0;
+  while (shell_source_next_word_fragment(word, length, &scan, &fragment)) {
+    if (++count > DEP_LOOP_WORD_FRAGMENT_LIMIT ||
+        memchr(word + cursor, '(', fragment.start - cursor) ||
+        memchr(word + cursor, ')', fragment.start - cursor) ||
+        !dep_for_decode_composition_literals(word, cursor, fragment.start,
+                                             &quote, &quoted, &bytes, NULL,
+                                             NULL, true) ||
+        quote != fragment.quote)
+      return false;
+    if (fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER) {
+      dep_loop_parameter_t p;
+      if (!dep_for_parse_parameter_expansion(
+              word + fragment.start, fragment.after - fragment.start, &p) ||
+          !dep_loop_parameter_name_allowed(&p))
+        return false;
+    } else if (fragment.kind == SHELL_WORD_FRAGMENT_ARITHMETIC) {
+      size_t content, n, after;
+      if (!shell_source_arithmetic_content(word, length, fragment.start,
+                                           &content, &n, &after) ||
+          after != fragment.after)
+        return false;
+      shell_arithmetic_result_t result =
+          shell_arithmetic_analyze(word + content, n);
+      if (!result.supported || !result.known)
+        return false;
+    } else {
+      return false;
+    }
+    cursor = fragment.after;
+  }
+  return count && scan.position == length &&
+         !memchr(word + cursor, '(', length - cursor) &&
+         !memchr(word + cursor, ')', length - cursor) &&
+         dep_for_decode_composition_literals(
+             word, cursor, length, &quote, &quoted, &bytes, NULL, NULL, true) &&
+         !quote && !shell_source_work_exhausted() &&
+         !shell_source_structural_exhausted();
+}
+
 /* An earlier possible match prevents a unique choice of a later arm.
  * The two concrete interpretations are used only for a proved-exact,
  * strictly valid UTF-8 selector and must agree on the complete dispatch. */
@@ -30079,7 +30154,8 @@ static shell_dep_error_t dep_sair_case_choose_mode(
     for (size_t cursor = arm->words_start;;) {
       const dep_case_cached_pattern_t *p;
       shell_dep_error_t status =
-          dep_case_cached_pattern(cache, source, cursor, arm->words_end, &p);
+          dep_case_cached_pattern(cache, source, cursor, arm->words_end,
+                                  *chosen != SIZE_MAX || matches, &p);
       if (status != SHELL_DEP_OK)
         return status;
       const unsigned char *storage = p->storage;
