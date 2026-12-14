@@ -21070,9 +21070,10 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
     dep_for_replacement_plan(const shell_scalar_replacement_t *r,
                              const char *value, size_t length,
                              dep_loop_composition_t *plan, size_t *payload) {
-  /* The admitted nonempty pattern and replacement are inert ASCII.
-   * Every match starts/ends at ASCII character boundaries in both locale
-   * families; unchanged non-ASCII bytes are copied, not interpreted.
+  /* The admitted matching pattern is inert ASCII. Replacement
+   * bytes are literal data. Every match starts/ends at ASCII character
+   * boundaries in both locale families; unchanged non-ASCII bytes are
+   * copied, not interpreted.
    * The caller still enforces the original unquoted-field restriction. */
   dep_loop_replacement_plan_t *fragment = &plan->replacements[plan->count];
   *fragment =
@@ -21451,6 +21452,26 @@ static SHELL_NONNULL(1, 3, 4) bool dep_for_resolve_parameter_from_fact(
   return false;
 }
 
+/* Substitution operands may contain literal splitting bytes. Check only
+ * the gaps and replacements actually emitted by the selected match plan.
+ * No removed byte contributes to field splitting or pathname expansion. */
+static bool
+dep_for_replacement_field_is_inert(const dep_loop_composition_t *plan,
+                                   const char *value, size_t length) {
+  const dep_loop_replacement_plan_t *r = &plan->replacements[plan->count];
+  if (r->count &&
+      !dep_for_field_bytes_are_inert(r->replacement, r->replacement_length))
+    return false;
+  size_t consumed = 0;
+  for (size_t j = 0; j < r->count; ++j) {
+    size_t at = plan->match_offsets[r->first_match + j];
+    if (!dep_for_field_bytes_are_inert(value + consumed, at - consumed))
+      return false;
+    consumed = at + r->pattern_length;
+  }
+  return dep_for_field_bytes_are_inert(value + consumed, length - consumed);
+}
+
 /* A plan is allocation-free: it can also use the published scalar assignments
  * at the graph validation boundary without trusting cached argument bytes. */
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
@@ -21580,12 +21601,18 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     } else {
       return SHELL_DEP_EPARSE;
     }
-    if (!case_word && !quote &&
-        (!default_ifs || !(inert_known ? inert
-                                       : dep_for_field_bytes_are_inert(
-                                             selected, selected_length))))
-      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
-                                           : SHELL_DEP_EPARSE;
+    if (!case_word && !quote) {
+      bool field_inert =
+          default_ifs &&
+          (replacement ? dep_for_replacement_field_is_inert(plan, selected,
+                                                            selected_length)
+           : inert_known
+               ? inert
+               : dep_for_field_bytes_are_inert(selected, selected_length));
+      if (!field_inert)
+        return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                             : SHELL_DEP_EPARSE;
+    }
     if (!replacement)
       emitted_length = selected_length;
     if (emitted_length > SIZE_MAX - plan->payload)

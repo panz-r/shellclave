@@ -1649,8 +1649,12 @@ typedef struct {
  * Literal replacement admits first, all, prefix and suffix
  * matches against a known value using ASCII patterns. The nonempty pattern
  * has at most 64 bytes. Replacement text may be empty. A composed word can
- * replace up to 64 disjoint matches. Unquoted replacement requires an inert
- * original value.
+ * replace up to 64 disjoint matches. Literal operands may include selected
+ * punctuation, spaces, tabs and linefeeds; replacement text may also
+ * contain literal glob characters and high bytes. Literal & is admitted in
+ * the matching pattern only. Wildcard matching patterns and & replacement
+ * syntax remain excluded. Unquoted replacement requires all retained and
+ * emitted bytes to be inert, not the bytes removed by the replacement.
  * Substring indices are pure, checked constant arithmetic with magnitude at
  * most UINT32_MAX; parenthesized constant ternaries are admitted. A colon
  * outside arithmetic parentheses separates the offset and length; ungrouped

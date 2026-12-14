@@ -348,10 +348,14 @@ typedef struct {
   shell_scalar_replace_mode_t mode;
 } shell_scalar_replacement_t;
 
-/* A literal, nonempty pattern of at most 64 bytes, and an inert replacement
+/* A literal pattern of at most 64 bytes, and a literal replacement
  * (possibly omitted/empty). The first slash separates the two; later slashes
- * are literal replacement bytes. No wildcard, &, expansion or quoting is
- * admitted, so patsub_replacement cannot change the result. */
+ * are literal replacement bytes. Literal whitespace and punctuation are
+ * admitted. The ASCII pattern cannot contain wildcards; the replacement
+ * may contain high bytes and literal glob metacharacters, which do not
+ * themselves perform matching. Ampersand is literal in the pattern only;
+ * neither operand admits nested expansions or quoting.
+ * Field cardinality is checked on the actual emitted bytes. */
 static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
     const char *text, size_t length, shell_scalar_replacement_t *out) {
   *out = (shell_scalar_replacement_t){0};
@@ -371,7 +375,8 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
   out->pattern = text + at;
   size_t start = at;
   while (at < length && text[at] != '/') {
-    if (!shell_scalar_inert_byte((unsigned char)text[at]))
+    if (!shell_scalar_pattern_literal_byte((unsigned char)text[at]) &&
+        !shell_scalar_interior_tilde(text + start, at - start))
       return false;
     ++at;
   }
@@ -382,9 +387,15 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
     ++at;
   out->replacement = text + at;
   out->replacement_length = length - at;
-  for (; at < length; ++at)
-    if (!shell_scalar_inert_byte((unsigned char)text[at]))
+  for (; at < length; ++at) {
+    unsigned char c = (unsigned char)text[at];
+    if (c == '&' ||
+        (!shell_scalar_pattern_literal_byte(c) && c < 0x80 &&
+         !(c && strchr("*?[()", c)) &&
+         !shell_scalar_interior_tilde(out->replacement,
+                                      at - (size_t)(out->replacement - text))))
       return false;
+  }
   return true;
 }
 
