@@ -3,6 +3,7 @@
 
 #include "shell_conditional_internal.h"
 #include "shell_depgraph.h"
+#include "shell_source_scan_work_internal.h"
 #include "shell_test_grammar_internal.h"
 #include <stdint.h>
 
@@ -36,8 +37,14 @@ typedef struct {
 static inline SHELL_NONNULL(1, 2) void shell_test_set_value(
     shell_test_value_t *value, const char *data, size_t length) {
   shell_test_number_t number = {0};
-  for (size_t i = 0; i < length; ++i)
+  for (size_t i = 0; i < length && !number.invalid; ++i) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted()) {
+      number.invalid = true;
+      break;
+    }
     shell_test_number_byte(&number, (unsigned char)data[i]);
+  }
   value->value = data;
   value->value_length = length;
   value->known = true;
