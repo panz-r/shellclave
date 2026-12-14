@@ -20293,8 +20293,9 @@ typedef struct {
   bool charge;
 } dep_entry_span_cache_t;
 
-static int dep_compare_entry_spans(const void *context, uint32_t index,
-                                   const void *pending) {
+static SHELL_NONNULL(1, 3) int dep_compare_entry_spans(const void *context,
+                                                       uint32_t index,
+                                                       const void *pending) {
   const dep_entry_span_cache_t *cache = context;
   const shell_dep_scalar_literal_t *a = &cache->spans[index], *b = pending;
   if (cache->charge && !shell_source_work_charge(1))
@@ -20306,7 +20307,8 @@ static int dep_compare_entry_spans(const void *context, uint32_t index,
 }
 
 /* Distinct named facts may borrow identical immutable bytes. NUL admission
- * is a property of the span, not the name or the fact's abstract kind. */
+ * depends only on the span. A NULL cache disables reuse. Only an empty
+ * span can have a NULL value. */
 static bool dep_entry_span_valid(dep_entry_span_cache_t *cache,
                                  const char *value, size_t length,
                                  bool charge) {
@@ -20334,6 +20336,7 @@ static bool dep_entry_span_valid(dep_entry_span_cache_t *cache,
   return true;
 }
 
+/* A zero count permits NULL literals. A NULL cache disables reuse. */
 static bool
 dep_scalar_literals_valid_cached(const shell_dep_scalar_literal_t *literals,
                                  size_t count, bool charge,
@@ -20567,9 +20570,12 @@ typedef struct {
 /* An ASCII run established for a containing immutable span is also a
  * proof about every contained subspan. Use integer address differences,
  * without forming out-of-bounds pointers or adding potentially overflowing
- * addresses. A malformed one-byte census is not an ASCII proof. */
-static bool dep_ascii_contains(const char *base, size_t size, const char *value,
-                               size_t length) {
+ * addresses. A NULL base denotes an unused slot. A malformed one-byte
+ * census is not an ASCII proof. The span helpers accept a NULL cache
+ * when the caller has no retained proofs. */
+static SHELL_NONNULL(3) bool dep_ascii_contains(const char *base, size_t size,
+                                                const char *value,
+                                                size_t length) {
   uintptr_t a = (uintptr_t)base, b = (uintptr_t)value;
   return base && b >= a && b - a <= size && length <= size - (b - a);
 }
@@ -20635,8 +20641,8 @@ static SHELL_NONNULL(2) const shell_scalar_character_bounds_t
   return NULL;
 }
 
-static bool dep_for_ascii_subspan(dep_scalar_bounds_cache_t *cache,
-                                  const char *value, size_t length) {
+static SHELL_NONNULL(2) bool dep_for_ascii_subspan(
+    dep_scalar_bounds_cache_t *cache, const char *value, size_t length) {
   if (!cache)
     return false;
   for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
@@ -20655,9 +20661,9 @@ static bool dep_for_ascii_subspan(dep_scalar_bounds_cache_t *cache,
 
 /* Reuse the disjoint ASCII prefix and suffix established by anchored
  * substring probes. Only the unknown middle needs a character census. */
-static bool dep_for_census_with_anchors(dep_scalar_bounds_cache_t *cache,
-                                        const char *value, size_t length,
-                                        shell_scalar_character_bounds_t *out) {
+static SHELL_NONNULL(2, 4) bool dep_for_census_with_anchors(
+    dep_scalar_bounds_cache_t *cache, const char *value, size_t length,
+    shell_scalar_character_bounds_t *out) {
   size_t prefix = 0, suffix = 0;
   if (cache)
     for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
@@ -21097,9 +21103,9 @@ static SHELL_NONNULL(1) bool dep_for_ascii_edge(const char *value,
 
 /* Repeated substrings can use overlapping anchored runs without ever
  * asking for a complete character census. Retain the proven portion. */
-static bool dep_for_ascii_edge_cached(dep_scalar_bounds_cache_t *cache,
-                                      const char *value, size_t length,
-                                      size_t count, bool prefix) {
+static SHELL_NONNULL(2) bool dep_for_ascii_edge_cached(
+    dep_scalar_bounds_cache_t *cache, const char *value, size_t length,
+    size_t count, bool prefix) {
   if (count > length)
     return false;
   if (!count)
@@ -25213,7 +25219,7 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_partial_single_decoded_parts(
  * In hint discovery the requested key is the open parameter, regardless
  * of any entry fact. Otherwise only an unresolved parameter may be open.
  * Require complete bounded affixes: a truncated run is not an inverse. */
-static bool dep_partial_one_open_parts(
+static SHELL_NONNULL(1, 3, 5, 6, 7) bool dep_partial_one_open_parts(
     const dep_token_t *word, bool case_word,
     const dep_loop_variable_view_t *view,
     const shell_dep_entry_partition_key_t *key, dep_loop_parameter_t *parameter,
@@ -25462,11 +25468,12 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_scalar_fact_kind_t
              : SHELL_DEP_SCALAR_PRESENT;
 }
 
-static shell_dep_scalar_fact_kind_t
-dep_partial_one_open(const dep_token_t *word,
-                     const dep_loop_variable_view_t *variables,
-                     shell_test_abstract_constraint_t *constraint,
-                     shell_test_category_values_t *projection, bool case_word) {
+static SHELL_NONNULL(1, 2, 3, 4) shell_dep_scalar_fact_kind_t
+    dep_partial_one_open(const dep_token_t *word,
+                         const dep_loop_variable_view_t *variables,
+                         shell_test_abstract_constraint_t *constraint,
+                         shell_test_category_values_t *projection,
+                         bool case_word) {
   dep_loop_parameter_t parameter;
   shell_word_fragment_view_t f;
   shell_test_category_affix_t a;
@@ -30351,9 +30358,11 @@ static unsigned dep_loop_test_lookup(const char *name, size_t length,
 
 /* Numeric preparation depends only on immutable operand bytes, not on
  * the predicate occurrence. Temporary decoded literals are not cache keys. */
-static void dep_guard_number(dep_scalar_bounds_cache_t *cache,
-                             shell_test_value_t *out, const char *bytes,
-                             size_t length) {
+static SHELL_NONNULL(2,
+                     3) void dep_guard_number(dep_scalar_bounds_cache_t *cache,
+                                              shell_test_value_t *out,
+                                              const char *bytes,
+                                              size_t length) {
   bool retain = cache && length >= 64u;
   if (retain)
     for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
@@ -30382,7 +30391,8 @@ static void dep_guard_number(dep_scalar_bounds_cache_t *cache,
 
 /* Exact operands supplied by retained compositions or by the lowering
  * cache are immutable. Repeated comparisons of distinct long buffers can
- * share their result; never retain temporary decoded literal storage. */
+ * share their result. Pass a NULL cache for temporary decoded literals.
+ * Either operand may be NULL for an empty comparison. */
 static bool dep_guard_span_equal(dep_scalar_bounds_cache_t *cache,
                                  const char *a, const char *b, size_t length) {
   if (a == b || !length)
@@ -31759,11 +31769,11 @@ static bool dep_sair_skipped_case_pattern(const char *source, size_t start,
 /* An admitted catch-all anywhere in an arm makes every other alternative
  * irrelevant to that arm's truth. Admit the entire lexical inventory before
  * attempting a potentially expensive match. Cache admission by arm, not by
- * the selector, and never skip an unsupported later pattern. */
-static shell_dep_error_t dep_case_admit_arm(dep_case_dispatch_cache_t *cache,
-                                            const char *source,
-                                            const shell_loop_span_t *arm,
-                                            size_t index) {
+ * the selector. If compilation fails, ordered dispatch still checks
+ * skipped alternatives under the rules for unevaluated patterns. */
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    dep_case_admit_arm(dep_case_dispatch_cache_t *cache, const char *source,
+                       const shell_loop_span_t *arm, size_t index) {
   if (cache->arm_admission[index])
     return SHELL_DEP_OK;
   bool catchall = false;
@@ -34120,9 +34130,8 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
  * existing word planner and a bounded category grid, not a second evaluator.
  * Do not substitute any value for an unspecified scalar or the selected axis.
  */
-static bool
-dep_discover_counterpart_eligible(const dep_token_t *word,
-                                  const dep_discovered_values_t *discovery) {
+static SHELL_NONNULL(1, 2) bool dep_discover_counterpart_eligible(
+    const dep_token_t *word, const dep_discovered_values_t *discovery) {
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t f;
   bool any = false;
@@ -34207,13 +34216,11 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
 
 /* A resolved exterior contribution is a literal slot in the same word
  * equation. Keep its temporary bytes alive until the equation is solved. */
-static bool dep_discover_equation_word(const dep_token_t *word,
-                                       const dep_discovered_values_t *discovery,
-                                       shell_test_repeat_t *repeat,
-                                       dep_loop_parameter_t *p,
-                                       shell_test_category_affix_t *a,
-                                       shell_dep_scalar_literal_t *prefix,
-                                       shell_dep_scalar_literal_t *suffix) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) bool dep_discover_equation_word(
+    const dep_token_t *word, const dep_discovered_values_t *discovery,
+    shell_test_repeat_t *repeat, dep_loop_parameter_t *p,
+    shell_test_category_affix_t *a, shell_dep_scalar_literal_t *prefix,
+    shell_dep_scalar_literal_t *suffix) {
   if (dep_partial_repeat_template(word, true, NULL, discovery->key, repeat,
                                   p)) {
     size_t end = repeat->ends[repeat->count - 1];
@@ -39142,20 +39149,19 @@ typedef struct {
   bool case_word;
 } dep_sair_value_proof_t;
 
-static void dep_sair_invalidate_proofs(dep_sair_value_proof_t *cache,
-                                       uint32_t variable) {
+static SHELL_NONNULL(1) void dep_sair_invalidate_proofs(
+    dep_sair_value_proof_t *cache, uint32_t variable) {
   uint64_t bit = UINT64_C(1) << variable;
   for (size_t j = 0; j < DEP_SAIR_VALIDATION_CACHE_SIZE; ++j)
     if (cache[j].dependencies & bit)
       cache[j].op = NULL;
 }
 
-static bool dep_sair_validate_value(const char *source,
-                                    const shell_sair_operation_t *op,
-                                    const dep_loop_variable_view_t *variables,
-                                    shell_source_word_context_t context,
-                                    dep_sair_selector_t *selector,
-                                    dep_sair_value_proof_t *cache) {
+static SHELL_NONNULL(1, 2, 3, 5, 6) bool dep_sair_validate_value(
+    const char *source, const shell_sair_operation_t *op,
+    const dep_loop_variable_view_t *variables,
+    shell_source_word_context_t context, dep_sair_selector_t *selector,
+    dep_sair_value_proof_t *cache) {
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SAIR_VALUE_VALIDATION);
   bool case_word = context == SHELL_SOURCE_WORD_CASE;
   dep_token_t word = {source + op->source_offset, op->source_length};
@@ -39943,7 +39949,7 @@ static SHELL_NONNULL(1, 2) bool dep_validate_scalar_span(
   return true;
 }
 
-static void dep_validate_sair_operations(
+static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
     const shell_dep_graph_t *graph, const dep_validation_index_t *index,
     shell_dep_graph_validation_t *result, uint32_t command_count,
     uint32_t final_ordinal, dep_validated_scalar_spans_t *scalars) {
