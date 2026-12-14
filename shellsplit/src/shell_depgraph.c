@@ -29789,6 +29789,11 @@ static bool dep_guard_span_equal(dep_scalar_bounds_cache_t *cache,
   return equal;
 }
 
+static bool dep_guard_cached_equal(const char *a, const char *b, size_t length,
+                                   void *context) {
+  return dep_guard_span_equal(context, a, b, length);
+}
+
 /* retained, when supplied, has one slot per token (NULL for literal words).
  * All non-NULL slots are source-checked compositions for this command. */
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
@@ -29825,6 +29830,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
                                        &program)) {
       status = SHELL_DEP_OK;
       uint64_t numeric = shell_test_numeric_operand_mask(&program);
+      uint64_t immutable = 0;
       for (uint32_t i = 0; i < program.word_count; ++i) {
         const dep_token_t *word = &tokens->tokens[i + 1];
         if (!shell_source_argument_has_dynamic_syntax(word->start, word->len))
@@ -29848,6 +29854,8 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
         /* Template admission excludes terminal tests, and the role check
          * above prevents dynamic bytes from changing the grammar. Only
          * numeric comparisons can consume the decimal projection. */
+        if (prepared[i + 1] || (retained && retained[i + 1]))
+          immutable |= UINT64_C(1) << i;
         if (numeric & (UINT64_C(1) << i))
           dep_guard_number((prepared[i + 1] || (retained && retained[i + 1]))
                                ? variables->character_bounds
@@ -29866,9 +29874,13 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
         }
       }
       if (status == SHELL_DEP_OK && shell_test_refresh(&program) &&
-          shell_test_is_pure_scalar(&program))
+          shell_test_is_pure_scalar(&program)) {
+        program.immutable_words = immutable;
+        program.span_equal = dep_guard_cached_equal;
+        program.span_equal_context = variables->character_bounds;
         outcomes = shell_test_evaluate_stable_scalars(
             &program, dep_loop_test_lookup, (void *)variables);
+      }
     }
     shell_source_scratch_release(mark);
     if (shell_source_work_exhausted() || shell_source_structural_exhausted())

@@ -1885,8 +1885,13 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
     case TEST_EQUAL:
     case TEST_NOT_EQUAL: {
       const shell_test_value_t *b = &p->words[n.right];
-      bool equal = a->known && b->known && a->value_length == b->value_length &&
-                   shell_test_span_equal(a->value, b->value, a->value_length);
+      uint64_t operands = (UINT64_C(1) << n.left) | (UINT64_C(1) << n.right);
+      bool equal =
+          a->known && b->known && a->value_length == b->value_length &&
+          (p->span_equal && (p->immutable_words & operands) == operands
+               ? p->span_equal(a->value, b->value, a->value_length,
+                               p->span_equal_context)
+               : shell_test_span_equal(a->value, b->value, a->value_length));
       if (shell_source_work_exhausted())
         return SHELL_TEST_ERROR_RESULT;
       bool unequal_empty = ((nonempty & (UINT64_C(1) << n.left)) && b->known &&

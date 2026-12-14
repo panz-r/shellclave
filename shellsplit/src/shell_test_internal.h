@@ -86,6 +86,12 @@ typedef struct shell_test_program {
   uint8_t *file_comparisons; /* Possible kinds at each binary operator word. */
   uint16_t count, root, word_count;
   bool active, proven_error, uncertain, bracket;
+  /* Optional SAIR-only comparator for operands backed by retained immutable
+   * storage. Temporary decoded literals and abstract projections are not
+   * included in immutable_words. Ordinary compiled programs leave it NULL. */
+  uint64_t immutable_words;
+  bool (*span_equal)(const char *, const char *, size_t, void *);
+  void *span_equal_context;
 } shell_test_program_t;
 typedef unsigned (*shell_test_lookup_t)(const char *name, size_t length,
                                         void *context);
