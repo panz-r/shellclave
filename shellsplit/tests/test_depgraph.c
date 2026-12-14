@@ -23026,6 +23026,55 @@ TEST(long_wildcard_automaton_work) {
   pass_count++;
 }
 
+TEST(raw_iteration_field_plan_reuse) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[50000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "for x in a b c d e f g h; do for y in $KEEP; do :; done; done";
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_LOOP_INERT_SCAN) ==
+         1);
+#endif
+  ASSERT(graph.node_count == 11 && shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignment_count == 16);
+  for (uint32_t j = 0; j < graph.scalar_assignment_count; ++j)
+    if (graph.scalar_assignments[j].name[0] == 'y')
+      ASSERT(graph.scalar_assignments[j].value_len == sizeof(value) &&
+             !memcmp(graph.scalar_assignments[j].value, value, sizeof(value)));
+  value[1] = ' ';
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) !=
+         SHELL_DEP_OK);
+  const char changing[] =
+      "for x in a b c; do for y in $x; do echo \"$y\"; done; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             changing, sizeof(changing) - 1, "/tmp", &limits, NULL, 0,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  size_t seen = 0;
+  for (uint32_t j = 0; j < graph.scalar_assignment_count; ++j)
+    if (graph.scalar_assignments[j].name[0] == 'y') {
+      ASSERT(graph.scalar_assignments[j].value_len == 1 &&
+             graph.scalar_assignments[j].value[0] == 'a' + (char)seen);
+      ++seen;
+    }
+  ASSERT(seen == 3);
+  pass_count++;
+}
+
 TEST(exclusion_early_difference_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -24779,6 +24828,7 @@ int main(int argc, char **argv) {
   RUN(repeated_exact_transform_work);
   RUN(shortest_wildcard_ascii_anchor_work);
   RUN(long_wildcard_automaton_work);
+  RUN(raw_iteration_field_plan_reuse);
   RUN(exclusion_early_difference_work);
   RUN(long_entry_identifier_work);
   RUN(character_bounds_across_lexical_sites);
