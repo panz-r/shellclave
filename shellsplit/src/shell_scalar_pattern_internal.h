@@ -413,67 +413,81 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
       return true;
     }
   }
-  /* Ordered ASCII literal runs separated by stars can be searched
-   * directly. The first run is anchored unless preceded by a star. The
-   * earliest intermediate occurrences leave the largest possible suffix.
-   * If there is no terminal star, longest removal must find the last
-   * occurrence of the final run, including overlapping candidates. */
-  /* Star-separated single ASCII literals and positive sets also form
-   * ordered runs. Each consumes exactly one ASCII byte, so search the
-   * next run once rather than update an NFA row for every subject byte.
-   * Contiguous runs of multiple atoms are left to the general matcher. */
+  /* Star-separated fixed-width ASCII runs can be searched independently.
+   * Greedy earliest intermediate matches leave the largest possible
+   * suffix. For a longest anchored-end run, search in reverse. Shift-And
+   * handles adjacent literals/positive sets without repeated candidates.
+   * Every run fits in 64 bits because at least one of the <=65 atoms is
+   * a star. Non-ASCII bytes never match any of these consuming atoms. */
   if (count >= 3u && *length >= 256u) {
-    bool admitted = true, previous_atom = false, has_set = false;
+    bool admitted = true, has_star = false, has_set = false;
     for (size_t j = 0; j < count; ++j) {
       const shell_scalar_pattern_atom_t *a = &atoms[j];
       if (a->kind == '*') {
-        previous_atom = false;
+        has_star = true;
         continue;
       }
-      if (previous_atom || (a->kind && (a->kind != '[' || a->negate)) ||
+      if ((a->kind && (a->kind != '[' || a->negate)) ||
           (!a->kind && a->literal >= 128u)) {
         admitted = false;
         break;
       }
-      previous_atom = true;
       has_set |= a->kind == '[';
     }
-    if (admitted && has_set) {
+    if (admitted && has_star && has_set) {
       if (!shell_source_work_charge(count))
         return false;
-      size_t at = 0;
+      size_t at = 0, j = 0;
       bool found = true;
       bool terminal = atoms[prefix ? count - 1u : 0].kind == '*';
-      for (size_t j = 0; j < count; ++j) {
-        const shell_scalar_pattern_atom_t *a =
-            &atoms[prefix ? j : count - j - 1u];
-        if (a->kind == '*')
+      while (j < count) {
+        if (atoms[prefix ? j : count - j - 1u].kind == '*') {
+          ++j;
           continue;
-        bool members[128] = {0};
-        if (!shell_source_work_charge(128u + a->set_length))
+        }
+        size_t first = j;
+        while (j < count && atoms[prefix ? j : count - j - 1u].kind != '*')
+          ++j;
+        size_t width = j - first;
+        if (width > *length - at) {
+          found = false;
+          break;
+        }
+        bool anchored = first == 0;
+        bool farthest = longest && j == count && !anchored;
+        uint64_t members[128] = {0};
+        if (!shell_source_work_charge(128u + width))
           return false;
-        if (!a->kind)
-          members[a->literal] = true;
-        else
-          for (size_t k = 0; k < a->set_length; ++k)
-            members[(unsigned char)a->set[k]] = true;
-        bool anchored = j == 0,
-             farthest = longest && j + 1u == count && !anchored;
+        for (size_t k = 0; k < width; ++k) {
+          size_t index = farthest ? j - k - 1u : first + k;
+          const shell_scalar_pattern_atom_t *a =
+              &atoms[prefix ? index : count - index - 1u];
+          uint64_t bit = UINT64_C(1) << k;
+          if (!a->kind)
+            members[a->literal] |= bit;
+          else {
+            if (!shell_source_work_charge(a->set_length))
+              return false;
+            for (size_t m = 0; m < a->set_length; ++m)
+              members[(unsigned char)a->set[m]] |= bit;
+          }
+        }
+        uint64_t state = 0, accept = UINT64_C(1) << (width - 1u);
         size_t scan = farthest ? *length : at;
+        size_t end = anchored ? at + width : *length;
         bool hit = false;
-        while (farthest ? scan > at : scan < *length) {
+        while (farthest ? scan > at : scan < end) {
           if (!shell_source_work_charge(1))
             return false;
           size_t i = farthest ? --scan : scan++;
           unsigned char c =
               (unsigned char)(*value)[prefix ? i : *length - i - 1u];
-          if (c < 128u && members[c]) {
-            at = i + 1u;
+          state = c < 128u ? ((state << 1) | UINT64_C(1)) & members[c] : 0;
+          if (state & accept) {
+            at = farthest ? i + width : scan;
             hit = true;
             break;
           }
-          if (anchored)
-            break;
         }
         if (!hit) {
           found = false;
@@ -491,6 +505,11 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
       return true;
     }
   }
+  /* Ordered ASCII literal runs separated by stars can be searched
+   * directly. The first run is anchored unless preceded by a star. The
+   * earliest intermediate occurrences leave the largest possible suffix.
+   * If there is no terminal star, longest removal must find the last
+   * occurrence of the final run, including overlapping candidates. */
   if (count >= 3u && *length >= 256u) {
     bool literal_runs = true, star = false;
     for (size_t j = 0; j < count; ++j) {
