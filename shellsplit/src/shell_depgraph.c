@@ -22237,6 +22237,127 @@ static bool dep_empty_input_common(const dep_empty_input_t *inputs,
   return true;
 }
 
+/* Optional product of several necessary byte languages. Keep a separate
+ * start node so an accepting cycle can never be mistaken for empty input.
+ * A length constraint counts ASCII bytes and starts of high-byte runs;
+ * this is a lower bound in both admitted locale families. The byte-lifted
+ * machines can overapproximate actual shortest trims and UTF-8 matching.
+ * Therefore an empty product, or an exhaustive finite ASCII inventory,
+ * is useful; an accepting path is NOT evidence that a trim can erase it. */
+#define DEP_EMPTY_PRODUCT_AXES 4u
+
+typedef struct {
+  uint64_t subset[DEP_EMPTY_PRODUCT_AXES];
+  unsigned char lower;
+  bool other;
+  bool accept;
+} dep_empty_product_state_t;
+
+typedef struct {
+  dep_empty_product_state_t states[DEP_CASE_MACHINE_SUBSETS];
+  size_t used, letters;
+} dep_empty_product_t;
+
+static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
+    const dep_empty_input_t *inputs, size_t count,
+    shell_test_preimages_t *out) {
+  *out = (shell_test_preimages_t){0};
+  if (count < 2)
+    return false;
+  dep_case_machine_t machines[DEP_EMPTY_PRODUCT_AXES] = {0};
+  bool repeated[DEP_EMPTY_PRODUCT_AXES];
+  size_t axes = 0, cap = SIZE_MAX;
+  bool symbolic = false;
+  for (size_t i = 0; i < count; ++i) {
+    const dep_empty_input_t *in = &inputs[i];
+    if (in->length_bounded) {
+      if (in->max_chars < cap)
+        cap = in->max_chars;
+      continue;
+    }
+    /* The existing finite-anchor proof is cheaper for these inputs. */
+    if (in->finite.count || (!in->pattern.value_len && !in->repeated) ||
+        axes == DEP_EMPTY_PRODUCT_AXES)
+      return false;
+    symbolic |= in->pattern.value_len != 0;
+    repeated[axes] = in->repeated;
+    if (!dep_empty_language_machine(in, &machines[axes++]))
+      return false;
+  }
+  if (cap > SHELL_TEST_INVERSE_BYTES)
+    cap = SIZE_MAX;
+  if (!axes || (!symbolic && cap == SIZE_MAX))
+    return false;
+
+  dep_empty_product_t product = {0};
+  unsigned alphabet[DEP_CASE_MACHINE_ALPHABET];
+  for (unsigned ch = 1; ch <= DEP_CASE_MACHINE_ALPHABET; ++ch) {
+    if (!shell_source_work_charge((product.letters + 1u) * axes))
+      return false;
+    size_t k = 0;
+    for (; k < product.letters && ch != DEP_CASE_MACHINE_ALPHABET; ++k) {
+      size_t a = 0;
+      while (a < axes && machines[a].matches[ch - 1] ==
+                             machines[a].matches[alphabet[k] - 1])
+        ++a;
+      if (a == axes)
+        break;
+    }
+    if (ch == DEP_CASE_MACHINE_ALPHABET)
+      k = product.letters;
+    if (k == product.letters)
+      alphabet[product.letters++] = ch;
+  }
+  for (size_t a = 0; a < axes; ++a)
+    product.states[0].subset[a] =
+        dep_case_machine_close(&machines[a], machines[a].start);
+  product.used = 1;
+  bool accepted = false;
+  for (size_t i = 0; i < product.used; ++i) {
+    for (size_t j = 0; j < product.letters; ++j) {
+      unsigned ch = alphabet[j];
+      dep_empty_product_state_t next = {0};
+      if (cap != SIZE_MAX) {
+        next.other = ch == DEP_CASE_MACHINE_ALPHABET;
+        size_t lower =
+            product.states[i].lower + (!next.other || !product.states[i].other);
+        if (lower > cap)
+          continue;
+        next.lower = (unsigned char)lower;
+      }
+      next.accept = true;
+      size_t a = 0;
+      for (; a < axes; ++a) {
+        next.subset[a] = dep_empty_language_step(
+            &machines[a], product.states[i].subset[a], ch, repeated[a]);
+        if (!next.subset[a])
+          break;
+        next.accept &= (next.subset[a] & machines[a].accept) != 0;
+      }
+      if (shell_source_work_exhausted())
+        return false;
+      if (a != axes)
+        continue;
+      if (!shell_source_work_charge((product.used + 1u) * axes))
+        return false;
+      size_t k = 1;
+      for (; k < product.used; ++k) {
+        const dep_empty_product_state_t *old = &product.states[k];
+        if (old->lower == next.lower && old->other == next.other &&
+            !memcmp(old->subset, next.subset, axes * sizeof(uint64_t)))
+          break;
+      }
+      if (k == product.used) {
+        if (product.used == DEP_CASE_MACHINE_SUBSETS)
+          return false;
+        product.states[product.used++] = next;
+      }
+      accepted |= next.accept;
+    }
+  }
+  return !accepted && !shell_source_work_exhausted();
+}
+
 static bool
 dep_empty_intersection_excluded(const dep_empty_input_t *inputs, size_t count,
                                 const shell_dep_entry_scalar_t *fact) {
@@ -22252,8 +22373,14 @@ dep_empty_intersection_excluded(const dep_empty_input_t *inputs, size_t count,
     if (!anchor || inputs[i].finite.count < anchor->finite.count)
       anchor = &inputs[i];
   }
-  if (!anchor)
-    return false;
+  dep_empty_input_t symbolic_anchor = {0};
+  if (!anchor) {
+    if (!dep_empty_symbolic_inventory(inputs, count, &symbolic_anchor.finite))
+      return false;
+    if (!symbolic_anchor.finite.count)
+      return true;
+    anchor = &symbolic_anchor;
+  }
   size_t candidates = anchor->finite.count ? anchor->finite.count : 1;
   for (size_t i = 0; i < candidates; ++i) {
     shell_dep_scalar_literal_t value =

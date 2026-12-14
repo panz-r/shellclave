@@ -7924,6 +7924,11 @@ bool symbolic_trim_intersections(arena &workspace) {
       "${X#?}${X#[ab][cd]}",
       "${X: -2}${X#[ab][cd]}",
       "${X##a*}${X%[bc]}",
+      // Pairwise overlaps do not establish a common input.
+      "${X##[ab]*}${X##[bc]*}${X##[ac]*}",
+      "${X##[!a]*}${X##[!b]*}${X##[ab]*}",
+      "${X%%*[ab]}${X%%*[bc]}${X%%*[ac]}",
+      "${X##[abc]*}${X##[abd]*}${X##[acd]*}${X##[bcd]*}",
   };
   for (const char *word : disjoint) {
     const auto source = predicate(word, true);
@@ -7957,6 +7962,7 @@ bool symbolic_trim_intersections(arena &workspace) {
       "${X: -2}${X#a}",         // a can be erased by both
       "${X#?}${X#??}",          // do not assume common character segmentation
       "${X:1}${X##?*}",         // high-byte input cannot be finitely enumerated
+      "${X##[abc]*}${X##[bcd]*}${X##[abc]*}", // overlapping infinite product
       "${X:5}${X//a/}",        // finite but too many distinct inputs
       "${X##a" + std::string(32, '?') + "*}${X##a" + std::string(33, '?') +
           "*}", // byte-lift machine capacity

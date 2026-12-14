@@ -1771,7 +1771,14 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * bounded product of pattern automata over byte classes. Sensitive atoms
  * conservatively allow extra non-ASCII bytes: matching and substring
  * character segmentation need not agree on malformed multibyte input.
- * Each automaton has at most 64 states. A bounded
+ * Each automaton has at most 64 states. An optional joint product of up
+ * to four symbolic/repetition languages examines at most 128 reached
+ * subset tuples. Pairwise overlap need not imply a common input. Positive-
+ * width constant slices with a nonzero offset have a necessary upper
+ * character-count bound for empty output (offset for a forward start,
+ * offset minus one for a negative start). A product can impose such a
+ * bound up to 65, counting ASCII bytes and starts of non-ASCII runs as a
+ * locale-invariant lower bound. A bounded
  * category-wise analysis correlates absence,
  * empty and nonempty states of the same scalar across pure predicates and
  * within composed words, including comparisons with empty middles and known
