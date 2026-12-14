@@ -36384,8 +36384,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_sair_loop_assignment(
   return value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
          value->value_kind == SHELL_SAIR_VALUE_EXACT &&
          value->value_len == event->value_len &&
-         shell_source_work_charge(event->value_len) &&
-         !memcmp(value->value, event->value, event->value_len);
+         shell_test_span_equal(value->value, event->value, event->value_len);
 }
 
 /* Claimed observations must have one owner: an argument-bearing command,
