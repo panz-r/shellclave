@@ -1978,6 +1978,7 @@ static void source_prevalidated_resource_boundaries(void) {
   static const char loop[] = "for i in a b; do echo x; done";
   enum {
     RESOURCE_FAST,
+    RESOURCE_TOKENS,
     RESOURCE_CLOSED_CHILD,
     RESOURCE_DRAFT_GRAMMAR,
     RESOURCE_RECEIVED_CHILD,
@@ -1994,7 +1995,7 @@ static void source_prevalidated_resource_boundaries(void) {
       SHELL_SOURCE_INLINE_STORAGE(storage);
       SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
       CHECK(shell_source_bytes_status(source, length) == SHELL_SOURCE_COMPLETE);
-      if (mode == RESOURCE_FAST)
+      if (mode == RESOURCE_FAST || mode == RESOURCE_TOKENS)
         CHECK(shell_tokenizer_syntax_status(source, length, true) == SHELL_OK);
       shell_tokenizer_state_t lexer;
       if (mode == RESOURCE_FOR_HEADER) {
@@ -2017,6 +2018,22 @@ static void source_prevalidated_resource_boundaries(void) {
         } else {
           CHECK(error == SHELL_OK && fast.count == 4);
         }
+        break;
+      }
+      case RESOURCE_TOKENS: {
+        shell_command_t *commands = NULL;
+        size_t count = 0;
+        shell_tokenize_status_t status = shell_tokenize_prevalidated_commands(
+            source, length, true, &commands, &count, true, NULL, NULL);
+        if (shell_source_work_exhausted()) {
+          CHECK(status == SHELL_TOKENIZE_EOVERFLOW);
+          CHECK(!commands && !count);
+        } else {
+          CHECK(status == SHELL_TOKENIZE_OK && count == 4 && commands);
+          for (size_t i = 0; i < count; ++i)
+            CHECK(commands[i].token_count >= 2);
+        }
+        shell_commands_free(commands, count);
         break;
       }
       case RESOURCE_CLOSED_CHILD: {
@@ -2255,6 +2272,54 @@ static void source_lexical_resource_faults(void) {
     }
     CHECK(finished);
   }
+}
+#endif
+
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+/* The counting pass must not allocate from a resource-limited census. If
+ * an allocation is actually attempted and fails, preserve ENOMEM rather
+ * than replacing it with a concurrent work-limit error. Use every cutoff
+ * instead of hard-coding the scanner's current work charges. */
+static void source_tokenizer_resource_faults(void) {
+  static const char source[] = "echo a; echo b; echo c; echo d";
+  const size_t length = sizeof(source) - 1;
+  bool finished = false;
+  bool attempted = false;
+  for (size_t budget = 0; budget < 8192; ++budget) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shellsplit_test_alloc_reset();
+    shell_source_work_begin(length);
+    shell_source_work_limit(budget);
+    shell_tokenize_status_t normal =
+        shell_tokenize_commands(source, length, &commands, &count);
+    finished = !shell_source_work_exhausted();
+    CHECK(normal == (finished ? SHELL_TOKENIZE_OK : SHELL_TOKENIZE_EOVERFLOW));
+    size_t allocations = shellsplit_test_alloc_count();
+    shell_commands_free(commands, count);
+    shell_source_work_end();
+    if (allocations) {
+      attempted = true;
+      /* Every possible allocation at the first successful work allowance;
+       * otherwise just the first allocation to check error precedence. */
+      size_t failures = finished ? allocations : 1;
+      for (size_t fail = 1; fail <= failures; ++fail) {
+        shellsplit_test_alloc_fail_at(fail);
+        shell_source_work_begin(length);
+        shell_source_work_limit(budget);
+        commands = NULL;
+        count = 0;
+        CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+              SHELL_TOKENIZE_ENOMEM);
+        CHECK(!commands && !count);
+        shell_source_work_end();
+      }
+    }
+    shellsplit_test_alloc_reset();
+    if (finished)
+      break;
+  }
+  CHECK(finished && attempted);
 }
 #endif
 
@@ -8782,6 +8847,7 @@ static int run_source(int argc, char **argv) {
   source_heredoc_resource_boundaries();
   source_word_resource_boundaries();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
+  source_tokenizer_resource_faults();
   source_lexical_resource_faults();
 #endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS

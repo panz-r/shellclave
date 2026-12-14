@@ -7409,10 +7409,22 @@ static bool full_function_declarator_punctuation(const char *input,
   return true;
 }
 
-shell_tokenize_status_t shell_tokenize_prevalidated_commands(
-    const char *input, size_t input_length, bool allow_initial_time,
-    shell_command_t **commands, size_t *command_count, bool structure_case,
-    shell_tokenized_compound_events_t *selectors, bool *closed_group) {
+/* Project shared parser failures into the allocating tokenizer's status
+ * domain. Direct allocation failures are already reported by its callers. */
+static shell_tokenize_status_t tokenizer_resource_status(void) {
+  shell_error_t resource = shell_source_resource_error();
+  return resource == SHELL_ENOMEM   ? SHELL_TOKENIZE_ENOMEM
+         : resource == SHELL_ETRUNC ? SHELL_TOKENIZE_EOVERFLOW
+                                    : SHELL_TOKENIZE_OK;
+}
+
+static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
+    tokenize_prevalidated_commands(const char *input, size_t input_length,
+                                   bool allow_initial_time,
+                                   shell_command_t **commands,
+                                   size_t *command_count, bool structure_case,
+                                   shell_tokenized_compound_events_t *selectors,
+                                   bool *closed_group) {
   if (closed_group)
     *closed_group = false;
   *commands = NULL;
@@ -7593,9 +7605,13 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     }
   }
 
+  /* A stopped iterator is not necessarily at EOF. Never reserve from an
+   * incomplete census, or turn a resource-limited empty prefix into BLANK. */
+  shell_tokenize_status_t resource = tokenizer_resource_status();
+  if (resource != SHELL_TOKENIZE_OK)
+    return resource;
   if (cases.failed || cases.depth)
-    return shell_source_structural_exhausted() ? SHELL_TOKENIZE_EOVERFLOW
-                                               : SHELL_TOKENIZE_EPARSE;
+    return SHELL_TOKENIZE_EPARSE;
   if (!loop_header_pending && expect_command &&
       pipeline_prefix.time_mode != SHELL_PIPE_TIME_NONE)
     count++;
@@ -8369,6 +8385,15 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     }
   }
 
+  /* The fill pass can exhaust a budget that the count pass fitted. All
+   * allocated slots are initialized, including any unused tail slots. */
+  resource = tokenizer_resource_status();
+  if (resource != SHELL_TOKENIZE_OK) {
+    shell_commands_free(*commands, count);
+    *commands = NULL;
+    return resource;
+  }
+
   if (current_command < count) {
     if (!closed_group_at_end)
       (*commands)[current_command].end_pos = state.position;
@@ -8394,17 +8419,9 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   if (cases.failed || cases.depth || state.in_quotes ||
       state.unfinished_pattern || state.brace_depth > 0 ||
       state.brace_group_depth > 0 || state.heredoc_error) {
-    // Clean up allocated commands before returning error
-    for (size_t i = 0; i < count; i++) {
-      if ((*commands)[i].tokens != NULL) {
-        free((*commands)[i].tokens);
-      }
-    }
-    free(*commands);
+    shell_commands_free(*commands, count);
     *commands = NULL;
-    *command_count = 0;
-    return shell_source_structural_exhausted() ? SHELL_TOKENIZE_EOVERFLOW
-                                               : SHELL_TOKENIZE_EPARSE;
+    return SHELL_TOKENIZE_EPARSE;
   }
 
   // Compound constructs normally close before tokenization finishes, so their
@@ -8434,6 +8451,14 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     }
   }
 
+  /* Feature projection also visits source and can stop after successful
+   * lexical construction. Publish records only after that pass finishes. */
+  resource = tokenizer_resource_status();
+  if (resource != SHELL_TOKENIZE_OK) {
+    shell_commands_free(*commands, count);
+    *commands = NULL;
+    return resource;
+  }
   if (count == 0) {
     free(*commands);
     *commands = NULL;
@@ -8441,6 +8466,37 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   }
   *command_count = count;
   return SHELL_TOKENIZE_OK;
+}
+
+static SHELL_NONNULL(3, 4) shell_tokenize_status_t
+    normalize_tokenizer_result(shell_tokenize_status_t status,
+                               bool semantic_rejected,
+                               shell_command_t **commands,
+                               size_t *command_count) {
+  shell_tokenize_status_t resource = tokenizer_resource_status();
+  if (resource != SHELL_TOKENIZE_OK) {
+    shell_commands_free(*commands, *command_count);
+    *commands = NULL;
+    *command_count = 0;
+    /* A definitive semantic rejection outranks syntax-work exhaustion, but
+     * neither it nor a resource limit supersedes an allocation failure. */
+    if (status == SHELL_TOKENIZE_ENOMEM || resource == SHELL_TOKENIZE_ENOMEM)
+      status = SHELL_TOKENIZE_ENOMEM;
+    else if (status != SHELL_TOKENIZE_EPARSE || !semantic_rejected)
+      status = resource;
+  }
+  return status;
+}
+
+shell_tokenize_status_t shell_tokenize_prevalidated_commands(
+    const char *input, size_t input_length, bool allow_initial_time,
+    shell_command_t **commands, size_t *command_count, bool structure_case,
+    shell_tokenized_compound_events_t *selectors, bool *closed_group) {
+  shell_tokenize_status_t status = tokenize_prevalidated_commands(
+      input, input_length, allow_initial_time, commands, command_count,
+      structure_case, selectors, closed_group);
+  /* Early exits within either pass also belong to this result boundary. */
+  return normalize_tokenizer_result(status, false, commands, command_count);
 }
 
 shell_tokenize_status_t shell_tokenize_commands(const char *input,
@@ -8460,15 +8516,7 @@ shell_tokenize_status_t shell_tokenize_commands(const char *input,
   shell_tokenize_status_t status =
       shell_tokenize_commands_impl(input, input_length, commands, command_count,
                                    true, false, false, NULL, NULL);
-  bool allocation_failed = shell_source_allocation_failed();
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
-      shell_source_structural_exhausted()) {
-    shell_commands_free(*commands, *command_count);
-    *commands = NULL;
-    *command_count = 0;
-    status =
-        allocation_failed ? SHELL_TOKENIZE_ENOMEM : SHELL_TOKENIZE_EOVERFLOW;
-  }
+  status = normalize_tokenizer_result(status, false, commands, command_count);
   shell_source_operation_end();
   return status;
 }
@@ -8493,20 +8541,8 @@ shell_tokenize_status_t shell_tokenize_supported_commands(
   shell_tokenize_status_t status = shell_tokenize_commands_impl(
       input, input_length, commands, command_count, allow_initial_time,
       require_complete, true, closed_group, &semantic_rejected);
-  bool allocation_failed = shell_source_allocation_failed();
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
-      shell_source_structural_exhausted()) {
-    shell_commands_free(*commands, *command_count);
-    *commands = NULL;
-    *command_count = 0;
-    /* A definitive semantic rejection outranks syntax-work exhaustion. A
-     * traversal allocation failure outranks both: the scan that rejected may
-     * itself have run without storage. */
-    if (allocation_failed || status != SHELL_TOKENIZE_EPARSE ||
-        !semantic_rejected)
-      status =
-          allocation_failed ? SHELL_TOKENIZE_ENOMEM : SHELL_TOKENIZE_EOVERFLOW;
-  }
+  status = normalize_tokenizer_result(status, semantic_rejected, commands,
+                                      command_count);
   shell_source_operation_end();
   return status;
 }
