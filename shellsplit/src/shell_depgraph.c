@@ -21081,7 +21081,11 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
                                     .replacement_length = r->replacement_length,
                                     .pattern_length = r->pattern_length,
                                     .first_match = plan->match_count};
-  if (r->pattern_length <= length) {
+  bool anchored = r->mode == SHELL_SCALAR_REPLACE_PREFIX ||
+                  r->mode == SHELL_SCALAR_REPLACE_SUFFIX;
+  /* An unanchored empty pattern is an identity in Bash, not a match at
+   * every boundary. An anchored empty pattern matches exactly once. */
+  if ((r->pattern_length || anchored) && r->pattern_length <= length) {
     if (r->mode == SHELL_SCALAR_REPLACE_PREFIX ||
         r->mode == SHELL_SCALAR_REPLACE_SUFFIX) {
       size_t at = r->mode == SHELL_SCALAR_REPLACE_PREFIX
@@ -22574,6 +22578,9 @@ static bool dep_partial_identity_transform(const dep_loop_parameter_t *p) {
   }
   if (p->op == 'R') {
     const shell_scalar_replacement_t *r = &p->replacement;
+    if (!r->pattern_length && (r->mode == SHELL_SCALAR_REPLACE_FIRST ||
+                               r->mode == SHELL_SCALAR_REPLACE_ALL))
+      return true;
     return r->pattern_length == r->replacement_length &&
            shell_source_work_charge(r->pattern_length) &&
            !memcmp(r->pattern, r->replacement, r->pattern_length);
@@ -23424,6 +23431,10 @@ dep_partial_literal_inverse(const dep_loop_parameter_t *p) {
     }
   } else if (p->op == 'R') {
     const shell_scalar_replacement_t *r = &p->replacement;
+    /* Zero-width insertion needs a different inverse than replacement
+     * of a nonempty pattern. The identity path handles no-op forms. */
+    if (!r->pattern_length)
+      return inverse;
     switch (r->mode) {
     case SHELL_SCALAR_REPLACE_FIRST:
       inverse.mode = SHELL_TEST_INVERSE_FIRST;
@@ -23541,14 +23552,21 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
       /* One deleting match can erase a nonempty value only if the entire
        * value equals the pattern. Global deletion can erase repetitions. */
       const shell_scalar_replacement_t *r = &parameter.replacement;
-      surely = (r->replacement_length ||
-                (r->mode != SHELL_SCALAR_REPLACE_ALL &&
-                 dep_partial_literal_excluded(
-                     (shell_dep_scalar_literal_t){r->pattern,
-                                                  (uint32_t)r->pattern_length},
-                     var->exclusion)))
-                   ? SHELL_TEST_SCALAR_NONEMPTY
-                   : 0;
+      if (!r->pattern_length && r->replacement_length &&
+          (r->mode == SHELL_SCALAR_REPLACE_PREFIX ||
+           r->mode == SHELL_SCALAR_REPLACE_SUFFIX)) {
+        /* The insertion happens even on an empty present value. */
+        surely = maybe = states;
+      } else {
+        surely = (r->replacement_length ||
+                  (r->mode != SHELL_SCALAR_REPLACE_ALL &&
+                   dep_partial_literal_excluded(
+                       (shell_dep_scalar_literal_t){
+                           r->pattern, (uint32_t)r->pattern_length},
+                       var->exclusion)))
+                     ? SHELL_TEST_SCALAR_NONEMPTY
+                     : 0;
+      }
     } else if (parameter.op == 'D') {
       if (kind == SHELL_DEP_SCALAR_NULLISH)
         return SHELL_DEP_SCALAR_EXACT;

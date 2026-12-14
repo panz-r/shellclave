@@ -1736,13 +1736,22 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * state, not the raw host environment; no getenv(), environment import, or
  * startup execution is performed. As for lowering without supplied entry facts,
  * the caller must establish the executor contract (ordinary scalar variables,
- * default IFS, stable command lookup and no unmodeled shell option/trap
- * effects). A reached guard must have a proved outcome. Counted scalar tests
- * can compare signed decimal operands and evaluate quoted default, alternate,
- * trim, replacement and substring expansions. Bounded recursive tests admit
- * pure scalar groups and Boolean predicates with static operators and
- * presence-query names. Resolved data operands must be single fields with no
- * test-operator role. The grammar admits at most 4096 bytes of source argv.
+ * default IFS, stable command lookup, extended globbing disabled and no
+ * unmodeled shell option/trap effects). A reached guard must have a proved
+ * outcome. Counted scalar tests can compare signed decimal operands and
+ * evaluate quoted default, alternate, trim, replacement and substring
+ * expansions. A literal empty unanchored replacement pattern leaves a present
+ * scalar unchanged; an anchored empty pattern inserts once at its specified
+ * edge, including on an empty scalar. In global mode a leading slash is a
+ * literal pattern byte, so slash deletion/replacement is distinct from an empty
+ * unanchored pattern. Selection and replacement data may contain literal
+ * parentheses, and a tilde following an ordinary identifier byte within a
+ * literal operand is inert. Leading tilde expansion and nested operand
+ * expansions remain unsupported. Quoted error operators are admitted only when
+ * entry or current scalar facts prove expansion totality. Bounded recursive
+ * tests admit pure scalar groups and Boolean predicates with static operators
+ * and presence-query names. Resolved data operands must be single fields with
+ * no test-operator role. The grammar admits at most 4096 bytes of source argv.
  * Missing ordinary argument values fail closed unless every represented scalar
  * state yields the same bytes and field count. PRESENT selects ${name+word}.
  * NONEMPTY also selects ${name:+word}. NULLISH selects ${name:-word},
