@@ -20598,6 +20598,12 @@ typedef struct {
     bool longest;
   } trims[DEP_SCALAR_BOUNDS_CACHE_SIZE];
   size_t trim_next;
+  struct {
+    const char *value;
+    size_t length, width;
+    char literal[SHELL_SCALAR_PATTERN_BYTES];
+  } case_absences[DEP_SCALAR_BOUNDS_CACHE_SIZE];
+  size_t case_absence_next;
 } dep_scalar_bounds_cache_t;
 
 /* An ASCII run established for a containing immutable span is also a
@@ -22176,17 +22182,32 @@ static SHELL_NONNULL(2, 3) bool dep_trim_moving_literal(char op,
   return true;
 }
 
-/* A failed literal replacement search and a failed moving-literal trim
- * establish the same immutable-input absence fact. Share that fact, not
- * the successful match positions or emitted replacement bytes. */
-static SHELL_NONNULL(1, 2, 4) bool dep_trim_absence_proved(
+/* A completed literal nonmatch proves absence in every contained
+ * immutable byte span. A case pattern with stars at both ends has the same
+ * absence semantics as an unanchored literal replacement or moving trim. */
+static SHELL_NONNULL(1, 2, 4) bool dep_literal_absence_proved(
     dep_scalar_bounds_cache_t *cache, const char *value, size_t length,
     const char *literal, size_t width) {
+  for (size_t j = 0; j < DEP_REPLACEMENT_PROOF_CACHE_SIZE; ++j) {
+    if (!shell_source_work_charge(1))
+      return false;
+    const dep_replacement_proof_t *r = &cache->replacements[j];
+    if (!r->count && r->pattern_length == width &&
+        dep_ascii_contains(r->value, r->length, value, length) &&
+        shell_test_span_equal(r->pattern, literal, width))
+      return true;
+  }
   for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
     if (!shell_source_work_charge(1))
       return false;
-    if (cache->trims[j].value != value || cache->trims[j].length != length ||
-        cache->trims[j].result_length != length)
+    if (cache->case_absences[j].width == width &&
+        dep_ascii_contains(cache->case_absences[j].value,
+                           cache->case_absences[j].length, value, length) &&
+        shell_test_span_equal(cache->case_absences[j].literal, literal, width))
+      return true;
+    if (!dep_ascii_contains(cache->trims[j].value, cache->trims[j].length,
+                            value, length) ||
+        cache->trims[j].result_length != cache->trims[j].length)
       continue;
     const char *pattern = cache->trims[j].pattern;
     size_t n = cache->trims[j].pattern_length;
@@ -22195,6 +22216,27 @@ static SHELL_NONNULL(1, 2, 4) bool dep_trim_absence_proved(
       return true;
   }
   return false;
+}
+
+static SHELL_NONNULL(1, 3, 4) bool dep_case_literal_run(
+    const shell_scalar_pattern_atom_t *atoms, size_t count, char *literal,
+    size_t *width) {
+  if (count < 3u || atoms[0].kind != '*' || atoms[count - 1u].kind != '*')
+    return false;
+  size_t first = 0, end = count;
+  while (first < end && atoms[first].kind == '*')
+    ++first;
+  while (end > first && atoms[end - 1u].kind == '*')
+    --end;
+  if (first == end || end - first > SHELL_SCALAR_PATTERN_BYTES)
+    return false;
+  for (size_t j = first; j < end; ++j) {
+    if (atoms[j].kind || atoms[j].literal >= 128u)
+      return false;
+    literal[j - first] = (char)atoms[j].literal;
+  }
+  *width = end - first;
+  return true;
 }
 
 /* Charge search transitions, retain disjoint matches in ascending order,
@@ -22268,8 +22310,8 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
   }
   if (!reused && (r->pattern_length || anchored) &&
       r->pattern_length <= length &&
-      !(retain && dep_trim_absence_proved(cache, value, length, r->pattern,
-                                          r->pattern_length))) {
+      !(retain && dep_literal_absence_proved(cache, value, length, r->pattern,
+                                             r->pattern_length))) {
     if (r->mode == SHELL_SCALAR_REPLACE_PREFIX ||
         r->mode == SHELL_SCALAR_REPLACE_SUFFIX) {
       size_t at = r->mode == SHELL_SCALAR_REPLACE_PREFIX
@@ -22693,17 +22735,11 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
   if (retain) {
     const char *literal = p->operand;
     size_t width = p->operand_length;
-    if (dep_trim_moving_literal(p->op, &literal, &width)) {
-      for (size_t j = 0; j < DEP_REPLACEMENT_PROOF_CACHE_SIZE; ++j) {
-        if (!shell_source_work_charge(1))
-          return false;
-        const dep_replacement_proof_t *r = &cache->replacements[j];
-        if (r->value == input && r->length == size && !r->count &&
-            r->pattern_length == width &&
-            shell_test_span_equal(r->pattern, literal, width))
-          return true;
-      }
-    }
+    if (dep_trim_moving_literal(p->op, &literal, &width) &&
+        dep_literal_absence_proved(cache, input, size, literal, width))
+      return true;
+    if (shell_source_work_exhausted())
+      return false;
     for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
       if (!shell_source_work_charge(1))
         return false;
@@ -32756,6 +32792,18 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
           }
         if (shell_source_work_exhausted())
           return SHELL_DEP_ETRUNC;
+        char literal[SHELL_SCALAR_PATTERN_BYTES];
+        size_t literal_width = 0;
+        bool literal_run =
+            retain &&
+            dep_case_literal_run(atoms, atom_count, literal, &literal_width);
+        if (!found && literal_run &&
+            dep_literal_absence_proved(info->retained, selector->value,
+                                       selector->length, literal,
+                                       literal_width)) {
+          full = false;
+          found = true;
+        }
         bool utf8_literals = false;
         for (size_t j = 0; j < atom_count; ++j)
           utf8_literals |= !atoms[j].kind && atoms[j].literal >= 128;
@@ -32869,6 +32917,16 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
           cache->matches[j].full = full;
           cache->matches[j].ready = true;
           cache->match_next = (j + 1u) % DEP_CASE_PATTERN_CACHE_SIZE;
+        }
+        if (literal_run && !full && !inconclusive && !found) {
+          size_t j = info->retained->case_absence_next;
+          info->retained->case_absences[j].value = selector->value;
+          info->retained->case_absences[j].length = selector->length;
+          info->retained->case_absences[j].width = literal_width;
+          memcpy(info->retained->case_absences[j].literal, literal,
+                 literal_width);
+          info->retained->case_absence_next =
+              (j + 1u) % DEP_SCALAR_BOUNDS_CACHE_SIZE;
         }
         matches |= full;
       } else if (selector->kind == SHELL_SAIR_VALUE_EXACT) {
