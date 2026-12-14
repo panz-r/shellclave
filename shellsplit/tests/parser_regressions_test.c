@@ -1928,6 +1928,72 @@ static bool literal_arithmetic_matched_pair_context(void) {
   return true;
 }
 
+static bool literal_extglob_escape_ownership(void) {
+  static const struct {
+    const char *word;
+    bool quoted, escaped;
+  } cases[] = {
+      {"@($(echo \\x))", false, true},
+      {"@(<(echo \\x))", false, true},
+      {"@(${v:-\\x})", false, true},
+      {"@($((1+\\x)))", false, true},
+      {"@($[1+\\x])", false, true},
+      {"@($(|)\\q)", false, true},
+      {"@($(echo '\\x'))", false, false},
+      {"@(\"$(echo \\x)\")", false, false},
+      {"@(\"$(echo \\x)\"\\q)", false, true},
+      {"$(echo \\x)", false, false},
+      {"@($(|))'x'", true, false},
+      {"@($(|))'x", true, false},
+      {"@($(|))\\", false, true},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    char source[128];
+    int n = snprintf(source, sizeof(source), "cat <<%s", cases[i].word);
+    CHECK(n > 0 && (size_t)n < sizeof(source));
+    size_t size = 0;
+    CHECK(shell_source_workspace_size((size_t)n, &size));
+    void *workspace = malloc(size);
+    CHECK(workspace);
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.workspace = workspace;
+    limits.workspace_size = size;
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    bool ok = shell_tokenizer_init(&state, source, (size_t)n, &limits) &&
+              shell_tokenizer_next(&state, &token) &&
+              shell_tokenizer_next(&state, &token) &&
+              token.type == SHELL_TOKEN_HEREDOC && token.position == 4 &&
+              token.length == (size_t)n - 4 &&
+              token.is_quoted == cases[i].quoted &&
+              token.is_escaped == cases[i].escaped;
+    free(workspace);
+    if (!ok)
+      fprintf(stderr, "unexpected delimiter escape metadata for %s\n",
+              cases[i].word);
+    CHECK(ok);
+  }
+  /* A complete source retains the same escape ownership in the collected
+   * command token, not just in the diagnostic iterator. */
+  static const char complete[] =
+      "cat <<@($(echo \\x))\npayload\n@($(echo \\x))\necho AFTER";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shell_tokenize_status_t status = shell_tokenize_commands(
+      complete, sizeof(complete) - 1, &commands, &count);
+  bool retained = false;
+  if (status == SHELL_TOKENIZE_OK && count == 2) {
+    for (size_t i = 0; i < commands[0].token_count; ++i) {
+      const shell_token_t *token = &commands[0].tokens[i];
+      if (token->type == SHELL_TOKEN_HEREDOC)
+        retained |= token->is_escaped && !token->is_quoted;
+    }
+  }
+  shell_commands_free(commands, count);
+  CHECK(retained);
+  return true;
+}
+
 static bool literal_redirect_comment_operand(void) {
   static const char *const rejected[] = {
       "$(echo >#comment)",        "$(echo > #comment\n:)",
@@ -17179,6 +17245,7 @@ int main(void) {
        literal_parameter_matched_pair_context},
       {"literal arithmetic matched pair context",
        literal_arithmetic_matched_pair_context},
+      {"literal extglob escape ownership", literal_extglob_escape_ownership},
       {"literal redirect comment operand", literal_redirect_comment_operand},
       {"literal group brace word roles", literal_group_brace_word_roles},
       {"literal pid parameter spelling", literal_pid_parameter_spelling},
