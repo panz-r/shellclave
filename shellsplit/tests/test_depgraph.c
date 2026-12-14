@@ -23199,6 +23199,48 @@ TEST(locale_projection_preserves_invariant_trim) {
   pass_count++;
 }
 
+TEST(question_literal_containment_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[120000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char *sources[] = {
+      "case \"$KEEP\" in ?*z*) cat p/no;; *) cat p/yes;; esac",
+      "case \"$KEEP\" in *z*?) cat p/no;; *) cat p/yes;; esac",
+      "case \"$KEEP\" in ?*z*?) cat p/no;; *) cat p/yes;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < 3; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(graph.node_count == 5 && shell_dep_graph_validate(&graph).valid &&
+           find_file_doc(&graph, "p/yes") >= 0 &&
+           find_file_doc(&graph, "p/no") < 0);
+  }
+  /* ASCII literal positions cannot satisfy a question mark at the same
+   * end. Multibyte characters on either side count as a nonempty flank. */
+  const char *values[] = {"z", "za", "az", "\xc3\xa9z\xc3\xa9", "azb"};
+  const bool expected[3][5] = {{false, false, true, true, true},
+                               {false, true, false, true, true},
+                               {false, false, false, true, true}};
+  for (size_t j = 0; j < 3; ++j)
+    for (size_t k = 0; k < 5; ++k) {
+      fact.value = values[k];
+      fact.value_len = strlen(values[k]);
+      ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+                 sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+                 &graph) == SHELL_DEP_OK);
+      ASSERT(shell_dep_graph_validate(&graph).valid &&
+             (find_file_doc(&graph, "p/no") >= 0) == expected[j][k] &&
+             (find_file_doc(&graph, "p/yes") >= 0) != expected[j][k]);
+    }
+  pass_count++;
+}
+
 TEST(recursive_guard_equal_span_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26902,6 +26944,7 @@ int main(int argc, char **argv) {
   RUN(longest_final_literal_run_reverse_search);
   RUN(nonascii_anchored_ascii_mismatch);
   RUN(locale_projection_preserves_invariant_trim);
+  RUN(question_literal_containment_work);
   RUN(recursive_guard_equal_span_reuse);
   RUN(inert_containing_span_admission);
   RUN(opposite_ascii_anchors_share_overlap);

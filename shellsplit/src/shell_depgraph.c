@@ -31883,6 +31883,36 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
+/* A single ASCII literal surrounded by stars, optionally with one
+ * question mark at either outer edge, is a containment query. A literal
+ * byte outside the first/last position has a whole character before/after
+ * it in either locale. No complete character census is required. */
+static SHELL_NONNULL(1, 3, 5) bool dep_case_question_containment(
+    const shell_scalar_pattern_atom_t *atoms, size_t count, const char *value,
+    size_t length, bool *full) {
+  size_t first = count && atoms[0].kind == '?' ? 1u : 0u;
+  size_t last = count && atoms[count - 1].kind == '?' ? 1u : 0u;
+  if ((!first && !last) || count != first + last + 3u ||
+      atoms[first].kind != '*' || atoms[first + 1].kind ||
+      atoms[first + 1].literal >= 128u || atoms[first + 2].kind != '*')
+    return false;
+  *full = false;
+  if (length <= first + last)
+    return true;
+  size_t end = length - last;
+  for (size_t at = first; at < end;) {
+    size_t chunk = end - at < 64u ? end - at : 64u;
+    if (!shell_source_work_charge(chunk))
+      return false;
+    if (memchr(value + at, atoms[first + 1].literal, chunk)) {
+      *full = true;
+      break;
+    }
+    at += chunk;
+  }
+  return true;
+}
+
 /* An earlier possible match prevents a unique choice of a later arm.
  * The two concrete interpretations are used only for a proved-exact,
  * strictly valid UTF-8 selector and must agree on the complete dispatch. */
@@ -32001,6 +32031,12 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
                   atoms, atom_count, selector->value, selector->length, true) ||
               dep_case_pattern_anchor_disjoint(
                   atoms, atom_count, selector->value, selector->length, false);
+        if (shell_source_work_exhausted())
+          return SHELL_DEP_ETRUNC;
+        if (!proved &&
+            dep_case_question_containment(atoms, atom_count, selector->value,
+                                          selector->length, &full))
+          proved = true;
         if (shell_source_work_exhausted())
           return SHELL_DEP_ETRUNC;
         if (!proved && mode == DEP_CASE_MATCH_INVARIANT && sensitive &&
