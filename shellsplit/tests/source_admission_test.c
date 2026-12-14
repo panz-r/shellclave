@@ -2944,6 +2944,93 @@ static void source_legacy_redirect_resource_cutoffs(void) {
   }
 }
 
+/* The public result must be atomic, and construction must stop allocating
+ * after a resource-limited count or classification, not just discard the
+ * final result. Sweep through every work cutoff of each selected API. */
+static void source_processor_transform_cutoffs(void) {
+  enum { TRANSFORM, FLAT, STRUCTURED, ANOMALY };
+  static const struct {
+    const char *input;
+    unsigned mode;
+  } cases[] = {
+      {"echo /a/$X/b/$Y/c", TRANSFORM},
+      {"echo $(echo x)", TRANSFORM},
+      {"echo /a/$X/b/$Y/c", FLAT},
+      {"[[ 1 == 1 ]]", FLAT},
+      {"[[ 1 == 1 ]]", STRUCTURED},
+      {"[[ 1 == 1 ]]", ANOMALY},
+      {"case $x in a) echo a;; esac >out", FLAT},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].input;
+    size_t length = strlen(source);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+      shellsplit_test_alloc_reset();
+#endif
+      shell_source_work_begin(length);
+      shell_source_work_limit(budget);
+      if (cases[i].mode == TRANSFORM) {
+        shell_transformed_command_t **result = NULL;
+        size_t count = 0;
+        shell_transform_status_t status =
+            shell_transform_command_line(source, length, NULL, &result, &count);
+        finished = !shell_source_work_exhausted();
+        CHECK(status ==
+              (finished ? SHELL_TRANSFORM_OK : SHELL_TRANSFORM_EOUTPUT_LIMIT));
+        CHECK((result != NULL) == finished && (count != 0) == finished);
+        shell_transformed_command_list_free(result, count);
+      } else if (cases[i].mode == FLAT) {
+        shell_command_info_t *result = NULL;
+        size_t count = 0;
+        shell_process_status_t status =
+            shell_process_command(source, length, NULL, &result, &count);
+        finished = !shell_source_work_exhausted();
+        CHECK(status ==
+              (finished ? SHELL_PROCESS_OK : SHELL_PROCESS_EOUTPUT_LIMIT));
+        CHECK((result != NULL) == finished && (count != 0) == finished);
+        shell_command_infos_free(result, count);
+      } else if (cases[i].mode == STRUCTURED) {
+        shell_processed_commands_t result = {0};
+        shell_process_status_t status =
+            shell_process_commands(source, length, NULL, &result);
+        finished = !shell_source_work_exhausted();
+        CHECK(status ==
+              (finished ? SHELL_PROCESS_OK : SHELL_PROCESS_EOUTPUT_LIMIT));
+        CHECK((result.commands != NULL) == finished &&
+              (result.command_count != 0) == finished);
+        if (!finished)
+          CHECK(!result.groups && !result.group_count && !result.case_clauses &&
+                !result.case_clause_count && !result.group_io_ops &&
+                !result.group_io_op_count);
+        shell_processed_commands_free(&result);
+      } else {
+        shell_anomaly_stages_t result = {0};
+        shell_process_status_t status =
+            shell_anomaly_stages_parse(source, length, NULL, &result);
+        finished = !shell_source_work_exhausted();
+        CHECK(status ==
+              (finished ? SHELL_PROCESS_OK : SHELL_PROCESS_EOUTPUT_LIMIT));
+        CHECK((result.commands != NULL) == finished &&
+              (result.count != 0) == finished);
+        shell_anomaly_stages_free(&result);
+      }
+      CHECK(!shell_source_operation_active());
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+      CHECK(shellsplit_test_alloc_after_resource_failure() == 0);
+#endif
+      shell_source_work_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+  shellsplit_test_alloc_reset();
+#endif
+}
+
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
 /* Cover both aliased original/transformed strings and independently owned
  * replacements, including every partially constructed token array. */
@@ -10651,6 +10738,7 @@ static int run_source(int argc, char **argv) {
   source_literal_heredoc_prepare_rollback();
   source_abstraction_resource_cutoffs();
   source_legacy_redirect_resource_cutoffs();
+  source_processor_transform_cutoffs();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
   source_transform_ownership_faults();
 #endif
