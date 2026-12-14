@@ -31529,7 +31529,7 @@ static bool dep_case_compile_extended(const char *word, size_t length,
                                       shell_scalar_pattern_atom_t *atoms,
                                       size_t *count) {
   dep_case_pattern_projection_t p = {.bytes = storage};
-  if (length > SHELL_SCALAR_PATTERN_BYTES)
+  if (length > SHELL_CASE_LOCAL_BYTES)
     return false;
   bool dynamic = shell_source_word_has_dynamic_syntax_in_context(
       word, length, SHELL_SOURCE_WORD_CASE);
