@@ -167,11 +167,11 @@ shell_case_match_t shell_case_clause_match(const char *source, size_t start,
   bool matched = false;
   unsigned char local[SHELL_CASE_LOCAL_BYTES];
   for (;;) {
-    if (shell_source_work_exhausted())
+    if (shell_source_resource_error() != SHELL_OK)
       return SHELL_CASE_MATCH_LIMIT;
     size_t word_end = start;
     if (!shell_source_skip_shell_word(source, end, start, &word_end))
-      return shell_source_work_exhausted() || shell_source_scratch_exhausted()
+      return shell_source_resource_error() != SHELL_OK
                  ? SHELL_CASE_MATCH_LIMIT
                  : SHELL_CASE_UNSUPPORTED_PATTERN;
     size_t length = word_end - start;
@@ -194,13 +194,13 @@ shell_case_match_t shell_case_clause_match(const char *source, size_t start,
       matched = shell_case_pattern_matches(&pattern, subject, subject_length);
     }
     shell_source_scratch_release(mark);
-    if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
+    if (shell_source_resource_error() != SHELL_OK)
       return SHELL_CASE_MATCH_LIMIT;
     if (!supported)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     size_t separator =
         shell_source_skip_inline_continuations(source, end, word_end);
-    if (shell_source_work_exhausted())
+    if (shell_source_resource_error() != SHELL_OK)
       return SHELL_CASE_MATCH_LIMIT;
     if (source[separator] == ')')
       return matched   ? SHELL_CASE_MATCH
@@ -216,11 +216,13 @@ shell_error_t shell_case_select_arms(const char *source,
                                      const char *subject, size_t subject_length,
                                      bool *possible,
                                      shell_case_dispatch_t *dispatch) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return SHELL_ETRUNC;
   bool remaining = true;
   shell_case_dispatch_t result = {0};
   uint16_t next = group->case_first_clause;
   for (uint16_t arm = 0; arm < group->case_clause_count; ++arm) {
-    if (shell_source_work_exhausted())
+    if (shell_source_resource_error() != SHELL_OK)
       return SHELL_ETRUNC;
     const shell_case_clause_t *clause = &parsed->case_clauses[next];
     next = clause->next;
