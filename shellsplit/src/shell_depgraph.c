@@ -29610,7 +29610,11 @@ dep_sair_case_choose_mode(const char *source, const shell_loop_span_t *spans,
         return status;
       size_t next =
           shell_source_skip_inline_continuations(source, arm->words_end, end);
-      if (catchall) {
+      /* Keep lexical admission for every pattern, but do not evaluate
+       * patterns that cannot affect first-match dispatch. */
+      if (*chosen != SIZE_MAX || matches) {
+        /* Already decided. */
+      } else if (catchall) {
         matches = true;
       } else if (selector->kind == SHELL_SAIR_VALUE_EXACT && extended) {
         /* ASCII literals, positive ASCII sets, and stars are insensitive
@@ -29644,12 +29648,14 @@ dep_sair_case_choose_mode(const char *source, const shell_loop_span_t *spans,
                                             false);
             if (shell_source_work_exhausted())
               return SHELL_DEP_ETRUNC;
-            if (!disjoint && !dep_pattern_full_match_proved(
-                                 atoms, atom_count, selector->value,
-                                 selector->length, &bounds))
-              return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
-                                                   : SHELL_DEP_EUNMODELED;
-            full = !disjoint;
+            full = !disjoint && dep_pattern_full_match_proved(
+                                    atoms, atom_count, selector->value,
+                                    selector->length, &bounds);
+            if (shell_source_work_exhausted())
+              return SHELL_DEP_ETRUNC;
+            /* An inconclusive alternative does not preclude a proof from
+             * another pattern in this same arm. */
+            possible |= !disjoint && !full;
             proved = true;
           }
         }
@@ -29666,11 +29672,14 @@ dep_sair_case_choose_mode(const char *source, const shell_loop_span_t *spans,
         if (pattern.has_star &&
             !dep_for_value_is_ascii((const char *)storage,
                                     pattern.prefix_length +
-                                        pattern.suffix_length))
-          return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
-                                               : SHELL_DEP_EUNMODELED;
-        matches |= shell_case_pattern_matches(&pattern, selector->value,
-                                              selector->length);
+                                        pattern.suffix_length)) {
+          if (shell_source_work_exhausted())
+            return SHELL_DEP_ETRUNC;
+          possible = true;
+        } else {
+          matches |= shell_case_pattern_matches(&pattern, selector->value,
+                                                selector->length);
+        }
       } else {
         if (extended || pattern.has_star) {
           if (!extended) {

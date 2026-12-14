@@ -21942,6 +21942,48 @@ TEST(case_selector_early_inert_rejection_work) {
   pass_count++;
 }
 
+/* First-match selection and within-arm disjunction are independent of
+ * the matchability of an unreachable pattern. Admission still checks it. */
+TEST(case_dispatch_decisive_patterns) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_entry_scalar_t fact = {
+      .name = "x", .name_len = 1, .value = "\xc3\xa9", .value_len = 2};
+  const char *sources[] = {
+      "case \"$x\" in *) cat p/yes;; \xc3\xa9*) cat p/no;; esac",
+      "case \"$x\" in *|\xc3\xa9*) cat p/yes;; esac",
+      "case \"$x\" in \xc3\xa9*|*) cat p/yes;; esac",
+      "case \"$x\" in ?) cat p/no;; ?"
+      "?) cat p/yes;; esac",
+      "case \"$x\" in \xc3\xa9*) cat p/no;; *) cat p/yes;; esac",
+      "case \"$x\" in *) cat p/yes;; \"$Y\") cat p/no;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_dep_error_t status = shell_dep_graph_parse_with_abstract_predicates(
+        sources[i], strlen(sources[i]), "/tmp", &limits, &fact, 1, &graph);
+    if (i < 3) {
+      ASSERT(status == SHELL_DEP_OK);
+      ASSERT(shell_dep_graph_validate(&graph).valid);
+      ASSERT(find_file_doc(&graph, "p/yes") >= 0);
+      ASSERT(find_file_doc(&graph, "p/no") < 0);
+    } else {
+      ASSERT(status == SHELL_DEP_EUNMODELED);
+      ASSERT(!graph.node_count && !graph.sair_operation_count);
+    }
+  }
+  /* Malformed multibyte data cannot use the strict two-mode fallback;
+   * nevertheless a catch-all alternative proves the whole arm. */
+  fact.value = "\xc3\xa9\xc3";
+  fact.value_len = 3;
+  const char malformed[] = "case \"$x\" in ??|*) cat p/yes;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             malformed, sizeof(malformed) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0);
+  pass_count++;
+}
+
 TEST(case_selector_scalar_only_work) {
   size_t workspace_bytes;
   ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
@@ -23834,6 +23876,7 @@ int main(int argc, char **argv) {
   RUN(dynamic_iteration_list_reuses_lexical_plan);
   RUN(validation_avoids_unused_inert_scans);
   RUN(case_selector_early_inert_rejection_work);
+  RUN(case_dispatch_decisive_patterns);
   RUN(case_selector_scalar_only_work);
   RUN(case_selector_lexical_reuse);
   RUN(dynamic_iteration_snapshot_equality_work);
