@@ -20141,8 +20141,8 @@ dep_fact_category(shell_dep_scalar_fact_kind_t kind) {
   return kind;
 }
 
-static SHELL_NONNULL(1) bool dep_loop_scalar_name_allowed(const char *name,
-                                                          size_t length) {
+static SHELL_NONNULL(1) bool dep_loop_extra_scalar_name_allowed(
+    const char *name, size_t length) {
   static const struct {
     const char *name;
     size_t length;
@@ -20160,12 +20160,28 @@ static SHELL_NONNULL(1) bool dep_loop_scalar_name_allowed(const char *name,
       DEP_LOOP_SPECIAL("GLOBIGNORE"),
 #undef DEP_LOOP_SPECIAL
   };
-  if (shell_builtin_name_index(name, length))
-    return false;
   for (size_t i = 0; i < sizeof(excluded) / sizeof(*excluded); ++i)
     if (length == excluded[i].length && !memcmp(name, excluded[i].name, length))
       return false;
   return true;
+}
+
+/* The entry boundary has already established a contiguous ordinary identifier.
+ * Do not pass an arbitrarily long identifier through the shell word decoder
+ * merely to test membership in the small special-variable registry. */
+static SHELL_NONNULL(1) bool dep_loop_plain_scalar_name_allowed(
+    const char *name, size_t length) {
+  for (size_t i = 0; i < SHELL_BUILTIN_VARIABLE_NAMES; ++i)
+    if (length == shell_builtin_variable_names[i].length &&
+        !memcmp(name, shell_builtin_variable_names[i].name, length))
+      return false;
+  return dep_loop_extra_scalar_name_allowed(name, length);
+}
+
+static SHELL_NONNULL(1) bool dep_loop_scalar_name_allowed(const char *name,
+                                                          size_t length) {
+  return !shell_builtin_name_index(name, length) &&
+         dep_loop_extra_scalar_name_allowed(name, length);
 }
 
 static SHELL_NONNULL(1) size_t
@@ -20180,12 +20196,38 @@ static SHELL_NONNULL(1) shell_dep_scalar_literal_t
                : (shell_dep_scalar_literal_t){fact->value, fact->value_len};
 }
 
+/* A lexicographic comparison of equal-length immutable names can stop at
+ * the first differing chunk. The caller handles sticky exhaustion before
+ * trusting an AVL lookup or insertion. */
+static SHELL_NONNULL(1, 2) int dep_scalar_name_compare_bytes(const char *a,
+                                                             const char *b,
+                                                             size_t length,
+                                                             bool charge) {
+  if (a == b)
+    return 0;
+  if (!charge)
+    return memcmp(a, b, length);
+  while (length) {
+    size_t chunk = length < 64u ? length : 64u;
+    if (!shell_source_work_charge(chunk))
+      return 0;
+    int order = memcmp(a, b, chunk);
+    if (order)
+      return order;
+    a += chunk;
+    b += chunk;
+    length -= chunk;
+  }
+  return 0;
+}
+
 static bool dep_scalar_literal_equal(shell_dep_scalar_literal_t a,
                                      shell_dep_scalar_literal_t b,
                                      bool charge) {
   return a.value_len == b.value_len &&
-         (!charge || shell_source_work_charge(a.value_len)) &&
-         (!a.value_len || !memcmp(a.value, b.value, a.value_len));
+         (charge ? shell_test_span_equal(a.value, b.value, a.value_len)
+                 : !a.value_len || a.value == b.value ||
+                       !memcmp(a.value, b.value, a.value_len));
 }
 
 static bool
@@ -20223,9 +20265,8 @@ static SHELL_NONNULL(1, 3) int dep_compare_entry_names(const void *context,
     return 0;
   if (a->name_len != b->name_len)
     return a->name_len < b->name_len ? -1 : 1;
-  if (names->charge && !shell_source_work_charge(b->name_len))
-    return 0;
-  return memcmp(a->name, b->name, b->name_len);
+  return dep_scalar_name_compare_bytes(a->name, b->name, b->name_len,
+                                       names->charge);
 }
 
 /* Only plain ordinary scalar names can carry entry facts. The absence of a
@@ -20279,7 +20320,7 @@ static SHELL_NONNULL(4) bool dep_entry_scalars_index(
       if (!(shell_ascii_alnum((unsigned char)fact->name[j]) ||
             fact->name[j] == '_'))
         return false;
-    if (!dep_loop_scalar_name_allowed(fact->name, fact->name_len) ||
+    if (!dep_loop_plain_scalar_name_allowed(fact->name, fact->name_len) ||
         (fact->kind == SHELL_DEP_SCALAR_EXACT && fact->value &&
          memchr(fact->value, '\0', fact->value_len)))
       return false;
@@ -20381,9 +20422,8 @@ static int dep_compare_loop_variable_names(const void *context, uint32_t index,
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
   if (left->name_length != right->name_length)
     return left->name_length < right->name_length ? -1 : 1;
-  if (!shell_source_work_charge(right->name_length))
-    return 0;
-  return memcmp(left->name, right->name, right->name_length);
+  return dep_scalar_name_compare_bytes(left->name, right->name,
+                                       right->name_length, true);
 }
 
 static SHELL_NONNULL(1, 2) const dep_loop_variable_t
