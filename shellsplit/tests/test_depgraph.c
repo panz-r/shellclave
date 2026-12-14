@@ -27931,6 +27931,41 @@ TEST(validation_rejects_missing_lowered_list_command) {
   pass_count++;
 }
 
+/* Restoring an implicit standard stream must not turn it into an explicit
+ * rebinding; the next untouched command keeps conventional boundary roles. */
+TEST(temporary_redirect_preserves_sparse_standard_streams) {
+  static const char *const sources[] = {
+      "true >b; cat",
+      "true 2>b; cat",
+      "true <a; cat",
+      "true >b 11>&-; cat",
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(graph.status == 0 && shell_dep_graph_validate(&graph).valid);
+    int tail = find_cmd_tokens(&graph, "cat", NULL);
+    ASSERT(tail >= 0);
+    for (uint32_t fd = 0; fd < 3; fd++) {
+      uint32_t boundary = round10_fd(&graph, fd);
+      ASSERT(boundary != UINT32_MAX);
+      ASSERT(has_edge_fds(&graph, SHELL_EDGE_READ, boundary, (uint32_t)tail,
+                          SHELL_DEP_FD_NONE, fd) == (fd == 0));
+      ASSERT(has_edge_fds(&graph, SHELL_EDGE_WRITE, (uint32_t)tail, boundary,
+                          fd, SHELL_DEP_FD_NONE) == (fd != 0));
+    }
+  }
+  /* An explicit persistent alias of stdout can legitimately be read. */
+  ASSERT(parse("exec 3>&1; exec 1>&3; true >b; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int tail = find_cmd_tokens(&graph, "cat", NULL);
+  uint32_t stdout_fd = round10_fd(&graph, 1);
+  ASSERT(tail >= 0 && stdout_fd != UINT32_MAX);
+  ASSERT(has_edge_fds(&graph, SHELL_EDGE_READ, stdout_fd, (uint32_t)tail,
+                      SHELL_DEP_FD_NONE, 1));
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -27938,6 +27973,7 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(temporary_redirect_preserves_sparse_standard_streams);
   RUN(validation_rejects_missing_lowered_list_command);
   RUN(validation_compound_initial_file_independent);
   RUN(validation_static_total_predicates_preserve_file_inventory);
