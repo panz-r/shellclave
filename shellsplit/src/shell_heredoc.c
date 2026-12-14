@@ -1504,9 +1504,16 @@ static SHELL_NONNULL(1, 2) void literal_walk_list(literal_walk_t *walk,
       literal_flush(parser, &frame->result, &frame->documents);
       if (had_documents && connector[0] == '\n')
         literal_text(parser, &frame->result, "\n");
+      /* Bash prints a space after the deferred bodies of both `|' and `&'
+       * connections. This is independent of the additional separator before
+       * the next stage; even a terminal background connector owns that space.
+       */
+      if (had_documents &&
+          (pipe || (connector[0] == ' ' && connector[1] == '&' &&
+                    connector[2] == '\0')))
+        literal_text(parser, &frame->result, " ");
       if (connector[0] != '\n' && !terminal)
-        literal_text(parser, &frame->result,
-                     had_documents && pipe ? "  " : " ");
+        literal_text(parser, &frame->result, " ");
       frame->need_command = !frame->ended;
       frame->pipeline_start = !pipe;
       frame->resume = LIST_SCANNING;
