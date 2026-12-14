@@ -30476,6 +30476,25 @@ static SHELL_NONNULL(1, 2, 3) void dep_publish_external_routes(
   }
 }
 
+/* Publication still performs semantic scans. Normalize their resource stops
+ * before exposing graph data, using the same precedence as word resolution. */
+static SHELL_NONNULL(1) shell_dep_error_t
+    dep_publication_resource_status(shell_dep_graph_t *graph,
+                                    shell_dep_error_t status) {
+  if (shell_source_allocation_failed())
+    return dep_stop_graph_construction(graph, SHELL_DEP_EWORKSPACE);
+  if (shell_source_work_exhausted()) {
+    status = dep_stop_graph_construction(graph, SHELL_DEP_ETRUNC);
+    graph->status |= SHELL_DEP_STATUS_WORK_LIMIT;
+    return status;
+  }
+  if (shell_source_scratch_exhausted())
+    return dep_stop_graph_construction(graph, SHELL_DEP_EWORKSPACE);
+  if (shell_source_structural_exhausted())
+    return dep_stop_graph_construction(graph, SHELL_DEP_ETRUNC);
+  return status;
+}
+
 /* A capacity stop can occur before the parent resolves a copied child's
  * deferred report stream. Public partial graphs must describe retained edges,
  * not a child-local promise awaiting that join. Keep the missing route explicit
@@ -30484,15 +30503,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
     dep_finish_public_graph(shell_dep_graph_t *graph, shell_dep_error_t status,
                             dep_subgraph_streams_t *streams,
                             const shell_dep_limits_t *limits) {
-  if (shell_source_work_exhausted()) {
-    /* The stop names the outcome: it is a limit only when no traversal
-     * allocation failed earlier in this operation. */
-    shell_dep_error_t stopped =
-        dep_stop_graph_construction(graph, SHELL_DEP_ETRUNC);
-    if (stopped == SHELL_DEP_ETRUNC)
-      graph->status |= SHELL_DEP_STATUS_WORK_LIMIT;
-    return stopped;
-  }
+  status = dep_publication_resource_status(graph, status);
   if (status != SHELL_DEP_OK && status != SHELL_DEP_ETRUNC)
     return status;
   /* A failed nested join can discard the complete partial graph. Its
@@ -30571,16 +30582,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       dep_finalize_time_report_route(graph, timer, retained);
     }
   }
-  if (shell_source_work_exhausted()) {
-    /* The stop names the outcome: it is a limit only when no traversal
-     * allocation failed earlier in this operation. */
-    shell_dep_error_t stopped =
-        dep_stop_graph_construction(graph, SHELL_DEP_ETRUNC);
-    if (stopped == SHELL_DEP_ETRUNC)
-      graph->status |= SHELL_DEP_STATUS_WORK_LIMIT;
-    return stopped;
-  }
-  return status;
+  return dep_publication_resource_status(graph, status);
 }
 
 typedef struct {
@@ -34610,8 +34612,6 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
         cmd, cmd_len, initial_cwd, true, initial_cwd && initial_cwd[0] == '/',
         limits, fast, out, &streams, NULL, true, resolver, SIZE_MAX);
   }
-  if (shell_source_scratch_exhausted())
-    status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
   status = dep_finish_public_graph(out, status, &streams, limits);
   if (loop && status != SHELL_DEP_OK) {
     if (status == SHELL_DEP_ETRUNC && (out->node_count || out->sair_source))
@@ -36320,8 +36320,11 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
       unresolved_paths, NULL, false, NULL, 0, false, false, NULL);
   if (cache.error != SHELL_DEP_OK &&
       !(cache.error == SHELL_DEP_ETRUNC && status == SHELL_DEP_ETRUNC &&
-        (out->status & SHELL_DEP_STATUS_WORK_LIMIT)))
+        (out->status & SHELL_DEP_STATUS_WORK_LIMIT))) {
     status = dep_stop_graph_construction(out, cache.error);
+    if (unresolved_paths)
+      memset(unresolved_paths, 0, SHELL_DEP_MAX_NODES);
+  }
   return status;
 }
 

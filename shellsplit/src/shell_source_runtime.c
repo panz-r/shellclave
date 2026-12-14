@@ -282,8 +282,9 @@ static SHELL_NONNULL(1) shell_error_t
     }
   }
   if (!sized) {
+    /* The reservation size is not representable; no allocation was tried. */
     shell_source_operation_end();
-    return SHELL_ENOMEM;
+    return SHELL_ETRUNC;
   }
   /* A document, a conditional or array storage each size the workspace above
    * the private scratch, so the owned allocation is always needed. */
