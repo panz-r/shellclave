@@ -4087,7 +4087,7 @@ static bool named_fd_subscript_punctuation(void) {
 static bool named_fd_document_punctuation(void) {
   static const char *const sources[] = {
       "cat <<Q\n;{fd}>x\nQ\n:", "cat <<Q\n|{fd}>x\nQ\n:",
-      "cat <<Q\n){fd}>x\nQ\n:", "cat <<{fd}>x"};
+      "cat <<Q\n){fd}>x\nQ\n:", "cat <<{fd}>(:)"};
   for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
     const char *s = sources[i];
     size_t start = (size_t)(strstr(s, "{fd}") - s), after;
@@ -4097,6 +4097,12 @@ static bool named_fd_document_punctuation(void) {
   size_t start = (size_t)(strstr(control, "{fd}") - control), after;
   CHECK(shell_source_parse_named_fd_redirect(control, start,
                                              sizeof(control) - 1, &after));
+  /* Adjacent unquoted {fd}> is a redirector, not a document word. The
+   * enclosing heredoc declaration is therefore invalid. */
+  static const char invalid[] = "cat <<{fd}>x";
+  start = (size_t)(strstr(invalid, "{fd}") - invalid);
+  CHECK(shell_source_parse_named_fd_redirect(invalid, start,
+                                             sizeof(invalid) - 1, &after));
   return true;
 }
 
@@ -16277,6 +16283,76 @@ static bool received_case_special_tail_tokens(void) {
   return true;
 }
 
+/* A descriptor immediately adjacent to a redirect is not the WORD required
+ * after a heredoc operator. Do not queue a document from that spelling. */
+static bool heredoc_descriptor_delimiter(void) {
+  static const char *const operators[] = {"<<",   "<<-",    "3<<",
+                                          "3<<-", "{fd}<<", "{fd}<<-"};
+  static const struct {
+    const char *word, *delimiter;
+    bool valid;
+  } cases[] = {
+      {"2>out", "2", false},
+      {"2<in", "2", false},
+      {"0>>out", "0", false},
+      {"2\\\n3>out", "23", false},
+      {"{name}>out", "{name}", false},
+      {"{n\\\name}<in", "{name}", false},
+      {"{name}\\\n>out", "{name}", false},
+      {"2 >out", "2", true},
+      {"\"2\">out", "2", true},
+      {"\\2>out", "2", true},
+      {"999999999999999999999999>out", "999999999999999999999999", true},
+      {"{name} >out", "{name}", true},
+      {"'{name}'>out", "{name}", true},
+      {"2>(:)", "2>(:)", true},
+      {"{name}<( :)", "{name}<(:)", true},
+  };
+  bool ok = true;
+  for (size_t p = 0; p < sizeof(operators) / sizeof(*operators); ++p) {
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+      char source[256];
+      int n = snprintf(source, sizeof(source), "cat %s%s\nbody\n%s\n",
+                       operators[p], cases[i].word, cases[i].delimiter);
+      CHECK(n > 0 && (size_t)n < sizeof(source));
+      shell_tokenizer_state_t state;
+      shell_token_t token;
+      CHECK(shell_tokenizer_init(&state, source, (size_t)n, NULL));
+      CHECK(shell_tokenizer_next(&state, &token));
+      CHECK(shell_tokenizer_next(&state, &token));
+      bool match = token.type == SHELL_TOKEN_HEREDOC && token.position == 4;
+      if (cases[i].valid) {
+        match &= token.length > strlen(operators[p]) && !state.heredoc_error &&
+                 state.pending_heredoc_count == 1;
+      } else {
+        match &= token.length == strlen(operators[p]) && state.heredoc_error &&
+                 state.pending_heredoc_count == 0;
+      }
+      bool saw_body_word = false;
+      while (shell_tokenizer_next(&state, &token)) {
+        saw_body_word |= token.length == 4 && !memcmp(token.start, "body", 4);
+      }
+      match &= saw_body_word == !cases[i].valid &&
+               state.heredoc_error == !cases[i].valid;
+      match &= round3_admission(source, cases[i].valid);
+      match &= shell_parse_draft(source, (size_t)n, NULL, &draft) ==
+               (cases[i].valid ? SHELL_SOURCE_COMPLETE : SHELL_SOURCE_INVALID);
+      if (!match)
+        fprintf(stderr, "heredoc descriptor delimiter: %s\n", source);
+      ok &= match;
+    }
+  }
+  /* The received operator can still become a process substitution opener. */
+  static const char *const tails[] = {"cat <<2>", "cat <<{name}<", "cat <<2>("};
+  for (size_t i = 0; i < sizeof(tails) / sizeof(*tails); ++i)
+    ok &= shell_parse_draft(tails[i], strlen(tails[i]), NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE;
+  ok &= round3_admission("echo $(cat <<2>out\nbody\n2\n)", false);
+  ok &= round3_admission("echo $(cat <<{name}>out\nbody\n{name}\n)", false);
+  CHECK(ok);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -16324,6 +16400,7 @@ int main(void) {
       {"round19 condition numeric_extra_word",
        round19_condition_numeric_extra_word},
       {"round19 case after document", round19_case_after_document},
+      {"heredoc descriptor delimiter", heredoc_descriptor_delimiter},
       {"control lists after pending heredocs",
        test_control_lists_after_pending_heredocs},
       {"round19 controls", round19_controls},
