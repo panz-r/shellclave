@@ -2280,7 +2280,15 @@ static void source_conditional_truth_resource_cutoffs(void) {
                 {"[[ abcd == a*d ]]", true},
                 {"[[ abc == a*z ]]", false},
                 {"[[ abcdefghijklmnopqrstuvwxyz == *mnop* ]]", true},
-                {"[[ '' -ef abc ]]", false}};
+                {"[[ '' -ef abc ]]", false},
+                {"[[ a == a ]]", true},
+                {"[[ a == '' ]]", false},
+                {"[[ '' == '' ]]", true},
+                {"[[ -t -1 ]]", false},
+                {"[[ abc == * ]]", true},
+                {"[[ abc == a*b*c ]]", true},
+                {"[[ abc == *a*b*c* ]]", true},
+                {"[[ '' == *a* ]]", false}};
   for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
     const char *source = inputs[i].source;
     size_t length = strlen(source);

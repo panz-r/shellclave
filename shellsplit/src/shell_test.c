@@ -100,7 +100,8 @@ bool shell_test_prepare_value(const char *source, size_t length,
     return false;
   size_t written;
   if (shell_process_write_word_value(source, length, data, bytes, &written) !=
-      SHELL_PROCESS_OK) {
+          SHELL_PROCESS_OK ||
+      written != bytes) {
     /* A failed second pass publishes no borrowed value. Do not retain its
      * reservation or reinterpret a resource failure as a dynamic argument. */
     shell_source_scratch_release(mark);

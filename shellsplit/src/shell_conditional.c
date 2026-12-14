@@ -883,14 +883,27 @@ bool shell_conditional_static_empty(const char *word, size_t length,
          shell_source_visit_decoded_word(word, length, count_byte, empty);
 }
 
-static SHELL_NONNULL(2) bool measure_byte(unsigned char byte, void *context) {
-  (void)byte;
-  ++*(size_t *)context;
-  return true;
+static SHELL_NONNULL(2) bool project_byte(unsigned char byte, void *context) {
+  return decoded_word_emit(context, byte) == SHELL_PROCESS_OK;
 }
 
-static SHELL_NONNULL(2) bool write_byte(unsigned char byte, void *context) {
-  *(*(unsigned char **)context)++ = byte;
+/* The quoted-word projection is distinct from full spelling decoding. Use
+ * the shared bounded sink for both measurement and emission, and publish the
+ * value only when their lengths agree. The caller releases its scratch mark. */
+static SHELL_NONNULL(1, 3) bool project_static_value(
+    const char *word, size_t length, shell_conditional_value_t *value) {
+  decoded_word_sink_t measure = {0};
+  if (!shell_source_visit_decoded_word(word, length, project_byte, &measure))
+    return false;
+  char *bytes = shell_source_scratch_take(measure.output_length);
+  if (!bytes)
+    return false;
+  decoded_word_sink_t output = {.destination = bytes,
+                                .destination_size = measure.output_length};
+  if (!shell_source_visit_decoded_word(word, length, project_byte, &output) ||
+      output.output_length != measure.output_length)
+    return false;
+  *value = (shell_conditional_value_t){bytes, output.output_length, true};
   return true;
 }
 
@@ -1049,15 +1062,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
   if (!value.known) {
     const char *word = source + condition->operands[stored];
     size_t length = condition->operand_lengths[stored];
-    value.length = 0;
-    if (!shell_source_visit_decoded_word(word, length, measure_byte,
-                                         &value.length))
-      return false;
-    unsigned char *bytes = shell_source_scratch_take(value.length);
-    if (!bytes)
-      return false;
-    value.data = (const char *)bytes;
-    if (!shell_source_visit_decoded_word(word, length, write_byte, &bytes)) {
+    if (!project_static_value(word, length, &value)) {
       shell_source_scratch_release(mark);
       return false;
     }

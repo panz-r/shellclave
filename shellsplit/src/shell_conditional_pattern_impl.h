@@ -44,7 +44,8 @@ _Static_assert(sizeof(pattern_unit_t) + sizeof(size_t) + 1 <=
  * Adjacent active stars collapse even across empty quoted fragments. */
 typedef struct {
   pattern_unit_t *units;
-  size_t length, run, max_run;
+  size_t length, run, max_run, capacity;
+  size_t first_star, last_star;
   shell_source_glob_scan_t brackets;
   bool has_star, previous_star;
 } pattern_builder_t;
@@ -52,12 +53,24 @@ typedef struct {
 static SHELL_NONNULL(3) bool pattern_byte(unsigned char byte, bool quoted,
                                           void *context) {
   SHELL_SOURCE_WORD_SCAN(1);
+  if (shell_source_work_exhausted())
+    return false;
   pattern_builder_t *builder = context;
   bool star = byte == '*' && !quoted;
   if (star && builder->previous_star)
     return true;
-  if (builder->units)
+  if (builder->length == SIZE_MAX)
+    return false;
+  if (builder->units) {
+    if (builder->length >= builder->capacity)
+      return false;
     builder->units[builder->length] = (pattern_unit_t){byte, star};
+  }
+  if (star) {
+    if (!builder->has_star)
+      builder->first_star = builder->length;
+    builder->last_star = builder->length;
+  }
   builder->length++;
   builder->has_star |= star;
   builder->previous_star = star;
@@ -315,14 +328,12 @@ static SHELL_NONNULL(1, 5) bool comparison_rhs(
  * Each subject byte is searched at most once across runs, with linear KMP
  * fallback work. No locale state, recursion or wildcard backtracking is used.
  */
-static SHELL_NONNULL(1, 5) bool match_pattern(const pattern_unit_t *units,
-                                              size_t count, const char *data,
-                                              size_t length, size_t *prefix) {
-  size_t first = 0, last = count;
-  while (!units[first].star)
-    first++;
-  while (!units[last - 1].star)
-    last--;
+static SHELL_NONNULL(1, 7) bool match_pattern(const pattern_unit_t *units,
+                                              size_t count, size_t first,
+                                              size_t last_star,
+                                              const char *data, size_t length,
+                                              size_t *prefix) {
+  size_t last = last_star + 1;
   size_t suffix = count - last;
   if (first > length || suffix > length - first)
     return false;
@@ -344,8 +355,12 @@ static SHELL_NONNULL(1, 5) bool match_pattern(const pattern_unit_t *units,
   size_t cursor = first;
   for (size_t run = first + 1; run < last - 1;) {
     size_t end = run;
-    while (!units[end].star)
+    while (!units[end].star) {
+      SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted())
+        return false;
       end++;
+    }
     size_t size = end - run;
     prefix[0] = 0;
     for (size_t i = 1, matched = 0; i < size; ++i) {
@@ -404,25 +419,20 @@ static SHELL_NONNULL(1, 2, 3, 4) bool evaluate_pattern(
       measure.max_run, sizeof(size_t), _Alignof(size_t));
   if (!prefix)
     return false;
-  pattern_builder_t build = {.units = units};
-  if (!shell_source_visit_quoted_word(word, length, pattern_byte, &build))
+  pattern_builder_t build = {.units = units, .capacity = measure.length};
+  if (!shell_source_visit_quoted_word(word, length, pattern_byte, &build) ||
+      build.length != measure.length || build.max_run != measure.max_run ||
+      !build.has_star)
     return false;
   shell_conditional_value_t subject = *left;
   if (!subject.known) {
     word = source + condition->operands[0];
     length = condition->operand_lengths[0];
-    subject.length = 0;
-    if (!shell_source_visit_decoded_word(word, length, measure_byte,
-                                         &subject.length))
-      return false;
-    unsigned char *bytes = shell_source_scratch_take(subject.length);
-    if (!bytes)
-      return false;
-    subject.data = (const char *)bytes;
-    if (!shell_source_visit_decoded_word(word, length, write_byte, &bytes))
+    if (!project_static_value(word, length, &subject))
       return false;
   }
   *matched =
-      match_pattern(units, build.length, subject.data, subject.length, prefix);
+      match_pattern(units, build.length, build.first_star, build.last_star,
+                    subject.data, subject.length, prefix);
   return shell_source_resource_error() == SHELL_OK;
 }
