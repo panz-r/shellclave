@@ -1246,13 +1246,9 @@ shell_anomaly_stages_parse(const char *command_line, size_t command_length,
   if (status == SHELL_PROCESS_OK)
     status =
         anomaly_stages_collect(command_line, command_length, limits, stages);
-  if (shell_source_allocation_failed()) {
+  if (shell_source_resource_error() != SHELL_OK) {
     shell_anomaly_stages_free(stages);
-    status = SHELL_PROCESS_ENOMEM;
-  } else if (shell_source_work_exhausted() ||
-             shell_source_scratch_exhausted()) {
-    shell_anomaly_stages_free(stages);
-    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+    status = process_complete_status(status);
   }
   shell_source_operation_end();
   return status;
@@ -1273,13 +1269,9 @@ shell_process_status_t shell_anomaly_stages_collect_prevalidated(
                                              : 0);
   shell_process_status_t status =
       anomaly_stages_collect(command_line, command_length, limits, stages);
-  if (shell_source_allocation_failed()) {
+  if (shell_source_resource_error() != SHELL_OK) {
     shell_anomaly_stages_free(stages);
-    status = SHELL_PROCESS_ENOMEM;
-  } else if (shell_source_work_exhausted() ||
-             shell_source_scratch_exhausted()) {
-    shell_anomaly_stages_free(stages);
-    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+    status = process_complete_status(status);
   }
   shell_source_workspace_end(&previous);
   shell_source_operation_end();
@@ -1302,17 +1294,11 @@ shell_processed_commands_parse(const char *command_line, size_t command_length,
   shell_process_status_t status = shell_processed_commands_parse_impl(
       command_line, command_length, remaining != 0 ? &remaining : NULL,
       commands, count, true, false, NULL, NULL);
-  if (shell_source_allocation_failed()) {
+  if (shell_source_resource_error() != SHELL_OK) {
     shell_commands_free(*commands, *count);
     *commands = NULL;
     *count = 0;
-    status = SHELL_PROCESS_ENOMEM;
-  } else if (shell_source_work_exhausted() ||
-             shell_source_scratch_exhausted()) {
-    shell_commands_free(*commands, *count);
-    *commands = NULL;
-    *count = 0;
-    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+    status = process_complete_status(status);
   }
   shell_source_operation_end();
   return status;
@@ -2638,10 +2624,7 @@ static shell_process_status_t netargv_word(const shell_token_t *token,
     destination[record - 1] = ',';
   }
 done:
-  if (shell_source_allocation_failed())
-    status = SHELL_PROCESS_ENOMEM;
-  else if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
-    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  status = process_complete_status(status);
   shell_source_operation_end();
   if (status == SHELL_PROCESS_OK)
     *written = record;
