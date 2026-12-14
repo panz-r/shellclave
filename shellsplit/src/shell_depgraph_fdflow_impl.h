@@ -2278,9 +2278,17 @@ static SHELL_NONNULL(1, 3) bool dep_record_closed_slots(
   return true;
 }
 
+/* A named move-source close retains the original candidate set, including
+ * a possible self-move path. Bash treats a physical self-move as a no-op. */
+typedef struct {
+  dep_route_set_t slots;
+  uint32_t destination;
+} dep_move_sources_t;
+
 static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
     dep_route_state_t *route_state, dep_route_journal_t *changes,
     const dep_fd_op_t *ops, uint32_t op_count, const dep_fd_route_t *allocated,
+    const dep_move_sources_t *move_sources,
     const dep_domain_collection_t *collection) {
   if (op_count == 0)
     return !route_state->truncated;
@@ -2300,6 +2308,7 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
         branch_pins.frame = collection->frame;
       }
       if (!dep_route_state_apply_one(&one, changes, ops, op_count, allocated,
+                                     move_sources,
                                      collection ? &branch_pins : NULL))
         return false;
       dep_route_iterator_t branches = dep_route_iterator(&one);
@@ -2341,7 +2350,7 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
     if (effective.kind == DEP_FD_OP_IDENTITY)
       continue;
     if (op->kind == DEP_FD_OP_MOVE && effective.kind == DEP_FD_OP_CLOSE) {
-      if (!dep_route_state_apply_one(&after, changes, &effective, 1, NULL,
+      if (!dep_route_state_apply_one(&after, changes, &effective, 1, NULL, NULL,
                                      operation_collection))
         return false;
       continue;
@@ -2372,7 +2381,10 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
                               op->fd_name))
         return false;
     }
-    if (named && op->resets_descriptor) {
+    if (move_sources) {
+      slots = move_sources->slots;
+      indirect = true;
+    } else if (named && op->resets_descriptor) {
       dep_route_set_set(
           &slots, indirect
                       ? *allocated
@@ -2419,7 +2431,7 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
                                         DEP_FD_ACCESS_ALLOCATION_SLOTS, slots))
         return false;
     }
-    if (named && op->kind == DEP_FD_OP_CLOSE) {
+    if (named && op->kind == DEP_FD_OP_CLOSE && !move_sources) {
       for (uint32_t slot = 0; slot < slots.count; slot++) {
         dep_fd_op_t physical = *op;
         physical.fd = slots.routes[slot].value;
@@ -2501,6 +2513,9 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
       }
       complete = complete && !routes.truncated;
       for (uint32_t slot = 0; slot < slots.count; slot++) {
+        if (move_sources &&
+            slots.routes[slot].value == move_sources->destination)
+          continue;
         dep_fd_ref_t fd = named && !indirect
                               ? target
                               : dep_fd_numeric(slots.routes[slot].value);
@@ -2529,6 +2544,8 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
                                                  UINT32_MAX});
       for (uint32_t slot = 0; slot < slots.count; slot++) {
         uint32_t value = slots.routes[slot].value;
+        if (move_sources && value == move_sources->destination)
+          continue;
         dep_route_set_t installed = bound;
         dep_fd_ref_t fd = named && !indirect ? target : dep_fd_numeric(value);
         /* One of several places: it keeps its prior binding on the paths
@@ -2586,14 +2603,14 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
         }
       }
     }
-    if (named && indirect)
+    if (named && indirect && !move_sources)
       for (uint32_t slot = 0; slot < slots.count; slot++)
         if (slots.routes[slot].kind == DEP_ROUTE_ALIAS &&
             slots.routes[slot].value > SHELL_DEP_FD_MAX)
           dep_allocation_observe(
               changes, slots.routes[slot].value,
               dep_read_observation(&changes->read_observations, target));
-    if (named && indirect)
+    if (named && indirect && !move_sources)
       for (uint32_t access = DEP_FD_ACCESS_READ;
            access <= DEP_FD_ACCESS_BINDING; access <<= 1)
         if (!dep_route_state_store_access(&after, changes, target,
@@ -2636,28 +2653,43 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
                                                .value = close.fd,
                                                .name_len = close.fd_name_len},
                                 DEP_FD_ACCESS_READ);
-        for (uint32_t j = 0; j < moved.count; j++) {
-          if (moved.routes[j].kind != DEP_ROUTE_ALIAS)
-            continue;
+        dep_move_sources_t sources = {.destination =
+                                          named ? SHELL_DEP_FD_NONE : op->fd};
+        for (uint32_t j = 0; j < moved.count; j++)
+          if (moved.routes[j].kind == DEP_ROUTE_ALIAS &&
+              !dep_route_set_add(&sources.slots, moved.routes[j]))
+            return false;
+        for (uint32_t j = 0; j < sources.slots.count; j++) {
           dep_fd_op_t physical = close;
-          physical.fd = moved.routes[j].value;
+          physical.fd = sources.slots.routes[j].value;
+          if (physical.fd == sources.destination)
+            continue;
           physical.fd_name = NULL;
           physical.fd_name_len = 0;
-          if ((occupancy.may_be_occupied &&
-               !dep_prepare_numeric_undo(&after, changes, &physical, &close, 1,
-                                         DEP_ALLOCATION_MOVE_UNDO,
-                                         occupancy.may_be_free)) ||
-              !dep_route_state_apply_one(&after, changes, &physical, 1, NULL,
-                                         operation_collection))
+          if (occupancy.may_be_occupied &&
+              !dep_prepare_numeric_undo(&after, changes, &physical, &close, 1,
+                                        DEP_ALLOCATION_MOVE_UNDO,
+                                        occupancy.may_be_free))
             return false;
         }
+        /* The move closes one of the source's physical places, not every
+         * place. Use the same weak updates as a named close, with the
+         * identities captured before a possible destination reallocation.
+         * The move has already registered its own source undo. */
+        if (sources.slots.count &&
+            !dep_route_state_apply_one(&after, changes, &close, 1, NULL,
+                                       &sources, operation_collection))
+          return false;
+        /* A possible self-move is not a physical close and must not enter
+         * the frame's closed-slot inventory. */
+        dep_allocation_remove_candidate(&moved, sources.destination);
       } else {
         dep_route_set_set(&moved, (dep_fd_route_t){DEP_ROUTE_ALIAS, close.fd});
         if ((occupancy.may_be_occupied &&
              !dep_prepare_numeric_undo(&after, changes, &close, &close, 1,
                                        DEP_ALLOCATION_MOVE_UNDO,
                                        occupancy.may_be_free)) ||
-            !dep_route_state_apply_one(&after, changes, &close, 1, NULL,
+            !dep_route_state_apply_one(&after, changes, &close, 1, NULL, NULL,
                                        operation_collection))
           return false;
       }
@@ -2962,12 +2994,12 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply(
               if (!dep_allocation_select_slot(&branch, changes,
                                               &choices.slots[mode], slot) ||
                   !dep_route_state_apply_one(&branch, changes, op, 1, &selected,
-                                             branch_collection) ||
+                                             NULL, branch_collection) ||
                   !dep_route_state_join_choice(
                       &chosen[origin], &have_choice[origin], &branch, changes))
                 return false;
             }
-        } else if (!dep_route_state_apply_one(&one, changes, op, 1, NULL,
+        } else if (!dep_route_state_apply_one(&one, changes, op, 1, NULL, NULL,
                                               branch_collection) ||
                    !dep_route_state_join_choice(
                        &chosen[origin], &have_choice[origin], &one, changes)) {
@@ -8751,10 +8783,30 @@ bool shellsplit_test_weak_named_close_contract(void *workspace, unsigned test) {
   dep_route_set_t marks =
       dep_fd_raw_fact(&state, j, dep_fd_numeric(10), DEP_FD_ACCESS_SCRATCH);
   dep_fd_route_t save = {DEP_ROUTE_ALIAS, key};
+  if (test >= 2) {
+    /* The move uses the same allocation alternatives. Test child setup to
+     * isolate source-close behavior from undo registration. Case 3 also
+     * permits a physical self-move at its destination. */
+    close.kind = DEP_FD_OP_MOVE;
+    close.fd = test == 3 ? 10 : 3;
+    close.fd_name = NULL;
+    close.fd_name_len = 0;
+    close.target_fd = SHELL_DEP_FD_NAMED;
+    close.target_fd_name = "f";
+    close.target_fd_name_len = 1;
+  }
   if (key == SHELL_DEP_FD_NONE || slots.count != 2 ||
       !dep_route_set_contains(&marks, save) ||
-      !dep_route_state_apply_one(&state, j, &close, 1, NULL, NULL))
+      !dep_route_state_apply_one(&state, j, &close, 1, NULL, NULL, NULL))
     return false;
+  if (test == 3) {
+    dep_route_set_t binding =
+        dep_fd_raw_fact(&state, j, dep_fd_numeric(10), DEP_FD_ACCESS_BINDING);
+    return dep_route_set_contains(&slots,
+                                  (dep_fd_route_t){DEP_ROUTE_ALIAS, 10}) &&
+           !binding.truncated && binding.count == 1 &&
+           binding.routes[0].kind == DEP_ROUTE_INHERITED;
+  }
   if (test == 0) {
     /* Neither the prior numeric resource nor the newly allocated file was
      * ever the saved standard input. A weak close must not copy them. */
@@ -8768,9 +8820,17 @@ bool shellsplit_test_weak_named_close_contract(void *workspace, unsigned test) {
            dep_route_set_contains(&after,
                                   (dep_fd_route_t){DEP_ROUTE_INHERITED, 0});
   }
-  /* On paths where the close selects another slot, ownership survives. */
+  /* On paths where the close or move selects another slot, ownership
+   * survives. In particular a move cannot close that place on every path. */
   marks = dep_fd_raw_fact(&state, j, dep_fd_numeric(10), DEP_FD_ACCESS_SCRATCH);
-  return test == 1 && !marks.truncated &&
+  if (test == 2) {
+    dep_route_set_t binding =
+        dep_fd_raw_fact(&state, j, dep_fd_numeric(10), DEP_FD_ACCESS_BINDING);
+    if (!dep_route_set_contains(
+            &binding, (dep_fd_route_t){DEP_ROUTE_INHERITED, UINT32_MAX}))
+      return false;
+  }
+  return (test == 1 || test == 2) && !marks.truncated &&
          dep_route_set_contains(&marks, save) && !dep_scratch_definite(&marks);
 }
 
