@@ -675,25 +675,28 @@ static SHELL_NONNULL(2) bool test_inverse_replayable(bool high_pattern,
   return !high_pattern || shell_scalar_valid_literal_utf8(bytes, length);
 }
 
-/* A global nondeleting literal substitution maps each input segment either
- * to one unchanged byte or to the complete replacement. Enumerate both
- * possibilities, then replay greedy nonoverlapping matching on the candidate.
+/* A global nondeleting literal or finite-set substitution maps each input
+ * segment either to one unchanged byte or to the complete replacement.
+ * Enumerate both possibilities, then replay greedy nonoverlapping matching
+ * on the candidate.
  * Replay removes spurious candidates where the byte match is exact:
  * a reconstructed match can start across segment boundaries, before
  * the match guessed during inversion. For malformed UTF-8 candidates
  * keep the superset. No resource failure can masquerade as an empty
  * preimage. */
-static bool
-test_global_forward_equal(const shell_test_literal_inverse_t *inverse,
-                          const char *input, size_t input_length,
-                          const char *target, size_t length) {
+static SHELL_NONNULL(1, 2, 4, 6) bool test_global_forward_equal(
+    const shell_test_literal_inverse_t *inverse, const char *input,
+    size_t input_length, const char *target, size_t length,
+    const char *const *members, size_t member_count, size_t width) {
   size_t at = 0, out = 0;
-  size_t p = inverse->pattern.value_len, r = inverse->replacement.value_len;
+  size_t p = width, r = inverse->replacement.value_len;
   while (at < input_length) {
-    if (!shell_source_work_charge(p + 1u))
+    if (!shell_source_work_charge((p + 1u) * member_count))
       return false;
-    bool match = p <= input_length - at &&
-                 !memcmp(input + at, inverse->pattern.value, p);
+    bool match = false;
+    if (p <= input_length - at)
+      for (size_t j = 0; j < member_count; ++j)
+        match |= !memcmp(input + at, members[j], p);
     size_t n = match ? r : 1;
     const char *part = match ? inverse->replacement.value : input + at;
     if (n > length - out || !test_span_equal(part, target + out, n))
@@ -712,10 +715,12 @@ typedef struct {
   char input[SHELL_TEST_INVERSE_BYTES];
   unsigned visits;
   bool high_pattern;
+  const char *members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
+  size_t member_count, width;
 } test_global_inverse_t;
 
-static bool test_global_inverse_walk(test_global_inverse_t *search, size_t at,
-                                     size_t used) {
+static SHELL_NONNULL(1) bool test_global_inverse_walk(
+    test_global_inverse_t *search, size_t at, size_t used) {
   /* Each descent consumes >=1 output byte. The independent visit cap
    * bounds ambiguous segmentations even with a very large source budget. */
   if (++search->visits > 4096 || !shell_source_work_charge(1))
@@ -723,7 +728,9 @@ static bool test_global_inverse_walk(test_global_inverse_t *search, size_t at,
   if (at == search->length) {
     if ((!test_inverse_replayable(search->high_pattern, search->input, used) ||
          test_global_forward_equal(search->inverse, search->input, used,
-                                   search->target, search->length)) &&
+                                   search->target, search->length,
+                                   search->members, search->member_count,
+                                   search->width)) &&
         !test_preimage_add(search->out, search->input, used))
       return false;
     return !shell_source_work_exhausted();
@@ -733,16 +740,20 @@ static bool test_global_inverse_walk(test_global_inverse_t *search, size_t at,
   search->input[used] = search->target[at];
   if (!test_global_inverse_walk(search, at + 1, used + 1))
     return false;
-  size_t p = search->inverse->pattern.value_len;
+  size_t p = search->width;
   size_t r = search->inverse->replacement.value_len;
   if (r <= search->length - at &&
       test_span_equal(search->inverse->replacement.value, search->target + at,
                       r)) {
-    if (p > sizeof(search->input) - used || !shell_source_work_charge(p))
+    if (p > sizeof(search->input) - used)
       return false;
-    memcpy(search->input + used, search->inverse->pattern.value, p);
-    if (!test_global_inverse_walk(search, at + r, used + p))
-      return false;
+    for (size_t j = 0; j < search->member_count; ++j) {
+      if (!shell_source_work_charge(p))
+        return false;
+      memcpy(search->input + used, search->members[j], p);
+      if (!test_global_inverse_walk(search, at + r, used + p))
+        return false;
+    }
   }
   return !shell_source_work_exhausted();
 }
@@ -835,6 +846,42 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
       return false;
     return (remaining != length || test_preimage_add(out, target, length)) &&
            !shell_source_work_exhausted();
+  }
+  if (inverse->mode == SHELL_TEST_INVERSE_SET_GLOBAL_REPLACE) {
+    /* Fixed-width positive sets have one complete bounded member inventory.
+     * A nondeleting replacement emits either an unchanged byte or the
+     * replacement for one of those members. Enumerate these segmentations,
+     * replay the union's greedy matches where byte replay is valid, and
+     * retain malformed candidates conservatively. */
+    shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+    char members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
+    size_t width =
+        shell_scalar_pattern_atoms(inverse->pattern.value, pattern, atoms);
+    size_t count = shell_scalar_pattern_finite_literals(atoms, width, members);
+    if (!width || !count)
+      return false;
+    if (width == 1) {
+      /* Every occurrence of a member byte is consumed. A member not
+       * emitted by the replacement cannot occur anywhere in the output,
+       * even if infinitely many deleted inputs otherwise exist. */
+      for (size_t i = 0; i < count; ++i)
+        if ((!replacement ||
+             !memchr(inverse->replacement.value, members[i][0], replacement)) &&
+            memchr(target, members[i][0], length))
+          return !shell_source_work_exhausted();
+    }
+    if (!replacement)
+      return false;
+    test_global_inverse_t search = {.inverse = inverse,
+                                    .target = target,
+                                    .length = length,
+                                    .out = out,
+                                    .high_pattern = high_pattern,
+                                    .member_count = count,
+                                    .width = width};
+    for (size_t j = 0; j < count; ++j)
+      search.members[j] = members[j];
+    return test_global_inverse_walk(&search, 0, 0);
   }
   if (inverse->mode == SHELL_TEST_INVERSE_SET_FIRST_REPLACE ||
       inverse->mode == SHELL_TEST_INVERSE_SET_PREFIX_REPLACE ||
@@ -967,7 +1014,10 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
                                     .target = target,
                                     .length = length,
                                     .out = out,
-                                    .high_pattern = high_pattern};
+                                    .high_pattern = high_pattern,
+                                    .members = {inverse->pattern.value},
+                                    .member_count = 1,
+                                    .width = pattern};
     return test_global_inverse_walk(&search, 0, 0);
   }
   if (inverse->mode != SHELL_TEST_INVERSE_FIRST &&

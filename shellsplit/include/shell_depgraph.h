@@ -2029,7 +2029,8 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * proofs. For a single literal or small fixed-width positive bracket-set trim
  * (including shortest trims with free-end stars removed),
  * first or anchored literal or finite positive-set replacement (including
- * deletion), or a nondeleting global literal replacement, bounded output
+ * deletion), or a nondeleting global literal or small finite positive-set
+ * replacement, bounded output
  * preimages (including non-ASCII bytes) can be excluded using the input
  * scalar facts. Strictly valid UTF-8 literal matching patterns and finite
  * positive ASCII sets with UTF-8 literal runs are admitted too. Byte-mode
@@ -2037,11 +2038,15 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * otherwise retain every necessary candidate. Global inversion rechecks
  * nonoverlapping match order where replay is valid and has a 4096-visit
  * cap. Single finite positive-set replacement inverses conservatively union
- * the literal-member inverses; any capacity failure abandons the proof.
- * General wildcard and heterogeneous global replacement inverses are not
- * admitted. An empty anchored replacement has at most one preimage, obtained
- * by stripping the inserted edge; there is no unchanged-target alternative.
- * A global one-byte deletion can exclude outputs containing that byte.
+ * the literal-member inverses. Nondeleting global finite-set inversion
+ * enumerates unchanged bytes and each complete matching member together,
+ * then replays the union's nonoverlapping matching rule where safe. Any
+ * capacity or work failure abandons the proof. General wildcard inverses
+ * remain unsupported. An empty anchored replacement has at most one
+ * preimage, obtained by stripping the inserted edge; there is no unchanged
+ * target alternative. A global single-byte literal/positive-set replacement
+ * can exclude an output containing a consumed member not emitted by the
+ * replacement, including deletion with an otherwise unbounded inverse.
  * A longest trim of ASCII literals, stars and explicit positive ASCII
  * sets may invert a nonempty output when its fixed free-end portion could
  * extend any successful removal into that output. The only possible
@@ -2297,7 +2302,8 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * A bounded equality or finite literal case pattern can additionally
  * discover the preimages of an admitted literal or finite positive-set trim,
  * single-match literal or small finite positive-set replacement (including
- * anchored and deleting forms), nondeleting global literal replacement
+ * anchored and deleting forms), nondeleting global literal or small
+ * finite positive-set replacement
  * (including valid UTF-8 literal
  * matching patterns and fixed-width UTF-8 trims; the inventory can retain
  * additional necessary candidates on malformed input), a longest ASCII
