@@ -6480,6 +6480,26 @@ static bool dep_failure_join_key(void *context, dep_fd_ref_t fd,
   (void)from, (void)to;
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FAILURE_DEPENDENCIES);
   dep_failure_join_walk_t *walk = context;
+  /* A raise point preceding process substitution never reaches that
+   * operation. Its missing slot is a skipped allocation, not a pending
+   * decision: these states only continue through cleanup. Keep the skipped
+   * possibility so closing the owner cannot strongly close another route. */
+  if (access == DEP_FD_ACCESS_PROCESS_SLOT) {
+    dep_route_set_t a =
+        dep_fd_raw_root_own_fact(walk->left, walk->journal, fd, access);
+    dep_route_set_t b =
+        dep_fd_raw_root_own_fact(walk->source, walk->journal, fd, access);
+    if ((!a.count) != (!b.count)) {
+      dep_route_set_t joined = a.count ? a : b;
+      dep_fd_route_t skipped = {DEP_ROUTE_ABSENT, UINT32_MAX};
+      if (walk->journal->arena->allocations[fd.value - SHELL_DEP_FD_MAX - 1]
+              .role == DEP_ALLOCATION_PROCESS_GUARD)
+        skipped = (dep_fd_route_t){DEP_ROUTE_INHERITED, 0};
+      return dep_route_set_add(&joined, skipped) &&
+             dep_route_state_append_one(walk->joined, walk->journal, fd, access,
+                                        joined);
+    }
+  }
   return dep_fd_force_key(walk->joined, walk->journal, walk->left, walk->source,
                           fd, access);
 }

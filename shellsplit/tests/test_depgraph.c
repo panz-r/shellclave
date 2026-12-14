@@ -28032,6 +28032,31 @@ TEST(descriptor_assumption_preserves_symbolic_save) {
   pass_count++;
 }
 
+/* A setup failure before process substitution skips its allocation.  The
+ * optimized join must not mistake that skipped slot for a pending decision. */
+TEST(failure_join_skips_unreached_process_slots) {
+  static const char *const sources[] = {
+      "true <a < <(cat) {f}<a",
+      "true >a > >(cat) {f}>b",
+  };
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shell_dep_graph_t reference;
+#endif
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(graph.status == 0 && shell_dep_graph_validate(&graph).valid);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_failure_cleanup_reference(true);
+    shell_dep_error_t result = parse(sources[i], &reference);
+    shellsplit_test_failure_cleanup_reference(false);
+    ASSERT(result == SHELL_DEP_OK);
+    ASSERT(shellsplit_test_graph_equal(&graph, &reference));
+#endif
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -28042,6 +28067,7 @@ int main(int argc, char **argv) {
   RUN(temporary_redirect_preserves_sparse_standard_streams);
   RUN(correlated_failure_restores_unobserved_numeric_redirects);
   RUN(descriptor_assumption_preserves_symbolic_save);
+  RUN(failure_join_skips_unreached_process_slots);
   RUN(validation_rejects_missing_lowered_list_command);
   RUN(validation_compound_initial_file_independent);
   RUN(validation_static_total_predicates_preserve_file_inventory);
