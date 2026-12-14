@@ -354,7 +354,8 @@ typedef struct {
  * admitted. The ASCII pattern cannot contain wildcards; the replacement
  * may contain high bytes and literal glob metacharacters, which do not
  * themselves perform matching. Ampersand is literal in the pattern only;
- * neither operand admits nested expansions or quoting.
+ * neither operand admits nested expansions or quoting. An empty unanchored
+ * pattern is an identity; an empty anchored pattern inserts at that edge.
  * Field cardinality is checked on the actual emitted bytes. */
 static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
     const char *text, size_t length, shell_scalar_replacement_t *out) {
@@ -374,6 +375,12 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
   }
   out->pattern = text + at;
   size_t start = at;
+  /* After the global-mode slash, Bash treats an immediately following
+   * slash as the first literal pattern byte, not as the separator. Thus
+   * ${x//} is identity, ${x///} deletes slashes, and ${x///z/w} replaces
+   * the pattern /z with w. Only the subsequent slash delimits replacement. */
+  if (out->mode == SHELL_SCALAR_REPLACE_ALL && at < length && text[at] == '/')
+    ++at;
   while (at < length && text[at] != '/') {
     if (!shell_scalar_pattern_literal_byte((unsigned char)text[at]) &&
         !shell_scalar_interior_tilde(text + start, at - start))
@@ -381,7 +388,7 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
     ++at;
   }
   out->pattern_length = at - start;
-  if (!out->pattern_length || out->pattern_length > 64)
+  if (out->pattern_length > 64)
     return false;
   if (at < length)
     ++at;
