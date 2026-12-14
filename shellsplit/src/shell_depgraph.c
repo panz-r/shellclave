@@ -5933,7 +5933,6 @@ typedef struct {
 } dep_loop_cached_word_t;
 
 enum { DEP_LOOP_WORD_FRAGMENT_LIMIT = 16, DEP_LOOP_RECENT_ARGUMENTS = 16 };
-enum { DEP_LOOP_WORD_MATCH_LIMIT = 64 };
 _Static_assert(SHELL_MAX_GROUPS <= UINT8_MAX,
                "loop variable slots fit byte indices");
 typedef struct {
@@ -20520,6 +20519,14 @@ static SHELL_NONNULL(1, 3) int dep_loop_compare_word_cache_keys(
 }
 
 enum { DEP_SCALAR_BOUNDS_CACHE_SIZE = 8 };
+enum { DEP_LOOP_WORD_MATCH_LIMIT = 64, DEP_REPLACEMENT_PROOF_CACHE_SIZE = 4 };
+typedef struct {
+  const char *value;
+  size_t length, pattern_length, count;
+  shell_scalar_replace_mode_t mode;
+  char pattern[SHELL_SCALAR_PATTERN_BYTES];
+  size_t offsets[DEP_LOOP_WORD_MATCH_LIMIT];
+} dep_replacement_proof_t;
 typedef struct {
   const char *value;
   size_t length;
@@ -20553,6 +20560,8 @@ typedef struct {
     bool equal;
   } equalities[DEP_SCALAR_BOUNDS_CACHE_SIZE];
   size_t equality_next;
+  dep_replacement_proof_t replacements[DEP_REPLACEMENT_PROOF_CACHE_SIZE];
+  size_t replacement_next;
 } dep_scalar_bounds_cache_t;
 
 /* An ASCII run established for a containing immutable span is also a
@@ -21575,7 +21584,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
 static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
     dep_for_replacement_plan(const shell_scalar_replacement_t *r,
                              const char *value, size_t length,
-                             dep_loop_composition_t *plan, size_t *payload) {
+                             dep_loop_composition_t *plan, size_t *payload,
+                             dep_scalar_bounds_cache_t *cache) {
   /* The admitted matching pattern is inert ASCII. Replacement
    * bytes are literal data. Every match starts/ends at ASCII character
    * boundaries in both locale families; unchanged non-ASCII bytes are
@@ -21593,7 +21603,39 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
                   r->mode == SHELL_SCALAR_REPLACE_SUFFIX;
   /* An unanchored empty pattern is an identity in Bash, not a match at
    * every boundary. An anchored empty pattern matches exactly once. */
-  if ((r->pattern_length || anchored) && r->pattern_length <= length) {
+  /* Search positions depend on the input bytes and search mode, not the
+   * variable's name, lexical occurrence, or replacement text. The cache
+   * owns the bounded pattern spelling; only stable scalar spans are keys. */
+  bool retain = r->pattern_length && cache && length >= 256u &&
+                (r->mode == SHELL_SCALAR_REPLACE_FIRST ||
+                 r->mode == SHELL_SCALAR_REPLACE_ALL);
+  bool reused = false;
+  if (retain) {
+    for (size_t i = 0; i < DEP_REPLACEMENT_PROOF_CACHE_SIZE; ++i) {
+      if (!shell_source_work_charge(1))
+        return SHELL_DEP_ETRUNC;
+      const dep_replacement_proof_t *proof = &cache->replacements[i];
+      if (proof->value != value || proof->length != length ||
+          proof->mode != r->mode ||
+          proof->pattern_length != r->pattern_length ||
+          !shell_test_span_equal(proof->pattern, r->pattern, r->pattern_length))
+        continue;
+      if (proof->count > DEP_LOOP_WORD_MATCH_LIMIT - plan->match_count)
+        return SHELL_DEP_EUNMODELED;
+      if (!shell_source_work_charge(proof->count))
+        return SHELL_DEP_ETRUNC;
+      memcpy(plan->match_offsets + plan->match_count, proof->offsets,
+             proof->count * sizeof(proof->offsets[0]));
+      plan->match_count += proof->count;
+      fragment->count = proof->count;
+      reused = true;
+      break;
+    }
+    if (shell_source_work_exhausted())
+      return SHELL_DEP_ETRUNC;
+  }
+  if (!reused && (r->pattern_length || anchored) &&
+      r->pattern_length <= length) {
     if (r->mode == SHELL_SCALAR_REPLACE_PREFIX ||
         r->mode == SHELL_SCALAR_REPLACE_SUFFIX) {
       size_t at = r->mode == SHELL_SCALAR_REPLACE_PREFIX
@@ -21635,6 +21677,22 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
       r->replacement_length > (SIZE_MAX - retained) / fragment->count)
     return SHELL_DEP_ETRUNC;
   *payload = retained + fragment->count * r->replacement_length;
+  if (retain && !reused) {
+    if (!shell_source_work_charge(r->pattern_length + fragment->count))
+      return SHELL_DEP_ETRUNC;
+    dep_replacement_proof_t *proof =
+        &cache->replacements[cache->replacement_next];
+    proof->value = value;
+    proof->length = length;
+    proof->mode = r->mode;
+    proof->pattern_length = r->pattern_length;
+    proof->count = fragment->count;
+    memcpy(proof->pattern, r->pattern, r->pattern_length);
+    memcpy(proof->offsets, plan->match_offsets + fragment->first_match,
+           fragment->count * sizeof(proof->offsets[0]));
+    cache->replacement_next =
+        (cache->replacement_next + 1u) % DEP_REPLACEMENT_PROOF_CACHE_SIZE;
+  }
   return SHELL_DEP_OK;
 }
 
@@ -22187,7 +22245,8 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
           if (!reused) {
             shell_dep_error_t status = dep_for_replacement_plan(
                 &selection.replacement, selected, selected_length, plan,
-                &emitted_length);
+                &emitted_length,
+                slot != UINT8_MAX ? variables->character_bounds : NULL);
             if (status != SHELL_DEP_OK)
               return status;
           }
