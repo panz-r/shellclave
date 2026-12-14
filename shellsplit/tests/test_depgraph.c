@@ -22957,6 +22957,48 @@ TEST(repeated_exact_transform_work) {
  * clock timing. All entry storage remains immutable throughout each call. */
 /* Round-17 work-limit regressions. Use immutable, caller-owned entry spans
  * and independently validate each successfully published graph. */
+TEST(trim_proofs_reused_across_aliases) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[280000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "for x in \"$KEEP\"; do case \"${x#*z}\" in *) :;; esac; "
+      "case \"${KEEP#*z}\" in *) :;; esac; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 5 && graph.scalar_assignment_count == 1 &&
+         shell_dep_graph_validate(&graph).valid);
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_VALUE_COMPOSITION)
+      ASSERT(graph.sair_operations[j].value == value &&
+             graph.sair_operations[j].value_len == sizeof(value));
+  /* Match boundaries, input identity, and shortest/longest cannot alias. */
+  fact.value_len = 512;
+  value[20] = value[400] = 'z';
+  const char changing[] = "for x in \"$KEEP\"; do "
+                          "for y in \"${x#*z}\" \"${KEEP#*z}\" \"${KEEP##*z}\" "
+                          "\"${KEEP%z*}\" \"${KEEP%%z*}\"; do :; done; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             changing, sizeof(changing) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(graph.scalar_assignment_count == 6 &&
+         shell_dep_graph_validate(&graph).valid);
+  const size_t offsets[] = {0, 21, 21, 401, 0, 0};
+  const size_t lengths[] = {512, 491, 491, 111, 400, 20};
+  for (size_t j = 0; j < 6; ++j)
+    ASSERT(graph.scalar_assignments[j].value_len == lengths[j] &&
+           !memcmp(graph.scalar_assignments[j].value, value + offsets[j],
+                   lengths[j]));
+  pass_count++;
+}
+
 TEST(recursive_guard_equal_span_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26654,6 +26696,7 @@ int main(int argc, char **argv) {
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
 
+  RUN(trim_proofs_reused_across_aliases);
   RUN(recursive_guard_equal_span_reuse);
   RUN(inert_containing_span_admission);
   RUN(opposite_ascii_anchors_share_overlap);

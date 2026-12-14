@@ -20565,6 +20565,14 @@ typedef struct {
   size_t equality_next;
   dep_replacement_proof_t replacements[DEP_REPLACEMENT_PROOF_CACHE_SIZE];
   size_t replacement_next;
+  struct {
+    const char *value;
+    char pattern[SHELL_SCALAR_PATTERN_BYTES];
+    size_t length, pattern_length, offset, result_length;
+    char op;
+    bool longest;
+  } trims[DEP_SCALAR_BOUNDS_CACHE_SIZE];
+  size_t trim_next;
 } dep_scalar_bounds_cache_t;
 
 /* An ASCII run established for a containing immutable span is also a
@@ -21948,7 +21956,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_slice_mode_agreement(
   return true;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_value_impl(
     const dep_loop_parameter_t *parameter, const char **value, size_t *length,
     char *decimal, dep_scalar_bounds_cache_t *cache) {
   char op = parameter->op;
@@ -22036,6 +22044,56 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
         *value += n;
       *length -= n;
     }
+  }
+  return true;
+}
+
+/* Pure prefix/suffix removal returns a subspan of immutable input. Reuse
+ * a successful locale-invariant proof even when another variable aliases
+ * that span or the transformation is written at another lexical site. */
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
+    const dep_loop_parameter_t *p, const char **value, size_t *length,
+    char *decimal, dep_scalar_bounds_cache_t *cache) {
+  const char *input = *value;
+  size_t size = *length;
+  bool retain = cache && input && size >= 256u &&
+                (p->op == '#' || p->op == '%') &&
+                p->operand_length <= SHELL_SCALAR_PATTERN_BYTES;
+  if (retain) {
+    for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
+      if (!shell_source_work_charge(1))
+        return false;
+      if (cache->trims[j].value == input && cache->trims[j].length == size &&
+          cache->trims[j].op == p->op &&
+          cache->trims[j].longest == p->longest &&
+          cache->trims[j].pattern_length == p->operand_length &&
+          shell_test_span_equal(cache->trims[j].pattern, p->operand,
+                                p->operand_length)) {
+        *value = input + cache->trims[j].offset;
+        *length = cache->trims[j].result_length;
+        return true;
+      }
+    }
+    if (shell_source_work_exhausted())
+      return false;
+  }
+  if (!dep_for_resolve_parameter_value_impl(p, value, length, decimal, cache))
+    return false;
+  if (retain && !shell_source_work_exhausted()) {
+    if (!shell_source_work_charge(p->operand_length))
+      return false;
+    size_t j = cache->trim_next;
+    cache->trims[j].value = input;
+    cache->trims[j].length = size;
+    /* Validation can parse a temporary argv source copy. Own the key,
+     * rather than retaining a pointer into that copy. */
+    memcpy(cache->trims[j].pattern, p->operand, p->operand_length);
+    cache->trims[j].pattern_length = p->operand_length;
+    cache->trims[j].offset = (size_t)(*value - input);
+    cache->trims[j].result_length = *length;
+    cache->trims[j].op = p->op;
+    cache->trims[j].longest = p->longest;
+    cache->trim_next = (j + 1u) % DEP_SCALAR_BOUNDS_CACHE_SIZE;
   }
   return true;
 }
