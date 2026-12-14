@@ -27939,6 +27939,7 @@ TEST(temporary_redirect_preserves_sparse_standard_streams) {
       "true 2>b; cat",
       "true <a; cat",
       "true >b 11>&-; cat",
+      "exec {f}<a; export x=a 2>b <c; cat",
   };
   shell_dep_graph_t graph;
   for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
@@ -27966,6 +27967,54 @@ TEST(temporary_redirect_preserves_sparse_standard_streams) {
   pass_count++;
 }
 
+/* A correlated setup failure must undo temporary numeric redirects even
+ * when their saves were unobservable. The setup owner's diagnostic write
+ * remains, but its output file must not become the next command's stderr. */
+TEST(correlated_failure_restores_unobserved_numeric_redirects) {
+  static const char *const sources[] = {
+      "exec {f}<a; export x=a 2>b <c; true",
+      "true {f}<a; export x=a 2>b <c; true",
+      "exec {f}<a; export x=a 2>b <c || true",
+      "exec {f}<a; export x=a 2>b 2>d <c; true",
+      "exec {f}<a; export x=a >b <c; true",
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(graph.status == 0 && shell_dep_graph_validate(&graph).valid);
+    int tail = find_nth_cmd(&graph, 2);
+    ASSERT(tail >= 0);
+    for (uint32_t e = 0; e < graph.edge_count; e++) {
+      const shell_dep_edge_t *edge = &graph.edges[e];
+      ASSERT(!(
+          (edge->type == SHELL_EDGE_WRITE || edge->type == SHELL_EDGE_APPEND) &&
+          edge->from == (uint32_t)tail &&
+          graph.nodes[edge->to].type == SHELL_NODE_DOC &&
+          graph.nodes[edge->to].doc.kind == SHELL_DOC_FILE));
+    }
+    int output = find_file_doc(&graph, "b");
+    int owner = find_nth_cmd(&graph, 1);
+    ASSERT(output >= 0 && owner >= 0);
+    if (i != 3)
+      ASSERT(has_edge(&graph, SHELL_EDGE_WRITE, (uint32_t)owner,
+                      (uint32_t)output));
+  }
+  /* The preexisting persistent route must survive both success and failure. */
+  ASSERT(parse("exec 2>original || exit; exec {f}<a; "
+               "export x=a 2>b <c; true",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(graph.status == 0 && shell_dep_graph_validate(&graph).valid);
+  int tail = find_cmd_tokens(&graph, "true", NULL);
+  int original = find_file_doc(&graph, "original");
+  int temporary = find_file_doc(&graph, "b");
+  ASSERT(tail >= 0 && original >= 0 && temporary >= 0);
+  ASSERT(has_edge_fds(&graph, SHELL_EDGE_WRITE, (uint32_t)tail,
+                      (uint32_t)original, 2, SHELL_DEP_FD_NONE));
+  ASSERT(
+      !has_edge(&graph, SHELL_EDGE_WRITE, (uint32_t)tail, (uint32_t)temporary));
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -27974,6 +28023,7 @@ int main(int argc, char **argv) {
 
   printf("Basic Commands:\n");
   RUN(temporary_redirect_preserves_sparse_standard_streams);
+  RUN(correlated_failure_restores_unobserved_numeric_redirects);
   RUN(validation_rejects_missing_lowered_list_command);
   RUN(validation_compound_initial_file_independent);
   RUN(validation_static_total_predicates_preserve_file_inventory);
