@@ -28035,9 +28035,15 @@ TEST(descriptor_assumption_preserves_symbolic_save) {
 /* A setup failure before process substitution skips its allocation.  The
  * optimized join must not mistake that skipped slot for a pending decision. */
 TEST(failure_join_skips_unreached_process_slots) {
+  static const char nested_case[] =
+      "exec 10>b; case x in x) ;; y) case x in x) {f}> >(:);; "
+      "esac esac 10>q 3< <(:) 3<a;";
   static const char *const sources[] = {
       "true <a < <(cat) {f}<a",
       "true >a > >(cat) {f}>b",
+      /* A full join across undo-list classes, not the changed-key join. */
+      "exec 3<a; ( { {f}>b; } 3>&3; ) <<<x 3< <(:) <\"${x:-a}\";",
+      nested_case,
   };
   shell_dep_graph_t graph;
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
