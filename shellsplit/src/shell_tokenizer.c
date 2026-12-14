@@ -2034,8 +2034,8 @@ static uint32_t range_end_before_comment(uint32_t start, uint32_t end,
  * all following descriptors, even when some descendants have closed. Keep
  * only the complete prefix, including its case clauses. Ranges remain useful
  * diagnostic records without requiring a complete enclosing group. */
-static void complete_group_prefix(const shell_parse_result_t *result,
-                                  uint32_t *groups, uint16_t *clauses) {
+static SHELL_NONNULL(1, 2, 3) void complete_group_prefix(
+    const shell_parse_result_t *result, uint32_t *groups, uint16_t *clauses) {
   *groups = result->group_count;
   *clauses = result->case_clause_count;
   for (uint32_t g = 0; g < *groups; ++g) {
@@ -2049,7 +2049,8 @@ static void complete_group_prefix(const shell_parse_result_t *result,
   }
 }
 
-static void discard_open_group_suffix(shell_parse_result_t *result) {
+static SHELL_NONNULL(1) void discard_open_group_suffix(
+    shell_parse_result_t *result) {
   complete_group_prefix(result, &result->group_count,
                         &result->case_clause_count);
 }
@@ -2063,15 +2064,16 @@ typedef struct {
   bool reached;
 } fast_output_prefix_t;
 
-static void fast_output_prefix_note(fast_output_prefix_t *prefix,
-                                    const shell_parse_result_t *result) {
+static SHELL_NONNULL(1, 2) void fast_output_prefix_note(
+    fast_output_prefix_t *prefix, const shell_parse_result_t *result) {
   prefix->reached = true;
   complete_group_prefix(result, &prefix->groups, &prefix->clauses);
 }
 
-static shell_error_t
-fast_output_prefix_project(const fast_output_prefix_t *prefix,
-                           shell_parse_result_t *result, shell_error_t error) {
+static SHELL_NONNULL(1, 2) shell_error_t
+    fast_output_prefix_project(const fast_output_prefix_t *prefix,
+                               shell_parse_result_t *result,
+                               shell_error_t error) {
   if (!prefix->reached)
     return error;
   if (result->count > prefix->limit) {
@@ -2115,12 +2117,14 @@ static SHELL_NONNULL(1) void document_range_modifiers(
   }
 }
 
-static shell_error_t shell_parse_fast_collect(const char *cmd, size_t cmd_len,
-                                              const shell_limits_t *limits,
-                                              shell_parse_result_t *result,
-                                              bool prevalidated,
-                                              uint32_t max_cmds,
-                                              fast_output_prefix_t *prefix) {
+/* A NULL limits pointer selects the defaults. With a NULL prefix, stop
+ * directly at max_cmds. Otherwise record the caller's output bound and
+ * finish collecting metadata in the fixed result arrays. */
+static SHELL_NONNULL(1, 4) shell_error_t
+    shell_parse_fast_collect(const char *cmd, size_t cmd_len,
+                             const shell_limits_t *limits,
+                             shell_parse_result_t *result, bool prevalidated,
+                             uint32_t max_cmds, fast_output_prefix_t *prefix) {
   // Initialize result, so every return leaves it readable.
   memset(result, 0, sizeof(shell_parse_result_t));
 
@@ -3955,10 +3959,10 @@ truncated:
 #undef FLUSH_PENDING_RANGE
 #undef DETECT_RANGE_FEATURES
 
-static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
-                                           const shell_limits_t *limits,
-                                           shell_parse_result_t *result,
-                                           bool prevalidated) {
+static SHELL_NONNULL(1, 4) shell_error_t
+    shell_parse_fast_impl(const char *cmd, size_t cmd_len,
+                          const shell_limits_t *limits,
+                          shell_parse_result_t *result, bool prevalidated) {
   fast_output_prefix_t prefix = {.limit = limits ? limits->max_subcommands
                                                  : SHELL_MAX_SUBCOMMANDS};
   /* With no returned ranges, there is no range metadata to normalize from
