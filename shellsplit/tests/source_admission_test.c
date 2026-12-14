@@ -2830,6 +2830,41 @@ static void source_heredoc_lookup_scratch_lifetimes(void) {
   }
 }
 
+/* A failed printer pass must not retain an unfinished rope or its decoded
+ * delimiter reservation. The pending spelling was admitted by the same
+ * parser in an unconstrained operation before testing resource cutoffs. */
+static void source_literal_heredoc_prepare_rollback(void) {
+  static const char word[] = "$(cat <<'E'\nx\nE\n)";
+  size_t length = sizeof word - 1, position = 0;
+  shell_source_pending_heredoc_t pending;
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  CHECK(SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, word, length) == SHELL_OK);
+  CHECK(
+      shell_source_parse_heredoc_delimiter(word, length, &position, &pending));
+  CHECK(position == length);
+  shell_source_operation_end();
+  bool finished = false;
+  for (size_t budget = 0; budget < 8192; ++budget) {
+    CHECK(SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, word, length) ==
+          SHELL_OK);
+    size_t mark = shell_source_scratch_mark();
+    shell_source_work_limit(budget);
+    shell_source_heredoc_delimiter_t delimiter = {0};
+    finished = shell_source_prepare_literal_heredoc(&pending, &delimiter);
+    CHECK(finished == (shell_source_resource_error() == SHELL_OK));
+    if (!finished) {
+      CHECK(!delimiter.bytes && !delimiter.length);
+      CHECK(shell_source_scratch_mark() == mark);
+    } else
+      CHECK(delimiter.bytes && delimiter.length);
+    shell_source_scratch_release(mark);
+    shell_source_operation_end();
+    if (finished)
+      break;
+  }
+  CHECK(finished);
+}
+
 static bool source_heredoc_body_visit_resource_check(const char *input,
                                                      size_t start,
                                                      size_t length, bool quoted,
@@ -10490,6 +10525,7 @@ static int run_source(int argc, char **argv) {
   source_builtin_cardinality_cutoffs();
   source_builtin_projection_cutoffs();
   source_heredoc_lookup_scratch_lifetimes();
+  source_literal_heredoc_prepare_rollback();
   source_heredoc_visit_resource_cutoffs();
   source_backtick_scan_resource_cutoffs();
   source_semantic_resource_cutoffs();
