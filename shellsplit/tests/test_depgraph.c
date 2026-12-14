@@ -22982,6 +22982,56 @@ TEST(entry_span_inventory_no_eviction) {
   pass_count++;
 }
 
+TEST(published_span_validation_cache_collisions) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  _Alignas(256) static char values[2][4096];
+  memset(values[0], 'a', sizeof(values[0]));
+  memset(values[1], 'b', sizeof(values[1]));
+  shell_dep_entry_scalar_t facts[] = {{.name = "KEEP",
+                                       .name_len = 4,
+                                       .value = values[0],
+                                       .value_len = sizeof(values[0])},
+                                      {.name = "OTHER",
+                                       .name_len = 5,
+                                       .value = values[1],
+                                       .value_len = sizeof(values[1])}};
+  const char source[] = "for x in a b c d e f g h; do for y in \"$KEEP\" "
+                        "\"$OTHER\"; do :; done; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 2, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_SCALAR_NUL_SCAN) ==
+         18);
+#endif
+  shell_sair_operation_t copy[SHELL_SAIR_MAX_OPERATIONS];
+  const shell_sair_operation_t *original = graph.sair_operations;
+  memcpy(copy, original, graph.sair_operation_count * sizeof(*copy));
+  static char bad[4096];
+  memset(bad, 'b', sizeof(bad));
+  bad[sizeof(bad) - 1] = 0;
+  bool changed = false;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (copy[j].kind == SHELL_SAIR_VALUE_COMPOSITION &&
+        copy[j].value == values[1]) {
+      copy[j].value = bad;
+      changed = true;
+      break;
+    }
+  ASSERT(changed);
+  graph.sair_operations = copy;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.sair_operations = original;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_proof_cache_colliding_sites) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25556,6 +25606,7 @@ int main(int argc, char **argv) {
   RUN(repeated_exact_transform_work);
 
   RUN(entry_span_inventory_no_eviction);
+  RUN(published_span_validation_cache_collisions);
   RUN(validation_proof_cache_colliding_sites);
   RUN(recent_argument_cache_colliding_sites);
   RUN(materialized_iteration_snapshots_defer_framing);
