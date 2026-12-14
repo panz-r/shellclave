@@ -41806,6 +41806,10 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
   dep_sair_guard_state_t guard_state[SHELL_MAX_GROUPS] = {0};
   bool claimed[SHELL_SAIR_MAX_OPERATIONS] = {false};
   for (uint32_t i = 0; i < graph->sair_operation_count && result->valid; ++i) {
+    /* Decoded operands are temporary proof inputs, not journal storage.
+     * Retained source indices reserve space separately; all value proofs
+     * surviving this iteration refer to immutable graph/source spans. */
+    size_t operation_mark = shell_source_scratch_mark();
     const shell_sair_operation_t *op = &graph->sair_operations[i];
     const char *source = graph->sair_source + op->source_offset;
     bool ok = true;
@@ -42217,6 +42221,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
       ok = false;
       break;
     }
+    shell_source_scratch_release(operation_mark);
     if (!ok)
       dep_validation_error(result, "inconsistent SAIR operation %u (kind %u)",
                            i, op->kind);
