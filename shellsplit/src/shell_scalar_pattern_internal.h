@@ -115,6 +115,121 @@ static inline SHELL_NONNULL(1) bool shell_scalar_pattern_atom_matches(
               : !a->kind && a->literal == c);
 }
 
+/* For long subjects, update the bounded NFA a machine word at a time.
+ * Collapse adjacent stars, so a single epsilon shift closes every star.
+ * A transition table contains one bit per matching atom and ASCII byte,
+ * plus a shared class for every non-ASCII unit. The admitted literals and
+ * explicit set members are ASCII. Negated sets and question marks contribute
+ * a default bit; explicit members of negated sets toggle that bit off. */
+typedef struct {
+  uint64_t low, high;
+} shell_scalar_pattern_bits_t;
+
+static inline shell_scalar_pattern_bits_t shell_scalar_pattern_bit(size_t n) {
+  return n < 64u ? (shell_scalar_pattern_bits_t){UINT64_C(1) << n, 0}
+                 : (shell_scalar_pattern_bits_t){0, UINT64_C(1) << (n - 64u)};
+}
+
+static inline shell_scalar_pattern_bits_t
+shell_scalar_pattern_close(shell_scalar_pattern_bits_t state,
+                           shell_scalar_pattern_bits_t stars) {
+  uint64_t low = state.low & stars.low, high = state.high & stars.high;
+  state.high |= (high << 1) | (low >> 63);
+  state.low |= low << 1;
+  return state;
+}
+
+static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match_long(
+    const shell_scalar_pattern_atom_t *atoms, size_t count, bool prefix,
+    bool longest, bool utf8, const char **value, size_t *length,
+    bool *full_match) {
+  shell_scalar_pattern_bits_t table[129] = {{0}};
+  shell_scalar_pattern_bits_t stars = {0}, wildcard = {0};
+  size_t used = 0;
+  bool terminal_star = false;
+  if (!shell_source_work_charge(129u + count))
+    return false;
+  for (size_t j = 0; j < count; ++j) {
+    const shell_scalar_pattern_atom_t *a = &atoms[prefix ? j : count - j - 1];
+    if (a->kind == '*' && terminal_star)
+      continue;
+    terminal_star = a->kind == '*';
+    shell_scalar_pattern_bits_t bit = shell_scalar_pattern_bit(used++);
+    if (terminal_star) {
+      stars.low |= bit.low;
+      stars.high |= bit.high;
+      continue;
+    }
+    if (a->kind == '?' || a->negate) {
+      wildcard.low |= bit.low;
+      wildcard.high |= bit.high;
+    }
+    if (!a->kind) {
+      table[a->literal].low |= bit.low;
+      table[a->literal].high |= bit.high;
+    } else if (a->kind == '[') {
+      if (!shell_source_work_charge(a->set_length))
+        return false;
+      for (size_t k = 0; k < a->set_length; ++k) {
+        unsigned char c = (unsigned char)a->set[k];
+        table[c].low |= bit.low;
+        table[c].high |= bit.high;
+      }
+    }
+  }
+  shell_scalar_pattern_bits_t accept = shell_scalar_pattern_bit(used);
+  shell_scalar_pattern_bits_t state =
+      shell_scalar_pattern_close((shell_scalar_pattern_bits_t){1, 0}, stars);
+  bool found = (state.low & accept.low) || (state.high & accept.high);
+  size_t matched = 0;
+  /* Charge the bounded bitset transition (one/two words), not the number
+   * of individual NFA atoms that the original row algorithm visited. */
+  size_t cost = used < 64u ? 2u : 4u;
+  for (size_t n = 0; n < *length && (!found || longest);) {
+    if (found && terminal_star) {
+      matched = *length;
+      break;
+    }
+    if (!shell_source_work_charge(cost))
+      return false;
+    size_t at = prefix ? n : *length - n - 1u, width = 1;
+    if (utf8) {
+      if (prefix)
+        width = shell_scalar_utf8_width(*value + at, *length - at);
+      else {
+        while (((unsigned char)(*value)[at] & 0xc0u) == 0x80u) {
+          --at;
+          ++width;
+        }
+      }
+    }
+    if (width > 1u && !shell_source_work_charge(width - 1u))
+      return false;
+    unsigned char c = (unsigned char)(*value)[at];
+    const shell_scalar_pattern_bits_t *mask = &table[c < 128 ? c : 128];
+    uint64_t low = state.low & (mask->low ^ wildcard.low);
+    uint64_t high = state.high & (mask->high ^ wildcard.high);
+    state.low = (state.low & stars.low) | (low << 1);
+    state.high = (state.high & stars.high) | (high << 1) | (low >> 63);
+    state = shell_scalar_pattern_close(state, stars);
+    n += width;
+    if ((state.low & accept.low) || (state.high & accept.high)) {
+      found = true;
+      matched = n;
+    }
+    if (!state.low && !state.high)
+      break;
+  }
+  if (full_match)
+    *full_match = found && matched == *length;
+  if (found) {
+    if (prefix)
+      *value += matched;
+    *length -= matched;
+  }
+  return true;
+}
+
 /* Match at most SHELL_SCALAR_PATTERN_BYTES admitted atoms in byte mode
  * or on a prevalidated strictly valid UTF-8 span. Retained offsets and
  * lengths are always bytes. The UTF-8 interpretation is used only as
@@ -123,6 +238,9 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
     const shell_scalar_pattern_atom_t *atoms, size_t count, bool prefix,
     bool longest, bool utf8, const char **value, size_t *length,
     bool *full_match) {
+  if (count >= 4u && *length >= 256u)
+    return shell_scalar_pattern_match_long(atoms, count, prefix, longest, utf8,
+                                           value, length, full_match);
   /* states[j] means the first j atoms matched the consumed units. Star
    * epsilon transitions are computed left to right, including adjacent stars.
    * One row suffices; preserve the previous row's diagonal while updating. */
