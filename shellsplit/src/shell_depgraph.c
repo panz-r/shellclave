@@ -20441,7 +20441,10 @@ static SHELL_NONNULL(1, 3, 4, 5) bool dep_for_plain_parameter_name(
     ++count;
   }
   *name = text + start;
-  *raw_length = end - start;
+  /* Trailing continuations belong to the physical fragment but need not
+   * make the retained identifier noncontiguous. */
+  *raw_length =
+      shell_source_skip_escaped_line_endings_backward(text, end, end) - start;
   *logical_length = count;
   return !shell_source_work_exhausted();
 }
@@ -20575,20 +20578,23 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
                                    &parameter->name_length,
                                    &parameter->name_logical_length))
     return true;
-  if (length < 5 || text[0] != '$' || text[1] != '{' || text[length - 1] != '}')
+  size_t start;
+  if (!shell_scalar_transform_head(text, length, &start))
     return false;
-  size_t end = length - 1, start = 2;
+  size_t end = length - 1;
   bool measure = text[start] == '#';
-  start += measure;
+  if (measure)
+    start = shell_source_logical_following(text, end, start);
   if (start == end ||
       !(shell_ascii_alpha((unsigned char)text[start]) || text[start] == '_'))
     return false;
-  size_t at = start + 1;
-  while (at < end &&
-         (shell_ascii_alnum((unsigned char)text[at]) || text[at] == '_'))
-    ++at;
+  size_t at = shell_scalar_transform_name_end(text, end, start,
+                                              &parameter->name_logical_length);
+  if (at == start)
+    return false;
   parameter->name = text + start;
-  parameter->name_length = parameter->name_logical_length = at - start;
+  parameter->name_length =
+      shell_source_skip_escaped_line_endings_backward(text, at, at) - start;
   if (measure) {
     parameter->op = 'L';
     return at == end;
@@ -20596,7 +20602,8 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
   if (at == end)
     return false;
   bool colon = text[at] == ':';
-  at += colon;
+  if (colon)
+    at = shell_source_logical_following(text, end, at);
   if (at == end)
     return false;
   char op = text[at];
@@ -20606,7 +20613,7 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
         text, end, at, &parameter->offset, &parameter->negative_offset,
         &parameter->bounded, &parameter->limit, &parameter->negative_limit);
   }
-  ++at;
+  at = shell_source_logical_following(text, end, at);
   if (op == '-' || op == '+' || op == '?') {
     parameter->op = op == '-'   ? (colon ? 'D' : '-')
                     : op == '+' ? (colon ? 'A' : '+')
@@ -20615,7 +20622,7 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
     parameter->op = op;
     if (at < end && text[at] == op) {
       parameter->longest = true;
-      ++at;
+      at = shell_source_logical_following(text, end, at);
     }
   } else if (!colon && op == '/') {
     parameter->op = 'R';
@@ -20631,6 +20638,51 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
                                      parameter->operand_length);
   return shell_scalar_literal_selection_operand(parameter->operand,
                                                 parameter->operand_length);
+}
+
+/* Validate the logical name without retaining temporary storage. */
+static SHELL_NONNULL(1) bool dep_loop_parameter_name_allowed(
+    const dep_loop_parameter_t *parameter) {
+  if (parameter->name_length == parameter->name_logical_length)
+    return dep_loop_scalar_name_allowed(parameter->name,
+                                        parameter->name_length);
+  /* Match the same ordinary-name exclusions as the contiguous case.
+   * Bound this optional continued-name proof; no temporary name escapes. */
+  char logical[256];
+  if (parameter->name_logical_length > sizeof(logical) ||
+      !shell_source_work_charge(parameter->name_length))
+    return false;
+  size_t at = 0;
+  for (size_t i = 0; i < parameter->name_logical_length; ++i) {
+    logical[i] = parameter->name[at];
+    at = shell_source_logical_following(parameter->name, parameter->name_length,
+                                        at);
+  }
+  return !shell_source_work_exhausted() &&
+         dep_loop_scalar_name_allowed(logical, parameter->name_logical_length);
+}
+
+/* Abstract constraints and category axes borrow contiguous logical names.
+ * For a continued spelling, use the existing binding's immutable name, if
+ * available. Do not retain a temporary decoded name or assume an omitted
+ * fact is absent. Discovery without a binding view remains conservative. */
+static SHELL_NONNULL(1) bool dep_partial_canonical_name(
+    dep_loop_parameter_t *parameter,
+    const dep_loop_variable_view_t *variables) {
+  if (!dep_loop_parameter_name_allowed(parameter))
+    return false;
+  if (parameter->name_length == parameter->name_logical_length)
+    return true;
+  if (!variables)
+    return false;
+  const dep_loop_variable_t *v = dep_for_find_bound_parameter(
+      variables, parameter->name, parameter->name_length,
+      parameter->name_logical_length);
+  if (!v)
+    return false;
+  parameter->name = v->name;
+  parameter->name_length = v->name_length;
+  return true;
 }
 
 /* Every ASCII byte is a single character in the admitted locale families.
@@ -21454,8 +21506,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
           return SHELL_DEP_ETRUNC;
         if ((selection.op != '+' && selection.op != 'A') ||
             selection.operand_length ||
-            !dep_loop_scalar_name_allowed(selection.name,
-                                          selection.name_length))
+            !dep_loop_parameter_name_allowed(&selection))
           return SHELL_DEP_EPARSE;
         selected = "";
         selected_length = 0;
@@ -21861,8 +21912,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_category_axes(
         variables, p.name, p.name_length, p.name_logical_length);
     if (var && var->kind == SHELL_DEP_SCALAR_EXACT)
       continue;
-    if (p.name_length != p.name_logical_length ||
-        !dep_loop_scalar_name_allowed(p.name, p.name_length))
+    if (!dep_partial_canonical_name(&p, variables))
       return false;
     shell_dep_scalar_literal_t candidate = {p.name, (uint32_t)p.name_length};
     unsigned i = 0;
@@ -23541,14 +23591,14 @@ static bool dep_partial_gap(const char *bytes, size_t length, bool quoted) {
   return true;
 }
 
-static bool dep_partial_parse_fragment(const dep_token_t *word,
-                                       const shell_word_fragment_view_t *f,
-                                       dep_loop_parameter_t *parameter) {
+static SHELL_NONNULL(1, 2, 4) bool dep_partial_parse_fragment(
+    const dep_token_t *word, const shell_word_fragment_view_t *f,
+    const dep_loop_variable_view_t *variables,
+    dep_loop_parameter_t *parameter) {
   return f->kind == SHELL_WORD_FRAGMENT_PARAMETER &&
          dep_for_parse_parameter_expansion(word->start + f->start,
                                            f->after - f->start, parameter) &&
-         parameter->name_length == parameter->name_logical_length &&
-         dep_loop_scalar_name_allowed(parameter->name, parameter->name_length);
+         dep_partial_canonical_name(parameter, variables);
 }
 
 /* Recognize repeated reads of the same stable value. Equal parameter
@@ -23556,8 +23606,9 @@ static bool dep_partial_parse_fragment(const dep_token_t *word,
  * also allow the two ordinary spellings $X and ${X}. All gaps must be
  * literal in the already admitted quote/case context. This is a proof
  * descriptor, not a second expansion evaluator. */
-static SHELL_NONNULL(1, 3, 4) bool dep_partial_repeat_template(
-    const dep_token_t *word, bool quoted, shell_test_repeat_t *repeat,
+static SHELL_NONNULL(1, 4, 5) bool dep_partial_repeat_template(
+    const dep_token_t *word, bool quoted,
+    const dep_loop_variable_view_t *variables, shell_test_repeat_t *repeat,
     dep_loop_parameter_t *parameter) {
   *repeat = (shell_test_repeat_t){0};
   if (word->len > SHELL_TEST_REPEAT_SOURCE_BYTES)
@@ -23574,7 +23625,7 @@ static SHELL_NONNULL(1, 3, 4) bool dep_partial_repeat_template(
         fragment.after > end ||
         !dep_partial_gap(word->start + cursor, fragment.start - cursor,
                          quoted) ||
-        !dep_partial_parse_fragment(word, &fragment, &p))
+        !dep_partial_parse_fragment(word, &fragment, variables, &p))
       return false;
     shell_dep_scalar_literal_t spelling = {
         word->start + fragment.start,
@@ -23640,7 +23691,7 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
         !dep_partial_gap(word->start + cursor, fragment.start - cursor,
                          quoted) ||
         (fragment.kind != SHELL_WORD_FRAGMENT_ARITHMETIC &&
-         !dep_partial_parse_fragment(word, &fragment, &parameter)))
+         !dep_partial_parse_fragment(word, &fragment, variables, &parameter)))
       return SHELL_DEP_SCALAR_EXACT;
     if (fragments == 1)
       constraint->prefix = (shell_dep_scalar_literal_t){
@@ -23731,7 +23782,8 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
   shell_test_repeat_t repeat;
   dep_loop_parameter_t parameter;
   if (relational && states &&
-      dep_partial_repeat_template(word, quoted, &repeat, &parameter)) {
+      dep_partial_repeat_template(word, quoted, variables, &repeat,
+                                  &parameter)) {
     shell_test_abstract_constraint_t part = {0};
     if (dep_partial_parameter(
             parameter, variables,
@@ -23792,7 +23844,7 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand_base(
                        quoted))
     return SHELL_DEP_SCALAR_EXACT;
   dep_loop_parameter_t parameter;
-  if (!dep_partial_parse_fragment(word, &fragment, &parameter))
+  if (!dep_partial_parse_fragment(word, &fragment, variables, &parameter))
     return SHELL_DEP_SCALAR_EXACT;
   shell_dep_scalar_fact_kind_t kind = dep_partial_parameter(
       parameter, variables,
@@ -23911,7 +23963,7 @@ static SHELL_NONNULL(1, 2, 3, 5) void dep_partial_category_affixes(
       } else {
         dep_loop_parameter_t parameter;
         shell_test_abstract_constraint_t partial = {0};
-        if (dep_partial_parse_fragment(word, &fragment, &parameter) &&
+        if (dep_partial_parse_fragment(word, &fragment, &view, &parameter) &&
             dep_partial_parameter(
                 parameter, &view,
                 (shell_dep_scalar_literal_t){token.start, token.len},
@@ -23963,8 +24015,9 @@ static bool dep_partial_decoded_gap(const char *word, size_t start, size_t end,
 /* Single-contribution words keep the original scalar domain, including
  * its input exclusions and inverse. Store complete decoded affixes, not
  * truncated anchors, in caller-owned proof storage. */
-static bool dep_partial_single_decoded_parts(
-    const dep_token_t *word, bool case_word, dep_loop_parameter_t *parameter,
+static SHELL_NONNULL(1, 4, 5, 6) bool dep_partial_single_decoded_parts(
+    const dep_token_t *word, bool case_word,
+    const dep_loop_variable_view_t *variables, dep_loop_parameter_t *parameter,
     shell_word_fragment_view_t *fragment, shell_test_category_affix_t *a) {
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t extra;
@@ -23973,7 +24026,7 @@ static bool dep_partial_single_decoded_parts(
   return word->len <= SHELL_TEST_REPEAT_SOURCE_BYTES &&
          shell_source_next_word_fragment(word->start, word->len, &scan,
                                          fragment) &&
-         dep_partial_parse_fragment(word, fragment, parameter) &&
+         dep_partial_parse_fragment(word, fragment, variables, parameter) &&
          (fragment->quote == '"' || (!fragment->quote && case_word)) &&
          dep_partial_decoded_gap(word->start, 0, fragment->start, &quote, false,
                                  a, case_word) &&
@@ -23994,8 +24047,8 @@ static shell_dep_scalar_fact_kind_t dep_partial_single_decoded(
   dep_loop_parameter_t parameter;
   shell_word_fragment_view_t fragment;
   shell_test_category_affix_t a;
-  if (!dep_partial_single_decoded_parts(word, case_word, &parameter, &fragment,
-                                        &a))
+  if (!dep_partial_single_decoded_parts(word, case_word, variables, &parameter,
+                                        &fragment, &a))
     return SHELL_DEP_SCALAR_EXACT;
   shell_test_abstract_constraint_t c = {0};
   shell_dep_scalar_fact_kind_t kind = dep_partial_parameter(
@@ -24082,7 +24135,7 @@ static SHELL_NONNULL(1, 2, 4) bool dep_partial_locale_affixes(
         dep_loop_parameter_t parameter;
         shell_test_abstract_constraint_t partial = {0};
         if (status != SHELL_DEP_EPARSE ||
-            !dep_partial_parse_fragment(word, &fragment, &parameter))
+            !dep_partial_parse_fragment(word, &fragment, view, &parameter))
           return false;
         shell_dep_scalar_fact_kind_t kind = dep_partial_parameter(
             parameter, view,
@@ -31696,7 +31749,8 @@ static void dep_discover_empty_transform(const dep_token_t *word,
     dep_loop_parameter_t p;
     shell_word_fragment_view_t fragment;
     shell_test_category_affix_t a;
-    if (dep_partial_single_decoded_parts(word, case_word, &p, &fragment, &a)) {
+    if (dep_partial_single_decoded_parts(word, case_word, NULL, &p, &fragment,
+                                         &a)) {
       if (!a.min_bytes)
         dep_discover_parameter_value(&p, (shell_dep_scalar_literal_t){"", 0},
                                      false, discovery);
@@ -31720,7 +31774,7 @@ static void dep_discover_empty_transform(const dep_token_t *word,
     if (++fragments > DEP_LOOP_WORD_FRAGMENT_LIMIT ||
         fragment.start != cursor || fragment.after > end ||
         fragment.quote != (quoted ? '"' : 0) ||
-        !dep_partial_parse_fragment(word, &fragment, &p))
+        !dep_partial_parse_fragment(word, &fragment, NULL, &p))
       return;
     cursor = fragment.after;
     if (!dep_scalar_literal_equal(
@@ -31792,7 +31846,7 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
     shell_word_fragment_view_t fragment;
     shell_test_category_affix_t a;
     if (dep_partial_extended_spelling(&token) &&
-        dep_partial_single_decoded_parts(&token, case_word, &p, &fragment,
+        dep_partial_single_decoded_parts(&token, case_word, NULL, &p, &fragment,
                                          &a)) {
       if (p.name_length != discovery->key->name_len ||
           !shell_source_work_charge(p.name_length) ||
@@ -31833,7 +31887,7 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
     if (length > SHELL_TEST_REPEAT_SOURCE_BYTES)
       return;
     dep_token_t token = {word, (uint32_t)length};
-    if (!dep_partial_repeat_template(&token, quoted, &repeat, &parameter))
+    if (!dep_partial_repeat_template(&token, quoted, NULL, &repeat, &parameter))
       return;
     last = repeat.ends[repeat.count - 1];
   } else if (!dep_for_parse_parameter_expansion(word + fragment.start,
@@ -31899,8 +31953,8 @@ static void dep_discover_word_equation(const shell_test_value_t *a,
   dep_token_t bt = {b->source, (uint32_t)b->length};
   shell_test_repeat_t ar, br;
   dep_loop_parameter_t ap, bp;
-  if (!dep_partial_repeat_template(&at, true, &ar, &ap) ||
-      !dep_partial_repeat_template(&bt, true, &br, &bp))
+  if (!dep_partial_repeat_template(&at, true, NULL, &ar, &ap) ||
+      !dep_partial_repeat_template(&bt, true, NULL, &br, &bp))
     return;
   shell_dep_scalar_literal_t name = {discovery->key->name,
                                      (uint32_t)discovery->key->name_len};

@@ -3939,6 +3939,8 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
       "x", "p:", 1, 2, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
   const shell_dep_entry_scalar_t excluded_set = {
       "x", "-", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 1, {{"a", 1}}};
+  const shell_dep_entry_scalar_t mode = {
+      "MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXACT, 0, {}};
   auto parse = [&](const std::string &source,
                    const shell_dep_entry_scalar_t *entry = nullptr) {
     return shell_dep_graph_parse_with_abstract_predicates(
@@ -3979,6 +3981,15 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
       {"if test -n \"${x#[-a]}\"; then cat p/yes; else cat p/no; fi",
        &excluded_set, "p/yes"},
       {"case \"${x#[^a]}\" in *) cat p/yes;; esac", &present, "p/yes"},
+      // Preserve source offsets but look up the logical, continued name.
+      {"case \"${MO\\\nDE:-fallback}\" in build) cat p/yes;; *) cat p/no;; "
+       "esac",
+       &mode, "p/yes"},
+      {"if test \"${MO\\\nDE:-fallback}\" = build; then cat p/yes; else cat "
+       "p/no; fi",
+       &mode, "p/yes"},
+      {"case \"${#MO\\\nDE}\" in 5) cat p/yes;; *) cat p/no;; esac", &mode,
+       "p/yes"},
       // '=' and '!' are literal affixes, not command grammar or glob syntax.
       {"for y in p/a=$x; do cat \"$y\"; done", &b, "p/a=b"},
       {"for y in a; do cat p/a!$x; done", &b, "p/a!b"},
@@ -3992,6 +4003,19 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
         !predicate_paths(graph, paths) ||
         paths != std::vector<std::string>{std::string("/workspace/") + f.path})
       return fail("round four positive SAIR extension", source);
+    if (f.entry == &mode) {
+      unsigned reads = 0;
+      for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+        const auto &op = graph.sair_operations[i];
+        if (op.kind == SHELL_SAIR_SCALAR_READ) {
+          ++reads;
+          if (std::string(op.value, op.value_len) != "MODE")
+            return fail("continued transform lost logical name", source);
+        }
+      }
+      if (reads != 1)
+        return fail("continued transform read inventory", source);
+    }
   }
   const fixture negatives[] = {
       {"case \"${x:}\" in *) cat p/no;; esac", &abc, nullptr},
