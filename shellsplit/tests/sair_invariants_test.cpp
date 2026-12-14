@@ -15251,6 +15251,8 @@ bool bounded_wildcard_replacements(arena &workspace) {
       "x", "a*", 1, 2, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
   shell_dep_entry_scalar_t excludes = {
       "x", "a", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 1, {{"b", 1}}};
+  const shell_dep_entry_scalar_t excludes_a = {
+      "x", "a", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
   struct fixture {
     std::string source;
     const char *value;
@@ -15356,6 +15358,14 @@ bool bounded_wildcard_replacements(arena &workspace) {
        nullptr, &present},
       {R"SAIR(if test "${x/?*/z}" != a; then cat p/yes; else cat p/no; fi)SAIR",
        nullptr, &present},
+      {R"SAIR(if test "${x//[a]/a}" = "$x"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
+      {R"SAIR(if test "${x/[aa]/a}" = "$x"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
+      {R"SAIR(if test "${x/#p[a]/pa}" = "$x"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
+      {R"SAIR(if test "${x/%[a]/a}" = a; then cat p/no; else cat p/yes; fi)SAIR",
+       nullptr, &excludes_a},
   };
   for (const auto &f : positives) {
     auto fact = exact(f.value);
@@ -15395,6 +15405,8 @@ bool bounded_wildcard_replacements(arena &workspace) {
        nullptr, &nonempty},
       {R"SAIR(for t in ${x/?*/p/a b}; do cat "$t"; done)SAIR", nullptr,
        &nonempty},
+      {R"SAIR(if test "${x//[ab]/a}" = "$x"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
   };
   for (const auto &f : negatives) {
     auto fact = exact(f.value);
@@ -15464,6 +15476,16 @@ bool bounded_wildcard_replacements(arena &workspace) {
     graph.entry_scalars = &present;
     if (shell_dep_graph_validate(&graph).valid)
       return fail("round 25 weakened nonempty", source);
+  }
+  {
+    std::string source =
+        R"SAIR(if test "${x//[a]/a}" = "$x"; then cat p/yes; else cat p/no; fi)SAIR";
+    if (parse(source, &present) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("round 25 singleton mutation setup", source);
+    source[source.find("[a]") + 1] = 'b';
+    if (shell_dep_graph_validate(&graph).valid)
+      return fail("round 25 stale singleton identity", source);
   }
   constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
   arena arenas[capacity];

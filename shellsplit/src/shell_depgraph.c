@@ -24592,8 +24592,18 @@ static bool dep_partial_identity_transform(const dep_loop_parameter_t *p) {
   }
   if (p->op == 'R') {
     const shell_scalar_replacement_t *r = &p->replacement;
-    if (r->wildcard)
-      return false;
+    if (r->wildcard) {
+      /* A finite singleton pattern is an identity when its only match is
+       * replaced by those same bytes, regardless of match order or mode. */
+      shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+      char members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
+      size_t width =
+          shell_scalar_pattern_atoms(r->pattern, r->pattern_length, atoms);
+      return width == r->replacement_length &&
+             shell_scalar_pattern_finite_literals(atoms, width, members) == 1 &&
+             shell_source_work_charge(width) &&
+             !memcmp(members[0], r->replacement, width);
+    }
     if (!r->pattern_length && (r->mode == SHELL_SCALAR_REPLACE_FIRST ||
                                r->mode == SHELL_SCALAR_REPLACE_ALL))
       return true;

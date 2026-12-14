@@ -1919,8 +1919,9 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * return empty), or for offset zero and endpoint -1 on nonempty input.
  * Equal negative start/endpoint magnitudes produce exact empty output;
  * otherwise a negative start yields a bounded character count. Zero-offset
- * unbounded slices, empty/shortest all-star trims and literal identity
- * replacements preserve the scalar's identity and exclusions. Nondeleting
+ * unbounded slices, empty/shortest all-star trims and identity replacements
+ * (including finite singleton patterns replaced by their sole member)
+ * preserve the scalar's identity and exclusions. Nondeleting
  * literal and admitted wildcard replacements preserve nonemptiness;
  * fixed-width literal or small positive bracket-set trims and single-match
  * deleting replacements do so if every possible full match is excluded by
