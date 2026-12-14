@@ -16656,6 +16656,47 @@ static bool shared_quote_and_variable_scans(void) {
   return true;
 }
 
+/* Redirect recognition owns the logical operator boundary. In particular a
+ * continuation can join << or <<<, but the third '<' is not delimiter data. */
+static bool shared_heredoc_operator_boundary(void) {
+  static const struct {
+    const char *source, *redirect;
+    shell_token_type_t type;
+    bool quoted, escaped, error;
+    size_t token_count;
+  } cases[] = {
+      {"cat 2<\\\n<-'E'\n\t$(ignored)\n\tE\necho ok", "2<\\\n<-'E'",
+       SHELL_TOKEN_HEREDOC, true, true, false, 5},
+      {"cat <\\\n<\\\n< x", "<\\\n<\\\n<", SHELL_TOKEN_HERESTRING, false, true,
+       false, 3},
+      {"cat <<-# comment\n", "<<-", SHELL_TOKEN_HEREDOC, false, false, true, 3},
+      {"cat <<\\\n'E", "<<\\\n'E", SHELL_TOKEN_HEREDOC, true, true, true, 2},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, length, NULL));
+    size_t count = 0;
+    while (shell_tokenizer_next(&state, &token)) {
+      if (++count == 2) {
+        CHECK(token.type == cases[i].type && token.position == 4 &&
+              token.start == source + 4 &&
+              token.length == strlen(cases[i].redirect) &&
+              memcmp(token.start, cases[i].redirect, token.length) == 0 &&
+              token.is_quoted == cases[i].quoted &&
+              token.is_escaped == cases[i].escaped);
+      }
+      if (count == 4)
+        CHECK(token.length == 4 && memcmp(token.start, "echo", 4) == 0);
+    }
+    CHECK(count == cases[i].token_count &&
+          state.heredoc_error == cases[i].error && state.position == length);
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -16663,6 +16704,7 @@ int main(void) {
   } cases[] = {
       {"shared token traits", shared_token_traits},
       {"shared quote and variable scans", shared_quote_and_variable_scans},
+      {"shared heredoc operator boundary", shared_heredoc_operator_boundary},
       {"nested arithmetic frame limit", nested_arithmetic_frame_limit},
       {"allocating parser work cutoffs", allocating_parser_work_cutoffs},
       {"queued child keeps depth-first work budget",

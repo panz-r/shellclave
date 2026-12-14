@@ -1059,12 +1059,12 @@ static size_t pending_heredocs_end(const shell_tokenizer_state_t *state,
   return after;
 }
 
-static bool skip_pending_heredocs(shell_tokenizer_state_t *state) {
+static SHELL_NONNULL(1) void skip_pending_heredocs(
+    shell_tokenizer_state_t *state) {
   /* An unterminated heredoc consumes the remaining received source as data. */
   size_t after = pending_heredocs_end(state, state->position);
   state->position = after;
   state->pending_heredoc_count = 0;
-  return true;
 }
 
 shell_source_case_header_status_t
@@ -1080,24 +1080,19 @@ shell_tokenizer_case_header(shell_tokenizer_state_t *state, size_t start,
         shell_source_case_document_start(state->input, state->length, marker);
     if (header->document_start) {
       state->position = header->document_start;
-      (void)skip_pending_heredocs(state);
+      skip_pending_heredocs(state);
       marker = state->position;
     }
   }
   return shell_source_case_read_in(state->input, state->length, marker, header);
 }
 
-static bool parse_heredoc(shell_tokenizer_state_t *state, shell_token_t *token,
-                          size_t start_pos, size_t operator_pos,
-                          bool is_quoted) {
-  size_t operator_after = 0;
-  size_t here_string_after = 0;
-  if (!shell_source_match_logical_punctuation(
-          state->input, state->length, operator_pos, "<<", &operator_after) ||
-      shell_source_match_logical_punctuation(
-          state->input, state->length, operator_pos, "<<<", &here_string_after))
-    return false;
-
+/* The caller has already recognized the heredoc operator, including any
+ * physical continuations between its two '<' bytes. */
+static SHELL_NONNULL(1, 2) void parse_heredoc(shell_tokenizer_state_t *state,
+                                              shell_token_t *token,
+                                              size_t start_pos,
+                                              size_t operator_after) {
   size_t position = operator_after;
   shell_source_pending_heredoc_t parsed = {0};
   shell_source_heredoc_word_status_t delimiter_status =
@@ -1122,8 +1117,7 @@ static bool parse_heredoc(shell_tokenizer_state_t *state, shell_token_t *token,
   token->length = position - start_pos;
   token->position = start_pos;
   token->is_quoted =
-      is_quoted ||
-      (delimiter_valid && shell_source_heredoc_delimiter_is_quoted(&parsed));
+      delimiter_valid && shell_source_heredoc_delimiter_is_quoted(&parsed);
   if (delimiter_valid) {
     size_t delimiter_start = (size_t)(parsed.word - state->input);
     token->is_escaped =
@@ -1159,7 +1153,6 @@ static bool parse_heredoc(shell_tokenizer_state_t *state, shell_token_t *token,
     pending->strip_tabs = parsed.strip_tabs;
   }
   state->position = position;
-  return true;
 }
 
 static bool parse_subshell(shell_tokenizer_state_t *state,
@@ -1281,7 +1274,7 @@ static SHELL_NONNULL(1, 2) bool full_redirect_token(
   shell_token_type_t type = shell_source_redirect_operator(
       state->input, state->length, operator_position, &after, &duplicate);
   if (type == SHELL_TOKEN_HEREDOC) {
-    parse_heredoc(state, token, start, operator_position, false);
+    parse_heredoc(state, token, start, after);
     return shell_token_return_current_group_context(state, token);
   }
   if (duplicate)
@@ -1396,7 +1389,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       size_t newline = state->position++;
       size_t newline_length = state->position - newline;
       if (state->pending_heredoc_count != 0)
-        (void)skip_pending_heredocs(state);
+        skip_pending_heredocs(state);
       token->type = SHELL_TOKEN_SEMICOLON;
       token->start = state->input + newline;
       token->length = newline_length;
