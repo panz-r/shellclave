@@ -22471,6 +22471,13 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
     if (dep_case_pattern_anchor_disjoint(atoms, n, *value, *length,
                                          p->op == '#'))
       return !shell_source_work_exhausted();
+    if (p->longest &&
+        dep_pattern_bounded_full_match(atoms, n, *value, *length)) {
+      if (p->op == '#')
+        *value += *length;
+      *length = 0;
+      return true;
+    }
   }
   const shell_scalar_character_bounds_t *known =
       p->op == 'S' ? dep_for_cached_bounds(cache, *value, *length) : NULL;
@@ -22972,7 +22979,10 @@ static SHELL_NONNULL(1, 2) bool dep_word_locale_candidate(
             shell_scalar_pattern_atoms(p.operand, p.operand_length, atoms);
         if (dep_case_pattern_anchor_disjoint(atoms, n, v->value->word.first,
                                              v->value->word.first_length,
-                                             p.op == '#'))
+                                             p.op == '#') ||
+            (p.longest &&
+             dep_pattern_bounded_full_match(atoms, n, v->value->word.first,
+                                            v->value->word.first_length)))
           continue;
         if (shell_source_work_exhausted())
           return false;
