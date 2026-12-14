@@ -10617,6 +10617,49 @@ static bool draft_replay_equal(const char *source,
   return true;
 }
 
+/* The complete fast parse and raw iterator expose the same lexical group
+ * membership through independent representations. Compute the expected
+ * depth and bitset from source intervals, not from either iterator's stack.
+ * This includes opening/closing delimiters, case patterns, and trivia tokens;
+ * redirects following a compound are outside its delimiter interval. */
+static bool tokenizer_group_membership(const shell_parse_result_t &parsed,
+                                       const shell_token_t &token) {
+  size_t depth = 0;
+  uint8_t kinds = 0;
+  for (size_t g = 0; g < parsed.group_count; ++g) {
+    const shell_group_t &group = parsed.groups[g];
+    if (group.start <= token.position && token.position < group.end) {
+      ++depth;
+      kinds |= group.kind;
+    }
+  }
+  return token.group_depth == depth && token.group_kinds == kinds;
+}
+
+static bool
+tokenizer_group_intervals_valid(const char *source, size_t length,
+                                const shell_parse_result_t &parsed) {
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  if (!fuzz_source_limits(length, &limits))
+    return false;
+  shell_tokenizer_state_t state = {};
+  if (!shell_tokenizer_init(&state, source, length, &limits))
+    return false;
+  shell_token_t token = {};
+  while (shell_tokenizer_next(&state, &token)) {
+    if (!tokenizer_group_membership(parsed, token)) {
+      fprintf(stderr,
+              "iterator group interval invariant: position=%zu "
+              "depth=%zu kinds=%u\n",
+              token.position, token.group_depth, unsigned(token.group_kinds));
+      return false;
+    }
+  }
+  /* Iteration has its own resource budget. The main iterator invariant
+   * checks termination and source coverage separately. */
+  return true;
+}
+
 static int test_draft_source(const char *source, size_t length) {
   auto *draft = static_cast<shell_source_result_t *>(
       malloc(sizeof(shell_source_result_t)));
@@ -10680,6 +10723,12 @@ static int test_draft_source(const char *source, size_t length) {
     if (!valid)
       fprintf(stderr, "draft strict prefix invariant: %u/%zu\n",
               draft->prefix_length, length);
+    /* The prefix is a separately admitted, complete source span, even
+     * when the received draft has an unfinished tail. Do not compare group
+     * intervals against tokens in that tail. */
+    if (valid)
+      valid = tokenizer_group_intervals_valid(prefix.get(),
+                                              draft->prefix_length, strict);
   }
   /* A proven grammar error must not be accepted by strict parsing. Do not
    * impose the converse: strict failure can mean unsupported syntax or a
