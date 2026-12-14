@@ -106,6 +106,8 @@ bool shell_tokenizer_collect_heredoc_body_spans(
   shell_source_pending_heredoc_t pending[SHELL_MAX_SUBCOMMANDS];
   size_t pending_positions[SHELL_MAX_SUBCOMMANDS];
   *span_count = 0;
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   size_t position = 0;
   shell_source_declaration_cursor_t cursor = {.word_boundary = true,
                                               .prefix_open = true,
@@ -116,9 +118,14 @@ bool shell_tokenizer_collect_heredoc_body_spans(
     shell_source_pending_heredoc_t declaration;
     size_t operator_position = 0;
     shell_source_declaration_status_t status;
-    while ((status = shell_source_next_heredoc_declaration(
-                cmd, length, &position, &declaration, &operator_position,
-                &cursor, pending_count != 0)) == SHELL_SOURCE_DECL_FOUND) {
+    for (;;) {
+      status = shell_source_next_heredoc_declaration(
+          cmd, length, &position, &declaration, &operator_position, &cursor,
+          pending_count != 0);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
+      if (status != SHELL_SOURCE_DECL_FOUND)
+        break;
       if (pending_count == SHELL_MAX_SUBCOMMANDS) {
         shell_source_structural_fail();
         return false;
@@ -129,11 +136,15 @@ bool shell_tokenizer_collect_heredoc_body_spans(
     if (status == SHELL_SOURCE_DECL_MALFORMED)
       return false;
     position = shell_source_next_line(cmd, length, position);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     shell_source_declaration_newline(&cursor);
     for (uint32_t h = 0; h < pending_count; h++) {
       size_t body_start = position;
       shell_source_heredoc_frame_t frame =
           shell_source_frame_heredoc(cmd, length, body_start, &pending[h]);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
       if (*span_count == capacity) {
         shell_source_structural_fail();
         return false;
@@ -155,7 +166,7 @@ bool shell_tokenizer_collect_heredoc_body_spans(
         detect_expansion_features(
             cmd + body_start, frame.body_end - body_start, false, false,
             combined_features ? combined_features : &span->features, true);
-      if (!frame.complete)
+      if (shell_source_resource_error() != SHELL_OK || !frame.complete)
         return false;
     }
   }
