@@ -13777,11 +13777,397 @@ bool reached_refinement_partitions() {
   return true;
 }
 
+// A reached ;;& search needs the original selector, not the current scalar
+// table after its preceding arm. Demand-driven hints must preserve that
+// distinction, and must not spend the partition inventory on later arms.
+bool reached_retest_partitions() {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t limits[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, limits[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  const shell_dep_entry_partition_key_t keys[] = {{"x", 1}, {"y", 1}};
+  const std::string noise = "if false; then if test \"${x-}\" = a; then :; fi; "
+                            "if test \"${x-}\" = b; then :; fi; "
+                            "if test \"${x-}\" = c; then :; fi; "
+                            "if test \"${x-}\" = d; then :; fi; fi; ";
+  struct fixture {
+    std::string source;
+    std::vector<std::string> hints;
+    unsigned mode;
+    bool pair = false;
+  };
+  const fixture fixtures[] = {
+      {noise +
+           R"SAIR(case "${x-}" in *) cat p/first ;;& e) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"e"},
+       0},
+      {noise +
+           R"SAIR(case "${x-}" in *) cat p/first ;;& e) cat p/yes;; esac; cat p/after)SAIR",
+       {"e"},
+       1},
+      {noise +
+           R"SAIR(case "${x-}" in *) cat p/first ;& z) cat p/forced ;;& e) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"e"},
+       2},
+      {noise +
+           R"SAIR(case "${x-}" in *) cat p/first ;;& [ef]) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"e", "f"},
+       3},
+      {noise +
+           R"SAIR(case "${x-}" in *) for x in z; do :; done; ;;& e) cat p/yes;; *) cat p/no;; esac; cat "p/$x")SAIR",
+       {"e"},
+       4},
+      {noise +
+           R"SAIR(for y in a; do :; done; case "${x-}$y" in *) for y in b; do :; done; ;;& ea) cat p/yes;; *) cat p/no;; esac; cat "p/$y")SAIR",
+       {"e"},
+       5},
+      {noise +
+           R"SAIR(case "${x-}" in *) cat p/first ;;& e) cat p/e ;;& f) cat p/f;; *) cat p/no;; esac)SAIR",
+       {"e", "f"},
+       6},
+      {noise +
+           R"SAIR(if test -v x; then case "${x#p}" in *) cat p/first ;;& e) cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR",
+       {"e", "pe"},
+       7},
+      {noise +
+           R"SAIR(case "${x-}${x-}" in *) cat p/first ;;& ee) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"e"},
+       0},
+      {noise +
+           R"SAIR(case "${x-}" in *) case a in a) cat p/nested;; esac ;;& e) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"e"},
+       8},
+      {noise +
+           R"SAIR(for y in a b; do case "${x-}$y" in *) cat p/first ;;& ea) cat p/yes;; eb) cat p/second;; *) cat p/no;; esac; done)SAIR",
+       {"e"},
+       9},
+      {noise +
+           R"SAIR(case "${x-}" in *) case "${x-}" in *) cat p/inner ;;& f) cat p/f;; *) cat p/notf;; esac ;;& e) cat p/e;; *) cat p/note;; esac)SAIR",
+       {"e", "f"},
+       10},
+      {noise +
+           R"SAIR(for t in a; do case "${x-}" in *) if test "${x-}" = e; then cat p/break; break; fi ;;& f) cat p/f;; *) cat p/no;; esac; done; cat p/after)SAIR",
+       {"e", "f"},
+       11},
+      {noise +
+           R"SAIR(for y in a; do :; done; case "${x-}$y" in *) for z in new; do :; done; for y in b; do :; done ;;& ea) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"e"},
+       12},
+      {R"SAIR(case "${x-}" in e) cat p/yes;; *) cat p/no;; a) :;; b) :;; c) :;; d) :;; esac)SAIR",
+       {"e"},
+       12,
+       true},
+      {R"SAIR(case "${x-}" in *) cat p/first ;;& e) cat p/yes;; *) cat p/no;; a) :;; b) :;; c) :;; d) :;; esac)SAIR",
+       {"e"},
+       0,
+       true},
+      {noise +
+           R"SAIR(case "${x-}${y:+p}" in *) cat p/first ;;& ep) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"e", "ep"},
+       13,
+       true},
+      {R"SAIR(case "${x-}" in e) cat p/e;; f) cat p/f;; *) cat p/no;; a) :;; b) :;; c) :;; esac)SAIR",
+       {"e", "f"},
+       14,
+       true},
+      {R"SAIR(case "${x-}${y:+p}" in *) for y in z; do :; done ;;& ep) cat p/yes;; *) cat p/no;; a) :;; b) :;; c) :;; d) :;; esac)SAIR",
+       {"e", "ep"},
+       15,
+       true},
+      // A nested break makes the retest unreachable. A later predicate
+      // needs the fallback, but no hint from the skipped [abcd] is useful.
+      {noise +
+           R"SAIR(for t in a; do case "${x-}" in *) if true; then break; fi ;;& [abcd]) cat p/unreachable;; esac; done; if test "${x-}" = e; then cat p/yes; else cat p/no; fi)SAIR",
+       {"e"},
+       12},
+  };
+  auto contains = [](const shell_dep_entry_scalar_t &f, const char *value) {
+    if (f.kind == SHELL_DEP_SCALAR_EXACT)
+      return value ? f.value &&
+                         std::string(value) == std::string(f.value, f.value_len)
+                   : !f.value;
+    if (!value || !*value)
+      return false;
+    if (f.kind == SHELL_DEP_SCALAR_NONEMPTY)
+      return true;
+    if (f.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+        std::string(value) == std::string(f.value, f.value_len))
+      return false;
+    for (size_t j = 0; j < f.additional_exclusion_count; ++j) {
+      const auto &e = f.additional_exclusions[j];
+      if (std::string(value) == std::string(e.value, e.value_len))
+        return false;
+    }
+    return true;
+  };
+  auto trace = [](const shell_dep_graph_t &g) -> std::vector<std::string> {
+    std::vector<std::string> out;
+    for (size_t i = 0; i < g.sair_operation_count; ++i) {
+      const auto &op = g.sair_operations[i];
+      if (op.kind != SHELL_SAIR_COMMAND_OCCURRENCE)
+        continue;
+      const auto &cmd = g.nodes[op.index].cmd;
+      if (cmd.token_count != 2 ||
+          std::string(cmd.tokens[0], cmd.token_lens[0]) != "cat")
+        continue;
+      // Tokens borrow raw source. Compare the resolved file identity in
+      // command-occurrence order, including composed arguments after rebinds.
+      size_t arguments = 0;
+      for (size_t j = 0; j < g.edge_count; ++j) {
+        const auto &edge = g.edges[j];
+        if (edge.type != SHELL_EDGE_ARG ||
+            (edge.from != op.index && edge.to != op.index))
+          continue;
+        const auto &doc = g.nodes[edge.from == op.index ? edge.to : edge.from];
+        char path[512];
+        shell_dep_file_identity_t identity;
+        if (doc.type != SHELL_NODE_DOC || doc.doc.kind != SHELL_DOC_FILE ||
+            !shell_dep_doc_file_identity_write(&g, &doc.doc, path, sizeof(path),
+                                               &identity))
+          return {"<invalid argument identity>"};
+        std::string value(path, identity.length);
+        if (value.compare(0, 11, "/workspace/") != 0)
+          return {"<unexpected directory>"};
+        out.push_back(value.substr(11));
+        ++arguments;
+      }
+      if (arguments != 1)
+        return {"<unexpected argument count>"};
+    }
+    return out;
+  };
+  auto expected = [](unsigned mode, const char *x,
+                     const char *y) -> std::vector<std::string> {
+    const std::string value = x ? x : "";
+    const bool e = value == "e", f = value == "f";
+    const char *branch = e ? "p/yes" : "p/no";
+    switch (mode) {
+    case 0:
+      return {"p/first", branch};
+    case 1:
+      return e ? std::vector<std::string>{"p/first", "p/yes", "p/after"}
+               : std::vector<std::string>{"p/first", "p/after"};
+    case 2:
+      return {"p/first", "p/forced", branch};
+    case 3:
+      return {"p/first", e || f ? "p/yes" : "p/no"};
+    case 4:
+      return {branch, "p/z"};
+    case 5:
+      return {branch, "p/b"};
+    case 6:
+      return e ? std::vector<std::string>{"p/first", "p/e", "p/no"}
+               : std::vector<std::string>{"p/first", f ? "p/f" : "p/no"};
+    case 7:
+      return x ? std::vector<std::string>{"p/first",
+                                          e || value == "pe" ? "p/yes" : "p/no"}
+               : std::vector<std::string>{"p/absent"};
+    case 8:
+      return {"p/nested", branch};
+    case 9:
+      return {"p/first", branch, "p/first", e ? "p/second" : "p/no"};
+    case 10:
+      return {"p/inner", f ? "p/f" : "p/notf", e ? "p/e" : "p/note"};
+    case 11:
+      return {e ? "p/break" : f ? "p/f" : "p/no", "p/after"};
+    case 12:
+      return {branch};
+    case 13:
+      return {"p/first", value == (y && *y ? "e" : "ep") ? "p/yes" : "p/no"};
+    case 14:
+      return {e ? "p/e" : f ? "p/f" : "p/no"};
+    default:
+      return {value == (y && *y ? "e" : "ep") ? "p/yes" : "p/no"};
+    }
+  };
+  size_t count = 0;
+  auto partition = [&](const std::string &source, bool pair,
+                       const shell_dep_entry_scalar_t *entry = nullptr) {
+    count = 99;
+    return pair ? shell_dep_graph_parse_abstract_entry_auto_partition_pair(
+                      source.data(), source.size(), "/workspace", limits, entry,
+                      entry ? 1 : 0, keys, cases.data(), &count)
+                : shell_dep_graph_parse_abstract_entry_auto_partition(
+                      source.data(), source.size(), "/workspace", limits, entry,
+                      entry ? 1 : 0, "x", 1, cases.data(), &count);
+  };
+  const char *samples[] = {nullptr, "",   "a",  "b",  "c", "d",    "e",  "f",
+                           "z",     "pe", "ep", "ee", "é", "\xff", "\r", "a b"};
+  auto weaken = [&](shell_dep_entry_partition_t &item) {
+    auto saved = item.facts[0];
+    item.facts[0] = {"x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+    bool stale = shell_dep_graph_validate(&item.graph).valid;
+    item.facts[0] = saved;
+    return !stale && shell_dep_graph_validate(&item.graph).valid;
+  };
+  for (const auto &f : fixtures) {
+    if (partition(f.source, f.pair) != SHELL_DEP_OK ||
+        count != (f.hints.size() + 3) * (f.pair ? 3 : 1))
+      return fail("round 19 reached retest partition", f.source);
+    std::vector<std::string> hints;
+    bool tested = false;
+    for (size_t i = 0; i < count; ++i) {
+      auto &item = cases[i];
+      const auto &g = item.graph;
+      if (g.entry_scalars != item.facts ||
+          g.entry_scalar_count != (f.pair ? 2 : 1) ||
+          !shell_dep_graph_validate(&g).valid)
+        return fail("round 19 reached retest validation", f.source);
+      // Synthesized hints must outlive the selector snapshot and the
+      // unsuccessful lowering that generated them.
+      auto owns = [&](const char *p, size_t length) {
+        auto inside = [&](const void *base, size_t size) {
+          auto start = reinterpret_cast<uintptr_t>(base);
+          auto addr = reinterpret_cast<uintptr_t>(p);
+          return addr >= start && addr - start <= size &&
+                 length <= size - (addr - start);
+        };
+        return !length || inside(f.source.data(), f.source.size()) ||
+               inside(limits[i].workspace, limits[i].workspace_size);
+      };
+      for (size_t j = 0; j < g.entry_scalar_count; ++j) {
+        const auto &fact = item.facts[j];
+        if (!owns(fact.value, fact.value_len))
+          return fail("round 19 retest hint lifetime", f.source);
+        for (size_t k = 0; k < fact.additional_exclusion_count; ++k) {
+          const auto &exclusion = fact.additional_exclusions[k];
+          if (!owns(exclusion.value, exclusion.value_len))
+            return fail("round 19 retest exclusion lifetime", f.source);
+        }
+      }
+      const auto &x = item.facts[0];
+      if (x.kind == SHELL_DEP_SCALAR_EXACT && x.value_len) {
+        std::string hint(x.value, x.value_len);
+        if (std::find(hints.begin(), hints.end(), hint) == hints.end())
+          hints.push_back(hint);
+      }
+      if (x.kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES && !tested) {
+        if (!weaken(item))
+          return fail("round 19 stale retest exclusion", f.source);
+        tested = true;
+      }
+      if (f.mode == 4) {
+        const size_t selector = f.source.find("${x-}\" in");
+        size_t reads = 0;
+        for (size_t j = 0; j < g.sair_operation_count; ++j) {
+          const auto &op = g.sair_operations[j];
+          if (op.kind == SHELL_SAIR_SCALAR_READ && op.source_offset == selector)
+            ++reads;
+        }
+        if (reads != 1)
+          return fail("round 19 original selector read inventory", f.source);
+      }
+    }
+    auto wanted = f.hints;
+    std::sort(hints.begin(), hints.end());
+    std::sort(wanted.begin(), wanted.end());
+    if (!tested || hints != wanted)
+      return fail("round 19 retest hint inventory", f.source);
+    for (const char *x : samples) {
+      for (size_t j = 0; j < (f.pair ? sizeof(samples) / sizeof(*samples) : 1);
+           ++j) {
+        const char *y = samples[j];
+        size_t matches = 0;
+        for (size_t i = 0; i < count; ++i) {
+          const auto &item = cases[i];
+          if (!contains(item.facts[0], x) ||
+              (f.pair && !contains(item.facts[1], y)))
+            continue;
+          ++matches;
+          if (trace(item.graph) != expected(f.mode, x, y))
+            return fail("round 19 retest ordered trace", f.source);
+        }
+        if (matches != 1)
+          return fail("round 19 retest partition coverage", f.source);
+      }
+    }
+  }
+  // The retest's original x=e must survive rebinding x to z. Weaken the
+  // retained graph's original entry fact, not its later assignment.
+  const auto &rebound = fixtures[4].source;
+  if (partition(rebound, false) != SHELL_DEP_OK || count != 4)
+    return fail("round 19 rebound mutation setup", rebound);
+  auto &selected = cases[2];
+  auto saved = selected.facts[0];
+  selected.facts[0] = {"x", "f", 1, 1, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  bool stale = shell_dep_graph_validate(&selected.graph).valid;
+  selected.facts[0] = saved;
+  if (stale || !shell_dep_graph_validate(&selected.graph).valid)
+    return fail("round 19 stale original selector", rebound);
+  // Mutate the external source at the retained validator boundary, leaving
+  // the command journal unchanged. A now-terminated arm cannot retest.
+  std::string source = fixtures[0].source;
+  if (partition(source, false) != SHELL_DEP_OK || count != 4)
+    return fail("round 19 retest terminator mutation setup", source);
+  size_t terminator = source.find(";;&") + 2;
+  source[terminator] = ' ';
+  stale = shell_dep_graph_validate(&cases[2].graph).valid;
+  source[terminator] = '&';
+  if (stale || !shell_dep_graph_validate(&cases[2].graph).valid)
+    return fail("round 19 stale retest terminator", source);
+  const shell_dep_entry_scalar_t excluded = {
+      "x", "a", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  if (partition(source, false, &excluded) != SHELL_DEP_OK || count != 2 ||
+      !contains(cases[0].facts[0], "e") || contains(cases[1].facts[0], "a") ||
+      contains(cases[1].facts[0], "e") || !contains(cases[1].facts[0], "f") ||
+      trace(cases[0].graph) != std::vector<std::string>{"p/first", "p/yes"} ||
+      trace(cases[1].graph) != std::vector<std::string>{"p/first", "p/no"} ||
+      !shell_dep_graph_validate(&cases[0].graph).valid || !weaken(cases[1]))
+    return fail("round 19 original exclusion preservation", source);
+  auto cleared = [&](size_t n) {
+    if (count)
+      return false;
+    for (size_t i = 0; i < n; ++i) {
+      const auto &item = cases[i];
+      const auto &g = item.graph;
+      if (g.node_count || g.edge_count || g.sair_source || g.sair_operations ||
+          g.scalar_assignments || g.entry_scalars || item.facts[0].name)
+        return false;
+    }
+    return true;
+  };
+  // Inverse discovery is not a proof of totality, a reached dynamic pattern,
+  // a genuinely too-large domain, or an arbitrary wildcard language.
+  for (
+      const auto &invalid : std::vector<std::string>{
+          noise +
+              R"SAIR(case "${x-}" in *) : ;;& a|b|c|d|e) cat p/yes;; *) cat p/no;; esac)SAIR",
+          noise +
+              R"SAIR(case "${x-}" in *) : ;;& "$z") cat p/yes;; *) cat p/no;; esac)SAIR",
+          noise +
+              R"SAIR(case "${x-}" in *) : ;;& "${z:?required}") cat p/yes;; *) cat p/no;; esac)SAIR",
+          noise +
+              R"SAIR(case "$x" in *) : ;;& e) cat p/yes;; *) cat p/no;; esac)SAIR",
+          noise +
+              R"SAIR(case "${x-}" in *) : ;;& e*) cat p/yes;; *) cat p/no;; esac)SAIR",
+          source + R"SAIR(; cat "$z")SAIR"})
+    if (partition(invalid, false) == SHELL_DEP_OK ||
+        !cleared(SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS))
+      return fail("round 19 incomplete retest publication", invalid);
+  const auto pair_large =
+      noise +
+      R"SAIR(case "${x-}" in *) : ;;& [ef]) cat p/yes;; *) cat p/no;; esac; if test "${y-}" = a; then cat p/peer; fi)SAIR";
+  if (partition(pair_large, true) == SHELL_DEP_OK || !cleared(capacity))
+    return fail("round 19 retest pair capacity", pair_large);
+  shell_source_operation_begin(source.data(), source.size());
+  shell_source_work_limit(0);
+  auto limited = partition(source, false);
+  shell_source_operation_end();
+  if (limited != SHELL_DEP_ETRUNC ||
+      !cleared(SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS))
+    return fail("round 19 retest shared work budget", source);
+  return true;
+}
+
 } // namespace
 
 int main() {
   sair_test::arena workspace;
-  if (!reached_refinement_partitions() || !loop_conditioned_partitions() ||
+  if (!reached_retest_partitions() || !reached_refinement_partitions() ||
+      !loop_conditioned_partitions() ||
       !peer_conditioned_partitions_and_decoded_equations() ||
       !resolved_repetitions_and_character_patterns(workspace) ||
       !entry_aware_partition_discovery(workspace) ||
