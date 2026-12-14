@@ -20213,8 +20213,9 @@ typedef struct {
   bool charge;
 } dep_entry_name_index_t;
 
-static int dep_compare_entry_names(const void *context, uint32_t index,
-                                   const void *pending) {
+static SHELL_NONNULL(1, 3) int dep_compare_entry_names(const void *context,
+                                                       uint32_t index,
+                                                       const void *pending) {
   const dep_entry_name_index_t *names = context;
   const shell_dep_entry_scalar_t *a = &names->entries[index], *b = pending;
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_ENTRY_NAME_LOOKUP);
@@ -20228,10 +20229,11 @@ static int dep_compare_entry_names(const void *context, uint32_t index,
 }
 
 /* Only plain ordinary scalar names can carry entry facts. The absence of a
- * fact is not a proof of absence. Names are unique; no process ENV lookup. */
-static bool dep_entry_scalars_index(const shell_dep_entry_scalar_t *entry,
-                                    size_t count, bool charge,
-                                    dep_entry_name_index_t *names) {
+ * fact is not a proof of absence. Validate the external array (NULL exactly
+ * for zero count) and index unique names borrowed for the operation. */
+static SHELL_NONNULL(4) bool dep_entry_scalars_index(
+    const shell_dep_entry_scalar_t *entry, size_t count, bool charge,
+    dep_entry_name_index_t *names) {
   if (count > SHELL_MAX_GROUPS || (entry != NULL) != (count != 0))
     return false;
   names->entries = entry;
@@ -21462,7 +21464,8 @@ typedef struct {
   void *context;
 } dep_loop_ansi_projection_t;
 
-static bool dep_loop_ansi_byte(unsigned char byte, void *context) {
+static SHELL_NONNULL(2) bool dep_loop_ansi_byte(unsigned char byte,
+                                                void *context) {
   dep_loop_ansi_projection_t *projection = context;
   if (projection->length == SIZE_MAX || !shell_source_work_charge(1))
     return false;
@@ -21474,9 +21477,9 @@ static bool dep_loop_ansi_byte(unsigned char byte, void *context) {
   return true;
 }
 
-static bool dep_loop_ansi_fragment(const dep_token_t *word,
-                                   const shell_word_fragment_view_t *fragment,
-                                   dep_loop_ansi_projection_t *projection) {
+static SHELL_NONNULL(1, 2, 3) bool dep_loop_ansi_fragment(
+    const dep_token_t *word, const shell_word_fragment_view_t *fragment,
+    dep_loop_ansi_projection_t *projection) {
   size_t at = fragment->start;
   shell_source_ansi_facts_t facts;
   return shell_source_decode_ansi_c_quote_policy(
@@ -21488,9 +21491,8 @@ static bool dep_loop_ansi_fragment(const dep_token_t *word,
 /* Substitution operands may contain literal splitting bytes. Check only
  * the gaps and replacements actually emitted by the selected match plan.
  * No removed byte contributes to field splitting or pathname expansion. */
-static bool
-dep_for_replacement_field_is_inert(const dep_loop_composition_t *plan,
-                                   const char *value, size_t length) {
+static SHELL_NONNULL(1, 2) bool dep_for_replacement_field_is_inert(
+    const dep_loop_composition_t *plan, const char *value, size_t length) {
   const dep_loop_replacement_plan_t *r = &plan->replacements[plan->count];
   if (r->count &&
       !dep_for_field_bytes_are_inert(r->replacement, r->replacement_length))
@@ -22669,8 +22671,9 @@ typedef struct {
   uint32_t root, used;
 } dep_case_subset_queue_t;
 
-static int dep_case_subset_compare(const void *context, uint32_t index,
-                                   const void *pending) {
+static SHELL_NONNULL(1, 3) int dep_case_subset_compare(const void *context,
+                                                       uint32_t index,
+                                                       const void *pending) {
   const dep_case_subset_queue_t *queue = context;
   const dep_case_subset_pair_t *a = &queue->states[index], *b = pending;
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CASE_STATE_COMPARE);
@@ -22679,8 +22682,8 @@ static int dep_case_subset_compare(const void *context, uint32_t index,
   return (a->right > b->right) - (a->right < b->right);
 }
 
-static bool dep_case_subset_enqueue(dep_case_subset_queue_t *queue,
-                                    uint64_t left, uint64_t right) {
+static SHELL_NONNULL(1) bool dep_case_subset_enqueue(
+    dep_case_subset_queue_t *queue, uint64_t left, uint64_t right) {
   dep_case_subset_pair_t key = {left, right};
   uint32_t candidate = queue->used + 1, match = 0;
   if (!shell_source_work_charge(1))
@@ -23142,8 +23145,9 @@ typedef struct {
 
 /* State zero represents the empty-input start and is never interned with
  * nonempty-input states. Acceptance is determined by the key. */
-static int dep_empty_product_compare(const void *context, uint32_t index,
-                                     const void *pending) {
+static SHELL_NONNULL(1, 3) int dep_empty_product_compare(const void *context,
+                                                         uint32_t index,
+                                                         const void *pending) {
   const dep_empty_product_t *product = context;
   const dep_empty_product_state_t *a = &product->states[index], *b = pending;
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_STATE_COMPARE);
@@ -23163,7 +23167,8 @@ static int dep_empty_product_compare(const void *context, uint32_t index,
 
 /* Reverse reachability visits each live state and its incoming distinct
  * predecessors once, instead of repeatedly scanning all forward edges. */
-static bool dep_empty_product_mark_live(dep_empty_product_t *product) {
+static SHELL_NONNULL(1) bool dep_empty_product_mark_live(
+    dep_empty_product_t *product) {
   unsigned char queue[DEP_CASE_MACHINE_SUBSETS];
   size_t used = 0;
   for (size_t i = 1; i < product->used; ++i) {
@@ -28798,8 +28803,10 @@ static SHELL_NONNULL(1) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
-static int dep_compare_segment_plan_keys(const void *context, uint32_t index,
-                                         const void *pending) {
+static SHELL_NONNULL(1,
+                     3) int dep_compare_segment_plan_keys(const void *context,
+                                                          uint32_t index,
+                                                          const void *pending) {
   const dep_loop_lowering_t *script = context;
   const struct dep_segment_plan_key *a = &script->segment_plan_keys[index],
                                     *b = pending;
@@ -29494,12 +29501,12 @@ dep_sair_case_pattern(const char *source, size_t start, size_t end,
   return SHELL_DEP_OK;
 }
 
-/* Cache only admitted immutable patterns. A cell owns its literal/set
- * storage; matching consumes it before another lookup can evict it. */
 static SHELL_NONNULL(1) bool dep_sair_skipped_case_pattern(const char *source,
                                                            size_t start,
                                                            size_t end);
 
+/* Cache only admitted immutable patterns. A cell owns its literal/set
+ * storage; matching consumes it before another lookup can evict it. */
 static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     dep_case_cached_pattern(dep_case_dispatch_cache_t *cache,
                             const char *source, size_t start, size_t arm_end,
@@ -29986,10 +29993,10 @@ dep_case_machine_match(const dep_case_machine_t *m,
 /* Only attempt the optional union proof after the ordinary individual
  * pattern proofs were inconclusive. Reuse admitted immutable patterns;
  * unsupported patterns and resource limits never become a no-match proof. */
-static dep_case_abstract_match_t
-dep_case_arm_language(dep_case_dispatch_cache_t *cache, const char *source,
-                      const shell_loop_span_t *arm,
-                      const shell_test_abstract_constraint_t *constraint) {
+static SHELL_NONNULL(1, 2, 3, 4) dep_case_abstract_match_t
+    dep_case_arm_language(dep_case_dispatch_cache_t *cache, const char *source,
+                          const shell_loop_span_t *arm,
+                          const shell_test_abstract_constraint_t *constraint) {
   dep_case_machine_t machine = {0};
   for (size_t cursor = arm->words_start;;) {
     const dep_case_cached_pattern_t *p;
@@ -30117,11 +30124,14 @@ static bool dep_sair_skipped_case_pattern(const char *source, size_t start,
 /* An earlier possible match prevents a unique choice of a later arm.
  * The two concrete interpretations are used only for a proved-exact,
  * strictly valid UTF-8 selector and must agree on the complete dispatch. */
-static shell_dep_error_t dep_sair_case_choose_mode(
-    dep_case_dispatch_cache_t *cache, const char *source,
-    const shell_loop_span_t *spans, size_t count, size_t owner,
-    size_t first_arm, const dep_sair_selector_t *selector, size_t *chosen,
-    dep_case_match_mode_t mode, dep_case_character_info_t *info) {
+static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
+    dep_sair_case_choose_mode(dep_case_dispatch_cache_t *cache,
+                              const char *source,
+                              const shell_loop_span_t *spans, size_t count,
+                              size_t owner, size_t first_arm,
+                              const dep_sair_selector_t *selector,
+                              size_t *chosen, dep_case_match_mode_t mode,
+                              dep_case_character_info_t *info) {
   *chosen = SIZE_MAX;
   bool uncertain = false;
   if (!dep_case_index_arms(cache, spans, count))
@@ -30293,11 +30303,12 @@ static shell_dep_error_t dep_sair_case_choose_mode(
 /* A locale-dependent individual pattern need not imply a locale-dependent
  * selected arm. Validate the complete first-match dispatch separately
  * in byte mode and strict UTF-8 mode, and require the same arm. */
-static shell_dep_error_t
-dep_sair_case_choose_one(dep_case_dispatch_cache_t *cache, const char *source,
-                         const shell_loop_span_t *spans, size_t count,
-                         size_t owner, size_t first_arm,
-                         const dep_sair_selector_t *selector, size_t *chosen) {
+static SHELL_NONNULL(1, 2, 3, 7, 8) shell_dep_error_t
+    dep_sair_case_choose_one(dep_case_dispatch_cache_t *cache,
+                             const char *source, const shell_loop_span_t *spans,
+                             size_t count, size_t owner, size_t first_arm,
+                             const dep_sair_selector_t *selector,
+                             size_t *chosen) {
   dep_case_character_info_t info = {0};
   shell_dep_error_t status = dep_sair_case_choose_mode(
       cache, source, spans, count, owner, first_arm, selector, chosen,
@@ -30328,11 +30339,14 @@ dep_sair_case_choose_one(dep_case_dispatch_cache_t *cache, const char *source,
 
 /* A mode-projected selector must be matched under that SAME mode.
  * A malformed UTF-8-mode output can only use an invariant proof. */
-static shell_dep_error_t dep_sair_case_choose_projected_mode(
-    dep_case_dispatch_cache_t *cache, const char *source,
-    const shell_loop_span_t *spans, size_t count, size_t owner,
-    size_t first_arm, const dep_sair_selector_t *selector, bool utf8,
-    size_t *chosen) {
+static SHELL_NONNULL(1, 2, 3, 7, 9) shell_dep_error_t
+    dep_sair_case_choose_projected_mode(dep_case_dispatch_cache_t *cache,
+                                        const char *source,
+                                        const shell_loop_span_t *spans,
+                                        size_t count, size_t owner,
+                                        size_t first_arm,
+                                        const dep_sair_selector_t *selector,
+                                        bool utf8, size_t *chosen) {
   dep_case_character_info_t info = {0};
   if (!utf8)
     return dep_sair_case_choose_mode(cache, source, spans, count, owner,
@@ -30350,10 +30364,13 @@ static shell_dep_error_t dep_sair_case_choose_projected_mode(
  * possible value independently and require the SAME first arm (or no
  * match). Never publish either witness as the actual selector value.
  * Bound temporary composition independently of the caller's scalar size. */
-static shell_dep_error_t dep_sair_case_choose_abstract(
-    dep_case_dispatch_cache_t *cache, const char *source,
-    const shell_loop_span_t *spans, size_t count, size_t owner,
-    size_t first_arm, const dep_sair_selector_t *selector, size_t *chosen) {
+static SHELL_NONNULL(1, 2, 3, 7, 8) shell_dep_error_t
+    dep_sair_case_choose_abstract(dep_case_dispatch_cache_t *cache,
+                                  const char *source,
+                                  const shell_loop_span_t *spans, size_t count,
+                                  size_t owner, size_t first_arm,
+                                  const dep_sair_selector_t *selector,
+                                  size_t *chosen) {
   const shell_test_abstract_constraint_t *c = &selector->constraint;
   if (selector->kind == SHELL_SAIR_VALUE_EXACT)
     return dep_sair_case_choose_one(cache, source, spans, count, owner,
@@ -30476,11 +30493,11 @@ static shell_dep_error_t dep_sair_case_choose_abstract(
 /* A partial projection is usable only because the base abstract proof
  * established a total one-string selector. Refine an unresolved tuple
  * without inventing its bytes, or claiming the tuple cannot occur. */
-static shell_dep_error_t
-dep_sair_case_choose(dep_case_dispatch_cache_t *cache, const char *source,
-                     const shell_loop_span_t *spans, size_t count, size_t owner,
-                     size_t first_arm, const dep_sair_selector_t *selector,
-                     size_t *chosen) {
+static SHELL_NONNULL(1, 2, 3, 7, 8) shell_dep_error_t
+    dep_sair_case_choose(dep_case_dispatch_cache_t *cache, const char *source,
+                         const shell_loop_span_t *spans, size_t count,
+                         size_t owner, size_t first_arm,
+                         const dep_sair_selector_t *selector, size_t *chosen) {
   const shell_test_abstract_constraint_t *c = &selector->constraint;
   const shell_test_category_values_t *v = &selector->projection;
   if (selector->kind == SHELL_SAIR_VALUE_EXACT) {
@@ -30640,11 +30657,11 @@ typedef struct {
   bool unresolved_tail;
 } dep_sair_case_path_t;
 
-static shell_dep_error_t
-dep_sair_case_path(dep_case_dispatch_cache_t *cache, const char *source,
-                   const shell_loop_span_t *spans, size_t count, size_t owner,
-                   const dep_sair_selector_t *selector, size_t *chosen,
-                   dep_sair_case_path_t *path) {
+static SHELL_NONNULL(1, 2, 3, 6, 7, 8) shell_dep_error_t
+    dep_sair_case_path(dep_case_dispatch_cache_t *cache, const char *source,
+                       const shell_loop_span_t *spans, size_t count,
+                       size_t owner, const dep_sair_selector_t *selector,
+                       size_t *chosen, dep_sair_case_path_t *path) {
   *path = (dep_sair_case_path_t){0};
   shell_dep_error_t status = dep_sair_case_choose(
       cache, source, spans, count, owner, owner + 1, selector, chosen);
@@ -32356,31 +32373,31 @@ typedef struct {
   size_t count;
 } dep_discovery_batch_t;
 
-static bool dep_discovery_pending(const dep_discovery_batch_t *batch) {
+static SHELL_NONNULL(1) bool dep_discovery_pending(
+    const dep_discovery_batch_t *batch) {
   for (size_t i = 0; i < batch->count; ++i)
     if (!batch->axes[i].full)
       return true;
   return false;
 }
 
-static void dep_discover_batch_comparison(const shell_test_value_t *a,
-                                          const shell_test_value_t *b,
-                                          void *context) {
+static SHELL_NONNULL(1, 2, 3) void dep_discover_batch_comparison(
+    const shell_test_value_t *a, const shell_test_value_t *b, void *context) {
   dep_discovery_batch_t *batch = context;
   for (size_t i = 0; i < batch->count; ++i)
     if (!batch->axes[i].full)
       dep_discover_comparison(a, b, &batch->axes[i]);
 }
 
-static void dep_discover_batch_nullness(const shell_test_value_t *word,
-                                        void *context) {
+static SHELL_NONNULL(1, 2) void dep_discover_batch_nullness(
+    const shell_test_value_t *word, void *context) {
   dep_discovery_batch_t *batch = context;
   for (size_t i = 0; i < batch->count; ++i)
     if (!batch->axes[i].full)
       dep_discover_nullness(word, &batch->axes[i]);
 }
 
-static void dep_discover_batch_equality_bytes(
+static SHELL_NONNULL(1, 2, 4, 6) void dep_discover_batch_equality_bytes(
     const shell_test_value_t *selector, const char *source, size_t source_len,
     const char *value, size_t value_len, dep_discovery_batch_t *batch) {
   for (size_t i = 0; i < batch->count; ++i)
