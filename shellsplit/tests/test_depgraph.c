@@ -23430,6 +23430,45 @@ TEST(required_pattern_atom_absence) {
   pass_count++;
 }
 
+TEST(case_trim_replacement_absence_reuse) {
+  static char bytes[200000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  const char *sources[] = {"case \"${KEEP#*z}\" in *) :;; esac; case \"$KEEP\" "
+                           "in *z*) :;; *) :;; esac",
+                           "case \"$KEEP\" in *z*) :;; *) :;; esac; case "
+                           "\"${KEEP//z/b}\" in *) :;; esac",
+                           "case \"${KEEP//z/b}\" in *) :;; esac; case "
+                           "\"$KEEP\" in *z*) :;; *) :;; esac"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(sources[0]); ++j) {
+    parse_large_entry_graph(sources[j], bytes, sizeof(bytes), &graph);
+    ASSERT(graph.node_count == 5);
+    review9_case_value(&graph, bytes, sizeof(bytes));
+  }
+  /* An anchored failed replacement is NOT an unanchored absence proof. */
+  bytes[511] = 'z';
+  parse_large_entry_graph("case \"${KEEP/#z/b}\" in *) :;; esac; case "
+                          "\"$KEEP\" in *z*) cat p/yes;; *) cat p/no;; esac",
+                          bytes, 512, &graph);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  /* A proof on a proper subspan cannot be generalized to its parent. */
+  parse_large_entry_graph(
+      "case \"${KEEP:0:511}\" in *z*) :;; *) :;; esac; case \"${KEEP#*z}\" in "
+      "'') cat p/yes;; *) cat p/no;; esac",
+      bytes, 512, &graph);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  /* A different literal cannot inherit the absence proof. */
+  parse_large_entry_graph(
+      "case \"$KEEP\" in *b*) :;; *) :;; esac; case \"${KEEP//z/b}\" in *b*) "
+      "cat p/yes;; *) cat p/no;; esac",
+      bytes, 512, &graph);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
 TEST(case_negated_set_containment_work) {
   static char bytes[120000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27943,6 +27982,7 @@ int main(int argc, char **argv) {
   RUN(case_containment_later_witness);
   RUN(longest_question_containment_trim);
   RUN(required_pattern_atom_absence);
+  RUN(case_trim_replacement_absence_reuse);
   RUN(case_negated_set_containment_work);
   RUN(longest_positive_set_trim_bounded_proof);
   RUN(longest_negated_set_trim_containment);
