@@ -2086,12 +2086,9 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
   if (!shell_tokenizer_collect_heredoc_body_spans(
           cmd, (uint32_t)cmd_len, heredoc_bodies, SHELL_MAX_SUBCOMMANDS,
           &heredoc_body_count, true, 0, NULL)) {
-    if (shell_source_allocation_failed())
-      return SHELL_ENOMEM;
-    if (shell_source_structural_exhausted()) {
-      result->status = SHELL_STATUS_TRUNCATED;
-      return SHELL_ETRUNC;
-    }
+    shell_error_t resource = shell_source_resource_error();
+    if (resource != SHELL_OK)
+      return resource;
     /* Keep completed bodies even on the tolerant diagnostic path. */
   }
   uint32_t next_heredoc_body = 0;
@@ -4046,6 +4043,23 @@ truncated:
   return SHELL_ETRUNC;
 }
 
+/* Neither validated grammar nor collected ranges qualify a resource-limited
+ * metadata pass. Preserve the ordinary bounded range result only when no
+ * shared resource failed. */
+static SHELL_NONNULL(2) shell_error_t
+    finish_fast_parse(shell_error_t error, shell_parse_result_t *result) {
+  shell_error_t resource = shell_source_resource_error();
+  if (resource != SHELL_OK) {
+    memset(result, 0, sizeof(*result));
+    result->status =
+        resource == SHELL_ENOMEM ? SHELL_STATUS_ERROR : SHELL_STATUS_TRUNCATED;
+    if (resource == SHELL_ETRUNC && shell_source_work_exhausted())
+      result->status |= SHELL_STATUS_WORK_LIMIT;
+    return resource;
+  }
+  return error;
+}
+
 shell_error_t shell_parse_fast(const char *cmd, size_t cmd_len,
                                const shell_limits_t *limits,
                                shell_parse_result_t *result) {
@@ -4059,20 +4073,7 @@ shell_error_t shell_parse_fast(const char *cmd, size_t cmd_len,
       shell_parse_fast_impl(cmd, cmd_len, limits, result, false);
   if (error != SHELL_OK)
     discard_open_group_suffix(result);
-  bool allocation_failed = shell_source_allocation_failed();
-  bool out_of_work = shell_source_work_exhausted();
-  if (allocation_failed) {
-    memset(result, 0, sizeof(*result));
-    result->status = SHELL_STATUS_ERROR;
-    error = SHELL_ENOMEM;
-  } else if (out_of_work || shell_source_scratch_exhausted() ||
-             shell_source_structural_exhausted()) {
-    memset(result, 0, sizeof(*result));
-    result->status = SHELL_STATUS_TRUNCATED;
-    if (out_of_work)
-      result->status |= SHELL_STATUS_WORK_LIMIT;
-    error = SHELL_ETRUNC;
-  }
+  error = finish_fast_parse(error, result);
   shell_source_workspace_end(previous);
   shell_source_operation_end();
   return error;
@@ -4083,12 +4084,7 @@ shell_error_t shell_parse_prevalidated(const char *cmd, size_t cmd_len,
                                        shell_parse_result_t *result) {
   shell_error_t error =
       shell_parse_fast_impl(cmd, cmd_len, limits, result, true);
-  if (shell_source_allocation_failed()) {
-    memset(result, 0, sizeof(*result));
-    result->status = SHELL_STATUS_ERROR;
-    return SHELL_ENOMEM;
-  }
-  return error;
+  return finish_fast_parse(error, result);
 }
 
 /**

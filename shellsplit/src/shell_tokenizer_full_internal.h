@@ -150,7 +150,8 @@ bool shell_tokenizer_word_end(const char *source, size_t length,
  * The caller supplies the root boundary's complete/diagnostic guarantee;
  * range/group capacities and representation limits are still enforced. A
  * temporary traversal allocation failure returns SHELL_ENOMEM with the same
- * empty error result as shell_parse_fast. */
+ * empty error result as shell_parse_fast. Shared resource exhaustion returns
+ * SHELL_ETRUNC with empty metadata, as at the public boundary. */
 shell_error_t shell_parse_prevalidated(const char *input, size_t input_length,
                                        const shell_limits_t *limits,
                                        shell_parse_result_t *result)
