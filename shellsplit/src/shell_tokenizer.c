@@ -691,6 +691,21 @@ static SHELL_NONNULL(1, 4) void detect_file_substitution_feature(
     *features |= SHELL_FEAT_SUBSHELL_FILE;
 }
 
+/* A backtick child shares the file-capture grammar of $(...). Only classify
+ * the borrowed body when no outer backtick escape layer needs translation.
+ * The completed frame's cached facts retain the enclosing quote distinction. */
+static SHELL_NONNULL(1, 5) void detect_backtick_file_substitution_feature(
+    const char *input, size_t after, size_t start, bool double_quoted,
+    uint32_t *features) {
+  size_t framed_after;
+  bool escape_sensitive;
+  if (shell_source_scan_backtick(input, after, start, double_quoted,
+                                 &framed_after, &escape_sensitive) &&
+      !escape_sensitive)
+    detect_file_substitution_feature(input, framed_after - 1, start + 1,
+                                     features);
+}
+
 /* Gather a parameter operand, extglob word or arithmetic body in one
  * quote-aware stream.
  * Operand punctuation is not outer shell syntax. Only executable substitution
@@ -714,6 +729,10 @@ static SHELL_NONNULL(1, 5) void detect_expansion_features(
       detect_file_substitution_feature(input, end - 1, body_start, features);
     } else if (kind == SHELL_SOURCE_SUBST_BACKTICK) {
       *features |= SHELL_FEAT_SUBSHELL;
+      detect_backtick_file_substitution_feature(
+          input, end, start,
+          scan.scope.in_double_quote || scan.scope.inherited_double_quote,
+          features);
     } else {
       *features |= SHELL_FEAT_PROCESS_SUB;
       body_start = shell_source_logical_following(input, length, start) + 1;
@@ -1295,6 +1314,8 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
         size_t content_start = i + 1;
         if (c == '`') {
           *features |= SHELL_FEAT_SUBSHELL;
+          detect_backtick_file_substitution_feature(p, after, i, true,
+                                                    features);
         } else if (shell_source_logical_next_is(p, len, i, '{', NULL)) {
           *features |= SHELL_FEAT_VARS;
           /* Revisit the parameter as its own unquoted syntactic scope. This
@@ -1529,6 +1550,8 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       {
         size_t after = 0;
         if (shell_source_skip_complete_backtick(p, len, i, &after)) {
+          detect_backtick_file_substitution_feature(p, after, i,
+                                                    in_double_quotes, features);
           if (after > i + 2)
             detect_features(p, i + 1, (uint32_t)(after - i - 2), features, true,
                             FAST_FEATURE_COMMAND_BODY);

@@ -2773,6 +2773,73 @@ static bool isolated_word_structural_limit(void) {
   return true;
 }
 
+/* The two command-substitution spellings have the same direct file-capture
+ * classification. Check exact range/group ownership, including deferred
+ * documents and opaque operand contexts. */
+static bool backtick_file_substitution_features(void) {
+  static const struct {
+    const char *source;
+    uint64_t ranges, groups;
+  } cases[] = {
+      {"echo $(<in)", 1, 0},
+      {"echo `<in`", 1, 0},
+      {"echo \"`<in`\"", 1, 0},
+      {"echo ${v:-`<in`}", 1, 0},
+      {"echo \"${v:-`<in`}\"", 1, 0},
+      {"echo $((`<in`))", 1, 0},
+      {"((`<in`))", 1, 0},
+      {"echo @(`<in`)", 1, 0},
+      {"a=(`<in`)", 1, 0},
+      {"case `<in` in x) :;; esac", 0, 1},
+      {"case x in `<in`) :;; esac", 0, 1},
+      {"[[ `<in` ]]", 1, 0},
+      {"cat <<<`<in`", 2, 0},
+      {"cat <<E\n`<in`\nE\n", 2, 0},
+      {"{ :; } >`<in`", 2, 1},
+      {"{ :; } <<E\n`<in`\nE\n", 2, 1},
+      {"echo $(echo `<in`)", 1, 0},
+      {"echo `0<in`", 1, 0},
+      {"echo ` <in; `", 1, 0},
+      {"echo `<\\ x`", 1, 0},
+      {"echo `<in`; echo x", 1, 0},
+      {"echo x; echo `<in`", 2, 0},
+      {"cat <<E; echo x\n`<in`\nE\n", 2, 0},
+      {"echo `1<in`", 0, 0},
+      {"echo `<>in`", 0, 0},
+      {"echo `<in; :`", 0, 0},
+      {"echo `<in echo x`", 0, 0},
+      {"echo '`<in`'", 0, 0},
+      {"echo \\`\\<in\\`", 0, 0},
+      {"cat <<'E'\n`<in`\nE\n", 0, 0},
+      {"cat <<E\n\\`<in\\`\nE\n", 0, 0},
+      {"echo `<\\$x`", 0, 0},
+      {"echo \"`<\\\"x`\"", 0, 0},
+  };
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  unsigned failures = 0;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_parse_result_t result;
+    const char *source = cases[i].source;
+    shell_error_t status =
+        shell_parse_fast(source, strlen(source), &limits, &result);
+    uint64_t ranges = 0, groups = 0;
+    for (uint32_t r = 0; r < result.count; ++r)
+      if (result.cmds[r].features & SHELL_FEAT_SUBSHELL_FILE)
+        ranges |= UINT64_C(1) << r;
+    for (uint32_t g = 0; g < result.group_count; ++g)
+      if (result.groups[g].features & SHELL_FEAT_SUBSHELL_FILE)
+        groups |= UINT64_C(1) << g;
+    if (status != SHELL_OK || ranges != cases[i].ranges ||
+        groups != cases[i].groups) {
+      fprintf(stderr, "file capture features: %s (%d, %llu, %llu)\n", source,
+              status, (unsigned long long)ranges, (unsigned long long)groups);
+      ++failures;
+    }
+  }
+  return failures == 0;
+}
+
 /* Deferred documents belong to their declaration, not their data position
  * or the availability of a range slot for the declaration. */
 static bool check_truncated_group_document_features(const char *source,
@@ -17460,6 +17527,8 @@ int main(void) {
        structural_literal_delimiter_nesting},
       {"structural document span table", structural_document_span_table},
       {"isolated word structural limit", isolated_word_structural_limit},
+      {"backtick file substitution features",
+       backtick_file_substitution_features},
       {"truncated group document features", truncated_group_document_features},
       {"truncated stage redirect background",
        truncated_stage_redirect_background},
