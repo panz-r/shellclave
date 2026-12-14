@@ -2377,9 +2377,7 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
   bool after_compound = state->lexical_compound_end;
   state->lexical_compound_end = false;
   if (frame_cases && state->case_depth > 0 &&
-      (token->type == SHELL_TOKEN_CASE_TERMINATE ||
-       token->type == SHELL_TOKEN_CASE_FALLTHROUGH ||
-       token->type == SHELL_TOKEN_CASE_TEST_NEXT)) {
+      shell_token_type_is_case_terminator(token->type)) {
     state->lexical_case_phase = LEXICAL_CASE_ARM;
     state->lexical_command_position = true;
     state->lexical_redirect_operand = false;
@@ -3054,9 +3052,7 @@ static SHELL_NONNULL(1) shell_control_syntax_t
     redirect_operand_end = 0;
     if (token.type == SHELL_TOKEN_PIPE || token.type == SHELL_TOKEN_PIPE_BOTH ||
         token.type == SHELL_TOKEN_SEMICOLON ||
-        token.type == SHELL_TOKEN_CASE_TERMINATE ||
-        token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
-        token.type == SHELL_TOKEN_CASE_TEST_NEXT ||
+        shell_token_type_is_case_terminator(token.type) ||
         token.type == SHELL_TOKEN_AND || token.type == SHELL_TOKEN_OR ||
         token.type == SHELL_TOKEN_BACKGROUND) {
       command_start = true;
@@ -3664,9 +3660,7 @@ static bool full_redirect_operands_have_inline_boundaries(const char *input,
            token.type == SHELL_TOKEN_AND || token.type == SHELL_TOKEN_OR ||
            token.type == SHELL_TOKEN_SEMICOLON ||
            token.type == SHELL_TOKEN_BACKGROUND ||
-           token.type == SHELL_TOKEN_CASE_TERMINATE ||
-           token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
-           token.type == SHELL_TOKEN_CASE_TEST_NEXT ||
+           shell_token_type_is_case_terminator(token.type) ||
            token.type == SHELL_TOKEN_GROUP_START ||
            token.type == SHELL_TOKEN_SUBSHELL_START))
         return false;
@@ -4078,7 +4072,9 @@ typedef enum {
 } list_for_phase_t;
 
 static bool list_for_word(shell_token_type_t type) {
-  return !shell_token_type_is_syntax(type) || type == SHELL_TOKEN_PIPE_NEGATE;
+  /* Case terminators and END are not syntax in the simple-word view,
+   * but neither can satisfy a loop header WORD production. */
+  return shell_token_type_is_word(type) || type == SHELL_TOKEN_PIPE_NEGATE;
 }
 
 /* Only a logical prefix of a legal next keyword can be repaired by
@@ -5231,9 +5227,7 @@ static shell_error_t shell_list_validate_substitutions(
      * and converted owned clause terminators to ordinary list separators. */
     if ((token.type == SHELL_TOKEN_GROUP_END && token.start[0] == ')' &&
          prior_paren_depth == 0) ||
-        token.type == SHELL_TOKEN_CASE_TERMINATE ||
-        token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
-        token.type == SHELL_TOKEN_CASE_TEST_NEXT)
+        shell_token_type_is_case_terminator(token.type))
       return SHELL_EPARSE;
     /* A leading NAME[ can own structural punctuation only when the
      * forward lexer authorizes that role. A failed subscript frame must
@@ -5689,9 +5683,7 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_walk(
         return list_invalid_at(draft, token.position);
       }
     }
-    if (!literal_token && (token.type == SHELL_TOKEN_CASE_TERMINATE ||
-                           token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
-                           token.type == SHELL_TOKEN_CASE_TEST_NEXT)) {
+    if (!literal_token && shell_token_type_is_case_terminator(token.type)) {
       if (!frame || frame->case_phase != LIST_CASE_BODY ||
           state.redirect_operand || state.group_redirect_operand ||
           (state.needs_stage && !state.may_end))
@@ -7371,9 +7363,7 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
         token->type = SHELL_TOKEN_GROUP_END;
         shell_tokenizer_case_boundary(state, state->position, false);
         closing = true;
-      } else if (token->type == SHELL_TOKEN_CASE_TERMINATE ||
-                 token->type == SHELL_TOKEN_CASE_FALLTHROUGH ||
-                 token->type == SHELL_TOKEN_CASE_TEST_NEXT) {
+      } else if (shell_token_type_is_case_terminator(token->type)) {
         token->type = SHELL_TOKEN_SEMICOLON;
         cursor->case_terminator = true;
         cursor->arm_pending = true;

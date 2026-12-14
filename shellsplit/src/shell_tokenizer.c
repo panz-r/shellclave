@@ -2757,10 +2757,9 @@ static shell_error_t shell_parse_fast_collect(const char *cmd, size_t cmd_len,
         continue;
       }
       shell_token_type_t type = documents.token.type;
-      if (case_group != UINT16_MAX && (keyword == SHELL_KEYWORD_ESAC ||
-                                       type == SHELL_TOKEN_CASE_TERMINATE ||
-                                       type == SHELL_TOKEN_CASE_FALLTHROUGH ||
-                                       type == SHELL_TOKEN_CASE_TEST_NEXT)) {
+      if (case_group != UINT16_MAX &&
+          (keyword == SHELL_KEYWORD_ESAC ||
+           shell_token_type_is_case_terminator(type))) {
         if (subcmd_start < pos)
           FLUSH_PENDING_RANGE();
         shell_case_clause_t *clause =
