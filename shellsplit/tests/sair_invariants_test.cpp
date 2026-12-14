@@ -8017,6 +8017,123 @@ bool symbolic_trim_intersections(arena &workspace) {
       graph.sair_operation_count)
     return fail("overlapping subgroup admitted", overlap);
 
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  auto guarded = [](const std::string &s) {
+    return "if test -v X; then " + s + "; else cat p/absent; fi";
+  };
+  auto equality = [](const std::string &word, const std::string &value) {
+    return "if test \"" + word + "\" = '" + value +
+           "'; then cat p/yes; else cat p/no; fi";
+  };
+  struct fixture {
+    std::string source;
+    std::vector<std::string> values;
+    const char *empty;
+  };
+  const fixture partitions[] = {
+      {guarded(equality("${X#a*}", "z")), {"az", "z"}, "no"},
+      {guarded(equality("${X#a**}", "a")), {"aa"}, "no"},
+      {guarded(equality("${X%*a}", "z")), {"z", "za"}, "no"},
+      {guarded(equality("${X%**a}", "é")), {"é", "éa"}, "no"},
+      {guarded(equality("${X#[ab]*}", "z")), {"az", "bz", "z"}, "no"},
+      {guarded(equality("${X%*[ab]}", "z")), {"z", "za", "zb"}, "no"},
+      {guarded(equality("${X#[ab][cd]*}", "ac")),
+       {"acac", "adac", "bcac", "bdac"},
+       "no"},
+      {guarded(equality("p/${X#a*}/s", "p/z/s")), {"az", "z"}, "no"},
+      {guarded(equality("${X#[ab]*}:${X#[ab]*}", "z:z")),
+       {"az", "bz", "z"},
+       "no"},
+      {guarded(predicate("${X##a*}${X##b*}", false)), {}, "yes"},
+      {guarded(predicate("${X%%*a}${X//ab/}", false)), {}, "yes"},
+      {guarded(predicate("${X:1}${X##ab*}", false)), {}, "yes"},
+      {guarded(predicate("${X##a*}${X#[ab]}", false)), {"a"}, "yes"},
+      {guarded(predicate("${X##[ab]*}${X##[bc]*}${X##[ac]*}", false)),
+       {},
+       "yes"},
+      {guarded(predicate("${X##[!a]*}${X##[!b]*}${X##[ab]*}", false)),
+       {},
+       "yes"},
+      {guarded(predicate("${X%%*[ab]}${X%%*[bc]}${X%%*[ac]}", false)),
+       {},
+       "yes"},
+      {guarded(predicate("${X##[abc]*}${X##[abd]*}${X##[acd]*}${X##[bcd]*}",
+                         false)),
+       {},
+       "yes"},
+      {guarded(predicate("${X#?}${X#[ab][cd]}", false)), {}, "yes"},
+      {guarded(predicate("${X: -2}${X#[ab][cd]}", false)), {}, "yes"},
+      {guarded("case \"${X##a*}${X#[ab]}\" in '') cat p/yes ;; *) cat p/no ;; "
+               "esac"),
+       {"a"},
+       "yes"},
+  };
+  auto partition = [&](const std::string &source, size_t *count) {
+    return shell_dep_graph_parse_abstract_entry_auto_partition(
+        source.data(), source.size(), "/workspace", caps, nullptr, 0, "X", 1,
+        cases.data(), count);
+  };
+  for (const auto &f : partitions) {
+    size_t count = 0;
+    if (partition(f.source, &count) != SHELL_DEP_OK ||
+        count != f.values.size() + 3 || !path(cases[0].graph, "absent") ||
+        !path(cases[1].graph, f.empty) || !path(cases[count - 1].graph, "no"))
+      return fail("symbolic trim exhaustive partition", f.source);
+    std::vector<std::string> actual;
+    for (size_t i = 2; i + 1 < count; ++i) {
+      const auto &v = cases[i].facts[0];
+      if (v.kind != SHELL_DEP_SCALAR_EXACT || !v.value ||
+          !path(cases[i].graph, "yes"))
+        return fail("symbolic partition exact alternative", f.source);
+      actual.emplace_back(v.value, v.value_len);
+    }
+    auto expected = f.values;
+    std::sort(expected.begin(), expected.end());
+    std::sort(actual.begin(), actual.end());
+    if (actual != expected)
+      return fail("symbolic partition input inventory", f.source);
+    auto &residual = cases[count - 1].facts[0];
+    if (expected.empty()) {
+      if (residual.kind != SHELL_DEP_SCALAR_NONEMPTY)
+        return fail("unnecessary symbolic partition exclusion", f.source);
+    } else {
+      if (residual.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+          residual.additional_exclusion_count + 1u != expected.size())
+        return fail("symbolic residual inventory", f.source);
+      const auto saved = residual;
+      std::vector<shell_dep_scalar_literal_t> exclusions{
+          {saved.value, saved.value_len}};
+      for (size_t j = 0; j < saved.additional_exclusion_count; ++j)
+        exclusions.push_back(saved.additional_exclusions[j]);
+      for (size_t omitted = 0; omitted < exclusions.size(); ++omitted) {
+        residual = fact;
+        for (size_t j = 0; j < exclusions.size(); ++j) {
+          if (j == omitted)
+            continue;
+          if (residual.kind == SHELL_DEP_SCALAR_NONEMPTY) {
+            residual.kind = SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
+            residual.value = exclusions[j].value;
+            residual.value_len = exclusions[j].value_len;
+          } else {
+            residual
+                .additional_exclusions[residual.additional_exclusion_count++] =
+                exclusions[j];
+          }
+        }
+        if (shell_dep_graph_validate(&cases[count - 1].graph).valid)
+          return fail("symbolic residual survived exclusion removal", f.source);
+      }
+      residual = saved;
+      if (!shell_dep_graph_validate(&cases[count - 1].graph).valid)
+        return fail("restored symbolic residual", f.source);
+    }
+  }
   return true;
 }
 
