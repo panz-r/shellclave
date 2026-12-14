@@ -29,7 +29,9 @@ typedef enum {
  * complete them in their enclosing grammar. A received `]` after a completed
  * primary cannot precede a missing group `)`. The source layer owns whether
  * this received boundary is still appendable or already closed. Operands
- * exclude those partial grammar tokens. */
+ * exclude those partial grammar tokens. Resource exhaustion takes precedence
+ * over framing judgments, including NONE. LIMIT retains only diagnostic
+ * operand spans and consumes the received tail; it establishes no closer. */
 typedef struct {
   shell_conditional_frame_t frame;
   size_t content, end, after;

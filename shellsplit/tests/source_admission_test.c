@@ -19,6 +19,7 @@
 #include "test_allocator.h"
 #endif
 #include "../src/shell_case_pattern_internal.h"
+#include "../src/shell_conditional_internal.h"
 #include "../src/shell_depgraph_internal.h"
 #include "../src/shell_expand_internal.h"
 #include "../src/shell_pipeline_internal.h"
@@ -1965,6 +1966,56 @@ static void case_work_limit(void) {
             (SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_WORK_LIMIT) &&
         source_graph.node_count == 0 && source_graph.edge_count == 0);
   source_parse(source);
+}
+
+/* The final lexical probes must not publish grammar or feature decisions
+ * when a bounded operation fails. Sweep cutoffs rather than tying the tests
+ * to specific scanner charges. */
+static void source_conditional_resource_boundaries(void) {
+  static const char *const inputs[] = {"[[ x ]]", "[[ x )", "[[ x ]"};
+  static const shell_conditional_frame_t expected[] = {
+      SHELL_CONDITIONAL_COMPLETE, SHELL_CONDITIONAL_INVALID,
+      SHELL_CONDITIONAL_INCOMPLETE};
+  for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+    size_t length = strlen(inputs[i]);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, inputs[i], length);
+      shell_source_work_limit(budget);
+      size_t classified;
+      shell_conditional_t result =
+          shell_conditional_parse_prefix(inputs[i], length, 0, &classified);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(result.frame == (finished ? expected[i] : SHELL_CONDITIONAL_LIMIT));
+      CHECK(classified <= length);
+      if (!finished)
+        CHECK(result.after == length);
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+  static const char source[] = "[[ -v a[$(cat <<'EOF'\nx\nEOF\n)] ]]";
+  size_t length = sizeof source - 1;
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+  unsigned char small[1];
+  shell_source_workspace_scope_t ws = shell_source_workspace_begin_retained(
+      source, length, small, sizeof small);
+  size_t classified;
+  shell_conditional_t result =
+      shell_conditional_parse_prefix(source, length, 0, &classified);
+  CHECK(shell_source_resource_error() == SHELL_ETRUNC);
+  CHECK(result.frame == SHELL_CONDITIONAL_LIMIT);
+  shell_source_workspace_end(ws);
+  shell_source_operation_end();
+  CHECK(shell_source_operation_begin_owned(source, length));
+  result = shell_conditional_parse_prefix(source, length, 0, &classified);
+  CHECK(shell_source_resource_error() == SHELL_OK);
+  CHECK(result.frame != SHELL_CONDITIONAL_LIMIT);
+  shell_source_operation_end();
 }
 
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
@@ -8512,6 +8563,7 @@ static int run_source(int argc, char **argv) {
   limits = fixture.limits;
   case_graph_dispatch();
   case_work_limit();
+  source_conditional_resource_boundaries();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
   source_lexical_resource_faults();
 #endif
