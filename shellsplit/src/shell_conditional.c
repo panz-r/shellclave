@@ -898,10 +898,9 @@ static SHELL_NONNULL(2) bool compare_byte(unsigned char byte, void *context) {
 
 #include "shell_conditional_pattern_impl.h"
 
-bool shell_conditional_evaluate(const char *source,
-                                const shell_conditional_primary_t *condition,
-                                const shell_conditional_value_t values[2],
-                                bool *truth) {
+static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
+    const char *source, const shell_conditional_primary_t *condition,
+    const shell_conditional_value_t values[2], bool *truth) {
   if (shell_conditional_numeric(condition->predicate)) {
     shell_arithmetic_scalar_result_t operands[2];
     for (unsigned i = 0; i < 2; ++i) {
@@ -1063,5 +1062,21 @@ bool shell_conditional_evaluate(const char *source,
   *truth =
       (equal != (condition->predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL)) !=
       condition->negated;
+  return true;
+}
+
+/* Runtime uncertainty and resource failure both lack a truth proof. Do not
+ * publish a Boolean from an interrupted traversal, even if a partial branch
+ * was able to decide its own result. */
+bool shell_conditional_evaluate(const char *source,
+                                const shell_conditional_primary_t *condition,
+                                const shell_conditional_value_t values[2],
+                                bool *truth) {
+  bool value;
+  if (shell_source_resource_error() != SHELL_OK ||
+      !conditional_evaluate(source, condition, values, &value) ||
+      shell_source_resource_error() != SHELL_OK)
+    return false;
+  *truth = value;
   return true;
 }

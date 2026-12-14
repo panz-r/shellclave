@@ -214,8 +214,9 @@ typedef struct {
   bool known;
 } shell_conditional_value_t;
 
-/* Return whether truth is known. Scratch exhaustion remains observable through
- * the enclosing source operation. Uses operation scratch for one static value,
+/* Return whether truth is known; only success writes truth. Resource exhaustion
+ * cannot establish truth and remains observable through the enclosing source
+ * operation. Uses operation scratch for one static value,
  * releasing it before return. Static star patterns use projected units and a
  * KMP prefix table with linear matching work. Never executes expansion or
  * allocates a heap. */
