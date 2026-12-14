@@ -924,9 +924,9 @@ static SHELL_NONNULL(1, 2) dep_route_set_t
 /* added, when not NULL, makes a binding store a weak update of the domain: the
  * place may or may not have received the descriptor added, so only added's
  * possibilities join the place's occupancy. routes is then the union of
- * added with the place's prior binding. fresh says the store installs a newly
- * allocated descriptor: the place was free wherever it lands, so it held no
- * save there, and a save it is marked as possibly holding is unaffected.
+ * added with the place's prior binding. fresh indicates that the store cannot
+ * overwrite a symbolic save. It either installs a newly allocated descriptor
+ * or refines knowledge of a place without writing to it.
  * implicit restores an unstored inherited standard stream while retaining
  * the occupancy update. */
 static SHELL_NONNULL(1, 2) bool dep_route_state_store_binding(

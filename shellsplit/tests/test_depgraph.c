@@ -28015,6 +28015,23 @@ TEST(correlated_failure_restores_unobserved_numeric_redirects) {
   pass_count++;
 }
 
+/* Refining occupancy at a candidate scratch place must not change a save
+ * which can occupy that place in a different allocation alternative. */
+TEST(descriptor_assumption_preserves_symbolic_save) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("exec 10>b; echo 2>c 10>&1-; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(graph.status == 0 && shell_dep_graph_validate(&graph).valid);
+  int tail = find_cmd_tokens(&graph, "cat", NULL);
+  int temporary = find_file_doc(&graph, "c");
+  int owner = find_cmd_tokens(&graph, "echo", NULL);
+  ASSERT(tail >= 0 && temporary >= 0 && owner >= 0);
+  ASSERT(
+      has_edge(&graph, SHELL_EDGE_WRITE, (uint32_t)owner, (uint32_t)temporary));
+  ASSERT(
+      !has_edge(&graph, SHELL_EDGE_WRITE, (uint32_t)tail, (uint32_t)temporary));
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -28024,6 +28041,7 @@ int main(int argc, char **argv) {
   printf("Basic Commands:\n");
   RUN(temporary_redirect_preserves_sparse_standard_streams);
   RUN(correlated_failure_restores_unobserved_numeric_redirects);
+  RUN(descriptor_assumption_preserves_symbolic_save);
   RUN(validation_rejects_missing_lowered_list_command);
   RUN(validation_compound_initial_file_independent);
   RUN(validation_static_total_predicates_preserve_file_inventory);
