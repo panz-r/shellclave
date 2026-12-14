@@ -2682,6 +2682,35 @@ TEST(conditional_option_contract) {
   sg_gate_free(gate);
 }
 
+TEST(conditional_nameref_contract) {
+  sg_gate_t *gate = gate_with_rules((const char *[]){"printf *"}, 1);
+  ASSERT(gate != NULL);
+  ASSERT_SG_OK(sg_gate_set_stop_mode(gate, SG_EVAL_ALL));
+  sg_result_t result;
+  ASSERT_SG_OK(eval_cmd(gate, "[[ -R ref ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, 0));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ -R 're'f ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && !result.subcommand_count &&
+         !result.unresolved_expansion_flags);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ ! -R ref && -R other ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && !result.subcommand_count &&
+         !result.unresolved_expansion_flags);
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, true, "blocked", false));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ -R ref ]] && blocked", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ -R ref ]] || blocked", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ -R ref && ! -v ref ]] && blocked", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
+  ASSERT(eval_cmd(gate, "[[ -R $name ]]", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ -R 'a[0]' ]]", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ -R $(printf ref) ]]", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ -R ]] ", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ -R ref && ]] ", &result) == SG_ERR_PARSE);
+  sg_gate_free(gate);
+}
+
 TEST(conditional_string_contract) {
   sg_gate_t *gate = gate_with_rules((const char *[]){"printf *"}, 1);
   ASSERT(gate != NULL);
@@ -7824,6 +7853,7 @@ int main(int argc, char **argv) {
   RUN(numeric_condition_policy_contract);
   RUN(conditional_ordering_contract);
   RUN(conditional_option_contract);
+  RUN(conditional_nameref_contract);
   RUN(conditional_string_contract);
   RUN(dynamic_substitution_flow_contract);
   RUN(expansion_phases_survive_failed_setup);
