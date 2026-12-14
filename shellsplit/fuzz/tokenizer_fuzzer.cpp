@@ -6359,7 +6359,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
   size_t stage_token = 0;
   bool document_only = true;
   bool has_heredoc = false;
-  bool case_separator_pending = false;
+  bool case_newline_pending = false;
   bool closed_case_seen = false;
   bool terminated = false;
   while (steps++ <= length + 32) {
@@ -6541,8 +6541,11 @@ static int test_tokenizer_state(const char *input, size_t length) {
     } else {
       if (!(expect_command && tokenizer_token_is_newline(token))) {
         iterated.push_back(token);
-        if (!case_syntax && !(case_separator_pending &&
-                              tokenizer_token_is_list_operator(token)))
+        /* An explicit operator after `esac` still separates the compound from
+         * the following command. A physical LF is structural when diagnostic
+         * allocation ends with the closed case. */
+        if (!case_syntax &&
+            !(case_newline_pending && tokenizer_token_is_newline(token)))
           flattened_iterated.push_back(token);
       }
       if (tokenizer_token_starts_command(token))
@@ -6560,9 +6563,9 @@ static int test_tokenizer_state(const char *input, size_t length) {
       }
     }
     if (case_closed)
-      case_separator_pending = true;
+      case_newline_pending = true;
     else if (!case_syntax)
-      case_separator_pending = false;
+      case_newline_pending = false;
     closed_case_seen |= case_closed;
     previous_end = token.position + token.length;
   }
