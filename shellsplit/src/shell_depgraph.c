@@ -23711,6 +23711,23 @@ typedef struct {
 static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
                                     dep_empty_input_t *out) {
   *out = (dep_empty_input_t){0};
+  if (p->op == 'S' && p->negative_limit) {
+    /* On the nonempty input category a total negative endpoint with a
+     * negative start strictly before it yields empty only when the start
+     * is out of range. At zero start, endpoint -1 is empty only at length
+     * one. No claim is made for equal endpoints or possibly failing slices. */
+    if (p->negative_offset && p->offset > p->limit) {
+      out->length_bounded = true;
+      out->max_chars = p->offset - 1u;
+      return true;
+    }
+    if (!p->offset && p->limit == 1u) {
+      out->length_bounded = true;
+      out->max_chars = 1u;
+      return true;
+    }
+    return false;
+  }
   if (p->op == 'S' && p->offset && !p->negative_limit &&
       (!p->bounded || p->limit)) {
     out->length_bounded = true;
@@ -23718,6 +23735,8 @@ static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
     return true;
   }
   if (p->op == '#' || p->op == '%') {
+    if (!dep_for_value_is_ascii(p->operand, p->operand_length))
+      return false; /* The symbolic byte-language domain uses ASCII atoms. */
     shell_test_literal_inverse_t inverse = dep_partial_trim_inverse(p);
     if (inverse.mode == SHELL_TEST_INVERSE_PREFIX ||
         inverse.mode == SHELL_TEST_INVERSE_SUFFIX) {
@@ -23740,7 +23759,9 @@ static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
     return !shell_source_work_exhausted();
   }
   if (p->op != 'R' || p->replacement.replacement_length ||
-      !p->replacement.pattern_length)
+      !p->replacement.pattern_length ||
+      !dep_for_value_is_ascii(p->replacement.pattern,
+                              p->replacement.pattern_length))
     return false;
   out->literal = (shell_dep_scalar_literal_t){
       p->replacement.pattern, (uint32_t)p->replacement.pattern_length};
@@ -24501,7 +24522,11 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
       if (last)
         constraint->middle_max_chars = 1;
       else if (parameter.bounded)
-        constraint->middle_max_chars = (uint32_t)parameter.limit;
+        constraint->middle_max_chars =
+            (uint32_t)(parameter.negative_offset &&
+                               parameter.offset < parameter.limit
+                           ? parameter.offset
+                           : parameter.limit);
       else if (parameter.negative_offset)
         constraint->middle_max_chars = (uint32_t)parameter.offset;
     } else if ((parameter.op == '#' || parameter.op == '%') && present) {
@@ -30955,16 +30980,23 @@ static SHELL_NONNULL(1, 3) dep_case_abstract_match_t
   int first_middle_char = c->transform == 'L' && c->decimal_nonzero
                               ? DEP_CASE_POSITIVE_DIGIT_CHAR
                               : middle_char;
-  size_t required = 0;
+  size_t required = 0, ascii_required = 0;
   bool has_star = false;
   for (size_t j = 0; j < count; ++j) {
     has_star |= atoms[j].kind == '*';
     required += atoms[j].kind != '*';
+    ascii_required +=
+        !atoms[j].kind || (atoms[j].kind == '[' && !atoms[j].negate);
     if (!atoms[j].kind && atoms[j].literal >= 128)
       return DEP_CASE_MAY_MATCH;
   }
-  uint64_t minimum =
-      (uint64_t)c->prefix.value_len + c->suffix.value_len + extra;
+  uint64_t fixed = (uint64_t)c->prefix.value_len + c->suffix.value_len;
+  /* A slice of at most N characters contains at most N ASCII bytes even
+   * on malformed multibyte input. Unlike '?' and negated sets, these
+   * required ASCII atoms cannot consume extra high bytes. */
+  if (c->middle_max_chars && ascii_required > fixed + c->middle_max_chars)
+    return DEP_CASE_CANNOT_MATCH;
+  uint64_t minimum = fixed + extra;
   if ((!has_star && (minimum > required ||
                      dep_case_finite_pattern_disjoint(atoms, count, c))) ||
       dep_case_anchor_conflict(atoms, count, c->prefix, false, extra,
@@ -31024,7 +31056,8 @@ static SHELL_NONNULL(1, 3) dep_case_abstract_match_t
  * admitted atoms distinguish only explicit ASCII literals/sets. For a
  * malformed multibyte subject Bash may use bytes instead of characters;
  * arbitrary sequences in this alphabet overapproximate both interpretations.
- * Do not apply a multi-character substring bound to that language. */
+ * A bounded slice nevertheless limits the number of ASCII symbols in
+ * its unknown middle; high-byte symbols remain unrestricted. */
 static uint64_t dep_case_machine_affix(const dep_case_machine_t *m,
                                        uint64_t states,
                                        shell_dep_scalar_literal_t affix) {
@@ -31061,6 +31094,8 @@ dep_case_machine_match(const dep_case_machine_t *m,
       dep_case_machine_affix(m, dep_case_machine_close(m, m->start), c->prefix);
   bool decimal = c->transform == 'L';
   bool single = !decimal && c->middle_max_chars == 1;
+  bool bounded =
+      !decimal && c->middle_max_chars > 1 && c->middle_max_chars <= 8;
   unsigned outcomes = 0;
   if (decimal) {
     /* A canonical length is exactly "0" or a nonzero digit followed by
@@ -31075,6 +31110,7 @@ dep_case_machine_match(const dep_case_machine_t *m,
   /* Collapse alphabet symbols with the same transition mask. This preserves
    * the full language while keeping short literal/set patterns cheap. */
   uint64_t alphabet[DEP_CASE_MACHINE_ALPHABET];
+  bool ascii[DEP_CASE_MACHINE_ALPHABET];
   size_t letters = 0;
   unsigned low = decimal ? '0' : 1;
   unsigned high = decimal ? '9' : DEP_CASE_MACHINE_ALPHABET;
@@ -31083,10 +31119,14 @@ dep_case_machine_match(const dep_case_machine_t *m,
     size_t i = 0;
     if (!shell_source_work_charge(letters + 1u))
       return DEP_CASE_MAY_MATCH;
-    while (i < letters && alphabet[i] != mask)
+    bool is_ascii = ch < DEP_CASE_MACHINE_ALPHABET;
+    while (i < letters &&
+           (alphabet[i] != mask || (bounded && ascii[i] != is_ascii)))
       ++i;
-    if (i == letters)
-      alphabet[letters++] = mask;
+    if (i == letters) {
+      alphabet[letters] = mask;
+      ascii[letters++] = is_ascii;
+    }
   }
   dep_case_subset_queue_t queue = {0};
   if (decimal) {
@@ -31095,10 +31135,12 @@ dep_case_machine_match(const dep_case_machine_t *m,
               &queue, dep_case_machine_step(m, start, m->matches[ch - 1]), 0))
         return DEP_CASE_MAY_MATCH;
   } else {
-    for (size_t i = 0; i < letters; ++i)
-      if (!dep_case_subset_enqueue(
-              &queue, dep_case_machine_step(m, start, alphabet[i]), 0))
+    for (size_t i = 0; i < letters; ++i) {
+      if (!dep_case_subset_enqueue(&queue,
+                                   dep_case_machine_step(m, start, alphabet[i]),
+                                   bounded && ascii[i]))
         return DEP_CASE_MAY_MATCH;
+    }
   }
   for (size_t i = 0; i < queue.used; ++i) {
     outcomes |= dep_case_machine_outcome(m, queue.states[i].left, c->suffix);
@@ -31106,11 +31148,16 @@ dep_case_machine_match(const dep_case_machine_t *m,
         shell_source_work_exhausted())
       return DEP_CASE_MAY_MATCH;
     if (!single)
-      for (size_t j = 0; j < letters; ++j)
+      for (size_t j = 0; j < letters; ++j) {
+        unsigned width = bounded ? queue.states[i].right + ascii[j] : 0;
+        if (bounded && width > c->middle_max_chars)
+          continue;
         if (!dep_case_subset_enqueue(
                 &queue,
-                dep_case_machine_step(m, queue.states[i].left, alphabet[j]), 0))
+                dep_case_machine_step(m, queue.states[i].left, alphabet[j]),
+                width))
           return DEP_CASE_MAY_MATCH;
+      }
   }
   if (shell_source_work_exhausted())
     return DEP_CASE_MAY_MATCH;
