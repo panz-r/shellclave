@@ -23038,6 +23038,92 @@ TEST(recent_argument_cache_colliding_sites) {
   pass_count++;
 }
 
+TEST(inert_scalar_proof_across_lexical_sites) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[150000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t facts[] = {{.name = "KEEP",
+                                       .name_len = 4,
+                                       .value = value,
+                                       .value_len = sizeof(value)},
+                                      {.name = "OTHER",
+                                       .name_len = 5,
+                                       .value = value,
+                                       .value_len = sizeof(value)}};
+  const char source[] =
+      "for x in $KEEP; do :; done; for y in $KEEP; do :; done; "
+      "for z in $KEEP; do :; done";
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 1, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_LOOP_INERT_SCAN) ==
+         1);
+#endif
+  ASSERT(graph.node_count == 6 && graph.scalar_assignment_count == 3 &&
+         shell_dep_graph_validate(&graph).valid);
+  for (uint32_t j = 0; j < 3; ++j)
+    ASSERT(graph.scalar_assignments[j].value == value &&
+           graph.scalar_assignments[j].value_len == sizeof(value));
+  /* A longer span at the same address includes an inadmissible space. */
+  facts[0].value_len = 64;
+  facts[1].value_len = 65;
+  value[64] = ' ';
+  const char split[] =
+      "for x in $KEEP; do :; done; for y in $OTHER; do :; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             split, sizeof(split) - 1, "/tmp", &limits, facts, 2, &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
+TEST(substring_reuses_complete_character_census) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[280000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "case \"${#KEEP}\" in *) :;; esac; "
+                        "case \"${KEEP:260000}\" in *) :;; esac; "
+                        "case \"${KEEP:260001}\" in *) :;; esac; "
+                        "case \"${KEEP:260002}\" in *) :;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 7 && shell_dep_graph_validate(&graph).valid);
+  size_t seen = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+      continue;
+    if (!seen)
+      ASSERT_STRN_EQ(op->value, op->value_len, "280000");
+    else
+      ASSERT(op->value == value + 260000 + seen - 1 &&
+             op->value_len == 20000 - seen + 1);
+    ++seen;
+  }
+  ASSERT(seen == 4);
+  /* A cached census cannot make an invalid negative endpoint valid. */
+  fact.value = "abc";
+  fact.value_len = 3;
+  const char invalid[] = "case \"${#KEEP}\" in *) :;; esac; "
+                         "case \"${KEEP:2:-2}\" in *) :;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             invalid, sizeof(invalid) - 1, "/tmp", &limits, &fact, 1, &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(three_atom_wildcard_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25280,6 +25366,8 @@ int main(int argc, char **argv) {
   RUN(repeated_exact_transform_work);
   RUN(validation_proof_cache_colliding_sites);
   RUN(recent_argument_cache_colliding_sites);
+  RUN(inert_scalar_proof_across_lexical_sites);
+  RUN(substring_reuses_complete_character_census);
   RUN(three_atom_wildcard_work);
   RUN(case_character_bounds_across_owners);
   RUN(character_bounds_aligned_cache_collision);

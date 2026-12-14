@@ -20451,7 +20451,55 @@ typedef struct {
 typedef struct {
   dep_scalar_bounds_entry_t entries[DEP_SCALAR_BOUNDS_CACHE_SIZE];
   size_t next;
+  struct {
+    const char *value;
+    size_t length;
+    bool inert;
+  } inert[DEP_SCALAR_BOUNDS_CACHE_SIZE];
+  size_t inert_next;
 } dep_scalar_bounds_cache_t;
+
+/* Lexically distinct words and derived bindings can borrow the same full
+ * immutable value. The field-admission proof belongs to its bytes. */
+static SHELL_NONNULL(2) bool dep_for_binding_is_inert(
+    dep_scalar_bounds_cache_t *cache, const shell_dep_for_binding_t *binding) {
+  const shell_dep_word_value_t *word = &binding->word;
+  if (word->loop_path_known)
+    return word->loop_plain;
+  bool retain = cache && word->first_length >= 64u;
+  if (retain)
+    for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
+      if (!shell_source_work_charge(1))
+        return false;
+      if (cache->inert[j].value == word->first &&
+          cache->inert[j].length == word->first_length)
+        return cache->inert[j].inert;
+    }
+  bool inert = dep_for_field_bytes_are_inert(word->first, word->first_length);
+  if (retain && !shell_source_work_exhausted()) {
+    size_t j = cache->inert_next;
+    cache->inert[j].value = word->first;
+    cache->inert[j].length = word->first_length;
+    cache->inert[j].inert = inert;
+    cache->inert_next = (j + 1u) % DEP_SCALAR_BOUNDS_CACHE_SIZE;
+  }
+  return inert;
+}
+
+/* A cached census can also avoid an otherwise linear anchored slice probe. */
+static SHELL_NONNULL(2) const shell_scalar_character_bounds_t
+    *dep_for_cached_bounds(dep_scalar_bounds_cache_t *cache, const char *value,
+                           size_t length) {
+  if (cache)
+    for (size_t i = 0; i < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++i) {
+      if (!shell_source_work_charge(1))
+        return NULL;
+      const dep_scalar_bounds_entry_t *entry = &cache->entries[i];
+      if (entry->value == value && entry->length == length)
+        return &entry->bounds;
+    }
+  return NULL;
+}
 
 /* Keys are immutable entry/binding spans, not mutable variable records or
  * plan-local projections. Cache only successful complete censuses. */
@@ -20460,16 +20508,14 @@ static SHELL_NONNULL(2, 4) bool dep_for_character_bounds_impl(
     shell_scalar_character_bounds_t *bounds, bool case_census) {
   /* A tiny bounded associative inventory avoids systematic collisions for
    * equal-length values from regularly aligned caller-owned storage. */
-  if (cache)
-    for (size_t i = 0; i < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++i) {
-      if (!shell_source_work_charge(1))
-        return false;
-      const dep_scalar_bounds_entry_t *entry = &cache->entries[i];
-      if (entry->value == value && entry->length == length) {
-        *bounds = entry->bounds;
-        return true;
-      }
-    }
+  const shell_scalar_character_bounds_t *known =
+      dep_for_cached_bounds(cache, value, length);
+  if (known) {
+    *bounds = *known;
+    return true;
+  }
+  if (shell_source_work_exhausted())
+    return false;
   if (case_census)
     DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_CHARACTER_BOUNDS);
   if (!shell_scalar_character_bounds(value, length, bounds))
@@ -21566,8 +21612,21 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
              dep_for_pattern_trims_entire_value(parameter)) {
     *length = 0;
   } else if (op == 'L' || op == 'S') {
-    if (op == 'S' && dep_for_anchored_slice(parameter, value, length))
-      return true;
+    if (op == 'S') {
+      const shell_scalar_character_bounds_t *known =
+          dep_for_cached_bounds(cache, *value, *length);
+      if (known) {
+        if (dep_for_locale_independent_slice(parameter, known, value, length) ||
+            dep_for_slice_mode_agreement(parameter, known, value, length))
+          return true;
+        return !shell_source_work_exhausted() &&
+               dep_for_anchored_slice(parameter, value, length);
+      }
+      if (shell_source_work_exhausted())
+        return false;
+      if (dep_for_anchored_slice(parameter, value, length))
+        return true;
+    }
     if (shell_source_work_exhausted())
       return false;
     shell_scalar_character_bounds_t bounds;
@@ -21624,12 +21683,18 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
        p->operand_length > SHELL_SCALAR_PATTERN_BYTES))
     return dep_for_resolve_parameter_from_value(p, value, length, decimal,
                                                 cache);
-  if (p->op == 'S' && dep_for_anchored_slice(p, value, length))
+  const shell_scalar_character_bounds_t *known =
+      p->op == 'S' ? dep_for_cached_bounds(cache, *value, *length) : NULL;
+  if (shell_source_work_exhausted())
+    return false;
+  if (!known && p->op == 'S' && dep_for_anchored_slice(p, value, length))
     return true;
   if (shell_source_work_exhausted())
     return false;
   shell_scalar_character_bounds_t bounds;
-  if (!dep_for_character_bounds(cache, *value, *length, &bounds))
+  if (known)
+    bounds = *known;
+  else if (!dep_for_character_bounds(cache, *value, *length, &bounds))
     return false;
   if (!bounds.utf8_valid)
     return dep_for_resolve_parameter_from_value(p, value, length, decimal,
@@ -21898,12 +21963,14 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
                                                  : SHELL_DEP_EPARSE;
         }
         /* Classification describes the original full exact span only. */
-        if (variable->kind == SHELL_DEP_SCALAR_EXACT &&
+        if (!case_word && !quote && default_ifs &&
+            variable->kind == SHELL_DEP_SCALAR_EXACT && selected &&
             selected == binding->word.first &&
             selected_length == binding->word.first_length &&
-            binding->word.loop_path_known) {
+            (binding->word.loop_path_known || slot != UINT8_MAX)) {
           inert_known = true;
-          inert = binding->word.loop_plain;
+          inert =
+              dep_for_binding_is_inert(variables->character_bounds, binding);
         }
       }
     } else if (parameter.kind == SHELL_WORD_FRAGMENT_ANSI_C) {
@@ -22614,10 +22681,7 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   if ((!quoted || (!prefix && !suffix)) &&
       (binding->word.netargv || !require_frame || !cache)) {
     if (!quoted &&
-        !(binding->word.loop_path_known
-              ? binding->word.loop_plain
-              : dep_for_field_bytes_are_inert(binding->word.first,
-                                              binding->word.first_length)))
+        !dep_for_binding_is_inert(variables->character_bounds, binding))
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EPARSE;
     *value = &binding->word;
