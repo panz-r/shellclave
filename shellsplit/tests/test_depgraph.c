@@ -22622,6 +22622,78 @@ TEST(single_star_trim_search_work) {
   pass_count++;
 }
 
+/* Successful lowered graphs must remain valid even when their invariant
+ * values required a large, independently proved scalar transformation. */
+TEST(validation_memoizes_exact_scalar_proofs) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[100000];
+  memset(value, 'a', sizeof(value));
+  const shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                         .name_len = 4,
+                                         .value = value,
+                                         .value_len = sizeof(value)};
+  const char *sources[] = {
+      "for x in a b c d e f g h; do for y in \"${#KEEP}\"; do :; done; done",
+      "for x in a b c d e f g h; do if test \"${#KEEP}\" = 1; then :; fi; done",
+      "for x in a b c d e f g h; do echo \"${#KEEP}\"; done",
+      "for x in a b c d e f g h; do case \"${#KEEP}\" in *) :;; esac; done"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < sizeof(sources) / sizeof(sources[0]); ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_SAIR_COMPOSITION_PROOF) == 1);
+#endif
+  }
+  review9_case_value(&graph, "100000", 6);
+  shell_sair_operation_t copy[SHELL_SAIR_MAX_OPERATIONS];
+  const shell_sair_operation_t *original = graph.sair_operations;
+  memcpy(copy, original, graph.sair_operation_count * sizeof(*copy));
+  size_t seen = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (copy[j].kind == SHELL_SAIR_VALUE_COMPOSITION && ++seen == 2) {
+      copy[j].value = "100001"; /* same lexical source, wrong bytes at hit */
+      break;
+    }
+  ASSERT(seen == 2);
+  graph.sair_operations = copy;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.sair_operations = original;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  /* Replay's binding records are mutable. A reassignment invalidates a
+   * proof even though the same lexical selector and arm are retained. */
+  const char changing[] = "for x in a ab abc; do case \"${#x}\" in "
+                          "1|2|3) cat p/yes;; *) cat p/no;; esac; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             changing, sizeof(changing) - 1, "/tmp", &limits, NULL, 0,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  original = graph.sair_operations;
+  memcpy(copy, original, graph.sair_operation_count * sizeof(*copy));
+  seen = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    if (copy[j].kind != SHELL_SAIR_VALUE_COMPOSITION)
+      continue;
+    ASSERT(copy[j].value_len == 1 && copy[j].value[0] == '1' + (char)seen);
+    if (++seen == 2)
+      copy[j].value = "1"; /* stale, but still selects the same arm */
+  }
+  ASSERT(seen == 3);
+  graph.sair_operations = copy;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.sair_operations = original;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(case_character_bounds_once) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -24251,6 +24323,7 @@ int main(int argc, char **argv) {
   RUN(fixed_width_trim_work);
   RUN(literal_replacement_search_work);
   RUN(single_star_trim_search_work);
+  RUN(validation_memoizes_exact_scalar_proofs);
   RUN(case_character_bounds_once);
   RUN(case_exact_selector_memo_and_validation);
   RUN(case_pattern_and_arm_index_reuse);
