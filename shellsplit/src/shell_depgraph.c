@@ -20546,6 +20546,12 @@ typedef struct {
     intmax_t integer;
   } numbers[DEP_SCALAR_BOUNDS_CACHE_SIZE];
   size_t number_next;
+  struct {
+    const char *left, *right;
+    size_t length;
+    bool equal;
+  } equalities[DEP_SCALAR_BOUNDS_CACHE_SIZE];
+  size_t equality_next;
 } dep_scalar_bounds_cache_t;
 
 /* Lexically distinct words and derived bindings can borrow the same full
@@ -29630,6 +29636,36 @@ static void dep_guard_number(dep_scalar_bounds_cache_t *cache,
   }
 }
 
+/* Exact operands supplied by retained compositions or by the lowering
+ * cache are immutable. Repeated comparisons of distinct long buffers can
+ * share their result; never retain temporary decoded literal storage. */
+static bool dep_guard_span_equal(dep_scalar_bounds_cache_t *cache,
+                                 const char *a, const char *b, size_t length) {
+  if (a == b || !length)
+    return true;
+  bool retain = cache && length >= 64u;
+  if (retain)
+    for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
+      if (!shell_source_work_charge(1))
+        return false;
+      if (cache->equalities[j].length == length &&
+          ((cache->equalities[j].left == a &&
+            cache->equalities[j].right == b) ||
+           (cache->equalities[j].left == b && cache->equalities[j].right == a)))
+        return cache->equalities[j].equal;
+    }
+  bool equal = shell_test_span_equal(a, b, length);
+  if (retain && !shell_source_work_exhausted()) {
+    size_t j = cache->equality_next;
+    cache->equalities[j].left = a;
+    cache->equalities[j].right = b;
+    cache->equalities[j].length = length;
+    cache->equalities[j].equal = equal;
+    cache->equality_next = (j + 1u) % DEP_SCALAR_BOUNDS_CACHE_SIZE;
+  }
+  return equal;
+}
+
 /* retained, when supplied, has one slot per token (NULL for literal words).
  * All non-NULL slots are source-checked compositions for this command. */
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
@@ -29789,7 +29825,17 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
                                              DEP_LOOP_TEST_NUMERIC_EQUAL),
                 av.integer, bv.integer);
         } else {
-          bool equal = alen == blen && shell_test_span_equal(a, b, alen);
+          bool immutable =
+              (retained && retained[left] && retained[right]) ||
+              (cache &&
+               shell_source_argument_has_dynamic_syntax(
+                   tokens->tokens[left].start, tokens->tokens[left].len) &&
+               shell_source_argument_has_dynamic_syntax(
+                   tokens->tokens[right].start, tokens->tokens[right].len));
+          bool equal =
+              alen == blen &&
+              dep_guard_span_equal(
+                  immutable ? variables->character_bounds : NULL, a, b, alen);
           if (shell_source_work_exhausted())
             status = SHELL_DEP_ETRUNC;
           else
