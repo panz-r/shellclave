@@ -23167,6 +23167,38 @@ TEST(nonascii_anchored_ascii_mismatch) {
   pass_count++;
 }
 
+TEST(locale_projection_preserves_invariant_trim) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[280000];
+  memset(value, 'a', sizeof(value));
+  value[0] = value[sizeof(value) - 2] = (char)0xc3;
+  value[1] = value[sizeof(value) - 1] = (char)0xa9;
+  shell_dep_entry_scalar_t facts[] = {
+      {.name = "KEEP",
+       .name_len = 4,
+       .value = value,
+       .value_len = sizeof(value)},
+      {.name = "OTHER", .name_len = 5, .value = "\xc3\xa9", .value_len = 2}};
+  const char source[] =
+      "case \"${#OTHER}${KEEP##a*}\" in 1|2) cat p/yes;; *) cat p/no;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 2, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 5 && shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/no") >= 0 &&
+         find_file_doc(&graph, "p/yes") < 0);
+  /* The locale-sensitive fragment still cannot select different arms. */
+  const char ambiguous[] =
+      "case \"${#OTHER}\" in 1) cat p/one;; 2) cat p/two;; esac";
+  facts[0].value_len = 512;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             ambiguous, sizeof(ambiguous) - 1, "/tmp", &limits, facts, 2,
+             &graph) == SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(recursive_guard_equal_span_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26869,6 +26901,7 @@ int main(int argc, char **argv) {
   RUN(substring_anchor_reuses_containing_ascii_proof);
   RUN(longest_final_literal_run_reverse_search);
   RUN(nonascii_anchored_ascii_mismatch);
+  RUN(locale_projection_preserves_invariant_trim);
   RUN(recursive_guard_equal_span_reuse);
   RUN(inert_containing_span_admission);
   RUN(opposite_ascii_anchors_share_overlap);
