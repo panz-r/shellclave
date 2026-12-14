@@ -4067,6 +4067,45 @@ static void source_retained_feature_resource_cutoffs(void) {
 }
 
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
+/* A rejected traversal allocation cannot establish that an external span
+ * is a complete assignment word. The name accessor must fail closed even
+ * when its identifier is valid and easy to decode. */
+static void source_env_name_verification_faults(void) {
+  static const char bad[] = "X=$(echo a) extra";
+  static const char good[] = "X=$(echo a)";
+  shell_dep_doc_t doc = {.kind = SHELL_DOC_ENVVAR,
+                         .name = bad,
+                         .name_len = 1,
+                         .value = bad + 2,
+                         .value_len = sizeof(bad) - 3};
+  for (unsigned valid = 0; valid < 2; ++valid) {
+    if (valid) {
+      doc.name = good;
+      doc.value = good + 2;
+      doc.value_len = sizeof(good) - 3;
+    }
+    shellsplit_test_alloc_reset();
+    CHECK(shell_dep_doc_env_name_equals(&doc, "X", 1) == (valid != 0));
+    size_t allocations = shellsplit_test_alloc_count();
+    CHECK(allocations > 0);
+    for (size_t failure = 1; failure <= allocations; ++failure) {
+      size_t measured = 99, written = 99;
+      char destination = '!';
+      shellsplit_test_alloc_fail_at(failure);
+      CHECK(!shell_dep_doc_env_name_length(&doc, &measured) && !measured);
+      shellsplit_test_alloc_fail_at(failure);
+      CHECK(!shell_dep_doc_write_env_name(&doc, &destination, 1, &written) &&
+            !written && destination == '!');
+      shellsplit_test_alloc_fail_at(failure);
+      CHECK(!shell_dep_doc_env_name_equals(&doc, "X", 1));
+      CHECK(!shell_source_operation_active() &&
+            shell_source_resource_error() == SHELL_OK);
+    }
+    shellsplit_test_alloc_reset();
+    CHECK(shell_dep_doc_env_name_equals(&doc, "X", 1) == (valid != 0));
+  }
+}
+
 static void source_lexical_resource_faults(void) {
   static const char source[] = "cat <<EOF\nx\nEOF\n";
   size_t length = sizeof source - 1;
@@ -11395,6 +11434,7 @@ static int run_source(int argc, char **argv) {
   source_test_chart_resource_cutoffs();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
   source_tokenizer_resource_faults();
+  source_env_name_verification_faults();
   source_tokenizer_inline_frames();
   source_lexical_resource_faults();
   source_heredoc_ansi_allocation_progress();

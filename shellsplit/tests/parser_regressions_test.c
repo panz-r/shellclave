@@ -1095,6 +1095,63 @@ static bool env_name_rejects_embedded_nul(void) {
   return true;
 }
 
+/* Assignment name accessors validate the whole external span, not just its
+ * identifier. The graph integrity validator's 4096-byte heuristic is not
+ * an admission proof for this API. */
+static bool env_name_verifies_long_assignment(void) {
+  char source[5000];
+  memset(source, 'a', sizeof(source));
+  source[0] = 'X';
+  source[1] = '=';
+  shell_dep_doc_t doc = {.kind = SHELL_DOC_ENVVAR,
+                         .name = source,
+                         .name_len = 1,
+                         .value = source + 2,
+                         .value_len = sizeof(source) - 2};
+  size_t measured = 0, written = 0;
+  char destination = '!';
+  CHECK(shell_dep_doc_env_name_length(&doc, &measured) && measured == 1);
+  CHECK(shell_dep_doc_write_env_name(&doc, &destination, 1, &written) &&
+        written == 1 && destination == 'X');
+  CHECK(shell_dep_doc_env_name_equals(&doc, "X", 1));
+  const char invalid[] = {' ', '\0', '\x7f', '\''};
+  for (size_t i = 0; i < sizeof(invalid); ++i) {
+    source[4500] = invalid[i];
+    measured = written = 99;
+    destination = '!';
+    CHECK(!shell_dep_doc_env_name_length(&doc, &measured) && !measured);
+    CHECK(!shell_dep_doc_write_env_name(&doc, &destination, 1, &written) &&
+          !written && destination == '!');
+    CHECK(!shell_dep_doc_env_name_equals(&doc, "X", 1));
+  }
+  return true;
+}
+
+static bool env_name_write_independent_work_scope(void) {
+  static const char source[] = "ABCDEF=value";
+  shell_dep_doc_t doc = {.kind = SHELL_DOC_ENVVAR,
+                         .name = source,
+                         .name_len = 6,
+                         .value = source + 7,
+                         .value_len = sizeof(source) - 8};
+  for (size_t budget = 0; budget < 16; ++budget) {
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof(source) - 1);
+    shell_source_work_limit(budget);
+    char destination[6];
+    memset(destination, '!', sizeof(destination));
+    size_t written = 99;
+    bool ok = shell_dep_doc_write_env_name(&doc, destination,
+                                           sizeof(destination), &written);
+    bool preserved =
+        shell_source_operation_active() && !shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(ok && written == sizeof(destination) &&
+          !memcmp(destination, "ABCDEF", sizeof(destination)) && preserved);
+  }
+  return true;
+}
+
 static bool incomplete_heredoc_retains_strip_tabs(void) {
   static const struct {
     const char *source;
@@ -17835,6 +17892,9 @@ int main(void) {
        heredoc_does_not_mask_missing_redirect},
       {"heredoc operator is structural", heredoc_operator_is_structural},
       {"env name rejects embedded NUL", env_name_rejects_embedded_nul},
+      {"env name verifies long assignment", env_name_verifies_long_assignment},
+      {"env name write independent work scope",
+       env_name_write_independent_work_scope},
       {"incomplete heredoc retains strip tabs",
        incomplete_heredoc_retains_strip_tabs},
       {"malformed heredoc name bounds", malformed_heredoc_name_bounds},
