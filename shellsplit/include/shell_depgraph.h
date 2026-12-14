@@ -996,7 +996,8 @@ typedef struct {
   uint32_t source_offset, source_length; /* within graph.sair_source */
   /* SCALAR_ASSIGNMENT: assignment index; COMMAND_OCCURRENCE: graph node ID;
    * PREDICATE_EVALUATION: final guard segment ordinal (detail is the
-   * post-negation truth); CASE_SELECTION: selected arm header offset;
+   * post-negation truth); CASE_SELECTION: first selected arm header offset
+   * (subsequent ;& bodies follow without retesting);
    * BRANCH_SELECTION: selected list start; LOOP_TRANSFER: owning loop
    * keyword offset (detail is shell_sair_transfer_kind_t). Case and branch
    * use SHELL_SAIR_NO_SELECTION for no selected list. Otherwise index/detail
@@ -1727,9 +1728,12 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * character units, or a minimum pattern width exceeding the subject bytes.
  * Abstract matching uses the bounded symbolic character model.
  * The first matching arm wins,
- * and the final arm may omit `;;`. Dynamic patterns and fallthrough remain
- * unsupported. The caller must disable `nocasematch`. Case selectors expand
- * without field splitting or pathname expansion. Uncertain selection returns
+ * and the final arm may omit `;;`. Unconditional ;& is admitted.
+ * Retests and dynamic patterns remain unsupported.
+ * The caller must disable `nocasematch`. Case selectors expand
+ * without field splitting or pathname expansion. Inert literal tilde affixes
+ * are admitted only when whole-word source scanning excludes active tilde
+ * expansion. Uncertain selection returns
  * SHELL_DEP_EUNMODELED. The retained SAIR operation sequence includes scalar
  * reads and case selection even when the selected arm is empty or no arm
  * matches. Source-only graph construction does not lower case. Command anomaly

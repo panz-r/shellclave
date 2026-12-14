@@ -253,7 +253,8 @@ typedef struct {
   size_t continue_end, break_end;
   size_t else_continue_end, else_break_end; /* direct transfers in else */
   size_t case_parent;   /* owning case span index + 1 for an arm */
-  bool case_terminated; /* explicit ;; or final esac, never fallthrough */
+  bool case_terminated; /* explicit ;; or final esac */
+  bool case_fallthrough; /* explicit ;& (not ;;&) */
 } shell_loop_span_t;
 
 /* Collect explicit for-list and while/until spans in source order during
