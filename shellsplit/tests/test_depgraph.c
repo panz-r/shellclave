@@ -22409,6 +22409,61 @@ TEST(case_anchored_nonmatch_work) {
   pass_count++;
 }
 
+TEST(case_exact_dispatch_reuse_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[40000];
+  memset(value, 'a', sizeof(value));
+  const shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                         .name_len = 4,
+                                         .value = value,
+                                         .value_len = sizeof(value)};
+  /* Both ends are stars and the positive set has no character-count
+   * requirement. Neither bounded nonmatch proof avoids this search. */
+  const char source[] =
+      "for x in a b c d; do case \"$KEEP\" in *[z]*|*) :;; esac; done";
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CASE_ARM_VISIT) ==
+         1);
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(graph.node_count == 7 && shell_dep_graph_validate(&graph).valid);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CASE_ARM_VISIT) ==
+         1);
+#endif
+  review9_case_value(&graph, value, sizeof(value));
+  const char changing[] = "for x in a z a z; do case \"$x\" in *[z]*) "
+                          "cat p/z;; *) cat p/a;; esac; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             changing, sizeof(changing) - 1, "/tmp", &limits, NULL, 0,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/z") >= 0 &&
+         find_file_doc(&graph, "p/a") >= 0);
+  size_t seen = 0;
+  for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+    const shell_sair_operation_t *op = &graph.sair_operations[i];
+    if (op->kind != SHELL_SAIR_CASE_SELECTION)
+      continue;
+    ASSERT(i != 0);
+    const shell_sair_operation_t *selector = &graph.sair_operations[i - 1];
+    ASSERT(selector->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+           selector->value_len == 1 &&
+           selector->value[0] == (seen % 2 ? 'z' : 'a'));
+    ++seen;
+  }
+  ASSERT(seen == 4);
+  pass_count++;
+}
+
 TEST(anchored_substring_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -24095,6 +24150,7 @@ int main(int argc, char **argv) {
   RUN(dynamic_iteration_snapshot_reads_validated_once);
   RUN(case_fixed_width_nonmatch_work);
   RUN(case_anchored_nonmatch_work);
+  RUN(case_exact_dispatch_reuse_work);
   RUN(anchored_substring_work);
   RUN(fixed_width_trim_work);
   RUN(literal_replacement_search_work);

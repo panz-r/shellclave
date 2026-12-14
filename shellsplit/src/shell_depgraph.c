@@ -28362,6 +28362,11 @@ typedef struct {
   size_t replacement;
   uint8_t first_arm[SHELL_MAX_GROUPS], next_arm[SHELL_MAX_GROUPS];
   bool arms_ready;
+  struct {
+    const char *value;
+    size_t length, chosen;
+    bool ready;
+  } exact_dispatch[SHELL_MAX_GROUPS];
 } dep_case_dispatch_cache_t;
 
 typedef struct {
@@ -30060,7 +30065,29 @@ dep_sair_case_choose(dep_case_dispatch_cache_t *cache, const char *source,
                      const dep_sair_selector_t *selector, size_t *chosen) {
   const shell_test_abstract_constraint_t *c = &selector->constraint;
   const shell_test_category_values_t *v = &selector->projection;
-  if (selector->kind == SHELL_SAIR_VALUE_EXACT || c->finite || !v->domain)
+  if (selector->kind == SHELL_SAIR_VALUE_EXACT) {
+    /* Only top-level exact selectors borrow immutable graph-lifetime bytes.
+     * Projected temporary values deliberately bypass this cache. A previous
+     * success already admitted every lexical pattern of this owner. */
+    if (cache->exact_dispatch[owner].ready &&
+        cache->exact_dispatch[owner].value == selector->value &&
+        cache->exact_dispatch[owner].length == selector->length) {
+      if (!shell_source_work_charge(1))
+        return SHELL_DEP_ETRUNC;
+      *chosen = cache->exact_dispatch[owner].chosen;
+      return SHELL_DEP_OK;
+    }
+    shell_dep_error_t status = dep_sair_case_choose_one(
+        cache, source, spans, count, owner, selector, chosen);
+    if (status == SHELL_DEP_OK) {
+      cache->exact_dispatch[owner].value = selector->value;
+      cache->exact_dispatch[owner].length = selector->length;
+      cache->exact_dispatch[owner].chosen = *chosen;
+      cache->exact_dispatch[owner].ready = true;
+    }
+    return status;
+  }
+  if (c->finite || !v->domain)
     return dep_sair_case_choose_abstract(cache, source, spans, count, owner,
                                          selector, chosen);
   if (v->locale_paired) {
