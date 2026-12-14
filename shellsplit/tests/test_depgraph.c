@@ -21505,6 +21505,44 @@ TEST(auto_partition_hint_discovery) {
 #endif
   for (size_t j = 0; j < count; ++j)
     ASSERT(shell_dep_graph_validate(&cases[j].graph).valid);
+  /* Fill the hint inventory in unreachable guards. Additional hints are
+   * represented by the residual and must not cause another discovery pass. */
+  strcpy(source, "if false; then ");
+  size_t used = strlen(source);
+  for (unsigned i = 0; i < 12; ++i)
+    used += (size_t)snprintf(source + used, sizeof(source) - used,
+                             "if test \"${MODE-}\" = v%u; then :; fi; ", i);
+  strcpy(source + used, "fi; cat p/no");
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+             source, strlen(source), "/tmp", limits, NULL, 0, "MODE", 4, cases,
+             &count) == SHELL_DEP_OK &&
+         count == SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_DISCOVERY_GUARD) ==
+         5);
+#endif
+  for (size_t j = 0; j < count; ++j)
+    ASSERT(shell_dep_graph_validate(&cases[j].graph).valid &&
+           find_file_doc(&cases[j].graph, "p/no") >= 0);
+  /* One lexical case selector is shared by all its arm patterns. */
+  strcpy(source, "case \"${MODE-}\" in a) cat p/a;; b) cat p/b;; "
+                 "c) cat p/c;; *) cat p/no;; esac");
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+             source, strlen(source), "/tmp", limits, NULL, 0, "MODE", 4, cases,
+             &count) == SHELL_DEP_OK &&
+         count == 6);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_DISCOVERY_SELECTOR) == 1);
+#endif
+  for (size_t j = 0; j < count; ++j)
+    ASSERT(shell_dep_graph_validate(&cases[j].graph).valid);
   for (size_t i = 0; i < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++i)
     free(limits[i].workspace);
   free(cases);
