@@ -23118,6 +23118,37 @@ TEST(case_bounded_noncontiguous_character_lower_bound) {
   pass_count++;
 }
 
+TEST(case_arm_catchall_precedes_expensive_matching) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[140000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "case \"$KEEP\" in ?*z*|*) :;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 4 && shell_dep_graph_validate(&graph).valid);
+  /* The catch-all proves only its own arm; a possible earlier arm must
+   * still prevent an unjustified unique selection. */
+  fact.value = "\xc3\xa9";
+  fact.value_len = 2;
+  const char ambiguous[] =
+      "case \"$KEEP\" in ?) cat p/no;; ?*z*|*) cat p/yes;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             ambiguous, sizeof(ambiguous) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_EUNMODELED);
+  const char unsupported[] = "case \"$KEEP\" in [[:alpha:]]|*) :;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             unsupported, sizeof(unsupported) - 1, "/tmp", &limits, &fact, 1,
+             &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(equal_distinct_guard_spans_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -24910,7 +24941,7 @@ TEST(case_character_bounds_once) {
                         "|???"
                         "|????"
                         "|?????"
-                        "|*) :;; esac";
+                        ") :;; *) :;; esac";
   shell_dep_graph_t graph;
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   shellsplit_test_source_scan_reset();
@@ -26533,6 +26564,7 @@ int main(int argc, char **argv) {
   RUN(inert_containing_span_admission);
   RUN(opposite_ascii_anchors_share_overlap);
   RUN(case_bounded_noncontiguous_character_lower_bound);
+  RUN(case_arm_catchall_precedes_expensive_matching);
   RUN(equal_distinct_guard_spans_reuse);
   RUN(planned_argument_upgrades_without_transform_replay);
   RUN(character_census_reuses_partial_ascii_anchors);
