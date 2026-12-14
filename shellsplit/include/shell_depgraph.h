@@ -1838,7 +1838,12 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * even without entry facts, including identical total composed expressions.
  * Abstract scalar lengths are canonical decimal strings and exclude zero
  * when the scalar is known nonempty. For present scalars, constant slices
- * with nonnegative lengths retain sound character-count bounds. Zero-offset
+ * with nonnegative lengths retain sound character-count bounds. A negative
+ * endpoint is also admitted for a negative start when the endpoint
+ * magnitude does not exceed the start magnitude (out-of-range starts
+ * return empty), or for offset zero and endpoint -1 on nonempty input.
+ * Equal negative start/endpoint magnitudes produce exact empty output;
+ * otherwise a negative start yields a bounded character count. Zero-offset
  * unbounded slices, empty/shortest all-star trims and literal identity
  * replacements preserve the scalar's identity and exclusions. Nondeleting
  * literal replacements preserve nonemptiness; fixed-width literal or small

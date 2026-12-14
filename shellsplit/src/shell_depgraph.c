@@ -22055,6 +22055,23 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
                                     value, length, NULL);
 }
 
+/* For an in-range negative start the remaining character count is exactly
+ * its magnitude. For an out-of-range start Bash returns empty without
+ * applying the negative endpoint. At offset zero, a nonempty fact proves
+ * at least one character in both admitted locales. */
+static SHELL_NONNULL(1) bool dep_partial_negative_slice_total(
+    const dep_loop_parameter_t *p, bool nonempty) {
+  return p->negative_limit && ((p->negative_offset && p->limit <= p->offset) ||
+                               (!p->offset && nonempty && p->limit == 1));
+}
+
+static SHELL_NONNULL(1) bool dep_partial_empty_slice(
+    const dep_loop_parameter_t *p) {
+  return p->op == 'S' && p->bounded &&
+         (!p->limit ||
+          (p->negative_offset && p->negative_limit && p->offset == p->limit));
+}
+
 /* Project an abstract fact only if every represented concrete state yields
  * identical bytes. In particular PRESENT is not the empty string, and
  * NULLISH is not a proof of absence. Empty selections still pass through
@@ -22076,7 +22093,7 @@ static SHELL_NONNULL(1, 3, 4) bool dep_for_resolve_parameter_from_fact(
   if (((op == '+' || op == 'A') && !parameter->operand_length) ||
       (kind == SHELL_DEP_SCALAR_NULLISH &&
        (op == 'A' || (op == '-' && !parameter->operand_length))) ||
-      (present && ((op == 'S' && parameter->bounded && !parameter->limit) ||
+      (present && (dep_partial_empty_slice(parameter) ||
                    dep_for_pattern_trims_entire_value(parameter)))) {
     *value = "";
     *length = 0;
@@ -24433,6 +24450,15 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
        * the locale-dependent character count. */
       surely = maybe = states;
       constraint->decimal_nonzero = kind == SHELL_DEP_SCALAR_NONEMPTY;
+    } else if (parameter.op == 'S' && present && parameter.negative_limit &&
+               dep_partial_negative_slice_total(&parameter, nonempty)) {
+      if (dep_partial_empty_slice(&parameter))
+        return SHELL_DEP_SCALAR_EXACT;
+      /* Every admitted output may be empty; retain only a proved upper
+       * character bound for a negative start, not a byte bound. */
+      if (parameter.negative_offset)
+        constraint->middle_max_chars =
+            (uint32_t)(parameter.offset - parameter.limit);
     } else if (parameter.op == 'S' && present && !parameter.negative_limit) {
       /* Constant nonnegative lengths never produce substring errors.
        * A zero offset or a one-character negative offset retains at
