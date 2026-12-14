@@ -22948,6 +22948,74 @@ TEST(repeated_exact_transform_work) {
   pass_count++;
 }
 
+TEST(exclusion_early_difference_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char a[40000], b[40000];
+  memset(a, 'a', sizeof(a));
+  memset(b, 'b', sizeof(b));
+  shell_dep_entry_scalar_t fact = {
+      .name = "KEEP",
+      .name_len = 4,
+      .kind = SHELL_DEP_SCALAR_EXCLUDES,
+      .value = a,
+      .value_len = sizeof(a),
+      .additional_exclusion_count = 1,
+      .additional_exclusions = {{.value = b, .value_len = sizeof(b)}}};
+  const char source[] = "cat p/no; cat p/other";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 7 && shell_dep_graph_validate(&graph).valid);
+  memset(b, 'a', sizeof(b));
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) !=
+         SHELL_DEP_OK);
+  fact.value_len = fact.additional_exclusions[0].value_len = 8;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_EINPUT);
+  b[7] = 'b';
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(long_entry_identifier_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char a[20000], b[20000];
+  memset(a, 'a', sizeof(a));
+  memset(b, 'b', sizeof(b));
+  shell_dep_entry_scalar_t facts[] = {
+      {.name = a, .name_len = sizeof(a), .value = "a", .value_len = 1},
+      {.name = b, .name_len = sizeof(b), .value = "b", .value_len = 1}};
+  const char source[] = "cat p/no; cat p/other";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 2, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 7 && shell_dep_graph_validate(&graph).valid);
+  facts[1].name = a;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 2, &graph) !=
+         SHELL_DEP_OK);
+  facts[0].name = "BASH_VERSINFO";
+  facts[0].name_len = 13;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 1, &graph) !=
+         SHELL_DEP_OK);
+  facts[0].name = "IFS";
+  facts[0].name_len = 3;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 1, &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(case_character_bounds_once) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -24584,6 +24652,8 @@ int main(int argc, char **argv) {
   RUN(bounded_positive_pattern_proof_work);
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
+  RUN(exclusion_early_difference_work);
+  RUN(long_entry_identifier_work);
   RUN(case_character_bounds_once);
   RUN(case_exact_selector_memo_and_validation);
   RUN(case_pattern_and_arm_index_reuse);
