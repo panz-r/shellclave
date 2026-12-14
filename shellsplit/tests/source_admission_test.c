@@ -2049,6 +2049,55 @@ static void source_heredoc_resource_boundaries(void) {
   }
 }
 
+static bool resource_projection_byte(unsigned char byte, bool quoted,
+                                     void *context) {
+  (void)byte;
+  (void)quoted;
+  ++*(size_t *)context;
+  return true;
+}
+
+static void source_word_resource_boundaries(void) {
+  static const char *const inputs[] = {"$\\\n$", "$'a'",    "$'\\u0020'",
+                                       "<( )",   "<\\\n()", "ordinary"};
+  static const size_t expected[] = {2, 1, 1, 0, 0, 8};
+  for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+    size_t length = strlen(inputs[i]);
+    for (unsigned mode = 0; mode < 3; ++mode) {
+      bool finished = false;
+      for (size_t budget = 0; budget < 8192; ++budget) {
+        SHELL_SOURCE_INLINE_STORAGE(storage);
+        SHELL_SOURCE_OPERATION_BEGIN(storage, inputs[i], length);
+        shell_source_work_limit(budget);
+        size_t count = 0;
+        if (mode == 2) {
+          bool ok = shell_source_visit_quoted_word(
+              inputs[i], length, resource_projection_byte, &count);
+          finished = shell_source_resource_error() == SHELL_OK;
+          CHECK(ok == finished);
+          if (finished)
+            CHECK(count == expected[i]);
+        } else {
+          char output[16];
+          shell_process_status_t status =
+              mode == 0
+                  ? shell_process_measure_word_value(inputs[i], length, &count)
+                  : shell_process_write_word_value(inputs[i], length, output,
+                                                   sizeof output, &count);
+          finished = shell_source_resource_error() == SHELL_OK;
+          CHECK(status ==
+                (finished ? SHELL_PROCESS_OK : SHELL_PROCESS_EOUTPUT_LIMIT));
+          CHECK(count == (finished ? expected[i] : 0));
+        }
+        shell_source_operation_end();
+        if (finished)
+          break;
+      }
+      CHECK(finished);
+    }
+  }
+}
+
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
 static void source_lexical_resource_faults(void) {
   static const char source[] = "cat <<EOF\nx\nEOF\n";
@@ -2072,6 +2121,40 @@ static void source_lexical_resource_faults(void) {
   CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
         SHELL_TOKENIZE_OK);
   shell_commands_free(commands, count);
+
+  static const char *const words[] = {"$'a'", "$\\\n$", "<( )", "<\\\n()"};
+  for (size_t i = 0; i < sizeof words / sizeof *words; ++i) {
+    length = strlen(words[i]);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, words[i], length);
+      shell_source_work_limit(budget);
+      size_t measured;
+      shell_process_status_t measurement =
+          shell_process_measure_word_value(words[i], length, &measured);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(measurement ==
+            (finished ? SHELL_PROCESS_OK : SHELL_PROCESS_EOUTPUT_LIMIT));
+      shell_source_operation_end();
+
+      SHELL_SOURCE_OPERATION_BEGIN(storage, words[i], length);
+      shell_source_work_limit(budget);
+      shellsplit_test_alloc_fail_at(1);
+      char *decoded = NULL;
+      size_t decoded_length = 0;
+      CHECK(shell_decode_word(words[i], length, &decoded, &decoded_length) ==
+            (finished ? SHELL_PROCESS_ENOMEM : SHELL_PROCESS_EOUTPUT_LIMIT));
+      CHECK(!decoded && !decoded_length);
+      CHECK(shellsplit_test_alloc_count() == (finished ? 1u : 0u));
+      CHECK(shell_source_operation_active());
+      shell_source_operation_end();
+      shellsplit_test_alloc_reset();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
 }
 #endif
 
@@ -8596,6 +8679,7 @@ static int run_source(int argc, char **argv) {
   case_work_limit();
   source_conditional_resource_boundaries();
   source_heredoc_resource_boundaries();
+  source_word_resource_boundaries();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
   source_lexical_resource_faults();
 #endif

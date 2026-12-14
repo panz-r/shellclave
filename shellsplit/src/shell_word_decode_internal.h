@@ -35,6 +35,9 @@ decoded_word_emit(decoded_word_sink_t *sink, unsigned char value) {
 
 static inline bool ansi_decode_emit(unsigned char byte, void *context) {
   decoded_word_sink_t *sink = context;
+  sink->error = shell_process_resource_status(shell_source_resource_error());
+  if (sink->error != SHELL_PROCESS_OK)
+    return false;
   sink->error = decoded_word_emit(sink, byte);
   return sink->error == SHELL_PROCESS_OK && !sink->stopped;
 }
@@ -104,9 +107,9 @@ static inline SHELL_NONNULL(1, 5) bool shell_word_dynamic_region(
 }
 
 static inline SHELL_NONNULL(1, 3) shell_process_status_t
-    decode_shell_word(const char *text, size_t length,
-                      decoded_word_sink_t *sink,
-                      shell_source_ansi_mode_t mode) {
+    decode_shell_word_body(const char *text, size_t length,
+                           decoded_word_sink_t *sink,
+                           shell_source_ansi_mode_t mode) {
   char quote = 0;
   for (size_t i = 0; i < length;) {
     SHELL_SOURCE_WORD_SCAN(1);
@@ -123,6 +126,8 @@ static inline SHELL_NONNULL(1, 3) shell_process_status_t
      * ANSI-C quote or another expansion. Remove intervening continuations. */
     if (quote != '\'' && c == '$' &&
         shell_source_skip_pid_parameter(text, length, i, &after)) {
+      if (shell_source_resource_error() != SHELL_OK)
+        return SHELL_PROCESS_EOUTPUT_LIMIT;
       for (unsigned dollar = 0; dollar < 2; ++dollar) {
         shell_process_status_t status = decoded_word_emit(sink, '$');
         if (status != SHELL_PROCESS_OK)
@@ -180,6 +185,20 @@ static inline SHELL_NONNULL(1, 3) shell_process_status_t
    * has no value. A visitor stop returned above is not this end of word. A
    * final unquoted backslash is a literal byte, as in Bash. */
   return quote == 0 ? SHELL_PROCESS_OK : SHELL_PROCESS_EPARSE;
+}
+
+/* Every successful exit, including an elided final fragment, a completed
+ * ANSI-C quote or a requested visitor stop, must be resource-complete.
+ * Internal measure/fill callers must not allocate from a failed measurement. */
+static inline SHELL_NONNULL(1, 3) shell_process_status_t
+    decode_shell_word(const char *text, size_t length,
+                      decoded_word_sink_t *sink,
+                      shell_source_ansi_mode_t mode) {
+  shell_process_status_t status =
+      decode_shell_word_body(text, length, sink, mode);
+  shell_process_status_t resource =
+      shell_process_resource_status(shell_source_resource_error());
+  return resource == SHELL_PROCESS_OK ? status : resource;
 }
 
 #endif

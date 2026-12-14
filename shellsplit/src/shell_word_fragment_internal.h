@@ -489,7 +489,8 @@ static inline SHELL_NONNULL(2) bool shell_source_visit_ansi_quoted_byte(
     unsigned char byte, void *context) {
   shell_source_quoted_visitor_t *visit =
       (shell_source_quoted_visitor_t *)context;
-  return visit->visitor(byte, true, visit->context);
+  return shell_source_resource_error() == SHELL_OK &&
+         visit->visitor(byte, true, visit->context);
 }
 
 /* Visit a complete word's literal projection without allocating: remove quotes,
@@ -525,7 +526,8 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_visit_quoted_word(
     }
     if (quote != '\'' && c == '$' &&
         shell_source_skip_pid_parameter(word, word_length, position, &after)) {
-      if (!visitor('$', quote != 0, context) ||
+      if (shell_source_resource_error() != SHELL_OK ||
+          !visitor('$', quote != 0, context) ||
           !visitor('$', quote != 0, context))
         return false;
       position = after;
@@ -549,7 +551,7 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_visit_quoted_word(
         !visitor(byte, protected_byte, context))
       return false;
   }
-  return quote == '\0';
+  return quote == '\0' && shell_source_resource_error() == SHELL_OK;
 }
 
 typedef struct {
