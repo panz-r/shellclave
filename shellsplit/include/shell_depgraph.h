@@ -1617,6 +1617,8 @@ typedef struct {
  * non-ASCII values. Character-sensitive atoms (question marks and negated
  * sets) also admit known one-byte character boundaries, fixed-width trims
  * contained in an ASCII anchor, or a proved impossible match width.
+ * A shortest prefix trim can omit its trailing stars, and a shortest suffix
+ * trim its leading stars, before establishing the core matching boundary.
  * Literal replacement admits first, all, prefix and suffix
  * matches against a known value using ASCII patterns. The nonempty pattern
  * has at most 64 bytes. Replacement text may be empty. A composed word can
