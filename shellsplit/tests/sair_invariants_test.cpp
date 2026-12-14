@@ -4868,6 +4868,243 @@ bool inert_fields_and_skipped_case_patterns(arena &workspace) {
   return true;
 }
 
+/* Round seven: logical identity, unreachable evaluations and literal data
+ * must agree at construction and independent journal validation. */
+bool continued_abstract_names_and_literal_transforms(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  const shell_dep_entry_scalar_t empty = {"x", "", 1, 0, SHELL_DEP_SCALAR_EXACT,
+                                          0,   {}};
+  const shell_dep_entry_scalar_t absent = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t a = {"x", "a", 1, 1, SHELL_DEP_SCALAR_EXACT,
+                                      0,   {}};
+  const shell_dep_entry_scalar_t amp = {"x", "&b", 1, 2, SHELL_DEP_SCALAR_EXACT,
+                                        0,   {}};
+  const shell_dep_entry_scalar_t semicolon = {
+      "x", ";a", 1, 2, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t bracket = {
+      "x", "]a", 1, 2, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t star = {
+      "x", "*a", 1, 2, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t question = {
+      "x", "a?", 1, 2, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t multiline = {
+      "x", "a\nbc", 1, 4, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t present = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  const shell_dep_entry_scalar_t nonempty = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const shell_dep_entry_scalar_t excludes = {
+      "x", "a", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  const shell_dep_entry_scalar_t no_star = {
+      "x", "*", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  const shell_dep_entry_scalar_t no_wildcards = {
+      "x", "*", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 1, {{"?", 1}}};
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *entry = nullptr) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, entry,
+        entry ? 1 : 0, &graph);
+  };
+  struct fixture {
+    const char *source;
+    const shell_dep_entry_scalar_t *entry;
+    const char *path;
+  };
+  const fixture positives[] = {
+      // A continued spelling borrows the known logical name, never a
+      // temporary decoded buffer or a made-up value for an omitted fact.
+      {"if test -n \"${x\\\n}\"; then cat p/yes; else cat p/no; fi", &nonempty,
+       "p/yes"},
+      {"case \"${x\\\n}\" in *) cat p/yes;; esac", &present, "p/yes"},
+      {"if test \"${x\\\n}\" = \"$x\"; then cat p/yes; else cat p/no; fi",
+       &present, "p/yes"},
+      {"case \"${x\\\n:+a}\" in ''|a) cat p/yes;; esac", &present, "p/yes"},
+      {"if test \"${x\\\n}\" != a; then cat p/yes; else cat p/no; fi",
+       &excludes, "p/yes"},
+      // Selection operands are literal bytes, including newlines and high
+      // bytes. A category proof must cover all feasible initial states.
+      {"case \"${x:-\xc3\xa5}\" in \xc3\xa5) cat p/yes;; *) cat p/no;; esac",
+       &empty, "p/yes"},
+      {"case ${x:+\xc3\xa5} in ''|\xc3\xa5) cat p/yes;; esac", nullptr,
+       "p/yes"},
+      {"case ${x:+a\nb} in ''|$'a\\nb') cat p/yes;; esac", nullptr, "p/yes"},
+      {"case \"${x:-a\nb}\" in $'a\\nb') cat p/yes;; *) cat p/no;; esac",
+       &absent, "p/yes"},
+      {"if test \"${x:-a\nb}\" = $'a\\nb'; then cat p/yes; else cat p/no; fi",
+       &empty, "p/yes"},
+      {"for y in ${x:-p/\xc3\xa9}; do cat \"$y\"; done", &empty, "p/\xc3\xa9"},
+      {"case \"${x:-\xff}\" in $'\\xff') cat p/yes;; *) cat p/no;; esac",
+       &empty, "p/yes"},
+      // Replacement data has different semantics from its ASCII matching
+      // pattern; ampersand in replacement text remains excluded.
+      {"case \"${x/a/;|<>}\" in ';|<>') cat p/yes;; *) cat p/no;; esac", &a,
+       "p/yes"},
+      {"case \"${x/a/\xc3\xa5}\" in \xc3\xa5) cat p/yes;; *) cat p/no;; esac",
+       &a, "p/yes"},
+      {"case \"${x/a/a\nb}\" in $'a\\nb') cat p/yes;; *) cat p/no;; esac", &a,
+       "p/yes"},
+      {"if test \"${x/a/\xc3\xa5}\" = \xc3\xa5; then cat p/yes; else cat p/no; "
+       "fi",
+       &a, "p/yes"},
+      {"for y in ${x/a/p/\xc3\xa9;}; do cat \"$y\"; done", &a, "p/\xc3\xa9;"},
+      // Ordinary ASCII pattern punctuation is literal, including & and ].
+      {"case \"${x/&/a}\" in ab) cat p/yes;; *) cat p/no;; esac", &amp,
+       "p/yes"},
+      {"case \"${x#;}\" in a) cat p/yes;; *) cat p/no;; esac", &semicolon,
+       "p/yes"},
+      {"case \"${x#]}\" in a) cat p/yes;; *) cat p/no;; esac", &bracket,
+       "p/yes"},
+      {"case \"${x/]/b}\" in ba) cat p/yes;; *) cat p/no;; esac", &bracket,
+       "p/yes"},
+      {"case \"${x#a\nb}\" in c) cat p/yes;; *) cat p/no;; esac", &multiline,
+       "p/yes"},
+      // An active star and a literal star inside an explicit set are not
+      // interchangeable. Longest fixed-width trims retain finite inverses.
+      {"case \"${x#[*?]}\" in a) cat p/yes;; *) cat p/no;; esac", &star,
+       "p/yes"},
+      {"case \"${x%%[*?]}\" in a) cat p/yes;; *) cat p/no;; esac", &question,
+       "p/yes"},
+      {"if test -n \"${x##[*]}\"; then cat p/yes; else cat p/no; fi", &no_star,
+       "p/yes"},
+      {"if test -n \"${x%%[*?]}\"; then cat p/yes; else cat p/no; fi",
+       &no_wildcards, "p/yes"},
+      // Neither a skipped error operator nor a skipped constant arithmetic
+      // fragment evaluates, and no skipped scalar read is published.
+      {"case ${x-} in *|\"${y:?required}\") cat p/yes;; esac", nullptr,
+       "p/yes"},
+      {"case ${x-} in *) ;& \"${y:(1?2:0)}\") cat p/yes;; esac", nullptr,
+       "p/yes"},
+      {"case ${x-} in *|\"$((1+2))\") cat p/yes;; esac", nullptr, "p/yes"},
+      {"case ${x-} in *) ;& \"$((0?1/0:2))\") cat p/yes;; esac", nullptr,
+       "p/yes"},
+      // ANSI-C syntax itself protects its literal contribution, but does
+      // not protect an adjacent unquoted unknown parameter contribution.
+      {"if test -n $'p/'\"${x-}\"; then cat p/yes; else cat p/no; fi", nullptr,
+       "p/yes"},
+      {"if test -n \"${x-}\"$'p/'; then cat p/yes; else cat p/no; fi", nullptr,
+       "p/yes"},
+      {"if test -n $' \\t'\"${x-}\"; then cat p/yes; else cat p/no; fi",
+       nullptr, "p/yes"},
+  };
+  for (const auto &f : positives) {
+    const std::string source = f.source;
+    std::vector<std::string> paths;
+    if (parse(source, f.entry) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, paths) ||
+        paths != std::vector<std::string>{std::string("/workspace/") + f.path})
+      return fail("round seven positive SAIR extension", source);
+    unsigned continued_reads = 0;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind != SHELL_SAIR_SCALAR_READ)
+        continue;
+      const std::string name(op.value, op.value_len);
+      if (source.find("case ${x-} in") == 0 && name == "y")
+        return fail("skipped transform reported a scalar read", source);
+      if (source.substr(op.source_offset, op.source_length).find("\\\n") !=
+          std::string::npos) {
+        if (name != "x")
+          return fail("continued scalar read has a physical name", source);
+        ++continued_reads;
+      }
+    }
+    if (source.find("${x\\\n") != std::string::npos) {
+      const unsigned expected_reads =
+          source.find(" = \"$x\"") == std::string::npos ? 1 : 2;
+      if (continued_reads != expected_reads)
+        return fail("continued scalar read census", source);
+    }
+  }
+  const fixture negatives[] = {
+      {"if test -n \"${x\\\n}\"; then cat p/yes; else cat p/no; fi", nullptr,
+       nullptr},
+      {"if test -n \"${x\\\n}\"; then cat p/yes; else cat p/no; fi", &present,
+       nullptr},
+      {"if test \"${x\\\n}\" = \"$y\"; then cat p/yes; else cat p/no; fi",
+       &present, nullptr},
+      {"case ${x:+\xc3\xa5} in \xc3\xa5) cat p/yes;; *) cat p/no;; esac",
+       nullptr, nullptr},
+      {"for y in ${x:-p/a\nb}; do :; done", &empty, nullptr},
+      {"for y in ${x/a/a\nb}; do :; done", &a, nullptr},
+      {"case \"${x/a/&}\" in *) :;; esac", &a, nullptr},
+      {"case \"${x/a/a&b}\" in *) :;; esac", &a, nullptr},
+      {"case \"${x#[a-z]}\" in *) :;; esac", &a, nullptr},
+      {"if test -n \"${x##[?]}\"; then cat p/yes; else cat p/no; fi", &no_star,
+       nullptr},
+      {"case \"${x:?\xc3\xa5}\" in *) :;; esac", nullptr, nullptr},
+      {"case ${x-} in \"${y:?required}\"|*) :;; esac", nullptr, nullptr},
+      {"case ${x-} in \"$((1+2))\") :;; *) :;; esac", nullptr, nullptr},
+      {"case ${x-} in *) :;;& \"${y:?required}\") :;; esac", nullptr, nullptr},
+      {"case ${x-} in *|\"${y:=a}\") :;; esac", nullptr, nullptr},
+      {"case ${x-} in *|\"$((y+1))\") :;; esac", nullptr, nullptr},
+      {"case ${x-} in *|\"$((y=1))\") :;; esac", nullptr, nullptr},
+      {"case ${x-} in *|\"$((1/0))\") :;; esac", nullptr, nullptr},
+      {"case ${x-} in *|\"$(cat p/no)\") :;; esac", nullptr, nullptr},
+      {"if test -n $''\"${x-}\"; then cat p/yes; else cat p/no; fi", nullptr,
+       nullptr},
+      {"if test -n $'p/'${x-}; then cat p/yes; else cat p/no; fi", nullptr,
+       nullptr},
+      {"if test -n \"${x-}\"$'!'; then cat p/yes; else cat p/no; fi", nullptr,
+       nullptr},
+  };
+  for (const auto &f : negatives) {
+    const std::string source = f.source;
+    if (parse(source, f.entry) == SHELL_DEP_OK || graph.node_count ||
+        graph.edge_count || graph.sair_operation_count ||
+        graph.scalar_assignment_count || graph.entry_scalar_count)
+      return fail("round seven unsafe specialization", source);
+  }
+  // Refine a genuinely omitted environment fact to each representative
+  // category. The proof and its dependency observations must persist.
+  const std::string invariant =
+      "case ${x:+a\nb} in ''|$'a\\nb') cat p/yes;; esac";
+  for (const auto *fact :
+       {static_cast<const shell_dep_entry_scalar_t *>(nullptr), &absent, &empty,
+        &a, &present, &nonempty}) {
+    std::vector<std::string> paths;
+    if (parse(invariant, fact) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, paths) ||
+        paths != std::vector<std::string>{"/workspace/p/yes"})
+      return fail("multiline alternate refinement", invariant);
+  }
+  // Weaken the abstract fact while retaining the external graph's proof.
+  std::string mutation =
+      "if test -n \"${x\\\n}\"; then cat p/yes; else cat p/no; fi";
+  if (parse(mutation, &nonempty) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("continued proof mutation fixture", mutation);
+  graph.entry_scalars = &present;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("continued proof accepted with weakened fact", mutation);
+  // A finite inverse for literal [*] cannot prove nonemptiness after the
+  // pattern changes to [?] with the same source and journal framing.
+  mutation = "if test -n \"${x##[*]}\"; then cat p/yes; else cat p/no; fi";
+  if (parse(mutation, &no_star) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("literal set mutation fixture", mutation);
+  mutation[mutation.find("[*]") + 1] = '?';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("different literal set accepted with old exclusion", mutation);
+  // A skipped transformation is not necessarily safe to evaluate; turn
+  // the earlier arm's terminator into a retest without moving offsets.
+  mutation =
+      "case ${x-} in *) cat p/yes ;;  \"${y:?required}\") cat p/no;; esac";
+  if (parse(mutation) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("skipped transform mutation fixture", mutation);
+  mutation[mutation.find(";;  ") + 2] = '&';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("reached error operator accepted after retest mutation",
+                mutation);
+  return true;
+}
+
 /* Round eight: prove newly admitted patterns and transformations without
  * consulting the host environment or pretending an omitted fact is unset. */
 bool empty_patterns_and_constant_case_patterns(arena &workspace) {
@@ -10922,6 +11159,7 @@ int main() {
       !scalar_transform_and_transfer_extensions(workspace) ||
       !guarded_retests_and_entry_word_extensions(workspace) ||
       !inert_fields_and_skipped_case_patterns(workspace) ||
+      !continued_abstract_names_and_literal_transforms(workspace) ||
       !empty_patterns_and_constant_case_patterns(workspace) ||
       !snapshot_expansion_context(workspace) ||
       !unknown_compositions_and_repeated_guards(workspace) ||
