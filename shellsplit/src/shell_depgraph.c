@@ -30629,13 +30629,15 @@ size_t shell_analysis_loop_start(const char *source, size_t length) {
              : length;
 }
 
+/* Only partition refinement passes prechecked entry facts: its boundary
+ * established unique names and valid values, and refinement preserves them. */
 static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t *limits, const shell_parse_result_t *fast,
     shell_dep_graph_t *out, const shell_dep_word_resolver_t *resolver,
     uint8_t *unresolved_paths, shell_analysis_ir_t *ir, bool entry_mode,
     const shell_dep_entry_scalar_t *entry, size_t entry_count,
-    bool allow_abstract) {
+    bool allow_abstract, bool entry_prechecked) {
   out->scalar_assignments = NULL;
   out->scalar_assignment_count = 0;
   out->entry_scalars = NULL;
@@ -30663,7 +30665,8 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
     return SHELL_DEP_EINPUT;
   }
   shell_source_operation_begin(cmd, cmd_len);
-  if (entry_mode && !dep_entry_scalars_valid(entry, entry_count, true)) {
+  if (entry_mode && !entry_prechecked &&
+      !dep_entry_scalars_valid(entry, entry_count, true)) {
     out->node_count = out->edge_count = 0;
     out->cwd_buf.len = 0;
     bool exhausted = shell_source_work_exhausted();
@@ -30758,7 +30761,7 @@ shell_dep_error_t shell_dep_graph_parse(const char *cmd, size_t cmd_len,
                                         const shell_dep_limits_t *limits,
                                         shell_dep_graph_t *out) {
   return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, NULL, out,
-                              NULL, NULL, NULL, false, NULL, 0, false);
+                              NULL, NULL, NULL, false, NULL, 0, false, false);
 }
 
 shell_dep_error_t shell_dep_graph_parse_entry_ir(
@@ -30766,7 +30769,8 @@ shell_dep_error_t shell_dep_graph_parse_entry_ir(
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
     size_t entry_count, shell_dep_graph_t *out, shell_analysis_ir_t *ir) {
   return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, NULL, out,
-                              NULL, NULL, ir, true, entry, entry_count, false);
+                              NULL, NULL, ir, true, entry, entry_count, false,
+                              false);
 }
 
 shell_dep_error_t shell_dep_graph_parse_abstract_entry_ir(
@@ -30774,7 +30778,8 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_ir(
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
     size_t entry_count, shell_dep_graph_t *out, shell_analysis_ir_t *ir) {
   return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, NULL, out,
-                              NULL, NULL, ir, true, entry, entry_count, true);
+                              NULL, NULL, ir, true, entry, entry_count, true,
+                              false);
 }
 
 shell_dep_error_t shell_dep_graph_parse_with_abstract_predicates(
@@ -30804,7 +30809,7 @@ static SHELL_NONNULL(1, 7, 8) shell_dep_error_t dep_entry_or_source(
   shell_source_operation_begin(cmd, cmd_len);
   shell_dep_error_t status = dep_graph_parse_root(
       cmd, cmd_len, initial_cwd, limits, NULL, out, NULL, NULL, NULL, true,
-      entry, entry_count, allow_abstract);
+      entry, entry_count, allow_abstract, false);
   if (status == SHELL_DEP_OK) {
     *analysis = out->status & (SHELL_DEP_STATUS_ABSTRACT_ARGV |
                                SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE)
@@ -31717,7 +31722,7 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
       }
     status = dep_graph_parse_root(cmd, cmd_len, initial_cwd, &case_limits, NULL,
                                   &item->graph, NULL, NULL, NULL, true,
-                                  item->facts, count, allow_abstract);
+                                  item->facts, count, allow_abstract, true);
     if (status != SHELL_DEP_OK)
       goto finish;
   }
@@ -31853,7 +31858,7 @@ shell_dep_error_t shell_dep_graph_parse_with_fast(
     const shell_dep_limits_t *limits, const shell_parse_result_t *fast,
     shell_dep_graph_t *out) {
   return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, fast, out,
-                              NULL, NULL, NULL, false, NULL, 0, false);
+                              NULL, NULL, NULL, false, NULL, 0, false, false);
 }
 
 /* --- GRAPH UTILITIES --- */
@@ -31901,7 +31906,7 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
   shell_dep_word_resolver_t resolver = {shell_expand_resolve, &cache};
   shell_dep_error_t status = dep_graph_parse_root(
       cmd, cmd_len, initial_cwd, &graph_limits, NULL, out, &resolver,
-      unresolved_paths, NULL, false, NULL, 0, false);
+      unresolved_paths, NULL, false, NULL, 0, false, false);
   if (cache.error != SHELL_DEP_OK &&
       !(cache.error == SHELL_DEP_ETRUNC && status == SHELL_DEP_ETRUNC &&
         (out->status & SHELL_DEP_STATUS_WORK_LIMIT)))
@@ -31916,7 +31921,7 @@ shell_dep_error_t shell_dep_graph_parse_with_fast_resolver(
     uint8_t *unresolved_paths, shell_analysis_ir_t *ir) {
   return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, fast, out,
                               resolver, unresolved_paths, ir, false, NULL, 0,
-                              false);
+                              false, false);
 }
 
 static SHELL_NONNULL(1, 2) void dep_dump_escaped_span(FILE *fp,

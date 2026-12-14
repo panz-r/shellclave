@@ -21659,6 +21659,10 @@ TEST(partition_shared_preparation) {
              &count) == SHELL_DEP_OK);
   ASSERT(count == 9);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_ENTRY_FACT_VALIDATION) == 32);
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_ENTRY_NAME_LOOKUP) <= 32 * 6);
   ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_DISCOVERY_SPANS) ==
          1);
   ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_DISCOVERY_GUARD) ==
