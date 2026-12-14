@@ -3107,6 +3107,65 @@ static bool truncated_stage_resumed_background(void) {
   return ok;
 }
 
+/* The flattened outgoing connector on a compound's last record is not a
+ * local background operator on the simple stage that owns that record. */
+static bool truncated_compound_background_projection(void) {
+  static const struct {
+    const char *source;
+    bool first_background;
+    bool group_background;
+  } cases[] = {
+      {"{ a <<<x b; } &", false, true},
+      {"(a <<<x b) &", false, true},
+      {"if c; then a <<<x b; fi &", false, true},
+      {"case x in x) a <<<x b;; esac &", false, true},
+      {"{ a <<E b; } &\nx\nE\n", false, true},
+      {"{ a <<<x b; } <<<q &", false, true},
+      {"{ a <<<x b; } >f &", false, true},
+      {"a <<<x b &", true, false},
+      {"{ a <<<x b & } &", true, true},
+      {"{ a <<<x $(b &); } &", true, true},
+      {"{ a <<E b; } &\n$(c &)\nE\n", true, true},
+  };
+  for (size_t j = 0; j < sizeof(cases) / sizeof(*cases); ++j) {
+    const char *source = cases[j].source;
+    size_t len = strlen(source);
+    for (unsigned strict = 0; strict <= 1; ++strict) {
+      shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+      limits.strict_mode = strict;
+      shell_parse_result_t complete, prefix;
+      CHECK(shell_parse_fast(source, len, &limits, &complete) == SHELL_OK);
+      CHECK(complete.count >= 3);
+      CHECK(((complete.cmds[0].features & SHELL_FEAT_BACKGROUND) != 0) ==
+            cases[j].first_background);
+      CHECK(complete.cmds[complete.count - 1].features & SHELL_FEAT_BACKGROUND);
+      if (cases[j].group_background) {
+        CHECK(complete.group_count == 1);
+        CHECK(complete.groups[0].features & SHELL_FEAT_BACKGROUND);
+      }
+      for (uint32_t cap = 1; cap < complete.count; ++cap) {
+        limits.max_subcommands = cap;
+        CHECK(shell_parse_fast(source, len, &limits, &prefix) == SHELL_ETRUNC);
+        CHECK(prefix.count == cap);
+        for (uint32_t k = 0; k < cap; ++k) {
+          const shell_range_t *a = &complete.cmds[k], *b = &prefix.cmds[k];
+          CHECK(a->start == b->start && a->len == b->len &&
+                a->type == b->type && a->kind == b->kind &&
+                a->features == b->features && a->modifiers == b->modifiers &&
+                a->pipeline_negation_count == b->pipeline_negation_count &&
+                a->pipeline_time_mode == b->pipeline_time_mode &&
+                a->pipeline_time_direct == b->pipeline_time_direct &&
+                a->pipe_input_mode == b->pipe_input_mode &&
+                a->group_depth == b->group_depth &&
+                a->group_kinds == b->group_kinds && a->role == b->role &&
+                a->arm == b->arm);
+        }
+      }
+    }
+  }
+  return true;
+}
+
 static bool truncated_complete_groups_only(void) {
   static const char *const sources[] = {"echo a; { :; :; }", "{ { :; }; :; }",
                                         "{ :; }; { :; :; }"};
@@ -17784,6 +17843,8 @@ int main(void) {
        truncated_stage_redirect_background},
       {"truncated stage resumed background",
        truncated_stage_resumed_background},
+      {"truncated compound background projection",
+       truncated_compound_background_projection},
       {"truncated complete groups only", truncated_complete_groups_only},
       {"truncated complete case clauses only",
        truncated_complete_case_clauses_only},

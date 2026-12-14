@@ -1681,9 +1681,10 @@ static SHELL_NONNULL(1) uint32_t
 /* Complete metadata that depends on the full set of recorded ranges. This is
  * also used on truncation so retained ranges have the same metadata as they
  * would in an otherwise identical complete parse. */
-static SHELL_NONNULL(1, 3, 4) void normalize_result_metadata(
+static SHELL_NONNULL(1, 3, 4, 6) void normalize_result_metadata(
     const char *cmd, size_t cmd_len, shell_parse_result_t *result,
-    const shell_heredoc_body_span_t *bodies, uint32_t body_count) {
+    const shell_heredoc_body_span_t *bodies, uint32_t body_count,
+    const bool *compound_background) {
   shell_execution_map_t execution;
   shell_execution_map_build(cmd, cmd_len, result, &execution);
   merge_heredoc_features(result, bodies, body_count);
@@ -1817,6 +1818,14 @@ static SHELL_NONNULL(1, 3, 4) void normalize_result_metadata(
         result->cmds[member].features |= SHELL_FEAT_BACKGROUND;
     }
   }
+  /* The flattened view carries the compound's outgoing `&` on its final
+   * record. This is not a feature of that record's own simple stage. Add
+   * the projection only after merging command-local document fragments;
+   * otherwise an outer connector leaks backward to earlier body fragments
+   * and the same retained range changes when the capacity is increased. */
+  for (uint32_t i = 0; i < result->count; ++i)
+    if (compound_background[i])
+      result->cmds[i].features |= SHELL_FEAT_BACKGROUND;
 }
 
 /* A flattened range that begins a compound can represent that compound as an
@@ -2286,6 +2295,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
   char quote_char = 0;
   uint32_t last_closed_group_end = UINT32_MAX;
   uint32_t last_closed_group_first_command = 0;
+  bool compound_background[SHELL_MAX_SUBCOMMANDS] = {false};
   uint32_t function_paren_close = UINT32_MAX;
   uint32_t heredoc_prefix_start = UINT32_MAX;
   int paren_depth = 0;              // Track all non-arithmetic parentheses
@@ -3574,9 +3584,12 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
       if (c == '&' && !logical_and) {
         if (subcmd_start < pos)
           RECORD_SUBCMD(subcmd_start, pos, current_type);
-        if (subcmd_idx > 0 && (last_closed_group_end == UINT32_MAX ||
-                               subcmd_idx > last_closed_group_first_command))
-          result->cmds[subcmd_idx - 1].features |= SHELL_FEAT_BACKGROUND;
+        if (subcmd_idx > 0) {
+          if (last_closed_group_end == UINT32_MAX)
+            result->cmds[subcmd_idx - 1].features |= SHELL_FEAT_BACKGROUND;
+          else if (subcmd_idx > last_closed_group_first_command)
+            compound_background[subcmd_idx - 1] = true;
+        }
         pos++;
         subcmd_start = pos;
         current_type = SHELL_TYPE_BACKGROUND;
@@ -3968,7 +3981,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         return SHELL_EPARSE;
       }
       normalize_result_metadata(cmd, cmd_len, result, heredoc_bodies,
-                                heredoc_body_count);
+                                heredoc_body_count, compound_background);
       discard_open_group_suffix(result);
       result->status = SHELL_STATUS_OK;
       return SHELL_OK;
@@ -4038,7 +4051,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
     return SHELL_EPARSE;
   }
   normalize_result_metadata(cmd, cmd_len, result, heredoc_bodies,
-                            heredoc_body_count);
+                            heredoc_body_count, compound_background);
   discard_open_group_suffix(result);
   result->status = SHELL_STATUS_OK;
   return SHELL_OK;
@@ -4051,7 +4064,7 @@ truncated:
     return SHELL_EPARSE;
   }
   normalize_result_metadata(cmd, cmd_len, result, heredoc_bodies,
-                            heredoc_body_count);
+                            heredoc_body_count, compound_background);
   discard_open_group_suffix(result);
   result->status = SHELL_STATUS_TRUNCATED;
   return SHELL_ETRUNC;
