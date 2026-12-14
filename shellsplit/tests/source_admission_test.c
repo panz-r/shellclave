@@ -4828,6 +4828,65 @@ static void source_parameter_span_cutoffs(void) {
   }
 }
 
+/* The lexer establishes arithmetic framing once. A later delimiter-trivia
+ * walk may still run out of work: no pointer or length can be derived from
+ * the refusal sentinel. Exercise both ends and incomplete command tokens. */
+static void source_arithmetic_span_cutoffs(void) {
+  static const struct {
+    const char *source;
+    size_t start, length;
+    bool complete, expansion;
+  } cases[] = {{"$\\\n\\\n((1+2))", 7, 3, true, true},
+               {"$((1+2)\\\n\\\n)", 3, 3, true, true},
+               {"(\\\n\\\n(1+2))", 6, 3, true, false},
+               {"(\\\n\\\n(1+2", 6, 3, false, false}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, length, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.length == length &&
+          token.type == (cases[i].expansion ? SHELL_TOKEN_ARITHMETIC
+                                            : SHELL_TOKEN_ARITHMETIC_COMMAND));
+    CHECK(cases[i].complete == !state.in_arithmetic);
+    bool refused = false, succeeded = false;
+    for (size_t budget = 0; budget < 64; ++budget) {
+      const char *content = NULL;
+      size_t content_length = SIZE_MAX;
+      shell_source_work_begin(length);
+      shell_source_work_limit(budget);
+      shell_tokenizer_arithmetic_content(&token, cases[i].complete, &content,
+                                         &content_length);
+      if (shell_source_work_exhausted()) {
+        CHECK(content == token.start && !content_length);
+        refused = true;
+      } else {
+        CHECK(content == source + cases[i].start &&
+              content_length == cases[i].length);
+        succeeded = true;
+      }
+      shell_source_work_end();
+      if (cases[i].expansion) {
+        size_t start, n, after;
+        shell_source_work_begin(length);
+        shell_source_work_limit(budget);
+        bool ok = shell_source_arithmetic_content(source, length, 0, &start, &n,
+                                                  &after);
+        if (shell_source_work_exhausted()) {
+          CHECK(!ok && !start && !n);
+        } else {
+          CHECK(ok && start == cases[i].start && n == cases[i].length &&
+                after == length);
+        }
+        shell_source_work_end();
+      }
+    }
+    CHECK(refused && succeeded);
+  }
+}
+
 static size_t case_matching_work(size_t length, size_t alternatives) {
   char source[8192];
   char *cursor = source;
@@ -11769,6 +11828,7 @@ static int run_source(int argc, char **argv) {
   source_late_lexical_probe_cutoffs();
   source_resumed_ansi_escape_cutoff();
   source_parameter_span_cutoffs();
+  source_arithmetic_span_cutoffs();
   size_t case_work = case_matching_work(512, 64);
   CHECK(case_work && case_matching_work(2048, 256) < 6 * case_work);
   size_t mixed_work = mixed_case_join_work(6);

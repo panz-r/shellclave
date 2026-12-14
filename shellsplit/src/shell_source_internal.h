@@ -7785,8 +7785,10 @@ shell_source_arithmetic_content(const char *input, size_t length,
    * continuations to locate the physical first logical `)`. */
   size_t before_second =
       shell_source_skip_inline_continuations_backward(input, *after - 1);
-  if (before_second == 0)
+  if (shell_source_resource_error() != SHELL_OK || before_second == 0) {
+    *after = 0;
     return false;
+  }
   size_t first_close = before_second - 1;
   if (first_close < open + 1)
     return false;
