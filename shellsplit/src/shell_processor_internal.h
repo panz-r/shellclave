@@ -23,7 +23,10 @@ typedef struct {
  * those cases instead. visitor and context are required and live throughout.
  * Nonlexical callers supply complete, preframed operand words; only the
  * received-draft boundary diagnoses unfinished words here.
- * found distinguishes a redirect from ordinary following source. */
+ * found distinguishes a redirect from ordinary following source. A resource
+ * failure stops further callbacks and is returned in the processor status
+ * domain. Earlier callbacks may already have run; discard their results if
+ * the complete visit fails. */
 typedef shell_process_status_t (*shell_redirect_visitor_t)(
     void *context, const shell_group_io_op_t *op,
     const shell_redirect_word_t *word);

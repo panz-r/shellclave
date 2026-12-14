@@ -1700,14 +1700,24 @@ static bool parse_group_fd_parameter(const char *input, uint32_t start,
   return true;
 }
 
+/* A completed processor phase must not hide an operation resource failure. */
+static shell_process_status_t
+process_complete_status(shell_process_status_t status) {
+  shell_process_status_t resource =
+      shell_process_resource_status(shell_source_resource_error());
+  return status == SHELL_PROCESS_ENOMEM || resource == SHELL_PROCESS_OK
+             ? status
+             : resource;
+}
+
 /* Scan a redirect list without accepting executable words. Adjacent
  * redirections are legal, and every returned operation retains its own source
  * span rather than collapsing the list into flags. */
-shell_process_status_t
-shell_process_visit_redirects(const char *input, uint32_t start, uint32_t end,
-                              uint16_t group_index, bool lexical,
-                              shell_redirect_visitor_t visitor, void *context,
-                              bool *found) {
+static SHELL_NONNULL(1, 6, 7, 8) shell_process_status_t
+    visit_redirects(const char *input, uint32_t start, uint32_t end,
+                    uint16_t group_index, bool lexical,
+                    shell_redirect_visitor_t visitor, void *context,
+                    bool *found) {
   uint32_t position =
       (uint32_t)shell_source_skip_inline_continuations(input, end, start);
   *found = false;
@@ -1882,13 +1892,16 @@ shell_process_visit_redirects(const char *input, uint32_t start, uint32_t end,
                                : SHELL_GROUP_IO_DUP_FD;
     }
     word.remaining_operations = combined ? 2 : 1;
-    shell_process_status_t status = visitor(context, &op, &word);
+    shell_process_status_t status = process_complete_status(SHELL_PROCESS_OK);
+    if (status != SHELL_PROCESS_OK)
+      return status;
+    status = process_complete_status(visitor(context, &op, &word));
     if (status != SHELL_PROCESS_OK)
       return status;
     if (combined) {
       word.remaining_operations = 1;
       op.fd = 2;
-      status = visitor(context, &op, &word);
+      status = process_complete_status(visitor(context, &op, &word));
       if (status != SHELL_PROCESS_OK)
         return status;
     }
@@ -1896,6 +1909,15 @@ shell_process_visit_redirects(const char *input, uint32_t start, uint32_t end,
                                                                 operand_end);
   }
   return SHELL_PROCESS_OK;
+}
+
+shell_process_status_t
+shell_process_visit_redirects(const char *input, uint32_t start, uint32_t end,
+                              uint16_t group_index, bool lexical,
+                              shell_redirect_visitor_t visitor, void *context,
+                              bool *found) {
+  return process_complete_status(visit_redirects(
+      input, start, end, group_index, lexical, visitor, context, found));
 }
 
 typedef struct {

@@ -2136,6 +2136,74 @@ static void source_conditional_resource_boundaries(void) {
   shell_source_operation_end();
 }
 
+typedef struct {
+  unsigned count;
+  bool exhaust;
+} redirect_resource_fixture_t;
+
+static shell_process_status_t
+redirect_resource_visit(void *context, const shell_group_io_op_t *op,
+                        const shell_redirect_word_t *word) {
+  redirect_resource_fixture_t *fixture = context;
+  CHECK(shell_source_resource_error() == SHELL_OK);
+  CHECK(op->source_start < op->source_end && word->start <= word->end);
+  ++fixture->count;
+  if (fixture->exhaust)
+    shell_source_work_fail();
+  return SHELL_PROCESS_OK;
+}
+
+/* A preframed redirect list still needs resources for operand classification.
+ * Do not pass an unqualified operation to a consumer, or confuse an exhausted
+ * descriptor decoder with an invalid descriptor. */
+static void source_redirect_resource_cutoffs(void) {
+  static const struct {
+    const char *source;
+    unsigned operations;
+  } inputs[] = {{">out", 1},  {">out 2>&1", 2},  {">&\"7\"", 1},
+                {"&>foo", 2}, {">$(echo x)", 1}, {"2>&$'3'", 1},
+                {">>out", 1}, {"> <(echo x)", 1}};
+  for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+    const char *source = inputs[i].source;
+    size_t length = strlen(source);
+    for (unsigned lexical = 0; lexical < 2; ++lexical) {
+      bool finished = false;
+      for (size_t budget = 0; budget < 8192; ++budget) {
+        SHELL_SOURCE_INLINE_STORAGE(storage);
+        SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+        shell_source_operation_prechecked();
+        shell_source_work_limit(budget);
+        redirect_resource_fixture_t fixture = {0};
+        bool found;
+        shell_process_status_t status = shell_process_visit_redirects(
+            source, 0, (uint32_t)length, 0, lexical != 0,
+            redirect_resource_visit, &fixture, &found);
+        finished = shell_source_resource_error() == SHELL_OK;
+        CHECK(status ==
+              (finished ? SHELL_PROCESS_OK : SHELL_PROCESS_EOUTPUT_LIMIT));
+        CHECK(fixture.count <= inputs[i].operations);
+        if (finished)
+          CHECK(found && fixture.count == inputs[i].operations);
+        shell_source_operation_end();
+        if (finished)
+          break;
+      }
+      CHECK(finished);
+    }
+  }
+  static const char combined[] = "&>foo";
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, combined, sizeof combined - 1);
+  shell_source_operation_prechecked();
+  redirect_resource_fixture_t fixture = {.exhaust = true};
+  bool found;
+  CHECK(shell_process_visit_redirects(combined, 0, sizeof combined - 1, 0,
+                                      false, redirect_resource_visit, &fixture,
+                                      &found) == SHELL_PROCESS_EOUTPUT_LIMIT);
+  CHECK(found && fixture.count == 1);
+  shell_source_operation_end();
+}
+
 /* An unresolved runtime operand is not a successful resource-limited decode.
  * Restore the saved allowance and retry with exactly the same scratch after
  * every failed pass; in particular, a failed write must not retain its buffer.
@@ -9688,6 +9756,7 @@ static int run_source(int argc, char **argv) {
   case_work_limit();
   source_prevalidated_resource_boundaries();
   source_conditional_resource_boundaries();
+  source_redirect_resource_cutoffs();
   source_test_value_resource_cutoffs();
   source_test_program_resource_cutoffs();
   source_conditional_arithmetic_cutoffs();
