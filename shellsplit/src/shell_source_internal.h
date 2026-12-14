@@ -862,6 +862,12 @@ static inline SHELL_NONNULL(1, 4) size_t
   return shell_source_skip_inline_continuations(input, length, cursor);
 }
 
+/* A descriptor-shaped delimiter immediately followed by a redirect is
+ * a redirector token rather than the WORD required by heredoc grammar.
+ * Reuse the ordinary named-FD recognition rule once the word is framed. */
+static SHELL_NONNULL(1, 4) inline bool shell_source_parse_named_fd_redirect_at_word_start(
+    const char *input, size_t start, size_t end, size_t *operator_position);
+
 /* Read the delimiter word after a `<<` or `<<-` operator. Grouped fragments
  * undergo lexical normalization, never runtime expansion. Retain the original
  * word, then prepare its normalized delimiter once
@@ -995,6 +1001,22 @@ shell_source_probe_heredoc_delimiter_prefix(
     return SHELL_HEREDOC_WORD_INCOMPLETE;
   if (cursor == start)
     return SHELL_HEREDOC_WORD_MISSING;
+  /* The word scanner stopped at a real redirect (a process substitution
+   * would have been consumed above). Bash emits NUMBER or REDIR_WORD here,
+   * neither of which can satisfy the heredoc's delimiter operand. Preserve
+   * quoted, escaped, overflowing and whitespace-separated word spellings. */
+  if (cursor < length && (input[cursor] == '<' || input[cursor] == '>')) {
+    size_t after;
+    uint32_t descriptor;
+    if ((shell_source_parse_io_number(input, start, cursor, &after,
+                                      &descriptor) ==
+             SHELL_SOURCE_IO_NUMBER_VALID &&
+         after == cursor) ||
+        (shell_source_parse_named_fd_redirect_at_word_start(input, start,
+                                                            length, &after) &&
+         after == cursor))
+      return SHELL_HEREDOC_WORD_MISSING;
+  }
   pending->word = input + start;
   pending->word_length = cursor - start;
   *position = cursor;
