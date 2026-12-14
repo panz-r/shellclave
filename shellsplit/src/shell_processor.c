@@ -24,6 +24,16 @@
 #define PROCESS_METADATA_WORK(kind) ((void)0)
 #endif
 
+/* A completed processor phase must not hide an operation resource failure. */
+static shell_process_status_t
+process_complete_status(shell_process_status_t status) {
+  shell_process_status_t resource =
+      shell_process_resource_status(shell_source_resource_error());
+  return status == SHELL_PROCESS_ENOMEM || resource == SHELL_PROCESS_OK
+             ? status
+             : resource;
+}
+
 shell_process_status_t
 shell_process_cstring_allocation_size(size_t content_length,
                                       size_t *allocation_size) {
@@ -148,6 +158,8 @@ static SHELL_NONNULL(1) bool legacy_output_has_path_forcing_literal(
   size_t bracket_examined = 0;
   for (size_t position = 0; position < length;) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     char current = text[position];
     if (in_single_quote) {
       if (current == '\'') {
@@ -359,8 +371,8 @@ static SHELL_NONNULL(1) bool legacy_output_has_path_forcing_literal(
   return !in_single_quote && !in_double_quote && scan.path_forcing;
 }
 
-shell_process_legacy_redirect_target_t
-shell_process_classify_legacy_output_target(const char *text, size_t length) {
+static SHELL_NONNULL(1) shell_process_legacy_redirect_target_t
+    classify_legacy_output_target(const char *text, size_t length) {
   if (length == 0)
     return SHELL_PROCESS_LEGACY_REDIRECT_UNSUPPORTED;
   /* Process substitution itself has pathname semantics.  The direction only
@@ -402,6 +414,15 @@ shell_process_classify_legacy_output_target(const char *text, size_t length) {
   if (legacy_output_has_path_forcing_literal(text, length))
     return SHELL_PROCESS_LEGACY_REDIRECT_PATH;
   return SHELL_PROCESS_LEGACY_REDIRECT_UNSUPPORTED;
+}
+
+shell_process_legacy_redirect_target_t
+shell_process_classify_legacy_output_target(const char *text, size_t length) {
+  shell_process_legacy_redirect_target_t target =
+      classify_legacy_output_target(text, length);
+  return shell_source_resource_error() == SHELL_OK
+             ? target
+             : SHELL_PROCESS_LEGACY_REDIRECT_UNSUPPORTED;
 }
 
 /* Whether a redirection operator writes or reads descriptor 2. The leading
@@ -581,11 +602,15 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
   default:
     return SHELL_PROCESS_EPARSE;
   }
-  if (!validate_legacy_output_redirects(*commands, *count)) {
+  shell_process_status_t redirects = process_complete_status(
+      validate_legacy_output_redirects(*commands, *count)
+          ? SHELL_PROCESS_OK
+          : SHELL_PROCESS_EPARSE);
+  if (redirects != SHELL_PROCESS_OK) {
     shell_commands_free(*commands, *count);
     *commands = NULL;
     *count = 0;
-    return SHELL_PROCESS_EPARSE;
+    return redirects;
   }
   if (group_io_remaining &&
       (closed || (*count != 0 &&
@@ -1709,16 +1734,6 @@ static bool parse_group_fd_parameter(const char *input, uint32_t start,
   *name_start = (uint32_t)parsed_start;
   *name_end = (uint32_t)parsed_end;
   return true;
-}
-
-/* A completed processor phase must not hide an operation resource failure. */
-static shell_process_status_t
-process_complete_status(shell_process_status_t status) {
-  shell_process_status_t resource =
-      shell_process_resource_status(shell_source_resource_error());
-  return status == SHELL_PROCESS_ENOMEM || resource == SHELL_PROCESS_OK
-             ? status
-             : resource;
 }
 
 /* Scan a redirect list without accepting executable words. Adjacent
