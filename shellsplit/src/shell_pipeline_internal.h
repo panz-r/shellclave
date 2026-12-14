@@ -3,6 +3,7 @@
 
 #include "shell_sort_internal.h"
 #include "shell_source_internal.h"
+#include "shell_token_traits_internal.h"
 #include "shell_tokenizer.h"
 #include "shell_tokenizer_full_internal.h"
 #include <stdlib.h>
@@ -278,9 +279,7 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
       continue;
     }
     if ((parsed->status & SHELL_STATUS_TRUNCATED) &&
-        (token.type == SHELL_TOKEN_CASE_TERMINATE ||
-         token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
-         token.type == SHELL_TOKEN_CASE_TEST_NEXT)) {
+        shell_token_type_is_case_terminator(token.type)) {
       last_stage_open = false;
       last_range = UINT32_MAX;
       closed = UINT16_MAX;

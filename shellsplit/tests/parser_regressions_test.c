@@ -10742,6 +10742,58 @@ static bool draft_for_process_word_prefix(void) {
   return true;
 }
 
+/* Case punctuation cannot satisfy a for-header WORD production, even in a
+ * received prefix. Quoted and escaped punctuation, in contrast, is data. */
+static bool draft_for_case_punctuation(void) {
+  static const char *const invalid[] = {
+      "for ;;",
+      "for ;&",
+      "for ;;&",
+      "for x in ;;",
+      "for x in ;&",
+      "for x in ;;&",
+      "for x in a ;;&",
+      "for x in ;\\\n;&",
+      "for x in ;& ; do :; done",
+      "for x in ;; ; do :; done",
+      "for x in ;;& ; do :; done",
+      "case x in x) for a in b ;;",
+      "case x in x) for a in b ;&",
+      "case x in x) for a in b ;;&",
+      "echo $(for x in ;;",
+      "for x in a\n;;",
+  };
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    size_t length = strlen(invalid[i]);
+    shell_parse_result_t result;
+    CHECK(shell_parse_draft(invalid[i], length, NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+    CHECK(shell_parse_fast(invalid[i], length, &limits, &result) ==
+          SHELL_EPARSE);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(invalid[i], length, &commands, &count);
+    bool cleared = !commands && !count;
+    shell_commands_free(commands, count);
+    CHECK(status == SHELL_TOKENIZE_EPARSE && cleared);
+  }
+  static const char *const valid[] = {"for x in ';;'", "for x in \";&\"",
+                                      "for x in \\;\\;\\&", "for x in !"};
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    CHECK(shell_parse_draft(valid[i], strlen(valid[i]), NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    char complete[128];
+    int n = snprintf(complete, sizeof(complete), "%s; do :; done", valid[i]);
+    CHECK(n > 0 && (size_t)n < sizeof(complete));
+    CHECK(shell_parse_draft(complete, (size_t)n, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+  }
+  return true;
+}
+
 /* A word need not be complete for its nested executable sources to be
  * inspectable. Cover both open and already closed children. */
 static bool draft_for_unfinished_word_retains_children(void) {
@@ -16814,7 +16866,7 @@ static bool heredoc_descriptor_delimiter(void) {
 /* Lexical classification is shared by the census, fill pass and fast feature
  * projection. Case punctuation, END and expression commands are not words. */
 static bool shared_token_traits(void) {
-  enum { WORD = 1, REDIRECT = 2, SEPARATOR = 4, EXPRESSION = 8 };
+  enum { WORD = 1, REDIRECT = 2, SEPARATOR = 4, EXPRESSION = 8, CASE = 16 };
   static const unsigned expected[SHELL_TOKEN_TYPE_COUNT] = {
       [SHELL_TOKEN_COMMAND] = WORD,
       [SHELL_TOKEN_ARGUMENT] = WORD,
@@ -16843,6 +16895,9 @@ static bool shared_token_traits(void) {
       [SHELL_TOKEN_ANSI_C_QUOTED] = WORD,
       [SHELL_TOKEN_EXTGLOB] = WORD,
       [SHELL_TOKEN_ARRAY_ASSIGNMENT] = WORD,
+      [SHELL_TOKEN_CASE_TERMINATE] = CASE,
+      [SHELL_TOKEN_CASE_FALLTHROUGH] = CASE,
+      [SHELL_TOKEN_CASE_TEST_NEXT] = CASE,
       [SHELL_TOKEN_PIPE_BOTH] = SEPARATOR,
       [SHELL_TOKEN_ARITHMETIC_COMMAND] = EXPRESSION,
       [SHELL_TOKEN_CONDITIONAL_COMMAND] = EXPRESSION,
@@ -16853,7 +16908,8 @@ static bool shared_token_traits(void) {
         (shell_token_type_is_word(type) ? WORD : 0) |
         (shell_token_type_is_redirection(type) ? REDIRECT : 0) |
         (shell_token_type_is_separator(type) ? SEPARATOR : 0) |
-        (shell_token_type_is_expression_command(type) ? EXPRESSION : 0);
+        (shell_token_type_is_expression_command(type) ? EXPRESSION : 0) |
+        (shell_token_type_is_case_terminator(type) ? CASE : 0);
     CHECK(observed == expected[i]);
   }
   return true;
@@ -17589,6 +17645,7 @@ int main(void) {
        compound_herestring_range_capacity},
       {"draft compound here-string range capacity",
        draft_compound_herestring_range_capacity},
+      {"draft for case punctuation", draft_for_case_punctuation},
       {"draft for process word prefix", draft_for_process_word_prefix},
       {"draft for unfinished word retains children",
        draft_for_unfinished_word_retains_children},

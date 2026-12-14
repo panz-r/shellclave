@@ -1313,9 +1313,7 @@ semantic_command_step(semantic_command_task_t *command,
       continue;
     }
     case_body = case_count && case_depth[case_count - 1] == compound_depth;
-    if (token.type == SHELL_TOKEN_CASE_TERMINATE ||
-        token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
-        token.type == SHELL_TOKEN_CASE_TEST_NEXT) {
+    if (shell_token_type_is_case_terminator(token.type)) {
       if (!case_body || token.type != SHELL_TOKEN_CASE_TERMINATE ||
           integer_assignment || semantic_finish_test(&builtin, input))
         SEMANTIC_COMMAND_DONE(true);

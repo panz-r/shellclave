@@ -22,6 +22,15 @@ static inline bool shell_token_type_is_separator(shell_token_type_t type) {
          type == SHELL_TOKEN_BACKGROUND || type == SHELL_TOKEN_OR;
 }
 
+/* Clause terminators are context-sensitive punctuation, not ordinary list
+ * separators. Keep the classification independent of their grammar role. */
+static inline bool
+shell_token_type_is_case_terminator(shell_token_type_t type) {
+  return type == SHELL_TOKEN_CASE_TERMINATE ||
+         type == SHELL_TOKEN_CASE_FALLTHROUGH ||
+         type == SHELL_TOKEN_CASE_TEST_NEXT;
+}
+
 /* Positive classification: END and case punctuation are not words, even
  * though neither is included in shell_token_type_is_syntax(). */
 static inline bool shell_token_type_is_word(shell_token_type_t type) {

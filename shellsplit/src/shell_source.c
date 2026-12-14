@@ -995,9 +995,7 @@ static SHELL_NONNULL(1, 2,
       continue;
     }
     if (structural && inside_case &&
-        (token.type == SHELL_TOKEN_CASE_TERMINATE ||
-         token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
-         token.type == SHELL_TOKEN_CASE_TEST_NEXT)) {
+        shell_token_type_is_case_terminator(token.type)) {
       if (token.type != SHELL_TOKEN_CASE_TERMINATE)
         return false;
       FLUSH_EMPTY_TIME();
