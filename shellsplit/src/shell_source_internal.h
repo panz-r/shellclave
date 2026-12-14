@@ -6432,6 +6432,10 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       size_t escaped = position;
       while (escaped < ansi->ansi_end && input[escaped] == '\\') {
         SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted()) {
+          scan->exhausted = true;
+          return SHELL_SOURCE_SCAN_MALFORMED;
+        }
         escaped++;
       }
       /* Every pair decodes to one backslash; an unpaired backslash

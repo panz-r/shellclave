@@ -4703,6 +4703,56 @@ static void source_late_lexical_probe_cutoffs(void) {
   free(source);
 }
 
+/* Resume the real expansion iterator after a complete executable child. The
+ * original quote has already been framed, but its remaining raw escape run
+ * must still respect the current operation allowance. No second event may
+ * be published on refusal. */
+static void source_resumed_ansi_escape_cutoff(void) {
+  const char prefix[] = "\"${v:-$'$(a)";
+  const char suffix[] = "$(b)'}\"";
+  const size_t prefix_length = sizeof(prefix) - 1, body_length = 65536;
+  const size_t length = prefix_length + body_length + sizeof(suffix) - 1;
+  char *source = malloc(length);
+  CHECK(source);
+  memcpy(source, prefix, prefix_length);
+  memset(source + prefix_length, '\\', body_length);
+  memcpy(source + prefix_length + body_length, suffix, sizeof(suffix) - 1);
+  static const size_t budgets[] = {0, 1, 63, 64, 65, SIZE_MAX};
+  for (size_t i = 0; i < sizeof(budgets) / sizeof(*budgets); i++) {
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+    shell_source_substitution_scan_t scan = {0};
+    size_t start = 0, after = 0;
+    shell_source_substitution_kind_t kind;
+    CHECK(shell_source_next_word_expansion(source, length, &scan, &start,
+                                           &after,
+                                           &kind) == SHELL_SOURCE_SCAN_FOUND &&
+          kind == SHELL_SOURCE_SUBST_COMMAND && after == prefix_length);
+    bool limited = budgets[i] != SIZE_MAX;
+    if (limited)
+      shell_source_work_limit(budgets[i]);
+    shellsplit_test_source_scan_reset();
+    size_t first_start = start, first_after = after;
+    CHECK(shell_source_next_word_expansion(source, length, &scan, &start,
+                                           &after, &kind) ==
+          (limited ? SHELL_SOURCE_SCAN_MALFORMED : SHELL_SOURCE_SCAN_FOUND));
+    CHECK(scan.exhausted == limited &&
+          shell_source_work_exhausted() == limited);
+    if (limited) {
+      CHECK(start == first_start && after == first_after);
+      CHECK(shellsplit_test_source_scan_work() <= budgets[i] + 1);
+    } else {
+      CHECK(kind == SHELL_SOURCE_SUBST_COMMAND &&
+            start == prefix_length + body_length && after == start + 4);
+      CHECK(shell_source_next_word_expansion(source, length, &scan, &start,
+                                             &after,
+                                             &kind) == SHELL_SOURCE_SCAN_DONE);
+    }
+    shell_source_operation_end();
+  }
+  free(source);
+}
+
 static size_t case_matching_work(size_t length, size_t alternatives) {
   char source[8192];
   char *cursor = source;
@@ -11642,6 +11692,7 @@ static int run_source(int argc, char **argv) {
   source_bulk_lexical_probe_cutoffs();
   source_tokenizer_bulk_probe_cutoffs();
   source_late_lexical_probe_cutoffs();
+  source_resumed_ansi_escape_cutoff();
   size_t case_work = case_matching_work(512, 64);
   CHECK(case_work && case_matching_work(2048, 256) < 6 * case_work);
   size_t mixed_work = mixed_case_join_work(6);
