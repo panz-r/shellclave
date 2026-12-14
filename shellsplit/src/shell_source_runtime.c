@@ -710,11 +710,17 @@ static void source_array_index_prepare(void) {
    * unmeasured: a requested opening bracket proves the count is nonzero. */
   size_t count = index->count;
   if (!count) {
-    for (size_t i = 0; i < length; ++i) {
-      SHELL_SOURCE_WORD_SCAN(1);
+    SHELL_SOURCE_WORD_SCAN(length);
+    if (shell_source_work_exhausted())
+      return;
+    for (size_t i = 0; i < length; ++i)
       count += source[i] == '[';
-    }
   }
+  /* Charge the fill before reserving persistent storage. A failed work
+   * probe must leave both the arena and the index unchanged for replay. */
+  SHELL_SOURCE_WORD_SCAN(length);
+  if (shell_source_work_exhausted())
+    return;
   index->count = count;
   shell_source_array_boundary_t *entries = source_inline_arrays();
   if (count > SHELL_SOURCE_INLINE_ARRAYS || source_operation.workspace) {
@@ -734,7 +740,6 @@ static void source_array_index_prepare(void) {
   }
   size_t entry = 0;
   for (size_t i = 0; i < length; ++i) {
-    SHELL_SOURCE_WORD_SCAN(1);
     if (source[i] == '[')
       entries[entry++] =
           (shell_source_array_boundary_t){.key = (uintptr_t)(source + i)};
@@ -749,10 +754,12 @@ exhausted:
 
 shell_source_array_boundary_t *
 shell_source_array_boundary(const char *opening) {
-  source_array_index_prepare();
-  if (source_operation.scratch_exhausted)
+  if (shell_source_allocation_failed() || shell_source_work_exhausted())
     return NULL;
+  source_array_index_prepare();
   shell_source_array_index_t *index = &source_operation.arrays;
+  if (!index->prepared || source_operation.scratch_exhausted)
+    return NULL;
   shell_source_array_boundary_t *entries =
       index->entries ? index->entries : source_inline_arrays();
   uintptr_t key = (uintptr_t)opening;
