@@ -48,12 +48,14 @@ static SHELL_NONNULL(1, 3) void condition_parameter(const char *name,
       p = shell_source_skip_escaped_line_endings(name, length, p);
       if (p < length) {
         SHELL_SOURCE_WORD_SCAN(1);
-        if (shell_source_work_exhausted())
+        if (shell_source_work_exhausted() || written == bytes) {
+          state->exhausted = true;
           break;
+        }
         decoded[written++] = name[p++];
       }
     }
-    if (shell_source_work_exhausted()) {
+    if (state->exhausted || shell_source_work_exhausted() || written != bytes) {
       shell_source_scratch_release(mark);
       state->exhausted = true;
       return;
@@ -197,7 +199,8 @@ shell_arithmetic_scalar_result_t shell_conditional_arithmetic_operand(
     return (shell_arithmetic_scalar_result_t){0};
   decoded_word_sink_t output = {.destination = decoded,
                                 .destination_size = bytes};
-  if (!arithmetic_word(word, length, &output, &unknown) ||
+  if (!arithmetic_word(word, length, &output, &unknown) || unknown ||
+      output.output_length != bytes ||
       shell_source_resource_error() != SHELL_OK) {
     shell_source_scratch_release(mark);
     return (shell_arithmetic_scalar_result_t){0};
