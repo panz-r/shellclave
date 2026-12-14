@@ -277,6 +277,88 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
     }
     return true;
   }
+  /* A star-flanked literal run or a single positive set is a byte
+   * containment query in both supported locale families. For literals use
+   * a failure table (overlapping prefixes must not restart the search).
+   * For a positive set use a bounded membership table. A shortest reverse
+   * trim scans backwards; a longest trim only needs one witness. */
+  if (count >= 3u && *length >= 256u && atoms[0].kind == '*' &&
+      atoms[count - 1].kind == '*') {
+    size_t width = count - 2u;
+    bool literals = true;
+    for (size_t j = 1; j + 1 < count; ++j)
+      literals &= !atoms[j].kind && atoms[j].literal < 128u;
+    bool set = width == 1u && atoms[1].kind == '[' && !atoms[1].negate;
+    if (literals || set) {
+      bool forward = prefix || longest;
+      uint8_t failure[SHELL_SCALAR_PATTERN_BYTES] = {0};
+      unsigned char needle[SHELL_SCALAR_PATTERN_BYTES];
+      bool members[128] = {0};
+      if (set) {
+        if (!shell_source_work_charge(atoms[1].set_length + 128u))
+          return false;
+        for (size_t j = 0; j < atoms[1].set_length; ++j)
+          members[(unsigned char)atoms[1].set[j]] = true;
+      } else {
+        if (!shell_source_work_charge(width))
+          return false;
+        for (size_t j = 0; j < width; ++j)
+          needle[j] = atoms[forward ? j + 1u : width - j].literal;
+        size_t k = 0;
+        for (size_t j = 1; j < width; ++j) {
+          for (;;) {
+            if (!shell_source_work_charge(1))
+              return false;
+            if (needle[j] == needle[k]) {
+              ++k;
+              break;
+            }
+            if (!k)
+              break;
+            k = failure[k - 1u];
+          }
+          failure[j] = (uint8_t)k;
+        }
+      }
+      size_t matched = 0, k = 0;
+      for (size_t n = 0; n < *length; ++n) {
+        unsigned char c =
+            (unsigned char)(*value)[forward ? n : *length - n - 1u];
+        if (set) {
+          if (!shell_source_work_charge(1))
+            return false;
+          if (c >= 128u || !members[c])
+            continue;
+        } else {
+          for (;;) {
+            if (!shell_source_work_charge(1))
+              return false;
+            if (c == needle[k]) {
+              ++k;
+              break;
+            }
+            if (!k)
+              break;
+            k = failure[k - 1u];
+          }
+          if (k != width)
+            continue;
+        }
+        matched = n + 1u;
+        break;
+      }
+      if (matched && longest)
+        matched = *length;
+      if (full_match)
+        *full_match = matched && matched == *length;
+      if (matched) {
+        if (prefix)
+          *value += matched;
+        *length -= matched;
+      }
+      return true;
+    }
+  }
   if (count >= 3u && *length >= 256u)
     return shell_scalar_pattern_match_long(atoms, count, prefix, longest, utf8,
                                            value, length, full_match);

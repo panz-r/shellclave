@@ -23137,6 +23137,59 @@ TEST(identical_argument_spelling_across_sites) {
   pass_count++;
 }
 
+TEST(star_flanked_literal_and_set_containment) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[120000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char *sources[] = {
+      "case \"$KEEP\" in *zz*) cat p/no;; *) cat p/yes;; esac",
+      "case \"$KEEP\" in *[z]*) cat p/no;; *) cat p/yes;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < 2; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid &&
+           find_file_doc(&graph, "p/yes") >= 0 &&
+           find_file_doc(&graph, "p/no") < 0);
+  }
+  value[sizeof(value) - 2] = value[sizeof(value) - 1] = 'z';
+  for (size_t j = 0; j < 2; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid &&
+           find_file_doc(&graph, "p/no") >= 0 &&
+           find_file_doc(&graph, "p/yes") < 0);
+  }
+  /* Exercise reverse and forward shortest trims and longest removal on
+   * overlapping literal prefixes, across mixed UTF-8/ASCII bytes. */
+  fact.value_len = 512;
+  memset(value, 'a', fact.value_len);
+  value[0] = (char)0xc3;
+  value[1] = (char)0xa9;
+  memcpy(value + 100, "abab", 4);
+  memcpy(value + 400, "abab", 4);
+  const char *trim[] = {"case \"${KEEP#*abab*}\" in *) :;; esac",
+                        "case \"${KEEP%*abab*}\" in *) :;; esac",
+                        "case \"${KEEP##*abab*}\" in *) :;; esac",
+                        "case \"${KEEP%%*abab*}\" in *) :;; esac"};
+  const size_t lengths[] = {408, 400, 0, 0};
+  for (size_t j = 0; j < 4; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               trim[j], strlen(trim[j]), "/tmp", &limits, &fact, 1, &graph) ==
+           SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    review9_case_value(&graph, value + (j == 0 ? 104 : 0), lengths[j]);
+  }
+  pass_count++;
+}
+
 TEST(validation_proof_cache_colliding_sites) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25716,6 +25769,7 @@ int main(int argc, char **argv) {
   RUN(entry_span_inventory_no_eviction);
   RUN(published_span_validation_cache_collisions);
   RUN(identical_argument_spelling_across_sites);
+  RUN(star_flanked_literal_and_set_containment);
   RUN(validation_proof_cache_colliding_sites);
   RUN(recent_argument_cache_colliding_sites);
   RUN(materialized_iteration_snapshots_defer_framing);
