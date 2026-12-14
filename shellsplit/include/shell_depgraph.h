@@ -1778,7 +1778,9 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * character-count bound for empty output (offset for a forward start,
  * offset minus one for a negative start). A product can impose such a
  * bound up to 65, counting ASCII bytes and starts of non-ASCII runs as a
- * locale-invariant lower bound. A bounded
+ * locale-invariant lower bound. A same-scalar subgroup can prove
+ * the whole word nonempty even when other fragments read unrelated scalars,
+ * provided that subgroup's original input is proved nonempty. A bounded
  * category-wise analysis correlates absence,
  * empty and nonempty states of the same scalar across pure predicates and
  * within composed words, including comparisons with empty middles and known
