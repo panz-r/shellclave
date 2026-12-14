@@ -21942,6 +21942,61 @@ TEST(case_selector_early_inert_rejection_work) {
   pass_count++;
 }
 
+TEST(case_selector_scalar_only_work) {
+  size_t workspace_bytes;
+  ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
+  size_t alignment = shell_dep_workspace_alignment();
+  workspace_bytes += 262144;
+  workspace_bytes = (workspace_bytes + alignment - 1) / alignment * alignment;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.workspace = aligned_alloc(alignment, workspace_bytes);
+  limits.workspace_size = workspace_bytes;
+  ASSERT(limits.workspace != NULL);
+  static char value[70000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char *sources[] = {"case $KEEP in *) :;; esac",
+                           "case \"p$KEEP\" in *) :;; esac",
+                           "case p$KEEP in *) :;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    fact.value_len = i ? 50000 : sizeof(value);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(shell_dep_graph_parse_with_entry_scalars(
+               sources[i], strlen(sources[i]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_LOOP_INERT_SCAN) == 0);
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_LOOP_ARGV_FRAMING) == 0);
+#endif
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    bool found = false;
+    for (uint32_t j = 1; j < graph.sair_operation_count; ++j) {
+      if (graph.sair_operations[j].kind != SHELL_SAIR_CASE_SELECTION)
+        continue;
+      const shell_sair_operation_t *op = &graph.sair_operations[j - 1];
+      ASSERT(op->kind == SHELL_SAIR_VALUE_COMPOSITION);
+      ASSERT(op->value_kind == SHELL_SAIR_VALUE_EXACT);
+      ASSERT(op->value_len == fact.value_len + (i != 0));
+      ASSERT(!i || op->value[0] == 'p');
+      ASSERT(!memcmp(op->value + (i != 0), value, fact.value_len));
+      if (!i)
+        ASSERT(op->value == value);
+      found = true;
+    }
+    ASSERT(found);
+  }
+  free(limits.workspace);
+  pass_count++;
+}
+
 /* Successful construction and independent validation must agree even when
  * iteration snapshots borrow large immutable entry values. */
 TEST(dynamic_iteration_snapshot_equality_work) {
@@ -23477,6 +23532,7 @@ int main(int argc, char **argv) {
   RUN(dynamic_iteration_list_reuses_lexical_plan);
   RUN(validation_avoids_unused_inert_scans);
   RUN(case_selector_early_inert_rejection_work);
+  RUN(case_selector_scalar_only_work);
   RUN(dynamic_iteration_snapshot_equality_work);
   RUN(planning_and_publication_share_invariant_arguments);
   RUN(large_exact_guard_operands);

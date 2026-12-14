@@ -28939,21 +28939,28 @@ static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
   }
 
   const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
-  const shell_dep_word_value_t *resolved;
-  shell_dep_error_t status =
-      dep_for_resolve_argument_field(&word, &variables, true, NULL, &resolved);
-  if (status == SHELL_DEP_OK) {
-    selector->value = resolved->first;
-    selector->length = resolved->first_length;
-    return SHELL_DEP_OK;
-  }
-  if (status != SHELL_DEP_EUNMODELED && status != SHELL_DEP_EPARSE)
-    return status;
-  /* Case selectors expand to one string, even when unquoted. */
+  /* A case selector is a scalar, not argv: no splitting, globbing,
+   * netstring framing or argument display/path classification is needed. */
   dep_loop_composition_t plan;
-  status =
+  shell_dep_error_t status =
       dep_for_plan_scalar_composition(&word, &variables, true, true, &plan);
   if (status == SHELL_DEP_OK) {
+    /* A sole, unchanged exact binding already owns immutable bytes.
+     * Do not borrow plan-local decimal buffers or replacement output. */
+    if (plan.count == 1 && plan.slots[0] != UINT8_MAX &&
+        !plan.replacements[0].count && plan.payload == plan.lengths[0]) {
+      const dep_loop_variable_t *v = &variables.values[plan.slots[0]];
+      if (v->kind == SHELL_DEP_SCALAR_EXACT && v->value &&
+          plan.values[0] == v->value->word.first &&
+          plan.payload == v->value->word.first_length) {
+        selector->value = plan.values[0];
+        selector->length = plan.payload;
+        return SHELL_DEP_OK;
+      }
+    }
+    if (!shell_source_work_charge(plan.payload))
+      return SHELL_DEP_ETRUNC;
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_SELECTOR_MATERIALIZATION);
     char *bytes = shell_source_scratch_take(plan.payload ? plan.payload : 1);
     if (!bytes)
       return SHELL_DEP_EWORKSPACE;
