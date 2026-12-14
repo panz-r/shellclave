@@ -1339,6 +1339,29 @@ static bool consume_quoted_expansion(shell_tokenizer_state_t *state,
   return true;
 }
 
+/* Advance one byte or one complete expansion in an open quote. Both the
+ * leading-quote and ordinary-word scanners share the same ownership rules. */
+static SHELL_NONNULL(1, 2) void consume_quoted_word_byte(
+    shell_tokenizer_state_t *state, bool *escaped) {
+  if (state->quote_char == '"') {
+    char c = state->input[state->position];
+    size_t pid_after;
+    if (shell_source_skip_pid_parameter(state->input, state->length,
+                                        state->position, &pid_after)) {
+      *escaped |= pid_after - state->position != 2;
+      state->position = pid_after;
+      return;
+    }
+    if ((c == '$' || c == '`') && consume_quoted_expansion(state, escaped))
+      return;
+    if (c == '\\' && state->position + 1 < state->length &&
+        strchr("$`\"\\\n", state->input[state->position + 1]))
+      *escaped = true;
+  }
+  if (!handle_quotes(state))
+    state->position++;
+}
+
 /* The case grammar already framed this special-parameter spelling as word
  * data. Its extglob-shaped tail is not a separate command list, even though
  * the parameter owns the pattern operator byte. Ordinary command words
@@ -1440,30 +1463,9 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
     if (state->in_quotes) {
       while (state->position < state->length) {
         SHELL_SOURCE_WORD_SCAN(1);
-        size_t pid_after = 0;
-        if (state->quote_char == '"' &&
-            shell_source_skip_pid_parameter(state->input, state->length,
-                                            state->position, &pid_after)) {
-          word_had_escapes |= pid_after - state->position != 2;
-          state->position = pid_after;
-          continue;
-        }
-        if (state->quote_char == '"' &&
-            (state->input[state->position] == '$' ||
-             state->input[state->position] == '`')) {
-          if (consume_quoted_expansion(state, &word_had_escapes))
-            continue;
-        }
-        if (state->quote_char == '"' && state->input[state->position] == '\\' &&
-            state->position + 1 < state->length &&
-            strchr("$`\"\\\n", state->input[state->position + 1]))
-          word_had_escapes = true;
-        if (handle_quotes(state)) {
-          if (!state->in_quotes)
-            break;
-        } else {
-          state->position++;
-        }
+        consume_quoted_word_byte(state, &word_had_escapes);
+        if (!state->in_quotes)
+          break;
       }
 
       /* The quoted word ends where the logical source shows a delimiter: an
@@ -1964,29 +1966,7 @@ ordinary_word:
     }
 
     if (state->in_quotes) {
-      size_t pid_after = 0;
-      if (state->quote_char == '"' &&
-          shell_source_skip_pid_parameter(state->input, state->length,
-                                          state->position, &pid_after)) {
-        word_had_escapes |=
-            shell_source_find_byte(state->input + state->position, '\\',
-                                   pid_after - state->position) != NULL;
-        state->position = pid_after;
-        continue;
-      }
-      if (state->quote_char == '"' && (c == '$' || c == '`')) {
-        if (consume_quoted_expansion(state, &word_had_escapes))
-          continue;
-      }
-      if (state->quote_char == '"' && c == '\\' &&
-          state->position + 1 < state->length &&
-          strchr("$`\"\\\n", state->input[state->position + 1]))
-        word_had_escapes = true;
-      if (handle_quotes(state)) {
-        continue;
-      } else {
-        state->position++;
-      }
+      consume_quoted_word_byte(state, &word_had_escapes);
     } else {
       if (c == '\\' && state->position + 1 < state->length) {
         /* An escape protects its next byte only. In unquoted \$(name),
