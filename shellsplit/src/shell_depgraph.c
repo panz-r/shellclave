@@ -31238,8 +31238,8 @@ static SHELL_NONNULL(1, 2) bool dep_case_character_info(
  * not expanded. Still require the complete-source syntax pass and a bounded
  * safe spelling: static words, admitted ordinary scalar transformations and
  * checked constant arithmetic. None needs an entry value when skipped.
- * Parentheses outside a framed arithmetic fragment remain excluded, as do
- * command/process substitutions and unsupported extended-glob syntax. */
+ * Active parentheses outside a framed arithmetic fragment remain excluded,
+ * as do command/process substitutions and unsupported extended-glob syntax. */
 static bool dep_sair_skipped_case_pattern(const char *source, size_t start,
                                           size_t end) {
   size_t length = end - start;
@@ -31262,8 +31262,6 @@ static bool dep_sair_skipped_case_pattern(const char *source, size_t start,
   size_t cursor = 0, bytes = 0, count = 0;
   while (shell_source_next_word_fragment(word, length, &scan, &fragment)) {
     if (++count > DEP_LOOP_WORD_FRAGMENT_LIMIT ||
-        memchr(word + cursor, '(', fragment.start - cursor) ||
-        memchr(word + cursor, ')', fragment.start - cursor) ||
         !dep_for_decode_composition_literals(word, cursor, fragment.start,
                                              &quote, &quoted, &bytes, NULL,
                                              NULL, true) ||
@@ -31291,8 +31289,6 @@ static bool dep_sair_skipped_case_pattern(const char *source, size_t start,
     cursor = fragment.after;
   }
   return count && scan.position == length &&
-         !memchr(word + cursor, '(', length - cursor) &&
-         !memchr(word + cursor, ')', length - cursor) &&
          dep_for_decode_composition_literals(
              word, cursor, length, &quote, &quoted, &bytes, NULL, NULL, true) &&
          !quote && !shell_source_work_exhausted() &&
