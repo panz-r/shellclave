@@ -20617,20 +20617,65 @@ static SHELL_NONNULL(3) bool dep_ascii_contains(const char *base, size_t size,
  * immutable value. The field-admission proof belongs to its bytes. */
 static SHELL_NONNULL(2) bool dep_for_span_is_inert(
     dep_scalar_bounds_cache_t *cache, const char *value, size_t length) {
-  bool retain = cache && length >= 64u;
-  if (retain)
+  if (!cache || length < 64u)
+    return dep_for_field_bytes_are_inert(value, length);
+  for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if (cache->inert[j].value == value && cache->inert[j].length == length)
+      return cache->inert[j].inert;
+    if (cache->inert[j].inert &&
+        dep_ascii_contains(cache->inert[j].value, cache->inert[j].length, value,
+                           length))
+      return true;
+  }
+  /* Only inspect gaps in previously admitted immutable spans. Do not
+   * form pointers outside the requested span: address differences are
+   * used solely for locating overlap boundaries. A negative proof is
+   * reusable only for the identical span, not an arbitrary subspan. */
+  bool inert = true;
+  size_t at = 0;
+  while (at < length) {
+    size_t covered = at, next = length;
+    uintptr_t start = (uintptr_t)value;
     for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
       if (!shell_source_work_charge(1))
         return false;
-      if (cache->inert[j].value == value && cache->inert[j].length == length)
-        return cache->inert[j].inert;
-      if (cache->inert[j].inert &&
-          dep_ascii_contains(cache->inert[j].value, cache->inert[j].length,
-                             value, length))
-        return true;
+      if (!cache->inert[j].inert || !cache->inert[j].value)
+        continue;
+      uintptr_t base = (uintptr_t)cache->inert[j].value;
+      size_t size = cache->inert[j].length, lo, hi;
+      if (base <= start) {
+        uintptr_t delta = start - base;
+        if (delta >= size)
+          continue;
+        lo = 0;
+        hi = size - (size_t)delta;
+      } else {
+        uintptr_t delta = base - start;
+        if (delta >= length)
+          continue;
+        lo = (size_t)delta;
+        hi = lo + (size < length - lo ? size : length - lo);
+      }
+      if (hi > length)
+        hi = length;
+      if (lo <= at && hi > covered)
+        covered = hi;
+      else if (lo > at && lo < next)
+        next = lo;
     }
-  bool inert = dep_for_field_bytes_are_inert(value, length);
-  if (retain && !shell_source_work_exhausted()) {
+    if (covered > at) {
+      at = covered;
+      continue;
+    }
+    if (!dep_for_field_bytes_are_inert(value + at, next - at)) {
+      inert = false;
+      break;
+    }
+    at = next;
+  }
+  if (!shell_source_work_exhausted()) {
     size_t j = cache->inert_next;
     cache->inert[j].value = value;
     cache->inert[j].length = length;
@@ -22531,6 +22576,15 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
           if (!proved)
             return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                                  : SHELL_DEP_EPARSE;
+        }
+        /* A literal operand may contain field separators. Check it directly
+         * so the cache never borrows a temporary validator source copy. */
+        if (!case_word && !quote && default_ifs && selected &&
+            (selection.op == '-' || selection.op == '+' ||
+             selection.op == 'D' || selection.op == 'A') &&
+            selected == selection.operand) {
+          inert_known = true;
+          inert = dep_for_field_bytes_are_inert(selected, selected_length);
         }
         /* Classification describes the original full exact span only. */
         if (!case_word && !quote && default_ifs &&
