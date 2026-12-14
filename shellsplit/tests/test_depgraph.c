@@ -23076,6 +23076,66 @@ TEST(character_bounds_aligned_cache_collision) {
   pass_count++;
 }
 
+TEST(utf8_slice_boundary_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[120000];
+  memset(value, 'a', sizeof(value));
+  value[0] = (char)0xc3;
+  value[1] = (char)0xa9;
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "case \"${KEEP:2:1}\" in a) cat p/yes;; *) cat p/no;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  review9_case_value(&graph, "a", 1);
+  /* The byte/UTF-8 modes select equal bytes at different interior positions,
+   * and the UTF-8 walker may choose the right boundary. */
+  fact.value = "\xc3\xa9"
+               "abcd"
+               "\xc3\xa9"
+               "abcd";
+  fact.value_len = 12;
+  const char projected[] =
+      "case \"${KEEP:2:1}\" in a|b) cat p/yes;; *) cat p/no;; esac";
+  /* The first comparison is locale-dependent, but both complete dispatches
+   * choose the same arm. The second fixture below checks an exact agreement. */
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             projected, sizeof(projected) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0);
+  fact.value = "aa\xc3\xa9"
+               "aaaa\xc3\xa9"
+               "aa";
+  fact.value_len = 12;
+  const char *agree[] = {
+      "case \"${KEEP:4:1}\" in a) cat p/yes;; *) cat p/no;; esac",
+      "case \"${KEEP: -5:1}\" in a) cat p/yes;; *) cat p/no;; esac"};
+  for (size_t j = 0; j < 2; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               agree[j], strlen(agree[j]), "/tmp", &limits, &fact, 1, &graph) ==
+           SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid &&
+           find_file_doc(&graph, "p/yes") >= 0);
+    review9_case_value(&graph, "a", 1);
+  }
+  /* Negative endpoint preceding the start remains an expansion error. */
+  const char invalid[] = "case \"${KEEP:4:-9}\" in *) :;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             invalid, sizeof(invalid) - 1, "/tmp", &limits, &fact, 1, &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(entry_shared_scalar_span_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25039,6 +25099,7 @@ int main(int argc, char **argv) {
   RUN(three_atom_wildcard_work);
   RUN(case_character_bounds_across_owners);
   RUN(character_bounds_aligned_cache_collision);
+  RUN(utf8_slice_boundary_work);
   RUN(entry_shared_scalar_span_work);
   RUN(shortest_wildcard_ascii_anchor_work);
   RUN(long_wildcard_automaton_work);
