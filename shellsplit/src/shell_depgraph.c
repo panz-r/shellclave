@@ -22413,17 +22413,56 @@ static void dep_loop_remember_argument(dep_loop_word_cache_t *cache,
   memcpy(entry->slots, slots, count * sizeof(*slots));
 }
 
-static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
+/* A composition with one contiguous exact-binding slice and no emitted
+ * literal or replacement bytes can borrow the binding's immutable storage.
+ * In particular, a plan-local decimal must never escape. */
+static SHELL_NONNULL(1, 2) const
+    char *dep_for_borrow_composed_field(const dep_loop_composition_t *plan,
+                                        const dep_loop_variable_view_t *vars) {
+  if (plan->count != 1 || plan->slots[0] == UINT8_MAX ||
+      plan->replacements[0].count || plan->payload != plan->lengths[0])
+    return NULL;
+  const dep_loop_variable_t *v = &vars->values[plan->slots[0]];
+  uintptr_t first = (uintptr_t)v->value->word.first;
+  uintptr_t selected = (uintptr_t)plan->values[0];
+  if (v->kind == SHELL_DEP_SCALAR_EXACT && first && selected >= first &&
+      selected - first <= v->value->word.first_length &&
+      plan->payload <= v->value->word.first_length - (selected - first))
+    return plan->values[0];
+  return NULL;
+}
+
+static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     dep_for_resolve_composed_argument(const dep_token_t *word,
                                       const dep_loop_variable_view_t *variables,
                                       bool default_ifs,
                                       dep_loop_word_cache_t *cache,
+                                      bool require_frame,
                                       const shell_dep_word_value_t **value) {
   dep_loop_composition_t plan;
   shell_dep_error_t status =
       dep_for_plan_argument_composition(word, variables, default_ifs, &plan);
   if (status != SHELL_DEP_OK)
     return status;
+  /* A list snapshot is a scalar observation, not an argv record. Defer
+   * framing and classification until a reached command needs that value. */
+  const char *borrowed =
+      require_frame ? NULL : dep_for_borrow_composed_field(&plan, variables);
+  if (borrowed) {
+    shell_dep_word_value_t *entry = shell_source_scratch_take_array(
+        1, sizeof(*entry), _Alignof(shell_dep_word_value_t));
+    if (!entry)
+      return SHELL_DEP_EWORKSPACE;
+    *entry = (shell_dep_word_value_t){.count = 1,
+                                      .first = borrowed,
+                                      .first_length = plan.payload,
+                                      .resolved = true,
+                                      .dynamic = true};
+    *value = entry;
+    dep_loop_remember_argument(cache, word, default_ifs, plan.count,
+                               plan.identities, plan.slots, entry);
+    return SHELL_DEP_OK;
+  }
   dep_loop_cached_word_t *cached = NULL;
   if (cache) {
     dep_loop_word_lookup_t lookup = {.key = {.source_word = word->start,
@@ -22517,7 +22556,7 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
                                     parameter.after - parameter.start, &name,
                                     &name_length, &logical_length))
     return dep_for_resolve_composed_argument(word, variables, default_ifs,
-                                             cache, value);
+                                             cache, require_frame, value);
   size_t quoted_end = 0;
   bool whole_quote = parameter.quote == '"' && word->start[0] == '"' &&
                      shell_source_skip_complete_quoted_text(
@@ -22527,7 +22566,7 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
       (parameter.quote && !whole_quote) ||
       (!parameter.quote && (parameter.start || parameter.after != word->len)))
     return dep_for_resolve_composed_argument(word, variables, default_ifs,
-                                             cache, value);
+                                             cache, require_frame, value);
 
   const dep_loop_variable_t *variable = dep_for_find_bound_parameter(
       variables, name, name_length, logical_length);
@@ -29951,18 +29990,7 @@ static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
   if (status == SHELL_DEP_OK) {
     /* A sole contiguous slice of an exact binding already has retained
      * storage. Do not borrow plan-local decimals or replacement output. */
-    const char *bytes = NULL;
-    if (plan.count == 1 && plan.slots[0] != UINT8_MAX &&
-        !plan.replacements[0].count && plan.payload == plan.lengths[0]) {
-      const dep_loop_variable_t *v = &variables.values[plan.slots[0]];
-      uintptr_t first = (uintptr_t)v->value->word.first;
-      uintptr_t selected = (uintptr_t)plan.values[0];
-      if (v->kind == SHELL_DEP_SCALAR_EXACT && first && selected >= first &&
-          selected - first <= v->value->word.first_length &&
-          plan.payload <= v->value->word.first_length - (selected - first)) {
-        bytes = plan.values[0];
-      }
-    }
+    const char *bytes = dep_for_borrow_composed_field(&plan, &variables);
     if (!bytes) {
       if (!shell_source_work_charge(plan.payload))
         return SHELL_DEP_ETRUNC;
