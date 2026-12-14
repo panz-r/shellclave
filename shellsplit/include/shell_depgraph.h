@@ -1641,7 +1641,7 @@ typedef struct {
  * wildcard trims remain exact-only; literal-only UTF-8 trims may also
  * participate in abstract nullness proofs. Active extended-glob introducers
  * are excluded.
- * A complete double-quoted trim operand matches literally, including stars,
+ * Protected trim fragments match literally, including stars,
  * question marks and brackets.
  * Wildcard trims are limited to 65 logical bytes. Active ranges, character
  * classes, escapes and expanded patterns are excluded. ASCII literals, stars
@@ -1804,7 +1804,9 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * parentheses, and a tilde following an ordinary identifier byte within a
  * literal operand is inert. Backslash-newline pairs are removed before operand
  * matching. Operands changed by this projection are limited to 256 logical
- * bytes. Selection and error operands may be complete double-quoted literals.
+ * bytes. Selection and error operands may concatenate
+ * literal runs and nonempty double-quoted fragments. Trim operands can also
+ * include single-quoted fragments when all pattern bytes are literal.
  * Active tilde expansion and nested operand expansions remain unsupported.
  * Quoted error operators are admitted only when entry or current scalar facts
  * prove expansion totality. Bounded recursive tests admit pure scalar groups

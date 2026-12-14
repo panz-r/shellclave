@@ -21095,11 +21095,12 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
   } else {
     return false;
   }
-  char storage[SHELL_SCALAR_OPERAND_BYTES];
+  char storage[SHELL_SCALAR_OPERAND_BYTES], decoded[SHELL_SCALAR_OPERAND_BYTES];
   const char *operand;
   size_t bytes;
   if (!shell_scalar_logical_operand(text + at, end - at, storage, &operand,
-                                    &bytes))
+                                    &bytes,
+                                    op == '#' || op == '%'))
     return false;
   if (operand == storage) {
     char *retained = shell_source_scratch_take(bytes ? bytes : 1);
@@ -21112,13 +21113,21 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
     return shell_scalar_literal_replacement(operand, bytes,
                                             &parameter->replacement);
   if (op == '#' || op == '%') {
-    parameter->literal_trim = shell_scalar_quoted_data(&operand, &bytes);
+    parameter->literal_trim = shell_scalar_mixed_data(
+        &operand, &bytes, SHELL_SCALAR_DATA_PATTERN, decoded);
     if (parameter->literal_trim
             ? !shell_scalar_valid_literal_utf8(operand, bytes)
             : !shell_scalar_trim_pattern(operand, bytes))
       return false;
-  } else if (!shell_scalar_selection_data(&operand, &bytes))
+  } else if (!shell_scalar_selection_data(&operand, &bytes, decoded))
     return false;
+  if (operand == decoded) {
+    char *retained = shell_source_scratch_take(bytes ? bytes : 1);
+    if (!retained)
+      return false;
+    memcpy(retained, decoded, bytes);
+    operand = retained;
+  }
   parameter->operand = operand;
   parameter->operand_length = bytes;
   return true;
