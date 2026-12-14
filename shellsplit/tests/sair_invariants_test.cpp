@@ -15258,6 +15258,10 @@ bool bounded_wildcard_replacements(arena &workspace) {
     const char *path = "p/yes";
   };
   const fixture positives[] = {
+      {R"SAIR(if test -n "${x/[ab]/}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &excludes},
+      {R"SAIR(if test -n "${x/[ab]/}${x/#[cd]/}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &nonempty},
       {R"SAIR(case "${x/a*b/z}${x/a*b/y}" in zcyc) cat p/yes;; *) cat p/no;; esac)SAIR",
        "abbc"},
       {R"SAIR(case "${x/"a*b"/z}${x/a*b/y}" in abbcyc) cat p/yes;; *) cat p/no;; esac)SAIR",
@@ -15403,6 +15407,117 @@ bool bounded_wildcard_replacements(arena &workspace) {
   if (shell_dep_graph_validate(&graph).valid)
     return fail("round 24 weakened presence", abstract_source);
 
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t partition_limits[capacity];
+  shell_dep_entry_partition_t parts[capacity]{};
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, partition_limits[i]))
+      return false;
+  struct partition_fixture {
+    std::string source;
+    std::vector<std::string> hints;
+    bool empty_yes;
+    bool residual_yes = false;
+  };
+  const partition_fixture fixtures[] = {
+      {R"SAIR(if test -v x; then if test "${x/[ab]/z}" = z; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"a", "b", "z"},
+       false},
+      {R"SAIR(if test -v x; then if test "${x/#[ab]/z}" = z; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"a", "b", "z"},
+       false},
+      {R"SAIR(if test -v x; then if test "${x/%[ab]/z}" = z; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"a", "b", "z"},
+       false},
+      {R"SAIR(if test -v x; then if test -z "${x/[ab]/}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"a", "b"},
+       true},
+      {R"SAIR(if test -v x; then if test -z "${x/#"p"[ab]/}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"pa", "pb"},
+       true},
+      {R"SAIR(if test -v x; then if test -z "${x/%[ab]/}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"a", "b"},
+       true},
+      {R"SAIR(if test -v x; then case "${x//*/z}" in z) cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR",
+       {},
+       true,
+       true},
+  };
+  for (const auto &f : fixtures) {
+    size_t count = 0;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            f.source.data(), f.source.size(), "/workspace", partition_limits,
+            nullptr, 0, "x", 1, parts, &count) != SHELL_DEP_OK ||
+        count != f.hints.size() + 3)
+      return fail("round 24 automatic finite wildcard partition", f.source);
+    std::vector<std::string> hints;
+    for (size_t i = 0; i < count; ++i) {
+      auto &item = parts[i];
+      auto &fact = item.facts[0];
+      auto owns = [&](const char *p, size_t n) {
+        auto inside = [&](const void *base, size_t size) {
+          auto start = reinterpret_cast<uintptr_t>(base),
+               addr = reinterpret_cast<uintptr_t>(p);
+          return addr >= start && addr - start <= size &&
+                 n <= size - (addr - start);
+        };
+        return !n || inside(f.source.data(), f.source.size()) ||
+               inside(partition_limits[i].workspace,
+                      partition_limits[i].workspace_size);
+      };
+      if (!owns(fact.value, fact.value_len) ||
+          !shell_dep_graph_validate(&item.graph).valid)
+        return fail("round 24 partition validation/lifetime", f.source);
+      for (size_t j = 0; j < fact.additional_exclusion_count; ++j)
+        if (!owns(fact.additional_exclusions[j].value,
+                  fact.additional_exclusions[j].value_len))
+          return fail("round 24 exclusion lifetime", f.source);
+      if (fact.kind == SHELL_DEP_SCALAR_EXACT) {
+        const char *expected = !fact.value                       ? "p/absent"
+                               : (fact.value_len || f.empty_yes) ? "p/yes"
+                                                                 : "p/no";
+        if (!paths_are(item.graph, expected))
+          return fail("round 24 exact partition branch", f.source);
+        if (fact.value_len)
+          hints.emplace_back(fact.value, fact.value_len);
+      } else {
+        if (!paths_are(item.graph, f.residual_yes ? "p/yes" : "p/no"))
+          return fail("round 24 residual branch", f.source);
+        if (!f.hints.empty()) {
+          if (fact.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES)
+            return fail("round 24 residual domain", f.source);
+          auto saved = fact;
+          fact = nonempty;
+          bool stale = shell_dep_graph_validate(&item.graph).valid;
+          fact = saved;
+          if (stale || !shell_dep_graph_validate(&item.graph).valid)
+            return fail("round 24 residual exclusion mutation", f.source);
+        }
+      }
+    }
+    auto wanted = f.hints;
+    std::sort(wanted.begin(), wanted.end());
+    std::sort(hints.begin(), hints.end());
+    if (hints != wanted)
+      return fail("round 24 complete preimages", f.source);
+  }
+  // A finite inverse that exceeds the literal domain is not a partial proof.
+  for (
+      const std::string source :
+      {R"SAIR(if test -v x; then if test "${x/[abcd]/z}" = z; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       R"SAIR(if test -v x; then if test -z "${x//[ab]/}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR"}) {
+    size_t count = 99;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            source.data(), source.size(), "/workspace", partition_limits,
+            nullptr, 0, "x", 1, parts, &count) == SHELL_DEP_OK ||
+        count)
+      return fail("round 24 incomplete inverse publication", source);
+    for (const auto &item : parts)
+      if (item.graph.node_count || item.graph.sair_source ||
+          item.graph.sair_operations)
+        return fail("round 24 partial partition graph", source);
+  }
   return true;
 }
 
