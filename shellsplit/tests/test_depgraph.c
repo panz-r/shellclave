@@ -1,6 +1,7 @@
 #include "../src/shell_builtin_internal.h"
 #include "../src/shell_depgraph_internal.h"
 #include "../src/shell_source_runtime_internal.h"
+#include "../src/shell_test_internal.h"
 #include "depgraph_compare.h"
 #include "depgraph_invariants.h"
 #include "depgraph_test_workspace.h"
@@ -21412,6 +21413,36 @@ TEST(loop_scalar_binding_lookup_scaling) {
   pass_count++;
 }
 
+TEST(predicate_number_preparation_work) {
+  char data[4096];
+  memset(data, 'a', sizeof(data));
+  shell_test_value_t value = {0};
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  shell_source_work_begin(sizeof(data));
+  shell_source_work_limit(1);
+  shell_test_set_value(&value, data, sizeof(data));
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_work_end();
+  ASSERT(value.known && !value.number && !exhausted);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_source_scan_work() == 1);
+#endif
+  memset(data, '0', sizeof(data));
+  shell_source_work_begin(sizeof(data));
+  shell_source_work_limit(2);
+  shell_test_set_value(&value, data, sizeof(data));
+  exhausted = shell_source_work_exhausted();
+  shell_source_work_end();
+  ASSERT(exhausted);
+  shell_test_set_value(&value, data, sizeof(data));
+  ASSERT(value.number && value.integer == 0);
+  shell_test_set_value(&value, "\t-42 ", 5);
+  ASSERT(value.number && value.integer == -42);
+  pass_count++;
+}
+
 /* Different scalar bindings must still produce distinct per-visit graph
  * occurrences, without rebuilding the same immutable lexical plan. */
 TEST(loop_reuses_immutable_segment_plans) {
@@ -22375,6 +22406,7 @@ int main(int argc, char **argv) {
   RUN(file_identity_preserves_ambient_source_work);
   RUN(validation_rejects_nonadjacent_pipe_list_escape);
   RUN(loop_scalar_binding_lookup_scaling);
+  RUN(predicate_number_preparation_work);
   RUN(loop_reuses_immutable_segment_plans);
   RUN(validation_shared_cwd_reference_bounds);
   RUN(cwd_relative_child_transition_scaling);
