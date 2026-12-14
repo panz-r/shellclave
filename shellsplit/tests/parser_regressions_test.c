@@ -1152,6 +1152,29 @@ static bool env_name_write_independent_work_scope(void) {
   return true;
 }
 
+static bool byte_admission_stops_at_work_limit(void) {
+  char source[4096];
+  memset(source, 'a', sizeof(source));
+  source[sizeof(source) - 1] = '\0';
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  shell_source_work_begin(sizeof(source));
+  shell_source_work_limit(4);
+  shell_source_status_t status =
+      shell_source_bytes_status(source, sizeof(source));
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_work_end();
+  CHECK(status == SHELL_SOURCE_TRUNCATED && exhausted);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_BYTE_VALIDATION_BYTES) == 4);
+#endif
+  CHECK(shell_source_bytes_status(source, sizeof(source)) ==
+        SHELL_SOURCE_INVALID_INPUT);
+  return true;
+}
+
 static bool incomplete_heredoc_retains_strip_tabs(void) {
   static const struct {
     const char *source;
@@ -17891,6 +17914,8 @@ int main(void) {
       {"heredoc does not mask missing redirect",
        heredoc_does_not_mask_missing_redirect},
       {"heredoc operator is structural", heredoc_operator_is_structural},
+      {"byte admission stops at work limit",
+       byte_admission_stops_at_work_limit},
       {"env name rejects embedded NUL", env_name_rejects_embedded_nul},
       {"env name verifies long assignment", env_name_verifies_long_assignment},
       {"env name write independent work scope",

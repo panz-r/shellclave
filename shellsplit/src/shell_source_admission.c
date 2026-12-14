@@ -8,6 +8,8 @@ static SHELL_NONNULL(1) bool ascii_span(const char *source, size_t start,
                                         size_t end) {
   for (size_t i = start; i < end; i++) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     if ((unsigned char)source[i] >= 0x80)
       return false;
   }
@@ -17,7 +19,7 @@ static SHELL_NONNULL(1) bool ascii_span(const char *source, size_t start,
 static SHELL_NONNULL(1, 4) void code_bytes(const char *source, size_t start,
                                            size_t end, void *context) {
   bool *valid = context;
-  *valid = ascii_span(source, start, end) && *valid;
+  *valid = *valid && ascii_span(source, start, end);
 }
 
 typedef enum {
@@ -231,8 +233,10 @@ static admission_task_step_t admission_word_step(admission_word_task_t *task,
      * particular, an unrelated high byte in a comment must not cause this
      * admission pass to replace the grammar collector's diagnostic. */
     if (!task->non_ascii && ascii_span(task->word, 0, task->length)) {
-      task->task.status = shell_source_work_exhausted() ? SHELL_SOURCE_TRUNCATED
-                                                        : SHELL_SOURCE_COMPLETE;
+      return ADMISSION_TASK_DONE;
+    }
+    if (shell_source_work_exhausted()) {
+      task->task.status = SHELL_SOURCE_TRUNCATED;
       return ADMISSION_TASK_DONE;
     }
   }
@@ -308,8 +312,10 @@ static admission_task_step_t admission_array_step(admission_array_task_t *task,
     return ADMISSION_TASK_DONE;
   if (task->phase == ADMISSION_ARRAY_START && task->full_word) {
     if (ascii_span(task->body, 0, task->body_length)) {
-      task->task.status = shell_source_work_exhausted() ? SHELL_SOURCE_TRUNCATED
-                                                        : SHELL_SOURCE_COMPLETE;
+      return ADMISSION_TASK_DONE;
+    }
+    if (shell_source_work_exhausted()) {
+      task->task.status = SHELL_SOURCE_TRUNCATED;
       return ADMISSION_TASK_DONE;
     }
     size_t equals;
@@ -527,10 +533,19 @@ admission_source_step(admission_source_task_t *task,
         size_t op = task->token.position, after_operator;
         while (op < task->length && task->source[op] != '<') {
           SHELL_SOURCE_WORD_SCAN(1);
+          if (shell_source_work_exhausted()) {
+            task->task.status = SHELL_SOURCE_TRUNCATED;
+            return ADMISSION_TASK_DONE;
+          }
           op++;
         }
-        shell_source_match_logical_punctuation(task->source, task->length, op,
-                                               "<<", &after_operator);
+        if (!shell_source_match_logical_punctuation(
+                task->source, task->length, op, "<<", &after_operator)) {
+          task->task.status = shell_source_work_exhausted()
+                                  ? SHELL_SOURCE_TRUNCATED
+                                  : SHELL_SOURCE_UNSUPPORTED;
+          return ADMISSION_TASK_DONE;
+        }
         shell_source_pending_heredoc_t partial;
         size_t classified_end;
         shell_source_heredoc_word_status_t status =
@@ -668,21 +683,27 @@ static shell_source_status_t admission_run(admission_task_t *root) {
   shell_source_status_t status = SHELL_SOURCE_TRUNCATED;
   while (current) {
     admission_task_step_t step;
-    switch (current->kind) {
-    case ADMISSION_SOURCE:
-      step =
-          admission_source_step((admission_source_task_t *)current, &current);
-      break;
-    case ADMISSION_WORD:
-      step = admission_word_step((admission_word_task_t *)current, &current);
-      break;
-    case ADMISSION_ARRAY:
-      step = admission_array_step((admission_array_task_t *)current, &current);
-      break;
-    case ADMISSION_CONDITIONAL:
-      step = admission_conditional_step((admission_conditional_task_t *)current,
-                                        &current);
-      break;
+    if (shell_source_resource_error() != SHELL_OK) {
+      current->status = SHELL_SOURCE_TRUNCATED;
+      step = ADMISSION_TASK_DONE;
+    } else {
+      switch (current->kind) {
+      case ADMISSION_SOURCE:
+        step =
+            admission_source_step((admission_source_task_t *)current, &current);
+        break;
+      case ADMISSION_WORD:
+        step = admission_word_step((admission_word_task_t *)current, &current);
+        break;
+      case ADMISSION_ARRAY:
+        step =
+            admission_array_step((admission_array_task_t *)current, &current);
+        break;
+      case ADMISSION_CONDITIONAL:
+        step = admission_conditional_step(
+            (admission_conditional_task_t *)current, &current);
+        break;
+      }
     }
     if (step == ADMISSION_TASK_YIELD)
       continue;
@@ -733,6 +754,8 @@ shell_source_status_t shell_source_bytes_status(const char *input,
   bool unsupported = false;
   for (size_t i = 0; i < length; i++) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return SHELL_SOURCE_TRUNCATED;
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
     shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_BYTE_VALIDATION_BYTES);
 #endif
