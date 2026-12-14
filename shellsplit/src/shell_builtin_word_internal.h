@@ -437,16 +437,12 @@ typedef struct {
   shell_scalar_replace_mode_t mode;
 } shell_scalar_replacement_t;
 
-/* A literal pattern of at most 64 bytes, and a literal replacement
- * (possibly omitted/empty). The first slash separates the two; later slashes
- * are literal replacement bytes. Literal whitespace and punctuation are
- * admitted. The ASCII or strictly valid UTF-8 literal pattern cannot
- * contain wildcards; the replacement
- * may contain high bytes and literal glob metacharacters, which do not
- * themselves perform matching. Ampersand is literal in the pattern only;
- * neither operand admits nested expansions or quoting. An empty unanchored
- * pattern is an identity; an empty anchored pattern inserts at that edge.
- * Field cardinality is checked on the actual emitted bytes. */
+/* A literal pattern of at most 64 bytes and an optional literal replacement.
+ * The first unprotected separator ends the pattern. Complete double quotes
+ * protect wildcard and slash bytes in patterns and ampersands in replacement
+ * text. Reject nested expansions and other quote or escape processing.
+ * An empty unanchored pattern is an identity. An empty anchored pattern
+ * inserts at that edge. Callers check field cardinality on emitted bytes. */
 static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
     const char *text, size_t length, shell_scalar_replacement_t *out) {
   *out = (shell_scalar_replacement_t){0};
@@ -465,31 +461,49 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
   }
   out->pattern = text + at;
   size_t start = at;
-  /* After the global-mode slash, Bash treats an immediately following
-   * slash as the first literal pattern byte, not as the separator. Thus
-   * ${x//} is identity, ${x///} deletes slashes, and ${x///z/w} replaces
-   * the pattern /z with w. Only the subsequent slash delimits replacement. */
-  if (out->mode == SHELL_SCALAR_REPLACE_ALL && at < length && text[at] == '/')
+  if (at < length && text[at] == '"') {
+    /* A slash inside a fully protected literal is pattern data, not the
+     * replacement separator. Require the complete quoted pattern. */
     ++at;
-  bool nonascii = false;
-  while (at < length && text[at] != '/') {
-    unsigned char c = (unsigned char)text[at];
-    nonascii |= c >= 0x80;
-    if ((c == '(' && at > start && strchr("@+!?*", text[at - 1])) ||
-        (c < 0x80 && !shell_scalar_pattern_literal_byte(c) &&
-         !shell_scalar_interior_tilde(text + start, at - start)))
+    while (at < length && text[at] != '"')
+      ++at;
+    if (at == length || (at + 1 < length && text[at + 1] != '/'))
       return false;
     ++at;
+    out->pattern_length = at - start;
+    if (!shell_scalar_quoted_data(&out->pattern, &out->pattern_length) ||
+        !out->pattern_length || out->pattern_length > 64 ||
+        !shell_scalar_valid_literal_utf8(out->pattern, out->pattern_length))
+      return false;
+  } else {
+    /* After the global-mode slash, an immediately following slash is
+     * the first literal pattern byte, not the separator. */
+    if (out->mode == SHELL_SCALAR_REPLACE_ALL && at < length && text[at] == '/')
+      ++at;
+    bool nonascii = false;
+    while (at < length && text[at] != '/') {
+      unsigned char c = (unsigned char)text[at];
+      nonascii |= c >= 0x80;
+      if ((c == '(' && at > start && strchr("@+!?*", text[at - 1])) ||
+          (c < 0x80 && !shell_scalar_pattern_literal_byte(c) &&
+           !shell_scalar_interior_tilde(text + start, at - start)))
+        return false;
+      ++at;
+    }
+    out->pattern_length = at - start;
+    if (out->pattern_length > 64 ||
+        (nonascii &&
+         !shell_scalar_valid_literal_utf8(out->pattern, out->pattern_length)))
+      return false;
   }
-  out->pattern_length = at - start;
-  if (out->pattern_length > 64 ||
-      (nonascii &&
-       !shell_scalar_valid_literal_utf8(out->pattern, out->pattern_length)))
-    return false;
   if (at < length)
     ++at;
   out->replacement = text + at;
   out->replacement_length = length - at;
+  /* Explicitly quoted ampersands are literal independently of the
+   * patsub_replacement option. Unquoted ampersands remain unsupported. */
+  if (shell_scalar_quoted_data(&out->replacement, &out->replacement_length))
+    return true;
   for (; at < length; ++at) {
     unsigned char c = (unsigned char)text[at];
     if (c == '&' ||

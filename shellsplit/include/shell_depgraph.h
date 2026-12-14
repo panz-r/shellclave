@@ -1665,10 +1665,10 @@ typedef struct {
  * has at most 64 bytes. Replacement text may be empty. A composed word can
  * replace up to 64 disjoint matches. Literal operands may include selected
  * punctuation, spaces, tabs, linefeeds, carriage returns, vertical tabs
- * and formfeeds; replacement text may also
- * contain literal glob characters and high bytes. Literal & is admitted in
- * the matching pattern only. Wildcard matching patterns and & replacement
- * syntax remain excluded. Unquoted replacement requires all retained and
+ * and formfeeds. Replacement text may also contain literal glob characters
+ * and high bytes. A literal & is admitted in patterns and fully double-quoted
+ * replacement text. Active wildcards and unquoted replacement ampersands
+ * remain excluded. Unquoted replacement requires all retained and
  * emitted bytes to be inert, not the bytes removed by the replacement.
  * Substring indices are pure, checked constant arithmetic with magnitude at
  * most UINT32_MAX; parenthesized constant ternaries are admitted. A colon
@@ -1795,7 +1795,10 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * scalar unchanged; an anchored empty pattern inserts once at its specified
  * edge, including on an empty scalar. In global mode a leading slash is a
  * literal pattern byte, so slash deletion/replacement is distinct from an empty
- * unanchored pattern. Selection and replacement data may contain literal
+ * unanchored pattern. A fully double-quoted nonempty replacement pattern
+ * may contain literal slashes and wildcard bytes. Ampersands in replacement
+ * text require a fully double-quoted literal. Unquoted fields are checked
+ * after substitution. Selection and replacement data may contain literal
  * parentheses, and a tilde following an ordinary identifier byte within a
  * literal operand is inert. Backslash-newline pairs are removed before operand
  * matching. Operands changed by this projection are limited to 256 logical
