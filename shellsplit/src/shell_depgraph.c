@@ -35840,9 +35840,6 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
     if (fact->kind == SHELL_DEP_SCALAR_EXACT) {
       bindings[i].word.first = fact->value;
       bindings[i].word.first_length = fact->value_len;
-      bindings[i].word.loop_plain =
-          fact->value &&
-          dep_for_bytes_are_inert_unquoted(fact->value, fact->value_len);
     }
     variables[i] = (dep_loop_variable_t){
         fact->name, fact->name_len, &bindings[i], fact->kind,
@@ -35867,8 +35864,6 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
       uint32_t index = entry->variable_index;
       bindings[index].word.first = entry->value;
       bindings[index].word.first_length = entry->value_len;
-      bindings[index].word.loop_plain =
-          dep_for_bytes_are_inert_unquoted(entry->value, entry->value_len);
       bool new_variable = !variables[index].value;
       variables[index] =
           (dep_loop_variable_t){entry->name, entry->name_len, &bindings[index],
@@ -36995,8 +36990,6 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
       uint32_t variable = event->variable_index;
       bindings[variable].word.first = event->value;
       bindings[variable].word.first_length = event->value_len;
-      bindings[variable].word.loop_plain =
-          dep_for_bytes_are_inert_unquoted(event->value, event->value_len);
       bool new_variable = !variables[variable].value;
       variables[variable] = (dep_loop_variable_t){event->name, event->name_len,
                                                   &bindings[variable],
