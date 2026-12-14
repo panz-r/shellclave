@@ -21949,23 +21949,42 @@ typedef struct {
   shell_dep_scalar_literal_t literal;
   bool repeated;
   shell_test_preimages_t finite; /* Nonempty, complete fixed-width set. */
+  shell_dep_scalar_literal_t pattern;
+  bool prefix, longest;
+  bool length_bounded;
+  size_t max_chars;
 } dep_empty_input_t;
 
 static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
                                     dep_empty_input_t *out) {
   *out = (dep_empty_input_t){0};
-  if ((p->op == '#' || p->op == '%') && p->operand_length &&
-      dep_for_bytes_are_inert_unquoted(p->operand, p->operand_length)) {
-    out->literal =
-        (shell_dep_scalar_literal_t){p->operand, (uint32_t)p->operand_length};
+  if (p->op == 'S' && p->offset && !p->negative_limit &&
+      (!p->bounded || p->limit)) {
+    out->length_bounded = true;
+    out->max_chars = p->offset - p->negative_offset;
     return true;
   }
   if (p->op == '#' || p->op == '%') {
     shell_test_literal_inverse_t inverse = dep_partial_trim_inverse(p);
-    return (inverse.mode == SHELL_TEST_INVERSE_SET_PREFIX ||
-            inverse.mode == SHELL_TEST_INVERSE_SET_SUFFIX) &&
-           shell_test_literal_preimages(&inverse, "", 0, &out->finite) &&
-           out->finite.count;
+    if (inverse.mode == SHELL_TEST_INVERSE_PREFIX ||
+        inverse.mode == SHELL_TEST_INVERSE_SUFFIX) {
+      out->literal = inverse.pattern;
+      return true;
+    }
+    if ((inverse.mode == SHELL_TEST_INVERSE_SET_PREFIX ||
+         inverse.mode == SHELL_TEST_INVERSE_SET_SUFFIX) &&
+        shell_test_literal_preimages(&inverse, "", 0, &out->finite) &&
+        out->finite.count)
+      return true;
+    /* The failed inverse may have written a partial inventory. */
+    out->finite = (shell_test_preimages_t){0};
+    if (!p->operand_length || p->operand_length > SHELL_SCALAR_PATTERN_BYTES)
+      return false;
+    out->pattern =
+        (shell_dep_scalar_literal_t){p->operand, (uint32_t)p->operand_length};
+    out->prefix = p->op == '#';
+    out->longest = p->longest;
+    return !shell_source_work_exhausted();
   }
   if (p->op != 'R' || p->replacement.replacement_length ||
       !p->replacement.pattern_length)
@@ -21974,6 +21993,26 @@ static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
       p->replacement.pattern, (uint32_t)p->replacement.pattern_length};
   out->repeated = p->replacement.mode == SHELL_SCALAR_REPLACE_ALL;
   return true;
+}
+
+/* Only ASCII-consuming atoms contribute a locale-invariant minimum
+ * character count. Sensitive atoms might use byte-mode matching of a
+ * malformed subject, so their count alone cannot bound a substring. */
+static SHELL_NONNULL(1) size_t
+    dep_empty_input_min_ascii(const dep_empty_input_t *input) {
+  if (input->length_bounded)
+    return 0;
+  if (!input->pattern.value_len)
+    return input->literal.value_len;
+  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  size_t count = shell_scalar_pattern_atoms(input->pattern.value,
+                                            input->pattern.value_len, atoms);
+  size_t minimum = 0;
+  if (!shell_source_work_charge(count))
+    return 0;
+  for (size_t i = 0; i < count; ++i)
+    minimum += !atoms[i].kind || (atoms[i].kind == '[' && !atoms[i].negate);
+  return minimum;
 }
 
 /* Membership in a necessary nonempty-input language. On exhausted work,
@@ -21989,6 +22028,27 @@ static bool dep_empty_input_contains(const dep_empty_input_t *input,
               true))
         return true;
     return shell_source_work_exhausted();
+  }
+  if (input->length_bounded) {
+    shell_scalar_character_bounds_t bounds;
+    return !shell_scalar_character_bounds(value.value, value.value_len,
+                                          &bounds) ||
+           bounds.lower <= input->max_chars;
+  }
+  if (input->pattern.value_len) {
+    /* Finite anchors in this domain are ASCII. For any other encoding,
+     * do not use an unproved character interpretation to discard a value. */
+    if (!dep_for_value_is_ascii(value.value, value.value_len))
+      return true;
+    shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+    size_t count = shell_scalar_pattern_atoms(input->pattern.value,
+                                              input->pattern.value_len, atoms);
+    const char *bytes = value.value;
+    size_t length = value.value_len;
+    bool full = false;
+    return !dep_match_pattern_atoms(atoms, count, input->prefix, input->longest,
+                                    &bytes, &length, &full) ||
+           full;
   }
   if (!input->repeated)
     return dep_scalar_literal_equal(input->literal, value, true) ||
@@ -22021,10 +22081,16 @@ static bool dep_partial_empty_disjoint(const dep_empty_input_t *a,
         return false;
     return !shell_source_work_exhausted();
   }
-  if (!a->repeated)
+  if (a->literal.value_len && !a->repeated)
     return !dep_empty_input_contains(b, a->literal);
-  if (!b->repeated)
+  if (b->literal.value_len && !b->repeated)
     return !dep_empty_input_contains(a, b->literal);
+  if (a->length_bounded)
+    return dep_empty_input_min_ascii(b) > a->max_chars;
+  if (b->length_bounded)
+    return dep_empty_input_min_ascii(a) > b->max_chars;
+  if (a->pattern.value_len || b->pattern.value_len)
+    return false;
   size_t al = a->literal.value_len, bl = b->literal.value_len;
   if (!shell_source_work_charge(al + bl))
     return false;
@@ -22066,7 +22132,8 @@ dep_empty_intersection_excluded(const dep_empty_input_t *inputs, size_t count,
                                 const shell_dep_entry_scalar_t *fact) {
   const dep_empty_input_t *anchor = NULL;
   for (size_t i = 0; i < count; ++i) {
-    if (inputs[i].repeated)
+    if (inputs[i].repeated || inputs[i].pattern.value_len ||
+        inputs[i].length_bounded)
       continue;
     if (!inputs[i].finite.count) {
       anchor = &inputs[i];
@@ -29655,16 +29722,17 @@ static void dep_discover_empty_transform(const dep_token_t *word,
     if (input.finite.count) {
       if (!finite || input.finite.count < finite->count)
         finite = &inputs[count].finite;
-    } else if (!input.repeated) {
+    } else if (input.literal.value_len && !input.repeated) {
       fixed = input.literal;
     }
     ++count;
   }
   if (cursor != end || scan.position != word->len)
     return;
-  if (fixed.value_len)
-    dep_discover_add_literal(discovery, fixed, false);
-  else if (finite)
+  if (fixed.value_len) {
+    if (dep_empty_input_common(inputs, count, fixed))
+      dep_discover_add_literal(discovery, fixed, false);
+  } else if (finite)
     for (size_t i = 0; i < finite->count; ++i) {
       shell_dep_scalar_literal_t value = {finite->bytes[i], finite->lengths[i]};
       if (dep_empty_input_common(inputs, count, value))

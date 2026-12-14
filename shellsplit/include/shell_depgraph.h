@@ -1757,16 +1757,16 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * positive bracket-set trims and single-match deleting replacements do so
  * if every possible full match is excluded by a nonempty entry fact.
  * Global deletion needs a stronger proof. Total admitted trims and deleting
-replacements retain identity even when their result's
- * nullness is unknown. A composition of total transforms of the same scalar
- * can prove nonemptiness when their necessary nonempty-input languages for
- * empty output are disjoint: literal single/anchored removals require the
- * whole literal, fixed-width finite trims require membership in their
- * complete finite pattern language, and global literal deletions require
- * positive repetitions of the removed literal. Different generators with
- * no common positive repetition cannot both erase the same nonempty scalar.
- * If one necessary language is finite, all its members can be checked
- * against the intersection and the retained input exclusions. A bounded
+ * replacements retain identity even when their result's nullness is unknown. A
+ * composition of total transforms of the same scalar can prove nonemptiness
+ * when their necessary nonempty-input languages for empty output are disjoint:
+ * literal single/anchored removals require the whole literal, fixed-width
+ * finite trims require membership in their complete finite pattern language,
+ * and global literal deletions require positive repetitions of the removed
+ * literal. Different generators with no common positive repetition cannot both
+ * erase the same nonempty scalar. For other wildcard trims, matching the entire
+ * input is necessary for empty output. A finite input candidate can be checked
+ * with the actual shortest/longest trim rule. A bounded
  * category-wise analysis correlates absence,
  * empty and nonempty states of the same scalar across pure predicates and
  * within composed words, including comparisons with empty middles and known

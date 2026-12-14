@@ -7880,6 +7880,92 @@ bool locale_independent_entry_transforms(arena &workspace) {
   return true;
 }
 
+/* Empty-output languages are necessary input domains, not representative
+ * values. Intersect them only for the same stable scalar. A shortest trim
+ * with free-end stars also admits the exact inverse of its fixed-width core. */
+bool symbolic_trim_intersections(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph{};
+  shell_dep_entry_scalar_t fact = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  auto predicate = [](const std::string &word, bool nonempty) {
+    return std::string("if test ") + (nonempty ? "-n" : "-z") + " \"" + word +
+           "\"; then cat p/yes; else cat p/no; fi";
+  };
+  auto path = [](const shell_dep_graph_t &g, const char *branch) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + branch};
+  };
+  auto parse = [&](const std::string &source) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, &fact, 1, &graph);
+  };
+  const char *disjoint[] = {
+      "${X#a*}${X#abc}",
+      "${X##a*}${X#b}",
+      "${X#?}${X#ab}",
+      "${X#[!a]}${X#a}",
+      "${X#[abcde]}${X#z}",
+      "${X:2}${X#abc}",
+      "${X: -2}${X#abc}",
+      "${X:1}${X//ab/}",
+      "${X:1}${X##ab*}",
+      "${X#?}${X#[ab][cd]}",
+      "${X: -2}${X#[ab][cd]}",
+      "${X##a*}${X%[bc]}",
+  };
+  for (const char *word : disjoint) {
+    const auto source = predicate(word, true);
+    fact.kind = SHELL_DEP_SCALAR_NONEMPTY;
+    if (parse(source) != SHELL_DEP_OK || !path(graph, "yes"))
+      return fail("symbolic empty-language disjointness", source);
+    bool abstract = false;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          op.value_kind == SHELL_SAIR_VALUE_NONEMPTY) {
+        if (op.value || op.value_len)
+          return fail("fabricated symbolic composition bytes", source);
+        abstract = true;
+      }
+    }
+    if (!abstract)
+      return fail("missing symbolic nonempty composition", source);
+    fact.kind = SHELL_DEP_SCALAR_PRESENT;
+    if (shell_dep_graph_validate(&graph).valid ||
+        parse(source) == SHELL_DEP_OK || graph.node_count ||
+        graph.sair_operation_count)
+      return fail("symbolic proof survived weakened nullness", source);
+  }
+  fact.kind = SHELL_DEP_SCALAR_NONEMPTY;
+  const std::string uncertain[] = {
+      "${X:1}${X#[ab]}",        // a can be erased by both
+      "${X: -2}${X#a}",         // a can be erased by both
+      "${X:1}${X##?*}",         // high-byte input cannot be finitely enumerated
+      "${X:5}${X//a/}",        // finite but too many distinct inputs
+  };
+  for (const auto &word : uncertain) {
+    const auto source = predicate(word, true);
+    if (parse(source) == SHELL_DEP_OK || graph.node_count ||
+        graph.sair_operation_count)
+      return fail("overlapping or unproved symbolic languages", source);
+  }
+  shell_dep_entry_scalar_t pair[] = {fact, fact};
+  pair[1].name = "Y";
+  const auto independent = predicate("${X##a*}${Y##b*}", true);
+  if (shell_dep_graph_parse_with_abstract_predicates(
+          independent.data(), independent.size(), "/workspace", &limits, pair,
+          2, &graph) == SHELL_DEP_OK ||
+      graph.sair_operation_count)
+    return fail("symbolic languages correlated independent names", independent);
+
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -7922,6 +8008,7 @@ int main() {
       !abstract_integer_and_data_domains(workspace) ||
       !relational_length_orders(workspace) ||
       !locale_independent_entry_transforms(workspace) ||
+      !symbolic_trim_intersections(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
