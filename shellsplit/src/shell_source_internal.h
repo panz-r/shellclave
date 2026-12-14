@@ -6200,21 +6200,25 @@ shell_source_accept_expansion_byte(shell_source_expansion_scope_t *scope,
 
 /* The selector has already been structurally recognized. Record its parameter
  * category without copying a name or rescanning its operand. */
-static SHELL_NONNULL(1, 4) inline void shell_source_note_parameter(
+static SHELL_NONNULL(1, 4) inline bool shell_source_note_parameter(
     const char *input, size_t length, size_t selector,
     shell_source_substitution_scan_t *scan, bool indirect,
     bool length_operator) {
   if (indirect || length_operator)
     selector = shell_source_logical_following(input, length, selector);
+  /* A refused continuation probe returns the span end, not a selector. */
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (scan->parameter_visitor && !indirect && !scan->arithmetic_depth &&
       !scan->scope.arithmetic_scope &&
       (shell_ascii_alpha((unsigned char)input[selector]) ||
        input[selector] == '_')) {
     size_t end = selector;
     (void)shell_source_skip_parameter_base(input, length, &end);
-    if (shell_source_resource_error() == SHELL_OK)
-      scan->parameter_visitor(input + selector, end - selector,
-                              scan->parameter_context);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+    scan->parameter_visitor(input + selector, end - selector,
+                            scan->parameter_context);
   }
   scan->has_variables = true;
   scan->has_positional |=
@@ -6223,6 +6227,7 @@ static SHELL_NONNULL(1, 4) inline void shell_source_note_parameter(
       shell_source_parameter_is_special((unsigned char)input[selector]);
   scan->has_list_parameter |=
       !length_operator && (input[selector] == '@' || input[selector] == '*');
+  return true;
 }
 
 /* Iterate one immutable lexical word. Initialize scan to zero once and reuse
@@ -6681,8 +6686,9 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
         scan->exhausted = true;
         return SHELL_SOURCE_SCAN_MALFORMED;
       }
-      shell_source_note_parameter(input, length, selector, scan, indirect,
-                                  length_operator);
+      if (!shell_source_note_parameter(input, length, selector, scan, indirect,
+                                       length_operator))
+        return SHELL_SOURCE_SCAN_MALFORMED;
       shell_source_clear_expansion_prefix(scope);
       unsigned ansi_owner = shell_source_child_ansi_owner(scan);
       scan->scopes[scan->scope_count++] = *scope;
@@ -6852,8 +6858,9 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
                                                &variable_after)) {
         size_t selector =
             shell_source_logical_following(input, length, position);
-        shell_source_note_parameter(input, variable_after, selector, scan,
-                                    false, false);
+        if (!shell_source_note_parameter(input, variable_after, selector, scan,
+                                         false, false))
+          return SHELL_SOURCE_SCAN_MALFORMED;
         shell_source_clear_expansion_prefix(scope);
         scan->position = variable_after;
         continue;

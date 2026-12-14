@@ -4753,6 +4753,81 @@ static void source_resumed_ansi_escape_cutoff(void) {
   free(source);
 }
 
+/* Exact-length source storage is part of the public parser contract. A
+ * refused logical-selector probe must not read the one-past-end sentinel.
+ * Sweep the allowance instead of pinning the incidental charge order. */
+static void source_parameter_span_cutoffs(void) {
+  static const char *const prefixes[] = {"${!", "${#", "$"};
+  static const char *const suffixes[] = {"x}", "x}", "x"};
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); ++i) {
+    size_t prefix = strlen(prefixes[i]), suffix = strlen(suffixes[i]);
+    const size_t continuations = 11;
+    size_t length = prefix + 2 * continuations + suffix;
+    char *source = malloc(length);
+    CHECK(source);
+    memcpy(source, prefixes[i], prefix);
+    for (size_t j = 0; j < continuations; ++j)
+      memcpy(source + prefix + 2 * j, "\\\n", 2);
+    memcpy(source + prefix + 2 * continuations, suffixes[i], suffix);
+    shell_parse_result_t fast;
+    shell_source_status_t draft_status =
+        shell_parse_draft(source, length, NULL, &status_draft);
+    shell_error_t fast_status =
+        shell_parse_fast(source, length, &limits, &fast);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t token_status =
+        shell_tokenize_commands(source, length, &commands, &count);
+    shell_commands_free(commands, count);
+    for (size_t budget = 0; budget < 512; ++budget) {
+      shell_source_work_begin(length);
+      shell_source_work_limit(budget);
+      shell_error_t error = shell_parse_fast(source, length, &limits, &fast);
+      if (shell_source_work_exhausted()) {
+        CHECK(error == SHELL_ETRUNC && !fast.count && !fast.group_count);
+      } else {
+        CHECK(error == fast_status);
+      }
+      shell_source_work_end();
+      shell_source_work_begin(length);
+      shell_source_work_limit(budget);
+      shell_source_status_t status =
+          shell_parse_draft(source, length, NULL, &status_draft);
+      CHECK(status == (shell_source_work_exhausted() ? SHELL_SOURCE_TRUNCATED
+                                                     : draft_status));
+      shell_source_work_end();
+      shell_source_work_begin(length);
+      shell_source_work_limit(budget);
+      shell_tokenize_status_t tokenized =
+          shell_tokenize_commands(source, length, &commands, &count);
+      if (shell_source_work_exhausted()) {
+        CHECK(tokenized == SHELL_TOKENIZE_EOVERFLOW && !commands && !count);
+      } else {
+        CHECK(tokenized == token_status);
+      }
+      shell_commands_free(commands, count);
+      shell_source_work_end();
+      shell_source_work_begin(length);
+      shell_source_work_limit(budget);
+      shell_source_substitution_scan_t scan = {0};
+      size_t start = SIZE_MAX, after = SIZE_MAX;
+      shell_source_substitution_kind_t kind = SHELL_SOURCE_SUBST_COMMAND;
+      shell_source_scan_status_t event = shell_source_next_word_expansion(
+          source, length, &scan, &start, &after, &kind);
+      if (shell_source_work_exhausted()) {
+        CHECK(event == SHELL_SOURCE_SCAN_MALFORMED && scan.exhausted &&
+              start == SIZE_MAX && after == SIZE_MAX);
+      } else {
+        CHECK(event == SHELL_SOURCE_SCAN_DONE && scan.has_variables);
+      }
+      shell_source_work_end();
+    }
+    free(source);
+  }
+}
+
 static size_t case_matching_work(size_t length, size_t alternatives) {
   char source[8192];
   char *cursor = source;
@@ -11693,6 +11768,7 @@ static int run_source(int argc, char **argv) {
   source_tokenizer_bulk_probe_cutoffs();
   source_late_lexical_probe_cutoffs();
   source_resumed_ansi_escape_cutoff();
+  source_parameter_span_cutoffs();
   size_t case_work = case_matching_work(512, 64);
   CHECK(case_work && case_matching_work(2048, 256) < 6 * case_work);
   size_t mixed_work = mixed_case_join_work(6);
