@@ -4574,6 +4574,135 @@ static void source_tokenizer_bulk_probe_cutoffs(void) {
   free(source);
 }
 
+/* These lexical probes may run late in an enclosing source operation, when
+ * almost all of its budget has already been consumed. Resource refusal must
+ * stop traversal and must not qualify unexamined bytes as a lexical fact. */
+static void source_late_lexical_probe_cutoffs(void) {
+  static const struct {
+    const char *prefix, *suffix;
+    char byte;
+  } cases[] = {
+      {"", "x", ' '},    /* pipeline prefix blanks */
+      {"", "", 'x'},     /* ANSI child byte identity */
+      {"a[", "]", 'x'},  /* contextual subscript negative probe */
+      {"", "}", 'x'},    /* parameter name */
+      {"", "}", '9'},    /* positional parameter */
+      {"", "$@(", '$'},  /* reverse dollar parity */
+      {"", "$@(", '\\'}, /* reverse escape parity */
+      {"", "/x", 'x'},   /* replacement separator */
+      {"", "", 'x'},     /* external byte admission */
+      {"", "", 'x'},     /* NUL outside the affordable prefix */
+  };
+  const size_t body_length = 65536;
+  char *source = malloc(body_length + 32);
+  CHECK(source);
+  static const size_t budgets[] = {0, 1, 63, 64, 65, SIZE_MAX};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    size_t prefix = strlen(cases[i].prefix);
+    size_t suffix = strlen(cases[i].suffix);
+    size_t length = prefix + body_length + suffix;
+    memcpy(source, cases[i].prefix, prefix);
+    memset(source + prefix, cases[i].byte, body_length);
+    memcpy(source + prefix + body_length, cases[i].suffix, suffix);
+    if (i == 9)
+      source[length - 1] = '\0';
+    for (size_t j = 0; j < sizeof(budgets) / sizeof(*budgets); j++) {
+      size_t budget = budgets[j], after = 0, open = 0;
+      bool limited = budget != SIZE_MAX;
+      shell_source_work_begin(length);
+      if (limited)
+        shell_source_work_limit(budget);
+      shellsplit_test_source_scan_reset();
+      switch (i) {
+      case 0: {
+        shell_source_pipeline_prefix_t p =
+            shell_source_parse_pipeline_prefix(source, 0, length);
+        CHECK(p.valid == !limited && !p.has_modifier);
+        CHECK(p.stage_start == (limited ? 0 : body_length));
+        break;
+      }
+      case 1:
+        CHECK(shell_source_ansi_child_needs_translation(source, 0, length) ==
+              limited);
+        break;
+      case 2:
+        CHECK(!shell_source_word_subscript_with_separators(source, length, 0,
+                                                           &open, &after));
+        break;
+      case 3:
+      case 4:
+        CHECK(shell_source_skip_parameter_base(source, length, &after) ==
+              (limited ? SHELL_SOURCE_PARAMETER_MALFORMED
+                       : SHELL_SOURCE_PARAMETER_COMPLETE));
+        CHECK(after == (limited ? budget : body_length));
+        break;
+      case 5:
+      case 6:
+        CHECK(shell_source_extglob_is_parameter_tail(source, length - 2) ==
+              !limited);
+        break;
+      case 7:
+        CHECK(shell_source_replacement_start(source, length) ==
+              (limited ? length : body_length + 1));
+        break;
+      case 8:
+      case 9:
+        CHECK(shell_source_bytes_status(source, length) ==
+              (limited  ? SHELL_SOURCE_TRUNCATED
+               : i == 9 ? SHELL_SOURCE_INVALID_INPUT
+                        : SHELL_SOURCE_COMPLETE));
+        break;
+      }
+      CHECK(shell_source_work_exhausted() == limited);
+      if (limited)
+        CHECK(shellsplit_test_source_scan_work() <= budget + 1);
+      shell_source_work_end();
+      if (i == 5 || i == 6) {
+        shell_source_work_begin(length);
+        if (limited)
+          shell_source_work_limit(budget);
+        shellsplit_test_source_scan_reset();
+        CHECK(!shell_source_extglob_unfinished(source, length, length - 2));
+        CHECK(shell_source_work_exhausted() == limited);
+        if (limited)
+          CHECK(shellsplit_test_source_scan_work() <= budget + 1);
+        shell_source_work_end();
+      }
+    }
+  }
+  /* Positive controls for the same probes, including a real substitution
+   * pattern separator and a contextual subscript containing punctuation. */
+  size_t after = 0, open = 0;
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  const char subscript[] = "a[x;y]";
+  SHELL_SOURCE_OPERATION_BEGIN(storage, subscript, sizeof(subscript) - 1);
+  CHECK(shell_source_word_subscript_with_separators(
+            subscript, sizeof(subscript) - 1, 0, &open, &after) &&
+        open == 1 && after == sizeof(subscript) - 1);
+  shell_source_operation_end();
+  CHECK(shell_source_replacement_start("x/y", 3) == 2);
+  CHECK(!shell_source_extglob_is_parameter_tail("$$@(", 2));
+  CHECK(!shell_source_extglob_is_parameter_tail("\\$@(", 2));
+  CHECK(shell_source_extglob_is_parameter_tail("$@(", 1));
+  CHECK(shell_source_ansi_child_needs_translation("a\\nb", 0, 4));
+  /* Initialization itself is an admission boundary. No token stream is
+   * initialized by classifying a suffix beyond the enclosing allowance. */
+  memset(source, 'x', body_length);
+  for (unsigned invalid = 0; invalid <= 1; invalid++) {
+    if (invalid)
+      source[body_length - 1] = '\0';
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, body_length);
+    shell_source_work_limit(64);
+    shellsplit_test_source_scan_reset();
+    shell_tokenizer_state_t state;
+    CHECK(!shell_tokenizer_init(&state, source, body_length, NULL));
+    CHECK(state.length == 0 && shell_source_resource_error() == SHELL_ETRUNC);
+    CHECK(shellsplit_test_source_scan_work() <= 65);
+    shell_source_operation_end();
+  }
+  free(source);
+}
+
 static size_t case_matching_work(size_t length, size_t alternatives) {
   char source[8192];
   char *cursor = source;
@@ -11512,6 +11641,7 @@ static int run_source(int argc, char **argv) {
   source_tokenizer_work_cutoffs();
   source_bulk_lexical_probe_cutoffs();
   source_tokenizer_bulk_probe_cutoffs();
+  source_late_lexical_probe_cutoffs();
   size_t case_work = case_matching_work(512, 64);
   CHECK(case_work && case_matching_work(2048, 256) < 6 * case_work);
   size_t mixed_work = mixed_case_join_work(6);
