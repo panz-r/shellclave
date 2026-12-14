@@ -6764,21 +6764,27 @@ bool shell_tokenizer_complete_syntax_valid(const char *input,
   return shell_tokenizer_syntax_status(input, input_length, true) == SHELL_OK;
 }
 
-/* commands owns count initialized slots. Growth is called only after the
- * initial allocation succeeds; the outer and inner pointers are required. */
-static SHELL_NONNULL(1, 2) bool full_commands_append_slot(
-    shell_command_t **commands, size_t *count) {
-  if (*count == SIZE_MAX / sizeof(**commands))
+/* The census is a reservation hint. Grow geometrically on underestimates
+ * rather than copying all previous records for each extra slot. Every slot
+ * remains initialized so all failure paths can release owned token buffers. */
+static SHELL_NONNULL(1, 2) bool full_commands_grow(shell_command_t **commands,
+                                                   size_t *capacity) {
+  size_t maximum = SIZE_MAX / sizeof(**commands);
+  if (*capacity == maximum)
     return false;
-  shell_command_t *grown =
-      realloc(*commands, (*count + 1) * sizeof(**commands));
+  size_t next = *capacity <= maximum / 2 ? *capacity * 2 : maximum;
+  shell_command_t *grown = realloc(*commands, next * sizeof(**commands));
   if (!grown)
     return false;
-  memset(&grown[*count], 0, sizeof(*grown));
+  memset(grown + *capacity, 0, (next - *capacity) * sizeof(*grown));
   *commands = grown;
-  (*count)++;
+  *capacity = next;
   return true;
 }
+
+/* The reattachment path derives the minimum capacity of an existing token
+ * buffer from this same initial size and doubling rule. */
+enum { FULL_INITIAL_TOKEN_CAPACITY = 16 };
 
 /* Start a successor before retaining any of its syntax or words. The counting
  * pass is only a reservation hint: diagnostic group records can require an
@@ -6788,22 +6794,22 @@ static SHELL_NONNULL(1, 2, 3, 4) bool full_commands_start_record(
     shell_command_t **commands, size_t *capacity, size_t *index,
     const shell_tokenizer_state_t *state, size_t start, uint32_t negation_count,
     shell_pipeline_time_mode_t time_mode) {
-  shell_token_t *tokens = malloc(16 * sizeof(*tokens));
+  shell_token_t *tokens = malloc(FULL_INITIAL_TOKEN_CAPACITY * sizeof(*tokens));
   if (!tokens)
     return false;
-  if (*index + 1 >= *capacity &&
-      !full_commands_append_slot(commands, capacity)) {
+  if (*index + 1 >= *capacity && !full_commands_grow(commands, capacity)) {
     free(tokens);
     return false;
   }
   shell_command_t *command = &(*commands)[++*index];
+  size_t group_depth = shell_tokenizer_group_depth(state);
   *command = (shell_command_t){
       .tokens = tokens,
       .start_pos = start,
       .end_pos = start,
-      .group_depth = shell_tokenizer_group_depth(state),
+      .group_depth = group_depth,
       .group_kinds = state->group_kinds,
-      .has_groups = shell_tokenizer_group_depth(state) != 0,
+      .has_groups = group_depth != 0,
       .pipeline_negation_count = negation_count,
       .pipeline_negated = (negation_count & UINT32_C(1)) != 0,
       .pipeline_time_mode = time_mode,
@@ -7571,13 +7577,13 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
   size_t current_command = 0;
   shell_command_t *current_cmd = &(*commands)[current_command];
 
-  shell_token_t *tokens = malloc(16 * sizeof(shell_token_t));
+  shell_token_t *tokens = malloc(FULL_INITIAL_TOKEN_CAPACITY * sizeof(*tokens));
   if (tokens == NULL) {
     free(*commands);
     *commands = NULL;
     return SHELL_TOKENIZE_ENOMEM;
   }
-  size_t token_capacity = 16;
+  size_t token_capacity = FULL_INITIAL_TOKEN_CAPACITY;
 
   current_cmd->tokens = tokens;
   current_cmd->token_count = 0;
@@ -7838,7 +7844,7 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
         /* Record buffers start at 16 tokens and grow geometrically. Recover
          * a lower bound on the retained buffer's capacity without shrinking
          * it or forcing an allocation for every reattached tail. */
-        token_capacity = 16;
+        token_capacity = FULL_INITIAL_TOKEN_CAPACITY;
         while (token_capacity < current_cmd->token_count)
           token_capacity *= 2;
         record_redirect_end = 0;
@@ -7869,7 +7875,7 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
         }
         current_cmd = &(*commands)[current_command];
         tokens = current_cmd->tokens;
-        token_capacity = 16;
+        token_capacity = FULL_INITIAL_TOKEN_CAPACITY;
         record_redirect_end = 0;
         expect_command = true;
       }
@@ -8031,7 +8037,7 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
       }
       current_cmd = &(*commands)[current_command];
       tokens = current_cmd->tokens;
-      token_capacity = 16;
+      token_capacity = FULL_INITIAL_TOKEN_CAPACITY;
       record_redirect_end = 0;
     }
     if (prefix_step == SHELL_PIPE_PREFIX_ACCEPTED_TIME) {
@@ -8100,7 +8106,7 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
         }
         current_cmd = &(*commands)[current_command];
         tokens = current_cmd->tokens;
-        token_capacity = 16;
+        token_capacity = FULL_INITIAL_TOKEN_CAPACITY;
         record_redirect_end = 0;
       }
       loop_header_pending = false;
