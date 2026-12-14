@@ -2505,17 +2505,19 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
                               ? target
                               : dep_fd_numeric(slots.routes[slot].value);
         dep_route_set_t installed = routes;
-        if (slots.count > 1 && (slots.routes[slot].value <= SHELL_DEP_FD_MAX ||
-                                op->kind == DEP_FD_OP_CLOSE)) {
+        bool weak =
+            slots.count > 1 && (slots.routes[slot].value <= SHELL_DEP_FD_MAX ||
+                                op->kind == DEP_FD_OP_CLOSE);
+        if (weak) {
           dep_route_set_t prior = dep_fd_raw_fact(&before_operation, changes,
                                                   fd, (dep_fd_access_t)access);
           for (uint32_t route = 0; route < prior.count; route++)
             if (!dep_route_set_add(&installed, prior.routes[route]))
               return false;
         }
-        if (!dep_route_state_store_binding(&after, changes, fd,
-                                           (dep_fd_access_t)access, installed,
-                                           NULL, allocated != NULL, false))
+        if (!dep_route_state_store_binding(
+                &after, changes, fd, (dep_fd_access_t)access, installed,
+                weak ? &routes : NULL, allocated != NULL, false))
           return false;
       }
     }
@@ -2552,6 +2554,10 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
             &before_operation, changes, fd, DEP_FD_ACCESS_SCRATCH);
         dep_route_set_t scratch =
             value > 2 ? copied_scratch : (dep_route_set_t){.ready = true};
+        /* Like the binding, scratch ownership survives on paths which
+         * selected a different candidate. */
+        if (weak && !dep_scratch_join(&scratch, &prior_scratch))
+          return false;
         if ((prior_scratch.count || scratch.count) &&
             !dep_route_state_store_access(&after, changes, fd,
                                           DEP_FD_ACCESS_SCRATCH, scratch))
@@ -8692,6 +8698,80 @@ bool shellsplit_test_partial_scratch_retirement_contract(void *workspace) {
       return false;
   }
   return true;
+}
+
+/* A weak named close changes only the selected descriptor. Other paths may
+ * hold an unrelated scratch save at the same numeric place. The save must
+ * not acquire the named descriptor's previous resource or lose ownership. */
+bool shellsplit_test_weak_named_close_contract(void *workspace, unsigned test) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  uint32_t selector = 0;
+  j->next_selector = &selector;
+  j->scratch_observable = true;
+  j->named_closes = true;
+  j->observable_fds[0] = 10;
+  j->observable_fd_count = 1;
+  dep_route_state_t state = {0}, occupied = {0};
+  if (!dep_test_store_word(&occupied, j, 10, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_INHERITED, UINT32_MAX) ||
+      !dep_test_store_word(&occupied, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           11) ||
+      !dep_fd_join(&state, &occupied, j))
+    return false;
+  dep_fd_op_t input = {.kind = DEP_FD_OP_DOCUMENT,
+                       .fd = 0,
+                       .pos = 4,
+                       .edge_index = 12,
+                       .access = DEP_FD_ACCESS_READ,
+                       .resets_descriptor = true,
+                       .undo_observable = true};
+  dep_fd_op_t named = {.kind = DEP_FD_OP_DOCUMENT,
+                       .fd = SHELL_DEP_FD_NAMED,
+                       .fd_name = "f",
+                       .fd_name_len = 1,
+                       .pos = 8,
+                       .edge_index = 13,
+                       .access = DEP_FD_ACCESS_WRITE,
+                       .resets_descriptor = true,
+                       .undo_observable = true};
+  dep_fd_op_t close = {.kind = DEP_FD_OP_CLOSE,
+                       .fd = SHELL_DEP_FD_NAMED,
+                       .fd_name = "f",
+                       .fd_name_len = 1,
+                       .pos = 12,
+                       .access = DEP_FD_ACCESS_BOTH,
+                       .undo_mode = DEP_UNDO_CHILD};
+  if (!dep_route_state_apply(&state, j, &input, 1, true, NULL) ||
+      !dep_route_state_apply(&state, j, &named, 1, false, NULL))
+    return false;
+  uint32_t key = dep_undo_slot(j, &input, DEP_ALLOCATION_TARGET_UNDO, false);
+  dep_fd_ref_t name = {.value = SHELL_DEP_FD_NAMED, .name = "f", .name_len = 1};
+  dep_route_set_t slots = dep_fd_raw_fact(&state, j, name, DEP_FD_ACCESS_READ);
+  dep_route_set_t marks =
+      dep_fd_raw_fact(&state, j, dep_fd_numeric(10), DEP_FD_ACCESS_SCRATCH);
+  dep_fd_route_t save = {DEP_ROUTE_ALIAS, key};
+  if (key == SHELL_DEP_FD_NONE || slots.count != 2 ||
+      !dep_route_set_contains(&marks, save) ||
+      !dep_route_state_apply_one(&state, j, &close, 1, NULL, NULL))
+    return false;
+  if (test == 0) {
+    /* Neither the prior numeric resource nor the newly allocated file was
+     * ever the saved standard input. A weak close must not copy them. */
+    dep_route_set_t after =
+        dep_fd_raw_fact(&state, j, dep_fd_numeric(key), DEP_FD_ACCESS_WRITE);
+    return !after.truncated &&
+           !dep_route_set_contains(&after,
+                                   (dep_fd_route_t){DEP_ROUTE_DOC, 11}) &&
+           !dep_route_set_contains(&after,
+                                   (dep_fd_route_t){DEP_ROUTE_DOC, 13}) &&
+           dep_route_set_contains(&after,
+                                  (dep_fd_route_t){DEP_ROUTE_INHERITED, 0});
+  }
+  /* On paths where the close selects another slot, ownership survives. */
+  marks = dep_fd_raw_fact(&state, j, dep_fd_numeric(10), DEP_FD_ACCESS_SCRATCH);
+  return test == 1 && !marks.truncated &&
+         dep_route_set_contains(&marks, save) && !dep_scratch_definite(&marks);
 }
 
 /* Once the first definitely free tail descriptor has been selected, no
