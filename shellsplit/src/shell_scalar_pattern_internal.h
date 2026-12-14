@@ -238,7 +238,7 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
     const shell_scalar_pattern_atom_t *atoms, size_t count, bool prefix,
     bool longest, bool utf8, const char **value, size_t *length,
     bool *full_match) {
-  if (count >= 4u && *length >= 256u)
+  if (count >= 3u && *length >= 256u)
     return shell_scalar_pattern_match_long(atoms, count, prefix, longest, utf8,
                                            value, length, full_match);
   /* states[j] means the first j atoms matched the consumed units. Star
