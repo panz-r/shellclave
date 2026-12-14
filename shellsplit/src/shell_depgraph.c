@@ -30374,6 +30374,18 @@ typedef struct {
   dep_partial_test_t partial;
 } dep_loop_segment_span_t;
 
+/* Optional, private observation of an unresolved reached guard. It may
+ * collect partition hints while the current bindings are still alive, but
+ * cannot change the lowering result or the bindings. No observer is used by
+ * ordinary construction or independent validation. */
+typedef struct {
+  shell_dep_error_t (*observe)(void *context, const char *source,
+                               const shell_loop_span_t *spans, size_t count,
+                               size_t owner,
+                               const dep_loop_variable_view_t *variables);
+  void *context;
+} dep_refinement_observer_t;
+
 enum { DEP_CASE_PATTERN_CACHE_SIZE = 8 };
 typedef struct {
   size_t start, arm_end, next, atom_count, spelling_length;
@@ -30408,6 +30420,7 @@ typedef struct {
   const char *source;
   const shell_loop_span_t *spans;
   size_t span_count, next_span;
+  const dep_refinement_observer_t *refinement;
   dep_loop_segment_span_t segments[DEP_SCRIPT_UNROLL_LIMIT];
   size_t segment_count, remaining_stages;
   shell_dep_for_plan_t *segment_plans;
@@ -31072,6 +31085,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) shell_dep_error_t
   return dep_loop_guard_argv(source, *guard, plan, tokens);
 }
 
+/* Report only an unresolved reached decision, not a resource or syntax
+ * failure in the surrounding script. The observer never proves the decision;
+ * even successful hint collection returns the original failure. */
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    dep_loop_request_refinement(dep_loop_lowering_t *script,
+                                const shell_loop_span_t *span,
+                                shell_dep_error_t status) {
+  if (!script->refinement ||
+      (status != SHELL_DEP_EUNMODELED && status != SHELL_DEP_EPARSE) ||
+      shell_source_work_exhausted() || shell_source_structural_exhausted() ||
+      shell_source_scratch_exhausted() || shell_source_allocation_failed())
+    return status;
+  const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
+  shell_dep_error_t observed = script->refinement->observe(
+      script->refinement->context, script->source, script->spans,
+      script->span_count, (size_t)(span - script->spans), &variables);
+  return observed == SHELL_DEP_OK ? status : observed;
+}
+
 /* A sequential guard list has the status of its final command, possibly
  * negated. Admit only fixed-status builtins or proved pure scalar tests.
  * Retain all reached guard command occurrences. */
@@ -31111,7 +31143,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
         *success = partial.truth == SHELL_CONDITIONAL_TRUE;
     }
     if (status != SHELL_DEP_OK)
-      return status;
+      return dep_loop_request_refinement(script, span, status);
   }
   *success ^= (range->pipeline_negation_count & 1u) != 0;
   /* Arguments still undergo ordinary stable-segment admission/resolution.
@@ -33142,8 +33174,10 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
               &script->case_cache, script->source, script->spans,
               script->span_count, owner, &selector, &chosen,
               &top->as.compound.case_path, &script->character_bounds);
-          if (status != SHELL_DEP_OK)
+          if (status != SHELL_DEP_OK) {
+            status = dep_loop_request_refinement(script, span, status);
             goto fail;
+          }
           status = dep_sair_plan_value(script, span->words_start,
                                        span->words_end, selector.value,
                                        selector.length, selector.kind);
@@ -33707,7 +33741,8 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
         const shell_dep_limits_t *limits, shell_dep_graph_t *out,
         dep_subgraph_streams_t *streams, shell_analysis_ir_t *ir,
         const shell_dep_entry_scalar_t *entry, size_t entry_count,
-        bool allow_abstract, bool allow_case) {
+        bool allow_abstract, bool allow_case,
+        const dep_refinement_observer_t *refinement) {
   out->node_count = out->edge_count = out->status = 0;
   out->cwd_buf.len = 0;
   shell_loop_span_t spans[SHELL_MAX_GROUPS];
@@ -33734,6 +33769,7 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
   dep_loop_lowering_t script = {.source = cmd,
                                 .spans = spans,
                                 .span_count = count,
+                                .refinement = refinement,
                                 .remaining_stages = DEP_SCRIPT_UNROLL_LIMIT,
                                 .segment_plans = workspace->loop_segment_plans,
                                 .word_cache = &workspace->loop_words,
@@ -33840,7 +33876,8 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
     shell_dep_graph_t *out, const shell_dep_word_resolver_t *resolver,
     uint8_t *unresolved_paths, shell_analysis_ir_t *ir, bool entry_mode,
     const shell_dep_entry_scalar_t *entry, size_t entry_count,
-    bool allow_abstract, bool entry_prechecked) {
+    bool allow_abstract, bool entry_prechecked,
+    const dep_refinement_observer_t *refinement) {
   out->scalar_assignments = NULL;
   out->scalar_assignment_count = 0;
   out->entry_scalars = NULL;
@@ -33919,7 +33956,7 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
     else
       status = dep_graph_lower_and_analyze_script(
           cmd, cmd_len, opening, initial_cwd, limits, out, &streams, ir, entry,
-          entry_count, allow_abstract, entry_mode);
+          entry_count, allow_abstract, entry_mode, refinement);
     if (range_limit && status == SHELL_DEP_OK && ir) {
       ir->source_features = shell_tokenizer_body_features(cmd, cmd_len);
       if (shell_source_work_exhausted() || shell_source_structural_exhausted())
@@ -33963,7 +34000,8 @@ shell_dep_error_t shell_dep_graph_parse(const char *cmd, size_t cmd_len,
                                         const shell_dep_limits_t *limits,
                                         shell_dep_graph_t *out) {
   return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, NULL, out,
-                              NULL, NULL, NULL, false, NULL, 0, false, false);
+                              NULL, NULL, NULL, false, NULL, 0, false, false,
+                              NULL);
 }
 
 shell_dep_error_t shell_dep_graph_parse_entry_ir(
@@ -33972,7 +34010,7 @@ shell_dep_error_t shell_dep_graph_parse_entry_ir(
     size_t entry_count, shell_dep_graph_t *out, shell_analysis_ir_t *ir) {
   return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, NULL, out,
                               NULL, NULL, ir, true, entry, entry_count, false,
-                              false);
+                              false, NULL);
 }
 
 shell_dep_error_t shell_dep_graph_parse_abstract_entry_ir(
@@ -33981,7 +34019,7 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_ir(
     size_t entry_count, shell_dep_graph_t *out, shell_analysis_ir_t *ir) {
   return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, NULL, out,
                               NULL, NULL, ir, true, entry, entry_count, true,
-                              false);
+                              false, NULL);
 }
 
 shell_dep_error_t shell_dep_graph_parse_with_abstract_predicates(
@@ -34011,7 +34049,7 @@ static SHELL_NONNULL(1, 7, 8) shell_dep_error_t dep_entry_or_source(
   shell_source_operation_begin(cmd, cmd_len);
   shell_dep_error_t status = dep_graph_parse_root(
       cmd, cmd_len, initial_cwd, limits, NULL, out, NULL, NULL, NULL, true,
-      entry, entry_count, allow_abstract, false);
+      entry, entry_count, allow_abstract, false, NULL);
   if (status == SHELL_DEP_OK) {
     *analysis = out->status & (SHELL_DEP_STATUS_ABSTRACT_ARGV |
                                SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE)
@@ -35191,6 +35229,63 @@ static SHELL_NONNULL(1, 3, 6, 7) shell_dep_error_t dep_discover_peer_values(
   return SHELL_DEP_OK;
 }
 
+/* Observe a failed reached proof under its actual current scalar table.
+ * Only hints for still-open entry axes are useful. A loop-overwritten exact
+ * binding must not be used to refine the original entry value of that axis.
+ * For a case, inspect its own patterns, not nested guards or nested cases.
+ * The temporary view is never retained past this call. */
+typedef struct {
+  dep_discovered_values_t *axes;
+  size_t count;
+} dep_reached_discovery_t;
+
+static SHELL_NONNULL(1, 2, 3, 6) shell_dep_error_t
+    dep_discover_reached(void *context, const char *source,
+                         const shell_loop_span_t *spans, size_t count,
+                         size_t owner,
+                         const dep_loop_variable_view_t *variables) {
+  dep_reached_discovery_t *reached = context;
+  for (size_t j = 0; j < reached->count; ++j) {
+    dep_discovered_values_t *d = &reached->axes[j];
+    if (d->full || (d->fact && (d->fact->kind == SHELL_DEP_SCALAR_EXACT ||
+                                d->fact->kind == SHELL_DEP_SCALAR_NULLISH)))
+      continue;
+    const dep_loop_variable_t *v =
+        dep_for_find_bound_variable(variables, d->key->name, d->key->name_len);
+    if (!v || v->kind == SHELL_DEP_SCALAR_EXACT)
+      continue;
+    d->entry_view = variables;
+    shell_dep_error_t status = SHELL_DEP_OK;
+    if (spans[owner].kind == SHELL_LOOP_CASE) {
+      for (size_t i = owner + 1;
+           i < count && spans[i].start < spans[owner].end &&
+           status == SHELL_DEP_OK && !d->full;
+           ++i)
+        if (spans[i].kind == SHELL_LOOP_CASE_ARM &&
+            spans[i].case_parent == owner + 1)
+          status = dep_discover_spans(source, spans, i, i + 1,
+                                      &(dep_discovery_batch_t){d, 1});
+    } else {
+      status = dep_discover_spans(source, spans, owner, owner + 1,
+                                  &(dep_discovery_batch_t){d, 1});
+    }
+    d->entry_view = NULL;
+    if (status != SHELL_DEP_OK)
+      return status;
+  }
+  return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1) void dep_partition_clear_cases(
+    shell_dep_entry_partition_t *cases, size_t capacity,
+    shell_dep_error_t status) {
+  for (size_t i = 0; i < capacity; ++i) {
+    cases[i].graph.status = 0;
+    dep_stop_graph_construction(&cases[i].graph, status);
+    memset(cases[i].facts, 0, sizeof(cases[i].facts));
+  }
+}
+
 /* Relocate a decoded discovery hint into the tail of this case's own
  * arena. The graph constructor sees the shortened workspace; neither its
  * fixed prefix nor retained source scratch can overwrite the copied bytes.
@@ -35240,11 +35335,7 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
     const shell_dep_scalar_literal_t *literals, size_t literal_count,
     bool discover) {
   *case_count = 0;
-  for (size_t i = 0; i < capacity; ++i) {
-    cases[i].graph.status = 0;
-    dep_stop_graph_construction(&cases[i].graph, SHELL_DEP_EPARSE);
-    memset(cases[i].facts, 0, sizeof(cases[i].facts));
-  }
+  dep_partition_clear_cases(cases, capacity, SHELL_DEP_EPARSE);
   if (!cmd_len || cmd_len > UINT32_MAX)
     return SHELL_DEP_EINPUT;
   shell_source_operation_begin(cmd, cmd_len);
@@ -35297,6 +35388,9 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
   size_t checked[2] = {0};
   unsigned peer_refinements = 0;
   bool loop_refined = !(discovered[0].has_loop || discovered[1].has_loop);
+  bool reached_only = false;
+  dep_reached_discovery_t reached = {discovered, key_count};
+  const dep_refinement_observer_t observer = {dep_discover_reached, &reached};
 construct_partitions:
   count = entry_count;
   needed = 1;
@@ -35322,6 +35416,8 @@ construct_partitions:
   }
   if (needed > capacity) {
     status = SHELL_DEP_EUNMODELED;
+    if (discover && !reached_only)
+      goto start_reached;
     goto finish;
   }
   status = SHELL_DEP_EINPUT;
@@ -35343,24 +35439,28 @@ construct_partitions:
         if (status != SHELL_DEP_OK)
           goto finish;
       }
+    size_t previous = discovered[0].count + discovered[1].count;
     status = dep_graph_parse_root(cmd, cmd_len, initial_cwd, &case_limits, NULL,
                                   &item->graph, NULL, NULL, NULL, true,
-                                  item->facts, count, allow_abstract, true);
+                                  item->facts, count, allow_abstract, true,
+                                  reached_only ? &observer : NULL);
     if (status != SHELL_DEP_OK) {
       if (!discover ||
-          (loop_refined && (key_count != 2 || peer_refinements == 2)) ||
           (status != SHELL_DEP_EUNMODELED && status != SHELL_DEP_EPARSE) ||
           shell_source_work_exhausted() || shell_source_structural_exhausted())
         goto finish;
-      shell_dep_error_t original_status = status;
-      size_t previous = discovered[0].count + discovered[1].count;
-      /* The first attempt has not been published. Its arenas may be reused
-       * by discovery, so discard all borrowed graph and fact records now. */
-      for (size_t j = 0; j < capacity; ++j) {
-        cases[j].graph.status = 0;
-        dep_stop_graph_construction(&cases[j].graph, original_status);
-        memset(cases[j].facts, 0, sizeof(cases[j].facts));
+      /* No attempt is published until every partition succeeds. Discard
+       * all borrowed graph records before reusing arenas or hint storage. */
+      dep_partition_clear_cases(cases, capacity, status);
+      if (reached_only) {
+        /* Strict progress: at most four new hints per axis, and no retry
+         * when the reached proof supplies no new candidate. */
+        if (previous == discovered[0].count + discovered[1].count)
+          goto finish;
+        goto construct_partitions;
       }
+      if (loop_refined && (key_count != 2 || peer_refinements == 2))
+        goto start_reached;
       /* Try existing exact hints first. Category-specific hints from
        * unrelated or unreachable comparisons can inflate the Cartesian
        * product; do not retain them if the exact-hint pass suffices. */
@@ -35390,29 +35490,37 @@ construct_partitions:
             goto finish;
         }
       }
-      if (previous == discovered[0].count + discovered[1].count) {
-        status = original_status;
-        goto finish;
-      }
+      if (previous == discovered[0].count + discovered[1].count)
+        goto start_reached;
       goto construct_partitions;
     }
   }
   *case_count = needed;
+  goto finish;
+
+start_reached:
+  /* Lexical hints can crowd out a required literal or inflate a Cartesian
+   * product. Retry once from the original category domains, collecting
+   * hints only when the constructor actually encounters an unresolved
+   * decision. No lexical hint is a fact; dropping them loses no coverage. */
+  reached_only = true;
+  for (size_t j = 0; j < key_count; ++j) {
+    discovered[j].count = 0;
+    checked[j] = 0;
+    discovered[j].full = false;
+    memset(discovered[j].copied, 0, sizeof(discovered[j].copied));
+  }
+  goto construct_partitions;
 finish:
   if (shell_source_work_exhausted()) {
     status = SHELL_DEP_ETRUNC;
     *case_count = 0;
   }
   if (status != SHELL_DEP_OK) {
-    bool work = shell_source_work_exhausted();
-    for (size_t i = 0; i < capacity; ++i) {
-      /* Each case graph is only cleared here; the caller reports status. */
-      cases[i].graph.status = 0;
-      (void)dep_stop_graph_construction(&cases[i].graph, status);
-      if (work)
+    dep_partition_clear_cases(cases, capacity, status);
+    if (shell_source_work_exhausted())
+      for (size_t i = 0; i < capacity; ++i)
         cases[i].graph.status |= SHELL_DEP_STATUS_WORK_LIMIT;
-      memset(cases[i].facts, 0, sizeof(cases[i].facts));
-    }
   }
   shell_source_operation_end();
   return status;
@@ -35529,7 +35637,8 @@ shell_dep_error_t shell_dep_graph_parse_with_fast(
     const shell_dep_limits_t *limits, const shell_parse_result_t *fast,
     shell_dep_graph_t *out) {
   return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, fast, out,
-                              NULL, NULL, NULL, false, NULL, 0, false, false);
+                              NULL, NULL, NULL, false, NULL, 0, false, false,
+                              NULL);
 }
 
 /* --- GRAPH UTILITIES --- */
@@ -35577,7 +35686,7 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
   shell_dep_word_resolver_t resolver = {shell_expand_resolve, &cache};
   shell_dep_error_t status = dep_graph_parse_root(
       cmd, cmd_len, initial_cwd, &graph_limits, NULL, out, &resolver,
-      unresolved_paths, NULL, false, NULL, 0, false, false);
+      unresolved_paths, NULL, false, NULL, 0, false, false, NULL);
   if (cache.error != SHELL_DEP_OK &&
       !(cache.error == SHELL_DEP_ETRUNC && status == SHELL_DEP_ETRUNC &&
         (out->status & SHELL_DEP_STATUS_WORK_LIMIT)))
@@ -35592,7 +35701,7 @@ shell_dep_error_t shell_dep_graph_parse_with_fast_resolver(
     uint8_t *unresolved_paths, shell_analysis_ir_t *ir) {
   return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, fast, out,
                               resolver, unresolved_paths, ir, false, NULL, 0,
-                              false, false);
+                              false, false, NULL);
 }
 
 static SHELL_NONNULL(1, 2) void dep_dump_escaped_span(FILE *fp,
