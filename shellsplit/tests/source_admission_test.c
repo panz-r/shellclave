@@ -5993,6 +5993,176 @@ static void source_allocating_adapter(const char *source, size_t length,
   }
 }
 
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+/* Allocation failure is not a grammar decision. Exercise failures on both
+ * accepted and rejected received source, then immediately reuse the same
+ * source, scratch and output storage. Exact byte spans ensure that a failed
+ * traversal cannot rely on a terminating NUL or a readable suffix. */
+static void source_failure_retry(void) {
+  static const struct {
+    const char *source;
+    shell_source_status_t draft_status;
+    shell_error_t strict_status;
+  } cases[] = {
+      {"echo $(echo $(cat <<'EOF'\nalpha\nEOF\n))", SHELL_SOURCE_COMPLETE,
+       SHELL_OK},
+      {"echo before; echo $(echo $(cat <<'EOF'\nalpha\nEOF\n))\"",
+       SHELL_SOURCE_INCOMPLETE, SHELL_EPARSE},
+      {"echo before; echo $(echo $(cat <<'EOF'\nalpha\nEOF\n)); |",
+       SHELL_SOURCE_INVALID, SHELL_EPARSE},
+      {"echo $(echo $(echo x |))", SHELL_SOURCE_INVALID, SHELL_EPARSE},
+      {"echo $(echo $(echo a[1+2]=x))", SHELL_SOURCE_COMPLETE, SHELL_OK},
+      {"echo before; if :; then echo $(echo $(echo x))",
+       SHELL_SOURCE_INCOMPLETE, SHELL_EPARSE},
+      {"echo $(echo $([[ x == x ]] && echo hi))", SHELL_SOURCE_COMPLETE,
+       SHELL_OK},
+      {"echo $(echo $(case x in x) :;; esac))", SHELL_SOURCE_COMPLETE,
+       SHELL_OK},
+      {"echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $("
+       "echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $("
+       "cat <<'EOF'\nalpha\nEOF\n))))))))))))))))",
+       SHELL_SOURCE_COMPLETE, SHELL_OK},
+  };
+  static shell_source_result_t expected;
+  size_t fast_faults = 0, draft_faults = 0, tokenizer_faults = 0;
+  for (size_t c = 0; c < sizeof(cases) / sizeof(*cases); ++c) {
+    const size_t length = strlen(cases[c].source);
+    char *source = malloc(length);
+    size_t scratch_size;
+    CHECK(source && shell_source_workspace_size(length, &scratch_size));
+    unsigned char *scratch = malloc(scratch_size + 1);
+    CHECK(scratch);
+    memcpy(source, cases[c].source, length);
+    shell_limits_t bounded = SHELL_LIMITS_DEFAULT;
+    bounded.workspace = scratch + 1; /* No alignment requirement. */
+    bounded.workspace_size = scratch_size;
+    for (unsigned strict = 0; strict <= 1; ++strict) {
+      bounded.strict_mode = strict != 0;
+      shell_parse_result_t first, result;
+      shellsplit_test_alloc_reset();
+      shell_error_t initial =
+          shell_parse_fast(source, length, &bounded, &first);
+      size_t allocations = shellsplit_test_alloc_count();
+      if (strict)
+        CHECK(initial == cases[c].strict_status);
+      for (size_t f = 1; f <= allocations; ++f) {
+        memset(&result, 0xa5, sizeof(result));
+        shellsplit_test_alloc_fail_at(f);
+        CHECK(shell_parse_fast(source, length, &bounded, &result) ==
+              SHELL_ENOMEM);
+        CHECK(result.status == SHELL_STATUS_ERROR && !result.count &&
+              !result.group_count && !result.case_clause_count);
+        shellsplit_test_alloc_reset();
+        CHECK(shell_parse_fast(source, length, &bounded, &result) == initial);
+        CHECK(shellsplit_test_parse_equal(&first, &result));
+        CHECK(!memcmp(source, cases[c].source, length));
+        ++fast_faults;
+      }
+    }
+    shellsplit_test_alloc_reset();
+    CHECK(shell_parse_draft(source, length, &bounded, &expected) ==
+          cases[c].draft_status);
+    size_t allocations = shellsplit_test_alloc_count();
+    for (size_t f = 1; f <= allocations; ++f) {
+      memset(&source_draft, 0xa5, sizeof(source_draft));
+      shellsplit_test_alloc_fail_at(f);
+      CHECK(shell_parse_draft(source, length, &bounded, &source_draft) ==
+            SHELL_SOURCE_TRUNCATED);
+      CHECK(!source_draft.prefix_length && !source_draft.tail_start &&
+            !source_draft.prefix.count && !source_draft.prefix.group_count &&
+            !source_draft.prefix.case_clause_count &&
+            source_draft.invalid_at == UINT32_MAX &&
+            source_draft.header_count <= SHELL_SOURCE_MAX_HEADERS);
+      for (uint32_t h = 0; h < source_draft.header_count; ++h)
+        CHECK(!source_draft.headers[h].complete);
+      shellsplit_test_alloc_reset();
+      CHECK(shell_parse_draft(source, length, &bounded, &source_draft) ==
+            cases[c].draft_status);
+      CHECK(
+          source_draft.prefix_length == expected.prefix_length &&
+          source_draft.tail_start == expected.tail_start &&
+          source_draft.invalid_at == expected.invalid_at &&
+          source_draft.incomplete_at == expected.incomplete_at &&
+          source_draft.need == expected.need &&
+          source_draft.header_count == expected.header_count &&
+          source_draft.redirect_count == expected.redirect_count &&
+          source_draft.heredoc_count == expected.heredoc_count &&
+          shellsplit_test_parse_equal(&source_draft.prefix, &expected.prefix));
+      for (uint32_t h = 0; h < expected.header_count; ++h)
+        CHECK(shellsplit_test_header_equal(&source_draft.headers[h],
+                                           &expected.headers[h]));
+      for (uint32_t r = 0; r < expected.redirect_count; ++r)
+        CHECK(shellsplit_test_redirect_equal(&source_draft.redirects[r],
+                                             &expected.redirects[r]));
+      for (uint32_t d = 0; d < expected.heredoc_count; ++d)
+        CHECK(shellsplit_test_heredoc_equal(&source_draft.heredocs[d],
+                                            &expected.heredocs[d]));
+      CHECK(!memcmp(source, cases[c].source, length));
+      ++draft_faults;
+    }
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shellsplit_test_alloc_reset();
+    shell_tokenize_status_t initial =
+        shell_tokenize_commands(source, length, &commands, &count);
+    allocations = shellsplit_test_alloc_count();
+    const size_t expected_count = count;
+    shell_commands_free(commands, count);
+    for (size_t f = 1; f <= allocations; ++f) {
+      commands = NULL;
+      count = SIZE_MAX;
+      shellsplit_test_alloc_fail_at(f);
+      CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+            SHELL_TOKENIZE_ENOMEM);
+      CHECK(!commands && !count);
+      shellsplit_test_alloc_reset();
+      CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+            initial);
+      CHECK(count == expected_count);
+      shell_commands_free(commands, count);
+      CHECK(!memcmp(source, cases[c].source, length));
+      ++tokenizer_faults;
+    }
+    free(scratch);
+    free(source);
+  }
+  /* A long sequence of assignment words exercises the allocating feature
+   * analysis traversal in the fast parser, not merely the draft walker. */
+  static const char unit[] = "a=(x) b=(${v:-\"x\"}${w:-\"y\"} z) ";
+  const size_t unit_length = sizeof(unit) - 1;
+  const size_t length = 256 * unit_length;
+  char *source = malloc(length);
+  CHECK(source);
+  for (size_t i = 0; i < length; i += unit_length)
+    memcpy(source + i, unit, unit_length);
+  shell_limits_t bounded = SHELL_LIMITS_DEFAULT;
+  bounded.strict_mode = true;
+  shell_parse_result_t first, result;
+  shellsplit_test_alloc_reset();
+  CHECK(shell_parse_fast(source, length, &bounded, &first) == SHELL_OK);
+  const size_t allocations = shellsplit_test_alloc_count();
+  CHECK(allocations);
+  for (size_t f = 1; f <= allocations; ++f) {
+    memset(&result, 0xa5, sizeof(result));
+    shellsplit_test_alloc_fail_at(f);
+    CHECK(shell_parse_fast(source, length, &bounded, &result) == SHELL_ENOMEM);
+    CHECK(result.status == SHELL_STATUS_ERROR && !result.count &&
+          !result.group_count && !result.case_clause_count);
+    shellsplit_test_alloc_reset();
+    CHECK(shell_parse_fast(source, length, &bounded, &result) == SHELL_OK);
+    CHECK(shellsplit_test_parse_equal(&first, &result));
+    for (size_t i = 0; i < length; i += unit_length)
+      CHECK(!memcmp(source + i, unit, unit_length));
+    ++fast_faults;
+  }
+  free(source);
+  printf("Allocation-failure retries: %zu fast, %zu draft, %zu tokenizer\n",
+         fast_faults, draft_faults, tokenizer_faults);
+  CHECK(fast_faults && draft_faults && tokenizer_faults);
+  shellsplit_test_alloc_reset();
+}
+#endif
+
 static void source_capacity_and_work(void) {
   char source[16384];
   size_t length = 0;
@@ -8898,6 +9068,9 @@ static int run_source(int argc, char **argv) {
   source_if_classification();
   source_backtick_escape_domains();
   source_capacity_and_work();
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+  source_failure_retry();
+#endif
   source_forward_prefix_products();
   source_indexed_word_boundaries();
   source_indexed_prefix_uncertainty();
