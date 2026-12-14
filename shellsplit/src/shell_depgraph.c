@@ -183,9 +183,15 @@ bool shell_dep_doc_write_content(const shell_dep_doc_t *doc, char *destination,
 static SHELL_NONNULL(1) bool dep_source_word_span_valid(const char *word,
                                                         size_t length);
 
+static SHELL_NONNULL(1) bool dep_source_word_span_valid_strict(const char *word,
+                                                               size_t length);
+
+typedef bool (*dep_env_word_verifier_t)(const char *, size_t);
+
 static SHELL_NONNULL(1, 4) bool dep_doc_env_assignment(
     const shell_dep_doc_t *doc, shell_source_byte_visitor_t visitor,
-    void *context, shell_source_decoded_assignment_t *out, bool verify_word) {
+    void *context, shell_source_decoded_assignment_t *out,
+    dep_env_word_verifier_t verify_word) {
   if (doc->kind != SHELL_DOC_ENVVAR || !doc->name || !doc->value)
     return false;
   uintptr_t start = (uintptr_t)(const void *)doc->name;
@@ -196,11 +202,27 @@ static SHELL_NONNULL(1, 4) bool dep_doc_env_assignment(
   size_t word_length = (size_t)(value - start) + doc->value_len;
   if (verify_word)
     DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_ENV_WORD_VERIFY);
-  return (!verify_word || dep_source_word_span_valid(doc->name, word_length)) &&
+  return (!verify_word || verify_word(doc->name, word_length)) &&
          shell_source_scan_decoded_assignment(doc->name, word_length, visitor,
                                               context, out) &&
          out->source_delimiter && out->equals + 1 == value - start &&
          out->name_end == doc->name_len;
+}
+
+/* Public name accessors require a complete word proof, not the validator's
+ * conservative "possibly a word" result. Decode the name in an independent
+ * leaf scope as well: replaying a verified immutable name needs no traversal
+ * allocation, and must not run out of a caller's work allowance mid-write. */
+static SHELL_NONNULL(1, 4) bool dep_doc_env_assignment_isolated(
+    const shell_dep_doc_t *doc, shell_source_byte_visitor_t visitor,
+    void *context, shell_source_decoded_assignment_t *out, bool verify_word) {
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
+  bool ok = dep_doc_env_assignment(
+      doc, visitor, context, out,
+      verify_word ? dep_source_word_span_valid_strict : NULL);
+  shell_source_operation_restore(&previous);
+  return ok;
 }
 
 /* ENV_READ carries a logical identifier, not source spelling. Unlike a
@@ -236,7 +258,7 @@ bool shell_dep_doc_env_name_length(const shell_dep_doc_t *doc,
     return true;
   }
   shell_source_decoded_assignment_t assignment;
-  if (!dep_doc_env_assignment(doc, NULL, NULL, &assignment, true))
+  if (!dep_doc_env_assignment_isolated(doc, NULL, NULL, &assignment, true))
     return false;
   *name_length = assignment.name_length;
   return true;
@@ -268,8 +290,8 @@ bool shell_dep_doc_write_env_name(const shell_dep_doc_t *doc, char *destination,
   shell_source_decoded_assignment_t assignment;
   /* The measurement above checked the immutable complete word. Replay only
    * the identifier decoder, rather than revalidating its entire RHS. */
-  if (!dep_doc_env_assignment(doc, dep_doc_env_name_byte, &sink, &assignment,
-                              false))
+  if (!dep_doc_env_assignment_isolated(doc, dep_doc_env_name_byte, &sink,
+                                       &assignment, false))
     return false;
   *written = sink.position;
   return true;
@@ -302,8 +324,8 @@ bool shell_dep_doc_env_name_equals(const shell_dep_doc_t *doc, const char *name,
       .matches = true,
   };
   shell_source_decoded_assignment_t assignment;
-  return dep_doc_env_assignment(doc, dep_decoded_span_match_byte, &match,
-                                &assignment, true) &&
+  return dep_doc_env_assignment_isolated(doc, dep_decoded_span_match_byte,
+                                         &match, &assignment, true) &&
          match.matches && match.position == name_length;
 }
 
@@ -2612,7 +2634,7 @@ static SHELL_NONNULL(1) unsigned dep_startup_doc_name(
   dep_startup_export_operand_t operand = {0};
   shell_source_decoded_assignment_t assignment;
   if (!dep_doc_env_assignment(doc, dep_startup_name_byte, &operand, &assignment,
-                              false))
+                              NULL))
     return 0;
   bool append;
   return dep_startup_operand_name(&operand, &append);
@@ -38898,13 +38920,16 @@ static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
   return false;
 }
 
-/* Validate one nonempty word span within a bounded scanner budget. Only
- * argv[0] may use command-position NAME[...] framing. Its first balanced
+/* Validate one nonempty word span within a bounded scanner budget. Graph
+ * integrity checks may accept an unverified span conservatively; the public
+ * assignment-name accessors require a completed verification. Only argv[0]
+ * may use command-position NAME[...] framing. Its first balanced
  * subscript can contain otherwise separating bytes, but its suffix remains
  * subject to the ordinary word boundary rules. */
 static SHELL_NONNULL(1) bool dep_source_word_span_valid_context(
-    const char *word, size_t length, bool command_word, bool retained_argv) {
-  if (length > 4096)
+    const char *word, size_t length, bool command_word, bool retained_argv,
+    bool allow_unverified) {
+  if (allow_unverified && length > 4096)
     return true;
   /* The boundary scanner assumes admitted input. Externally supplied spans
    * must also satisfy the context-independent raw source byte domain. Do not
@@ -38916,7 +38941,12 @@ static SHELL_NONNULL(1) bool dep_source_word_span_valid_context(
   }
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
-  shell_source_operation_begin(word, length);
+  if (allow_unverified) {
+    shell_source_operation_begin(word, length);
+  } else if (!shell_source_operation_begin_owned(word, length)) {
+    shell_source_operation_restore(&previous);
+    return false;
+  }
   size_t first = shell_source_skip_escaped_line_endings(word, length, 0);
   /* A leading comment or a span made solely of erased continuations is
    * trivia, not a retained source word. Empty process words additionally
@@ -38935,14 +38965,23 @@ static SHELL_NONNULL(1) bool dep_source_word_span_valid_context(
     }
   }
   bool limited = shell_source_scratch_exhausted();
+  bool verified =
+      shell_source_resource_error() == SHELL_OK && complete && after == length;
   shell_source_operation_end();
   shell_source_operation_restore(&previous);
-  return has_word && survives && (limited || (complete && after == length));
+  return has_word && survives &&
+         (allow_unverified ? limited || (complete && after == length)
+                           : verified);
 }
 
 static SHELL_NONNULL(1) bool dep_source_word_span_valid(const char *word,
                                                         size_t length) {
-  return dep_source_word_span_valid_context(word, length, false, false);
+  return dep_source_word_span_valid_context(word, length, false, false, true);
+}
+
+static SHELL_NONNULL(1) bool dep_source_word_span_valid_strict(const char *word,
+                                                               size_t length) {
+  return dep_source_word_span_valid_context(word, length, false, false, false);
 }
 
 /* Expandable heredocs are not ordinary shell words: quotes are literal,
@@ -42762,7 +42801,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         }
         if (!dep_source_word_span_valid_context(
                 n->cmd.tokens[j], n->cmd.token_lens[j],
-                j == 0 && n->cmd.kind == SHELL_COMMAND_SIMPLE, true))
+                j == 0 && n->cmd.kind == SHELL_COMMAND_SIMPLE, true, true))
           dep_validation_error(&r, "CMD node %u: invalid argv word span", i);
       }
       if (ordinal) {
@@ -43272,7 +43311,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           if (shape_valid && doc->value) {
             shell_source_decoded_assignment_t assignment;
             shape_valid =
-                dep_doc_env_assignment(doc, NULL, NULL, &assignment, true) &&
+                dep_doc_env_assignment(doc, NULL, NULL, &assignment,
+                                       dep_source_word_span_valid) &&
                 assignment.append ==
                     ((doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) != 0);
           } else if (shape_valid) {
