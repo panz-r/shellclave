@@ -23344,6 +23344,67 @@ TEST(overlap_ascii_substring_edges) {
   pass_count++;
 }
 
+TEST(case_containment_later_witness) {
+  static char bytes[180000];
+  memset(bytes, 'a', sizeof(bytes));
+  memcpy(bytes, "\xc3\xa9zaz", 5);
+  shell_dep_graph_t graph;
+  const char source[] =
+      "case \"$KEEP\" in ??*z*) cat p/yes;; *) cat p/no;; esac";
+  parse_large_entry_graph(source, bytes, sizeof(bytes), &graph);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  parse_large_entry_graph(
+      "case \"$KEEP\" in ??*[z]*) cat p/yes;; *) cat p/no;; esac", bytes,
+      sizeof(bytes), &graph);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_entry_scalar_t fact = {
+      .name = "KEEP", .name_len = 4, .value = bytes, .value_len = 3};
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_EUNMODELED);
+  memset(bytes, 'a', sizeof(bytes));
+  parse_large_entry_graph(
+      "case \"$KEEP\" in ??*[z]*) cat p/no;; *) cat p/yes;; esac", bytes,
+      140000, &graph);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
+TEST(longest_question_containment_trim) {
+  static char bytes[100000];
+  memset(bytes, 'a', sizeof(bytes));
+  bytes[sizeof(bytes) - 1] = 'z';
+  shell_dep_graph_t graph;
+  const char *sources[] = {"case \"${KEEP##*?z?*}\" in *) :;; esac",
+                           "case \"${KEEP%%*?z?*}\" in *) :;; esac"};
+  for (size_t j = 0; j < 2; ++j) {
+    parse_large_entry_graph(sources[j], bytes, sizeof(bytes), &graph);
+    review9_case_value(&graph, bytes, sizeof(bytes));
+  }
+  bytes[511] = 'z';
+  for (size_t j = 0; j < 2; ++j) {
+    parse_large_entry_graph(sources[j], bytes, 1024, &graph);
+    review9_case_value(&graph, "", 0);
+    memcpy(bytes, "\xc3\xa9z\xc3\xa9", 5);
+    parse_large_entry_graph(sources[j], bytes, 5, &graph);
+    review9_case_value(&graph, "", 0);
+  }
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_entry_scalar_t fact = {
+      .name = "KEEP", .name_len = 4, .value = "\xc3\xa9z", .value_len = 3};
+  const char ambiguous[] = "for x in \"${KEEP##??*z*}\"; do :; done";
+  shell_dep_error_t status = shell_dep_graph_parse_with_abstract_predicates(
+      ambiguous, sizeof(ambiguous) - 1, "/tmp", &limits, &fact, 1, &graph);
+  ASSERT(status != SHELL_DEP_OK && status != SHELL_DEP_ETRUNC);
+  pass_count++;
+}
+
 TEST(case_negated_set_containment_work) {
   static char bytes[120000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27854,6 +27915,8 @@ int main(int argc, char **argv) {
   RUN(case_positive_set_bounded_full_match);
   RUN(census_overlap_field_admission);
   RUN(overlap_ascii_substring_edges);
+  RUN(case_containment_later_witness);
+  RUN(longest_question_containment_trim);
   RUN(case_negated_set_containment_work);
   RUN(longest_positive_set_trim_bounded_proof);
   RUN(longest_negated_set_trim_containment);
