@@ -1808,8 +1808,13 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * operand fragments may also use bounded nonempty ANSI-C quotes with
  * locale-invariant bytes. NUL, internal quote-marker bytes, locale-dependent
  * escapes and physical continuations inside those fragments are excluded.
- * Mixed matching patterns must be wholly literal (no unprotected wildcards).
- * Quoted empty replacement patterns follow the existing empty-pattern rules.
+ * Mixed replacement patterns must be wholly literal. Mixed ASCII trim
+ * patterns may contain protected literal fragments, active stars/questions
+ * and complete admitted unquoted bracket sets. Protected glob initiators
+ * project to singleton sets; the proof template is bounded to 65 bytes.
+ * Quotes/escapes within active bracket sets and locale-dependent ranges
+ * remain unsupported. Quoted empty replacement patterns follow the existing
+ * empty-pattern rules.
  * An unprotected anchor exposed by leading empty quotes, a continuation
  * inside a single-quoted operand, and context-dependent single quotes in
  * selection operands remain unsupported. Mixed selection operands also

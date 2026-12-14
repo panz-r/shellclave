@@ -21189,7 +21189,8 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
         &operand, &bytes, SHELL_SCALAR_DATA_PATTERN, decoded);
     if (parameter->literal_trim
             ? !shell_scalar_valid_literal_utf8(operand, bytes)
-            : !shell_scalar_trim_pattern(operand, bytes))
+            : (!shell_scalar_trim_pattern(operand, bytes) &&
+               !shell_scalar_mixed_trim_pattern(&operand, &bytes, decoded)))
       return false;
   } else if (!shell_scalar_selection_data(&operand, &bytes, decoded))
     return false;

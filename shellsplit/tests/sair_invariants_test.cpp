@@ -14507,7 +14507,7 @@ bool mixed_literal_operands(arena &workspace) {
        nullptr, &nonempty},
       {R"SAIR(if test -n "${x#'*'}${x%'?'}"; then cat p/yes; else cat p/no; fi)SAIR",
        nullptr, &present},
-      {R"SAIR(case "${x#p"*"*}" in *) cat p/no;; esac)SAIR", "p*a"},
+      {R"SAIR(case "${x#p"*"*[a-z]}" in *) cat p/no;; esac)SAIR", "p*a"},
       {R"SAIR(case "${x/p"*"*/b}" in *) cat p/no;; esac)SAIR", "p*a"},
       {R"SAIR(case "${x/a/p"&"&}" in *) cat p/no;; esac)SAIR", "a"},
       {R"SAIR(case "${x:-p"$y"q}" in *) cat p/no;; esac)SAIR", ""},
@@ -14789,7 +14789,7 @@ bool escaped_literal_operands(arena &workspace) {
        nullptr, &present},
       {R"SAIR(case "${x:+\*}" in *) cat p/no;; esac)SAIR", "a"},
       {R"SAIR(case "${x:+"\}"}" in *) cat p/no;; esac)SAIR", "a"},
-      {R"SAIR(case "${x#\**}" in *) cat p/no;; esac)SAIR", "*a"},
+      {R"SAIR(case "${x#\**[a-z]}" in *) cat p/no;; esac)SAIR", "*a"},
       {R"SAIR(case "${x/\**/b}" in *) cat p/no;; esac)SAIR", "*a"},
       {R"SAIR(case "${x/a/\\&}" in *) cat p/no;; esac)SAIR", "a"},
       {R"SAIR(case "${x/a/'`'}" in *) cat p/no;; esac)SAIR", "a"},
@@ -14970,7 +14970,7 @@ bool escaped_literal_operands(arena &workspace) {
   return true;
 }
 
-bool ansi_literal_operands(arena &workspace) {
+bool ansi_and_mixed_trim_operands(arena &workspace) {
   shell_dep_limits_t limits;
   shell_dep_graph_t graph{};
   auto parse = [&](const std::string &source,
@@ -15035,6 +15035,32 @@ bool ansi_literal_operands(arena &workspace) {
        "a"},
       {R"SAIR(case "${x/a/p$'\x26'q}" in 'p&q') cat p/yes;; *) cat p/no;; esac)SAIR",
        "a"},
+      {R"SAIR(case "${x#"p"*}" in a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "pa"},
+      {R"SAIR(case "${x##"p"*}" in '') cat p/yes;; *) cat p/no;; esac)SAIR",
+       "pa"},
+      {R"SAIR(case "${x%*"p"}" in a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "ap"},
+      {R"SAIR(case "${x#\**}" in a) cat p/yes;; *) cat p/no;; esac)SAIR", "*a"},
+      {R"SAIR(case "${x#p"*"*}" in a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "p*a"},
+      {R"SAIR(case "${x##\**}" in '') cat p/yes;; *) cat p/no;; esac)SAIR",
+       "*a"},
+      {R"SAIR(case "${x#"["*}" in a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "[a"},
+      {R"SAIR(case "${x%*\?}" in a) cat p/yes;; *) cat p/no;; esac)SAIR", "a?"},
+      {R"SAIR(case "${x#"p"?}" in a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "pba"},
+      {R"SAIR(case "${x#"p"[ab]}" in a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "pba"},
+      {R"SAIR(case "${x#"p"[!b]}" in a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "pca"},
+      {R"SAIR(case "${x##$'\x70'*}" in '') cat p/yes;; *) cat p/no;; esac)SAIR",
+       "pa"},
+      {R"SAIR(if test -n "${x#\**}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &excludes},
+      {R"SAIR(if test -n "${x#\**}${x%*\?}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &nonempty},
       {R"SAIR(for t in ${x:-$'\x70'/a}; do cat "$t"; done)SAIR", "", nullptr,
        "p/a"},
       {R"SAIR(for t in "${x/a/$'p/\x26'}"; do cat "$t"; done)SAIR", "a",
@@ -15045,7 +15071,7 @@ bool ansi_literal_operands(arena &workspace) {
     if (parse(f.source, f.exact ? &fact : f.abstract) != SHELL_DEP_OK ||
         !graph.sair_source || !shell_dep_graph_validate(&graph).valid ||
         !paths_are(graph, f.path))
-      return fail("round 23 ANSI-C admission", f.source);
+      return fail("round 23 ANSI-C and mixed trim admission", f.source);
   }
   const fixture negatives[] = {
       {R"SAIR(case "${x:+$'\u00e9'}" in *) cat p/no;; esac)SAIR", "a"},
@@ -15055,6 +15081,14 @@ bool ansi_literal_operands(arena &workspace) {
       {R"SAIR(case "${x:+$'\x7f'}" in *) cat p/no;; esac)SAIR", "a"},
       {R"SAIR(if test -n "${x:?$'required'}"; then cat p/yes; else cat p/no; fi)SAIR",
        nullptr, &present},
+      {R"SAIR(if test -n "${x#\**}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &nonempty},
+      {R"SAIR(if test -n "${x#\**}${x%*\?}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
+      {R"SAIR(case "${x#"p"[a-z]}" in *) cat p/no;; esac)SAIR", "pa"},
+      {R"SAIR(case "${x#"p"["a"b]}" in *) cat p/no;; esac)SAIR", "pa"},
+      {R"SAIR(case "${x#"p"@(a)}" in *) cat p/no;; esac)SAIR", "pa"},
+      {R"SAIR(case "${x/\**/b}" in *) cat p/no;; esac)SAIR", "*a"},
       {R"SAIR(for t in ${x:-$'a b'}; do cat "$t"; done)SAIR", ""},
       {R"SAIR(for t in ${x:-$'\x2a'}; do cat "$t"; done)SAIR", ""},
       {R"SAIR(case "${x/a/$'\x5c'&}" in *) cat p/no;; esac)SAIR", "a"},
@@ -15077,6 +15111,12 @@ bool ansi_literal_operands(arena &workspace) {
        "a/b", "\\x2f", 3, 'e'},
       {R"SAIR(case "${x/a/$'\x26'}" in '&') cat p/yes;; *) cat p/no;; esac)SAIR",
        "a", "\\x26", 3, '5'},
+      {R"SAIR(case "${x#"p"*}" in a) cat p/yes;; *) cat p/no;; esac)SAIR", "pa",
+       "\"p\"", 1, 'q'},
+      {R"SAIR(case "${x#\**}" in a) cat p/yes;; *) cat p/no;; esac)SAIR", "*a",
+       "\\**", 1, '?'},
+      {R"SAIR(case "${x#"p"[ab]}" in a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "pba", "[ab]", 2, 'c'},
   };
   for (const auto &m : mutations) {
     std::string source = m.source;
@@ -15111,6 +15151,15 @@ bool ansi_literal_operands(arena &workspace) {
       {R"SAIR(if test -v x; then if test "${x/a/$'\x26'}" = '&'; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
        {"a", "&"},
        false},
+      {R"SAIR(if test -v x; then if test "${x#"p"*}" = a; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"a", "pa"},
+       false},
+      {R"SAIR(if test -v x; then if test -z "${x#"p"[ab]}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"pa", "pb"},
+       true},
+      {R"SAIR(if test -v x; then if test -z "${x#\**}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"*"},
+       true},
   };
   for (const auto &f : fixtures) {
     size_t count = 0;
@@ -15174,7 +15223,7 @@ bool ansi_literal_operands(arena &workspace) {
 
 int main() {
   sair_test::arena workspace;
-  if (!ansi_literal_operands(workspace) ||
+  if (!ansi_and_mixed_trim_operands(workspace) ||
       !escaped_literal_operands(workspace) ||
       !mixed_literal_operands(workspace) ||
       !literal_operand_projections(workspace) || !reached_retest_partitions() ||

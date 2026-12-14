@@ -633,6 +633,113 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
   return !wildcard || length <= SHELL_SCALAR_PATTERN_BYTES;
 }
 
+/* Project a bounded mixed ASCII trim pattern into the existing atom
+ * grammar. Protected wildcard bytes become singleton positive sets;
+ * active stars/questions and complete unquoted sets remain operators.
+ * Do not interpret quotes/escapes inside an active set, or introduce
+ * locale-dependent ranges. The projection is a proof template only. */
+static inline SHELL_NONNULL(1, 2) bool shell_scalar_project_trim_byte(
+    char storage[SHELL_SCALAR_OPERAND_BYTES], size_t *used, unsigned char c,
+    bool protected_byte) {
+  if (c >= 128 || !c)
+    return false;
+  bool singleton = protected_byte && strchr("*?[~", c);
+  if (singleton) {
+    if (*used > SHELL_SCALAR_PATTERN_BYTES - 3)
+      return false;
+    storage[(*used)++] = '[';
+    storage[(*used)++] = (char)c;
+    storage[(*used)++] = ']';
+    return true;
+  }
+  if (*used == SHELL_SCALAR_PATTERN_BYTES ||
+      !(shell_scalar_pattern_literal_byte(c) ||
+        (!protected_byte && (c == '*' || c == '?' || c == '~'))))
+    return false;
+  storage[(*used)++] = (char)c;
+  return true;
+}
+
+static inline SHELL_NONNULL(1, 2, 3) bool shell_scalar_mixed_trim_pattern(
+    const char **text, size_t *length,
+    char storage[SHELL_SCALAR_OPERAND_BYTES]) {
+  const char *raw = *text;
+  size_t n = *length, used = 0;
+  char quote = 0;
+  bool protected_fragment = false, active = false;
+  if (n > SHELL_SCALAR_OPERAND_BYTES || !shell_source_work_charge(n))
+    return false;
+  for (size_t i = 0; i < n; ++i) {
+    unsigned char c = (unsigned char)raw[i];
+    if (!quote && c == '$' && i + 1 < n && raw[i + 1] == '\'') {
+      char literal[SHELL_SCALAR_OPERAND_BYTES];
+      size_t after = i, decoded;
+      if (!shell_scalar_ansi_operand(raw, n, &after, literal, &decoded))
+        return false;
+      for (size_t j = 0; j < decoded; ++j)
+        if (!shell_scalar_project_trim_byte(storage, &used,
+                                            (unsigned char)literal[j], true))
+          return false;
+      protected_fragment = true;
+      i = after - 1;
+      continue;
+    }
+    if (c == '\\' && quote != '\'') {
+      if (i + 1 == n ||
+          !shell_scalar_operand_escape((unsigned char)raw[i + 1], quote,
+                                       SHELL_SCALAR_DATA_PATTERN) ||
+          !shell_scalar_project_trim_byte(storage, &used,
+                                          (unsigned char)raw[++i], true))
+        return false;
+      protected_fragment = true;
+      continue;
+    }
+    if (quote && c == (unsigned char)quote) {
+      quote = 0;
+      continue;
+    }
+    if (!quote && (c == '\'' || c == '"')) {
+      quote = (char)c;
+      protected_fragment = true;
+      continue;
+    }
+    if (!quote && c == '[') {
+      size_t end = i + 1;
+      if (end < n && (raw[end] == '!' || raw[end] == '^'))
+        ++end;
+      if (end < n && raw[end] == ']')
+        ++end;
+      while (end < n && raw[end] != ']')
+        ++end;
+      if (end == n || end - i + 1 > SHELL_SCALAR_PATTERN_BYTES - used ||
+          !shell_scalar_trim_pattern(raw + i, end - i + 1))
+        return false;
+      memcpy(storage + used, raw + i, end - i + 1);
+      used += end - i + 1;
+      i = end;
+      active = true;
+      continue;
+    }
+    if (!quote) {
+      if (c == '~' && !shell_scalar_interior_tilde(raw, i))
+        return false;
+      if (c == '*' || c == '?')
+        active = true;
+      else if (!shell_scalar_operand_unprotected(raw, i,
+                                                 SHELL_SCALAR_DATA_PATTERN))
+        return false;
+    }
+    if (!shell_scalar_project_trim_byte(storage, &used, c, quote != 0))
+      return false;
+  }
+  if (quote || !protected_fragment || !active ||
+      !shell_scalar_trim_pattern(storage, used))
+    return false;
+  *text = storage;
+  *length = used;
+  return true;
+}
+
 typedef enum {
   SHELL_SCALAR_REPLACE_FIRST,
   SHELL_SCALAR_REPLACE_ALL,
@@ -837,7 +944,8 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
     if (shell_scalar_mixed_data(&operand, &bytes, SHELL_SCALAR_DATA_PATTERN,
                                 decoded))
       return shell_scalar_valid_literal_utf8(operand, bytes);
-    return shell_scalar_trim_pattern(operand, bytes);
+    return shell_scalar_trim_pattern(operand, bytes) ||
+           shell_scalar_mixed_trim_pattern(&operand, &bytes, decoded);
   }
   if (!colon && op == '/') {
     shell_scalar_replacement_t replacement;
