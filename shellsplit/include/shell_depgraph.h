@@ -2003,7 +2003,11 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * give no such proof. Literal affixes may surround the transformed value.
  * Up to 16 identical total parameter fragments (or equivalent direct reads)
  * within a 4096-byte word may be compared as repetitions of one stable byte
- * sequence with literal gaps. A comparison can derive a unique repeated
+ * sequence with literal gaps. Resolved scalar or constant arithmetic
+ * contributions and quote-decoded literal gaps may also form complete
+ * slots of up to 32 bytes each; the normalized proof template is bounded
+ * to 4096 bytes and borrows only proof-lifetime scratch. A comparison can
+ * derive a unique repeated
  * contribution or exclude the literal if no such contribution exists.
  * Input exclusions, transform inverses, and the contribution's nullness,
  * finite-output, decimal and character-count constraints apply to that
@@ -2263,9 +2267,10 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * without assuming the scalar absent.
  * An equality or inequality between two admitted repeated/single scalar
  * words can also discover a unique necessary contribution by a bounded
- * word equation. On the nonempty input category, equivalent identity
- * expansions share the same contribution; otherwise the parameter
- * spellings must agree. Such hints are optional; every residual graph
+ * word equation, including complete slots resolved from entry facts,
+ * constant arithmetic or decoded literal data. On the nonempty input category,
+ * equivalent identity expansions share the same contribution; otherwise the
+ * parameter spellings must agree. Such hints are optional; every residual graph
  * must independently prove its reached branches.
  * The opposite operand may also supply a resolved value from the caller's
  * entry facts, checked constant arithmetic, or a complete bounded category
