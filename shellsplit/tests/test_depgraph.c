@@ -21438,8 +21438,8 @@ TEST(auto_partition_hint_discovery) {
   const char *formats[] = {
       "if test \"p${MODE-}s\" = 'p%ss'; then cat p/yes; else cat p/no; fi",
       "if test \"p${MODE-}s\" = p'%s's; then cat p/yes; else cat p/no; fi",
-      "if test \"left${MODE-}right\" = 'left'%s'right'; then cat p/yes; else "
-      "cat p/no; fi"};
+      ("if test \"left${MODE-}right\" = 'left'%s'right'; then cat p/yes; else "
+       "cat p/no; fi")};
   for (size_t i = 0; i < sizeof(formats) / sizeof(*formats); ++i) {
     snprintf(source, sizeof(source), formats[i], literal);
     ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
@@ -21952,8 +21952,8 @@ TEST(case_dispatch_decisive_patterns) {
       "case \"$x\" in \xc3\xa9*|*) cat p/yes;; esac",
       "case \"$x\" in \xc3\xa9*) cat p/no;; *) cat p/yes;; esac",
       "case \"$x\" in *) cat p/yes;; \"$Y\") cat p/no;; esac",
-      "case \"$x\" in ?) cat p/no;; ?"
-      "?) cat p/yes;; esac",
+      ("case \"$x\" in ?) cat p/no;; ?"
+       "?) cat p/yes;; esac"),
       "case \"$x\" in *) cat p/yes;; $(echo bad)) cat p/no;; esac"};
   shell_dep_graph_t graph;
   for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
