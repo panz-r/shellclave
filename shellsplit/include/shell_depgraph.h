@@ -2027,7 +2027,12 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * A bounded symbolic pattern-union proof can establish coverage or
  * disjointness of a whole arm (up to 64 pattern NFA states and 128 reachable
  * subsets). Canonical decimal lengths and single-character substring
- * bounds can constrain its language. A small positive bracket pattern
+ * bounds can constrain its language. For any bounded substring, its middle
+ * cannot contain more ASCII bytes than the character bound, irrespective
+ * of possible malformed-input matching. Required ASCII literals and
+ * positive sets can therefore prove nonmatches; for bounds of 2..8 the
+ * union proof also tracks ASCII consumption, leaving non-ASCII units
+ * unrestricted. A small positive bracket pattern
  * with at most SHELL_DEP_SCALAR_MAX_EXCLUSIONS distinct literal products
  * can be ruled out by the existing literal exclusions; an unrestricted
  * wildcard is not a finite literal exclusion. For a strictly valid
