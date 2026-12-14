@@ -4974,6 +4974,71 @@ static bool case_body_adjacent_negation_boundary(void) {
   return true;
 }
 
+/* Bash emits REDIR_WORD for an adjacent {name[index]} redirector, even
+ * after argv[0]. Do not publish scalar descriptor or argv analysis for it. */
+static bool array_element_named_fd_unsupported(void) {
+  static const char *const rejected[] = {
+      "echo {a[0]}>x",         "{a[0]}<x echo",
+      "echo {_fd[1]}>>x",      "echo {a['x']}>x",
+      "echo {a[\\]]}>x",       "echo {a[$(echo x)]}>x",
+      "echo {a\\\n[0]}\\\n>x", "echo {a[0]}> >(cat)",
+      "echo $(echo {a[0]}>x)", "echo {a[0]}<<Q\nbody\nQ\n",
+      "echo {a[*]}<>x",        "echo {a[@]}>&-",
+  };
+  static const char *const controls[] = {
+      "echo {a[0]} >x",    "echo \"{a[0]}\">x", "echo {a[]}>x",
+      "echo {a[ ]}>x",     "echo {a[0][1]}>x",  "echo {a[0]x}>x",
+      "echo {a[0]}&>x",    "echo {a[0]}>(cat)", "echo x{a[0]}>x",
+      "echo {a[0]}\"\">x", "echo {a[\\\n]}>x",  "echo {fd}>x",
+      "echo '{a[0]}>x'",   "echo {a[0]}",       "echo x # {a[0]}>x",
+  };
+  for (size_t i = 0; i < sizeof(rejected) / sizeof(*rejected); ++i) {
+    const char *source = rejected[i];
+    size_t length = strlen(source);
+    shell_processed_commands_t processed = {0};
+    shell_process_status_t status =
+        shell_process_commands(source, length, NULL, &processed);
+    bool ok = status == SHELL_PROCESS_EPARSE && !processed.commands &&
+              !processed.command_count;
+    shell_processed_commands_free(&processed);
+    if (!ok)
+      fprintf(stderr, "unexpected array redirect admission: %s (%d)\n", source,
+              status);
+    CHECK(ok);
+  }
+  for (size_t i = 0; i < sizeof(controls) / sizeof(*controls); ++i) {
+    const char *source = controls[i];
+    shell_processed_commands_t processed = {0};
+    shell_process_status_t status =
+        shell_process_commands(source, strlen(source), NULL, &processed);
+    shell_processed_commands_free(&processed);
+    if (status != SHELL_PROCESS_OK)
+      fprintf(stderr, "unexpected ordinary word rejection: %s (%d)\n", source,
+              status);
+    CHECK(status == SHELL_PROCESS_OK);
+  }
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  size_t base, extra, alignment = shell_dep_workspace_alignment();
+  CHECK(shell_dep_workspace_size(&limits, &base) &&
+        shell_source_workspace_size(128, &extra));
+  size_t bytes = (base + extra + alignment - 1) / alignment * alignment;
+  limits.workspace = aligned_alloc(alignment, bytes);
+  CHECK(limits.workspace);
+  limits.workspace_size = bytes;
+  bool ok = true;
+  for (size_t i = 0; ok && i < sizeof(rejected) / sizeof(*rejected); ++i)
+    ok = shell_dep_graph_parse(rejected[i], strlen(rejected[i]), "/tmp",
+                               &limits, &graph) == SHELL_DEP_EPARSE;
+  ok = ok &&
+       shell_dep_graph_parse(controls[0], strlen(controls[0]), "/tmp", &limits,
+                             &graph) == SHELL_DEP_OK &&
+       shell_dep_graph_validate(&graph).valid;
+  free(limits.workspace);
+  CHECK(ok);
+  return true;
+}
+
 /* Unsupported semantics must retain EPARSE precedence over bounded-parser
  * exhaustion. Otherwise callers can misclassify unsupported Bash syntax as a
  * tunable capacity problem. */
@@ -17478,6 +17543,8 @@ int main(void) {
       {"malformed heredoc name bounds", malformed_heredoc_name_bounds},
       {"heredoc cache declaration identity",
        heredoc_cache_declaration_identity},
+      {"array-element named fd unsupported",
+       array_element_named_fd_unsupported},
       {"unsupported semantics precede capacity",
        unsupported_semantics_precede_capacity},
       {"unfinished command subscript rejected",

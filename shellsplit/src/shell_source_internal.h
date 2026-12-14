@@ -868,6 +868,9 @@ static inline SHELL_NONNULL(1, 4) size_t
 static SHELL_NONNULL(1, 4) inline bool shell_source_parse_named_fd_redirect_at_word_start(
     const char *input, size_t start, size_t end, size_t *operator_position);
 
+static SHELL_NONNULL(1) inline bool shell_source_array_fd_word(
+    const char *input, size_t length, size_t start, size_t word_end);
+
 /* Read the delimiter word after a `<<` or `<<-` operator. Grouped fragments
  * undergo lexical normalization, never runtime expansion. Retain the original
  * word, then prepare its normalized delimiter once
@@ -1017,6 +1020,8 @@ shell_source_probe_heredoc_delimiter_prefix(
          after == cursor))
       return SHELL_HEREDOC_WORD_MISSING;
   }
+  if (shell_source_array_fd_word(input, length, start, cursor))
+    return SHELL_HEREDOC_WORD_MISSING;
   pending->word = input + start;
   pending->word_length = cursor - start;
   *position = cursor;
@@ -7335,6 +7340,55 @@ static inline bool shell_source_named_fd_operator(const char *input, size_t end,
   size_t open;
   return after < end && (input[after] == '<' || input[after] == '>') &&
          !shell_source_process_substitution_open(input, end, after, &open);
+}
+
+/* Bash also recognizes {name[subscript]} as REDIR_WORD. Unlike scalar
+ * descriptor names, array elements are outside the supported semantic model.
+ * Inspect an already framed ordinary word: raw spaces or list operators inside
+ * an apparent subscript do not grant it assignment-context word framing.
+ * The caller supplies start < word_end <= length at a known word boundary.
+ * The literal-word scheduler can frame the subscript as a child rather than
+ * recursively entering the shared scanner. */
+static SHELL_NONNULL(1) inline size_t
+    shell_source_array_fd_subscript_open(const char *input, size_t length,
+                                         size_t start, size_t word_end) {
+  if (input[start] != '{' ||
+      !shell_source_named_fd_operator(input, length, word_end))
+    return word_end;
+  size_t close = word_end;
+  while (close - start >= 2 && input[close - 2] == '\\' &&
+         input[close - 1] == '\n') {
+    SHELL_SOURCE_WORD_SCAN(2);
+    close -= 2;
+  }
+  if (close == start || input[close - 1] != '}')
+    return word_end;
+  size_t name = shell_source_logical_following(input, word_end, start);
+  size_t open = shell_source_prefix_identifier_end(input, word_end, name);
+  return open != name && open < word_end && input[open] == '[' ? open
+                                                               : word_end;
+}
+
+/* The supplied child boundary is complete; it may extend past the ordinary
+ * word if the scheduled scanner had a longer received view. */
+static SHELL_NONNULL(1) inline bool shell_source_array_fd_after_subscript(
+    const char *input, size_t word_end, size_t open, size_t after) {
+  if (after > word_end ||
+      shell_source_logical_following(input, word_end, open) == after - 1)
+    return false;
+  after = shell_source_skip_escaped_line_endings(input, word_end, after);
+  return after < word_end && input[after] == '}' &&
+         shell_source_logical_following(input, word_end, after) == word_end;
+}
+
+static SHELL_NONNULL(1) inline bool shell_source_array_fd_word(
+    const char *input, size_t length, size_t start, size_t word_end) {
+  size_t open =
+      shell_source_array_fd_subscript_open(input, length, start, word_end);
+  size_t after;
+  return open < word_end &&
+         shell_source_skip_array_subscript(input, word_end, open, &after) &&
+         shell_source_array_fd_after_subscript(input, word_end, open, after);
 }
 
 static SHELL_NONNULL(1, 4) inline bool shell_source_parse_named_fd_redirect_at_word_start(

@@ -1432,6 +1432,12 @@ semantic_command_step(semantic_command_task_t *command,
               input, input_length, token.position, &expansion_word_end))
         /* Syntax validation owns incomplete words. */
         SEMANTIC_COMMAND_DONE(false);
+      /* An adjacent array-element redirector is not a glob argument plus
+       * a default-descriptor redirect. Reject before projecting argv or I/O
+       * effects; array-valued descriptor allocation is not modeled. */
+      if (shell_source_array_fd_word(input, input_length, token.position,
+                                     expansion_word_end))
+        SEMANTIC_COMMAND_DONE(true);
       return semantic_command_expand(command, current, input + token.position,
                                      expansion_word_end - token.position, false,
                                      false, SEMANTIC_COMMAND_WORD);
