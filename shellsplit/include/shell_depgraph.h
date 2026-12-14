@@ -1766,7 +1766,12 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * literal. Different generators with no common positive repetition cannot both
  * erase the same nonempty scalar. For other wildcard trims, matching the entire
  * input is necessary for empty output. A finite input candidate can be checked
- * with the actual shortest/longest trim rule. A bounded
+ * with the actual shortest/longest trim rule. Two symbolic trim languages, or a
+ * symbolic trim and a positive literal repetition, can be proved disjoint by a
+ * bounded product of pattern automata over byte classes. Sensitive atoms
+ * conservatively allow extra non-ASCII bytes: matching and substring
+ * character segmentation need not agree on malformed multibyte input.
+ * Each automaton has at most 64 states. A bounded
  * category-wise analysis correlates absence,
  * empty and nonempty states of the same scalar across pure predicates and
  * within composed words, including comparisons with empty middles and known
