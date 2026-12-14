@@ -1,6 +1,7 @@
 #ifndef SHELL_BUILTIN_WORD_INTERNAL_H
 #define SHELL_BUILTIN_WORD_INTERNAL_H
 
+#include "shell_arithmetic_internal.h"
 #include "shell_source_internal.h"
 
 /* Visit literal and opaque scalar/substitution fragments of a complete word.
@@ -90,6 +91,86 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_builtin_signed_index(
   *negative = minus && *value != 0;
   while (*at < end && (text[*at] == ' ' || text[*at] == '\t'))
     ++*at;
+  return true;
+}
+
+/* Only pure checked arithmetic with bounded magnitudes. A colon separates
+ * offset from length outside parentheses; ternaries must be parenthesized.
+ * The caller distinguishes the selection operators :-, :+, := and :?. */
+static inline SHELL_NONNULL(
+    1, 4, 5, 6, 7,
+    8) bool shell_scalar_constant_substring(const char *text, size_t end,
+                                            size_t at, size_t *offset,
+                                            bool *negative_offset,
+                                            bool *bounded, size_t *limit,
+                                            bool *negative_limit) {
+  size_t cursor = at;
+  *bounded = false;
+  *negative_limit = false;
+  if (shell_builtin_signed_index(text, end, &cursor, offset, negative_offset)) {
+    if (cursor == end)
+      return true;
+    if (text[cursor++] == ':' &&
+        shell_builtin_signed_index(text, end, &cursor, limit, negative_limit) &&
+        cursor == end) {
+      *bounded = true;
+      return true;
+    }
+  }
+  size_t split = at, depth = 0;
+  for (; split < end; ++split) {
+    if (!shell_source_work_charge(1))
+      return false;
+    char c = text[split];
+    if (c == '(')
+      ++depth;
+    else if (c == ')') {
+      if (!depth)
+        return false;
+      --depth;
+    } else if (!depth && c == ':')
+      break;
+    else if (!depth && c == '?')
+      return false;
+  }
+  if (depth)
+    return false;
+  /* An omitted offset is zero when a length separator is present.
+   * ${x:} itself is rejected by the caller as invalid Bash syntax. */
+  if (split == at && split == end)
+    return false;
+  shell_arithmetic_result_t a = shell_arithmetic_analyze(text + at, split - at);
+  if (!a.supported || !a.known || a.value < -(int64_t)UINT32_MAX ||
+      a.value > UINT32_MAX)
+    return false;
+  *negative_offset = a.value < 0;
+  *offset = (size_t)(*negative_offset ? -a.value : a.value);
+  if (split == end)
+    return true;
+  /* An explicitly empty length is arithmetic zero, not unbounded. */
+  for (size_t i = split + 1; i < end; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    char c = text[i];
+    if (c == '(')
+      ++depth;
+    else if (c == ')') {
+      if (!depth)
+        return false;
+      --depth;
+    } else if (!depth && (c == '?' || c == ':'))
+      return false;
+  }
+  if (depth)
+    return false;
+  shell_arithmetic_result_t b =
+      shell_arithmetic_analyze(text + split + 1, end - split - 1);
+  if (!b.supported || !b.known || b.value < -(int64_t)UINT32_MAX ||
+      b.value > UINT32_MAX)
+    return false;
+  *bounded = true;
+  *negative_limit = b.value < 0;
+  *limit = (size_t)(*negative_limit ? -b.value : b.value);
   return true;
 }
 
@@ -291,7 +372,7 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
 
 /* test/[ need a one-argument proof, not a concrete expansion value. A
  * quoted named parameter with an admitted default/alternate, trim,
- * replacement operand, or bounded decimal substring indices is scalar when
+ * replacement operand, or bounded constant substring indices is scalar when
  * expansion succeeds even when its entry value is unknown. Do not admit nested
  * expansions, assignment/error operators, list/indirect selectors, or dynamic
  * lookup targets. This extra grammar is test-specific. */
@@ -311,19 +392,12 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
   p += colon;
   if (p == end)
     return false;
-  if (colon && (shell_ascii_digit((unsigned char)word[p]) || word[p] == ' ' ||
-                word[p] == '\t')) {
-    size_t index;
-    bool negative;
-    if (!shell_builtin_signed_index(word, end, &p, &index, &negative))
-      return false;
-    if (p < end && word[p] == ':') {
-      ++p;
-      if (!shell_builtin_signed_index(word, end, &p, &index, &negative))
-        return false;
-    }
-    SHELL_SOURCE_WORD_SCAN(length);
-    return p == end && !shell_source_work_exhausted();
+  if (colon && word[p] != '-' && word[p] != '+' && word[p] != '=' &&
+      word[p] != '?') {
+    size_t index, limit;
+    bool negative, bounded, negative_limit;
+    return shell_scalar_constant_substring(word, end, p, &index, &negative,
+                                           &bounded, &limit, &negative_limit);
   }
   char op = word[p++];
   bool trim = !colon && (op == '#' || op == '%');

@@ -1644,9 +1644,14 @@ typedef struct {
  * matches against a known value using ASCII patterns. The nonempty pattern
  * has at most 64 bytes. Replacement text may be empty. A composed word can
  * replace up to 64 disjoint matches. Unquoted replacement requires an inert
- * original value. Substring indices are signed decimal literals with magnitude
- * at most UINT32_MAX. Spaces and tabs may surround an index. A signed offset
- * requires whitespace after the colon. A negative length marks an endpoint
+ * original value.
+ * Substring indices are pure, checked constant arithmetic with magnitude at
+ * most UINT32_MAX; parenthesized constant ternaries are admitted. A colon
+ * outside arithmetic parentheses separates the offset and length; ungrouped
+ * ternaries are excluded. An omitted offset with
+ * a length separator, or an explicitly empty length, denotes arithmetic zero.
+ * Spaces and tabs may surround an index. A signed offset requires whitespace
+ * after the colon. A negative length marks an endpoint
  * relative to the end of the original value.
  * Arithmetic expansion requires a constant signed 64-bit value with no variable
  * reads or writes. Unprotected bytes must be inert under default IFS and
