@@ -1825,8 +1825,9 @@ static void check_standalone_for_graph(void) {
   CHECK(graph.node_count == 0 && graph.edge_count == 0);
 
   static const char *const unsupported[] = {
-      "for f in a; do cd /tmp; done",  "for f in a; do :; done >output",
-      "false; for f in a; do :; done", "for f in; do :; done",
+      "for f in a; do cd /tmp; done",
+      "for f in a; do :; done >output",
+      "false; for f in a; do :; done",
       "for f in a; do read f; done",
   };
   for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); ++i) {
@@ -1834,6 +1835,13 @@ static void check_standalone_for_graph(void) {
                                 NULL, &graph) == SHELL_DEP_EPARSE);
     CHECK(graph.node_count == 0 && graph.edge_count == 0);
   }
+
+  static const char empty_list[] = "for f in; do :; done";
+  CHECK(shell_dep_graph_parse(empty_list, sizeof(empty_list) - 1, "/tmp", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(!graph.node_count && !graph.edge_count && !graph.sair_operation_count);
+  CHECK(graph.sair_source == empty_list &&
+        shell_dep_graph_validate(&graph).valid);
 
   static const char repeated_path[] =
       "for f in a b; do cat /tmp/repeated; done";
