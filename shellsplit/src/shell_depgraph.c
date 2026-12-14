@@ -20288,52 +20288,76 @@ enum {
   DEP_ENTRY_SPAN_CACHE_SIZE = SHELL_MAX_GROUPS * SHELL_DEP_SCALAR_MAX_EXCLUSIONS
 };
 typedef struct {
-  shell_dep_scalar_literal_t spans[DEP_ENTRY_SPAN_CACHE_SIZE];
-  shell_avl_node_t links[DEP_ENTRY_SPAN_CACHE_SIZE];
-  uint32_t root, count;
-  bool charge;
+  uintptr_t first, last; /* Inclusive byte addresses, never dereferenced. */
+} dep_entry_span_range_t;
+typedef struct {
+  dep_entry_span_range_t ranges[DEP_ENTRY_SPAN_CACHE_SIZE];
+  size_t count;
 } dep_entry_span_cache_t;
 
-static SHELL_NONNULL(1, 3) int dep_compare_entry_spans(const void *context,
-                                                       uint32_t index,
-                                                       const void *pending) {
-  const dep_entry_span_cache_t *cache = context;
-  const shell_dep_scalar_literal_t *a = &cache->spans[index], *b = pending;
-  if (cache->charge && !shell_source_work_charge(1))
-    return 0;
-  uintptr_t left = (uintptr_t)a->value, right = (uintptr_t)b->value;
-  if (left != right)
-    return left < right ? -1 : 1;
-  return a->value_len < b->value_len ? -1 : a->value_len != b->value_len;
+static SHELL_NONNULL(1) bool dep_entry_bytes_valid(const char *value,
+                                                   size_t length, bool charge) {
+  return (!charge || shell_source_work_charge(length)) &&
+         !memchr(value, '\0', length);
 }
 
-/* Distinct named facts may borrow identical immutable bytes. NUL admission
- * depends only on the span. A NULL cache disables reuse. Only an empty
- * span can have a NULL value. */
+/* The union of already admitted immutable byte ranges proves NUL freedom
+ * for their contained spans. Keep disjoint ranges in address order; binary
+ * search the first overlap, and inspect only gaps in the requested span.
+ * Addresses are used solely as keys; reads stay within the caller's span.
+ * A NULL cache disables reuse. Only an empty span may have a NULL value. */
 static bool dep_entry_span_valid(dep_entry_span_cache_t *cache,
                                  const char *value, size_t length,
                                  bool charge) {
   if (!length)
     return true;
-  bool retain = cache && length >= 64u;
-  shell_dep_scalar_literal_t key = {value, length};
-  if (retain) {
-    uint32_t candidate = cache->count + 1, match = 0;
-    cache->charge = charge;
-    cache->root = shell_avl_insert(
-        cache->links, cache->root, candidate, DEP_ENTRY_SPAN_CACHE_SIZE,
-        dep_compare_entry_spans, cache, &key, &match);
-    if (charge && shell_source_work_exhausted())
+  uintptr_t first = (uintptr_t)value;
+  if (!cache || length < 64u || length - 1u > UINTPTR_MAX - first)
+    return dep_entry_bytes_valid(value, length, charge);
+  uintptr_t last = first + length - 1u;
+  size_t lo = 0, hi = cache->count;
+  while (lo < hi) {
+    if (charge && !shell_source_work_charge(1))
       return false;
-    if (match && match != candidate)
-      return true;
-    retain = match != 0;
+    size_t mid = lo + (hi - lo) / 2u;
+    if (cache->ranges[mid].last < first)
+      lo = mid + 1u;
+    else
+      hi = mid;
   }
-  if ((charge && !shell_source_work_charge(length)) ||
-      memchr(value, '\0', length))
+  size_t begin = lo, end = lo, checked = 0;
+  dep_entry_span_range_t merged = {first, last};
+  while (end < cache->count && cache->ranges[end].first <= last) {
+    if (charge && !shell_source_work_charge(1))
+      return false;
+    dep_entry_span_range_t range = cache->ranges[end++];
+    if (range.first <= first && range.last >= last)
+      return true;
+    size_t next = range.first > first ? (size_t)(range.first - first) : 0;
+    if (next > checked &&
+        !dep_entry_bytes_valid(value + checked, next - checked, charge))
+      return false;
+    checked = range.last >= last ? length : (size_t)(range.last - first) + 1u;
+    if (range.first < merged.first)
+      merged.first = range.first;
+    if (range.last > merged.last)
+      merged.last = range.last;
+  }
+  if (checked < length &&
+      !dep_entry_bytes_valid(value + checked, length - checked, charge))
     return false;
-  if (retain)
-    cache->spans[cache->count++] = key;
+  if (begin == end && cache->count == DEP_ENTRY_SPAN_CACHE_SIZE)
+    return true; /* Admission succeeded; no room for an additional proof. */
+  size_t tail = cache->count - end;
+  if (end != begin + 1u) {
+    size_t copied = tail * sizeof(cache->ranges[0]);
+    if (charge && !shell_source_work_charge((copied + 63u) / 64u))
+      return false;
+    if (copied)
+      memmove(cache->ranges + begin + 1u, cache->ranges + end, copied);
+  }
+  cache->ranges[begin] = merged;
+  cache->count = begin + 1u + tail;
   return true;
 }
 
