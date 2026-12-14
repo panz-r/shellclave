@@ -23237,6 +23237,51 @@ TEST(substring_reuses_complete_character_census) {
   pass_count++;
 }
 
+TEST(contains_literal_wildcard_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[120000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "case \"$KEEP\" in *z*) cat p/no;; *) cat p/yes;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 5 && shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  value[sizeof(value) - 1] = 'z';
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/no") >= 0 &&
+         find_file_doc(&graph, "p/yes") < 0);
+  /* ASCII literal occurrences are character boundaries in both modes. */
+  fact.value_len = 512;
+  value[10] = (char)0xc3;
+  value[11] = (char)0xa9;
+  value[200] = 'z';
+  value[500] = 'z';
+  const char *trim[] = {"case \"${KEEP%*z*}\" in *) :;; esac",
+                        "case \"${KEEP%%*z*}\" in *) :;; esac",
+                        "case \"${KEEP#*z*}\" in *) :;; esac",
+                        "case \"${KEEP##*z*}\" in *) :;; esac"};
+  const size_t lengths[] = {500, 0, 311, 0};
+  for (size_t j = 0; j < 4; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               trim[j], strlen(trim[j]), "/tmp", &limits, &fact, 1, &graph) ==
+           SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    review9_case_value(&graph, value + (j == 2 ? 201 : 0), lengths[j]);
+  }
+  pass_count++;
+}
+
 TEST(three_atom_wildcard_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25483,6 +25528,7 @@ int main(int argc, char **argv) {
   RUN(aliased_binding_argv_framing);
   RUN(inert_scalar_proof_across_lexical_sites);
   RUN(substring_reuses_complete_character_census);
+  RUN(contains_literal_wildcard_work);
   RUN(three_atom_wildcard_work);
   RUN(case_character_bounds_across_owners);
   RUN(character_bounds_aligned_cache_collision);

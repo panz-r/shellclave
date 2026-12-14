@@ -238,6 +238,45 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
     const shell_scalar_pattern_atom_t *atoms, size_t count, bool prefix,
     bool longest, bool utf8, const char **value, size_t *length,
     bool *full_match) {
+  /* *literal* needs only an occurrence of that ASCII byte. In both
+   * character interpretations an ASCII occurrence is a complete character.
+   * For shortest removal choose the first occurrence in the scan direction;
+   * for longest removal any occurrence proves the entire match. */
+  if (count == 3u && atoms[0].kind == '*' && !atoms[1].kind &&
+      atoms[1].literal < 128u && atoms[2].kind == '*' && *length >= 256u) {
+    size_t matched = 0;
+    for (size_t n = 0; n < *length;) {
+      size_t chunk = *length - n < 64u ? *length - n : 64u;
+      if (!shell_source_work_charge(chunk))
+        return false;
+      if (prefix || longest) {
+        const char *start = *value + n;
+        const char *hit = memchr(start, atoms[1].literal, chunk);
+        if (hit)
+          matched = n + (size_t)(hit - start) + 1u;
+      } else {
+        for (size_t j = 0; j < chunk; ++j)
+          if ((unsigned char)(*value)[*length - n - j - 1u] ==
+              atoms[1].literal) {
+            matched = n + j + 1u;
+            break;
+          }
+      }
+      if (matched)
+        break;
+      n += chunk;
+    }
+    if (matched && longest)
+      matched = *length;
+    if (full_match)
+      *full_match = matched && matched == *length;
+    if (matched) {
+      if (prefix)
+        *value += matched;
+      *length -= matched;
+    }
+    return true;
+  }
   if (count >= 3u && *length >= 256u)
     return shell_scalar_pattern_match_long(atoms, count, prefix, longest, utf8,
                                            value, length, full_match);
