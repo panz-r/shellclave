@@ -388,6 +388,39 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
   return true;
 }
 
+/* Scan an ordinary name's logical spelling without moving source offsets.
+ * Only escaped line endings inside or immediately after the name are skipped;
+ * operator and operand syntax still use their own admission rules. */
+static inline SHELL_NONNULL(1, 4) size_t
+    shell_scalar_transform_name_end(const char *text, size_t end, size_t start,
+                                    size_t *logical_length) {
+  *logical_length = 0;
+  if (start >= end ||
+      !(shell_ascii_alpha((unsigned char)text[start]) || text[start] == '_'))
+    return start;
+  size_t at = start;
+  do {
+    if (!shell_source_work_charge(1))
+      return start;
+    ++*logical_length;
+    at = shell_source_logical_following(text, end, at);
+  } while (at < end &&
+           (shell_ascii_alnum((unsigned char)text[at]) || text[at] == '_'));
+  return at;
+}
+
+/* Locate the logical start of a complete braced expansion, without changing
+ * its physical source span. The source scanner has already framed it. */
+static inline SHELL_NONNULL(1, 3) bool shell_scalar_transform_head(
+    const char *word, size_t length, size_t *start) {
+  size_t brace;
+  if (length < 5 || word[0] != '$' || word[length - 1] != '}' ||
+      !shell_source_logical_next_is(word, length, 0, '{', &brace))
+    return false;
+  *start = shell_source_logical_following(word, length - 1, brace);
+  return *start < length - 1 && !shell_source_work_exhausted();
+}
+
 /* test/[ need a one-argument proof, not a concrete expansion value. A
  * quoted named parameter with an admitted default/alternate, error, trim,
  * replacement operand, or bounded constant substring indices is scalar when
@@ -397,18 +430,16 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
  * lookup targets. This extra grammar is test-specific. */
 static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
     const char *word, size_t length) {
-  if (length < 5 || word[0] != '$' || word[1] != '{' ||
-      word[length - 1] != '}' ||
-      !(shell_ascii_alpha((unsigned char)word[2]) || word[2] == '_'))
+  size_t start;
+  if (!shell_scalar_transform_head(word, length, &start))
     return false;
-  size_t end = length - 1, p = 3;
-  while (p < end &&
-         (shell_ascii_alnum((unsigned char)word[p]) || word[p] == '_'))
-    ++p;
-  if (p == end)
+  size_t end = length - 1, logical_length;
+  size_t p = shell_scalar_transform_name_end(word, end, start, &logical_length);
+  if (!logical_length || p == start || p == end)
     return false;
   bool colon = word[p] == ':';
-  p += colon;
+  if (colon)
+    p = shell_source_logical_following(word, end, p);
   if (p == end)
     return false;
   if (colon && word[p] != '-' && word[p] != '+' && word[p] != '=' &&
@@ -418,10 +449,11 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
     return shell_scalar_constant_substring(word, end, p, &index, &negative,
                                            &bounded, &limit, &negative_limit);
   }
-  char op = word[p++];
+  char op = word[p];
+  p = shell_source_logical_following(word, end, p);
   bool trim = !colon && (op == '#' || op == '%');
   if (trim && p < end && word[p] == op)
-    ++p;
+    p = shell_source_logical_following(word, end, p);
   SHELL_SOURCE_WORD_SCAN(length);
   if (shell_source_work_exhausted())
     return false;

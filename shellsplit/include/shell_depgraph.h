@@ -1610,29 +1610,33 @@ typedef struct {
  * substring operations, and shortest or longest prefix and suffix removal.
  * Literal selection operands may include =, !, *, ?, [, ], #, ;, &, |, < and >,
  * literal linefeeds and high bytes; these bytes are data inside the operand,
- * subject to the field-cardinality proof. Error operators ? and :? are admitted
- * in compositions only when their error branch is impossible. Non-ASCII lengths
- * and slices are exact only when their character counts or byte boundaries are
- * proved invariant across C/POSIX and UTF-8 locales. ASCII anchors and
- * conservative character-count bounds suffice for some such proofs, even on
- * malformed byte sequences. A strictly valid UTF-8 span also gives its exact
- * UTF-8 character count as a locale-independent lower bound, with the byte
- * count as the upper bound. Substrings of strictly valid UTF-8 may also compare
- * the complete byte-mode and UTF-8 results, including equal output at different
- * offsets. Both must be total and yield identical bytes. Malformed spans keep
- * the invariant-boundary rules. Trim patterns use admitted ASCII literals
- * (including spaces, tabs, linefeeds and selected punctuation), stars, question
- * marks and explicit bracket sets, including ! or ^ negation, literal * and ?
- * members, literal opening brackets (excluding nested bracket constructs),
- * initial literal closing brackets and edge hyphens. Wildcard patterns are
- * limited to 65 source bytes. Active ranges, character classes, escapes and
- * expanded patterns are excluded. ASCII literals, stars and positive ASCII sets
- * can trim known non-ASCII values. Character-sensitive atoms (question marks
- * and negated sets) also admit known one-byte character boundaries, fixed-width
- * trims contained in an ASCII anchor, or a proved impossible match width or
- * anchored mismatch. A shortest trim can also select a match wholly in
- * its anchored ASCII run, including patterns with interior stars. A
- * longest trim can erase the whole value if a wildcard block of stars
+ * subject to the field-cardinality proof. Escaped line endings may precede the
+ * braced name and separate the admitted operator bytes; embedded operand
+ * continuations remain outside the literal operand grammar. Error operators ?
+ * and :? are admitted in compositions only when their error branch is
+ * impossible. Non-ASCII lengths and slices are exact only when their character
+ * counts or byte boundaries are proved invariant across C/POSIX and UTF-8
+ * locales. ASCII anchors and conservative character-count bounds suffice for
+ * some such proofs, even on malformed byte sequences. A strictly valid UTF-8
+ * span also gives its exact UTF-8 character count as a locale-independent
+ * lower bound, with the byte count as the upper bound. Substrings of
+ * strictly valid UTF-8 may also compare the complete byte-mode and UTF-8
+ * results, including equal output at different offsets. Both must be total
+ * and yield identical bytes. Malformed spans keep the invariant-boundary
+ * rules.
+ * Trim patterns use admitted ASCII literals (including spaces, tabs,
+ * linefeeds and selected punctuation), stars, question marks and explicit
+ * bracket sets, including ! or ^ negation, literal * and ? members, literal
+ * opening brackets (excluding nested bracket constructs), initial literal
+ * closing brackets and edge hyphens.
+ * Wildcard patterns are limited to 65 source bytes. Active ranges, character
+ * classes, escapes and expanded patterns are excluded. ASCII literals, stars
+ * and positive ASCII sets can trim known non-ASCII values. Character-sensitive
+ * atoms (question marks and negated sets) also admit known one-byte character
+ * boundaries, fixed-width trims contained in an ASCII anchor, or a proved
+ * impossible match width or anchored mismatch. A shortest trim can also select
+ * a match wholly in its anchored ASCII run, including patterns with interior
+ * stars. A longest trim can erase the whole value if a wildcard block of stars
  * and question marks has sufficient character count between proved ASCII
  * flanks. On strictly valid UTF-8 input a character-sensitive trim may
  * also compare the selected byte-mode and UTF-8-mode removal boundaries;
