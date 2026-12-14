@@ -20613,6 +20613,47 @@ static SHELL_NONNULL(3) bool dep_ascii_contains(const char *base, size_t size,
   return base && b >= a && b - a <= size && length <= size - (b - a);
 }
 
+/* Intersect a retained immutable proof with the span currently being
+ * inspected. No pointer arithmetic crosses an input object's bounds. */
+static SHELL_NONNULL(3, 5,
+                     6) bool dep_proof_overlap(const char *base, size_t size,
+                                               const char *value, size_t length,
+                                               size_t *lo, size_t *hi) {
+  if (!base || !size || !length)
+    return false;
+  uintptr_t a = (uintptr_t)base, b = (uintptr_t)value;
+  if (a <= b) {
+    uintptr_t delta = b - a;
+    if (delta >= size)
+      return false;
+    *lo = 0;
+    *hi = size - (size_t)delta;
+  } else {
+    uintptr_t delta = a - b;
+    if (delta >= length)
+      return false;
+    *lo = (size_t)delta;
+    *hi = *lo + (size < length - *lo ? size : length - *lo);
+  }
+  if (*hi > length)
+    *hi = length;
+  return true;
+}
+
+static SHELL_NONNULL(3, 6,
+                     7) void dep_proof_cover(const char *base, size_t size,
+                                             const char *value, size_t length,
+                                             size_t at, size_t *covered,
+                                             size_t *next) {
+  size_t lo, hi;
+  if (!dep_proof_overlap(base, size, value, length, &lo, &hi))
+    return;
+  if (lo <= at && hi > *covered)
+    *covered = hi;
+  else if (lo > at && lo < *next)
+    *next = lo;
+}
+
 /* Lexically distinct words and derived bindings can borrow the same full
  * immutable value. The field-admission proof belongs to its bytes. */
 static SHELL_NONNULL(2) bool dep_for_span_is_inert(
@@ -20640,33 +20681,15 @@ static SHELL_NONNULL(2) bool dep_for_span_is_inert(
   size_t at = 0;
   while (at < length) {
     size_t covered = at, next = length;
-    uintptr_t start = (uintptr_t)value;
     for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
       if (!shell_source_work_charge(1))
         return false;
-      if (!cache->inert[j].inert || !cache->inert[j].value)
-        continue;
-      uintptr_t base = (uintptr_t)cache->inert[j].value;
-      size_t size = cache->inert[j].length, lo, hi;
-      if (base <= start) {
-        uintptr_t delta = start - base;
-        if (delta >= size)
-          continue;
-        lo = 0;
-        hi = size - (size_t)delta;
-      } else {
-        uintptr_t delta = base - start;
-        if (delta >= length)
-          continue;
-        lo = (size_t)delta;
-        hi = lo + (size < length - lo ? size : length - lo);
-      }
-      if (hi > length)
-        hi = length;
-      if (lo <= at && hi > covered)
-        covered = hi;
-      else if (lo > at && lo < next)
-        next = lo;
+      if (cache->inert[j].inert)
+        dep_proof_cover(cache->inert[j].value, cache->inert[j].length, value,
+                        length, at, &covered, &next);
+      if (cache->entries[j].bounds.inert)
+        dep_proof_cover(cache->entries[j].value, cache->entries[j].length,
+                        value, length, at, &covered, &next);
     }
     if (covered > at) {
       at = covered;
@@ -21246,6 +21269,56 @@ static SHELL_NONNULL(1) bool dep_for_ascii_edge(const char *value,
   return true;
 }
 
+/* Return the length of the contiguous proved ASCII edge of this span,
+ * combining adjacent proofs from retained spans. */
+static SHELL_NONNULL(1, 2) size_t
+    dep_for_known_ascii_edge(dep_scalar_bounds_cache_t *cache,
+                             const char *value, size_t length, bool prefix) {
+  size_t proved = 0;
+  for (;;) {
+    size_t extended = proved;
+    for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
+      if (!shell_source_work_charge(1))
+        return proved;
+      const dep_scalar_bounds_entry_t *e = &cache->entries[j];
+      const char *bases[5] = {NULL};
+      size_t sizes[5] = {0};
+      if (e->value && e->bounds.utf8_valid) {
+        bases[0] = e->value;
+        sizes[0] = e->bounds.prefix;
+        bases[1] = e->value + e->length - e->bounds.suffix;
+        sizes[1] = e->bounds.suffix;
+      }
+      if (cache->inert[j].inert) {
+        bases[2] = cache->inert[j].value;
+        sizes[2] = cache->inert[j].length;
+      }
+      if (cache->anchors[j].value) {
+        bases[3] = cache->anchors[j].value;
+        sizes[3] = cache->anchors[j].prefix;
+        bases[4] = cache->anchors[j].value + cache->anchors[j].length -
+                   cache->anchors[j].suffix;
+        sizes[4] = cache->anchors[j].suffix;
+      }
+      for (size_t k = 0; k < 5; ++k) {
+        size_t lo, hi;
+        if (!dep_proof_overlap(bases[k], sizes[k], value, length, &lo, &hi))
+          continue;
+        if (!prefix) {
+          size_t tmp = lo;
+          lo = length - hi;
+          hi = length - tmp;
+        }
+        if (lo <= extended && hi > extended)
+          extended = hi;
+      }
+    }
+    if (extended == proved || extended == length)
+      return extended;
+    proved = extended;
+  }
+}
+
 /* Repeated substrings can use overlapping anchored runs without ever
  * asking for a complete character census. Retain the proven portion. */
 static SHELL_NONNULL(2) bool dep_for_ascii_edge_cached(
@@ -21257,13 +21330,14 @@ static SHELL_NONNULL(2) bool dep_for_ascii_edge_cached(
     return true;
   if (!cache || length < 256u)
     return dep_for_ascii_edge(value, length, count, prefix);
-  /* A containing complete ASCII proof also establishes the requested edge
-   * of a borrowed substring. Do not scan that edge again. */
-  if (count >= 64u && dep_for_ascii_subspan(
-                          cache, value + (prefix ? 0 : length - count), count))
-    return true;
+  /* Reuse contiguous ASCII runs from containing or partially overlapping
+   * immutable spans before inspecting the unknown part of this edge. */
+  size_t inherited =
+      count >= 64u ? dep_for_known_ascii_edge(cache, value, length, prefix) : 0;
   if (shell_source_work_exhausted())
     return false;
+  if (inherited >= count)
+    return true;
   size_t j = 0;
   for (; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
     if (!shell_source_work_charge(1))
@@ -21280,6 +21354,8 @@ static SHELL_NONNULL(2) bool dep_for_ascii_edge_cached(
   }
   size_t *proved =
       prefix ? &cache->anchors[j].prefix : &cache->anchors[j].suffix;
+  if (inherited > *proved)
+    *proved = inherited;
   size_t other = prefix ? cache->anchors[j].suffix : cache->anchors[j].prefix;
   size_t unknown_end = length - other;
   while (*proved < count) {
