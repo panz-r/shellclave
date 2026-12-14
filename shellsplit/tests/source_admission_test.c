@@ -3498,6 +3498,57 @@ static void source_lexical_classification_cutoffs(void) {
   }
 }
 
+static void source_retained_feature_resource_cutoffs(void) {
+  static const char *const inputs[] = {"echo plain", "echo \"$(echo x)\"",
+                                       "echo $((1+2))"};
+  for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+    size_t length = strlen(inputs[i]), count = 0;
+    shell_command_t *commands = NULL;
+    CHECK(shell_tokenize_commands(inputs[i], length, &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    CHECK(count == 1);
+    bool expected = i == 1;
+    CHECK(shell_processed_command_has_dangerous_features(commands, false) ==
+          expected);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, inputs[i], length);
+      shell_source_work_limit(budget);
+      bool dangerous =
+          shell_processed_command_has_dangerous_features(commands, false);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(dangerous == (expected || !finished));
+      shell_source_operation_end();
+      CHECK(!shell_source_operation_active());
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+    CHECK(shell_processed_command_has_dangerous_features(commands, false) ==
+          expected);
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+    if (i != 0) {
+      for (unsigned sustained = 0; sustained < 2; ++sustained) {
+        shellsplit_test_alloc_reset();
+        if (sustained)
+          shellsplit_test_alloc_fail_from(1);
+        else
+          shellsplit_test_alloc_fail_at(1);
+        CHECK(shell_processed_command_has_dangerous_features(commands, false));
+        CHECK(shellsplit_test_alloc_count() > 0);
+        CHECK(!shell_source_operation_active());
+        CHECK(shell_source_resource_error() == SHELL_OK);
+        shellsplit_test_alloc_reset();
+        CHECK(shell_processed_command_has_dangerous_features(commands, false) ==
+              expected);
+      }
+    }
+#endif
+    shell_commands_free(commands, count);
+  }
+}
+
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
 static void source_lexical_resource_faults(void) {
   static const char source[] = "cat <<EOF\nx\nEOF\n";
@@ -10445,6 +10496,7 @@ static int run_source(int argc, char **argv) {
   source_word_resource_boundaries();
   source_lexical_event_cutoffs();
   source_lexical_classification_cutoffs();
+  source_retained_feature_resource_cutoffs();
   source_test_chart_resource_cutoffs();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
   source_tokenizer_resource_faults();
