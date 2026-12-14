@@ -6806,19 +6806,19 @@ bool shell_tokenizer_complete_syntax_valid(const char *input,
 /* The census is a reservation hint. Grow geometrically on underestimates
  * rather than copying all previous records for each extra slot. Every slot
  * remains initialized so all failure paths can release owned token buffers. */
-static SHELL_NONNULL(1, 2) bool full_commands_grow(shell_command_t **commands,
-                                                   size_t *capacity) {
+static SHELL_NONNULL(1, 2) shell_tokenize_status_t
+    full_commands_grow(shell_command_t **commands, size_t *capacity) {
   size_t maximum = SIZE_MAX / sizeof(**commands);
   if (*capacity == maximum)
-    return false;
+    return SHELL_TOKENIZE_EOVERFLOW;
   size_t next = *capacity <= maximum / 2 ? *capacity * 2 : maximum;
   shell_command_t *grown = realloc(*commands, next * sizeof(**commands));
   if (!grown)
-    return false;
+    return SHELL_TOKENIZE_ENOMEM;
   memset(grown + *capacity, 0, (next - *capacity) * sizeof(*grown));
   *commands = grown;
   *capacity = next;
-  return true;
+  return SHELL_TOKENIZE_OK;
 }
 
 /* The reattachment path derives the minimum capacity of an existing token
@@ -6829,16 +6829,21 @@ enum { FULL_INITIAL_TOKEN_CAPACITY = 16 };
  * pass is only a reservation hint: diagnostic group records can require an
  * additional slot. Allocate before advancing so failure leaves every owned
  * token buffer reachable through the existing records. */
-static SHELL_NONNULL(1, 2, 3, 4) bool full_commands_start_record(
-    shell_command_t **commands, size_t *capacity, size_t *index,
-    const shell_tokenizer_state_t *state, size_t start, uint32_t negation_count,
-    shell_pipeline_time_mode_t time_mode) {
+static SHELL_NONNULL(1, 2, 3, 4) shell_tokenize_status_t
+    full_commands_start_record(shell_command_t **commands, size_t *capacity,
+                               size_t *index,
+                               const shell_tokenizer_state_t *state,
+                               size_t start, uint32_t negation_count,
+                               shell_pipeline_time_mode_t time_mode) {
   shell_token_t *tokens = malloc(FULL_INITIAL_TOKEN_CAPACITY * sizeof(*tokens));
   if (!tokens)
-    return false;
-  if (*index + 1 >= *capacity && !full_commands_grow(commands, capacity)) {
-    free(tokens);
-    return false;
+    return SHELL_TOKENIZE_ENOMEM;
+  if (*index + 1 >= *capacity) {
+    shell_tokenize_status_t status = full_commands_grow(commands, capacity);
+    if (status != SHELL_TOKENIZE_OK) {
+      free(tokens);
+      return status;
+    }
   }
   shell_command_t *command = &(*commands)[++*index];
   size_t group_depth = shell_tokenizer_group_depth(state);
@@ -6853,7 +6858,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool full_commands_start_record(
       .pipeline_negated = (negation_count & UINT32_C(1)) != 0,
       .pipeline_time_mode = time_mode,
   };
-  return true;
+  return SHELL_TOKENIZE_OK;
 }
 
 /* The complete case projection is needed only after a semantic finding.
@@ -7624,26 +7629,11 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
   }
   size_t token_capacity = FULL_INITIAL_TOKEN_CAPACITY;
 
-  current_cmd->tokens = tokens;
-  current_cmd->token_count = 0;
-  current_cmd->start_pos = state.position;
-  current_cmd->end_pos = state.position;
-  current_cmd->group_depth = 0;
-  current_cmd->group_kinds = SHELL_GROUP_NONE;
-  current_cmd->has_variables = false;
-  current_cmd->has_globs = false;
-  current_cmd->has_subshells = false;
-  current_cmd->has_arithmetic = false;
-  current_cmd->has_loops = false;
-  current_cmd->has_conditionals = false;
-  current_cmd->has_if = false;
-  current_cmd->has_case = false;
-  current_cmd->has_groups = false;
-  current_cmd->ends_group = false;
-  current_cmd->has_background = false;
-  current_cmd->pipeline_negation_count = 0;
-  current_cmd->pipeline_negated = false;
-  current_cmd->pipeline_time_mode = SHELL_PIPE_TIME_NONE;
+  *current_cmd = (shell_command_t){
+      .tokens = tokens,
+      .start_pos = state.position,
+      .end_pos = state.position,
+  };
 
   expect_command = true;
   pipeline_start = true;
@@ -7902,15 +7892,16 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
           current_cmd->token_count != pipeline_modifier_token_count;
       if (group_starts_command) {
         current_cmd->end_pos = token.position;
-        if (!full_commands_start_record(
-                commands, &count, &current_command, &state,
-                token.position + token.length, pipeline_scope_negation_count,
-                pipeline_scope_time_mode != SHELL_PIPE_TIME_NONE
-                    ? pipeline_scope_time_mode
-                    : inherited_time_mode)) {
+        shell_tokenize_status_t start_status = full_commands_start_record(
+            commands, &count, &current_command, &state,
+            token.position + token.length, pipeline_scope_negation_count,
+            pipeline_scope_time_mode != SHELL_PIPE_TIME_NONE
+                ? pipeline_scope_time_mode
+                : inherited_time_mode);
+        if (start_status != SHELL_TOKENIZE_OK) {
           shell_commands_free(*commands, current_command + 1);
           *commands = NULL;
-          return SHELL_TOKENIZE_ENOMEM;
+          return start_status;
         }
         current_cmd = &(*commands)[current_command];
         tokens = current_cmd->tokens;
@@ -8064,15 +8055,16 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
         !loop_header_pending) {
       /* A completed record still owns its list separator. The new prefix
        * belongs to the successor, including an argv-less timing operation. */
-      if (!full_commands_start_record(
-              commands, &count, &current_command, &state, token.position,
-              pipeline_scope_negation_count,
-              pipeline_scope_time_mode != SHELL_PIPE_TIME_NONE
-                  ? pipeline_scope_time_mode
-                  : inherited_time_mode)) {
+      shell_tokenize_status_t start_status = full_commands_start_record(
+          commands, &count, &current_command, &state, token.position,
+          pipeline_scope_negation_count,
+          pipeline_scope_time_mode != SHELL_PIPE_TIME_NONE
+              ? pipeline_scope_time_mode
+              : inherited_time_mode);
+      if (start_status != SHELL_TOKENIZE_OK) {
         shell_commands_free(*commands, current_command + 1);
         *commands = NULL;
-        return SHELL_TOKENIZE_ENOMEM;
+        return start_status;
       }
       current_cmd = &(*commands)[current_command];
       tokens = current_cmd->tokens;
@@ -8133,15 +8125,16 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
           current_cmd->token_count == pipeline_modifier_token_count;
       if (current_cmd->token_count > 0 && !redirect_operand &&
           !has_only_pipeline_modifiers && !loop_header_pending) {
-        if (!full_commands_start_record(
-                commands, &count, &current_command, &state, token.position,
-                pipeline_scope_negation_count,
-                pipeline_scope_time_mode != SHELL_PIPE_TIME_NONE
-                    ? pipeline_scope_time_mode
-                    : inherited_time_mode)) {
+        shell_tokenize_status_t start_status = full_commands_start_record(
+            commands, &count, &current_command, &state, token.position,
+            pipeline_scope_negation_count,
+            pipeline_scope_time_mode != SHELL_PIPE_TIME_NONE
+                ? pipeline_scope_time_mode
+                : inherited_time_mode);
+        if (start_status != SHELL_TOKENIZE_OK) {
           shell_commands_free(*commands, current_command + 1);
           *commands = NULL;
-          return SHELL_TOKENIZE_ENOMEM;
+          return start_status;
         }
         current_cmd = &(*commands)[current_command];
         tokens = current_cmd->tokens;
