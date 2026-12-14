@@ -21997,6 +21997,7 @@ static SHELL_NONNULL(1, 3, 4, 5) dep_loop_test_t
     dep_loop_classify_test_argv(const dep_token_t *tokens, uint32_t count,
                                 uint32_t *left, uint32_t *right,
                                 bool *negated) {
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOOP_TEST_CLASSIFICATION);
   if (!count || !dep_loop_is_test_command(tokens))
     return DEP_LOOP_TEST_INVALID;
   if (dep_token_static_equals(tokens, "[")) {
@@ -22145,14 +22146,18 @@ static SHELL_NONNULL(1, 3) bool dep_loop_template_test_program(
 /* The counted subset is unchanged. For recursive forms prepare a grammar
  * template in temporary scratch. Resolved operands undergo the separate
  * role check during lowering and public graph validation. */
-static SHELL_NONNULL(1) bool dep_loop_test_admitted(const dep_token_t *tokens,
-                                                    uint32_t count) {
+static SHELL_NONNULL(1,
+                     3) bool dep_loop_test_admitted(const dep_token_t *tokens,
+                                                    uint32_t count,
+                                                    bool *require_data) {
   if (!dep_loop_test_source_bounded(tokens, count))
     return false;
   uint32_t left, right;
   bool negated;
-  if (dep_loop_classify_test_argv(tokens, count, &left, &right, &negated) !=
-      DEP_LOOP_TEST_INVALID)
+  *require_data =
+      dep_loop_classify_test_argv(tokens, count, &left, &right, &negated) ==
+      DEP_LOOP_TEST_INVALID;
+  if (!*require_data)
     return true;
   size_t mark = shell_source_scratch_mark();
   shell_test_program_t program;
@@ -24206,6 +24211,7 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
       error = SHELL_DEP_ETRUNC;
       goto failed;
     }
+    bool require_data = false;
     if (transfer != DEP_LOOP_TRANSFER_NONE && i + 1 == plan->body.count) {
       if (range->type == SHELL_TYPE_PIPELINE ||
           range->pipeline_negation_count ||
@@ -24223,15 +24229,13 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
       if (range->type == SHELL_TYPE_PIPELINE ||
           (i + 1 < plan->body.count &&
            plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE) ||
-          !dep_loop_test_admitted(tokens.tokens, tokens.count)) {
+          !dep_loop_test_admitted(tokens.tokens, tokens.count, &require_data)) {
         error = SHELL_DEP_EUNMODELED;
         goto failed;
       }
     } else if (!dep_for_stable_command(&tokens.tokens[0])) {
       goto failed;
     }
-    bool require_data =
-        dep_loop_test_requires_data(tokens.tokens, tokens.count);
     for (uint32_t word = 1; word < tokens.count; ++word) {
       const dep_token_t *arg = &tokens.tokens[word];
       if (classify_redirect(arg) != DEP_REDIRECT_NONE)
