@@ -442,6 +442,54 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_empty_process_fragment(
   return false;
 }
 
+/* Unlike the exact-boundary helper, semantic projection can discard a failed
+ * probe. Do not scan a long empty body after work exhaustion, or publish a
+ * fragment boundary that the operation could not afford to establish. */
+static inline SHELL_NONNULL(
+    1, 4) bool shell_source_probe_empty_process_fragment(const char *word,
+                                                         size_t length,
+                                                         size_t start,
+                                                         size_t *after) {
+  if (shell_source_resource_error() != SHELL_OK || start >= length ||
+      (word[start] != '<' && word[start] != '>'))
+    return false;
+  size_t position = start + 1;
+  /* Cancellable logical opener, including physical continuations. */
+  while (position < length && word[position] == '\\' && position + 1 < length &&
+         word[position + 1] == '\n') {
+    SHELL_SOURCE_PREFIX_SCAN(2);
+    if (shell_source_work_exhausted())
+      return false;
+    position += 2;
+  }
+  if (position == length || word[position] != '(')
+    return false;
+  ++position;
+  while (position < length) {
+    SHELL_SOURCE_PREFIX_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
+    unsigned char byte = (unsigned char)word[position++];
+    if (byte == ')') {
+      *after = position;
+      return true;
+    }
+    if (shell_source_space(byte))
+      continue;
+    if (byte == '\\' && position < length && word[position] == '\n') {
+      SHELL_SOURCE_PREFIX_SCAN(1);
+      if (shell_source_work_exhausted())
+        return false;
+      ++position;
+      continue;
+    }
+    if (byte != '#' ||
+        !shell_source_scan_line_end(word, length, position, &position))
+      return false;
+  }
+  return false;
+}
+
 /* One complete process fragment; expansion traversal uses this to distinguish
  * a real endpoint from a substitution that produces no pathname. */
 static inline SHELL_NONNULL(1) bool shell_source_empty_process_word(
@@ -468,7 +516,8 @@ static inline SHELL_NONNULL(1) bool shell_source_word_is_elided(
     if (shell_source_work_exhausted())
       return false;
     size_t after;
-    if (!shell_source_empty_process_fragment(word, length, position, &after))
+    if (!shell_source_probe_empty_process_fragment(word, length, position,
+                                                   &after))
       return false;
     position = after;
   }
@@ -549,11 +598,15 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_visit_quoted_word_policy(
       return false;
     char c = word[position];
     size_t after;
-    if (!quote && (c == '<' || c == '>') &&
-        shell_source_empty_process_fragment(word, word_length, position,
-                                            &after)) {
-      position = after;
-      continue;
+    if (!quote && (c == '<' || c == '>')) {
+      bool empty = shell_source_probe_empty_process_fragment(word, word_length,
+                                                             position, &after);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
+      if (empty) {
+        position = after;
+        continue;
+      }
     }
     if (quote != '\'' && c == '$' &&
         shell_source_skip_pid_parameter(word, word_length, position, &after)) {
