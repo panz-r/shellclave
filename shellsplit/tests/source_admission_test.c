@@ -2248,6 +2248,86 @@ static void source_test_program_resource_cutoffs(void) {
   }
 }
 
+/* Tilde classification and the opaque-expansion fallback can complete their
+ * lexical decision after exhausting work. Neither qualifies a supported
+ * arithmetic operand unless the resource checks also succeed. */
+static void source_conditional_arithmetic_cutoffs(void) {
+  static const char *const words[] = {"~",         "a=~", "$\\\n{x}",
+                                      "$(echo x)", "1",   "$((1/0))"};
+  for (size_t i = 0; i < sizeof words / sizeof *words; ++i) {
+    const char *word = words[i];
+    size_t length = strlen(word);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, word, length);
+      shell_source_work_limit(budget);
+      size_t mark = shell_source_scratch_mark();
+      shell_arithmetic_scalar_result_t result =
+          shell_conditional_arithmetic_operand(word, length, NULL, 0, false,
+                                               NULL, NULL);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(result.result.supported == finished);
+      CHECK(shell_source_scratch_mark() == mark);
+      if (!finished)
+        CHECK(!result.result.known && !result.unresolved && !result.references);
+      else if (i == 4)
+        CHECK(result.result.known && result.result.value == 1);
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+}
+
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+/* The quoted source projection is small to frame, but its final decoded
+ * arithmetic expression requires multiple traversal blocks. A failed parse
+ * cannot be weakened to a supported but unresolved runtime value. */
+static void source_arithmetic_projection_allocation_failures(void) {
+  enum { depth = 50 };
+  char word[2 * depth + 8];
+  size_t length = 0;
+  word[length++] = '"';
+  memset(word + length, '(', depth);
+  length += depth;
+  memcpy(word + length, "$((1))", 6);
+  length += 6;
+  memset(word + length, ')', depth);
+  length += depth;
+  word[length++] = '"';
+  size_t allocations = 0;
+  for (size_t failure = 0; failure <= allocations; ++failure) {
+    shell_source_operation_begin(word, length);
+    unsigned char scratch[4096];
+    shell_source_workspace_scope_t ws = shell_source_workspace_begin_retained(
+        word, length, scratch, sizeof scratch);
+    shellsplit_test_alloc_fail_at(failure);
+    size_t mark = shell_source_scratch_mark();
+    shell_arithmetic_scalar_result_t result =
+        shell_conditional_arithmetic_operand(word, length, NULL, 0, false, NULL,
+                                             NULL);
+    if (!failure)
+      allocations = shellsplit_test_alloc_count();
+    shellsplit_test_alloc_reset();
+    if (!failure) {
+      CHECK(allocations > 1 && shell_source_resource_error() == SHELL_OK);
+      CHECK(result.result.supported && result.result.known &&
+            result.result.value == 1);
+    } else {
+      CHECK(shell_source_resource_error() == SHELL_ENOMEM);
+      CHECK(!result.result.supported && !result.result.known &&
+            !result.unresolved);
+    }
+    CHECK(shell_source_scratch_mark() == mark);
+    shell_source_workspace_end(ws);
+    shell_source_operation_end();
+  }
+}
+
+#endif
+
 static void source_heredoc_resource_boundaries(void) {
   static const char *const inputs[] = {
       "echo a", "cat <<EOF\n$foo\nEOF\n", "cat <<EOF\n$(echo a)\nEOF\n",
@@ -9487,6 +9567,7 @@ static int run_source(int argc, char **argv) {
   source_conditional_resource_boundaries();
   source_test_value_resource_cutoffs();
   source_test_program_resource_cutoffs();
+  source_conditional_arithmetic_cutoffs();
   source_heredoc_resource_boundaries();
   source_heredoc_recognition_cutoffs();
   source_semantic_resource_cutoffs();
@@ -9496,6 +9577,7 @@ static int run_source(int argc, char **argv) {
   source_lexical_resource_faults();
   source_heredoc_ansi_allocation_progress();
   source_sustained_public_faults();
+  source_arithmetic_projection_allocation_failures();
 #endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   size_t case_work = case_matching_work(512, 64);

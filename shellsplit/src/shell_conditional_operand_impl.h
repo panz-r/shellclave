@@ -77,7 +77,7 @@ bool shell_conditional_visit_parameters(const char *word, size_t length,
                                               &after, &kind);
   } while (status == SHELL_SOURCE_SCAN_FOUND && !state.exhausted);
   return status == SHELL_SOURCE_SCAN_DONE && !state.exhausted &&
-         !shell_source_work_exhausted();
+         shell_source_resource_error() == SHELL_OK;
 }
 
 /* Project active literal arithmetic expansions before interpreting the final
@@ -156,14 +156,20 @@ shell_arithmetic_scalar_result_t shell_conditional_arithmetic_operand(
                                            visitor, context);
   /* Tilde expansion precedes arithmetic interpretation. Its raw spelling
    * cannot prove complement or publish guessed scalar reads. */
-  if (shell_source_conditional_has_tilde_expansion(word, length))
+  bool tilde = shell_source_conditional_has_tilde_expansion(word, length);
+  if (shell_source_resource_error() != SHELL_OK)
+    return (shell_arithmetic_scalar_result_t){0};
+  if (tilde)
     return (shell_arithmetic_scalar_result_t){.result = {.supported = true},
                                               .unresolved = true};
   bool dynamic = shell_conditional_word_dynamic(word, length);
+  if (shell_source_resource_error() != SHELL_OK)
+    return (shell_arithmetic_scalar_result_t){0};
   size_t mark = shell_source_scratch_mark();
   decoded_word_sink_t measure = {0};
   bool unknown = false;
-  if (!arithmetic_word(word, length, &measure, &unknown))
+  if (!arithmetic_word(word, length, &measure, &unknown) ||
+      shell_source_resource_error() != SHELL_OK)
     return (shell_arithmetic_scalar_result_t){0};
   if (unknown) {
     /* A standalone pure expansion still has only numerical uncertainty.
@@ -175,9 +181,12 @@ shell_arithmetic_scalar_result_t shell_conditional_arithmetic_operand(
       ++body;
       size -= 2;
     }
-    if (shell_source_dollar_arithmetic_open(body, size, 0, &open) &&
-        shell_source_skip_arithmetic_expansion(body, size, 0, &after) &&
-        after == size)
+    bool pure = shell_source_dollar_arithmetic_open(body, size, 0, &open) &&
+                shell_source_skip_arithmetic_expansion(body, size, 0, &after) &&
+                after == size;
+    if (shell_source_resource_error() != SHELL_OK)
+      return (shell_arithmetic_scalar_result_t){0};
+    if (pure)
       return (shell_arithmetic_scalar_result_t){.result = {.supported = true}};
     return (shell_arithmetic_scalar_result_t){.result = {.supported = true},
                                               .unresolved = true};
@@ -188,7 +197,8 @@ shell_arithmetic_scalar_result_t shell_conditional_arithmetic_operand(
     return (shell_arithmetic_scalar_result_t){0};
   decoded_word_sink_t output = {.destination = decoded,
                                 .destination_size = bytes};
-  if (!arithmetic_word(word, length, &output, &unknown)) {
+  if (!arithmetic_word(word, length, &output, &unknown) ||
+      shell_source_resource_error() != SHELL_OK) {
     shell_source_scratch_release(mark);
     return (shell_arithmetic_scalar_result_t){0};
   }
@@ -199,17 +209,20 @@ shell_arithmetic_scalar_result_t shell_conditional_arithmetic_operand(
       decoded, bytes, dynamic ? NULL : visitor, context);
   /* Known expansion pieces can compose a mutation token. Preserve that
    * rejection instead of weakening it to an opaque runtime interpretation. */
-  if (dynamic && !result.result.supported && !result.mutation &&
+  if (shell_source_resource_error() == SHELL_OK && dynamic &&
+      !result.result.supported && !result.mutation &&
       !shell_source_find_byte(decoded, '$', bytes) &&
       !shell_source_find_byte(decoded, '\\', bytes) &&
-      !shell_source_work_exhausted())
+      shell_source_resource_error() == SHELL_OK)
     result = (shell_arithmetic_scalar_result_t){.result = {.supported = true},
                                                 .unresolved = true};
-  else if (dynamic && visitor && result.references)
+  else if (shell_source_resource_error() == SHELL_OK && dynamic && visitor &&
+           result.references)
     result = shell_arithmetic_analyze_scalar(decoded, bytes, visitor, context);
   /* Only published reference names borrow the decoded operand storage. */
   if (!visitor || !result.references)
     shell_source_scratch_release(mark);
-  return shell_source_work_exhausted() ? (shell_arithmetic_scalar_result_t){0}
-                                       : result;
+  return shell_source_resource_error() != SHELL_OK
+             ? (shell_arithmetic_scalar_result_t){0}
+             : result;
 }
