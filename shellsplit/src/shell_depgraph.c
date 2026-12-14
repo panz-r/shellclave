@@ -21173,10 +21173,15 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_anchored_slice(
           : p->limit >= k     ? n
                               : start + p->limit;
   } else {
-    if (p->negative_limit)
-      return false; /* The end-relative proof may need character bounds. */
     start = k;
-    if (!p->bounded || p->limit >= n - k) {
+    if (p->negative_limit) {
+      /* Disjoint one-byte runs establish at least k + limit characters,
+       * and thus both totality and the two selected byte boundaries. */
+      if (p->limit > n - k || !dep_for_ascii_edge(*value, n, k, true) ||
+          !dep_for_ascii_edge(*value, n, p->limit, false))
+        return false;
+      end = n - p->limit;
+    } else if (!p->bounded || p->limit >= n - k) {
       if (!dep_for_ascii_edge(*value, n, k, true))
         return false;
       end = n;
