@@ -2908,6 +2908,42 @@ static void source_abstraction_resource_cutoffs(void) {
 #endif
 }
 
+/* Resource-limited classifications must not qualify a legacy redirect. */
+static void source_legacy_redirect_resource_cutoffs(void) {
+  static const struct {
+    const char *input;
+    shell_process_legacy_redirect_target_t expected;
+  } cases[] = {
+      {"${x}", SHELL_PROCESS_LEGACY_REDIRECT_DUPLICATION},
+      {"${x}/file", SHELL_PROCESS_LEGACY_REDIRECT_PATH},
+      {"$x/path", SHELL_PROCESS_LEGACY_REDIRECT_PATH},
+      {"$\\\n{fd}", SHELL_PROCESS_LEGACY_REDIRECT_DUPLICATION},
+      {"~user/x", SHELL_PROCESS_LEGACY_REDIRECT_PATH},
+      {"[a]", SHELL_PROCESS_LEGACY_REDIRECT_UNSUPPORTED},
+      {"$x'abc'", SHELL_PROCESS_LEGACY_REDIRECT_PATH},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].input;
+    size_t length = strlen(source);
+    bool finished = false;
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    for (size_t budget = 0; budget < 1024; ++budget) {
+      CHECK(SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, source, length) ==
+            SHELL_OK);
+      shell_source_work_limit(budget);
+      shell_process_legacy_redirect_target_t target =
+          shell_process_classify_legacy_output_target(source, length);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(target == (finished ? cases[i].expected
+                                : SHELL_PROCESS_LEGACY_REDIRECT_UNSUPPORTED));
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+}
+
 static bool source_heredoc_body_visit_resource_check(const char *input,
                                                      size_t start,
                                                      size_t length, bool quoted,
@@ -10570,6 +10606,7 @@ static int run_source(int argc, char **argv) {
   source_heredoc_lookup_scratch_lifetimes();
   source_literal_heredoc_prepare_rollback();
   source_abstraction_resource_cutoffs();
+  source_legacy_redirect_resource_cutoffs();
   source_heredoc_visit_resource_cutoffs();
   source_backtick_scan_resource_cutoffs();
   source_semantic_resource_cutoffs();
