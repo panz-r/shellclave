@@ -23000,6 +23000,28 @@ TEST(partial_ascii_anchor_proves_borrowed_span) {
   pass_count++;
 }
 
+TEST(shortest_longest_trim_share_nonmatch_proof) {
+  static char bytes[200000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph("case \"${KEEP#*z}\" in *) :;; esac; "
+                          "case \"${KEEP##*z}\" in *) :;; esac",
+                          bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 5);
+  review9_case_value(&graph, bytes, sizeof(bytes));
+  /* A shortest empty match of a star-only pattern says nothing about
+   * the longest match. Two actual matching boundaries are also distinct. */
+  bytes[10] = bytes[400] = 'z';
+  parse_large_entry_graph("for x in \"${KEEP#*z}\" \"${KEEP##*z}\" "
+                          "\"${KEEP#*}\" \"${KEEP##*}\"; do :; done",
+                          bytes, 512, &graph);
+  ASSERT(graph.scalar_assignment_count == 4);
+  const size_t lengths[] = {501, 111, 512, 0};
+  for (size_t j = 0; j < 4; ++j)
+    ASSERT(graph.scalar_assignments[j].value_len == lengths[j]);
+  pass_count++;
+}
+
 TEST(trim_proofs_reused_across_aliases) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26982,6 +27004,7 @@ int main(int argc, char **argv) {
   RUN(repeated_exact_transform_work);
 
   RUN(partial_ascii_anchor_proves_borrowed_span);
+  RUN(shortest_longest_trim_share_nonmatch_proof);
   RUN(trim_proofs_reused_across_aliases);
   RUN(first_and_global_replacement_proofs);
   RUN(substring_anchor_reuses_containing_ascii_proof);
