@@ -22010,11 +22010,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
         (star &&
          memchr(star + 1, '*', n - (size_t)(star - parameter->operand) - 1));
     if (!dep_for_value_is_ascii(parameter->operand, n)) {
-      /* Non-ASCII operands contain only strictly valid UTF-8 literal runs
-       * and optional stars or positive ASCII sets. Each literal run or
-       * set matches at whole-character boundaries in a valid subject.
-       * The shortest/longest byte boundaries therefore agree in both
-       * locale families. */
+      /* Non-ASCII literal runs must match whole characters in a strictly
+       * valid subject. Character-sensitive atoms additionally require
+       * an agreement proof for the selected trim boundary. */
       shell_scalar_character_bounds_t bounds;
       if (!shell_scalar_character_bounds(*value, *length, &bounds) ||
           !bounds.utf8_valid)
@@ -22051,8 +22049,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
   if (mode == DEP_WORD_INVARIANT || !*value ||
       (p->op != 'L' && p->op != 'S' && p->op != '#' && p->op != '%') ||
       ((p->op == '#' || p->op == '%') &&
-       (p->operand_length > SHELL_SCALAR_PATTERN_BYTES ||
-        !dep_for_value_is_ascii(p->operand, p->operand_length))))
+       p->operand_length > SHELL_SCALAR_PATTERN_BYTES))
     return dep_for_resolve_parameter_from_value(p, value, length, decimal,
                                                 cache);
   const shell_scalar_character_bounds_t *known =
@@ -30806,9 +30803,9 @@ static bool dep_case_compile_extended(const char *word, size_t length,
     atoms[(*count)++] = a;
   }
   if (high) {
-    /* A high literal run must be complete UTF-8 by itself, not just
-     * after deleting an intervening wildcard. Only stars and positive
-     * ASCII sets can coexist with these byte-mode literal runs. */
+    /* Each high literal run must be complete UTF-8 by itself, not just
+     * after deleting an intervening wildcard. Character-sensitive atoms
+     * will be evaluated separately in the two executor modes. */
     char run[SHELL_SCALAR_PATTERN_BYTES];
     size_t n = 0;
     for (size_t i = 0; i <= *count; ++i) {
@@ -30818,8 +30815,6 @@ static bool dep_case_compile_extended(const char *word, size_t length,
         if (n && !shell_scalar_valid_literal_utf8(run, n))
           return false;
         n = 0;
-        if (i < *count && (atoms[i].kind == '?' || atoms[i].negate))
-          return false;
       }
     }
   }
@@ -31666,7 +31661,22 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
             return SHELL_DEP_ETRUNC;
           if (!info->bounds.utf8_valid)
             return SHELL_DEP_EUNMODELED;
-
+          if (sensitive && mode == DEP_CASE_MATCH_INVARIANT) {
+            bool utf8_full;
+            const char *value = selector->value;
+            size_t length = selector->length;
+            if (!shell_scalar_pattern_match(atoms, atom_count, true, true,
+                                            false, &value, &length, &full))
+              return SHELL_DEP_ETRUNC;
+            value = selector->value;
+            length = selector->length;
+            if (!shell_scalar_pattern_match(atoms, atom_count, true, true, true,
+                                            &value, &length, &utf8_full))
+              return SHELL_DEP_ETRUNC;
+            if (full != utf8_full)
+              return SHELL_DEP_EUNMODELED; /* Try complete per-mode dispatch. */
+            proved = true;
+          }
         } else
           proved =
               dep_case_pattern_width_disjoint(
@@ -31744,7 +31754,7 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
             size_t length = selector->length;
             if (!shell_scalar_pattern_match(atoms, atom_count, true, true,
                                             mode == DEP_CASE_MATCH_UTF8 &&
-                                                !utf8_literals,
+                                                (!utf8_literals || sensitive),
                                             &value, &length, &full))
               return SHELL_DEP_ETRUNC;
             if (retain) {
