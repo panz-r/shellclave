@@ -208,6 +208,8 @@ write_decoded_word_body(const char *text, size_t length, char *destination,
   status = decode_shell_word(text, length, &sink, SHELL_SOURCE_ANSI_BYTES);
   if (status != SHELL_PROCESS_OK)
     return status;
+  if (sink.output_length != decoded_length)
+    return SHELL_PROCESS_EPARSE;
   *written = sink.output_length;
   return SHELL_PROCESS_OK;
 }
@@ -326,6 +328,10 @@ static shell_process_status_t decode_word_body(const char *text, size_t length,
       .destination_size = *decoded_length,
   };
   status = decode_shell_word(text, length, &sink, SHELL_SOURCE_ANSI_BYTES);
+  /* Never publish the measured length of bytes that were not initialized by
+   * the write pass. A disagreement is a failed decode, not a partial word. */
+  if (status == SHELL_PROCESS_OK && sink.output_length != *decoded_length)
+    status = SHELL_PROCESS_EPARSE;
   if (status != SHELL_PROCESS_OK) {
     free(*decoded);
     *decoded = NULL;
