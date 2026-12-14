@@ -1,7 +1,7 @@
 #include "shell_case_pattern_internal.h"
 #include "shell_conditional_internal.h"
 #include "shell_source_internal.h"
-#include "shell_test_grammar_internal.h"
+#include "shell_test_internal.h"
 #include "shell_token_regions_internal.h"
 #include "shell_word_decode_internal.h"
 #include "shell_word_internal.h"
@@ -944,20 +944,27 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
       if (shell_process_measure_word_value(word, size, &length) !=
           SHELL_PROCESS_OK)
         return false;
-      char *decoded = shell_source_scratch_take(length + 1);
+      char *decoded = shell_source_scratch_take(length);
       if (!decoded)
         return false;
       size_t written;
       if (shell_process_write_word_value(word, size, decoded, length,
-                                         &written) != SHELL_PROCESS_OK) {
+                                         &written) != SHELL_PROCESS_OK ||
+          written != length) {
         shell_source_scratch_release(mark);
         return false;
       }
       value = decoded;
     }
     shell_test_number_t number = {0};
-    for (size_t i = 0; i < length; ++i)
+    for (size_t i = 0; i < length && !number.invalid; ++i) {
+      SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted()) {
+        shell_source_scratch_release(mark);
+        return false;
+      }
       shell_test_number_byte(&number, (unsigned char)value[i]);
+    }
     shell_source_scratch_release(mark);
     if (number.digits && !number.invalid &&
         (!number.negative || number.magnitude == 0) &&
@@ -1059,8 +1066,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
   bool equal;
   if (values[other].known)
     equal = value.length == values[other].length &&
-            (!value.length ||
-             !memcmp(value.data, values[other].data, value.length));
+            shell_test_span_equal(value.data, values[other].data, value.length);
   else {
     comparison_t comparison = {value.data, value.length, 0, true};
     if (!shell_source_visit_decoded_word(source + condition->operands[other],
