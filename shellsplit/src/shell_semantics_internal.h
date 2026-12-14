@@ -29,7 +29,9 @@ bool shell_tokenizer_has_unsupported_semantics(const char *input,
 
 /* A source-only finding may depend on the full grammar, for example
  * a case without structural metadata or a conditional beyond its node limit.
- * Only a confirmed unsupported finding can override a later capacity stop. */
+ * Only a confirmed unsupported finding can override a later capacity stop.
+ * A scan stopped by a shared resource limit requires grammar; NO_FINDING
+ * describes a completed scan. */
 typedef enum {
   SHELL_SEMANTIC_PREFLIGHT_NO_FINDING,
   SHELL_SEMANTIC_PREFLIGHT_NEEDS_GRAMMAR,
@@ -99,10 +101,11 @@ typedef enum {
 /* Callback products borrow source or source-operation scratch. Non-OK results
  * may follow partial callbacks; consumers must discard incomplete inventories.
  * Admission continues after inventory capacity overflow. A failed traversal
- * allocation during inspection returns SHELL_SEMANTIC_EWORKSPACE. Report
- * confirmed unsupported semantics before scratch exhaustion and scratch
- * exhaustion before inventory truncation. Exhaustion can stop the scan
- * before it reaches an unsupported operation.
+ * allocation during inspection returns SHELL_SEMANTIC_EWORKSPACE. Work or
+ * structural exhaustion returns SHELL_SEMANTIC_TRUNCATED, not a possibly
+ * incomplete semantic verdict. Report confirmed unsupported semantics before
+ * scratch exhaustion and scratch exhaustion before inventory truncation.
+ * Exhaustion can stop the scan before it reaches an unsupported operation.
  * case_parse, when non-NULL, is unchanged metadata for this source and
  * enables case semantics. Its structural records must cover every case. */
 shell_semantic_result_t shell_tokenizer_inspect_semantics(
