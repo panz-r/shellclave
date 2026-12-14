@@ -273,10 +273,13 @@ shell_error_t shell_case_select_arms(const char *source,
  * patterns retain their separate quote-aware projection below. */
 static SHELL_NONNULL(1) bool literal_dynamic_rhs(const char *word,
                                                  size_t length) {
-  if (shell_source_conditional_unquoted_expansion(word, length))
+  if (shell_source_conditional_unquoted_expansion(word, length) ||
+      shell_source_resource_error() != SHELL_OK)
     return false;
   for (size_t p = 0; p < length;) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     size_t after;
     if (word[p] == '$' &&
         shell_source_logical_next_is(word, length, p, '\'', NULL)) {
@@ -301,7 +304,7 @@ static SHELL_NONNULL(1) bool literal_dynamic_rhs(const char *word,
         return false;
     }
   }
-  return true;
+  return shell_source_resource_error() == SHELL_OK;
 }
 
 static SHELL_NONNULL(1, 5) bool comparison_rhs(
