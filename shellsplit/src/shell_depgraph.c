@@ -28391,7 +28391,9 @@ typedef struct {
   struct {
     const char *literal;
     size_t length;
-    bool prepared, dynamic;
+    uintptr_t identities[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+    uint8_t slots[DEP_LOOP_WORD_FRAGMENT_LIMIT], count;
+    bool prepared, dynamic, exact_cached;
   } case_selectors[SHELL_MAX_GROUPS];
   uint32_t visits[SHELL_MAX_GROUPS];
   shell_dep_scalar_assignment_t *assignments;
@@ -29299,6 +29301,24 @@ static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
   }
 
   const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
+  if (script->case_selectors[owner].exact_cached) {
+    /* Exact retained binding identities remain stable until reassignment. */
+    size_t i = 0;
+    for (; i < script->case_selectors[owner].count; ++i) {
+      if (!shell_source_work_charge(1))
+        return SHELL_DEP_ETRUNC;
+      const dep_loop_variable_t *v =
+          &variables.values[script->case_selectors[owner].slots[i]];
+      if (v->kind != SHELL_DEP_SCALAR_EXACT ||
+          (uintptr_t)v->value != script->case_selectors[owner].identities[i])
+        break;
+    }
+    if (i == script->case_selectors[owner].count) {
+      selector->value = script->case_selectors[owner].literal;
+      selector->length = script->case_selectors[owner].length;
+      return SHELL_DEP_OK;
+    }
+  }
   /* A case selector is a scalar, not argv: no splitting, globbing,
    * netstring framing or argument display/path classification is needed. */
   dep_loop_composition_t plan;
@@ -29329,6 +29349,19 @@ static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
                                 &out);
     selector->value = bytes;
     selector->length = plan.payload;
+    bool cacheable = true;
+    for (size_t i = 0; i < plan.count; ++i)
+      cacheable &= plan.slots[i] != UINT8_MAX;
+    if (cacheable) {
+      script->case_selectors[owner].literal = bytes;
+      script->case_selectors[owner].length = plan.payload;
+      script->case_selectors[owner].count = (uint8_t)plan.count;
+      memcpy(script->case_selectors[owner].identities, plan.identities,
+             plan.count * sizeof(plan.identities[0]));
+      memcpy(script->case_selectors[owner].slots, plan.slots,
+             plan.count * sizeof(plan.slots[0]));
+      script->case_selectors[owner].exact_cached = true;
+    }
     return SHELL_DEP_OK;
   }
   if (!script->allow_abstract ||
