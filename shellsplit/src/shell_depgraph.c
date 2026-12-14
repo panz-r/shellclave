@@ -20407,12 +20407,45 @@ static SHELL_NONNULL(1, 3) int dep_loop_compare_word_cache_keys(
       value->first + value->first_length - left->suffix);
 }
 
+enum { DEP_SCALAR_BOUNDS_CACHE_SIZE = 8 };
+typedef struct {
+  const char *value;
+  size_t length;
+  shell_scalar_character_bounds_t bounds;
+} dep_scalar_bounds_entry_t;
+typedef struct {
+  dep_scalar_bounds_entry_t entries[DEP_SCALAR_BOUNDS_CACHE_SIZE];
+} dep_scalar_bounds_cache_t;
+
+/* Keys are immutable entry/binding spans, not mutable variable records or
+ * plan-local projections. Cache only successful complete censuses. */
+static SHELL_NONNULL(2, 4) bool dep_for_character_bounds(
+    dep_scalar_bounds_cache_t *cache, const char *value, size_t length,
+    shell_scalar_character_bounds_t *bounds) {
+  if (!cache)
+    return shell_scalar_character_bounds(value, length, bounds);
+  if (!shell_source_work_charge(1))
+    return false;
+  size_t slot =
+      (((uintptr_t)value >> 4) ^ length) % DEP_SCALAR_BOUNDS_CACHE_SIZE;
+  dep_scalar_bounds_entry_t *entry = &cache->entries[slot];
+  if (entry->value == value && entry->length == length) {
+    *bounds = entry->bounds;
+    return true;
+  }
+  if (!shell_scalar_character_bounds(value, length, bounds))
+    return false;
+  *entry = (dep_scalar_bounds_entry_t){value, length, *bounds};
+  return true;
+}
+
 typedef struct {
   const dep_loop_variable_t *values;
   const shell_avl_node_t *links;
   uint32_t root;
   const dep_loop_variable_t *refined; /* Private category projection array. */
   size_t refined_count;
+  dep_scalar_bounds_cache_t *character_bounds;
 } dep_loop_variable_view_t;
 
 static int dep_compare_loop_variable_names(const void *context, uint32_t index,
@@ -21024,7 +21057,7 @@ static SHELL_NONNULL(1, 3) bool dep_pattern_bounded_full_match(
 
 static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
     const dep_loop_parameter_t *parameter, const char **value, size_t *length,
-    bool *full_match) {
+    bool *full_match, dep_scalar_bounds_cache_t *cache) {
   shell_scalar_pattern_atom_t storage[SHELL_SCALAR_PATTERN_BYTES];
   const shell_scalar_pattern_atom_t *atoms = storage;
   size_t count = shell_scalar_pattern_atoms(parameter->operand,
@@ -21074,8 +21107,37 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
     }
     if (shell_source_work_exhausted())
       return false;
+    if (!parameter->longest && !fixed && *length > 4096u) {
+      /* A shortest match wholly inside an ASCII anchor is independent of
+       * the remaining character partition. Probe a bounded prefix/suffix
+       * before paying for a census of a potentially very large subject. */
+      size_t run = 0;
+      while (run < SHELL_SCALAR_PATTERN_BYTES) {
+        if (!shell_source_work_charge(1))
+          return false;
+        if ((unsigned char)(*value)[prefix ? run : *length - run - 1] >= 128)
+          break;
+        ++run;
+      }
+      if (run) {
+        const char *anchor = *value + (prefix ? 0 : *length - run);
+        size_t remaining = run;
+        if (!dep_match_pattern_atoms(atoms, count, prefix, false, &anchor,
+                                     &remaining, NULL))
+          return false;
+        if (remaining < run) {
+          size_t removed = run - remaining;
+          if (prefix)
+            *value += removed;
+          *length -= removed;
+          if (full_match)
+            *full_match = false;
+          return true;
+        }
+      }
+    }
     shell_scalar_character_bounds_t bounds;
-    if (!shell_scalar_character_bounds(*value, *length, &bounds))
+    if (!dep_for_character_bounds(cache, *value, *length, &bounds))
       return false;
     if (bounds.lower != *length) {
       bool prefix = parameter->op == '#', star = false;
@@ -21386,7 +21448,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_slice_mode_agreement(
 
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
     const dep_loop_parameter_t *parameter, const char **value, size_t *length,
-    char *decimal) {
+    char *decimal, dep_scalar_bounds_cache_t *cache) {
   char op = parameter->op;
   if (!*value) {
     /* A proved-unset fact differs from an unknown binding. Direct expansion
@@ -21419,7 +21481,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
     if (shell_source_work_exhausted())
       return false;
     shell_scalar_character_bounds_t bounds;
-    if (!shell_scalar_character_bounds(*value, *length, &bounds))
+    if (!dep_for_character_bounds(cache, *value, *length, &bounds))
       return false;
     if (op == 'L') {
       if (bounds.lower != *length)
@@ -21439,7 +21501,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
         (star &&
          memchr(star + 1, '*', n - (size_t)(star - parameter->operand) - 1));
     if (general)
-      return dep_for_pattern_trim(parameter, value, length, NULL);
+      return dep_for_pattern_trim(parameter, value, length, NULL, cache);
     if (star)
       return dep_for_trim_single_star_pattern(parameter, star, value, length);
     if (n <= *length && !shell_source_work_charge(n))
@@ -21465,21 +21527,23 @@ typedef enum {
 
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
     const dep_loop_parameter_t *p, const char **value, size_t *length,
-    char *decimal, dep_word_mode_t mode) {
+    char *decimal, dep_word_mode_t mode, dep_scalar_bounds_cache_t *cache) {
   if (mode == DEP_WORD_INVARIANT || !*value ||
       (p->op != 'L' && p->op != 'S' && p->op != '#' && p->op != '%') ||
       ((p->op == '#' || p->op == '%') &&
        p->operand_length > SHELL_SCALAR_PATTERN_BYTES))
-    return dep_for_resolve_parameter_from_value(p, value, length, decimal);
+    return dep_for_resolve_parameter_from_value(p, value, length, decimal,
+                                                cache);
   if (p->op == 'S' && dep_for_anchored_slice(p, value, length))
     return true;
   if (shell_source_work_exhausted())
     return false;
   shell_scalar_character_bounds_t bounds;
-  if (!shell_scalar_character_bounds(*value, *length, &bounds))
+  if (!dep_for_character_bounds(cache, *value, *length, &bounds))
     return false;
   if (!bounds.utf8_valid)
-    return dep_for_resolve_parameter_from_value(p, value, length, decimal);
+    return dep_for_resolve_parameter_from_value(p, value, length, decimal,
+                                                cache);
   bool utf8 = mode == DEP_WORD_UTF8;
   size_t count = utf8 ? bounds.lower : *length;
   if (p->op == 'L') {
@@ -21703,9 +21767,9 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
           }
           if (!proved)
             proved = variable->kind == SHELL_DEP_SCALAR_EXACT
-                         ? dep_for_resolve_parameter_mode(&selection, &selected,
-                                                          &selected_length,
-                                                          decimal, mode)
+                         ? dep_for_resolve_parameter_mode(
+                               &selection, &selected, &selected_length, decimal,
+                               mode, variables->character_bounds)
                          : dep_for_resolve_parameter_from_fact(
                                &selection, variable->kind, &selected,
                                &selected_length);
@@ -21883,8 +21947,9 @@ static SHELL_NONNULL(1, 2) bool dep_word_locale_candidate(
         variables, p.name, p.name_length, p.name_logical_length);
     if (v && v->kind == SHELL_DEP_SCALAR_EXACT && v->value->word.first) {
       shell_scalar_character_bounds_t b;
-      if (!shell_scalar_character_bounds(v->value->word.first,
-                                         v->value->word.first_length, &b))
+      if (!dep_for_character_bounds(variables->character_bounds,
+                                    v->value->word.first,
+                                    v->value->word.first_length, &b))
         return false;
       if (b.utf8_valid && b.lower != v->value->word.first_length)
         return true;
@@ -23649,8 +23714,8 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
     const shell_dep_word_value_t *value = &var->value->word;
     shell_scalar_character_bounds_t bounds;
     if (parameter.op != 'L' || !value->first ||
-        !shell_scalar_character_bounds(value->first, value->first_length,
-                                       &bounds) ||
+        !dep_for_character_bounds(variables->character_bounds, value->first,
+                                  value->first_length, &bounds) ||
         bounds.lower == value->first_length)
       return SHELL_DEP_SCALAR_EXACT;
     kind = SHELL_DEP_SCALAR_NONEMPTY;
@@ -24956,7 +25021,8 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
                                   &plan->bindings[iteration],
                                   SHELL_DEP_SCALAR_EXACT, NULL};
   const shell_avl_node_t link = {.height = 1};
-  const dep_loop_variable_view_t variables = {&variable, &link, 1, NULL, 0};
+  const dep_loop_variable_view_t variables = {&variable, &link, 1,
+                                              NULL,      0,     NULL};
   return dep_loop_resolve_segment_arguments(source, plan, &variables,
                                             default_ifs, DEP_LOOP_TRANSFER_NONE,
                                             NULL, NULL, arguments);
@@ -28742,6 +28808,7 @@ typedef struct {
   uint32_t variable_root, variable_count;
   dep_for_list_t lists[SHELL_MAX_GROUPS];
   dep_case_dispatch_cache_t case_cache;
+  dep_scalar_bounds_cache_t character_bounds;
   struct {
     const char *literal;
     size_t length;
@@ -28872,9 +28939,13 @@ static shell_dep_error_t dep_sair_plan_value(dep_loop_lowering_t *script,
 }
 
 static SHELL_NONNULL(1) dep_loop_variable_view_t
-    dep_loop_variable_view(const dep_loop_lowering_t *script) {
-  return (dep_loop_variable_view_t){script->variables, script->variable_links,
-                                    script->variable_root, NULL, 0};
+    dep_loop_variable_view(dep_loop_lowering_t *script) {
+  return (dep_loop_variable_view_t){script->variables,
+                                    script->variable_links,
+                                    script->variable_root,
+                                    NULL,
+                                    0,
+                                    &script->character_bounds};
 }
 
 static SHELL_NONNULL(1) shell_dep_error_t
@@ -37127,8 +37198,9 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
   shell_source_operation_t previous = shell_source_operation_suspend();
   dep_loop_variable_t variables[SHELL_MAX_GROUPS] = {{0}};
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
-  dep_loop_variable_view_t variable_view = {variables, variable_links, 0, NULL,
-                                            0};
+  dep_scalar_bounds_cache_t character_bounds = {0};
+  dep_loop_variable_view_t variable_view = {
+      variables, variable_links, 0, NULL, 0, &character_bounds};
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < g->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &g->entry_scalars[i];
@@ -38154,8 +38226,9 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
 
   dep_loop_variable_t variables[SHELL_MAX_GROUPS] = {{0}};
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
-  dep_loop_variable_view_t variable_view = {variables, variable_links, 0, NULL,
-                                            0};
+  dep_scalar_bounds_cache_t character_bounds = {0};
+  dep_loop_variable_view_t variable_view = {
+      variables, variable_links, 0, NULL, 0, &character_bounds};
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < graph->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &graph->entry_scalars[i];

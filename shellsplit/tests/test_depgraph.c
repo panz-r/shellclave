@@ -22948,6 +22948,38 @@ TEST(repeated_exact_transform_work) {
   pass_count++;
 }
 
+TEST(shortest_wildcard_ascii_anchor_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[110000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char *sources[] = {"case \"${KEEP#?*a}\" in *) :;; esac",
+                           "case \"${KEEP%a*?}\" in *) :;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < 2; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(graph.node_count == 4 && shell_dep_graph_validate(&graph).valid);
+    review9_case_value(&graph, value, sizeof(value) - 2);
+  }
+  /* Non-ASCII interior does not affect the proved shortest ASCII match. */
+  value[500] = (char)0xc3;
+  value[501] = (char)0xa9;
+  for (size_t j = 0; j < 2; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    review9_case_value(&graph, value + (j ? 0 : 2), sizeof(value) - 2);
+  }
+  pass_count++;
+}
+
 TEST(long_wildcard_automaton_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -23059,6 +23091,53 @@ TEST(long_entry_identifier_work) {
   ASSERT(shell_dep_graph_parse_with_abstract_predicates(
              source, sizeof(source) - 1, "/tmp", &limits, facts, 1, &graph) !=
          SHELL_DEP_OK);
+  pass_count++;
+}
+
+TEST(character_bounds_across_lexical_sites) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[260000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "case \"${#KEEP}\" in *) :;; esac; "
+      "case \"${#KEEP}x\" in *) :;; esac; case \"${#KEEP}y\" in *) :;; esac; "
+      "case \"${#KEEP}z\" in *) :;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 7 && shell_dep_graph_validate(&graph).valid);
+  const char *expected[] = {"260000", "260000x", "260000y", "260000z"};
+  size_t seen = 0;
+  for (uint32_t j = 1; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_CASE_SELECTION) {
+      ASSERT(seen < 4);
+      const shell_sair_operation_t *op = &graph.sair_operations[j - 1];
+      ASSERT(op->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+             op->value_len == strlen(expected[seen]) &&
+             !memcmp(op->value, expected[seen], op->value_len));
+      ++seen;
+    }
+  ASSERT(seen == 4);
+  const char changing[] =
+      "for x in a ab abc; do case \"${#x}\" in *) :;; esac; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             changing, sizeof(changing) - 1, "/tmp", &limits, NULL, 0,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  seen = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(graph.sair_operations[j].value_len == 1 &&
+             graph.sair_operations[j].value[0] == '1' + (char)seen);
+      ++seen;
+    }
+  ASSERT(seen == 3);
   pass_count++;
 }
 
@@ -24698,9 +24777,11 @@ int main(int argc, char **argv) {
   RUN(bounded_positive_pattern_proof_work);
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
+  RUN(shortest_wildcard_ascii_anchor_work);
   RUN(long_wildcard_automaton_work);
   RUN(exclusion_early_difference_work);
   RUN(long_entry_identifier_work);
+  RUN(character_bounds_across_lexical_sites);
   RUN(case_character_bounds_once);
   RUN(case_exact_selector_memo_and_validation);
   RUN(case_pattern_and_arm_index_reuse);
