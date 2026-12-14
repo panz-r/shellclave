@@ -2561,6 +2561,128 @@ static void conditional_check_ordering(void) {
   CHECK(!reads_file("left") && reads_file("right"));
 }
 
+/* The -o name is a scalar operand, not an argv option, pathname or variable
+ * name. Its expansion can run children even when the resulting option is
+ * absent. A recognized option's state is deliberately never guessed. */
+static void conditional_check_option_predicate(void) {
+  static const struct {
+    const char *source;
+    shell_conditional_truth_t truth;
+    bool reached, unresolved;
+  } cases[] = {
+      {"[[ -o nounset ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true,
+       false},
+      {"[[ -o nounset ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true,
+       false},
+      {"[[ -o nonexistent ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false,
+       false},
+      {"[[ -o nonexistent ]] || cat <reached", SHELL_CONDITIONAL_FALSE, true,
+       false},
+      {"[[ ! -o nonexistent ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false,
+       false},
+      {"[[ -o nounset || x || -o $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE,
+       false, false},
+      {"[[ -o nounset && -o '' && -o $(cat <reached) ]]",
+       SHELL_CONDITIONAL_FALSE, false, false},
+      {"[[ -o nounset && -o $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN,
+       true, true},
+      {"[[ -o $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN, true, true},
+      {"[[ -o <(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN, true, true},
+      {"[[ -o $option ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true,
+       true},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    conditional_parse(cases[i].source);
+    const shell_dep_cmd_t *cmd =
+        &graph->nodes[conditional_condition_node()].cmd;
+    CHECK(cmd->conditional_truth == cases[i].truth);
+    CHECK(cmd->conditional_unresolved == cases[i].unresolved);
+    CHECK(!cmd->conditional_arithmetic_unresolved);
+    CHECK(reads_file("reached") == cases[i].reached);
+  }
+  conditional_parse(
+      "if [[ -o pipefail ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && reads_file("right"));
+  conditional_parse("if [[ -o extglob ]]; then cat <left; else cat <right; fi");
+  CHECK(!reads_file("left") && reads_file("right"));
+
+  static const struct {
+    const char *value;
+    bool valid;
+  } captured[] = {{"7:nounset,", true},
+                  {"7:extglob,", false},
+                  {"0:,", false},
+                  {"1:*,", false},
+                  {NULL, false}};
+  for (unsigned negate = 0; negate < 2; ++negate)
+    for (unsigned failure = 0; failure < 2; ++failure)
+      for (size_t i = 0; i < sizeof(captured) / sizeof(*captured); ++i) {
+        char source[128];
+        snprintf(source, sizeof(source),
+                 "[[ %s-o \"$option\" ]] %s cat <reached", negate ? "! " : "",
+                 failure ? "||" : "&&");
+        conditional_current = source;
+        conditional_comparison_resolver_t resolver = {
+            .values = {captured[i].value},
+            .words = {"\"$option\""},
+            .unresolved = {!captured[i].value}};
+        uint8_t unresolved[SHELL_DEP_MAX_NODES];
+        CHECK(shell_dep_graph_parse_resolved(
+                  source, strlen(source), "/workspace", &limits, graph,
+                  resolve_comparison, &resolver, unresolved) == SHELL_DEP_OK);
+        CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+        unsigned owner = conditional_condition_node();
+        const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+        bool unknown = captured[i].valid || !captured[i].value;
+        CHECK(cmd->conditional_predicate == SHELL_CONDITIONAL_OPTION_SET &&
+              cmd->conditional_operand_count == 1);
+        CHECK(cmd->conditional_truth == (unknown  ? SHELL_CONDITIONAL_UNKNOWN
+                                         : negate ? SHELL_CONDITIONAL_TRUE
+                                                  : SHELL_CONDITIONAL_FALSE));
+        CHECK(cmd->conditional_unresolved == !captured[i].value);
+        CHECK(!unresolved[owner]); /* An option name is not a path. */
+        CHECK(reads_file("reached") == (unknown || negate != failure));
+        unsigned reads = 0;
+        for (unsigned e = 0; e < graph->edge_count; ++e) {
+          const shell_dep_edge_t *edge = &graph->edges[e];
+          if (edge->type == SHELL_EDGE_ENV && edge->to == owner &&
+              edge->flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+            CHECK(shell_dep_doc_env_name_equals(&graph->nodes[edge->from].doc,
+                                                "option", 6));
+            reads++;
+          }
+        }
+        CHECK(reads == 1);
+      }
+
+  /* A supplied capture may decide the predicate but cannot erase the
+   * executable child or its input dependency. */
+  conditional_current = "[[ -o \"$(cat <reached)\" ]] && cat <unreachable";
+  conditional_comparison_resolver_t resolver = {.values = {"7:extglob,"}};
+  CHECK(shell_dep_graph_parse_resolved(
+            conditional_current, strlen(conditional_current), "/workspace",
+            &limits, graph, resolve_comparison, &resolver,
+            NULL) == SHELL_DEP_OK);
+  CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_FALSE);
+  CHECK(!graph->nodes[conditional_condition_node()].cmd.conditional_unresolved);
+  CHECK(reads_file("reached") && !reads_file("unreachable"));
+
+  /* Validation is an external graph boundary. It must not accept a guessed
+   * option state or the opposite result for a provably nonexistent name. */
+  conditional_parse("[[ -o nounset ]]");
+  shell_dep_cmd_t *cmd = &graph->nodes[conditional_condition_node()].cmd;
+  cmd->conditional_truth = SHELL_CONDITIONAL_TRUE;
+  CHECK(!shell_dep_graph_validate(graph).valid);
+  cmd->conditional_truth = SHELL_CONDITIONAL_FALSE;
+  CHECK(!shell_dep_graph_validate(graph).valid);
+  conditional_parse("[[ -o nonexistent ]]");
+  cmd = &graph->nodes[conditional_condition_node()].cmd;
+  cmd->conditional_truth = SHELL_CONDITIONAL_TRUE;
+  CHECK(!shell_dep_graph_validate(graph).valid);
+}
+
 static void conditional_check_comparisons(void) {
   conditional_current = "[[ ! 'left' != \"right\" ]]";
   CHECK(shell_parse_draft(conditional_current, strlen(conditional_current),
@@ -3040,6 +3162,8 @@ static void conditional_check_patterns(void) {
       {"[[ x != x* ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ x == \"\"* ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
       {"[[ -v UID ]]", SHELL_CONDITIONAL_VARIABLE_SET},
+      {"[[ -o nounset ]]", SHELL_CONDITIONAL_OPTION_SET},
+      {"[[ ! -o 'extglob' ]]", SHELL_CONDITIONAL_OPTION_SET},
       {"[[ -e config.json ]]", SHELL_CONDITIONAL_FILE_EXISTS},
       {"[[ -f config.json ]]", SHELL_CONDITIONAL_FILE_REGULAR},
       {"[[ -d output ]]", SHELL_CONDITIONAL_FILE_DIRECTORY},
@@ -3575,6 +3699,7 @@ static int run_conditional(int argc, char **argv) {
   conditional_check_partial_condition_regions();
   conditional_check_comparisons();
   conditional_check_ordering();
+  conditional_check_option_predicate();
   conditional_check_grouped_draft_summaries();
   conditional_check_mixed_literal_comparisons();
   conditional_check_tilde_comparisons();

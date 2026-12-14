@@ -11291,7 +11291,7 @@ static bool unsupported_conditional_closing_state(void) {
   } cases[] = {
       {"[[ x", true, false, false, true},
       {"[[ x ]]", false, false, true, true},
-      {"[[ -o foo", true, false, false, false},
+      {"[[ -o foo", true, false, false, true},
       {"[[ -o foo ]]", false, false, true, true},
       {"[[ x > y", true, false, false, true},
       {"[[ x > y ]]", false, false, true, true},
@@ -11343,7 +11343,7 @@ static bool unsupported_conditional_closing_state(void) {
     CHECK(correct);
   }
   /* A proven unsupported envelope must not swallow a following command. */
-  static const char followed[] = "[[ -o foo ]]; echo";
+  static const char followed[] = "[[ -R foo ]]; echo";
   shell_tokenizer_state_t state;
   shell_token_t token;
   CHECK(shell_tokenizer_init(&state, followed, sizeof(followed) - 1, NULL));
@@ -12326,14 +12326,14 @@ static bool strict_array_element_requires_bracket_frame(void) {
   return true;
 }
 
-/* Unmodeled unary predicates still have a known operand grammar. */
-static bool unsupported_unary_retains_grammar(void) {
+/* Supported and unmodeled unary predicates share operand grammar. */
+static bool unary_predicate_retains_grammar(void) {
   static const char *const invalid[] = {
       "[[ -o $(|) ]]", "[[ -R $(|) ]]", "[[ -o foo && ]] ", "[[ -R name || ]] ",
       "[[ -o ]] ",     "[[ -R ]] ",     "[[ a -o b ]]",     "[[ a -R b ]]"};
-  static const char *const valid[] = {"[[ -o nounset ]]", "[[ -R name ]]",
-                                      "[[ -o $(echo x) ]]",
-                                      "[[ -R name && x ]]"};
+  static const char *const valid[] = {"[[ -R name ]]", "[[ -R name && x ]]"};
+  static const char *const supported[] = {
+      "[[ -o nounset ]]", "[[ -o $(echo x) ]]", "[[ -o foo && x ]]"};
   bool ok = true;
   for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
     shell_source_status_t status =
@@ -12343,6 +12343,19 @@ static bool unsupported_unary_retains_grammar(void) {
       fprintf(stderr, "unmodeled unary grammar: %d: %s\n", status, invalid[i]);
       ok = false;
     }
+  }
+  for (size_t i = 0; i < sizeof(supported) / sizeof(*supported); ++i) {
+    size_t n = strlen(supported[i]);
+    CHECK(shell_parse_draft(supported[i], n, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(strict_tokenizer_status(supported[i], SHELL_OK));
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_supported_commands(supported[i], n, true, true,
+                                            &commands, &count,
+                                            NULL) == SHELL_TOKENIZE_OK);
+    CHECK(count > 0);
+    shell_commands_free(commands, count);
   }
   for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
     size_t n = strlen(valid[i]);
@@ -17508,7 +17521,7 @@ int main(void) {
       {"round7 conditional nested dynamic pattern",
        round7_conditional_nested_dynamic_pattern},
       {"round7 pattern controls", round7_pattern_controls},
-      {"unsupported unary retains grammar", unsupported_unary_retains_grammar},
+      {"unary predicate retains grammar", unary_predicate_retains_grammar},
       {"conditional angle process operand", conditional_angle_process_operand},
       {"strict control rejects unmatched conditional closer",
        strict_control_rejects_unmatched_conditional_closer},

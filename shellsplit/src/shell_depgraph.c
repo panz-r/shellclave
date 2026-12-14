@@ -37694,6 +37694,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_compound_literal_primary(
            (primary.predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
             primary.predicate <= SHELL_CONDITIONAL_FILE_SAME) ||
            primary.predicate == SHELL_CONDITIONAL_TERMINAL ||
+           primary.predicate == SHELL_CONDITIONAL_OPTION_SET ||
            shell_conditional_order(primary.predicate) ||
            primary.predicate == SHELL_CONDITIONAL_VARIABLE_SET;
   return known;
@@ -39300,13 +39301,15 @@ static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd) {
   shell_source_operation_suspend(&previous);
   shell_source_operation_begin(source, left + right);
   bool known = shell_conditional_evaluate(source, &primary, values, &truth);
-  /* A decoded literal terminal descriptor can be unknown only because its
-   * terminal state belongs to the executor. A definite result in that case
+  /* A decoded literal terminal descriptor or option name can be unknown
+   * because its state belongs to the executor. A definite result in that case
    * is not a proof from the retained expression. Dynamic operands may have
    * been resolved by the callback; a scratch-limited proof is conservative. */
   size_t decoded = 0;
-  bool runtime_terminal =
-      !known && cmd->conditional_predicate == SHELL_CONDITIONAL_TERMINAL &&
+  bool runtime_unary =
+      !known &&
+      (cmd->conditional_predicate == SHELL_CONDITIONAL_TERMINAL ||
+       cmd->conditional_predicate == SHELL_CONDITIONAL_OPTION_SET) &&
       !shell_conditional_word_dynamic(source, left) &&
       shell_process_measure_word_value(source, left, &decoded) ==
           SHELL_PROCESS_OK &&
@@ -39321,7 +39324,7 @@ static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd) {
                        shell_source_resource_error() == SHELL_OK;
   shell_source_operation_end();
   shell_source_operation_restore(&previous);
-  return !runtime_terminal && !runtime_order &&
+  return !runtime_unary && !runtime_order &&
          (!known ||
           cmd->conditional_truth ==
               (truth ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE));
@@ -42813,6 +42816,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             n->cmd.conditional_predicate <=
                 SHELL_CONDITIONAL_PATTERN_NOT_MATCH) ||
            n->cmd.conditional_predicate == SHELL_CONDITIONAL_TERMINAL ||
+           n->cmd.conditional_predicate == SHELL_CONDITIONAL_OPTION_SET ||
            shell_conditional_order(n->cmd.conditional_predicate) ||
            shell_conditional_file(n->cmd.conditional_predicate) ||
            shell_conditional_numeric(n->cmd.conditional_predicate)) &&
@@ -42945,10 +42949,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           dep_validation_error(
               &r, "CMD node %u: inconsistent binary string truth", i);
         if (n->cmd.conditional_operand_count == 1 &&
-            predicate == SHELL_CONDITIONAL_TERMINAL &&
+            (predicate == SHELL_CONDITIONAL_TERMINAL ||
+             predicate == SHELL_CONDITIONAL_OPTION_SET) &&
             !dep_static_conditional_truth_valid(&n->cmd))
-          dep_validation_error(&r, "CMD node %u: inconsistent terminal truth",
-                               i);
+          dep_validation_error(
+              &r, "CMD node %u: inconsistent runtime unary truth", i);
         if (n->cmd.conditional_operand_count == 1 &&
             shell_conditional_file(predicate)) {
           bool empty = false;

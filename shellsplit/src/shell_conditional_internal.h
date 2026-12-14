@@ -92,6 +92,7 @@ shell_conditional_arity(shell_conditional_predicate_t predicate) {
   case SHELL_CONDITIONAL_STRING_EMPTY:
   case SHELL_CONDITIONAL_VARIABLE_SET:
   case SHELL_CONDITIONAL_TERMINAL:
+  case SHELL_CONDITIONAL_OPTION_SET:
 #define FILE_ARITY(kind, name, ordinal, spelling, alias)                       \
   case SHELL_CONDITIONAL_FILE_##kind:
     SHELL_FILE_PREDICATES(FILE_ARITY)

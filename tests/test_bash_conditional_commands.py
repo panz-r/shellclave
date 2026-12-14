@@ -88,6 +88,55 @@ class ConditionalCommands(unittest.TestCase):
                 self.assertTrue(self.bash_result(source, syntax=True).stderr)
                 self.assertEqual(self.probe_result(source, "--status"), 2)
 
+    def test_option_predicate(self):
+        # Qualify the shared set -o namespace against the reference shell,
+        # including build-dependent option availability. Unknown truth is
+        # intentional for every existing option, even with -p at startup.
+        options = self.bash_result("set -o")
+        self.assertEqual(options.returncode, 0)
+        names = [line.split()[0] for line in options.stdout.decode().splitlines()]
+        self.assertIn("nounset", names)
+        self.assertIn("privileged", names)
+        for name in names:
+            for negate in ("", "! "):
+                source = f"[[ {negate}-o {shlex.quote(name)} ]]"
+                with self.subTest(source=source):
+                    self.assertEqual(self.probe_result(source, "--status"), 0)
+                    self.assertEqual(self.probe_result(source), 0)
+                    result = self.bash_result(source)
+                    self.assertIn(result.returncode, (0, 1))
+                    self.assertFalse(result.stderr)
+        # extglob is enabled by bash_result's startup arguments, but it is
+        # a shopt name, not a set -o option. No glob or prefix matching occurs.
+        for operand in ("''", "extglob", "nocasematch", "no_such_option",
+                        "noun", "*", "no*", "' nounset'", "$'\\0nounset'"):
+            for negate in ("", "! "):
+                source = f"[[ {negate}-o {operand} ]]"
+                with self.subTest(source=source):
+                    truth = self.probe_result(source)
+                    self.assertEqual(truth, 2 if negate else 1)
+                    result = self.bash_result(source)
+                    self.assertEqual(result.returncode, 0 if negate else 1)
+                    self.assertFalse(result.stderr)
+        for operand in ("'noun'set", "$'nounset\\0tail'", "noun\\\nset"):
+            source = f"[[ -o {operand} ]]"
+            self.assertEqual(self.probe_result(source), 0)
+            self.assertIn(self.bash_result(source).returncode, (0, 1))
+        for source in ("[[ -o nounset || x ]]", "[[ -o nounset && -o '' ]]",
+                       "[[ ! -\\\no extglob ]]", "[[ -o nounset # note\n]]"):
+            with self.subTest(source=source):
+                truth = self.probe_result(source)
+                reference = self.bash_result(source)
+                self.assertIn(reference.returncode, (0, 1))
+                self.assertFalse(reference.stderr)
+                if truth:
+                    self.assertEqual(reference.returncode, 0 if truth == 2 else 1)
+        for source in ("[[ -o ]] ", "[[ -o nounset -o pipefail ]]",
+                       "[[ -o $(|) ]]", "[[ -o nounset && ]] "):
+            with self.subTest(source=source):
+                self.assertTrue(self.bash_result(source, syntax=True).stderr)
+                self.assertEqual(self.probe_result(source, "--status"), 2)
+
     def test_numeric_tilde_expansion(self):
         for word in ("~+0", "~-0", "~+0/$((1))"):
             source = f"[[ {word} -eq -1 ]]"
@@ -890,7 +939,7 @@ class ConditionalCommands(unittest.TestCase):
                 with self.subTest(source=wrapped):
                     self.assertTrue(self.bash_result(wrapped, syntax=True).stderr)
                     self.assertEqual(self.probe_result(wrapped, "--status"), 2)
-        for source in ("[[ x =~ y ]]", "[[ -R name ]]", "[[ -o nounset ]]"):
+        for source in ("[[ x =~ y ]]", "[[ -R name ]]"):
             with self.subTest(unsupported=source):
                 reference = self.bash_result(source, syntax=True)
                 self.assertEqual(reference.returncode, 0)

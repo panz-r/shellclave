@@ -1,3 +1,4 @@
+#include "shell_bash_options_internal.h"
 #include "shell_builtin_word_internal.h"
 #include "shell_case_pattern_internal.h"
 #include "shell_conditional_internal.h"
@@ -269,14 +270,15 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
     return r;
   bool variable = plain(s, n, p, end, "-v");
   bool terminal = plain(s, n, p, end, "-t");
+  bool option = plain(s, n, p, end, "-o");
 #define FILE_WORD(kind, name, ordinal, spelling, alias)                        \
   bool file_##name = plain(s, n, p, end, spelling) ||                          \
                      (spelling[1] != alias[1] && plain(s, n, p, end, alias));
   SHELL_FILE_PREDICATES(FILE_WORD)
 #undef FILE_WORD
 #define FILE_UNARY(kind, name, ordinal, spelling, alias) || file_##name
-  bool unmodeled_unary = plain(s, n, p, end, "-o") || plain(s, n, p, end, "-R");
-  bool unary = unmodeled_unary || variable ||
+  bool unmodeled_unary = plain(s, n, p, end, "-R");
+  bool unary = unmodeled_unary || option || variable ||
                terminal SHELL_FILE_PREDICATES(FILE_UNARY) ||
                plain(s, n, p, end, "-n") || plain(s, n, p, end, "-z");
 #undef FILE_UNARY
@@ -292,6 +294,8 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
       r.predicate = SHELL_CONDITIONAL_VARIABLE_SET;
     } else if (terminal) {
       r.predicate = SHELL_CONDITIONAL_TERMINAL;
+    } else if (option) {
+      r.predicate = SHELL_CONDITIONAL_OPTION_SET;
     }
 #define FILE_KIND(kind, name, ordinal, spelling, alias)                        \
   else if (file_##name) {                                                      \
@@ -949,7 +953,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
                               operands[1].result.value) != condition->negated;
     return true;
   }
-  if (condition->predicate == SHELL_CONDITIONAL_TERMINAL) {
+  if (condition->predicate == SHELL_CONDITIONAL_TERMINAL ||
+      condition->predicate == SHELL_CONDITIONAL_OPTION_SET) {
     size_t mark = shell_source_scratch_mark();
     const char *value = values[0].data;
     size_t length = values[0].length;
@@ -972,6 +977,16 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
         return false;
       }
       value = decoded;
+    }
+    if (condition->predicate == SHELL_CONDITIONAL_OPTION_SET) {
+      /* Bash tests only the set -o namespace, not shopt. Never infer the
+       * enabled state of an existing option from the analyzer process. */
+      bool exists = length && shell_bash_set_option_name(value, length);
+      shell_source_scratch_release(mark);
+      if (exists)
+        return false;
+      *truth = condition->negated;
+      return true;
     }
     shell_test_number_t number = {0};
     for (size_t i = 0; i < length && !number.invalid; ++i) {
