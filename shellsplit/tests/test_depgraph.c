@@ -22267,6 +22267,75 @@ TEST(dynamic_iteration_snapshot_reads_validated_once) {
   pass_count++;
 }
 
+/* The scalar helpers below must prove the same bytes and branch selection
+ * without consuming work on parts of immutable values that are irrelevant
+ * to that proof. Large facts exercise the public constructor, not a private
+ * helper with fabricated state. */
+static void review9_case_value(const shell_dep_graph_t *graph,
+                               const char *expected, size_t length) {
+  size_t seen = 0;
+  for (uint32_t i = 1; i < graph->sair_operation_count; ++i) {
+    if (graph->sair_operations[i].kind != SHELL_SAIR_CASE_SELECTION)
+      continue;
+    const shell_sair_operation_t *op = &graph->sair_operations[i - 1];
+    ASSERT(op->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+           op->value_kind == SHELL_SAIR_VALUE_EXACT &&
+           op->value_len == length && !memcmp(op->value, expected, length));
+    ++seen;
+  }
+  ASSERT(seen != 0);
+}
+
+TEST(anchored_substring_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[200000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char *sources[] = {
+      "case \"${KEEP:0:1}\" in a) cat p/yes;; *) cat p/no;; esac",
+      "case \"${KEEP: -1:1}\" in a) cat p/yes;; *) cat p/no;; esac",
+      "case \"${KEEP:1000000}\" in '') cat p/yes;; *) cat p/no;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < 3; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid &&
+           find_file_doc(&graph, "p/yes") >= 0 &&
+           find_file_doc(&graph, "p/no") < 0);
+    review9_case_value(&graph, value, j == 2 ? 0 : 1);
+  }
+  fact.value_len = 100000;
+  const char identity[] = "case \"${KEEP:0}\" in *) :;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             identity, sizeof(identity) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  review9_case_value(&graph, value, fact.value_len);
+  /* Short ASCII edges remain valid around a multi-byte middle. */
+  fact.value = "a\xc3\xa9"
+               "z";
+  fact.value_len = 4;
+  const char *mixed[] = {
+      "case \"${KEEP:0:1}\" in a) cat p/yes;; *) cat p/no;; esac",
+      "case \"${KEEP: -1:1}\" in z) cat p/yes;; *) cat p/no;; esac",
+      "case \"${KEEP:1}\" in '\xc3\xa9z') cat p/yes;; *) cat p/no;; esac",
+      "case \"${KEEP: -1:-1}\" in '') cat p/yes;; *) cat p/no;; esac"};
+  for (size_t j = 0; j < 4; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               mixed[j], strlen(mixed[j]), "/tmp", &limits, &fact, 1, &graph) ==
+           SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid &&
+           find_file_doc(&graph, "p/yes") >= 0 &&
+           find_file_doc(&graph, "p/no") < 0);
+  }
+  pass_count++;
+}
+
 TEST(literal_list_and_composition_classification_reuse) {
   shell_dep_graph_t graph;
   const char repeated[] =
@@ -23580,6 +23649,7 @@ int main(int argc, char **argv) {
   RUN(large_exact_guard_operands);
   RUN(exact_predicate_comparison_work);
   RUN(dynamic_iteration_snapshot_reads_validated_once);
+  RUN(anchored_substring_work);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(subgraph_snapshot_copy_work);
   RUN(lowered_scalar_metadata_reuse);

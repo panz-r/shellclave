@@ -20577,16 +20577,29 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
                                           parameter->operand_length);
 }
 
-/* Character-sensitive matching still needs an ASCII subject unless a
- * separate locale-independent proof is available. */
+/* Every ASCII byte is a single character in the admitted locale families.
+ * Prove only the anchored run that a particular operation needs. A failed
+ * probe is inconclusive, not a proof that the value is malformed. */
+static SHELL_NONNULL(1) bool dep_for_ascii_edge(const char *value,
+                                                size_t length, size_t count,
+                                                bool prefix) {
+  if (count > length)
+    return false;
+  for (size_t at = 0; at < count;) {
+    size_t chunk = count - at < 64u ? count - at : 64u;
+    if (!shell_source_work_charge(chunk))
+      return false;
+    size_t end = at + chunk;
+    for (; at < end; ++at)
+      if ((unsigned char)value[prefix ? at : length - at - 1] >= 128)
+        return false;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1) bool dep_for_value_is_ascii(const char *value,
                                                     size_t length) {
-  if (!shell_source_work_charge(length))
-    return false;
-  for (size_t i = 0; i < length; ++i)
-    if ((unsigned char)value[i] >= 128)
-      return false;
-  return true;
+  return dep_for_ascii_edge(value, length, length, true);
 }
 
 /* Format a proved magnitude without using the embedding process's locale.
@@ -20895,6 +20908,46 @@ static SHELL_NONNULL(1) bool dep_for_pattern_trims_entire_value(
   return star;
 }
 
+/* A substring may have invariant byte boundaries without requiring the
+ * character count of the complete binding. In particular an out-of-range
+ * byte offset is out of range in every locale, and a short ASCII run from
+ * either end establishes both the needed indices and their totality. */
+static SHELL_NONNULL(1, 2, 3) bool dep_for_anchored_slice(
+    const dep_loop_parameter_t *p, const char **value, size_t *length) {
+  size_t n = *length, k = p->offset, start, end;
+  if (k > n || (!p->negative_offset && k == n && !p->negative_limit)) {
+    *length = 0;
+    return true;
+  }
+  if (p->negative_offset) {
+    if (p->negative_limit && p->limit > k)
+      return false;
+    if (!dep_for_ascii_edge(*value, n, k, false))
+      return false;
+    start = n - k;
+    end = !p->bounded         ? n
+          : p->negative_limit ? n - p->limit
+          : p->limit >= k     ? n
+                              : start + p->limit;
+  } else {
+    if (p->negative_limit)
+      return false; /* The end-relative proof may need character bounds. */
+    start = k;
+    if (!p->bounded || p->limit >= n - k) {
+      if (!dep_for_ascii_edge(*value, n, k, true))
+        return false;
+      end = n;
+    } else {
+      end = k + p->limit;
+      if (!dep_for_ascii_edge(*value, n, end, true))
+        return false;
+    }
+  }
+  *value += start;
+  *length = end - start;
+  return true;
+}
+
 /* Prove both substring boundaries and expansion totality for every
  * possible character count. Byte counts are upper bounds, not character
  * counts; an unanchored interior position is deliberately unresolved. */
@@ -21027,6 +21080,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
              dep_for_pattern_trims_entire_value(parameter)) {
     *length = 0;
   } else if (op == 'L' || op == 'S') {
+    if (op == 'S' && dep_for_anchored_slice(parameter, value, length))
+      return true;
+    if (shell_source_work_exhausted())
+      return false;
     shell_scalar_character_bounds_t bounds;
     if (!shell_scalar_character_bounds(*value, *length, &bounds))
       return false;
@@ -21080,6 +21137,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
       ((p->op == '#' || p->op == '%') &&
        p->operand_length > SHELL_SCALAR_PATTERN_BYTES))
     return dep_for_resolve_parameter_from_value(p, value, length, decimal);
+  if (p->op == 'S' && dep_for_anchored_slice(p, value, length))
+    return true;
+  if (shell_source_work_exhausted())
+    return false;
   shell_scalar_character_bounds_t bounds;
   if (!shell_scalar_character_bounds(*value, *length, &bounds))
     return false;
