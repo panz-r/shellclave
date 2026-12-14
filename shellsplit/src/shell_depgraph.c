@@ -30993,21 +30993,71 @@ static SHELL_NONNULL(1, 3) const
                                      const char *value, size_t bytes) {
   if (!bytes || bytes > length)
     return NULL;
-  if (length == bytes)
-    return shell_source_work_charge(bytes) && !memcmp(source, value, bytes)
-               ? source
-               : NULL;
-  for (size_t i = 0; i <= length - bytes; ++i) {
-    if (!shell_source_work_charge(1))
-      return NULL;
-    if (source[i] != value[0])
-      continue;
-    if (!shell_source_work_charge(bytes))
-      return NULL;
-    if (!memcmp(source + i, value, bytes))
-      return source + i;
+  /* Ordinary quoting leaves at most a few candidate starts. Do not reserve
+   * a prefix table for these common cases. */
+  if (length - bytes <= 4) {
+    for (size_t i = 0; i <= length - bytes; ++i) {
+      DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_DISCOVERY_SLICE);
+      if (!shell_source_work_charge(1))
+        return NULL;
+      if (source[i] != value[0])
+        continue;
+      if (!shell_source_work_charge(bytes))
+        return NULL;
+      if (!memcmp(source + i, value, bytes))
+        return source + i;
+    }
+    return NULL;
   }
-  return NULL;
+  /* Concatenated quotes and escaped fragments can leave arbitrarily many
+   * candidates with long identical prefixes. Search once, charging each
+   * transition rather than the length of a rejected candidate. */
+  size_t mark = shell_source_scratch_mark();
+  size_t local[SHELL_SCALAR_PATTERN_BYTES];
+  size_t *prefix = bytes <= SHELL_SCALAR_PATTERN_BYTES
+                       ? local
+                       : shell_source_scratch_take_array(bytes, sizeof(*prefix),
+                                                         _Alignof(size_t));
+  const char *found = NULL;
+  if (!prefix)
+    goto done;
+  prefix[0] = 0;
+  for (size_t i = 1, matched = 0; i < bytes; ++i) {
+    for (;;) {
+      DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_DISCOVERY_SLICE);
+      if (!shell_source_work_charge(1))
+        goto done;
+      if (value[i] == value[matched]) {
+        ++matched;
+        break;
+      }
+      if (!matched)
+        break;
+      matched = prefix[matched - 1];
+    }
+    prefix[i] = matched;
+  }
+  for (size_t i = 0, matched = 0; i < length; ++i) {
+    for (;;) {
+      DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_DISCOVERY_SLICE);
+      if (!shell_source_work_charge(1))
+        goto done;
+      if (source[i] == value[matched]) {
+        ++matched;
+        break;
+      }
+      if (!matched)
+        break;
+      matched = prefix[matched - 1];
+    }
+    if (matched == bytes) {
+      found = source + i + 1 - bytes;
+      break;
+    }
+  }
+done:
+  shell_source_scratch_release(mark);
+  return found;
 }
 
 /* Retain distinct, feasible nonempty hints. Copy only bounded decoded
@@ -31175,10 +31225,7 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
     dep_discover_empty_transform(&token, discovery, case_word);
     return;
   }
-  const char *backed =
-      dep_discovery_source_slice(source, source_len, value, value_len);
-  shell_dep_scalar_literal_t literal = {backed ? backed : value,
-                                        (uint32_t)value_len};
+  shell_dep_scalar_literal_t literal = {value, (uint32_t)value_len};
   const char *word = dynamic->source;
   size_t length = dynamic->length;
   if (length <= SHELL_TEST_REPEAT_SOURCE_BYTES) {
@@ -31189,6 +31236,10 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
     if (dep_partial_extended_spelling(&token) &&
         dep_partial_single_decoded_parts(&token, case_word, &p, &fragment,
                                          &a)) {
+      if (p.name_length != discovery->key->name_len ||
+          !shell_source_work_charge(p.name_length) ||
+          memcmp(p.name, discovery->key->name, p.name_length))
+        return;
       size_t prefix = a.prefix_length, suffix = a.suffix_length;
       if (prefix <= literal.value_len && suffix <= literal.value_len - prefix &&
           shell_source_work_charge(prefix + suffix) &&
@@ -31197,6 +31248,10 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
                   suffix)) {
         literal.value += prefix;
         literal.value_len -= (uint32_t)(prefix + suffix);
+        const char *backed = dep_discovery_source_slice(
+            source, source_len, literal.value, literal.value_len);
+        if (backed)
+          literal.value = backed;
         dep_discover_parameter_value(&p, literal, !backed, discovery);
       }
       return;
@@ -31243,6 +31298,13 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
   literal.value_len -= (uint32_t)(prefix + suffix);
   if (repeat.count && !shell_test_repeat_middle(&repeat, &literal))
     return;
+  /* Only the retained input contribution needs a stable source span. Its
+   * surrounding decoded affixes or other repeated contributions can be
+   * physically discontiguous without forcing the input into copied storage. */
+  const char *backed = dep_discovery_source_slice(
+      source, source_len, literal.value, literal.value_len);
+  if (backed)
+    literal.value = backed;
   dep_discover_parameter_value(&parameter, literal, !backed, discovery);
 }
 
@@ -31250,7 +31312,12 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
                                   const shell_test_value_t *other,
                                   dep_discovered_values_t *discovery,
                                   bool case_word) {
+  /* Recursive grammar templates use known placeholder values for dynamic
+   * operands. Source spelling, not that placeholder, establishes eligibility.
+   */
   if (other->known &&
+      (!dynamic->known || shell_source_argument_has_dynamic_syntax(
+                              dynamic->source, dynamic->length)) &&
       !shell_source_argument_has_dynamic_syntax(other->source, other->length))
     dep_discover_equality_bytes(dynamic, other->source, other->length,
                                 other->value, other->value_length, discovery,

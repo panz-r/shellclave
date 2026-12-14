@@ -21413,6 +21413,104 @@ TEST(loop_scalar_binding_lookup_scaling) {
   pass_count++;
 }
 
+/* Automatic discovery is a hint pass, not another branch proof. Check the
+ * complete resulting partitions as well as work on the discovery-only path. */
+TEST(auto_partition_hint_discovery) {
+  shell_dep_limits_t limits[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS];
+  shell_dep_entry_partition_t *cases =
+      calloc(SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS, sizeof(*cases));
+  ASSERT(cases != NULL);
+  size_t workspace_bytes, source_bytes;
+  ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
+  ASSERT(shell_source_workspace_size(4096, &source_bytes));
+  workspace_bytes += 2 * source_bytes;
+  size_t alignment = shell_dep_workspace_alignment();
+  workspace_bytes = (workspace_bytes + alignment - 1) / alignment * alignment;
+  for (size_t i = 0; i < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++i) {
+    limits[i] = SHELL_DEP_LIMITS_DEFAULT;
+    limits[i].workspace = aligned_alloc(alignment, workspace_bytes);
+    limits[i].workspace_size = workspace_bytes;
+    ASSERT(limits[i].workspace != NULL);
+  }
+  size_t count;
+  char source[4096], literal[101];
+  memset(literal, 'a', 100);
+  literal[100] = 0;
+  /* The scalar contribution is contiguous even though the decoded affixes
+   * are not. Exercise both the bounded and the long substring search. */
+  const char *formats[] = {
+      "if test \"p${MODE-}s\" = 'p%ss'; then cat p/yes; else cat p/no; fi",
+      "if test \"p${MODE-}s\" = p'%s's; then cat p/yes; else cat p/no; fi",
+      "if test \"left${MODE-}right\" = 'left'%s'right'; then cat p/yes; else "
+      "cat p/no; fi"};
+  for (size_t i = 0; i < sizeof(formats) / sizeof(*formats); ++i) {
+    snprintf(source, sizeof(source), formats[i], literal);
+    ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+               source, strlen(source), "/tmp", limits, NULL, 0, "MODE", 4,
+               cases, &count) == SHELL_DEP_OK);
+    ASSERT(count == 4 && cases[2].facts[0].kind == SHELL_DEP_SCALAR_EXACT);
+    const shell_dep_entry_scalar_t *fact = &cases[2].facts[0];
+    ASSERT(fact->value_len == 100 && !memcmp(fact->value, literal, 100));
+    ASSERT((uintptr_t)fact->value >= (uintptr_t)source &&
+           (uintptr_t)fact->value <=
+               (uintptr_t)(source + strlen(source) - 100));
+    for (size_t j = 0; j < count; ++j) {
+      ASSERT(shell_dep_graph_validate(&cases[j].graph).valid);
+      ASSERT(find_file_doc(&cases[j].graph, j == 2 ? "p/yes" : "p/no") >= 0);
+      ASSERT(find_file_doc(&cases[j].graph, j == 2 ? "p/no" : "p/yes") < 0);
+    }
+  }
+  /* Rejected long common prefixes must cost linear search work. The short
+   * decoded hint has no full source backing and must retain copied bytes. */
+  for (unsigned n = 8; n <= 32; n *= 2) {
+    size_t used =
+        (size_t)snprintf(source, sizeof(source), "if test \"${MODE-}\" = '");
+    memset(source + used, 'a', n);
+    used += n;
+    for (unsigned i = 0; i < n; ++i) {
+      source[used++] = '\'';
+      source[used++] = '\'';
+    }
+    strcpy(source + used, "b'; then cat p/yes; else cat p/no; fi");
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+               source, strlen(source), "/tmp", limits, NULL, 0, "MODE", 4,
+               cases, &count) == SHELL_DEP_OK);
+    ASSERT(count == 4 && cases[2].facts[0].value_len == n + 1);
+    ASSERT(!memcmp(cases[2].facts[0].value, literal, n) &&
+           cases[2].facts[0].value[n] == 'b');
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_DISCOVERY_SLICE) <= 8 * n + 16);
+#endif
+    for (size_t j = 0; j < count; ++j)
+      ASSERT(shell_dep_graph_validate(&cases[j].graph).valid);
+  }
+  /* Neither a static comparison nor an unrelated entry key needs a source
+   * backing search. The complete lowerer still inspects the source. */
+  strcpy(source, "if false; then if test 'static' = 'static'; then :; fi; "
+                 "if test \"${OTHER-}\" = unrelated; then :; fi; fi; cat p/no");
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+             source, strlen(source), "/tmp", limits, NULL, 0, "MODE", 4, cases,
+             &count) == SHELL_DEP_OK &&
+         count == 3);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_DISCOVERY_SLICE) ==
+         0);
+#endif
+  for (size_t j = 0; j < count; ++j)
+    ASSERT(shell_dep_graph_validate(&cases[j].graph).valid);
+  for (size_t i = 0; i < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++i)
+    free(limits[i].workspace);
+  free(cases);
+  pass_count++;
+}
+
 TEST(predicate_number_preparation_work) {
   char data[4096];
   memset(data, 'a', sizeof(data));
@@ -22962,6 +23060,7 @@ int main(int argc, char **argv) {
   RUN(subgraph_snapshot_copy_work);
   RUN(lowered_scalar_metadata_reuse);
   RUN(entry_name_index_scaling);
+  RUN(auto_partition_hint_discovery);
   RUN(predicate_number_preparation_work);
   RUN(env_assignment_verification_reuse);
   RUN(loop_segment_plan_index_scaling);
