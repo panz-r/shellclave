@@ -16561,11 +16561,60 @@ static bool heredoc_descriptor_delimiter(void) {
   return true;
 }
 
+/* Lexical classification is shared by the census, fill pass and fast feature
+ * projection. Case punctuation, END and expression commands are not words. */
+static bool shared_token_traits(void) {
+  enum { WORD = 1, REDIRECT = 2, SEPARATOR = 4, EXPRESSION = 8 };
+  static const unsigned expected[SHELL_TOKEN_TYPE_COUNT] = {
+      [SHELL_TOKEN_COMMAND] = WORD,
+      [SHELL_TOKEN_ARGUMENT] = WORD,
+      [SHELL_TOKEN_PIPE] = SEPARATOR,
+      [SHELL_TOKEN_REDIRECT_IN] = REDIRECT,
+      [SHELL_TOKEN_REDIRECT_OUT] = REDIRECT,
+      [SHELL_TOKEN_REDIRECT_ERR] = REDIRECT,
+      [SHELL_TOKEN_REDIRECT_APPEND] = REDIRECT,
+      [SHELL_TOKEN_SEMICOLON] = SEPARATOR,
+      [SHELL_TOKEN_AND] = SEPARATOR,
+      [SHELL_TOKEN_BACKGROUND] = SEPARATOR,
+      [SHELL_TOKEN_OR] = SEPARATOR,
+      [SHELL_TOKEN_VARIABLE] = WORD,
+      [SHELL_TOKEN_VARIABLE_QUOTED] = WORD,
+      [SHELL_TOKEN_SPECIAL_VAR] = WORD,
+      [SHELL_TOKEN_GLOB] = WORD,
+      [SHELL_TOKEN_SUBSHELL] = WORD,
+      [SHELL_TOKEN_ARITHMETIC] = WORD,
+      [SHELL_TOKEN_PROCESS_SUB] = WORD,
+      [SHELL_TOKEN_HEREDOC] = REDIRECT,
+      [SHELL_TOKEN_HERESTRING] = REDIRECT,
+      [SHELL_TOKEN_REDIRECT_READ_WRITE] = REDIRECT,
+      [SHELL_TOKEN_REDIRECT_CLOBBER] = REDIRECT,
+      [SHELL_TOKEN_REDIRECT_BOTH] = REDIRECT,
+      [SHELL_TOKEN_REDIRECT_BOTH_APPEND] = REDIRECT,
+      [SHELL_TOKEN_ANSI_C_QUOTED] = WORD,
+      [SHELL_TOKEN_EXTGLOB] = WORD,
+      [SHELL_TOKEN_ARRAY_ASSIGNMENT] = WORD,
+      [SHELL_TOKEN_PIPE_BOTH] = SEPARATOR,
+      [SHELL_TOKEN_ARITHMETIC_COMMAND] = EXPRESSION,
+      [SHELL_TOKEN_CONDITIONAL_COMMAND] = EXPRESSION,
+  };
+  for (unsigned i = 0; i < SHELL_TOKEN_TYPE_COUNT; ++i) {
+    shell_token_type_t type = (shell_token_type_t)i;
+    unsigned observed =
+        (shell_token_type_is_word(type) ? WORD : 0) |
+        (shell_token_type_is_redirection(type) ? REDIRECT : 0) |
+        (shell_token_type_is_separator(type) ? SEPARATOR : 0) |
+        (shell_token_type_is_expression_command(type) ? EXPRESSION : 0);
+    CHECK(observed == expected[i]);
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"shared token traits", shared_token_traits},
       {"nested arithmetic frame limit", nested_arithmetic_frame_limit},
       {"allocating parser work cutoffs", allocating_parser_work_cutoffs},
       {"queued child keeps depth-first work budget",
