@@ -57,6 +57,37 @@ class ConditionalCommands(unittest.TestCase):
         for operand in ("count", '\"$count\"'):
             self.assertEqual(self.probe_result(f"[[ {operand} -gt 0 ]]"), 0)
 
+    def test_locale_ordering(self):
+        available = subprocess.run(
+            ['locale', '-a'], capture_output=True, text=True, check=True,
+            timeout=10).stdout.splitlines()
+        utf8 = next((name for name in available
+                     if 'utf8' in name.lower().replace('-', '')), None)
+        self.assertIsNotNone(utf8, 'install a UTF-8 locale for Bash conformance')
+        for left, right, equal in (("x", "'x'", True), ("''", '""', True),
+                                   ("日本", "'日本'", True), ("'*'", "*", True),
+                                   ("A", "a", False), ("z", "é", False)):
+            for operator in ('<', '>'):
+                for negate in ('', '! '):
+                    source = f'[[ {negate}{left} {operator} {right} ]]'
+                    with self.subTest(source=source):
+                        self.assertEqual(self.probe_result(source, "--status"), 0)
+                        truth = self.probe_result(source)
+                        self.assertEqual(truth, (2 if negate else 1) if equal else 0)
+                        for locale in ('C', utf8):
+                            result = self.bash_result(source, locale=locale)
+                            self.assertIn(result.returncode, (0, 1))
+                            self.assertFalse(result.stderr)
+                            if truth:
+                                self.assertEqual(result.returncode == 0, truth == 2)
+        for source in ('[[ x<y ]]', '[[ x >y ]]', '[[ x < y || case ]]'):
+            self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+            self.assertEqual(self.probe_result(source, "--status"), 0)
+        for source in ('[[ -n x < y ]]', '[[ x > y > z ]]', '[[ x >> y ]]'):
+            with self.subTest(source=source):
+                self.assertTrue(self.bash_result(source, syntax=True).stderr)
+                self.assertEqual(self.probe_result(source, "--status"), 2)
+
     def test_numeric_tilde_expansion(self):
         for word in ("~+0", "~-0", "~+0/$((1))"):
             source = f"[[ {word} -eq -1 ]]"

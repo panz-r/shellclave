@@ -2592,6 +2592,45 @@ TEST(numeric_condition_policy_contract) {
   sg_gate_free(gate);
 }
 
+TEST(conditional_ordering_contract) {
+  sg_gate_t *gate = gate_with_rules((const char *[]){"printf *"}, 1);
+  ASSERT(gate != NULL);
+  ASSERT_SG_OK(sg_gate_set_stop_mode(gate, SG_EVAL_ALL));
+  sg_result_t result;
+  ASSERT_SG_OK(eval_cmd(gate, "[[ x < y ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, SHELL_FEAT_GLOBS));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ '*' > * ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && !result.subcommand_count &&
+         !result.unresolved_expansion_flags);
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, 0));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ x < y ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && !result.subcommand_count &&
+         !result.unresolved_expansion_flags);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ x > $value ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         result.unresolved_expansion_flags ==
+             SG_EXPANSION_UNRESOLVED_CONDITION);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ x < \"$(printf x)\" ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 1 &&
+         result.has_dynamic_substitution_io &&
+         (result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
+  ASSERT_SG_OK(
+      sg_gate_set_expand_word_netargv(gate, conditional_value, "1:x,"));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ $left > \"$right\" ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
+  ASSERT_SG_OK(sg_gate_set_expand_word_netargv(gate, NULL, NULL));
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, true, "blocked", false));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ x < y ]] && blocked", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ x > y ]] || blocked", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
+  ASSERT(eval_cmd(gate, "[[ -n x < y ]]", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ x >> y ]]", &result) == SG_ERR_PARSE);
+  sg_gate_free(gate);
+}
+
 TEST(conditional_string_contract) {
   sg_gate_t *gate = gate_with_rules((const char *[]){"printf *"}, 1);
   ASSERT(gate != NULL);
@@ -7732,6 +7771,7 @@ int main(int argc, char **argv) {
   RUN(static_arithmetic_literal_contract);
   RUN(builtin_argument_read_setup_contract);
   RUN(numeric_condition_policy_contract);
+  RUN(conditional_ordering_contract);
   RUN(conditional_string_contract);
   RUN(dynamic_substitution_flow_contract);
   RUN(expansion_phases_survive_failed_setup);
