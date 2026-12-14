@@ -23047,6 +23047,50 @@ TEST(first_and_global_replacement_proofs) {
   pass_count++;
 }
 
+TEST(substring_anchor_reuses_containing_ascii_proof) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[260000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "case \"${#KEEP}\" in *) :;; esac; "
+      "for x in \"${KEEP:1}\"; do case \"${x:220000}\" in *) :;; esac; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 5 && shell_dep_graph_validate(&graph).valid);
+  size_t seen = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+      continue;
+    if (!seen)
+      ASSERT_STRN_EQ(op->value, op->value_len, "260000");
+    else if (seen == 1)
+      ASSERT(op->value == value + 1 && op->value_len == 259999);
+    else
+      ASSERT(op->value == value + 220001 && op->value_len == 39999);
+    ++seen;
+  }
+  ASSERT(seen == 3);
+  /* A containing multibyte census must not be used as an ASCII proof. */
+  fact.value_len = 512;
+  value[2] = (char)0xc3;
+  value[3] = (char)0xa9;
+  const char mixed[] =
+      "case \"${#KEEP}\" in 511|512) :;; esac; "
+      "for x in \"${KEEP:1}\"; do for y in \"${x:2}\"; do :; done; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             mixed, sizeof(mixed) - 1, "/tmp", &limits, &fact, 1, &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(recursive_guard_equal_span_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26746,6 +26790,7 @@ int main(int argc, char **argv) {
 
   RUN(trim_proofs_reused_across_aliases);
   RUN(first_and_global_replacement_proofs);
+  RUN(substring_anchor_reuses_containing_ascii_proof);
   RUN(recursive_guard_equal_span_reuse);
   RUN(inert_containing_span_admission);
   RUN(opposite_ascii_anchors_share_overlap);

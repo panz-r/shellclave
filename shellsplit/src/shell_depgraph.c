@@ -21120,6 +21120,13 @@ static SHELL_NONNULL(2) bool dep_for_ascii_edge_cached(
     return true;
   if (!cache || length < 256u)
     return dep_for_ascii_edge(value, length, count, prefix);
+  /* A containing complete ASCII proof also establishes the requested edge
+   * of a borrowed substring. Do not scan that edge again. */
+  if (count >= 64u && dep_for_ascii_subspan(
+                          cache, value + (prefix ? 0 : length - count), count))
+    return true;
+  if (shell_source_work_exhausted())
+    return false;
   size_t j = 0;
   for (; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
     if (!shell_source_work_charge(1))
