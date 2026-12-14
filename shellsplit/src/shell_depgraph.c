@@ -22272,7 +22272,7 @@ dep_loop_recent_argument(dep_loop_word_cache_t *cache,
   return &cache->recent[(uintptr_t)word->start % DEP_LOOP_RECENT_ARGUMENTS];
 }
 
-/* Only exact, immutable bindings can reuse a materialized value. */
+/* Only exact, immutable bindings can reuse a planned or framed value. */
 static void dep_loop_remember_argument(dep_loop_word_cache_t *cache,
                                        const dep_token_t *word,
                                        bool default_ifs, size_t count,
@@ -22368,7 +22368,8 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     const dep_loop_recent_argument_t *entry =
         dep_loop_recent_argument(cache, word);
     if (entry->word.start == word->start && entry->word.len == word->len &&
-        entry->default_ifs == default_ifs) {
+        entry->default_ifs == default_ifs &&
+        (!require_frame || entry->value->netargv)) {
       size_t i = 0;
       for (; i < entry->count; ++i) {
         const dep_loop_variable_t *variable =
@@ -22445,10 +22446,11 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EPARSE;
     *value = &binding->word;
-    /* Planning-only raw entry spans must not become publication cache hits. */
-    if (binding->word.netargv)
-      dep_loop_remember_argument(cache, word, default_ifs, 1, &identity, &slot,
-                                 *value);
+    /* The recent cache can retain a planning-only value. Publication checks
+     * its framing before accepting a hit. Unquoted field admission is then
+     * established once per unchanged binding and lexical word. */
+    dep_loop_remember_argument(cache, word, default_ifs, 1, &identity, &slot,
+                               *value);
     return SHELL_DEP_OK;
   }
   dep_loop_cached_word_t *cached = NULL;
