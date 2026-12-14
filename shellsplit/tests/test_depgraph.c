@@ -22488,6 +22488,68 @@ TEST(single_star_trim_search_work) {
   pass_count++;
 }
 
+TEST(case_character_bounds_once) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[50000];
+  /* No sufficiently long ASCII edge: force the shared character census
+   * rather than the bounded fixed-width rejection proof. */
+  for (size_t i = 0; i < sizeof(value); i += 2) {
+    value[i] = (char)0xc3;
+    value[i + 1] = (char)0xa9;
+  }
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "case \"$KEEP\" in ?|??"
+                        "|???"
+                        "|????"
+                        "|?????"
+                        "|*) :;; esac";
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_entry_scalars(source, sizeof(source) - 1,
+                                                  "/tmp", &limits, &fact, 1,
+                                                  &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_CASE_CHARACTER_BOUNDS) == 1);
+#endif
+  ASSERT(graph.status & SHELL_DEP_STATUS_SAIR_CASE);
+  ASSERT(graph.node_count && shell_dep_graph_validate(&graph).valid);
+  /* Each mode can match a different pattern of the same arm. Character
+   * bounds and pattern compilation are invariant between dispatch retries. */
+  const char locale[] = "case \"$KEEP\" in ?|?"
+                        "?) cat p/yes;; *) cat p/no;; esac";
+  fact.value = "\xc3\xa9";
+  fact.value_len = 2;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_entry_scalars(locale, sizeof(locale) - 1,
+                                                  "/tmp", &limits, &fact, 1,
+                                                  &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_CASE_CHARACTER_BOUNDS) == 1);
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_CASE_PATTERN_PREPARATION) == 3);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  const char ambiguous[] =
+      "case \"$KEEP\" in ?) cat p/yes;; *) cat p/no;; esac";
+  ASSERT(shell_dep_graph_parse_with_entry_scalars(
+             ambiguous, sizeof(ambiguous) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(!graph.node_count && !graph.sair_operation_count);
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -23954,6 +24016,7 @@ int main(int argc, char **argv) {
   RUN(fixed_width_trim_work);
   RUN(literal_replacement_search_work);
   RUN(single_star_trim_search_work);
+  RUN(case_character_bounds_once);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);

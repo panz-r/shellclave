@@ -29651,6 +29651,23 @@ typedef enum {
   DEP_CASE_MATCH_UTF8
 } dep_case_match_mode_t;
 
+typedef struct {
+  bool known;
+  shell_scalar_character_bounds_t bounds;
+} dep_case_character_info_t;
+
+static SHELL_NONNULL(1, 2) bool dep_case_character_info(
+    const dep_sair_selector_t *selector, dep_case_character_info_t *info) {
+  if (!info->known) {
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_CHARACTER_BOUNDS);
+    if (!shell_scalar_character_bounds(selector->value, selector->length,
+                                       &info->bounds))
+      return false;
+    info->known = true;
+  }
+  return true;
+}
+
 /* An earlier possible match prevents a unique choice of a later arm.
  * The two concrete interpretations are used only for a proved-exact,
  * strictly valid UTF-8 selector and must agree on the complete dispatch. */
@@ -29658,7 +29675,8 @@ static shell_dep_error_t
 dep_sair_case_choose_mode(dep_case_dispatch_cache_t *cache, const char *source,
                           const shell_loop_span_t *spans, size_t count,
                           size_t owner, const dep_sair_selector_t *selector,
-                          size_t *chosen, dep_case_match_mode_t mode) {
+                          size_t *chosen, dep_case_match_mode_t mode,
+                          dep_case_character_info_t *info) {
   *chosen = SIZE_MAX;
   bool uncertain = false;
   if (!dep_case_index_arms(cache, spans, count))
@@ -29703,10 +29721,9 @@ dep_sair_case_choose_mode(dep_case_dispatch_cache_t *cache, const char *source,
         bool full = false, proved = false;
         if (mode == DEP_CASE_MATCH_INVARIANT &&
             dep_pattern_character_sensitive(atoms, atom_count)) {
-          shell_scalar_character_bounds_t bounds;
-          if (!shell_scalar_character_bounds(selector->value, selector->length,
-                                             &bounds))
+          if (!dep_case_character_info(selector, info))
             return SHELL_DEP_ETRUNC;
+          shell_scalar_character_bounds_t bounds = info->bounds;
           if (bounds.lower != selector->length) {
             size_t required = 0;
             for (size_t j = 0; j < atom_count; ++j)
@@ -29814,25 +29831,26 @@ dep_sair_case_choose_one(dep_case_dispatch_cache_t *cache, const char *source,
                          const shell_loop_span_t *spans, size_t count,
                          size_t owner, const dep_sair_selector_t *selector,
                          size_t *chosen) {
+  dep_case_character_info_t info = {0};
   shell_dep_error_t status =
       dep_sair_case_choose_mode(cache, source, spans, count, owner, selector,
-                                chosen, DEP_CASE_MATCH_INVARIANT);
+                                chosen, DEP_CASE_MATCH_INVARIANT, &info);
   if (status != SHELL_DEP_EUNMODELED ||
       selector->kind != SHELL_SAIR_VALUE_EXACT)
     return status;
-  shell_scalar_character_bounds_t bounds;
-  if (!shell_scalar_character_bounds(selector->value, selector->length,
-                                     &bounds))
+  if (!dep_case_character_info(selector, &info))
     return SHELL_DEP_ETRUNC;
-  if (!bounds.utf8_valid || bounds.lower == selector->length)
+  if (!info.bounds.utf8_valid || info.bounds.lower == selector->length)
     return status;
   size_t byte_arm, utf8_arm;
-  status = dep_sair_case_choose_mode(cache, source, spans, count, owner,
-                                     selector, &byte_arm, DEP_CASE_MATCH_BYTES);
+  status =
+      dep_sair_case_choose_mode(cache, source, spans, count, owner, selector,
+                                &byte_arm, DEP_CASE_MATCH_BYTES, &info);
   if (status != SHELL_DEP_OK)
     return status;
-  status = dep_sair_case_choose_mode(cache, source, spans, count, owner,
-                                     selector, &utf8_arm, DEP_CASE_MATCH_UTF8);
+  status =
+      dep_sair_case_choose_mode(cache, source, spans, count, owner, selector,
+                                &utf8_arm, DEP_CASE_MATCH_UTF8, &info);
   if (status != SHELL_DEP_OK)
     return status;
   if (byte_arm != utf8_arm)
@@ -29847,18 +29865,17 @@ static shell_dep_error_t dep_sair_case_choose_projected_mode(
     dep_case_dispatch_cache_t *cache, const char *source,
     const shell_loop_span_t *spans, size_t count, size_t owner,
     const dep_sair_selector_t *selector, bool utf8, size_t *chosen) {
+  dep_case_character_info_t info = {0};
   if (!utf8)
     return dep_sair_case_choose_mode(cache, source, spans, count, owner,
-                                     selector, chosen, DEP_CASE_MATCH_BYTES);
-  shell_scalar_character_bounds_t bounds;
-  if (!shell_scalar_character_bounds(selector->value, selector->length,
-                                     &bounds))
+                                     selector, chosen, DEP_CASE_MATCH_BYTES,
+                                     &info);
+  if (!dep_case_character_info(selector, &info))
     return SHELL_DEP_ETRUNC;
-  return bounds.utf8_valid
-             ? dep_sair_case_choose_mode(cache, source, spans, count, owner,
-                                         selector, chosen, DEP_CASE_MATCH_UTF8)
-             : dep_sair_case_choose_one(cache, source, spans, count, owner,
-                                        selector, chosen);
+  return dep_sair_case_choose_mode(
+      cache, source, spans, count, owner, selector, chosen,
+      info.bounds.utf8_valid ? DEP_CASE_MATCH_UTF8 : DEP_CASE_MATCH_INVARIANT,
+      &info);
 }
 
 /* A finite selector has at most two possible strings. Dispatch each
