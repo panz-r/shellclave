@@ -14182,6 +14182,8 @@ bool literal_operand_projections(arena &workspace) {
       "x", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
   const shell_dep_entry_scalar_t nonempty = {
       "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const shell_dep_entry_scalar_t excludes = {
+      "x", "*", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
   std::string prefix, decoded(24, 'a');
   for (size_t i = 0; i < 24; ++i)
     prefix += "'a'";
@@ -14211,6 +14213,14 @@ bool literal_operand_projections(arena &workspace) {
        nullptr},
       {R"SAIR(if test -n "${x:?"required"}"; then cat p/yes; else cat p/no; fi)SAIR",
        nullptr, &nonempty},
+      {R"SAIR(case "${x#"*"}" in a) cat p/yes;; *) cat p/no;; esac)SAIR", "*a"},
+      {R"SAIR(case "${x##"*"}" in a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "*a"},
+      {R"SAIR(case "${x%"?"}" in a) cat p/yes;; *) cat p/no;; esac)SAIR", "a?"},
+      {R"SAIR(if test -n "${x#"*"}${x%"?"}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &nonempty},
+      {R"SAIR(if test -n "${x##"*"}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &excludes},
       {R"SAIR(case "${x/"*"/b}" in ba) cat p/yes;; *) cat p/no;; esac)SAIR",
        "*a"},
       {R"SAIR(case "${x//"*"/b}" in bb) cat p/yes;; *) cat p/no;; esac)SAIR",
@@ -14249,6 +14259,10 @@ bool literal_operand_projections(arena &workspace) {
        nullptr, &present},
       {R"SAIR(if test -n "${x:?"required"}"; then cat p/yes; else cat p/no; fi)SAIR",
        nullptr},
+      {R"SAIR(if test -n "${x##"*"}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &nonempty},
+      {R"SAIR(if test -n "${x#"*"}${x%"?"}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
       {"for t in ${x:-a\\\n b}; do cat \"$t\"; done", ""},
       {"for t in ${x/a/*}; do cat \"$t\"; done", "a"},
       {R"SAIR(case "${x:-"$y"}" in *) cat p/no;; esac)SAIR", ""},
@@ -14275,6 +14289,8 @@ bool literal_operand_projections(arena &workspace) {
   const mutation mutations[] = {
       {"case \"${x:-a\\\nb}\" in ab) cat p/yes;; *) cat p/no;; esac", "",
        "a\\\nb", 3, 'c'},
+      {R"SAIR(case "${x#"*"}" in a) cat p/yes;; *) cat p/no;; esac)SAIR", "*a",
+       "\"*\"", 1, '?'},
       {R"SAIR(case "${x/a/"&"}" in '&') cat p/yes;; *) cat p/no;; esac)SAIR",
        "a", "\"&\"", 1, '!'},
   };
@@ -14306,6 +14322,11 @@ bool literal_operand_projections(arena &workspace) {
       {"if test -v x; then if test -z \"${x%pq}${x#p\\\nq}\"; then cat p/yes; "
        "else cat p/no; fi; else cat p/absent; fi",
        {"pq"},
+       true,
+       false,
+       true},
+      {R"SAIR(if test -v x; then if test -z "${x#"*"}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"*"},
        true,
        false,
        true},

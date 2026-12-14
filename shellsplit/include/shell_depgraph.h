@@ -1641,6 +1641,8 @@ typedef struct {
  * wildcard trims remain exact-only; literal-only UTF-8 trims may also
  * participate in abstract nullness proofs. Active extended-glob introducers
  * are excluded.
+ * A complete double-quoted trim operand matches literally, including stars,
+ * question marks and brackets.
  * Wildcard trims are limited to 65 logical bytes. Active ranges, character
  * classes, escapes and expanded patterns are excluded. ASCII literals, stars
  * and positive ASCII sets can trim known non-ASCII values. Character-sensitive
