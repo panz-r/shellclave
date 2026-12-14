@@ -183,6 +183,24 @@ static inline SHELL_NONNULL(1) bool shell_scalar_interior_tilde(
          (shell_ascii_alnum((unsigned char)text[i - 1]) || text[i - 1] == '_');
 }
 
+/* A literal word operand with no nested expansion or quote syntax.
+ * Whitespace, high bytes and parentheses are data here; callers prove
+ * field cardinality separately. Active tilde prefixes, quote/escape and
+ * expansion introducers remain excluded. */
+static inline SHELL_NONNULL(1) bool shell_scalar_literal_selection_operand(
+    const char *text, size_t length) {
+  if (!shell_source_work_charge(length))
+    return false;
+  for (size_t i = 0; i < length; ++i) {
+    unsigned char c = (unsigned char)text[i];
+    if (!(shell_ascii_alnum(c) || c >= 0x80 ||
+          (c && strchr("_-./:+,%@^=!*?[]#;&|<>() \t\n", c)) ||
+          shell_scalar_interior_tilde(text, i)))
+      return false;
+  }
+  return true;
+}
+
 /* Strict UTF-8 scalar decoding at a nonempty byte span, independent of
  * the embedding locale. Do not use this interpretation of a malformed span.
  * Bash can fall back to different byte/character operations on malformed input.
@@ -371,10 +389,11 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
 }
 
 /* test/[ need a one-argument proof, not a concrete expansion value. A
- * quoted named parameter with an admitted default/alternate, trim,
+ * quoted named parameter with an admitted default/alternate, error, trim,
  * replacement operand, or bounded constant substring indices is scalar when
- * expansion succeeds even when its entry value is unknown. Do not admit nested
- * expansions, assignment/error operators, list/indirect selectors, or dynamic
+ * expansion succeeds even when its entry value is unknown. SAIR must
+ * independently prove that error operators cannot abort. Do not admit nested
+ * expansions, assignment operators, list/indirect selectors, or dynamic
  * lookup targets. This extra grammar is test-specific. */
 static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
     const char *word, size_t length) {
@@ -412,12 +431,9 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
     shell_scalar_replacement_t replacement;
     return shell_scalar_literal_replacement(word + p, end - p, &replacement);
   }
-  if (op != '+' && op != '-')
+  if (op != '+' && op != '-' && op != '?')
     return false;
-  for (; p < end; ++p)
-    if (!shell_scalar_inert_byte((unsigned char)word[p]))
-      return false;
-  return true;
+  return shell_scalar_literal_selection_operand(word + p, end - p);
 }
 
 static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
