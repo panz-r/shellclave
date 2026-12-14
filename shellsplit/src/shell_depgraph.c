@@ -21837,6 +21837,72 @@ static bool dep_partial_input_identity(const dep_loop_parameter_t *p) {
          dep_partial_identity_transform(p);
 }
 
+static SHELL_NONNULL(1) bool dep_case_atom_byte(
+    const shell_scalar_pattern_atom_t *atom, unsigned char c) {
+  return atom->kind == '?' ||
+         (atom->kind == '['
+              ? (memchr(atom->set, c, atom->set_length) != NULL) != atom->negate
+              : !atom->kind && atom->literal == c);
+}
+
+#define DEP_CASE_MACHINE_STATES 64u
+#define DEP_CASE_MACHINE_SUBSETS 128u
+#define DEP_CASE_MACHINE_ALPHABET 128u
+
+typedef struct {
+  uint64_t start, accept, stars;
+  uint64_t matches[DEP_CASE_MACHINE_ALPHABET]; /* 1..127, then OTHER */
+  unsigned count;
+} dep_case_machine_t;
+
+static bool dep_case_machine_add(dep_case_machine_t *m,
+                                 const shell_scalar_pattern_atom_t *atoms,
+                                 size_t count) {
+  if (count + 1u > DEP_CASE_MACHINE_STATES - m->count)
+    return false;
+  m->start |= UINT64_C(1) << m->count;
+  for (size_t j = 0; j < count; ++j) {
+    const shell_scalar_pattern_atom_t *a = &atoms[j];
+    uint64_t bit = UINT64_C(1) << m->count++;
+    if (a->kind == '*') {
+      m->stars |= bit;
+      continue;
+    }
+    if (!a->kind && (a->literal == 0 || a->literal >= 128))
+      return false;
+    if (!shell_source_work_charge(DEP_CASE_MACHINE_ALPHABET *
+                                  (a->set_length + 1u)))
+      return false;
+    for (unsigned ch = 1; ch <= DEP_CASE_MACHINE_ALPHABET; ++ch)
+      if (dep_case_atom_byte(a, (unsigned char)ch))
+        m->matches[ch - 1] |= bit;
+  }
+  m->accept |= UINT64_C(1) << m->count++;
+  return true;
+}
+
+static uint64_t dep_case_machine_close(const dep_case_machine_t *m,
+                                       uint64_t states) {
+  /* Epsilon transitions advance only across star atoms, never across an
+   * accepting state into the next alternative. Charge the bounded closure. */
+  uint64_t next;
+  do {
+    if (!shell_source_work_charge(1))
+      return 0;
+    next = states | ((states & m->stars) << 1);
+    if (next == states)
+      break;
+    states = next;
+  } while (true);
+  return states;
+}
+
+static uint64_t dep_case_machine_step(const dep_case_machine_t *m,
+                                      uint64_t states, uint64_t matches) {
+  return dep_case_machine_close(m, (states & m->stars) |
+                                       ((states & matches) << 1));
+}
+
 /* Literal and bounded positive-set trims remove a fixed byte width in
  * both admitted locale families. A finite set is inverted as a union,
  * not as independent single-pattern trims. */
@@ -27617,14 +27683,6 @@ enum {
 };
 #define DEP_CASE_ATOM_CAPACITY (SHELL_CASE_LOCAL_BYTES + 1u)
 
-static SHELL_NONNULL(1) bool dep_case_atom_byte(
-    const shell_scalar_pattern_atom_t *atom, unsigned char c) {
-  return atom->kind == '?' ||
-         (atom->kind == '['
-              ? (memchr(atom->set, c, atom->set_length) != NULL) != atom->negate
-              : !atom->kind && atom->literal == c);
-}
-
 /* A symbolic character is one arbitrary character, decimal digit, or
  * nonzero decimal digit (the first digit of a positive length).
  * For inclusion require all possibilities to match; for disjointness it
@@ -27818,64 +27876,6 @@ static SHELL_NONNULL(1, 3) dep_case_abstract_match_t
  * malformed multibyte subject Bash may use bytes instead of characters;
  * arbitrary sequences in this alphabet overapproximate both interpretations.
  * Do not apply a multi-character substring bound to that language. */
-#define DEP_CASE_MACHINE_STATES 64u
-#define DEP_CASE_MACHINE_SUBSETS 128u
-#define DEP_CASE_MACHINE_ALPHABET 128u
-
-typedef struct {
-  uint64_t start, accept, stars;
-  uint64_t matches[DEP_CASE_MACHINE_ALPHABET]; /* 1..127, then OTHER */
-  unsigned count;
-} dep_case_machine_t;
-
-static bool dep_case_machine_add(dep_case_machine_t *m,
-                                 const shell_scalar_pattern_atom_t *atoms,
-                                 size_t count) {
-  if (count + 1u > DEP_CASE_MACHINE_STATES - m->count)
-    return false;
-  m->start |= UINT64_C(1) << m->count;
-  for (size_t j = 0; j < count; ++j) {
-    const shell_scalar_pattern_atom_t *a = &atoms[j];
-    uint64_t bit = UINT64_C(1) << m->count++;
-    if (a->kind == '*') {
-      m->stars |= bit;
-      continue;
-    }
-    if (!a->kind && (a->literal == 0 || a->literal >= 128))
-      return false;
-    if (!shell_source_work_charge(DEP_CASE_MACHINE_ALPHABET *
-                                  (a->set_length + 1u)))
-      return false;
-    for (unsigned ch = 1; ch <= DEP_CASE_MACHINE_ALPHABET; ++ch)
-      if (dep_case_atom_byte(a, (unsigned char)ch))
-        m->matches[ch - 1] |= bit;
-  }
-  m->accept |= UINT64_C(1) << m->count++;
-  return true;
-}
-
-static uint64_t dep_case_machine_close(const dep_case_machine_t *m,
-                                       uint64_t states) {
-  /* Epsilon transitions advance only across star atoms, never across an
-   * accepting state into the next alternative. Charge the bounded closure. */
-  uint64_t next;
-  do {
-    if (!shell_source_work_charge(1))
-      return 0;
-    next = states | ((states & m->stars) << 1);
-    if (next == states)
-      break;
-    states = next;
-  } while (true);
-  return states;
-}
-
-static uint64_t dep_case_machine_step(const dep_case_machine_t *m,
-                                      uint64_t states, uint64_t matches) {
-  return dep_case_machine_close(m, (states & m->stars) |
-                                       ((states & matches) << 1));
-}
-
 static uint64_t dep_case_machine_affix(const dep_case_machine_t *m,
                                        uint64_t states,
                                        shell_dep_scalar_literal_t affix) {
