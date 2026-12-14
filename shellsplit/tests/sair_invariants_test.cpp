@@ -12427,11 +12427,264 @@ bool utf8_finite_inverses_and_unknown_continued_names(arena &workspace) {
   return true;
 }
 
+bool entry_aware_partition_discovery(arena &workspace) {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t limits[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, limits[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  const auto exact = [](const char *name, const char *value) {
+    return shell_dep_entry_scalar_t{name,
+                                    value,
+                                    (uint32_t)strlen(name),
+                                    value ? (uint32_t)strlen(value) : 0u,
+                                    SHELL_DEP_SCALAR_EXACT,
+                                    0,
+                                    {}};
+  };
+  const shell_dep_entry_scalar_t
+      y_a = exact("y", "a"),
+      y_b = exact("y", "b"), y_empty = exact("y", ""), y_p = exact("y", "p"),
+      y_q = exact("y", "q"), y_abcd = exact("y", "abcd"),
+      y_utf8 = exact("y", "éa"), y_absent = exact("y", nullptr),
+      y_nullish = {"y", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}},
+      y_present = {"y", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}},
+      y_nonempty = {"y", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const shell_dep_entry_scalar_t x_nonempty = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  auto path = [](const shell_dep_graph_t &g, const char *branch) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + branch};
+  };
+  auto guard = [](const char *condition) {
+    return std::string("if test -v x; then if ") + condition +
+           "; then cat p/yes; else cat p/no; fi; else cat p/absent; fi";
+  };
+  size_t count = 0;
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *fact) {
+    count = 99;
+    memset(cases.data(), 0xa5, cases.size() * sizeof(cases[0]));
+    return shell_dep_graph_parse_abstract_entry_auto_partition(
+        source.data(), source.size(), "/workspace", limits, fact, fact ? 1 : 0,
+        "x", 1, cases.data(), &count);
+  };
+  auto empty = [&]() {
+    for (const auto &item : cases)
+      if (item.graph.node_count || item.graph.edge_count ||
+          item.graph.sair_operations || item.graph.entry_scalars ||
+          item.graph.scalar_assignments || item.facts[0].name)
+        return false;
+    return true;
+  };
+  struct fixture {
+    const char *condition;
+    const shell_dep_entry_scalar_t *fact;
+    std::vector<std::string> hints;
+    const char *empty_path;
+    bool unequal;
+  };
+  const fixture positives[] = {
+      {R"SAIR(test "${x-}" = "$y")SAIR", &y_a, {"a"}, "no", false},
+      {R"SAIR(test "$y" != "${x-}")SAIR", &y_a, {"a"}, "yes", true},
+      {R"SAIR(test "${x#p}" = "p/$y")SAIR", &y_a, {"pp/a"}, "no", false},
+      {R"SAIR(test "${x#p}" = "$y")SAIR", &y_empty, {"p"}, "yes", false},
+      {R"SAIR(test "${x-}" = "${y:-a}")SAIR", &y_nullish, {"a"}, "no", false},
+      {R"SAIR(test "${x-}" = "${y-a}")SAIR", &y_absent, {"a"}, "no", false},
+      {R"SAIR(test "${x-}" = "${y+a}")SAIR", &y_present, {"a"}, "no", false},
+      {R"SAIR(test "${x-}" = "${y:+a}")SAIR", &y_nonempty, {"a"}, "no", false},
+      {R"SAIR(test "${x-}" = "$((1+1))")SAIR", nullptr, {"2"}, "no", false},
+      {R"SAIR(test "${x-}" = "${#y}")SAIR", &y_abcd, {"4"}, "no", false},
+      {R"SAIR(test "${x-}" = "${y:1:2}")SAIR", &y_abcd, {"bc"}, "no", false},
+      {R"SAIR(test "${x-}" = "${y/é/b}")SAIR", &y_utf8, {"ba"}, "no", false},
+      {R"SAIR(test "${x-}" = "${y:?required}")SAIR", &y_a, {"a"}, "no", false},
+      {R"SAIR(test "$y${x-}" = pa)SAIR", &y_p, {"a"}, "no", false},
+      {R"SAIR(test "${x-}$y" = ap)SAIR", &y_p, {"a"}, "no", false},
+      {R"SAIR(test "$y${x#p}" = qa)SAIR", &y_q, {"a", "pa"}, "no", false},
+      {R"SAIR(test "${x-}$((1+1))" = a2)SAIR", nullptr, {"a"}, "no", false},
+      {R"SAIR(test "${x-}${y:-p}" = ap)SAIR", &y_nullish, {"a"}, "no", false},
+      {R"SAIR(test "${x-}${x-}" = "$y${x-}")SAIR", &y_a, {"a"}, "no", false},
+  };
+  auto check_partition = [&](const std::string &source, const fixture &f) {
+    size_t slot = f.fact ? 1 : 0;
+    if (parse(source, f.fact) != SHELL_DEP_OK || count != f.hints.size() + 3 ||
+        !path(cases[0].graph, "absent") ||
+        !path(cases[1].graph, f.empty_path) ||
+        !path(cases[count - 1].graph, f.unequal ? "yes" : "no"))
+      return false;
+    std::vector<std::string> actual;
+    for (size_t i = 0; i < count; ++i) {
+      const auto &item = cases[i];
+      if (item.graph.entry_scalars != item.facts ||
+          item.graph.entry_scalar_count != slot + 1)
+        return false;
+      if (f.fact && (item.facts[0].name != f.fact->name ||
+                     item.facts[0].value != f.fact->value ||
+                     item.facts[0].kind != f.fact->kind))
+        return false;
+      const auto &axis = item.facts[slot];
+      if (i == 0 ? axis.kind != SHELL_DEP_SCALAR_EXACT || axis.value != nullptr
+          : i == 1 ? axis.kind != SHELL_DEP_SCALAR_EXACT || !axis.value ||
+                         axis.value_len
+          : i + 1 == count
+              ? axis.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES
+              : axis.kind != SHELL_DEP_SCALAR_EXACT || !axis.value_len)
+        return false;
+      if (i >= 2 && i + 1 < count) {
+        if (!path(item.graph, f.unequal ? "no" : "yes"))
+          return false;
+        actual.emplace_back(axis.value, axis.value_len);
+      }
+    }
+    auto hints = f.hints;
+    std::sort(actual.begin(), actual.end());
+    std::sort(hints.begin(), hints.end());
+    if (actual != hints)
+      return false;
+    auto &residual = cases[count - 1].facts[slot];
+    actual = {std::string(residual.value, residual.value_len)};
+    for (size_t i = 0; i < residual.additional_exclusion_count; ++i) {
+      const auto &l = residual.additional_exclusions[i];
+      actual.emplace_back(l.value, l.value_len);
+    }
+    std::sort(actual.begin(), actual.end());
+    if (actual != hints)
+      return false;
+    const auto saved = residual;
+    residual = x_nonempty;
+    bool stale = shell_dep_graph_validate(&cases[count - 1].graph).valid;
+    residual = saved;
+    return !stale && shell_dep_graph_validate(&cases[count - 1].graph).valid;
+  };
+  for (const auto &f : positives) {
+    const std::string source = guard(f.condition);
+    if (!check_partition(source, f))
+      return fail("round 14 entry-aware comparison partition", source);
+  }
+  // The actual current binding, not the discovery-time entry fact, controls
+  // the reached graph. A rebound value with an omitted hint must fail closed.
+  for (const auto &f :
+       std::vector<std::pair<std::string, const shell_dep_entry_scalar_t *>>{
+           {guard(R"SAIR(test "${x-}" = "$y")SAIR"), &y_present},
+           {guard(R"SAIR(test "${x-}" = "${y:?required}")SAIR"), &y_absent},
+           {guard(R"SAIR(test "${x-}" = "${#y}")SAIR"), &y_utf8},
+           {"for y in b; do " + guard(positives[0].condition) + "; done", &y_a},
+           {guard(R"SAIR(test "${x-}" = "$((1/0))")SAIR"), nullptr},
+           {guard(R"SAIR(test "${x-}" = "$((z+1))")SAIR"), nullptr}}) {
+    if (parse(f.first, f.second) == SHELL_DEP_OK || count || !empty())
+      return fail("round 14 incomplete partition publication", f.first);
+  }
+  std::string source = guard(positives[0].condition);
+  if (parse(source, &y_a) != SHELL_DEP_OK || count != 4)
+    return fail("round 14 entry mutation setup", source);
+  cases[count - 1].facts[0] = y_b;
+  if (shell_dep_graph_validate(&cases[count - 1].graph).valid)
+    return fail("round 14 validator trusted discovery-time comparator", source);
+  cases[count - 1].facts[0] = y_a;
+  if (!shell_dep_graph_validate(&cases[count - 1].graph).valid)
+    return fail("round 14 restored comparator proof", source);
+  source =
+      R"SAIR(if test -v x; then case "${x#p}$y" in aq) cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR";
+  if (!check_partition(source, {nullptr, &y_q, {"a", "pa"}, "no", false}))
+    return fail("round 14 resolved case-selector suffix", source);
+  cases[2].facts[0] = y_b;
+  if (shell_dep_graph_validate(&cases[2].graph).valid)
+    return fail("round 14 stale case affix", source);
+
+  // Direct use of the refined abstract constraint, without discovery.
+  shell_dep_limits_t cap;
+  if (!workspace.limits(8192, cap))
+    return false;
+  shell_dep_graph_t graph{};
+  shell_dep_entry_scalar_t facts[] = {
+      {"x", "a", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}}, y_p};
+  source =
+      R"SAIR(if test "$y${x-}" = pa; then cat p/yes; else cat p/no; fi)SAIR";
+  auto direct = [&]() {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &cap, facts, 2, &graph);
+  };
+  if (direct() != SHELL_DEP_OK || !path(graph, "no"))
+    return fail("round 14 direct resolved-affix exclusion", source);
+  const auto saved = facts[0];
+  facts[0] = x_nonempty;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("round 14 direct affix survived exclusion removal", source);
+  facts[0] = saved;
+
+  // Peer-axis finite outputs. The partition remains a full Cartesian
+  // product; evaluating a peer expression supplies hints, not a witness.
+  constexpr size_t pair_capacity = SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS;
+  arena pair_arenas[pair_capacity];
+  shell_dep_limits_t pair_limits[pair_capacity];
+  for (size_t i = 0; i < pair_capacity; ++i)
+    if (!pair_arenas[i].limits(8192, pair_limits[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> pairs(pair_capacity);
+  const shell_dep_entry_partition_key_t keys[] = {{"x", 1}, {"y", 1}};
+  auto pair_parse = [&](const shell_dep_entry_scalar_t *fact = nullptr) {
+    count = 99;
+    memset(pairs.data(), 0xa5, pairs.size() * sizeof(pairs[0]));
+    return shell_dep_graph_parse_abstract_entry_auto_partition_pair(
+        source.data(), source.size(), "/workspace", pair_limits, fact,
+        fact ? 1 : 0, keys, pairs.data(), &count);
+  };
+  source =
+      R"SAIR(if test "${x-}" = "${y:+a}"; then cat p/yes; else cat p/no; fi)SAIR";
+  if (pair_parse() != SHELL_DEP_OK || count != 12)
+    return fail("round 14 unknown peer axis", source);
+  for (size_t i = 0; i < count; ++i) {
+    size_t x = i / 3, y = i % 3;
+    if (!path(pairs[i].graph,
+              (x < 2 && y < 2) || (x == 2 && y == 2) ? "yes" : "no"))
+      return fail("round 14 peer category correlation", source);
+  }
+  if (pair_parse(&y_present) != SHELL_DEP_OK || count != 8)
+    return fail("round 14 partially known peer axis", source);
+  for (size_t i = 0; i < count; ++i)
+    if (!path(pairs[i].graph,
+              (i / 2 < 2 && i % 2 == 0) || (i / 2 == 2 && i % 2 == 1) ? "yes"
+                                                                      : "no"))
+      return fail("round 14 present peer category correlation", source);
+  source =
+      R"SAIR(if test "${x-}" = "${y+a}${y:+b}"; then cat p/yes; else cat p/no; fi)SAIR";
+  if (pair_parse() != SHELL_DEP_OK || count != 15)
+    return fail("round 14 two finite peer hints", source);
+  for (size_t i = 0; i < count; ++i) {
+    size_t x = i / 3, y = i % 3;
+    if (!path(pairs[i].graph,
+              (x < 2 && y == 0) || (x == 2 && y == 1) || (x == 3 && y == 2)
+                  ? "yes"
+                  : "no"))
+      return fail("round 14 finite peer alternatives", source);
+  }
+  // Both axes still need every residual. A product above 16 and an
+  // unbounded peer value must not publish incomplete results.
+  for (
+      const char *text :
+      {R"SAIR(if test "${x-}" = "p${y+a}${y:+b}"; then cat p/yes; else cat p/no; fi)SAIR",
+       R"SAIR(if test "${x-}" = "${y-}"; then cat p/yes; else cat p/no; fi)SAIR"}) {
+    source = text;
+    if (pair_parse() == SHELL_DEP_OK || count)
+      return fail("round 14 pair product fail closed", source);
+    for (const auto &item : pairs)
+      if (item.graph.node_count || item.graph.sair_operations ||
+          item.graph.entry_scalars || item.facts[0].name)
+        return fail("round 14 pair retained partial result", source);
+  }
+  return true;
+}
+
 } // namespace
 
 int main() {
   sair_test::arena workspace;
-  if (!utf8_finite_inverses_and_unknown_continued_names(workspace) ||
+  if (!entry_aware_partition_discovery(workspace) ||
+      !utf8_finite_inverses_and_unknown_continued_names(workspace) ||
       !utf8_abstract_nullness_and_skipped_patterns(workspace) ||
       !error_identity_partitions_and_utf8_patterns(workspace) ||
       !boundaries(workspace) || !admission(workspace) ||
