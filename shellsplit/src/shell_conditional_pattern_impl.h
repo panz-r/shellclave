@@ -119,8 +119,8 @@ static SHELL_NONNULL(1, 3) bool case_pattern_project(
     const char *word, size_t length, case_pattern_builder_t *builder) {
   return !shell_source_word_has_dynamic_syntax_in_context(
              word, length, SHELL_SOURCE_WORD_CASE) &&
-         shell_source_visit_quoted_word(word, length, case_pattern_byte,
-                                        builder);
+         shell_source_visit_quoted_word_policy(word, length, case_pattern_byte,
+                                               builder, true);
 }
 
 bool shell_case_pattern_compile(const char *word, size_t length,

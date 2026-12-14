@@ -533,9 +533,10 @@ static inline SHELL_NONNULL(2) bool shell_source_visit_ansi_quoted_byte(
  * a quote or escape, including every effective ANSI-C byte. Removed syntax and
  * empty fragments emit no bytes. This projection does not evaluate expansions.
  */
-static inline SHELL_NONNULL(1, 3) bool shell_source_visit_quoted_word(
+static inline SHELL_NONNULL(1, 3) bool shell_source_visit_quoted_word_policy(
     const char *word, size_t word_length,
-    shell_source_quoted_byte_visitor_t visitor, void *context) {
+    shell_source_quoted_byte_visitor_t visitor, void *context,
+    bool reject_locale_dependent) {
   if (word_length == 0 || shell_source_resource_error() != SHELL_OK)
     return false;
 
@@ -566,9 +567,10 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_visit_quoted_word(
         shell_source_logical_next_is(word, word_length, position, '\'', NULL)) {
       size_t ansi_after = position;
       shell_source_quoted_visitor_t visit = {visitor, context};
-      if (!shell_source_decode_ansi_c_word(word, word_length, &ansi_after,
-                                           shell_source_visit_ansi_quoted_byte,
-                                           &visit))
+      if (!shell_source_decode_ansi_c_quote_policy(
+              word, word_length, &ansi_after,
+              shell_source_visit_ansi_quoted_byte, &visit,
+              SHELL_SOURCE_ANSI_WORD, reject_locale_dependent, NULL))
         return false;
       position = ansi_after;
       continue;
@@ -584,6 +586,16 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_visit_quoted_word(
       return false;
   }
   return quote == '\0' && shell_source_resource_error() == SHELL_OK;
+}
+
+/* Lexical consumers may use the UTF-8 projection of Unicode escapes.
+ * Call the policy variant with true when proving executor-independent
+ * semantic bytes (e.g. a reached case pattern). */
+static inline SHELL_NONNULL(1, 3) bool shell_source_visit_quoted_word(
+    const char *word, size_t word_length,
+    shell_source_quoted_byte_visitor_t visitor, void *context) {
+  return shell_source_visit_quoted_word_policy(word, word_length, visitor,
+                                               context, false);
 }
 
 typedef struct {

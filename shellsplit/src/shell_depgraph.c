@@ -31268,6 +31268,12 @@ static SHELL_NONNULL(1, 2) bool dep_case_character_info(
  * checked constant arithmetic. None needs an entry value when skipped.
  * Active parentheses outside a framed arithmetic fragment remain excluded,
  * as do command/process substitutions and unsupported extended-glob syntax. */
+static bool dep_sair_skipped_static_byte(unsigned char byte, bool quoted,
+                                         void *context) {
+  (void)context;
+  return quoted || (byte != '(' && byte != ')');
+}
+
 static bool dep_sair_skipped_case_pattern(const char *source, size_t start,
                                           size_t end) {
   size_t length = end - start;
@@ -31277,7 +31283,8 @@ static bool dep_sair_skipped_case_pattern(const char *source, size_t start,
     return false;
   if (!shell_source_word_has_dynamic_syntax_in_context(word, length,
                                                        SHELL_SOURCE_WORD_CASE))
-    return !memchr(word, '(', length) && !memchr(word, ')', length) &&
+    return shell_source_visit_quoted_word(word, length,
+                                          dep_sair_skipped_static_byte, NULL) &&
            !shell_source_work_exhausted() &&
            !shell_source_structural_exhausted();
   dep_token_t token = {word, (uint32_t)length};
@@ -31310,6 +31317,10 @@ static bool dep_sair_skipped_case_pattern(const char *source, size_t start,
       shell_arithmetic_result_t result =
           shell_arithmetic_analyze(word + content, n);
       if (!result.supported || !result.known)
+        return false;
+    } else if (fragment.kind == SHELL_WORD_FRAGMENT_ANSI_C) {
+      dep_loop_ansi_projection_t projection = {0};
+      if (!dep_loop_ansi_fragment(&token, &fragment, &projection))
         return false;
     } else {
       return false;

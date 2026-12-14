@@ -472,6 +472,7 @@ static void case_static_patterns(void) {
       {"pre**suffix", "presuffix", true},
       {"*\"\"*", "", true},
       {"$'\\x2a'", "*", true},
+      {"$'\\xc3\\xa9'*", "éabc", true},
       {"'a|b)'", "a|b)", true},
       {"'~'", "~", true},
       {"x[", "x[", true},
@@ -492,8 +493,10 @@ static void case_static_patterns(void) {
           cases[i].matches);
   }
   static const char *const unsupported[] = {
-      "*needle*", "a*b*c", "*\"*\"*", "x?",  "[ab]", "@(x)",    "\"$x\"",
-      "$(x)",     "~",     "a=~",     "<()", "[]a]", "[\"a\"]", "[[:alpha:]]"};
+      "*needle*", "a*b*c",       "*\"*\"*",     "x?",
+      "[ab]",     "@(x)",        "\"$x\"",      "$(x)",
+      "~",        "a=~",         "<()",         "[]a]",
+      "[\"a\"]",  "[[:alpha:]]", "$'\\u00e9'*", "$'\\U000000e9'"};
   for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); i++)
     CHECK(!shell_case_pattern_compile(unsupported[i], strlen(unsupported[i]),
                                       storage, &pattern));
