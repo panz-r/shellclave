@@ -1668,8 +1668,8 @@ typedef struct {
  * replace up to 64 disjoint matches. Literal operands may include selected
  * punctuation, spaces, tabs, linefeeds, carriage returns, vertical tabs
  * and formfeeds. Replacement text may also contain literal glob characters
- * and high bytes. A literal & is admitted in patterns and fully double-quoted
- * replacement text. Active wildcards and unquoted replacement ampersands
+ * and high bytes. A literal & is admitted in patterns and quoted
+ * replacement fragments. Active wildcards and unquoted replacement ampersands
  * remain excluded. Unquoted replacement requires all retained and
  * emitted bytes to be inert, not the bytes removed by the replacement.
  * Substring indices are pure, checked constant arithmetic with magnitude at
@@ -1797,17 +1797,24 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * scalar unchanged; an anchored empty pattern inserts once at its specified
  * edge, including on an empty scalar. In global mode a leading slash is a
  * literal pattern byte, so slash deletion/replacement is distinct from an empty
- * unanchored pattern. A fully double-quoted nonempty replacement pattern
- * may contain literal slashes and wildcard bytes. Ampersands in replacement
- * text require a fully double-quoted literal. Unquoted fields are checked
- * after substitution. Selection and replacement data may contain literal
- * parentheses, and a tilde following an ordinary identifier byte within a
- * literal operand is inert. Backslash-newline pairs are removed before operand
- * matching. Operands changed by this projection are limited to 256 logical
- * bytes. Selection and error operands may concatenate
- * literal runs and nonempty double-quoted fragments. Trim operands can also
- * include single-quoted fragments when all pattern bytes are literal.
- * Active tilde expansion and nested operand expansions remain unsupported.
+ * unanchored pattern. Selection and replacement data may contain literal
+ * parentheses. A tilde following an identifier byte is inert. Operand
+ * continuations are removed before matching. Changed projections are
+ * limited to 256 bytes. Selection and error operands
+ * may concatenate literal runs and double-quoted literal fragments. Trim
+ * and replacement operands may also concatenate single-quoted fragments:
+ * wildcard and slash bytes in protected matching patterns, and explicitly
+ * quoted replacement ampersands, are data, not matching operators. Mixed
+ * matching patterns must be wholly literal (no unprotected wildcards).
+ * Quoted empty replacement patterns follow the existing empty-pattern rules.
+ * An unprotected anchor exposed by leading empty quotes, a continuation
+ * inside a single-quoted operand, and context-dependent single quotes in
+ * selection operands remain unsupported. Mixed selection operands also
+ * exclude empty quote fragments (which can retain a quoted-null marker
+ * in unquoted case selectors). Nested operand expansions, arbitrary
+ * escape processing, unprotected replacement ampersands and
+ * active tilde expansion remain unsupported. Unquoted fields are checked
+ * after substitution.
  * Quoted error operators are admitted only when entry or current scalar facts
  * prove expansion totality. Bounded recursive tests admit pure scalar groups
  * and Boolean predicates with static operators and presence-query names.

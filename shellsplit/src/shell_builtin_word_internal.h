@@ -375,16 +375,18 @@ static inline bool shell_scalar_pattern_literal_byte(unsigned char c) {
 }
 
 /* Literal projections of a concatenation of protected and unprotected
- * operand fragments. Only the trim grammar has invariant
+ * operand fragments. Only the matching/replacement grammar has invariant
  * single-quote delimiters inside an outer double-quoted expansion. For
  * selection operands, a single quote outside an explicit double-quoted
  * fragment has context-dependent meaning and remains unsupported.
  *
  * A protected matching pattern is admitted only if EVERY atom is literal:
- * unprotected wildcard introducers cannot be flattened into literal data. */
+ * unprotected wildcard introducers cannot be flattened into literal data.
+ * Likewise an unprotected replacement ampersand is never flattened. */
 typedef enum {
   SHELL_SCALAR_DATA_SELECTION,
   SHELL_SCALAR_DATA_PATTERN,
+  SHELL_SCALAR_DATA_REPLACEMENT,
 } shell_scalar_data_kind_t;
 
 static inline SHELL_NONNULL(1) bool shell_scalar_operand_unprotected(
@@ -394,10 +396,13 @@ static inline SHELL_NONNULL(1) bool shell_scalar_operand_unprotected(
     return shell_ascii_alnum(c) || c >= 0x80 ||
            (c && strchr("_-./:+,%@^=!*?[]#;&|<>() \t\n\r\v\f", c)) ||
            shell_scalar_interior_tilde(text, i);
+  if (kind == SHELL_SCALAR_DATA_REPLACEMENT && c == '&')
+    return false;
   if (kind == SHELL_SCALAR_DATA_PATTERN && c == '(' && i &&
       strchr("@+!?*", text[i - 1]))
     return false;
   return c >= 0x80 || shell_scalar_pattern_literal_byte(c) ||
+         (kind == SHELL_SCALAR_DATA_REPLACEMENT && c && strchr("*?[()", c)) ||
          shell_scalar_interior_tilde(text, i);
 }
 
@@ -528,13 +533,16 @@ typedef struct {
 } shell_scalar_replacement_t;
 
 /* A literal pattern of at most 64 bytes and an optional literal replacement.
- * The first unprotected separator ends the pattern. Complete double quotes
+ * The first unprotected separator ends the pattern. Quoted fragments
  * protect wildcard and slash bytes in patterns and ampersands in replacement
  * text. Reject nested expansions and other quote or escape processing.
  * An empty unanchored pattern is an identity. An empty anchored pattern
- * inserts at that edge. Callers check field cardinality on emitted bytes. */
-static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
-    const char *text, size_t length, shell_scalar_replacement_t *out) {
+ * inserts at that edge. Callers check field cardinality on emitted bytes.
+ * Output spans borrow text or the corresponding caller-owned buffer. */
+static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_literal_replacement(
+    const char *text, size_t length, shell_scalar_replacement_t *out,
+    char pattern_storage[SHELL_SCALAR_OPERAND_BYTES],
+    char replacement_storage[SHELL_SCALAR_OPERAND_BYTES]) {
   *out = (shell_scalar_replacement_t){0};
   size_t at = 0;
   if (length) {
@@ -549,60 +557,73 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
       ++at;
     }
   }
-  out->pattern = text + at;
   size_t start = at;
-  if (at < length && text[at] == '"') {
-    /* A slash inside a fully protected literal is pattern data, not the
-     * replacement separator. Require the complete quoted pattern. */
-    ++at;
-    while (at < length && text[at] != '"')
-      ++at;
-    if (at == length || (at + 1 < length && text[at + 1] != '/'))
-      return false;
-    ++at;
-    out->pattern_length = at - start;
-    if (!shell_scalar_quoted_data(&out->pattern, &out->pattern_length) ||
-        !out->pattern_length || out->pattern_length > 64 ||
-        !shell_scalar_valid_literal_utf8(out->pattern, out->pattern_length))
-      return false;
-  } else {
-    /* After the global-mode slash, an immediately following slash is
-     * the first literal pattern byte, not the separator. */
-    if (out->mode == SHELL_SCALAR_REPLACE_ALL && at < length && text[at] == '/')
-      ++at;
-    bool nonascii = false;
-    while (at < length && text[at] != '/') {
-      unsigned char c = (unsigned char)text[at];
-      nonascii |= c >= 0x80;
-      if ((c == '(' && at > start && strchr("@+!?*", text[at - 1])) ||
-          (c < 0x80 && !shell_scalar_pattern_literal_byte(c) &&
-           !shell_scalar_interior_tilde(text + start, at - start)))
+  if (out->mode == SHELL_SCALAR_REPLACE_FIRST) {
+    /* Bash recognizes an unprotected anchor after expanding the pattern.
+     * Empty leading quotes may expose a later #/% as that anchor. Do not
+     * flatten such a spelling into a first-match literal. */
+    size_t first = start;
+    while (first + 1 < length && (text[first] == '\'' || text[first] == '"') &&
+           text[first] == text[first + 1]) {
+      if (!shell_source_work_charge(2))
         return false;
-      ++at;
+      first += 2;
     }
-    out->pattern_length = at - start;
-    if (out->pattern_length > 64 ||
-        (nonascii &&
-         !shell_scalar_valid_literal_utf8(out->pattern, out->pattern_length)))
+    if (first != start && first < length &&
+        (text[first] == '#' || text[first] == '%'))
       return false;
   }
+  out->pattern = text + start;
+  /* After the global-mode slash, an immediately following slash is
+   * the first literal pattern byte, not the separator. */
+  if (out->mode == SHELL_SCALAR_REPLACE_ALL && at < length && text[at] == '/')
+    ++at;
+  char quote = 0;
+  bool protected_pattern = false;
+  for (; at < length; ++at) {
+    if (!shell_source_work_charge(1))
+      return false;
+    char c = text[at];
+    if (quote && quote == c)
+      quote = 0;
+    else if (!quote && (c == '"' || c == '\'')) {
+      quote = c;
+      protected_pattern = true;
+    } else if (!quote && c == '/')
+      break;
+  }
+  if (quote)
+    return false;
+  out->pattern_length = at - start;
+  if (protected_pattern) {
+    if (!shell_scalar_mixed_data(&out->pattern, &out->pattern_length,
+                                 SHELL_SCALAR_DATA_PATTERN, pattern_storage))
+      return false;
+  } else {
+    for (size_t i = start; i < at; ++i)
+      if (!shell_scalar_operand_unprotected(text + start, i - start,
+                                            SHELL_SCALAR_DATA_PATTERN))
+        return false;
+  }
+  if (out->pattern_length > 64 ||
+      !shell_scalar_valid_literal_utf8(out->pattern, out->pattern_length))
+    return false;
   if (at < length)
     ++at;
   out->replacement = text + at;
   out->replacement_length = length - at;
   /* Explicitly quoted ampersands are literal independently of the
    * patsub_replacement option. Unquoted ampersands remain unsupported. */
-  if (shell_scalar_quoted_data(&out->replacement, &out->replacement_length))
-    return true;
-  for (; at < length; ++at) {
-    unsigned char c = (unsigned char)text[at];
-    if (c == '&' ||
-        (!shell_scalar_pattern_literal_byte(c) && c < 0x80 &&
-         !(c && strchr("*?[()", c)) &&
-         !shell_scalar_interior_tilde(out->replacement,
-                                      at - (size_t)(out->replacement - text))))
+  if (memchr(out->replacement, '"', out->replacement_length) ||
+      memchr(out->replacement, '\'', out->replacement_length))
+    return shell_scalar_mixed_data(&out->replacement, &out->replacement_length,
+                                   SHELL_SCALAR_DATA_REPLACEMENT,
+                                   replacement_storage);
+  for (; at < length; ++at)
+    if (!shell_scalar_operand_unprotected(
+            out->replacement, at - (size_t)(out->replacement - text),
+            SHELL_SCALAR_DATA_REPLACEMENT))
       return false;
-  }
   return true;
 }
 
@@ -675,11 +696,12 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
   SHELL_SOURCE_WORD_SCAN(length);
   if (shell_source_work_exhausted())
     return false;
-  char storage[SHELL_SCALAR_OPERAND_BYTES], decoded[SHELL_SCALAR_OPERAND_BYTES];
+  char storage[SHELL_SCALAR_OPERAND_BYTES], decoded[SHELL_SCALAR_OPERAND_BYTES],
+      replacement_bytes[SHELL_SCALAR_OPERAND_BYTES];
   const char *operand;
   size_t bytes;
   if (!shell_scalar_logical_operand(word + p, end - p, storage, &operand,
-                                    &bytes, trim))
+                                    &bytes, trim || (!colon && op == '/')))
     return false;
   if (trim) {
     if (shell_scalar_mixed_data(&operand, &bytes, SHELL_SCALAR_DATA_PATTERN,
@@ -689,7 +711,8 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
   }
   if (!colon && op == '/') {
     shell_scalar_replacement_t replacement;
-    return shell_scalar_literal_replacement(operand, bytes, &replacement);
+    return shell_scalar_literal_replacement(operand, bytes, &replacement,
+                                            decoded, replacement_bytes);
   }
   if (op != '+' && op != '-' && op != '?')
     return false;
