@@ -750,10 +750,9 @@ static int validate_fast_result(const char *input, size_t length,
 // matrix so every input exercises all public configurations.
 static int test_fast_parser(const char *input, size_t length) {
   static const shell_limits_t limits[] = {
-      SHELL_LIMITS_DEFAULT,
-      {SHELL_MAX_SUBCOMMANDS, true, nullptr, 0},
-      {1, false, nullptr, 0},
-      {1, true, nullptr, 0},
+      SHELL_LIMITS_DEFAULT,   {SHELL_MAX_SUBCOMMANDS, true, nullptr, 0},
+      {1, false, nullptr, 0}, {1, true, nullptr, 0},
+      {0, false, nullptr, 0}, {0, true, nullptr, 0},
   };
 
   shell_parse_result_t baseline[2] = {};
