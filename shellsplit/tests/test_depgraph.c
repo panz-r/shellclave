@@ -23405,6 +23405,31 @@ TEST(longest_question_containment_trim) {
   pass_count++;
 }
 
+TEST(required_pattern_atom_absence) {
+  static char bytes[140000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  const char *sources[] = {
+      "case \"$KEEP\" in *?[a][z]*) cat p/no;; *) cat p/yes;; esac",
+      "case \"$KEEP\" in *[a][!a]*) cat p/no;; *) cat p/yes;; esac"};
+  for (size_t j = 0; j < 2; ++j) {
+    parse_large_entry_graph(sources[j], bytes, sizeof(bytes), &graph);
+    ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+           find_file_doc(&graph, "p/no") < 0);
+  }
+  bytes[4095] = 'z';
+  for (size_t j = 0; j < 2; ++j) {
+    parse_large_entry_graph(sources[j], bytes, 4096, &graph);
+    ASSERT(find_file_doc(&graph, "p/no") >= 0 &&
+           find_file_doc(&graph, "p/yes") < 0);
+  }
+  bytes[4095] = 'a';
+  parse_large_entry_graph("case \"${KEEP#??*z}\" in *) :;; esac", bytes, 100000,
+                          &graph);
+  review9_case_value(&graph, bytes, 100000);
+  pass_count++;
+}
+
 TEST(case_negated_set_containment_work) {
   static char bytes[120000];
   memset(bytes, 'a', sizeof(bytes));
@@ -25715,9 +25740,9 @@ TEST(case_character_bounds_across_owners) {
                                    .name_len = 4,
                                    .value = value,
                                    .value_len = sizeof(value)};
-  const char source[] = "case \"$KEEP\" in ?*zz*) :;; *) :;; esac; "
-                        "case \"$KEEP\" in ?*zz*) :;; *) :;; esac; "
-                        "case \"$KEEP\" in ?*zz*) :;; *) :;; esac";
+  const char source[] = "case \"$KEEP\" in ?*za*) :;; *) :;; esac; "
+                        "case \"$KEEP\" in ?*za*) :;; *) :;; esac; "
+                        "case \"$KEEP\" in ?*za*) :;; *) :;; esac";
   shell_dep_graph_t graph;
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   shellsplit_test_source_scan_reset();
@@ -27917,6 +27942,7 @@ int main(int argc, char **argv) {
   RUN(overlap_ascii_substring_edges);
   RUN(case_containment_later_witness);
   RUN(longest_question_containment_trim);
+  RUN(required_pattern_atom_absence);
   RUN(case_negated_set_containment_work);
   RUN(longest_positive_set_trim_bounded_proof);
   RUN(longest_negated_set_trim_containment);
