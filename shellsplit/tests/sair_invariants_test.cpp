@@ -13080,7 +13080,80 @@ bool peer_conditioned_partitions_and_decoded_equations() {
         if (matches != 1)
           return fail("round 16 incomplete or overlapping partition", f.source);
       }
+    // Any exclusion-based proof must be recomputed from the retained
+    // facts. Weaken a residual x while keeping y's matching category.
+    bool tested = false;
+    for (size_t i = 0; i < count; ++i) {
+      auto &item = cases[i];
+      auto &x = item.facts[0];
+      const auto &y = item.facts[1];
+      if (x.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+          !contains(y, f.mode == 6 ? "p" : "a"))
+        continue;
+      auto saved = x;
+      x = {"x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+      bool stale = shell_dep_graph_validate(&item.graph).valid;
+      x = saved;
+      if (stale || !shell_dep_graph_validate(&item.graph).valid)
+        return fail("round 16 stale peer-conditioned exclusion", f.source);
+      tested = true;
+      break;
+    }
+    if (!tested)
+      return fail("round 16 missing residual mutation", f.source);
+    if (f.mode >= 4) {
+      bool changed = false;
+      for (size_t i = 0; i < count; ++i) {
+        auto &item = cases[i];
+        if (!contains(item.facts[0], f.mode == 5 ? "p/a" : "a") ||
+            !contains(item.facts[1], f.mode == 6 ? "p" : "a"))
+          continue;
+        auto saved = item.facts[1];
+        item.facts[1] = {"y", "b", 1, 1, SHELL_DEP_SCALAR_EXACT, 0, {}};
+        bool stale = shell_dep_graph_validate(&item.graph).valid;
+        item.facts[1] = saved;
+        if (stale || !path(item.graph, "yes"))
+          return fail("round 16 stale learned peer fact", f.source);
+        changed = true;
+        break;
+      }
+      if (!changed)
+        return fail("round 16 missing learned peer mutation", f.source);
+    }
   }
+  // Respect an original caller constraint and non-axis fact ownership.
+  const shell_dep_entry_scalar_t entry[] = {
+      {"z", "safe", 1, 4, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"y", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}}};
+  const auto &finite = fixtures[1];
+  if (pair(finite.source, entry, 2) != SHELL_DEP_OK || count != 8)
+    return fail("round 16 supplied peer presence", finite.source);
+  for (size_t i = 0; i < count; ++i) {
+    const auto &item = cases[i];
+    if (item.graph.entry_scalar_count != 3 ||
+        item.facts[0].value != entry[0].value ||
+        (!item.facts[1].value &&
+         item.facts[1].kind == SHELL_DEP_SCALAR_EXACT) ||
+        !shell_dep_graph_validate(&item.graph).valid)
+      return fail("round 16 retained caller facts", finite.source);
+  }
+  // No hint is a branch proof. A possible expansion error, arbitrary
+  // unknown equality, or excessive Cartesian inventory must fail closed.
+  for (const auto &source : std::vector<std::string>{
+           guard(R"SAIR(test "${x-}${y:?required}${x-}" = apa)SAIR"),
+           guard(R"SAIR(test "${x-}" = "${y-}")SAIR"),
+           guard(R"SAIR(test "${y+p}${y:+q}${x-}" = pqa)SAIR"),
+           "for y in b; do " + fixtures[6].source + "; done; " +
+               guard(R"SAIR(test "${x-}" = "$y")SAIR")}) {
+    // The last script changes a peer's binding and has an unresolved
+    // comparison outside the guard that supplied the original hint.
+    if (pair(source) == SHELL_DEP_OK || count)
+      return fail("round 16 unresolved peer domain", source);
+    for (const auto &item : cases)
+      if (!cleared(item))
+        return fail("round 16 partial publication", source);
+  }
+
   // A single unknown contribution separated from decoded literal slots
   // must retain the same inverse and equation relation as a quoted word.
   const std::string singles[] = {
