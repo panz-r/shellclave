@@ -1803,9 +1803,10 @@ shell_source_status_t shell_parse_draft(const char *source, size_t length,
   if (length > UINT32_MAX)
     return SHELL_SOURCE_TRUNCATED;
   SHELL_SOURCE_OPERATION_BEGIN(inline_storage, source, length);
-  shell_source_workspace_scope_t previous = shell_source_workspace_begin(
-      source, length, limits ? limits->workspace : NULL,
-      limits ? limits->workspace_size : 0);
+  shell_source_workspace_scope_t previous;
+  shell_source_workspace_begin(&previous, source, length,
+                               limits ? limits->workspace : NULL,
+                               limits ? limits->workspace_size : 0);
   shell_source_status_t status = shell_source_bytes_status(source, length);
   if (status != SHELL_SOURCE_COMPLETE)
     goto done;
@@ -1867,7 +1868,7 @@ done:
     for (uint32_t h = 0; h < out->header_count; h++)
       out->headers[h].complete = false;
   }
-  shell_source_workspace_end(previous);
+  shell_source_workspace_end(&previous);
   shell_source_operation_end();
   return status;
 }

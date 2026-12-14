@@ -2124,14 +2124,15 @@ static void source_conditional_resource_boundaries(void) {
   SHELL_SOURCE_INLINE_STORAGE(storage);
   SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
   unsigned char small[1];
-  shell_source_workspace_scope_t ws = shell_source_workspace_begin_retained(
-      source, length, small, sizeof small);
+  shell_source_workspace_scope_t ws;
+  shell_source_workspace_begin_retained(&ws, source, length, small,
+                                        sizeof small);
   size_t classified;
   shell_conditional_t result =
       shell_conditional_parse_prefix(source, length, 0, &classified);
   CHECK(shell_source_resource_error() == SHELL_ETRUNC);
   CHECK(result.frame == SHELL_CONDITIONAL_LIMIT);
-  shell_source_workspace_end(ws);
+  shell_source_workspace_end(&ws);
   shell_source_operation_end();
   CHECK(shell_source_operation_begin_owned(source, length));
   result = shell_conditional_parse_prefix(source, length, 0, &classified);
@@ -2330,8 +2331,9 @@ static void source_test_program_resource_cutoffs(void) {
       SHELL_SOURCE_INLINE_STORAGE(storage);
       SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
       unsigned char scratch[4096];
-      shell_source_workspace_scope_t ws = shell_source_workspace_begin_retained(
-          source, length, scratch, sizeof scratch);
+      shell_source_workspace_scope_t ws;
+      shell_source_workspace_begin_retained(&ws, source, length, scratch,
+                                            sizeof scratch);
       shell_conditional_t condition =
           shell_conditional_parse(source, length, 0);
       CHECK(condition.frame == SHELL_CONDITIONAL_COMPLETE);
@@ -2351,7 +2353,7 @@ static void source_test_program_resource_cutoffs(void) {
       }
       CHECK(program.active && program.count == condition.count &&
             program.root == condition.root);
-      shell_source_workspace_end(ws);
+      shell_source_workspace_end(&ws);
       shell_source_operation_end();
       if (finished)
         break;
@@ -2488,14 +2490,15 @@ static void source_arithmetic_resolver_scratch_failure(void) {
   SHELL_SOURCE_INLINE_STORAGE(storage);
   SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
   unsigned char small[1];
-  shell_source_workspace_scope_t ws = shell_source_workspace_begin_retained(
-      source, length, small, sizeof small);
+  shell_source_workspace_scope_t ws;
+  shell_source_workspace_begin_retained(&ws, source, length, small,
+                                        sizeof small);
   CHECK(!shell_expand_resolve(&request, &cache));
   CHECK(shell_source_scratch_exhausted() &&
         cache.error == SHELL_DEP_EWORKSPACE);
   CHECK(!cache.count && !shell_expand_lookup(&cache, request.word) &&
         !fixture.calls);
-  shell_source_workspace_end(ws);
+  shell_source_workspace_end(&ws);
   shell_source_operation_end();
   /* A new operation with sufficient scratch can classify the same literal. */
   CHECK(shell_expand_cache_init(arithmetic_resource_resolver, &fixture, source,
@@ -2530,8 +2533,9 @@ static void source_arithmetic_projection_allocation_failures(void) {
   for (size_t failure = 0; failure <= allocations; ++failure) {
     shell_source_operation_begin(word, length);
     unsigned char scratch[4096];
-    shell_source_workspace_scope_t ws = shell_source_workspace_begin_retained(
-        word, length, scratch, sizeof scratch);
+    shell_source_workspace_scope_t ws;
+    shell_source_workspace_begin_retained(&ws, word, length, scratch,
+                                          sizeof scratch);
     shellsplit_test_alloc_fail_at(failure);
     size_t mark = shell_source_scratch_mark();
     shell_arithmetic_scalar_result_t result =
@@ -2550,7 +2554,7 @@ static void source_arithmetic_projection_allocation_failures(void) {
             !result.unresolved);
     }
     CHECK(shell_source_scratch_mark() == mark);
-    shell_source_workspace_end(ws);
+    shell_source_workspace_end(&ws);
     shell_source_operation_end();
   }
 }
@@ -3573,8 +3577,9 @@ static void source_test_chart_resource_cutoffs(void) {
     SHELL_SOURCE_INLINE_STORAGE(storage);
     SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source - 1);
     unsigned char scratch[16384];
-    shell_source_workspace_scope_t ws = shell_source_workspace_begin_retained(
-        source, sizeof source - 1, scratch, sizeof scratch);
+    shell_source_workspace_scope_t ws;
+    shell_source_workspace_begin_retained(&ws, source, sizeof source - 1,
+                                          scratch, sizeof scratch);
     shell_test_value_t values[5];
     for (size_t i = 0; i < 5; ++i)
       CHECK(shell_test_prepare_value(source + offsets[i], 2, &values[i]));
@@ -3592,7 +3597,7 @@ static void source_test_chart_resource_cutoffs(void) {
       CHECK(shell_test_compile(values, 5, false, &program));
     }
     CHECK(program.active && program.uncertain);
-    shell_source_workspace_end(ws);
+    shell_source_workspace_end(&ws);
     shell_source_operation_end();
     if (finished)
       break;
@@ -3753,56 +3758,57 @@ static void source_foreign_workspace_lifetimes(void) {
   CHECK(keep);
   memcpy(keep, root, sizeof root);
   size_t mark = shell_source_scratch_mark();
-  shell_source_workspace_scope_t child =
-      shell_source_workspace_begin(keep, sizeof root - 1, NULL, 0);
+  shell_source_workspace_scope_t child;
+  shell_source_workspace_begin(&child, keep, sizeof root - 1, NULL, 0);
   char *temporary = shell_source_scratch_take(sizeof foreign);
   CHECK(temporary && temporary != keep);
   memcpy(temporary, foreign, sizeof foreign);
   CHECK(!memcmp(keep, root, sizeof root));
-  shell_source_workspace_end(child);
+  shell_source_workspace_end(&child);
   CHECK(shell_source_scratch_mark() == mark);
 
-  child = shell_source_workspace_begin_retained(foreign, sizeof foreign - 1,
-                                                external, sizeof external);
+  shell_source_workspace_begin_retained(&child, foreign, sizeof foreign - 1,
+                                        external, sizeof external);
   char *external_keep = shell_source_scratch_take(sizeof foreign);
   CHECK(external_keep);
   memcpy(external_keep, foreign, sizeof foreign);
   size_t external_mark = shell_source_scratch_mark();
-  shell_source_workspace_scope_t inner =
-      shell_source_workspace_begin(third, sizeof third - 1, NULL, 0);
+  shell_source_workspace_scope_t inner;
+  shell_source_workspace_begin(&inner, third, sizeof third - 1, NULL, 0);
   temporary = shell_source_scratch_take(sizeof third);
   CHECK(temporary && temporary != keep);
   memcpy(temporary, third, sizeof third);
   CHECK(!memcmp(keep, root, sizeof root));
-  shell_source_workspace_end(inner);
+  shell_source_workspace_end(&inner);
   CHECK(shell_source_scratch_mark() == external_mark);
-  inner = shell_source_workspace_begin_retained(third, sizeof third - 1,
-                                                external, sizeof external);
+  shell_source_workspace_begin_retained(&inner, third, sizeof third - 1,
+                                        external, sizeof external);
   temporary = shell_source_scratch_take(sizeof third);
   CHECK(temporary && temporary != external_keep);
   memcpy(temporary, third, sizeof third);
   CHECK(!memcmp(external_keep, foreign, sizeof foreign));
-  shell_source_workspace_end(inner);
+  shell_source_workspace_end(&inner);
   CHECK(shell_source_scratch_mark() == external_mark);
-  shell_source_workspace_end(child);
+  shell_source_workspace_end(&child);
   /* A reused external arena must also preserve the parent's tail index. */
   const char brackets[] = "a[1]";
   const char nested_brackets[] = "b[2]";
-  child = shell_source_workspace_begin_retained(brackets, sizeof brackets - 1,
-                                                external, sizeof external);
+  shell_source_workspace_begin_retained(&child, brackets, sizeof brackets - 1,
+                                        external, sizeof external);
   shell_source_array_boundary_t *fact =
       shell_source_array_boundary(brackets + 1);
   CHECK(fact && fact->key == (uintptr_t)(brackets + 1));
-  inner = shell_source_workspace_begin_retained(
-      nested_brackets, sizeof nested_brackets - 1, external, sizeof external);
+  shell_source_workspace_begin_retained(&inner, nested_brackets,
+                                        sizeof nested_brackets - 1, external,
+                                        sizeof external);
   shell_source_array_boundary_t *nested =
       shell_source_array_boundary(nested_brackets + 1);
   CHECK(nested && nested != fact);
   CHECK(nested->key == (uintptr_t)(nested_brackets + 1));
   CHECK(fact->key == (uintptr_t)(brackets + 1));
-  shell_source_workspace_end(inner);
+  shell_source_workspace_end(&inner);
   CHECK(shell_source_array_boundary(brackets + 1) == fact);
-  shell_source_workspace_end(child);
+  shell_source_workspace_end(&child);
   CHECK(shell_source_scratch_mark() == mark);
   CHECK(!memcmp(keep, root, sizeof root));
   CHECK(shell_source_resource_error() == SHELL_OK);
@@ -3871,6 +3877,42 @@ static void source_suspended_storage_lifetimes(void) {
   CHECK(shell_source_array_boundary(root + 1) == fact);
   CHECK(shell_source_scratch_mark() == mark);
   CHECK(!memcmp(source, text, sizeof text));
+  CHECK(shell_source_resource_error() == SHELL_OK);
+  shell_source_operation_end();
+}
+
+/* A foreign view owns its inline records while a contained view shares
+ * them. Neither may replace a live ancestor's backing. Check the records
+ * before restoring the scopes, not just after the restoration. */
+static void source_foreign_inline_fact_lifetimes(void) {
+  const char root[] = "a[1]", child[] = "b[2]", third[] = "c[3]";
+  shell_source_operation_begin(root, sizeof root - 1);
+  shell_source_array_boundary_t *fact = shell_source_array_boundary(root + 1);
+  CHECK(fact);
+  fact->after = (uintptr_t)(root + 4);
+  shell_source_workspace_scope_t outer, inner;
+  shell_source_workspace_begin(&outer, child, sizeof child - 1, NULL, 0);
+  shell_source_array_boundary_t *child_fact =
+      shell_source_array_boundary(child + 1);
+  CHECK(child_fact && child_fact != fact);
+  child_fact->after = (uintptr_t)(child + 4);
+  CHECK(fact->key == (uintptr_t)(root + 1));
+  CHECK(fact->after == (uintptr_t)(root + 4));
+  shell_source_workspace_begin(&inner, child + 1, sizeof child - 2, NULL, 0);
+  CHECK(shell_source_array_boundary(child + 1) == child_fact);
+  shell_source_workspace_end(&inner);
+  shell_source_workspace_begin(&inner, third, sizeof third - 1, NULL, 0);
+  shell_source_array_boundary_t *deep = shell_source_array_boundary(third + 1);
+  CHECK(deep && deep != fact && deep != child_fact);
+  CHECK(child_fact->key == (uintptr_t)(child + 1));
+  CHECK(child_fact->after == (uintptr_t)(child + 4));
+  CHECK(fact->key == (uintptr_t)(root + 1));
+  CHECK(fact->after == (uintptr_t)(root + 4));
+  shell_source_workspace_discard(&inner);
+  CHECK(shell_source_array_boundary(child + 1) == child_fact);
+  shell_source_workspace_end(&outer);
+  CHECK(shell_source_array_boundary(root + 1) == fact);
+  CHECK(fact->after == (uintptr_t)(root + 4));
   CHECK(shell_source_resource_error() == SHELL_OK);
   shell_source_operation_end();
 }
@@ -8484,12 +8526,12 @@ static void source_indexed_boundary_work(void) {
   CHECK(shell_source_skip_array_subscript(parent, sizeof(parent) - 1, 0,
                                           &boundary) &&
         boundary == 4);
-  shell_source_workspace_scope_t nested =
-      shell_source_workspace_begin(child, sizeof(child) - 1, NULL, 0);
+  shell_source_workspace_scope_t nested;
+  shell_source_workspace_begin(&nested, child, sizeof(child) - 1, NULL, 0);
   CHECK(shell_source_skip_array_subscript(child, sizeof(child) - 1, 0,
                                           &boundary) &&
         boundary == 11);
-  shell_source_workspace_end(nested);
+  shell_source_workspace_end(&nested);
   CHECK(shell_source_skip_array_subscript(parent, sizeof(parent) - 1, 1,
                                           &boundary) &&
         boundary == 3);
@@ -8515,8 +8557,8 @@ static void source_indexed_boundary_work(void) {
       void *storage = malloc(size);
       CHECK(storage);
       shell_source_operation_begin(source, length);
-      shell_source_workspace_scope_t previous =
-          shell_source_workspace_begin(source, length, storage, size);
+      shell_source_workspace_scope_t previous;
+      shell_source_workspace_begin(&previous, source, length, storage, size);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
       shellsplit_test_source_scan_reset();
 #endif
@@ -8541,7 +8583,7 @@ static void source_indexed_boundary_work(void) {
                 c, count, work);
       CHECK(work <= length * 100);
 #endif
-      shell_source_workspace_end(previous);
+      shell_source_workspace_end(&previous);
       shell_source_operation_end();
       free(storage);
       free(source);
@@ -8605,8 +8647,9 @@ static void source_indexed_boundary_work(void) {
     /* Unfinished facts are endpoint-qualified and reusable too. */
     memset(source, '[', count);
     shell_source_operation_begin(source, count);
-    shell_source_workspace_scope_t previous = shell_source_workspace_begin(
-        source, count, lexical.workspace, lexical.workspace_size);
+    shell_source_workspace_scope_t previous;
+    shell_source_workspace_begin(&previous, source, count, lexical.workspace,
+                                 lexical.workspace_size);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
     shellsplit_test_source_scan_reset();
 #endif
@@ -8618,21 +8661,21 @@ static void source_indexed_boundary_work(void) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
     CHECK(shellsplit_test_source_scan_work() <= count * 4);
 #endif
-    shell_source_workspace_end(previous);
+    shell_source_workspace_end(&previous);
     shell_source_operation_end();
     /* A successful larger-end match must not be reused as a complete match
      * inside a shorter immutable view. */
     memset(source, '[', count);
     memset(source + count, ']', count);
     shell_source_operation_begin(source, count * 2);
-    previous = shell_source_workspace_begin(
-        source, count * 2, lexical.workspace, lexical.workspace_size);
+    shell_source_workspace_begin(&previous, source, count * 2,
+                                 lexical.workspace, lexical.workspace_size);
     size_t after;
     CHECK(!shell_source_skip_array_subscript(source, count, 0, &after));
     CHECK(shell_source_skip_array_subscript(source, count * 2, 0, &after) &&
           after == count * 2);
     CHECK(!shell_source_skip_array_subscript(source, count, 0, &after));
-    shell_source_workspace_end(previous);
+    shell_source_workspace_end(&previous);
     shell_source_operation_end();
     if (count == 1024) {
       memcpy(source, "a[", 2);
@@ -9361,8 +9404,9 @@ static void source_literal_queue_capacity(void) {
       storage[0] = 0xA7;
       storage[capacity + 1] = 0xDA;
       shell_source_operation_begin(word, length);
-      shell_source_workspace_scope_t previous =
-          shell_source_workspace_begin(word, length, storage + 1, capacity);
+      shell_source_workspace_scope_t previous;
+      shell_source_workspace_begin(&previous, word, length, storage + 1,
+                                   capacity);
       size_t position = 0;
       shell_source_pending_heredoc_t pending;
       shell_source_heredoc_delimiter_t delimiter;
@@ -9378,7 +9422,7 @@ static void source_literal_queue_capacity(void) {
         CHECK(prepared && position == length && delimiter.length == length);
         CHECK(!memcmp(delimiter.bytes, word, length) && !delimiter.quoted);
       }
-      shell_source_workspace_end(previous);
+      shell_source_workspace_end(&previous);
       shell_source_operation_end();
       CHECK(storage[0] == 0xA7 && storage[capacity + 1] == 0xDA);
       free(storage);
@@ -9525,8 +9569,8 @@ static void source_delimiter_fragments(void) {
     CHECK(scratch);
     shell_source_operation_begin(word, length);
     /* Deliberately unaligned; the public capacity query permits this. */
-    shell_source_workspace_scope_t previous =
-        shell_source_workspace_begin(word, length, scratch + 1, size);
+    shell_source_workspace_scope_t previous;
+    shell_source_workspace_begin(&previous, word, length, scratch + 1, size);
     shell_source_pending_heredoc_t pending;
     shell_source_heredoc_delimiter_t delimiter;
     size_t position = 0;
@@ -9543,7 +9587,7 @@ static void source_delimiter_fragments(void) {
     CHECK(delimiter.quoted == cases[c].quoted);
     CHECK(shell_source_heredoc_delimiter_is_quoted(&pending) ==
           cases[c].quoted);
-    shell_source_workspace_end(previous);
+    shell_source_workspace_end(&previous);
     shell_source_operation_end();
     free(scratch);
 
@@ -10893,19 +10937,20 @@ static void source_parenthesis_clipped_view_replay(void) {
     for (size_t end = 1; end <= length; ++end) {
       size_t expected = 0;
       shell_source_operation_begin(source, length);
-      shell_source_workspace_scope_t scope =
-          shell_source_workspace_begin_retained(source, length, arena, size);
+      shell_source_workspace_scope_t scope;
+      shell_source_workspace_begin_retained(&scope, source, length, arena,
+                                            size);
       bool complete =
           shell_source_find_balanced_parentheses(source, end, 0, &expected);
       CHECK(!shell_source_scratch_exhausted() &&
             !shell_source_work_exhausted() &&
             !shell_source_structural_exhausted());
-      shell_source_workspace_end(scope);
+      shell_source_workspace_end(&scope);
       shell_source_operation_end();
       for (unsigned longer = 0; longer < 2; ++longer) {
         shell_source_operation_begin(source, length);
-        scope =
-            shell_source_workspace_begin_retained(source, length, arena, size);
+        shell_source_workspace_begin_retained(&scope, source, length, arena,
+                                              size);
         size_t ignored = 0, after = 0;
         (void)shell_source_find_balanced_parentheses(
             source, longer ? length : 1, 0, &ignored);
@@ -10915,7 +10960,7 @@ static void source_parenthesis_clipped_view_replay(void) {
         CHECK(!shell_source_scratch_exhausted() &&
               !shell_source_work_exhausted() &&
               !shell_source_structural_exhausted());
-        shell_source_workspace_end(scope);
+        shell_source_workspace_end(&scope);
         shell_source_operation_end();
       }
     }
@@ -10981,6 +11026,7 @@ static int run_source(int argc, char **argv) {
   source_lexical_classification_cutoffs();
   source_foreign_workspace_lifetimes();
   source_suspended_storage_lifetimes();
+  source_foreign_inline_fact_lifetimes();
   source_pattern_classification_cutoffs();
   source_case_resource_boundaries();
   source_retained_feature_resource_cutoffs();

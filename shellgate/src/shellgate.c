@@ -2722,9 +2722,10 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
      * evaluation without anomaly scoring keeps it off the stack. */
     SHELL_SOURCE_INLINE_STORAGE(inline_storage);
     SHELL_SOURCE_OPERATION_BEGIN(inline_storage, cmd, cmd_len);
-    shell_source_workspace_scope_t previous_source =
-        shell_source_workspace_begin(cmd, cmd_len, stage_limits.workspace,
-                                     stage_limits.workspace_size);
+    shell_source_workspace_scope_t previous_source;
+    shell_source_workspace_begin(&previous_source, cmd, cmd_len,
+                                 stage_limits.workspace,
+                                 stage_limits.workspace_size);
     shell_process_status_t command_status;
     if (has_ir) {
       command_status = shell_build_anomaly_netseqs_from_ir(
@@ -2740,7 +2741,7 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
                                    &stages, NULL, &raw, &typed, &anomaly_count);
     }
     shell_anomaly_stages_free(&stages);
-    shell_source_workspace_end(previous_source);
+    shell_source_workspace_end(&previous_source);
     shell_source_operation_end();
     if (!type_seq) {
       type_count = anomaly_count;

@@ -1731,8 +1731,8 @@ static bool literal_delimiter_equals(const char *word, const char *expected,
   void *workspace = malloc(size);
   CHECK(workspace);
   shell_source_operation_begin(word, length);
-  shell_source_workspace_scope_t previous =
-      shell_source_workspace_begin(word, length, workspace, size);
+  shell_source_workspace_scope_t previous;
+  shell_source_workspace_begin(&previous, word, length, workspace, size);
   shell_source_pending_heredoc_t pending;
   shell_source_heredoc_delimiter_t delimiter;
   bool ok =
@@ -1744,7 +1744,7 @@ static bool literal_delimiter_equals(const char *word, const char *expected,
       !memcmp(delimiter.bytes, expected, delimiter.length) &&
       delimiter.quoted == quoted &&
       shell_source_heredoc_delimiter_is_quoted(&pending) == quoted;
-  shell_source_workspace_end(previous);
+  shell_source_workspace_end(&previous);
   shell_source_operation_end();
   free(workspace);
   if (!ok)
@@ -1759,13 +1759,13 @@ static bool literal_delimiter_rejected(const char *word) {
   void *workspace = malloc(size);
   CHECK(workspace);
   shell_source_operation_begin(word, length);
-  shell_source_workspace_scope_t previous =
-      shell_source_workspace_begin(word, length, workspace, size);
+  shell_source_workspace_scope_t previous;
+  shell_source_workspace_begin(&previous, word, length, workspace, size);
   shell_source_pending_heredoc_t pending;
   bool ok =
       shell_source_probe_heredoc_delimiter(word, length, &position, &pending) ==
       SHELL_HEREDOC_WORD_INVALID;
-  shell_source_workspace_end(previous);
+  shell_source_workspace_end(&previous);
   shell_source_operation_end();
   free(workspace);
   CHECK(ok);
@@ -10208,8 +10208,9 @@ static bool heredoc_decode_fill_exhaustion(void) {
   for (unsigned enough = 0; enough < 2; ++enough) {
     memset(workspace, 0xcc, 3 * length + 100);
     shell_source_operation_begin(source, length);
-    shell_source_workspace_scope_t previous = shell_source_workspace_begin(
-        source, length, workspace, 3 * length + 100);
+    shell_source_workspace_scope_t previous;
+    shell_source_workspace_begin(&previous, source, length, workspace,
+                                 3 * length + 100);
     shell_source_work_limit(enough ? 2000000 : 133038);
     shell_source_heredoc_delimiter_t delimiter = {0};
     bool ok = shell_source_prepare_heredoc(&pending, &delimiter);
@@ -10218,7 +10219,7 @@ static bool heredoc_decode_fill_exhaustion(void) {
     if (ok && enough)
       valid = valid && !delimiter.quoted && delimiter.length == length - 2 &&
               !memcmp(source, delimiter.bytes, length - 2);
-    shell_source_workspace_end(previous);
+    shell_source_workspace_end(&previous);
     shell_source_operation_end();
   }
   free(workspace);

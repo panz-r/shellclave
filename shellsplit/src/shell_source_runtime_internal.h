@@ -106,6 +106,7 @@ typedef struct {
   bool bytes_prechecked, owns_default_index;
   shell_source_index_t *index;
   struct shell_source_local_storage *local;
+  shell_source_array_boundary_t *inline_arrays;
   void *workspace;
   uintptr_t workspace_begin, workspace_end;
   size_t workspace_size, scratch_used;
@@ -238,24 +239,29 @@ typedef struct {
   uintptr_t begin, end;
   shell_source_array_index_t arrays;
   bool share_arrays;
+  shell_source_array_boundary_t *previous_inline_arrays;
   shell_source_array_boundary_t inline_arrays[SHELL_SOURCE_INLINE_ARRAYS];
 } shell_source_workspace_scope_t;
-shell_source_workspace_scope_t
-shell_source_workspace_begin(const char *source, size_t length, void *buffer,
-                             size_t size) SHELL_NONNULL(1);
+/* The scope is caller-owned storage, not a copyable token: a foreign view
+ * may use its inline array facts until the matching end/discard. */
+void shell_source_workspace_begin(shell_source_workspace_scope_t *previous,
+                                  const char *source, size_t length,
+                                  void *buffer, size_t size)
+    SHELL_NONNULL(1, 2);
 /* Bind caller storage even below the temporary inline-scratch threshold.
  * buffer is required, including for zero capacity; exhaustion never falls
  * back to operation-local storage. Retained consumers preserve its lifetime. */
-shell_source_workspace_scope_t
-shell_source_workspace_begin_retained(const char *source, size_t length,
-                                      void *buffer, size_t size)
-    SHELL_NONNULL(1, 3);
-void shell_source_workspace_end(shell_source_workspace_scope_t previous);
+void shell_source_workspace_begin_retained(
+    shell_source_workspace_scope_t *previous, const char *source, size_t length,
+    void *buffer, size_t size) SHELL_NONNULL(1, 2, 4);
+void shell_source_workspace_end(const shell_source_workspace_scope_t *previous)
+    SHELL_NONNULL(1);
 /* Discard a separately replaced arena after a failed allocation attempt.
  * No result or scratch pointer from the discarded scope may survive. Restore
  * its parent's scratch status; work and structural exhaustion stay sticky.
  * Allocating adapters may use this to retry with more storage. */
-void shell_source_workspace_discard(shell_source_workspace_scope_t previous);
+void shell_source_workspace_discard(
+    const shell_source_workspace_scope_t *previous) SHELL_NONNULL(1);
 size_t shell_source_scratch_mark(void);
 void *shell_source_scratch_take(size_t size);
 /* Reserve an aligned array within an active source operation. element_size
@@ -355,7 +361,9 @@ void shell_source_heredoc_index_put(const char *input, size_t length,
     SHELL_NONNULL(1, 4);
 /* opening identifies a known opening bracket in this workspace's immutable
  * source view. NULL reports unavailable bookkeeping scratch, not a syntax
- * error. Returned storage lasts through the operation and is not evicted. */
+ * error. Returned storage lasts through its owning workspace scope (or the
+ * operation for the root view), remains live during nested views and
+ * suspensions, and is not evicted. */
 shell_source_array_boundary_t *shell_source_array_boundary(const char *opening)
     SHELL_NONNULL(1);
 /* Admission reuse is an operation fact. Only an admitted exact root grants
@@ -376,12 +384,13 @@ typedef struct {
   shell_source_workspace_scope_t workspace;
   bool persistent;
 } shell_source_iterator_scope_t;
-shell_source_iterator_scope_t
-shell_source_iterator_begin(const char *source, size_t length, void **workspace,
-                            size_t *workspace_size, bool initialize)
-    SHELL_NONNULL(1, 3, 4);
-void shell_source_iterator_end(shell_source_iterator_scope_t previous,
-                               void *workspace, size_t workspace_size);
+void shell_source_iterator_begin(shell_source_iterator_scope_t *previous,
+                                 const char *source, size_t length,
+                                 void **workspace, size_t *workspace_size,
+                                 bool initialize) SHELL_NONNULL(1, 2, 4, 5);
+void shell_source_iterator_end(const shell_source_iterator_scope_t *previous,
+                               void *workspace, size_t workspace_size)
+    SHELL_NONNULL(1);
 #ifdef __cplusplus
 }
 #endif

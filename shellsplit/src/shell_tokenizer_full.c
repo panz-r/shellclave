@@ -54,14 +54,14 @@ bool shell_tokenizer_init(shell_tokenizer_state_t *state, const char *input,
   }
   if (!input && input_length != 0)
     return false;
-  shell_source_iterator_scope_t previous =
-      shell_source_iterator_begin(state->input, input_length, &state->workspace,
-                                  &state->workspace_size, true);
+  shell_source_iterator_scope_t previous;
+  shell_source_iterator_begin(&previous, state->input, input_length,
+                              &state->workspace, &state->workspace_size, true);
   bool valid = shell_source_bytes_valid(state->input, input_length) &&
                !shell_source_work_exhausted() &&
                !shell_source_scratch_exhausted() &&
                !shell_source_structural_exhausted();
-  shell_source_iterator_end(previous, state->workspace, state->workspace_size);
+  shell_source_iterator_end(&previous, state->workspace, state->workspace_size);
   if (valid)
     state->length = input_length;
   return valid;
@@ -2667,9 +2667,9 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
 
 static bool shell_tokenizer_next_impl(shell_tokenizer_state_t *state,
                                       shell_token_t *token, bool frame_cases) {
-  shell_source_iterator_scope_t previous = shell_source_iterator_begin(
-      state->input, state->length, &state->workspace, &state->workspace_size,
-      false);
+  shell_source_iterator_scope_t previous;
+  shell_source_iterator_begin(&previous, state->input, state->length,
+                              &state->workspace, &state->workspace_size, false);
   int case_depth_before = state->case_depth;
   bool found = !shell_source_work_exhausted() &&
                shell_tokenizer_next_body(state, token, frame_cases);
@@ -2695,7 +2695,7 @@ static bool shell_tokenizer_next_impl(shell_tokenizer_state_t *state,
     token->type = SHELL_TOKEN_END;
     found = false;
   }
-  shell_source_iterator_end(previous, state->workspace, state->workspace_size);
+  shell_source_iterator_end(&previous, state->workspace, state->workspace_size);
   return found;
 }
 

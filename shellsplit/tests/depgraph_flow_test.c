@@ -1580,8 +1580,9 @@ static void check_for_event_capacity(void) {
     length += 5;
 
     shell_source_operation_begin(source, length);
-    shell_source_workspace_scope_t workspace =
-        shell_source_workspace_begin(source, length, scratch, sizeof(scratch));
+    shell_source_workspace_scope_t workspace;
+    shell_source_workspace_begin(&workspace, source, length, scratch,
+                                 sizeof(scratch));
     shell_loop_span_t span;
     size_t count;
     shell_error_t parsed =
@@ -1602,7 +1603,7 @@ static void check_for_event_capacity(void) {
         CHECK(plan.binding_count == 0 && plan.event_count == 0);
       }
     }
-    shell_source_workspace_end(workspace);
+    shell_source_workspace_end(&workspace);
     shell_source_operation_end();
 
     shell_parse_result_t fast;
@@ -1650,8 +1651,9 @@ static void check_for_iteration_arguments(void) {
                                       "/tmp/divrr_fixed.log"};
   unsigned char scratch[16384];
   shell_source_operation_begin(source, sizeof(source) - 1);
-  shell_source_workspace_scope_t workspace = shell_source_workspace_begin(
-      source, sizeof(source) - 1, scratch, sizeof(scratch));
+  shell_source_workspace_scope_t workspace;
+  shell_source_workspace_begin(&workspace, source, sizeof(source) - 1, scratch,
+                               sizeof(scratch));
   shell_loop_span_t span;
   shell_dep_for_plan_t plan;
   size_t count;
@@ -1711,7 +1713,7 @@ static void check_for_iteration_arguments(void) {
       CHECK(shell_source_scratch_mark() == mark);
     }
   }
-  shell_source_workspace_end(workspace);
+  shell_source_workspace_end(&workspace);
   shell_source_operation_end();
 }
 
@@ -2231,8 +2233,9 @@ static void check_for_argument_boundaries(void) {
     const char *source = cases[i].source;
     size_t length = strlen(source);
     shell_source_operation_begin(source, length);
-    shell_source_workspace_scope_t workspace =
-        shell_source_workspace_begin(source, length, scratch, sizeof(scratch));
+    shell_source_workspace_scope_t workspace;
+    shell_source_workspace_begin(&workspace, source, length, scratch,
+                                 sizeof(scratch));
     shell_loop_span_t span;
     size_t count;
     shell_error_t parsed =
@@ -2268,7 +2271,7 @@ static void check_for_argument_boundaries(void) {
         }
       }
     }
-    shell_source_workspace_end(workspace);
+    shell_source_workspace_end(&workspace);
     shell_source_operation_end();
   }
 }
@@ -2287,8 +2290,9 @@ static void check_for_binding_reuse_work(void) {
   memcpy(source + end, body, sizeof(body));
   end += sizeof(body) - 1;
   shell_source_operation_begin(source, end);
-  shell_source_workspace_scope_t workspace =
-      shell_source_workspace_begin(source, end, scratch, sizeof(scratch));
+  shell_source_workspace_scope_t workspace;
+  shell_source_workspace_begin(&workspace, source, end, scratch,
+                               sizeof(scratch));
   shell_loop_span_t span;
   size_t count;
   shell_dep_for_plan_t plan;
@@ -2303,7 +2307,7 @@ static void check_for_binding_reuse_work(void) {
           SHELL_DEP_OK);
     CHECK(!shell_source_work_exhausted());
   }
-  shell_source_workspace_end(workspace);
+  shell_source_workspace_end(&workspace);
   shell_source_operation_end();
 }
 

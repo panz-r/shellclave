@@ -2852,10 +2852,10 @@ static SHELL_NONNULL(1, 6) shell_process_status_t build_loop_anomaly_sequences(
     graph_limits.workspace = malloc(graph_limits.workspace_size);
     if (!graph_limits.workspace)
       return SHELL_PROCESS_ENOMEM;
-    shell_source_workspace_scope_t scope =
-        shell_source_workspace_begin_retained(
-            source, length,
-            (unsigned char *)graph_limits.workspace + graph_size, source_size);
+    shell_source_workspace_scope_t scope;
+    shell_source_workspace_begin_retained(
+        &scope, source, length,
+        (unsigned char *)graph_limits.workspace + graph_size, source_size);
     error = entry_mode
                 ? shell_dep_graph_parse_entry_ir(source, length, NULL,
                                                  &graph_limits, entry,
@@ -2869,10 +2869,10 @@ static SHELL_NONNULL(1, 6) shell_process_status_t build_loop_anomaly_sequences(
                  !shell_source_work_exhausted() &&
                  !shell_source_structural_exhausted();
     if (!retry) {
-      shell_source_workspace_end(scope);
+      shell_source_workspace_end(&scope);
       break;
     }
-    shell_source_workspace_discard(scope);
+    shell_source_workspace_discard(&scope);
     free(graph_limits.workspace);
     source_size *= 2;
   }
