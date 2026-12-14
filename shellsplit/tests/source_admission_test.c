@@ -1925,6 +1925,67 @@ static void case_graph_dispatch(void) {
   CHECK(source_graph.nodes[0].group.case_join_imprecise);
 }
 
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* A failing charge must stop a scanner, not merely change the final status
+ * after traversing the entire remaining input. Exercise long spans directly
+ * so a preceding admission scan cannot mask the late cutoff. */
+static void source_raw_token_cutoffs(void) {
+  char source[4096];
+  static const char *const prefixes[] = {"#", "echo '", "echo \"", "echo ",
+                                         "echo "};
+  for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); ++i) {
+    size_t length = sizeof(source), prefix = strlen(prefixes[i]);
+    memset(source, i == 4 ? '9' : 'x', length);
+    memcpy(source, prefixes[i], prefix);
+    if (i == 1 || i == 2)
+      source[length - 1] = prefixes[i][prefix - 1];
+    shell_tokenizer_state_t lexer;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&lexer, source, length, NULL));
+    if (i != 0)
+      CHECK(shell_tokenizer_next(&lexer, &token));
+    shell_source_operation_begin(source, length);
+    shell_source_work_limit(4);
+    shellsplit_test_source_scan_reset();
+    CHECK(!shell_tokenizer_next(&lexer, &token));
+    CHECK(shell_source_work_exhausted());
+    CHECK(shellsplit_test_source_scan_work() <= 8);
+    CHECK(token.type == SHELL_TOKEN_END && token.start == NULL &&
+          token.length == 0 && lexer.position == length && lexer.heredoc_error);
+    shell_source_operation_end();
+    CHECK(shell_tokenizer_init(&lexer, source, length, NULL));
+    if (i != 0) {
+      CHECK(shell_tokenizer_next(&lexer, &token));
+      CHECK(shell_tokenizer_next(&lexer, &token));
+      CHECK(token.position == 5 && token.length == length - 5);
+    }
+    CHECK(!shell_tokenizer_next(&lexer, &token));
+    CHECK(!lexer.heredoc_error);
+  }
+
+  /* COPROC establishes a pending command at the compound body's offset.
+   * Checking that role must stop at a failed charge without traversing the
+   * entire gap, and must not report a match from an incomplete lookahead. */
+  memset(source, ' ', sizeof(source));
+  memcpy(source, "coproc ", 7);
+  const char body[] = "{ :; }";
+  memcpy(source + sizeof(source) - (sizeof(body) - 1), body, sizeof(body) - 1);
+  shell_tokenizer_state_t lexer;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&lexer, source, sizeof(source), NULL));
+  CHECK(shell_tokenizer_next(&lexer, &token));
+  CHECK(shell_tokenizer_pending_command(&lexer));
+  shell_source_operation_begin(source, sizeof(source));
+  shell_source_work_limit(4);
+  shellsplit_test_source_scan_reset();
+  CHECK(!shell_tokenizer_pending_command(&lexer));
+  CHECK(shell_source_work_exhausted());
+  CHECK(shellsplit_test_source_scan_work() <= 5);
+  shell_source_operation_end();
+  CHECK(shell_tokenizer_pending_command(&lexer));
+}
+#endif
+
 static void case_work_limit(void) {
   const char trivia[] = " \\\n# comment before a case arm\nx) :;;";
   shell_source_case_arm_t arm;
@@ -11398,6 +11459,9 @@ static int run_source(int argc, char **argv) {
   limits = fixture.limits;
   case_graph_dispatch();
   case_work_limit();
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  source_raw_token_cutoffs();
+#endif
   source_prevalidated_resource_boundaries();
   source_conditional_resource_boundaries();
   source_redirect_resource_cutoffs();

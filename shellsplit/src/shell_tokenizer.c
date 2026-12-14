@@ -1262,6 +1262,8 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
           if (!shell_source_space((unsigned char)p[first]))
             break;
           SHELL_SOURCE_WORD_SCAN(1);
+          if (shell_source_work_exhausted())
+            return;
           first++;
         }
         if (!has_array && first < content_end &&
@@ -3187,6 +3189,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
       while (operand < cmd_len &&
              shell_source_space((unsigned char)cmd[operand])) {
         SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted())
+          return SHELL_ETRUNC;
         operand++;
       }
       size_t after = operand;

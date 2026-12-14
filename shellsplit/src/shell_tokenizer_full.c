@@ -494,12 +494,14 @@ static unsigned word_region_metadata_one(
     const char *input, size_t start, size_t end, bool inherited_double,
     bool parameter_word, bool heredoc, unsigned depth, unsigned requested,
     bool array_body, shell_source_array_elements_t elements, size_t previous) {
-  if (start >= end)
+  if (start >= end || shell_source_resource_error() != SHELL_OK)
     return 0;
   /* An array body has no backslash to find: its request is reduced by the
    * driver, which also owns the walk's stopping condition. */
   if (!array_body && !shell_source_find_byte(input + start, '\\', end - start))
     requested &= ~WORD_REGION_ESCAPED;
+  if (shell_source_work_exhausted())
+    return 0;
   unsigned flags = 0;
   if (array_body) {
     /* The element walker distinguishes an index's literal '#' from a
@@ -531,7 +533,7 @@ static unsigned word_region_metadata_one(
         pos++;
       }
     }
-    if (!have_element)
+    if (!have_element || shell_source_work_exhausted())
       return flags;
     flags |=
         word_region_metadata(body, element.start, element.end, false, false,
@@ -1953,6 +1955,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
     uint32_t descriptor = 0;
     shell_source_io_number_t io_number = shell_source_parse_io_number(
         state->input, state->position, state->length, &check_pos, &descriptor);
+    if (shell_source_work_exhausted())
+      return false;
     if (io_number == SHELL_SOURCE_IO_NUMBER_OVERFLOW)
       goto ordinary_word;
     if (check_pos < state->length) {
@@ -2160,7 +2164,7 @@ static bool case_arm_defers_document(const shell_tokenizer_state_t *state) {
   if (!state->pending_heredoc_count)
     return false;
   size_t start = next_raw_position(state);
-  return start < state->length &&
+  return !shell_source_work_exhausted() && start < state->length &&
          (state->input[start] == '\n' || state->input[start] == '#' ||
           (state->input[start] == '\\' && start + 1 < state->length &&
            state->input[start + 1] == '\n'));
@@ -2172,7 +2176,7 @@ static bool case_arm_defers_document(const shell_tokenizer_state_t *state) {
  * at LF, not exposed as case pattern source. */
 static bool lexical_case_data(shell_tokenizer_state_t *state) {
   if (state->lexical_case_phase == LEXICAL_CASE_ARM) {
-    if (case_arm_defers_document(state))
+    if (case_arm_defers_document(state) || shell_source_work_exhausted())
       return false;
     size_t start = shell_source_skip_inline_continuations(
         state->input, state->length, state->position);
