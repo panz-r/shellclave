@@ -21276,6 +21276,32 @@ TEST(validation_accepts_nested_group_process_redirects) {
   pass_count++;
 }
 
+TEST(validation_rejects_missing_lowered_transfer_operand) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {
+      "for x in a; do break 1; done",
+      "for x in a; do continue 1; done",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_nth_cmd(&graph, 0);
+    ASSERT(owner >= 0 && graph.nodes[owner].execution_ordinal &&
+           graph.nodes[owner].cmd.token_count == 2);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    const char *operand = cmd->tokens[1];
+    uint32_t length = cmd->token_lens[1];
+    cmd->tokens[1] = NULL;
+    cmd->token_lens[1] = 0;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    cmd->tokens[1] = operand;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    cmd->token_lens[1] = length;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(validation_preserves_ambient_source_work) {
   shell_dep_graph_t graph;
   ASSERT(parse("for x in /a; do cat $x; done", &graph) == SHELL_DEP_OK);
@@ -22344,6 +22370,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_impossible_timed_test_route);
   RUN(validation_rejects_missing_nested_containment);
   RUN(validation_accepts_nested_group_process_redirects);
+  RUN(validation_rejects_missing_lowered_transfer_operand);
   RUN(validation_preserves_ambient_source_work);
   RUN(file_identity_preserves_ambient_source_work);
   RUN(validation_rejects_nonadjacent_pipe_list_escape);
