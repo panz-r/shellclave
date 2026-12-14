@@ -21271,8 +21271,30 @@ static SHELL_NONNULL(1, 3) bool dep_pattern_anchor_disjoint(
   return false;
 }
 
-/* A bounded, star-free pattern cannot match a longer proved ASCII run.
- * Neither proof requires a complete character census of the selector. */
+/* A bounded sample can establish a character-count lower bound even
+ * when a non-ASCII byte interrupts both anchored ASCII runs. Count each
+ * ASCII byte and each maximal non-ASCII run, just as the conservative
+ * malformed-input census does. Do not assume UTF-8 validity here. */
+static SHELL_NONNULL(1) size_t
+    dep_pattern_sample_lower(const char *value, size_t length, size_t needed,
+                             bool reverse) {
+  size_t extent = needed * 4u;
+  if (extent > length)
+    extent = length;
+  size_t lower = 0;
+  bool nonascii_run = false;
+  for (size_t j = 0; j < extent && lower < needed; ++j) {
+    if (!shell_source_work_charge(1))
+      return 0;
+    bool nonascii = (unsigned char)value[reverse ? length - j - 1u : j] >= 128;
+    lower += !nonascii || !nonascii_run;
+    nonascii_run = nonascii;
+  }
+  return lower;
+}
+
+/* A bounded, star-free pattern cannot match a longer proved character
+ * count. Neither proof requires a complete census of the selector. */
 static SHELL_NONNULL(1, 3) bool dep_case_pattern_width_disjoint(
     const shell_scalar_pattern_atom_t *atoms, size_t count, const char *value,
     size_t length) {
@@ -21285,7 +21307,9 @@ static SHELL_NONNULL(1, 3) bool dep_case_pattern_width_disjoint(
     return true;
   return required == count && length > count &&
          (dep_for_ascii_edge(value, length, count + 1, true) ||
-          dep_for_ascii_edge(value, length, count + 1, false));
+          dep_for_ascii_edge(value, length, count + 1, false) ||
+          dep_pattern_sample_lower(value, length, count + 1u, false) > count ||
+          dep_pattern_sample_lower(value, length, count + 1u, true) > count);
 }
 
 /* A whole-value case match must satisfy both anchored runs. A mismatch
@@ -21378,6 +21402,16 @@ static SHELL_NONNULL(1, 3) bool dep_pattern_bounded_full_match(
   }
   b.lower = b.prefix > length - b.suffix ? length : b.prefix + b.suffix;
   b.lower += b.lower < length;
+  if (b.lower < count) {
+    size_t lower = dep_pattern_sample_lower(value, length, count, false);
+    if (lower > b.lower)
+      b.lower = lower;
+    if (b.lower < count) {
+      lower = dep_pattern_sample_lower(value, length, count, true);
+      if (lower > b.lower)
+        b.lower = lower;
+    }
+  }
   return dep_pattern_full_match_proved(atoms, count, value, length, &b);
 }
 
