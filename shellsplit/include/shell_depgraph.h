@@ -1804,8 +1804,11 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * may concatenate literal runs and double-quoted literal fragments. Trim
  * and replacement operands may also concatenate single-quoted fragments:
  * wildcard and slash bytes in protected matching patterns, and explicitly
- * quoted replacement ampersands, are data, not matching operators. Mixed
- * matching patterns must be wholly literal (no unprotected wildcards).
+ * quoted replacement ampersands, are data, not matching operators. Literal
+ * operand fragments may also use bounded nonempty ANSI-C quotes with
+ * locale-invariant bytes. NUL, internal quote-marker bytes, locale-dependent
+ * escapes and physical continuations inside those fragments are excluded.
+ * Mixed matching patterns must be wholly literal (no unprotected wildcards).
  * Quoted empty replacement patterns follow the existing empty-pattern rules.
  * An unprotected anchor exposed by leading empty quotes, a continuation
  * inside a single-quoted operand, and context-dependent single quotes in

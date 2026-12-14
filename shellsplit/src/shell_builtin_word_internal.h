@@ -215,6 +215,45 @@ static inline SHELL_NONNULL(1) bool shell_scalar_literal_selection_operand(
  * The caller supplies storage for changed operands and retains it as long
  * as the decoded bytes are needed. */
 #define SHELL_SCALAR_OPERAND_BYTES 256u
+/* An ANSI-C operand fragment is a protected literal, not a nested scalar
+ * evaluation. Reject NUL (which can change the expansion's source extent),
+ * locale-dependent escapes, and internal shell quote-marker bytes. */
+typedef struct {
+  char *storage;
+  size_t used;
+} shell_scalar_ansi_operand_t;
+
+static inline SHELL_NONNULL(2) bool shell_scalar_ansi_operand_byte(
+    unsigned char byte, void *context) {
+  shell_scalar_ansi_operand_t *out = context;
+  if (!byte || byte == 1 || byte == 127 ||
+      out->used == SHELL_SCALAR_OPERAND_BYTES || !shell_source_work_charge(1))
+    return false;
+  out->storage[out->used++] = (char)byte;
+  return true;
+}
+
+static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_ansi_operand(
+    const char *text, size_t length, size_t *at,
+    char storage[SHELL_SCALAR_OPERAND_BYTES], size_t *used) {
+  size_t begin = *at;
+  shell_scalar_ansi_operand_t out = {storage, 0};
+  shell_source_ansi_facts_t facts;
+  if (!shell_source_decode_ansi_c_quote_policy(
+          text, length, at, shell_scalar_ansi_operand_byte, &out,
+          SHELL_SOURCE_ANSI_BYTES, true, &facts) ||
+      facts.has_nul || facts.locale_dependent || !out.used ||
+      *at - begin > SHELL_SCALAR_OPERAND_BYTES ||
+      !shell_source_work_charge(*at - begin))
+    return false;
+  /* Do not project physical continuations inside ANSI-C quotes. Their
+   * meaning differs from ordinary logical-operand continuations. */
+  for (size_t i = begin; i + 1 < *at; ++i)
+    if (text[i] == '\\' && text[i + 1] == '\n')
+      return false;
+  *used = out.used;
+  return !shell_source_work_exhausted();
+}
 static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
     const char *text, size_t length, char storage[SHELL_SCALAR_OPERAND_BYTES],
     const char **bytes, size_t *size, bool single_quotes) {
@@ -227,6 +266,17 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
   size_t used = 0;
   char quote = 0;
   for (size_t i = 0; i < length;) {
+    if (!quote && text[i] == '$' && i + 1 < length && text[i + 1] == '\'') {
+      size_t after = i, decoded;
+      char literal[SHELL_SCALAR_OPERAND_BYTES];
+      if (!shell_scalar_ansi_operand(text, length, &after, literal, &decoded) ||
+          after - i > SHELL_SCALAR_OPERAND_BYTES - used)
+        return false;
+      memcpy(storage + used, text + i, after - i);
+      used += after - i;
+      i = after;
+      continue;
+    }
     if (text[i] == '\\') {
       if (quote == '\'') {
         /* Single quotes protect physical newlines; this projection does
@@ -455,13 +505,26 @@ static inline SHELL_NONNULL(1, 2, 4) bool shell_scalar_mixed_data(
   if (!shell_source_work_charge(n))
     return false;
   if (!memchr(raw, '"', n) && !memchr(raw, '\\', n) &&
-      (kind == SHELL_SCALAR_DATA_SELECTION || !memchr(raw, '\'', n)))
+      (kind == SHELL_SCALAR_DATA_SELECTION || !memchr(raw, '\'', n)) &&
+      !memchr(raw, '$', n))
     return false;
   char quote = 0;
   bool protected_fragment = false;
   size_t used = 0, quote_start = 0;
   for (size_t i = 0; i < n; ++i) {
     unsigned char c = (unsigned char)raw[i];
+    if (!quote && c == '$' && i + 1 < n && raw[i + 1] == '\'') {
+      size_t after = i, decoded;
+      char literal[SHELL_SCALAR_OPERAND_BYTES];
+      if (!shell_scalar_ansi_operand(raw, n, &after, literal, &decoded) ||
+          decoded > SHELL_SCALAR_OPERAND_BYTES - used)
+        return false;
+      memcpy(storage + used, literal, decoded);
+      used += decoded;
+      protected_fragment = true;
+      i = after - 1;
+      continue;
+    }
     if (c == '\\' && quote != '\'') {
       if (i + 1 == n ||
           !shell_scalar_operand_escape((unsigned char)raw[i + 1], quote, kind))
@@ -636,6 +699,15 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_literal_replacement(
     if (!shell_source_work_charge(1))
       return false;
     char c = text[at];
+    if (!quote && c == '$' && at + 1 < length && text[at + 1] == '\'') {
+      size_t after = at, decoded;
+      char literal[SHELL_SCALAR_OPERAND_BYTES];
+      if (!shell_scalar_ansi_operand(text, length, &after, literal, &decoded))
+        return false;
+      protected_pattern = true;
+      at = after - 1;
+      continue;
+    }
     if (c == '\\' && quote != '\'') {
       if (at + 1 == length)
         return false;
