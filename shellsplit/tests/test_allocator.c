@@ -4,11 +4,13 @@
 #include "test_allocator.h"
 
 #include <errno.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 static _Thread_local size_t fail_at;
+static _Thread_local bool persistent;
 static _Thread_local size_t allocation_count;
 static _Thread_local size_t max_request;
 
@@ -16,7 +18,8 @@ static int allocation_fails(size_t size) {
   if (size > max_request)
     max_request = size;
   allocation_count++;
-  if (fail_at != 0 && allocation_count == fail_at) {
+  if (fail_at != 0 && (allocation_count == fail_at ||
+                       (persistent && allocation_count > fail_at))) {
     errno = ENOMEM;
     return 1;
   }
@@ -25,12 +28,19 @@ static int allocation_fails(size_t size) {
 
 void shellsplit_test_alloc_fail_at(size_t allocation_index) {
   fail_at = allocation_index;
+  persistent = false;
   allocation_count = 0;
   max_request = 0;
 }
 
+void shellsplit_test_alloc_fail_from(size_t allocation_index) {
+  shellsplit_test_alloc_fail_at(allocation_index);
+  persistent = true;
+}
+
 void shellsplit_test_alloc_reset(void) {
   fail_at = 0;
+  persistent = false;
   allocation_count = 0;
   max_request = 0;
 }

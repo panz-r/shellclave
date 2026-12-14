@@ -870,7 +870,8 @@ static SHELL_NONNULL(1, 2) void literal_walk_word(literal_walk_t *walk,
 static SHELL_NONNULL(1, 2) void literal_walk_finish_fragment(
     literal_walk_t *walk, literal_walk_fragment_t *frame) {
   literal_parser_t *parser = frame->base.parser;
-  if (parser->status == SHELL_HEREDOC_WORD_COMPLETE)
+  if (parser->status == SHELL_HEREDOC_WORD_COMPLETE &&
+      shell_source_resource_error() == SHELL_OK)
     shell_source_index_put(parser->input, parser->length, frame->start,
                            SHELL_SOURCE_INDEX_LITERAL_FRAGMENT,
                            parser->position, parser->max_depth - parser->depth);
@@ -2158,7 +2159,10 @@ shell_source_heredoc_fragment(const char *input, size_t length,
   (void)literal_walk_root_fragment(&parser, false);
   *position = parser.position;
   shell_source_scratch_release(mark);
-  return parser.status;
+  return parser.status == SHELL_HEREDOC_WORD_COMPLETE &&
+                 shell_source_resource_error() != SHELL_OK
+             ? SHELL_HEREDOC_WORD_INCOMPLETE
+             : parser.status;
 }
 
 bool shell_source_prepare_literal_heredoc(
