@@ -159,6 +159,8 @@ array_word_t shell_tokenizer_array_assignment_probe(const char *input,
   if (!leading && !shell_source_skip_shell_word(input, length, start, &limit))
     return ARRAY_WORD_NONE;
   size_t position = shell_source_prefix_identifier_end(input, length, start);
+  if (shell_source_resource_error() != SHELL_OK)
+    return ARRAY_WORD_NONE;
   bool indexed = false;
   if (position < length && input[position] == '[') {
     indexed = true;
@@ -408,6 +410,8 @@ static _Thread_local word_region_metadata_work_t *word_metadata_work;
 
 static SHELL_NONNULL(1) word_region_metadata_task_t *word_metadata_take_task(
     word_region_metadata_work_t *work) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return NULL;
   word_region_metadata_task_t *task = work->local;
   if (task) {
     work->local = NULL;
@@ -508,11 +512,15 @@ static unsigned word_region_metadata_one(
     shell_source_array_element_t element;
     bool have_element =
         shell_source_next_array_element(body, length, &elements, &element);
+    if (shell_source_resource_error() != SHELL_OK)
+      return flags;
     size_t trivia_end = have_element ? element.start : length;
     /* Erased continuations between elements belong to the outer token,
      * but backslashes inside actual comments do not. */
     for (size_t pos = previous; pos < trivia_end;) {
       SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted())
+        return flags;
       if (body[pos] == '#') {
         pos = shell_source_line_end(body, trivia_end, pos);
       } else if (body[pos] == '\\' && pos + 1 < trivia_end &&
@@ -558,6 +566,8 @@ static unsigned word_region_metadata_one(
   size_t heredoc_extglob_end = 0;
   for (size_t pos = start; pos < end && (flags & requested) != requested;) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return flags;
     char c = input[pos];
     if (quote == '\'') {
       if (c == '\'')
@@ -704,7 +714,8 @@ static unsigned word_region_metadata(const char *input, size_t start,
                                      bool parameter_word, bool heredoc,
                                      unsigned depth, unsigned requested,
                                      bool array_body) {
-  if (start >= end || requested == 0)
+  if (start >= end || requested == 0 ||
+      shell_source_resource_error() != SHELL_OK)
     return 0;
   word_region_metadata_work_t *active = word_metadata_work;
   if (active) {
@@ -752,7 +763,8 @@ static unsigned word_region_metadata(const char *input, size_t start,
   if (array_body && !shell_source_find_byte(input + start, '\\', end - start))
     required &= ~WORD_REGION_ESCAPED;
   unsigned flags = 0;
-  while (pending && (flags & required) != required) {
+  while (pending && (flags & required) != required &&
+         shell_source_resource_error() == SHELL_OK) {
     word_region_metadata_task_t *record = pending;
     word_region_metadata_task_t task = *record;
     pending = task.next;
@@ -908,7 +920,9 @@ static unsigned conditional_word_metadata(const char *input,
   unsigned flags = 0;
   size_t previous = condition->content;
   shell_token_regions_t regions = shell_conditional_regions(input, condition);
-  for (unsigned i = 0; i < regions.count && flags != requested; ++i) {
+  for (unsigned i = 0; i < regions.count && flags != requested &&
+                       shell_source_resource_error() == SHELL_OK;
+       ++i) {
     const shell_token_region_t *region = &regions.regions[i];
     size_t start = (size_t)(region->text - input);
     if (!(flags & WORD_REGION_ESCAPED) && previous < start &&
@@ -923,7 +937,8 @@ static unsigned conditional_word_metadata(const char *input,
    * unclassified syntax (or beyond the closing delimiter of a full frame). */
   size_t grammar_end =
       condition->end < classified_end ? condition->end : classified_end;
-  if (condition->frame != SHELL_CONDITIONAL_LIMIT &&
+  if (shell_source_resource_error() == SHELL_OK &&
+      condition->frame != SHELL_CONDITIONAL_LIMIT &&
       !(flags & WORD_REGION_ESCAPED) && previous < grammar_end &&
       conditional_gap_has_escape(input, previous, grammar_end))
     flags |= WORD_REGION_ESCAPED;
@@ -1416,6 +1431,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       while (state->position < state->length &&
              state->input[state->position] != '\n') {
         SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted())
+          return false;
         state->position++;
       }
       continue;
@@ -1461,6 +1478,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
     if (state->in_quotes) {
       while (state->position < state->length) {
         SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted())
+          return false;
         consume_quoted_word_byte(state, &word_had_escapes);
         if (!state->in_quotes)
           break;
@@ -1726,6 +1745,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
         state->input, state->length, state->position,
         (state->lexical_prefix & LEXICAL_ASSIGNMENT_ALLOWED) != 0,
         (state->lexical_prefix & LEXICAL_SUBSCRIPT_BLOCKED) != 0, &after);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     size_t compound_open = after;
     bool compound_complete = true;
     if (array == ARRAY_WORD_COMPOUND &&
@@ -1951,6 +1972,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
 ordinary_word:
   while (state->position < state->length) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     char c = state->input[state->position];
 
     if (state->position == word_subscript_open && word_subscript_after != 0) {
@@ -2079,6 +2102,8 @@ ordinary_word:
     }
   }
 
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   size_t token_length = state->position - start_pos;
   const char *token_text = state->input + start_pos;
 
@@ -2111,6 +2136,8 @@ static size_t next_raw_position(const shell_tokenizer_state_t *state) {
   while (position < state->length &&
          shell_source_blank((unsigned char)state->input[position])) {
     SHELL_SOURCE_PREFIX_SCAN(1);
+    if (shell_source_work_exhausted())
+      return position;
     position++;
   }
   return position;
@@ -2122,7 +2149,8 @@ bool shell_tokenizer_pending_command(const shell_tokenizer_state_t *state) {
           state->lexical_case_phase ==
               LEXICAL_PENDING_COPROC_INDEXED_ARGUMENT ||
           state->lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY) &&
-         next_raw_position(state) == state->lexical_case_data_end;
+         next_raw_position(state) == state->lexical_case_data_end &&
+         !shell_source_work_exhausted();
 }
 
 /* A deferred document may begin after a run of continuation tokens. Avoid
@@ -2228,6 +2256,8 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
                                       shell_token_t *token, bool frame_cases) {
   shell_source_scope_frontier(state->input, state->position);
   bool pending = shell_tokenizer_pending_command(state);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   bool coproc_operand = pending && state->lexical_case_phase ==
                                        LEXICAL_PENDING_COPROC_INDEXED_ARGUMENT;
   bool coproc_pending =
@@ -2245,6 +2275,8 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
       state->lexical_prefix |= LEXICAL_TIME_ALLOWED;
   }
   bool case_data = frame_cases && lexical_case_data(state);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   int paren_depth = state->paren_depth;
   uint8_t group_kinds = state->group_kinds;
   bool in_subshell = state->in_subshell;
@@ -2255,7 +2287,8 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
     state->lexical_prefix = 0;
   }
   if (!shell_tokenizer_next_raw(state, token, frame_cases, coproc_operand,
-                                case_data))
+                                case_data) ||
+      shell_source_resource_error() != SHELL_OK)
     return false;
   /* A diagnostic continuation token may precede the pending command. Keep
    * the role until its actual source byte has been consumed. */
@@ -2268,6 +2301,8 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
     state->lexical_case_data_end = 0;
   }
   SHELL_SOURCE_WORD_SCAN(1);
+  if (shell_source_work_exhausted())
+    return false;
   if (frame_cases && !pending &&
       (state->lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY ||
        state->lexical_case_phase == LEXICAL_PENDING_FUNCTION_DECLARATOR) &&
