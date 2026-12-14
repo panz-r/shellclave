@@ -22111,6 +22111,54 @@ TEST(dynamic_iteration_snapshot_reads_validated_once) {
   pass_count++;
 }
 
+TEST(literal_list_and_composition_classification_reuse) {
+  shell_dep_graph_t graph;
+  const char repeated[] =
+      "for x in a b c d; do for y in p/a p/b; do cat \"$y\"; done; done";
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(parse(repeated, &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_LITERAL_LIST_VALIDATION) == 2);
+#endif
+  ASSERT(graph.scalar_assignment_count == 12 &&
+         shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_resolved_file_value(&graph, "p/a") >= 0 &&
+         find_resolved_file_value(&graph, "p/b") >= 0);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(parse("for x in a b c d; do for y in; do :; done; cat p/yes; done",
+               &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_LITERAL_LIST_VALIDATION) == 2);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  const char composed[] = "for x in p/a p/b; do cat ${x}z${x}; done";
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(parse(composed, &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_LOOP_INERT_SCAN) ==
+         0);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_resolved_file_value(&graph, "p/azp/a") >= 0 &&
+         find_resolved_file_value(&graph, "p/bzp/b") >= 0);
+  /* A classification for the full input cannot be applied to a substring. */
+  ASSERT(parse("for x in 'p/a b'; do cat ${x:0:3}z; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_resolved_file_value(&graph, "p/az") >= 0);
+  ASSERT(parse("for x in 'p/a b'; do cat ${x}z${x}; done", &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(subgraph_snapshot_copy_work) {
   const char source[] = "echo \"$(cat p/a; echo \"$(cat p/b)\")\"";
   shell_dep_limits_t limits;
@@ -23373,6 +23421,7 @@ int main(int argc, char **argv) {
   RUN(large_exact_guard_operands);
   RUN(exact_predicate_comparison_work);
   RUN(dynamic_iteration_snapshot_reads_validated_once);
+  RUN(literal_list_and_composition_classification_reuse);
   RUN(subgraph_snapshot_copy_work);
   RUN(lowered_scalar_metadata_reuse);
   RUN(entry_name_index_scaling);
