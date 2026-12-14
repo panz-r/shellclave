@@ -30196,10 +30196,21 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   if (status != SHELL_DEP_OK)
     return status;
 
-  for (uint32_t e = 0; e < segment_result->graph.edge_count; ++e) {
+  /* Index scalar observations while checking the segment's admissible
+   * edges. Prepending in reverse edge order preserves the original read
+   * order without rescanning the entire graph for each predicate. Links
+   * are one-based edge indices; zero denotes an empty list. */
+  uint32_t read_head[SHELL_DEP_MAX_NODES] = {0};
+  uint32_t read_next[SHELL_DEP_MAX_EDGES];
+  for (uint32_t e = segment_result->graph.edge_count; e > 0; --e) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
-    if (!dep_lowered_edge_allowed(&segment_result->graph.edges[e]))
+    const shell_dep_edge_t *edge = &segment_result->graph.edges[e - 1];
+    if (!dep_lowered_edge_allowed(edge))
       return SHELL_DEP_EUNMODELED;
+    if (edge->type == SHELL_EDGE_ENV) {
+      read_next[e - 1] = read_head[edge->to];
+      read_head[edge->to] = e;
+    }
   }
 
   uint32_t segment_ordinal = build->segment_ordinal + 1;
@@ -30309,11 +30320,9 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     /* Pure test graph observations include direct expansions and presence
      * queries. Mirror them once rather than counting a second read. */
     if (predicate)
-      for (uint32_t e = 0; e < segment_result->graph.edge_count; ++e) {
-        const shell_dep_edge_t *edge = &segment_result->graph.edges[e];
-        if (edge->to != n || edge->type != SHELL_EDGE_ENV ||
-            edge->flags != SHELL_DEP_EDGE_FLAG_ENV_READ)
-          continue;
+      for (uint32_t e = read_head[n]; e; e = read_next[e - 1]) {
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_LOOP_PREDICATE_READ);
+        const shell_dep_edge_t *edge = &segment_result->graph.edges[e - 1];
         const shell_dep_doc_t *doc =
             &segment_result->graph.nodes[edge->from].doc;
         status = dep_sair_push(build->operations, &build->operation_count,
