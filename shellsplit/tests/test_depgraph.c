@@ -23190,6 +23190,50 @@ TEST(replacement_search_proofs_across_words) {
   pass_count++;
 }
 
+TEST(two_atom_negated_set_trim_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[60000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "case \"${KEEP##*[!a]}\" in *) :;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 4 && shell_dep_graph_validate(&graph).valid);
+  fact.value_len = 300;
+  value[20] = value[200] = 'z';
+  value[50] = (char)0xc3;
+  value[51] = (char)0xa9;
+  const char *const forms[] = {"for x in \"${KEEP#*[!a]}\"; do :; done",
+                               "for x in \"${KEEP##*[!a]}\"; do :; done",
+                               "for x in \"${KEEP%[!a]*}\"; do :; done",
+                               "for x in \"${KEEP%%[!a]*}\"; do :; done"};
+  const size_t offsets[] = {21, 201, 0, 0};
+  const size_t lengths[] = {279, 99, 200, 20};
+  for (size_t j = 0; j < 4; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               forms[j], strlen(forms[j]), "/tmp", &limits, &fact, 1, &graph) ==
+           SHELL_DEP_OK);
+    ASSERT(graph.scalar_assignment_count == 1 &&
+           shell_dep_graph_validate(&graph).valid &&
+           graph.scalar_assignments[0].value_len == lengths[j] &&
+           !memcmp(graph.scalar_assignments[0].value, value + offsets[j],
+                   lengths[j]));
+  }
+  /* The shortest matching non-ASCII unit can differ in byte and UTF-8
+   * mode. Do not publish either mode's value as exact. */
+  value[20] = 'a';
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             forms[0], strlen(forms[0]), "/tmp", &limits, &fact, 1, &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(equal_distinct_guard_spans_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26607,6 +26651,7 @@ int main(int argc, char **argv) {
   RUN(case_bounded_noncontiguous_character_lower_bound);
   RUN(case_arm_catchall_precedes_expensive_matching);
   RUN(replacement_search_proofs_across_words);
+  RUN(two_atom_negated_set_trim_work);
   RUN(equal_distinct_guard_spans_reuse);
   RUN(planned_argument_upgrades_without_transform_replay);
   RUN(character_census_reuses_partial_ascii_anchors);
