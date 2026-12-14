@@ -37192,6 +37192,19 @@ static void dep_validate_static_containment(const shell_dep_graph_t *g,
     has_group |= g->nodes[i].type == SHELL_NODE_GROUP;
   if (!has_group)
     return;
+  /* A process redirect can attach a separately parsed execution context to a
+   * compound command. Its source may lie inside an enclosing group's span
+   * without belonging to that group. The interval proof only applies in the
+   * substitution-free subset; descriptor routes are not necessarily marked
+   * as expansion substitutions by the validation index. */
+  for (uint32_t i = 0; i < g->edge_count; ++i) {
+    const shell_dep_edge_t *edge = &g->edges[i];
+    if (edge->type == SHELL_EDGE_SUBST ||
+        (edge->type == SHELL_EDGE_FD_OPEN &&
+         dep_is_execution_node(g, edge->from) &&
+         dep_is_execution_node(g, edge->to)))
+      return;
+  }
   for (uint32_t i = 0; i < g->node_count; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
     const char *start;
