@@ -21634,13 +21634,41 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
             return status;
           replacement = true;
         } else {
-          bool proved =
-              variable->kind == SHELL_DEP_SCALAR_EXACT
-                  ? dep_for_resolve_parameter_mode(
-                        &selection, &selected, &selected_length, decimal, mode)
-                  : dep_for_resolve_parameter_from_fact(
-                        &selection, variable->kind, &selected,
-                        &selected_length);
+          bool proved = false;
+          /* All fragments in a composition see the same scalar state. A
+           * repeated pure transform has the same selected bytes, including
+           * a decimal stored in this plan. Keep quote/cardinality checks
+           * occurrence-local. Replacement match inventories remain separate. */
+          if (variable->kind == SHELL_DEP_SCALAR_EXACT &&
+              (selection.op == 'L' || selection.op == 'S' ||
+               selection.op == '#' || selection.op == '%')) {
+            size_t raw = parameter.after - parameter.start;
+            for (size_t j = 0; j < plan->count; ++j) {
+              const shell_word_fragment_view_t *prior = &plan->fragments[j];
+              if (!shell_source_work_charge(1))
+                return SHELL_DEP_ETRUNC;
+              if (prior->kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+                  plan->identities[j] != identity ||
+                  prior->after - prior->start != raw ||
+                  !shell_test_span_equal(word->start + prior->start,
+                                         word->start + parameter.start, raw))
+                continue;
+              selected = plan->values[j];
+              selected_length = plan->lengths[j];
+              proved = true;
+              break;
+            }
+            if (shell_source_work_exhausted())
+              return SHELL_DEP_ETRUNC;
+          }
+          if (!proved)
+            proved = variable->kind == SHELL_DEP_SCALAR_EXACT
+                         ? dep_for_resolve_parameter_mode(&selection, &selected,
+                                                          &selected_length,
+                                                          decimal, mode)
+                         : dep_for_resolve_parameter_from_fact(
+                               &selection, variable->kind, &selected,
+                               &selected_length);
           if (!proved)
             return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                                  : SHELL_DEP_EPARSE;

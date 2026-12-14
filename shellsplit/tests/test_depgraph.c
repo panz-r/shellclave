@@ -22914,6 +22914,40 @@ TEST(terminal_star_longest_pattern_work) {
   pass_count++;
 }
 
+TEST(repeated_exact_transform_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[100000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t facts[2] = {
+      {.name = "KEEP",
+       .name_len = 4,
+       .value = value,
+       .value_len = sizeof(value)},
+      {.name = "OTHER", .name_len = 5, .value = "abc", .value_len = 3}};
+  const char source[] = "case \"${#KEEP}${#KEEP}${#KEEP}${#KEEP}"
+                        "${#KEEP}${#KEEP}${#KEEP}${#KEEP}\" in *) :;; esac";
+  const char expected[] = "100000100000100000100000100000100000100000100000";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 4 && shell_dep_graph_validate(&graph).valid);
+  review9_case_value(&graph, expected, sizeof(expected) - 1);
+  /* Different transforms and distinct bindings never share the wrong
+   * decimal/span. Quoted and unquoted occurrences retain separate checks. */
+  const char mixed[] =
+      "case ${#KEEP}\"${KEEP:0:1}${#OTHER}${#KEEP}\" in *) :;; esac";
+  facts[0].value = "ab";
+  facts[0].value_len = 2;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             mixed, sizeof(mixed) - 1, "/tmp", &limits, facts, 2, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  review9_case_value(&graph, "2a32", 4);
+  pass_count++;
+}
+
 TEST(case_character_bounds_once) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -24549,6 +24583,7 @@ int main(int argc, char **argv) {
   RUN(character_sensitive_trim_anchored_nonmatch_work);
   RUN(bounded_positive_pattern_proof_work);
   RUN(terminal_star_longest_pattern_work);
+  RUN(repeated_exact_transform_work);
   RUN(case_character_bounds_once);
   RUN(case_exact_selector_memo_and_validation);
   RUN(case_pattern_and_arm_index_reuse);
