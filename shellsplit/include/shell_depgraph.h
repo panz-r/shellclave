@@ -1756,12 +1756,14 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * dynamic patterns remain unsupported. After
  * a proved match, subsequent patterns that are not evaluated may include
  * bounded static ranges/classes, admitted ordinary scalar transformations
- * and checked constant arithmetic, including quote-protected parentheses
- * in static or dynamic patterns and invariant ANSI-C literal fragments
- * alongside skipped expansions. No entry value or scalar read is needed
- * for a skipped pattern. The full syntax pass is still required; skipped
- * command/process substitutions, nonconstant arithmetic and unsupported
- * extended-glob syntax remain outside this subset.
+ * and supported pure arithmetic syntax, including ordinary read-only scalar
+ * names and unresolved or erroneous arithmetic results. Quote-protected
+ * parentheses, active tilde spelling and ANSI-C literal fragments (including
+ * locale-dependent escapes) are admitted on skipped paths without evaluating
+ * them. No entry value or scalar read is needed for a skipped pattern. The
+ * full syntax pass is still required; command/process substitutions,
+ * arithmetic mutations and unsupported extended-glob syntax remain outside
+ * this subset.
  * The caller must disable `nocasematch`. Case selectors expand
  * without field splitting or pathname expansion. Inert literal tilde affixes
  * are admitted only when whole-word source scanning excludes active tilde

@@ -31285,10 +31285,12 @@ static SHELL_NONNULL(1, 2) bool dep_case_character_info(
 
 /* A pattern after a proved match (including an arm entered by ;&) is
  * not expanded. Still require the complete-source syntax pass and a bounded
- * safe spelling: static words, admitted ordinary scalar transformations and
- * checked constant arithmetic. None needs an entry value when skipped.
- * Active parentheses outside a framed arithmetic fragment remain excluded,
- * as do command/process substitutions and unsupported extended-glob syntax. */
+ * safe spelling: static words, admitted ordinary scalar transformations,
+ * tilde spelling and supported pure arithmetic syntax. Neither a tilde nor
+ * an arithmetic result or locale-dependent quoted byte needs to be resolved
+ * when skipped. Active parentheses outside a framed arithmetic fragment
+ * remain excluded, as do command/process substitutions, mutation and
+ * unsupported extended-glob syntax. */
 static bool dep_sair_skipped_static_byte(unsigned char byte, bool quoted,
                                          void *context) {
   (void)context;
@@ -31309,8 +31311,7 @@ static bool dep_sair_skipped_case_pattern(const char *source, size_t start,
            !shell_source_work_exhausted() &&
            !shell_source_structural_exhausted();
   dep_token_t token = {word, (uint32_t)length};
-  if (!dep_for_word_tilde_is_inert(&token))
-    return false;
+  bool active_tilde = !dep_for_word_tilde_is_inert(&token);
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment;
   char quote = 0;
@@ -31337,18 +31338,29 @@ static bool dep_sair_skipped_case_pattern(const char *source, size_t start,
         return false;
       shell_arithmetic_result_t result =
           shell_arithmetic_analyze(word + content, n);
-      if (!result.supported || !result.known)
-        return false;
+      if (!result.supported) {
+        /* A skipped arithmetic expression needs only supported pure
+         * syntax. Scalar-name expressions may be unresolved or fail if
+         * evaluated, but there is no evaluation or read on this path. */
+        shell_arithmetic_scalar_result_t scalar =
+            shell_arithmetic_analyze_scalar(word + content, n, NULL, NULL);
+        if (!scalar.result.supported || scalar.mutation)
+          return false;
+      }
     } else if (fragment.kind == SHELL_WORD_FRAGMENT_ANSI_C) {
       dep_loop_ansi_projection_t projection = {0};
-      if (!dep_loop_ansi_fragment(&token, &fragment, &projection))
+      size_t at = fragment.start;
+      if (!shell_source_decode_ansi_c_quote_policy(
+              word, fragment.after, &at, dep_loop_ansi_byte, &projection,
+              SHELL_SOURCE_ANSI_WORD, false, NULL) ||
+          at != fragment.after)
         return false;
     } else {
       return false;
     }
     cursor = fragment.after;
   }
-  return count && scan.position == length &&
+  return (count || active_tilde) && scan.position == length &&
          dep_for_decode_composition_literals(
              word, cursor, length, &quote, &quoted, &bytes, NULL, NULL, true) &&
          !quote && !shell_source_work_exhausted() &&
