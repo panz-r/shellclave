@@ -452,10 +452,10 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do break 01 1; done",
       "for x in a; do cat \"${unknown:-p/a}\"; done",
       "for x in a; do cat \"${x:=p/a}\"; done",
-      "for x in a; do cat \"${x:?p/a}\"; done",
+      "for x in ''; do cat \"${x:?p/a}\"; done",
       "for x in a; do cat \"${x:-$(echo a)}\"; done",
       "for x in a; do cat \"${x:-$x}\"; done",
-      "for x in a; do cat \"${x:-a b}\"; done",
+      "for x in ''; do cat ${x:-a b}; done",
       "for x in a; do cat ${x:+*}; done",
       "for x in ''; do cat ${x:+p/a}; done",
       "for x in a; do cat ${x:+}; done",
@@ -3783,6 +3783,129 @@ bool additional_sair_boundaries(arena &workspace) {
   for (const char *source : unsafe)
     if (parse(source, &plain, 1) == SHELL_DEP_OK || graph.sair_operation_count)
       return fail("case-only punctuation leaked into for list", source);
+  return true;
+}
+
+/* Exercise new SAIR admissions with exact, abstract and missing entry facts.
+ * Positive cases check independent validation and path occurrences;
+ * failure cases must never publish a partial specialized graph. */
+bool deterministic_retests_and_scalar_extensions(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  const shell_dep_entry_scalar_t a = {"x", "a", 1, 1, SHELL_DEP_SCALAR_EXACT,
+                                      0,   {}};
+  const shell_dep_entry_scalar_t empty = {"x", "", 1, 0, SHELL_DEP_SCALAR_EXACT,
+                                          0,   {}};
+  const shell_dep_entry_scalar_t absent = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t present = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  const shell_dep_entry_scalar_t nonempty = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const shell_dep_entry_scalar_t abc = {
+      "x", "abcdef", 1, 6, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t punctuation = {
+      "x", "p/a=b;\"$!{}", 1, 11, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t glob = {
+      "x", "p/*", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t spaces = {
+      "x", "p/a b", 1, 5, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *entry = nullptr) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, entry,
+        entry ? 1 : 0, &graph);
+  };
+  struct fixture {
+    const char *source;
+    const shell_dep_entry_scalar_t *entry;
+    std::vector<std::string> paths;
+  };
+  const fixture positives[] = {
+      // Error operators: prove that the diagnostic/abort is unreachable.
+      {"case \"${x:?required}\" in a) cat p/yes;; esac",
+       &a,
+       {"/workspace/p/yes"}},
+      {"case \"${x?required}\" in '') cat p/yes;; esac",
+       &empty,
+       {"/workspace/p/yes"}},
+      {"case \"${x?required}\" in *) cat p/yes;; esac",
+       &present,
+       {"/workspace/p/yes"}},
+      {"case \"${x:?required}\" in ?*) cat p/yes;; esac",
+       &nonempty,
+       {"/workspace/p/yes"}},
+      // Literal default/alternate operands are data, not token separators.
+      {"case \"${x:-p/a b}\" in 'p/a b') cat p/yes;; esac",
+       &absent,
+       {"/workspace/p/yes"}},
+      {"case ${x:+a:b+v,@%^} in a:b+v,@%^) cat p/yes;; esac",
+       &a,
+       {"/workspace/p/yes"}},
+      {"if test \"${x:-a b}\" = 'a b'; then cat p/yes; fi",
+       &absent,
+       {"/workspace/p/yes"}},
+      // Case-specific unquoted affixes: no field splitting or pathname
+      // expansion.
+      {"case $x* in *\"*\") cat p/yes;; *) cat p/no;; esac",
+       &present,
+       {"/workspace/p/yes"}},
+      {"case ${x-}* in *\"*\") cat p/yes;; *) cat p/no;; esac",
+       nullptr,
+       {"/workspace/p/yes"}},
+      {"case ${x-}{a,b} in *'{a,b}') cat p/yes;; *) cat p/no;; esac",
+       nullptr,
+       {"/workspace/p/yes"}},
+      // Expanded punctuation is not reinterpreted as shell source.
+      {"for y in $x; do cat \"$y\"; done",
+       &punctuation,
+       {"/workspace/p/a=b;\"$!{}"}},
+      // Checked arithmetic substring indices, including octal constants.
+      {"case \"${x:1+1:2}\" in cd) cat p/yes;; esac",
+       &abc,
+       {"/workspace/p/yes"}},
+      {"if test \"${x:1+1:2}\" = cd; then cat p/yes; fi",
+       &abc,
+       {"/workspace/p/yes"}},
+      {"case \"${x:01:2}\" in bc) cat p/yes;; esac",
+       &abc,
+       {"/workspace/p/yes"}},
+      {"case \"${x: -(1+1)}\" in ef) cat p/yes;; esac",
+       &abc,
+       {"/workspace/p/yes"}},
+  };
+  for (const auto &f : positives) {
+    const std::string script = f.source;
+    std::vector<std::string> paths;
+    if (parse(script, f.entry) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, paths) || paths != f.paths)
+      return fail("round three positive SAIR extension", f.source);
+  }
+  const fixture negatives[] = {
+      {"case \"${x:?required}\" in *) cat p/no;; esac", nullptr, {}},
+      {"case \"${x:?required}\" in *) cat p/no;; esac", &present, {}},
+      {"case \"${x:?required}\" in *) cat p/no;; esac", &empty, {}},
+      {"case \"${x?required}\" in *) cat p/no;; esac", &absent, {}},
+      {"case \"${x:?$(cat p/error)}\" in *) cat p/no;; esac", &a, {}},
+      {"for y in ${x:-p/a b}; do cat \"$y\"; done", &absent, {}},
+      {"for y in $x; do cat \"$y\"; done", &glob, {}},
+      {"for y in $x; do cat \"$y\"; done", &spaces, {}},
+      {"for y in $x; do cat \"$y\"; done", &empty, {}},
+      {"for y in ${x-}*; do cat \"$y\"; done", nullptr, {}},
+      {"case \"${x:1/0}\" in *) cat p/no;; esac", &abc, {}},
+      {"case \"${x:y=1}\" in *) cat p/no;; esac", &abc, {}},
+      {"case \"${x:0:1?2:3}\" in *) cat p/no;; esac", &abc, {}},
+  };
+  for (const auto &f : negatives) {
+    const std::string script = f.source;
+    if (parse(script, f.entry) == SHELL_DEP_OK || graph.node_count ||
+        graph.edge_count || graph.sair_operation_count)
+      return fail("round three unsafe specialization", f.source);
+  }
+
   return true;
 }
 
@@ -9704,6 +9827,7 @@ int main() {
       !loop_history_validation(workspace) ||
       !source_journal_validation(workspace) ||
       !additional_sair_boundaries(workspace) ||
+      !deterministic_retests_and_scalar_extensions(workspace) ||
       !scalar_transform_and_transfer_extensions(workspace) ||
       !snapshot_expansion_context(workspace) ||
       !unknown_compositions_and_repeated_guards(workspace) ||

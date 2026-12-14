@@ -19875,16 +19875,6 @@ static SHELL_NONNULL(1) bool dep_for_field_bytes_are_inert(const char *text,
   return true;
 }
 
-static SHELL_NONNULL(1) bool dep_for_bytes_are_inert_unquoted(const char *text,
-                                                              size_t len) {
-  if (!shell_source_work_charge(len))
-    return false;
-  for (size_t i = 0; i < len; ++i)
-    if (!dep_for_unquoted_byte_is_inert((unsigned char)text[i]))
-      return false;
-  return true;
-}
-
 static SHELL_NONNULL(1) bool dep_for_bytes_are_literal_pattern(const char *text,
                                                                size_t len) {
   if (!shell_source_work_charge(len))
@@ -20617,8 +20607,10 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
         &parameter->bounded, &parameter->limit, &parameter->negative_limit);
   }
   ++at;
-  if (op == '-' || op == '+') {
-    parameter->op = op == '-' ? (colon ? 'D' : '-') : (colon ? 'A' : '+');
+  if (op == '-' || op == '+' || op == '?') {
+    parameter->op = op == '-'   ? (colon ? 'D' : '-')
+                    : op == '+' ? (colon ? 'A' : '+')
+                                : (colon ? 'E' : '?');
   } else if (!colon && (op == '#' || op == '%')) {
     parameter->op = op;
     if (at < end && text[at] == op) {
@@ -20637,8 +20629,8 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
   if (op == '#' || op == '%')
     return shell_scalar_trim_pattern(parameter->operand,
                                      parameter->operand_length);
-  return dep_for_bytes_are_inert_unquoted(parameter->operand,
-                                          parameter->operand_length);
+  return shell_scalar_literal_selection_operand(parameter->operand,
+                                                parameter->operand_length);
 }
 
 /* Every ASCII byte is a single character in the admitted locale families.
@@ -21264,6 +21256,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
     }
     return true;
   }
+  /* Error operators are identity only when the error branch is impossible.
+   * Never evaluate a diagnostic or model an abort as an empty value. */
+  if (op == 'E' && !*length)
+    return false;
   if (op == '+' || (op == 'A' && *length) || (op == 'D' && !*length)) {
     *value = parameter->operand;
     *length = parameter->operand_length;
@@ -23414,7 +23410,8 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
   unsigned maybe = SHELL_TEST_SCALAR_NONEMPTY, surely = 0;
   bool unchanged =
       present &&
-      (!parameter.op || parameter.op == '-' ||
+      (!parameter.op || parameter.op == '-' || parameter.op == '?' ||
+       (parameter.op == 'E' && nonempty) ||
        (parameter.op == 'D' && (nonempty || !parameter.operand_length)) ||
        dep_partial_identity_transform(&parameter));
   /* An uncertain alternate has exactly two possible middle strings: empty
@@ -36088,7 +36085,7 @@ static bool dep_test_argument_reads_complete(const char *word, size_t length) {
                                            &parameter) ||
         !dep_logical_env_name_valid(parameter.name, parameter.name_length) ||
         !dep_loop_scalar_name_allowed(parameter.name, parameter.name_length) ||
-        parameter.negative_limit)
+        parameter.negative_limit || parameter.op == '?' || parameter.op == 'E')
       return false;
     saw = true;
   }
