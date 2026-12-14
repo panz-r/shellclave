@@ -22074,6 +22074,16 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_value_impl(
   return true;
 }
 
+/* A non-star atom consumes at least one character. If the shortest trim
+ * retained the entire nonempty value, such a pattern did not match at all. */
+static SHELL_NONNULL(1) bool dep_trim_requires_character(
+    const dep_loop_parameter_t *p) {
+  for (size_t j = 0; j < p->operand_length; ++j)
+    if (p->operand[j] != '*')
+      return true;
+  return false;
+}
+
 /* Pure prefix/suffix removal returns a subspan of immutable input. Reuse
  * a successful locale-invariant proof even when another variable aliases
  * that span or the transformation is written at another lexical site. */
@@ -22091,7 +22101,11 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
         return false;
       if (cache->trims[j].value == input && cache->trims[j].length == size &&
           cache->trims[j].op == p->op &&
-          cache->trims[j].longest == p->longest &&
+          (cache->trims[j].longest == p->longest ||
+           (cache->trims[j].longest && cache->trims[j].result_length == size) ||
+           (!cache->trims[j].longest && !cache->trims[j].result_length) ||
+           (!cache->trims[j].longest && cache->trims[j].result_length == size &&
+            dep_trim_requires_character(p))) &&
           cache->trims[j].pattern_length == p->operand_length &&
           shell_test_span_equal(cache->trims[j].pattern, p->operand,
                                 p->operand_length)) {
