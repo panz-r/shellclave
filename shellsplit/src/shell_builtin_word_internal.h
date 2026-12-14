@@ -213,7 +213,8 @@ static inline SHELL_NONNULL(1) bool shell_scalar_literal_selection_operand(
  * Other escape pairs are kept intact for the role-specific literal decoder.
  * Unchanged operands keep their original source span.
  * The caller supplies storage for changed operands and retains it as long
- * as the decoded bytes are needed. */
+ * as the decoded bytes are needed. A bounded pure arithmetic projection also
+ * uses this storage without changing the enclosing source spans. */
 #define SHELL_SCALAR_OPERAND_BYTES 256u
 /* An ANSI-C operand fragment is a protected literal, not a nested scalar
  * evaluation. Reject NUL (which can change the expansion's source extent),
@@ -254,6 +255,47 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_ansi_operand(
   *used = out.used;
   return !shell_source_work_exhausted();
 }
+/* Project only total, constant arithmetic. The existing arithmetic proof
+ * excludes scalar reads, mutations, overflow and unresolved results. Decimal
+ * output cannot introduce shell quoting, separators or wildcard operators.
+ * It is data in the surrounding operand, not new shell source. */
+static inline SHELL_NONNULL(
+    1, 3, 4, 5) bool shell_scalar_constant_arithmetic_operand(const char *text,
+                                                              size_t length,
+                                                              size_t *at,
+                                                              char *storage,
+                                                              size_t *used) {
+  size_t content, bytes, after;
+  if (!shell_source_arithmetic_content(text, length, *at, &content, &bytes,
+                                       &after))
+    return false;
+  shell_arithmetic_result_t result =
+      shell_arithmetic_analyze(text + content, bytes);
+  if (!result.supported || !result.known ||
+      shell_source_resource_error() != SHELL_OK)
+    return false;
+  /* Avoid signed overflow for INT64_MIN. */
+  uint64_t magnitude = (uint64_t)result.value;
+  bool negative = result.value < 0;
+  if (negative)
+    magnitude = 0 - magnitude;
+  char reversed[20];
+  size_t n = 0;
+  do {
+    reversed[n++] = (char)('0' + magnitude % 10);
+    magnitude /= 10;
+  } while (magnitude);
+  if (n + negative > SHELL_SCALAR_OPERAND_BYTES - *used ||
+      !shell_source_work_charge(n + negative))
+    return false;
+  if (negative)
+    storage[(*used)++] = '-';
+  while (n)
+    storage[(*used)++] = reversed[--n];
+  *at = after;
+  return true;
+}
+
 static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
     const char *text, size_t length, char storage[SHELL_SCALAR_OPERAND_BYTES],
     const char **bytes, size_t *size, bool single_quotes) {
@@ -261,8 +303,26 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
   *size = length;
   if (!shell_source_work_charge(length))
     return false;
-  if (!memchr(text, '\\', length))
+  bool continuation = memchr(text, '\\', length) != NULL;
+  bool arithmetic = false;
+  /* Keep the unchanged, source-backed fast path. */
+  if (memchr(text, '$', length)) {
+    for (size_t i = 0; i + 2 < length; ++i) {
+      if (text[i] == '$' && text[i + 1] == '(' && text[i + 2] == '(') {
+        arithmetic = true;
+        break;
+      }
+    }
+  }
+  if (!continuation && (!arithmetic || length > SHELL_SCALAR_OPERAND_BYTES))
     return true;
+  /* A decimal could affect the lexical proof of a later tilde or a bracket
+   * range. Leave these combinations to a future fragment-aware proof. */
+  bool project =
+      arithmetic && !memchr(text, '~', length) && !memchr(text, '[', length);
+  if (!continuation && !project)
+    return true;
+  bool changed = false;
   size_t used = 0;
   char quote = 0;
   for (size_t i = 0; i < length;) {
@@ -277,6 +337,14 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
       i = after;
       continue;
     }
+    if (project && quote != '\'' && text[i] == '$' && i + 2 < length &&
+        text[i + 1] == '(' && text[i + 2] == '(') {
+      if (!shell_scalar_constant_arithmetic_operand(text, length, &i, storage,
+                                                    &used))
+        return false;
+      changed = true;
+      continue;
+    }
     if (text[i] == '\\') {
       if (quote == '\'') {
         /* Single quotes protect physical newlines; this projection does
@@ -288,6 +356,7 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
           return false;
         if (text[i + 1] == '\n') {
           i += 2;
+          changed = true;
           continue;
         }
         if (used > SHELL_SCALAR_OPERAND_BYTES - 2)
@@ -306,7 +375,7 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
       quote = c;
     storage[used++] = c;
   }
-  if (used != length) {
+  if (changed) {
     *bytes = storage;
     *size = used;
   }
@@ -761,7 +830,7 @@ typedef struct {
  * scalar once and leave empty input unchanged.
  * The first unprotected separator ends the pattern. Quoted fragments and
  * supported escape pairs protect wildcard and slash bytes in patterns and
- * ampersands in replacement text. Reject nested expansions and
+ * ampersands in replacement text. Reject unprojected nested expansions and
  * context-dependent escapes. An empty unanchored pattern is an identity. An
  * empty anchored pattern inserts at that edge. Callers check field cardinality
  * on emitted bytes. Output spans borrow text or the corresponding caller-owned

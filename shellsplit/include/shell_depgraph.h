@@ -1619,7 +1619,10 @@ typedef struct {
  * data inside the operand, subject to the field-cardinality proof. Escaped line
  * endings may precede the braced name and separate the admitted operator
  * bytes; embedded operand continuations
- * remain outside the literal operand grammar. Error operators ? and :?
+ * remain outside the literal operand grammar. Bounded operands may contain
+ * proved total constant arithmetic expansions; their decimal results are
+ * data, with no scalar reads or mutations. Combinations with bracket or tilde
+ * bytes are excluded from this projection. Error operators ? and :?
  * are admitted in compositions only when their error branch is impossible.
  * Non-ASCII lengths and slices are exact only when their character counts
  * or byte boundaries are proved invariant across C/POSIX and UTF-8 locales.
@@ -1647,7 +1650,8 @@ typedef struct {
  * Protected trim fragments match literally, including stars,
  * question marks and brackets.
  * Wildcard trims are limited to 65 logical bytes. Active ranges, character
- * classes, escapes and expanded patterns are excluded. ASCII literals, stars
+ * classes, escapes and expanded patterns (other than proved constant decimal
+ * fragments described above) are excluded. ASCII literals, stars
  * and positive ASCII sets can trim known non-ASCII values. Character-sensitive
  * atoms (question marks and negated sets) also admit known one-byte character
  * boundaries, fixed-width trims contained in an ASCII anchor, or a proved
