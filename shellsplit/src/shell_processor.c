@@ -1695,6 +1695,9 @@ static SHELL_NONNULL(1, 2) bool range_is_executable(
 static shell_process_status_t
 append_group_io_op(shell_processed_commands_t *result,
                    const shell_group_io_op_t *op, size_t max_group_io_ops) {
+  shell_process_status_t resource = process_complete_status(SHELL_PROCESS_OK);
+  if (resource != SHELL_PROCESS_OK)
+    return resource;
   if (max_group_io_ops && result->group_io_op_count >= max_group_io_ops)
     return SHELL_PROCESS_EOUTPUT_LIMIT;
   if (result->group_io_op_count == SIZE_MAX / sizeof(*result->group_io_ops))
@@ -2091,7 +2094,7 @@ scan_group_io(const char *input, uint32_t length, const shell_group_t *group,
   if (after < length && input[after] == '&' && !logical_and)
     return append_group_relation(result, group_index, SHELL_GROUP_IO_BACKGROUND,
                                  after, after + 1, max_group_io_ops);
-  return SHELL_PROCESS_OK;
+  return process_complete_status(SHELL_PROCESS_OK);
 }
 
 /* Charge only the immediate body's group metadata, never descendant
@@ -2123,6 +2126,9 @@ static SHELL_NONNULL(1, 3, 4) shell_process_status_t
   shell_processed_commands_t result = {0};
   shell_pipeline_index_t pipeline;
   shell_pipeline_index_build(command_line, command_length, parsed, &pipeline);
+  shell_process_status_t resource = process_complete_status(SHELL_PROCESS_OK);
+  if (resource != SHELL_PROCESS_OK)
+    return resource;
   for (uint32_t i = 0; i < parsed->group_count; i++) {
     shell_process_status_t status = scan_group_io(
         command_line, command_length, &parsed->groups[i], &pipeline,
@@ -2192,10 +2198,12 @@ static SHELL_NONNULL(1, 3, 5, 7, 8) shell_process_status_t
     shell_command_infos_free(one, count);
     return SHELL_PROCESS_EPARSE;
   }
-  if (!retain_empty && one[0].kind == SHELL_COMMAND_SIMPLE &&
-      !command_info_has_arguments(&one[0])) {
+  bool omit = !retain_empty && one[0].kind == SHELL_COMMAND_SIMPLE &&
+              !command_info_has_arguments(&one[0]);
+  status = process_complete_status(SHELL_PROCESS_OK);
+  if (omit || status != SHELL_PROCESS_OK) {
     shell_command_infos_free(one, count);
-    return SHELL_PROCESS_OK;
+    return status;
   }
   *info = one[0];
   free(one);
@@ -2233,6 +2241,11 @@ static SHELL_NONNULL(1, 3, 5, 7, 8) shell_process_status_t
   if (info->has_pipe_output) {
     info->pipe_output_mode = next.pipe_input_mode;
   }
+  status = process_complete_status(SHELL_PROCESS_OK);
+  if (status != SHELL_PROCESS_OK) {
+    clear_command_info(info);
+    return status;
+  }
   *produced = true;
   return SHELL_PROCESS_OK;
 }
@@ -2243,6 +2256,9 @@ static SHELL_NONNULL(1, 2, 4) shell_process_status_t
     append_processed_command(shell_processed_commands_t *result,
                              size_t *capacity, size_t maximum,
                              shell_command_info_t *info) {
+  shell_process_status_t status = process_complete_status(SHELL_PROCESS_OK);
+  if (status != SHELL_PROCESS_OK)
+    return status;
   if (result->command_count == *capacity) {
     size_t next_capacity = *capacity == 0 ? 1 : *capacity;
     if (next_capacity < maximum)
@@ -2277,6 +2293,9 @@ static SHELL_NONNULL(1, 4, 6) shell_process_status_t
   uint16_t retained_prefix[SHELL_MAX_SUBCOMMANDS + 1];
   shell_execution_map_t execution;
   shell_execution_map_build(command_line, command_length, parsed, &execution);
+  shell_process_status_t resource = process_complete_status(SHELL_PROCESS_OK);
+  if (resource != SHELL_PROCESS_OK)
+    return resource;
   size_t command_capacity = 0;
   for (uint32_t i = 0; i < parsed->count; i++) {
     PROCESS_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_GROUP_REMAP);
@@ -2305,6 +2324,11 @@ static SHELL_NONNULL(1, 4, 6) shell_process_status_t
     }
   }
   retained_prefix[parsed->count] = (uint16_t)result->command_count;
+  resource = process_complete_status(SHELL_PROCESS_OK);
+  if (resource != SHELL_PROCESS_OK) {
+    shell_processed_commands_free(result);
+    return resource;
+  }
   if (parsed->case_clause_count) {
     result->case_clauses =
         malloc(parsed->case_clause_count * sizeof(*result->case_clauses));
@@ -2322,6 +2346,11 @@ static SHELL_NONNULL(1, 4, 6) shell_process_status_t
       clause.command_count = retained_prefix[end] - retained_prefix[first];
       result->case_clauses[i] = clause;
     }
+  }
+  resource = process_complete_status(SHELL_PROCESS_OK);
+  if (resource != SHELL_PROCESS_OK) {
+    shell_processed_commands_free(result);
+    return resource;
   }
   if (parsed->group_count > 0) {
     result->groups = malloc(parsed->group_count * sizeof(*result->groups));
@@ -2477,9 +2506,13 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
   PROCESS_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_STRICT_PARSE);
   shell_process_status_t strict = shell_process_validate_supported_source(
       command_line, command_length, &parsed);
-  if (closed_group && strict == SHELL_PROCESS_EOUTPUT_LIMIT) {
+  shell_process_status_t resource = process_complete_status(SHELL_PROCESS_OK);
+  if (resource != SHELL_PROCESS_OK || strict == SHELL_PROCESS_ENOMEM ||
+      (closed_group && strict == SHELL_PROCESS_EOUTPUT_LIMIT)) {
     shell_commands_free(basic_commands, basic_count);
-    return strict;
+    return strict == SHELL_PROCESS_ENOMEM ? strict
+           : resource != SHELL_PROCESS_OK ? resource
+                                          : strict;
   }
   if (strict == SHELL_PROCESS_OK && parsed.group_count != 0) {
     shell_commands_free(basic_commands, basic_count);
