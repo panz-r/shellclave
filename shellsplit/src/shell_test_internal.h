@@ -6,6 +6,7 @@
 #include "shell_source_scan_work_internal.h"
 #include "shell_test_grammar_internal.h"
 #include <stdint.h>
+#include <string.h>
 
 /* Private test evaluation. Words borrow immutable source and operation-owned
  * decoded or callback values. Prepare each complete logical argument once.
@@ -55,6 +56,25 @@ static inline SHELL_NONNULL(1, 2) void shell_test_set_value(
                        ? INTMAX_MIN
                        : -(intmax_t)number.magnitude;
 }
+/* Either span may be NULL only for zero length. Identical immutable spans
+ * require no byte comparison. For different spans
+ * charge only the bounded chunks examined. Exhaustion is sticky; a caller
+ * must not treat a false result on exhaustion as a proof of inequality. */
+static inline bool shell_test_span_equal(const char *a, const char *b,
+                                         size_t length) {
+  if (a == b || !length)
+    return true;
+  while (length) {
+    size_t chunk = length < 64u ? length : 64u;
+    if (!shell_source_work_charge(chunk) || memcmp(a, b, chunk))
+      return false;
+    a += chunk;
+    b += chunk;
+    length -= chunk;
+  }
+  return true;
+}
+
 typedef struct {
   uint16_t left, right;
   uint8_t operation;

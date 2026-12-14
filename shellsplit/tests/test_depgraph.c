@@ -21942,6 +21942,84 @@ TEST(case_selector_early_inert_rejection_work) {
   pass_count++;
 }
 
+TEST(large_exact_guard_operands) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[70000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char *sources[] = {
+      "for x in a b c d; do if test \"$KEEP\" = \"$KEEP\"; then :; fi; done",
+      "for x in a b c d; do if test -n \"$KEEP\" -a -n \"$KEEP\"; then :; fi; "
+      "done"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < 2; ++j) {
+    fact.value_len = j ? 50000 : sizeof(value);
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(graph.node_count == 19 && shell_dep_graph_validate(&graph).valid);
+  }
+  /* Exact numeric operands still reject malformed integers and accept valid
+   * signed integers. Neither exhaustion nor malformed input proves false. */
+  const char numeric[] = "if test \"$KEEP\" -eq 1; then cat p/yes; "
+                         "else cat p/no; fi";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             numeric, sizeof(numeric) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_EUNMODELED);
+  fact.value = " +1 ";
+  fact.value_len = 4;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             numeric, sizeof(numeric) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
+static unsigned exact_comparison_test_lookup(const char *name, size_t length,
+                                             void *context) {
+  (void)name;
+  (void)length;
+  (void)context;
+  return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+}
+
+TEST(exact_predicate_comparison_work) {
+  char a[4096], b[4096];
+  memset(a, 'a', sizeof(a));
+  memset(b, 'a', sizeof(b));
+  const char source[] = "a = b";
+  for (unsigned j = 0; j < 4; ++j) {
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof(source) - 1);
+    shell_test_value_t words[3] = {0};
+    shell_test_program_t program;
+    ASSERT(shell_test_prepare_value(source, 1, &words[0]));
+    ASSERT(shell_test_prepare_value(source + 2, 1, &words[1]));
+    ASSERT(shell_test_prepare_value(source + 4, 1, &words[2]));
+    b[0] = j == 2 ? 'b' : 'a';
+    b[sizeof(b) - 1] = j == 3 ? 'b' : 'a';
+    shell_test_set_value(&words[0], a, sizeof(a));
+    shell_test_set_value(&words[2], j == 1 ? a : b, sizeof(b));
+    ASSERT(shell_test_compile(words, 3, false, &program));
+    shell_source_work_limit(j == 3 ? sizeof(a) + 32 : 100);
+    unsigned truth =
+        shell_test_evaluate(&program, exact_comparison_test_lookup, &program);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    ASSERT(exhausted == (j == 0));
+    ASSERT(truth == (j == 0   ? SHELL_TEST_ERROR_RESULT
+                     : j == 1 ? SHELL_TEST_TRUE
+                              : SHELL_TEST_FALSE));
+  }
+  pass_count++;
+}
+
 TEST(subgraph_snapshot_copy_work) {
   const char source[] = "echo \"$(cat p/a; echo \"$(cat p/b)\")\"";
   shell_dep_limits_t limits;
@@ -23200,6 +23278,8 @@ int main(int argc, char **argv) {
   RUN(dynamic_iteration_list_reuses_lexical_plan);
   RUN(validation_avoids_unused_inert_scans);
   RUN(case_selector_early_inert_rejection_work);
+  RUN(large_exact_guard_operands);
+  RUN(exact_predicate_comparison_work);
   RUN(subgraph_snapshot_copy_work);
   RUN(lowered_scalar_metadata_reuse);
   RUN(entry_name_index_scaling);
