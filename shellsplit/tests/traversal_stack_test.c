@@ -890,6 +890,54 @@ static void test_records_outlive_frames(void) {
          same_records(shell_source_record_mark(), outside));
 }
 
+/* One-shot allocator failures are sticky for a source operation. Restoring
+ * speculative limits cannot revive a failed traversal or consume more arena
+ * storage. Cleanup, then a fresh operation, must still work. */
+static void test_sticky_storage_failure(void) {
+  static const char source[] = "echo x";
+  for (unsigned record = 0; record < 2; ++record) {
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof(source) - 1);
+    shell_source_stack_mark_t frames = shell_source_stack_mark();
+    shell_source_record_mark_t records = shell_source_record_walk();
+    size_t scratch = shell_source_scratch_mark();
+    shell_source_limits_t before = shell_source_limits_save();
+    size_t large = SHELL_SOURCE_INLINE_STACK + 1;
+    shellsplit_test_alloc_fail_at(1);
+    void *failed = record ? shell_source_record_push(large, 1)
+                          : shell_source_stack_push(large, 1);
+    atomic("the traversal spill fails", failed == NULL);
+    shell_source_limits_restore(before);
+    atomic("the allocation failure survives speculative limit replay",
+           shell_source_resource_error() == SHELL_ENOMEM);
+    atomic("no new frame after an allocation failure",
+           shell_source_stack_push(large, 1) == NULL);
+    atomic("no inline frame after an allocation failure",
+           shell_source_stack_push(1, 1) == NULL);
+    atomic("no new record after an allocation failure",
+           shell_source_record_push(large, 1) == NULL);
+    atomic("no inline record after an allocation failure",
+           shell_source_record_push(1, 1) == NULL);
+    atomic("no scratch after an allocation failure",
+           shell_source_scratch_take(1) == NULL &&
+               shell_source_scratch_mark() == scratch);
+    atomic("no allocation after a sticky allocation failure",
+           shellsplit_test_alloc_count() == 1 &&
+               !shellsplit_test_alloc_after_resource_failure());
+    check("sticky failure", source, 1, frames, records);
+    shell_source_stack_rewind(frames);
+    shell_source_record_release(records);
+    shell_source_operation_end();
+    shellsplit_test_alloc_reset();
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof(source) - 1);
+    frames = shell_source_stack_mark();
+    atomic("fresh operation can reserve a frame",
+           shell_source_stack_push(1, 1) != NULL);
+    shell_source_stack_rewind(frames);
+    shell_source_operation_end();
+  }
+}
+
 typedef void (*held_call_t)(const char *source, size_t length);
 
 static void held_features(const char *source, size_t length) {
@@ -1003,6 +1051,7 @@ int main(void) {
   test_semantic_preflight_fails_closed();
   test_frame_buffer_list();
   test_records_outlive_frames();
+  test_sticky_storage_failure();
   test_metadata_record_reuse();
   test_transform_allocation_failures();
   test_loop_anomaly_allocation_failures();
