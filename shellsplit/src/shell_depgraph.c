@@ -21649,11 +21649,11 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     if (!case_word && !quote) {
       bool field_inert =
           default_ifs &&
-          (replacement ? dep_for_replacement_field_is_inert(plan, selected,
-                                                            selected_length)
-           : inert_known
-               ? inert
-               : dep_for_field_bytes_are_inert(selected, selected_length));
+          (replacement   ? dep_for_replacement_field_is_inert(plan, selected,
+                                                              selected_length)
+           : inert_known ? inert
+           : selected ? dep_for_field_bytes_are_inert(selected, selected_length)
+                      : !selected_length);
       if (!field_inert)
         return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                              : SHELL_DEP_EPARSE;
@@ -23034,6 +23034,10 @@ static bool dep_empty_input_contains(const dep_empty_input_t *input,
     return dep_scalar_literal_equal(input->literal, value, true) ||
            shell_source_work_exhausted();
   size_t n = value.value_len, width = input->literal.value_len;
+  /* Positive repetition has a nonempty generator. A malformed retained
+   * language cannot prove that a candidate is outside the intersection. */
+  if (!width)
+    return true;
   if (n % width)
     return false;
   if (!shell_source_work_charge(n))
@@ -30010,6 +30014,7 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_case_abstract_match_t
     size_t count = p->atom_count;
     if (!p->extended) {
       atoms = simple;
+      count = 0;
       for (size_t j = 0; j < pattern.prefix_length; ++j)
         simple[count++] = (shell_scalar_pattern_atom_t){.literal = storage[j]};
       if (pattern.has_star)
