@@ -12946,7 +12946,9 @@ bool resolved_repetitions_and_character_patterns(arena &workspace) {
   return true;
 }
 
-bool decoded_equations() {
+// Exercise peer-conditioned discovery with complete partition coverage, not
+// merely the existence of an exact input that selects the desired branch.
+bool peer_conditioned_partitions_and_decoded_equations() {
   constexpr size_t capacity = SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS;
   arena arenas[capacity];
   shell_dep_limits_t limits[capacity];
@@ -12954,6 +12956,7 @@ bool decoded_equations() {
     if (!arenas[i].limits(8192, limits[i]))
       return false;
   std::vector<shell_dep_entry_partition_t> cases(capacity);
+  const shell_dep_entry_partition_key_t keys[] = {{"x", 1}, {"y", 1}};
   auto guard = [](const char *condition) {
     return std::string("if ") + condition +
            "; then cat p/yes; else cat p/no; fi";
@@ -12989,15 +12992,95 @@ bool decoded_equations() {
     }
     return true;
   };
+  struct fixture {
+    std::string source;
+    size_t count;
+    unsigned mode;
+  };
+  const fixture fixtures[] = {
+      {guard(R"SAIR(test "${y:+p}${x-}" = pa)SAIR"), 15, 0},
+      {guard(R"SAIR(test "${x-}${y:+p}${x-}" = apa)SAIR"), 12, 1},
+      {guard(R"SAIR(test "${x-}${y:+p}${x-}" = "${x-}${x-}${x-}")SAIR"), 12, 2},
+      {"if test -v x; then " +
+           guard(R"SAIR(test "${x#p}${y:+q}${x#p}" = aqa)SAIR") +
+           "; else cat p/absent; fi",
+       15, 3},
+      {R"SAIR(case "${x-}${y:+p}${x-}" in apa) cat p/yes;; *) cat p/no;; esac)SAIR",
+       12, 1},
+      {"if test \"${y-}\" = a; then " +
+           guard(R"SAIR(test "${x-}" = "$y")SAIR") + "; else cat p/other; fi",
+       16, 4},
+      {"if test \"${y-}\" = a; then " +
+           guard(R"SAIR(test "${x-}" = "p/$y")SAIR") + "; else cat p/other; fi",
+       16, 5},
+      {R"SAIR(if test "${y-}" = p; then case "${x-}$y" in ap) cat p/yes;; *) cat p/no;; esac; else cat p/other; fi)SAIR",
+       16, 6},
+  };
   const char *values[] = {nullptr, "",  "a",  "p", "pa",
                           "p/a",   "b", "ab", "é", "\xff"};
+  auto expected = [](unsigned mode, const char *x, const char *y) {
+    std::string a = x ? x : "", b = y ? y : "";
+    switch (mode) {
+    case 0:
+      return (b.empty() ? a : "p" + a) == "pa" ? "yes" : "no";
+    case 1:
+      return a + (b.empty() ? "" : "p") + a == "apa" ? "yes" : "no";
+    case 2:
+      return a + (b.empty() ? "" : "p") + a == a + a + a ? "yes" : "no";
+    case 3: {
+      if (!x)
+        return "absent";
+      if (!a.empty() && a[0] == 'p')
+        a.erase(0, 1);
+      return a + (b.empty() ? "" : "q") + a == "aqa" ? "yes" : "no";
+    }
+    case 4:
+      return b != "a" ? "other" : a == b ? "yes" : "no";
+    case 5:
+      return b != "a" ? "other" : a == "p/" + b ? "yes" : "no";
+    default:
+      return b != "p" ? "other" : a + b == "ap" ? "yes" : "no";
+    }
+  };
   size_t count = 0;
+  auto pair = [&](const std::string &source,
+                  const shell_dep_entry_scalar_t *entry = nullptr,
+                  size_t entry_count = 0) {
+    count = 99;
+    return shell_dep_graph_parse_abstract_entry_auto_partition_pair(
+        source.data(), source.size(), "/workspace", limits, entry, entry_count,
+        keys, cases.data(), &count);
+  };
   auto cleared = [](const shell_dep_entry_partition_t &item) {
     const auto &g = item.graph;
     return !g.node_count && !g.edge_count && !g.sair_operations &&
            !g.sair_source && !g.scalar_assignments && !g.entry_scalars &&
            !item.facts[0].name;
   };
+  for (const auto &f : fixtures) {
+    if (pair(f.source) != SHELL_DEP_OK || count != f.count)
+      return fail("round 16 peer-conditioned partition", f.source);
+    for (size_t i = 0; i < count; ++i) {
+      const auto &item = cases[i];
+      if (item.graph.entry_scalars != item.facts ||
+          item.graph.entry_scalar_count != 2 ||
+          !shell_dep_graph_validate(&item.graph).valid)
+        return fail("round 16 peer-conditioned validation", f.source);
+    }
+    for (const char *x : values)
+      for (const char *y : values) {
+        size_t matches = 0;
+        for (size_t i = 0; i < count; ++i)
+          if (contains(cases[i].facts[0], x) &&
+              contains(cases[i].facts[1], y)) {
+            ++matches;
+            if (!path(cases[i].graph, expected(f.mode, x, y)))
+              return fail("round 16 peer partition branch", f.source);
+          }
+        if (matches != 1)
+          return fail("round 16 incomplete or overlapping partition", f.source);
+      }
+  }
   // A single unknown contribution separated from decoded literal slots
   // must retain the same inverse and equation relation as a quoted word.
   const std::string singles[] = {
@@ -13056,7 +13139,7 @@ bool decoded_equations() {
 
 int main() {
   sair_test::arena workspace;
-  if (!decoded_equations() ||
+  if (!peer_conditioned_partitions_and_decoded_equations() ||
       !resolved_repetitions_and_character_patterns(workspace) ||
       !entry_aware_partition_discovery(workspace) ||
       !utf8_finite_inverses_and_unknown_continued_names(workspace) ||

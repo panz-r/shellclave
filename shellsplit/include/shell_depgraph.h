@@ -2316,8 +2316,13 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_auto_partition(
     shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS],
     size_t *case_count) SHELL_NONNULL(1, 4, 7, 9, 10);
 
-/* Discover comparison hints independently for two distinct scalar keys.
- * Return their exhaustive Cartesian product (first key is the major axis),
+/* Discover comparison hints first independently for two distinct scalar keys.
+ * If the initial Cartesian lowering is unmodeled, up to two bounded discovery
+ * retries can use the other axis's exact hints and then its feasible categories
+ * as temporary facts. All returned graphs still refine the original entry
+ * domain; no temporary fact is assumed to hold in another partition. Resource
+ * failures are not retried. Return the exhaustive Cartesian product (first
+ * key is the major axis),
  * subject to the same per-axis exclusion bound and a total of 16 alternatives.
  * A larger product is unmodeled, never truncated to a subset. Same shared
  * work, workspace, source lifetime, and atomic publication contract. */
