@@ -7929,6 +7929,9 @@ bool symbolic_trim_intersections(arena &workspace) {
       "${X##[!a]*}${X##[!b]*}${X##[ab]*}",
       "${X%%*[ab]}${X%%*[bc]}${X%%*[ac]}",
       "${X##[abc]*}${X##[abd]*}${X##[acd]*}${X##[bcd]*}",
+      "${X##a*}${Y-}${X##b*}",
+      "${Y-}${X##[ab]*}${X##[bc]*}${X##[ac]*}",
+      "${X#a}${Y-}${X#b}",
   };
   for (const char *word : disjoint) {
     const auto source = predicate(word, true);
@@ -7964,6 +7967,8 @@ bool symbolic_trim_intersections(arena &workspace) {
       "${X:1}${X##?*}",         // high-byte input cannot be finitely enumerated
       "${X##[abc]*}${X##[bcd]*}${X##[abc]*}", // overlapping infinite product
       "${X:5}${X//a/}",        // finite but too many distinct inputs
+      "${X##a*}${Y-}${X##a*}", // a remains a counterexample
+      "${Y-}${X##a*}${X%%*b}", // ab remains a counterexample
       "${X##a" + std::string(32, '?') + "*}${X##a" + std::string(33, '?') +
           "*}", // byte-lift machine capacity
   };
@@ -7981,6 +7986,36 @@ bool symbolic_trim_intersections(arena &workspace) {
           2, &graph) == SHELL_DEP_OK ||
       graph.sair_operation_count)
     return fail("symbolic languages correlated independent names", independent);
+
+  // The empty-output proof may use a same-name subgroup even when another
+  // present scalar is itself transformed and can independently erase bytes.
+  pair[1].kind = SHELL_DEP_SCALAR_PRESENT;
+  for (const char *word : {"${X##a*}${Y#a}${X##b*}", "${Y#a}${X#a}${X#b}",
+                           "${X##a*}${Y//a/}${X##b*}",
+                           "${X##[ab]*}${Y#?}${X##[bc]*}${X##[ac]*}"}) {
+    auto source = predicate(word, true);
+    pair[0].kind = SHELL_DEP_SCALAR_NONEMPTY;
+    if (shell_dep_graph_parse_with_abstract_predicates(
+            source.data(), source.size(), "/workspace", &limits, pair, 2,
+            &graph) != SHELL_DEP_OK ||
+        !path(graph, "yes"))
+      return fail("same-scalar subgroup with independent transformation",
+                  source);
+    pair[0].kind = SHELL_DEP_SCALAR_PRESENT;
+    if (shell_dep_graph_validate(&graph).valid ||
+        shell_dep_graph_parse_with_abstract_predicates(
+            source.data(), source.size(), "/workspace", &limits, pair, 2,
+            &graph) == SHELL_DEP_OK ||
+        graph.sair_operation_count)
+      return fail("subgroup survived weakened input fact", source);
+  }
+  pair[0].kind = SHELL_DEP_SCALAR_NONEMPTY;
+  const auto overlap = predicate("${X##a*}${Y#a}${X%%*b}", true);
+  if (shell_dep_graph_parse_with_abstract_predicates(
+          overlap.data(), overlap.size(), "/workspace", &limits, pair, 2,
+          &graph) == SHELL_DEP_OK ||
+      graph.sair_operation_count)
+    return fail("overlapping subgroup admitted", overlap);
 
   return true;
 }

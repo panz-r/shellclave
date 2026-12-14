@@ -22395,6 +22395,40 @@ dep_empty_intersection_excluded(const dep_empty_input_t *inputs, size_t count,
   return !shell_source_work_exhausted();
 }
 
+/* Nonemptiness of any same-scalar subgroup proves nonemptiness of the
+ * complete word, even if other fragments read unrelated scalars. Only
+ * subgroup inputs proved NONEMPTY may use these necessary languages. */
+static SHELL_NONNULL(1, 2, 4) bool dep_empty_subgroup_excluded(
+    const dep_empty_input_t *inputs, const shell_dep_scalar_literal_t *names,
+    size_t count, const dep_loop_variable_view_t *variables) {
+  unsigned visited = 0;
+  for (size_t i = 0; i < count; ++i) {
+    if (visited & (1u << i))
+      continue;
+    visited |= 1u << i;
+    const dep_loop_variable_t *var = dep_for_find_bound_variable(
+        variables, names[i].value, names[i].value_len);
+    if (!var || dep_fact_category(var->kind) != SHELL_DEP_SCALAR_NONEMPTY)
+      continue;
+    dep_empty_input_t group[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+    size_t used = 1;
+    group[0] = inputs[i];
+    for (size_t j = i + 1; j < count; ++j) {
+      if (!dep_scalar_literal_equal(names[i], names[j], true))
+        continue;
+      visited |= 1u << j;
+      for (size_t k = 0; k < used; ++k)
+        if (dep_partial_empty_disjoint(&inputs[j], &group[k]))
+          return true;
+      group[used++] = inputs[j];
+    }
+    if (used > 1 &&
+        dep_empty_intersection_excluded(group, used, var->exclusion))
+      return true;
+  }
+  return false;
+}
+
 /* A fixed-width trim can erase a nonempty value only when its whole
  * input belongs to the removed pattern language. Use every member of a
  * complete finite set, never a partial enumeration. */
@@ -22709,6 +22743,7 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
   unsigned states = SHELL_TEST_SCALAR_ANY, maybe = 0, surely = 0;
   shell_dep_scalar_literal_t name = {0};
   dep_empty_input_t empty_inputs[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  shell_dep_scalar_literal_t empty_names[DEP_LOOP_WORD_FRAGMENT_LIMIT];
   size_t empty_count = 0;
   bool empty_disjoint = false;
   while (shell_source_next_word_fragment(word->start, word->len, &scan,
@@ -22762,16 +22797,21 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
        * empty. On a shared nonempty scalar, disjoint necessary input
        * languages rule that out. Do not correlate distinct names. */
       dep_empty_input_t input;
-      if (relational && !empty_disjoint &&
-          (part.scalar_states & SHELL_TEST_SCALAR_NONEMPTY) &&
-          !(surely & SHELL_TEST_SCALAR_NONEMPTY) &&
+      if (((relational && !empty_disjoint &&
+            (part.scalar_states & SHELL_TEST_SCALAR_NONEMPTY) &&
+            !(surely & SHELL_TEST_SCALAR_NONEMPTY)) ||
+           (!relational && !nonempty &&
+            part.scalar_states == SHELL_TEST_SCALAR_NONEMPTY &&
+            !(part.surely_nonempty_states & SHELL_TEST_SCALAR_NONEMPTY))) &&
           dep_partial_empty_input(&parameter, &input)) {
-        for (size_t i = 0; i < empty_count; ++i)
-          if (dep_partial_empty_disjoint(&input, &empty_inputs[i])) {
-            empty_disjoint = true;
-            break;
-          }
-        empty_inputs[empty_count++] = input;
+        if (relational)
+          for (size_t i = 0; i < empty_count; ++i)
+            if (dep_partial_empty_disjoint(&input, &empty_inputs[i])) {
+              empty_disjoint = true;
+              break;
+            }
+        empty_inputs[empty_count] = input;
+        empty_names[empty_count++] = part.scalar_name;
       }
     }
     cursor = fragment.after;
@@ -22796,6 +22836,9 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
     constraint->maybe_nonempty_states = (nonempty ? states : maybe) & states;
     constraint->surely_nonempty_states = (nonempty ? states : surely) & states;
     nonempty |= constraint->surely_nonempty_states == states;
+  } else if (!relational && !nonempty && empty_count > 1) {
+    nonempty = dep_empty_subgroup_excluded(empty_inputs, empty_names,
+                                           empty_count, variables);
   }
   constraint->middle_nonempty = nonempty;
   constraint->stable_word =
