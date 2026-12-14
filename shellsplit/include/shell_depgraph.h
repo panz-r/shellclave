@@ -2261,6 +2261,15 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * expansions share the same contribution; otherwise the parameter
  * spellings must agree. Such hints are optional; every residual graph
  * must independently prove its reached branches.
+ * The opposite operand may also supply a resolved value from the caller's
+ * entry facts, checked constant arithmetic, or a complete bounded category
+ * projection of an explicitly supplied scalar or the other requested axis.
+ * A single open parameter surrounded by resolved contributions may use its
+ * complete decoded affixes (at most 32 bytes per end) for inverse equality,
+ * case-selection, nullness, and word-equation hints. The abstract proof
+ * retains that parameter's own input constraints and re-resolves the affixes
+ * against current bindings. Entry-derived hints are not assumed stable
+ * across assignments: each resulting graph must prove its current guards.
  * Only complete preimage inventories of at most
  * four distinct nonempty inputs of at most 65 bytes each are used as hints;
  * the empty category is already separate. Discovered input values may be

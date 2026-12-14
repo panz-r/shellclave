@@ -33486,7 +33486,10 @@ publish:
  * arena, never in released grammar scratch. */
 typedef struct {
   const shell_dep_entry_partition_key_t *key;
+  const shell_dep_entry_partition_key_t
+      *peer; /* Other requested axis, if any. */
   const shell_dep_entry_scalar_t *fact;
+  const dep_loop_variable_view_t *entry_view; /* Borrowed during discovery. */
   shell_dep_scalar_literal_t literals[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
   char decoded[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
   bool copied[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
@@ -33652,6 +33655,18 @@ static void dep_discover_parameter_value(const dep_loop_parameter_t *parameter,
 static void dep_discover_empty_transform(const dep_token_t *word,
                                          dep_discovered_values_t *discovery,
                                          bool case_word) {
+  if (discovery->entry_view) {
+    dep_loop_parameter_t p;
+    shell_word_fragment_view_t f;
+    shell_test_category_affix_t a;
+    if (dep_partial_one_open_parts(word, case_word, discovery->entry_view,
+                                   discovery->key, &p, &f, &a)) {
+      if (!a.min_bytes)
+        dep_discover_parameter_value(&p, (shell_dep_scalar_literal_t){"", 0},
+                                     false, discovery);
+      return;
+    }
+  }
   if (dep_partial_extended_spelling(word)) {
     dep_loop_parameter_t p;
     shell_word_fragment_view_t fragment;
@@ -33742,6 +33757,29 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
   if (discovery->full || shell_source_work_exhausted() ||
       value_len > UINT32_MAX)
     return;
+  if (discovery->entry_view &&
+      dynamic->length <= SHELL_TEST_REPEAT_SOURCE_BYTES) {
+    dep_token_t token = {dynamic->source, (uint32_t)dynamic->length};
+    dep_loop_parameter_t p;
+    shell_word_fragment_view_t f;
+    shell_test_category_affix_t a;
+    if (dep_partial_one_open_parts(&token, case_word, discovery->entry_view,
+                                   discovery->key, &p, &f, &a)) {
+      size_t prefix = a.prefix_length, suffix = a.suffix_length;
+      if (prefix <= value_len && suffix <= value_len - prefix &&
+          shell_source_work_charge(prefix + suffix) &&
+          !memcmp(a.prefix, value, prefix) &&
+          !memcmp(a.suffix, value + value_len - suffix, suffix)) {
+        /* The target may be temporary counterpart or affix storage. */
+        dep_discover_parameter_value(
+            &p,
+            (shell_dep_scalar_literal_t){
+                value + prefix, (uint32_t)(value_len - prefix - suffix)},
+            true, discovery);
+      }
+      return;
+    }
+  }
   if (!value_len) {
     dep_token_t token = {dynamic->source, (uint32_t)dynamic->length};
     dep_discover_empty_transform(&token, discovery, case_word);
@@ -33832,6 +33870,43 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
   dep_discover_parameter_value(&parameter, literal, !backed, discovery);
 }
 
+/* Entry-derived values are only hints, never branch proofs. Even an exact
+ * entry scalar can be rebound before this lexical guard is reached. Use the
+ * existing word planner and a bounded category grid, not a second evaluator.
+ * Do not substitute any value for an unspecified scalar or the selected axis.
+ */
+static bool
+dep_discover_counterpart_eligible(const dep_token_t *word,
+                                  const dep_discovered_values_t *discovery) {
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t f;
+  bool any = false;
+  while (shell_source_next_word_fragment(word->start, word->len, &scan, &f)) {
+    any = true;
+    if (f.kind == SHELL_WORD_FRAGMENT_ANSI_C ||
+        f.kind == SHELL_WORD_FRAGMENT_ARITHMETIC)
+      continue;
+    dep_loop_parameter_t p;
+    if (f.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+        !dep_for_parse_parameter_expansion(word->start + f.start,
+                                           f.after - f.start, &p))
+      return false;
+    if (!dep_partial_canonical_name(&p, discovery->entry_view, NULL) ||
+        !shell_source_work_charge(p.name_length))
+      return false;
+    if (p.name_length == discovery->key->name_len &&
+        !memcmp(p.name, discovery->key->name, p.name_length))
+      return false;
+    const dep_loop_variable_t *v = dep_for_find_bound_variable(
+        discovery->entry_view, p.name, p.name_length);
+    if (!v && (!discovery->peer || p.name_length != discovery->peer->name_len ||
+               !shell_source_work_charge(p.name_length) ||
+               memcmp(p.name, discovery->peer->name, p.name_length)))
+      return false;
+  }
+  return any && scan.position == word->len && !shell_source_work_exhausted();
+}
+
 static void dep_discover_equality(const shell_test_value_t *dynamic,
                                   const shell_test_value_t *other,
                                   dep_discovered_values_t *discovery,
@@ -33842,10 +33917,82 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
   if (!discovery->full && other->known &&
       (!dynamic->known || shell_source_argument_has_dynamic_syntax(
                               dynamic->source, dynamic->length)) &&
-      !shell_source_argument_has_dynamic_syntax(other->source, other->length))
+      !shell_source_argument_has_dynamic_syntax(other->source, other->length)) {
     dep_discover_equality_bytes(dynamic, other->source, other->length,
                                 other->value, other->value_length, discovery,
                                 case_word);
+    return;
+  }
+  if (dynamic->known || discovery->full || !discovery->entry_view ||
+      other->length > SHELL_TEST_REPEAT_SOURCE_BYTES)
+    return;
+  dep_token_t word = {other->source, (uint32_t)other->length};
+  if (!dep_discover_counterpart_eligible(&word, discovery))
+    return;
+  const dep_loop_variable_view_t *view = discovery->entry_view;
+  dep_loop_composition_t plan;
+  if (dep_for_plan_argument_composition(&word, view, true, &plan) ==
+      SHELL_DEP_OK) {
+    char bytes[SHELL_TEST_CATEGORY_VALUE_BYTES];
+    if (plan.payload <= sizeof(bytes) &&
+        shell_source_work_charge(plan.payload)) {
+      char *write = bytes;
+      dep_for_emit_composed_field(&word, &plan,
+                                  dep_for_copy_composed_field_bytes, &write);
+      dep_discover_equality_bytes(dynamic, other->source, other->length, bytes,
+                                  plan.payload, discovery, case_word);
+    }
+    return;
+  }
+  /* A finite output domain can suggest more than one necessary equality
+   * value. Never treat its Cartesian product as a correlation proof. */
+  dep_category_axes_t axes = {0};
+  shell_test_category_values_t grid = {0};
+  if (!dep_for_category_axes(&word, view, &axes))
+    return;
+  dep_for_category_values(&word, view, &axes, true, false, &grid);
+  if (!shell_test_category_complete(&grid))
+    return;
+  for (unsigned k = 0; k < SHELL_TEST_CATEGORY_VALUE_COUNT; ++k)
+    if (grid.domain & (1u << k))
+      dep_discover_equality_bytes(dynamic, other->source, other->length,
+                                  grid.bytes[k], grid.lengths[k], discovery,
+                                  case_word);
+}
+
+/* A resolved exterior contribution is a literal slot in the same word
+ * equation. Keep its temporary bytes alive until the equation is solved. */
+static bool dep_discover_equation_word(const dep_token_t *word,
+                                       const dep_discovered_values_t *discovery,
+                                       shell_test_repeat_t *repeat,
+                                       dep_loop_parameter_t *p,
+                                       shell_test_category_affix_t *a,
+                                       shell_dep_scalar_literal_t *prefix,
+                                       shell_dep_scalar_literal_t *suffix) {
+  if (dep_partial_repeat_template(word, true, NULL, discovery->key, repeat,
+                                  p)) {
+    size_t end = repeat->ends[repeat->count - 1];
+    *prefix =
+        (shell_dep_scalar_literal_t){word->start + 1, repeat->starts[0] - 1u};
+    *suffix =
+        (shell_dep_scalar_literal_t){word->start + end, word->len - 1u - end};
+    return true;
+  }
+  shell_word_fragment_view_t f;
+  if (!discovery->entry_view ||
+      !dep_partial_one_open_parts(word, false, discovery->entry_view,
+                                  discovery->key, p, &f, a))
+    return false;
+  *repeat =
+      (shell_test_repeat_t){.source = word->start,
+                            .starts = {(uint16_t)f.start},
+                            .ends = {(uint16_t)f.after},
+                            .count = 1,
+                            .direct = !p->op,
+                            .input_identity = dep_partial_input_identity(p)};
+  *prefix = (shell_dep_scalar_literal_t){a->prefix, a->prefix_length};
+  *suffix = (shell_dep_scalar_literal_t){a->suffix, a->suffix_length};
+  return true;
 }
 
 /* Optional nonempty input hints from two dynamic words sharing one stable
@@ -33865,8 +34012,11 @@ static void dep_discover_word_equation(const shell_test_value_t *a,
   dep_token_t bt = {b->source, (uint32_t)b->length};
   shell_test_repeat_t ar, br;
   dep_loop_parameter_t ap, bp;
-  if (!dep_partial_repeat_template(&at, true, NULL, discovery->key, &ar, &ap) ||
-      !dep_partial_repeat_template(&bt, true, NULL, discovery->key, &br, &bp))
+  shell_test_category_affix_t aa, ba;
+  shell_dep_scalar_literal_t apre, asuf, bpre, bsuf;
+  if (!dep_discover_equation_word(&at, discovery, &ar, &ap, &aa, &apre,
+                                  &asuf) ||
+      !dep_discover_equation_word(&bt, discovery, &br, &bp, &ba, &bpre, &bsuf))
     return;
   shell_dep_scalar_literal_t name = {discovery->key->name,
                                      (uint32_t)discovery->key->name_len};
@@ -33885,16 +34035,8 @@ static void dep_discover_word_equation(const shell_test_value_t *a,
                                        br.ends[0] - br.starts[0]},
           true))
     return;
-  size_t ae = ar.ends[ar.count - 1], be = br.ends[br.count - 1];
   shell_test_word_equation_t eq;
-  shell_test_word_equation(
-      &ar, (shell_dep_scalar_literal_t){a->source + 1, ar.starts[0] - 1u},
-      (shell_dep_scalar_literal_t){a->source + ae,
-                                   (uint32_t)(a->length - 1 - ae)},
-      &br, (shell_dep_scalar_literal_t){b->source + 1, br.starts[0] - 1u},
-      (shell_dep_scalar_literal_t){b->source + be,
-                                   (uint32_t)(b->length - 1 - be)},
-      &eq);
+  shell_test_word_equation(&ar, apre, asuf, &br, bpre, bsuf, &eq);
   if (eq.kind != SHELL_TEST_EQUATION_FIXED)
     return;
   if (ar.input_identity) {
@@ -33960,9 +34102,11 @@ static SHELL_NONNULL(1, 2, 4, 6) void dep_discover_batch_equality_bytes(
                                   value_len, &batch->axes[i], true);
 }
 
-static shell_dep_error_t dep_discover_values(const char *cmd, size_t length,
-                                             const shell_dep_limits_t *limits,
-                                             dep_discovery_batch_t *batch) {
+static shell_dep_error_t
+dep_discover_values(const char *cmd, size_t length,
+                    const shell_dep_limits_t *limits,
+                    const shell_dep_entry_scalar_t *entry, size_t entry_count,
+                    dep_discovery_batch_t *batch) {
   /* A complete axis has no optional hint work, including lexical setup. */
   for (size_t i = 0; i < batch->count; ++i) {
     dep_discovered_values_t *axis = &batch->axes[i];
@@ -33979,6 +34123,28 @@ static shell_dep_error_t dep_discover_values(const char *cmd, size_t length,
     return SHELL_DEP_EWORKSPACE;
   shell_source_workspace_scope_t scope =
       dep_source_workspace(cmd, length, &prepared);
+  /* Borrow caller facts for this optional discovery pass. The constructor
+   * will build its own immutable bindings for every actual partition. */
+  dep_loop_variable_t variables[SHELL_MAX_GROUPS];
+  shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
+  shell_avl_node_t links[SHELL_MAX_GROUPS] = {0};
+  dep_loop_variable_view_t view = {.values = variables, .links = links};
+  for (uint32_t i = 0; i < entry_count; ++i) {
+    const shell_dep_entry_scalar_t *f = &entry[i];
+    if (f->kind == SHELL_DEP_SCALAR_EXACT) {
+      bindings[i].word.first = f->value;
+      bindings[i].word.first_length = f->value_len;
+    }
+    variables[i] =
+        (dep_loop_variable_t){f->name, f->name_len, &bindings[i], f->kind,
+                              dep_fact_excludes(f->kind) ? f : NULL};
+    uint32_t match = 0;
+    view.root = shell_avl_insert(links, view.root, i + 1, SHELL_MAX_GROUPS,
+                                 dep_compare_loop_variable_names, variables,
+                                 &variables[i], &match);
+  }
+  for (size_t i = 0; i < batch->count; ++i)
+    batch->axes[i].entry_view = &view;
   shell_loop_span_t spans[SHELL_MAX_GROUPS];
   size_t count;
   bool heredoc;
@@ -34109,6 +34275,8 @@ static shell_dep_error_t dep_discover_values(const char *cmd, size_t length,
     status = SHELL_DEP_EWORKSPACE;
   if (shell_source_work_exhausted() || shell_source_structural_exhausted())
     status = SHELL_DEP_ETRUNC;
+  for (size_t i = 0; i < batch->count; ++i)
+    batch->axes[i].entry_view = NULL;
   shell_source_workspace_end(scope);
   return status;
 }
@@ -34183,15 +34351,16 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
        !shell_source_work_charge(keys[0].name_len) ||
        !memcmp(keys[0].name, keys[1].name, keys[0].name_len)))
     goto finish;
+  for (size_t i = 0; i < key_count; ++i)
+    if (!shell_source_work_charge(keys[i].name_len) ||
+        !dep_logical_env_name_valid(keys[i].name, keys[i].name_len) ||
+        !dep_loop_scalar_name_allowed(keys[i].name, keys[i].name_len))
+      goto finish;
   dep_discovered_values_t discovered[2] = {0};
   dep_partition_axis_t axes[2];
   size_t slots[2], count = entry_count, needed = 1, missing = 0;
   for (size_t i = 0; i < key_count; ++i) {
     const shell_dep_entry_partition_key_t *key = &keys[i];
-    if (!shell_source_work_charge(key->name_len) ||
-        !dep_logical_env_name_valid(key->name, key->name_len) ||
-        !dep_loop_scalar_name_allowed(key->name, key->name_len))
-      goto finish;
     const shell_dep_entry_scalar_t lookup = {.name = key->name,
                                              .name_len = key->name_len};
     uint32_t match = 0;
@@ -34203,13 +34372,15 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
     slots[i] = match ? match - 1 : entry_count;
     missing += !match;
     discovered[i].key = key;
+    discovered[i].peer = key_count == 2 ? &keys[1 - i] : NULL;
     discovered[i].fact = match ? &entry[match - 1] : NULL;
   }
   if (missing > SHELL_MAX_GROUPS - entry_count)
     goto finish;
   if (discover) {
     dep_discovery_batch_t batch = {discovered, key_count};
-    status = dep_discover_values(cmd, cmd_len, limits, &batch);
+    status =
+        dep_discover_values(cmd, cmd_len, limits, entry, entry_count, &batch);
     if (status != SHELL_DEP_OK)
       goto finish;
     /* Synthesized hints become entry facts. Validate the generated byte
