@@ -3669,6 +3669,80 @@ bool operation_ownership(arena &workspace) {
   return true;
 }
 
+/* A for-list snapshot cannot reinterpret active expansion syntax as a
+ * literal case selector. Keep all source spans and assignment references
+ * live, and change the retained values together so that ownership and
+ * value-equality checks alone cannot reject the external journal. */
+bool snapshot_expansion_context(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  const shell_dep_entry_scalar_t fact = {"x", "a", 1, 1, SHELL_DEP_SCALAR_EXACT,
+                                         0,   {}};
+  struct fixture {
+    const char *literal, *dynamic;
+  };
+  const fixture cases[] = {
+      {"'***'", "*****"}, {"'abc'", "a?bcd"},     {"'abc'", "[abc]"},
+      {"'a,b'", "{a,b}"}, {"'1.2.3'", "{1..3}x"},
+  };
+  for (const auto &f : cases) {
+    std::string source =
+        std::string("for y in \"$x\" ") + f.literal + "; do :; done";
+    const size_t offset = source.find(f.literal);
+    const size_t length = strlen(f.dynamic);
+    if (offset == std::string::npos || strlen(f.literal) != length)
+      return fail("snapshot mutation framing", source);
+    shell_dep_graph_t graph;
+    if (shell_dep_graph_parse_with_abstract_predicates(
+            source.data(), source.size(), "/workspace", &limits, &fact, 1,
+            &graph) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        graph.scalar_assignment_count != 2)
+      return fail("snapshot expansion fixture", source);
+    std::vector<shell_sair_operation_t> ops(graph.sair_operations,
+                                            graph.sair_operations +
+                                                graph.sair_operation_count);
+    std::vector<shell_dep_scalar_assignment_t> assignments(
+        graph.scalar_assignments,
+        graph.scalar_assignments + graph.scalar_assignment_count);
+    memcpy(&source[offset], f.dynamic, length);
+    unsigned replaced = 0;
+    for (auto &op : ops) {
+      if ((op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+           op.source_offset == offset) ||
+          (op.kind == SHELL_SAIR_SCALAR_ASSIGNMENT && op.index == 1)) {
+        op.value = f.dynamic;
+        op.value_len = static_cast<uint32_t>(length);
+        ++replaced;
+      }
+    }
+    assignments[1].value = f.dynamic;
+    assignments[1].value_len = static_cast<uint32_t>(length);
+    graph.sair_operations = ops.data();
+    graph.scalar_assignments = assignments.data();
+    if (replaced != 2 || shell_dep_graph_validate(&graph).valid)
+      return fail("active expansion accepted in exact for snapshot", source);
+    if (shell_dep_graph_parse_with_abstract_predicates(
+            source.data(), source.size(), "/workspace", &limits, &fact, 1,
+            &graph) != SHELL_DEP_EPARSE)
+      return fail("active expansion constructor admission", source);
+  }
+  /* The identical spellings are literal in case selectors. Do not ban
+   * them globally to repair the for-list context. */
+  for (const auto &f : cases) {
+    const std::string source =
+        std::string("case ") + f.dynamic + " in *) : ;; esac";
+    shell_dep_graph_t graph;
+    if (shell_dep_graph_parse_with_abstract_predicates(
+            source.data(), source.size(), "/workspace", &limits, nullptr, 0,
+            &graph) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("literal case selector expansion context", source);
+  }
+  return true;
+}
+
 /* The source is still immutable during validation. Each negative fixture
  * describes a separate externally supplied journal with live borrowed spans.
  * Check lexical multiplicity and order as well as local value/owner checks. */
@@ -9404,6 +9478,7 @@ int main() {
       !retained_case_operations(workspace) || !operation_ownership(workspace) ||
       !loop_history_validation(workspace) ||
       !source_journal_validation(workspace) ||
+      !snapshot_expansion_context(workspace) ||
       !unknown_compositions_and_repeated_guards(workspace) ||
       !abstract_transform_partitions(workspace) ||
       !correlated_nullness_partitions(workspace) ||
