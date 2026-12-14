@@ -29336,15 +29336,80 @@ static bool dep_case_pattern_byte(unsigned char byte, bool quoted,
   return true;
 }
 
+/* The only reached dynamic pattern supported here is checked constant
+ * arithmetic. Its decimal result is literal data (with the original quote
+ * protection), even on a retest after scalar assignments. No entry state
+ * is consulted. Bound both the source and emitted pattern. */
+static SHELL_NONNULL(1, 4, 5) bool dep_case_arithmetic_gap(
+    const char *word, size_t start, size_t end, char *quote,
+    dep_case_pattern_projection_t *p) {
+  while (start < end) {
+    unsigned char byte;
+    bool protected_byte;
+    if (!shell_word_literal_step(word, end, &start, quote, &byte,
+                                 &protected_byte))
+      continue;
+    /* The fragment scanner must have consumed every expansion. Do not
+     * reinterpret an unfamiliar dollar/command spelling in a gap. */
+    if ((!protected_byte &&
+         (byte == '$' || byte == '`' || byte == '(' || byte == ')')) ||
+        !dep_case_pattern_byte(byte, protected_byte, p))
+      return false;
+  }
+  return true;
+}
+
+static SHELL_NONNULL(1, 3) bool dep_case_project_arithmetic(
+    const char *word, size_t length, dep_case_pattern_projection_t *p) {
+  dep_token_t token = {word, (uint32_t)length};
+  if (!dep_for_word_tilde_is_inert(&token))
+    return false;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  size_t cursor = 0, count = 0;
+  char quote = 0;
+  while (shell_source_next_word_fragment(word, length, &scan, &fragment)) {
+    size_t content, n, after;
+    if (++count > DEP_LOOP_WORD_FRAGMENT_LIMIT ||
+        fragment.kind != SHELL_WORD_FRAGMENT_ARITHMETIC ||
+        !dep_case_arithmetic_gap(word, cursor, fragment.start, &quote, p) ||
+        quote != fragment.quote ||
+        !shell_source_arithmetic_content(word, length, fragment.start, &content,
+                                         &n, &after) ||
+        after != fragment.after)
+      return false;
+    shell_arithmetic_result_t result =
+        shell_arithmetic_analyze(word + content, n);
+    if (!result.supported || !result.known)
+      return false;
+    char decimal[3 * sizeof(uint64_t) + 2];
+    size_t digits;
+    bool negative = result.value < 0;
+    uint64_t magnitude = (uint64_t)result.value;
+    const char *value = dep_for_format_decimal_integer(
+        negative ? 0u - magnitude : magnitude, negative, decimal, &digits);
+    for (size_t i = 0; i < digits; ++i)
+      if (!dep_case_pattern_byte((unsigned char)value[i], quote != 0, p))
+        return false;
+    cursor = fragment.after;
+  }
+  return count && scan.position == length &&
+         dep_case_arithmetic_gap(word, cursor, length, &quote, p) && !quote &&
+         !shell_source_work_exhausted() && !shell_source_structural_exhausted();
+}
+
 static bool dep_case_compile_extended(const char *word, size_t length,
                                       unsigned char *storage,
                                       shell_scalar_pattern_atom_t *atoms,
                                       size_t *count) {
   dep_case_pattern_projection_t p = {.bytes = storage};
-  if (length > SHELL_SCALAR_PATTERN_BYTES ||
-      shell_source_word_has_dynamic_syntax_in_context(word, length,
-                                                      SHELL_SOURCE_WORD_CASE) ||
-      !shell_source_visit_quoted_word(word, length, dep_case_pattern_byte, &p))
+  if (length > SHELL_SCALAR_PATTERN_BYTES)
+    return false;
+  bool dynamic = shell_source_word_has_dynamic_syntax_in_context(
+      word, length, SHELL_SOURCE_WORD_CASE);
+  if (!(dynamic ? dep_case_project_arithmetic(word, length, &p)
+                : shell_source_visit_quoted_word(word, length,
+                                                 dep_case_pattern_byte, &p)))
     return false;
   *count = 0;
   for (size_t i = 0; i < p.length; ++i) {

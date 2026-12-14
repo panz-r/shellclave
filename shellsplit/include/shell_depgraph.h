@@ -1732,7 +1732,10 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * and the final arm may omit `;;`. Unconditional ;& and deterministic ;;&
  * are admitted; retests use the original selector and must have one proved
  * next arm (or no match) for every represented state if the retest is reached.
- * Dynamic patterns remain unsupported.
+ * Reached patterns may also contain checked pure
+ * constant arithmetic expansions in the bounded extended-pattern grammar;
+ * decimal output retains its original quote protection. Other reached
+ * dynamic patterns remain unsupported.
  * The caller must disable `nocasematch`. Case selectors expand
  * without field splitting or pathname expansion. Inert literal tilde affixes
  * are admitted only when whole-word source scanning excludes active tilde
