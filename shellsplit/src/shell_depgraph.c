@@ -29465,9 +29465,9 @@ static SHELL_NONNULL(1) void dep_loop_skip_compound_spans(
     script->next_span++;
 }
 
-/* Counted guards can retain immutable dynamic values for publication.
- * Recursive templates still use temporary scratch, never caching those
- * payloads. */
+/* Guard planning can retain immutable dynamic values for publication.
+ * Recursive grammar templates still use temporary scratch; resolve their
+ * retained operands before taking that scratch mark. */
 /* During independent SAIR validation, retained is a composition already
  * checked against the source word and current scalar state. Borrow those
  * bytes instead of allocating a second copy in the validation scratch arena.
@@ -29535,6 +29535,20 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   dep_loop_test_t form = dep_loop_classify_test_argv(
       tokens->tokens, tokens->count, &left, &right, &negated);
   if (form == DEP_LOOP_TEST_INVALID) {
+    const char *prepared[SHELL_DEP_MAX_TOKENS] = {0};
+    size_t prepared_lengths[SHELL_DEP_MAX_TOKENS];
+    if (cache && !retained) {
+      for (uint32_t t = 1; t < tokens->count; ++t) {
+        const dep_token_t *word = &tokens->tokens[t];
+        if (!shell_source_argument_has_dynamic_syntax(word->start, word->len))
+          continue;
+        shell_dep_error_t status =
+            dep_loop_resolve_guard_operand(variables, word, NULL, cache, NULL,
+                                           &prepared[t], &prepared_lengths[t]);
+        if (status != SHELL_DEP_OK)
+          return status;
+      }
+    }
     size_t mark = shell_source_scratch_mark();
     shell_test_program_t program;
     unsigned outcomes = 0;
@@ -29548,11 +29562,16 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
           continue;
         const char *bytes;
         size_t length;
-        status = dep_loop_resolve_guard_operand(
-            variables, word, retained ? retained[i + 1] : NULL, NULL, NULL,
-            &bytes, &length);
-        if (status != SHELL_DEP_OK)
-          break;
+        if (prepared[i + 1]) {
+          bytes = prepared[i + 1];
+          length = prepared_lengths[i + 1];
+        } else {
+          status = dep_loop_resolve_guard_operand(
+              variables, word, retained ? retained[i + 1] : NULL, NULL, NULL,
+              &bytes, &length);
+          if (status != SHELL_DEP_OK)
+            break;
+        }
         if (shell_test_static_roles(bytes, length)) {
           status = SHELL_DEP_EUNMODELED;
           break;

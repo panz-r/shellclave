@@ -22972,6 +22972,33 @@ TEST(entry_name_installation_work) {
   pass_count++;
 }
 
+TEST(recursive_guard_retained_operands) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[60000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "for x in a b c d; do if test -n \"p$KEEP\" -a -n "
+                        "\"p$KEEP\"; then :; fi; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 19 && shell_dep_graph_validate(&graph).valid);
+  const char changing[] = "for x in a b; do if test -n \"$x\" -a \"$x\" = a; "
+                          "then cat p/yes; else cat p/no; fi; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             changing, sizeof(changing) - 1, "/tmp", &limits, NULL, 0,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") >= 0);
+  pass_count++;
+}
+
 TEST(inert_scan_supplies_character_bounds) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25650,6 +25677,7 @@ int main(int argc, char **argv) {
   RUN(repeated_exact_transform_work);
 
   RUN(entry_name_installation_work);
+  RUN(recursive_guard_retained_operands);
   RUN(inert_scan_supplies_character_bounds);
   RUN(entry_span_inventory_no_eviction);
   RUN(published_span_validation_cache_collisions);
