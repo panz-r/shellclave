@@ -6052,6 +6052,55 @@ static void source_indexed_prefix_uncertainty(void) {
                             &source_draft) == SHELL_SOURCE_COMPLETE);
 }
 
+/* A later assignment can exhaust the bracket arena after the list walker
+ * queued a legacy substitution. The child's replay restores its earlier
+ * limits, but must not reuse a failed reservation as an initialized index. */
+static void source_indexed_boundary_failed_reservation(void) {
+  static const char head[] = "echo `echo ${a[0]}`; a[0]=1 # ";
+  static const size_t counts[] = {32, 1000000};
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  shell_parse_result_t fast;
+  for (size_t i = 0; i < sizeof(counts) / sizeof(*counts); ++i) {
+    size_t length = sizeof(head) - 1 + counts[i];
+    char *source = malloc(length);
+    CHECK(source);
+    memcpy(source, head, sizeof(head) - 1);
+    memset(source + sizeof(head) - 1, '[', counts[i]);
+    CHECK(shell_parse_fast(source, length, &limits, &fast) == SHELL_ETRUNC);
+    CHECK(fast.status == SHELL_STATUS_TRUNCATED && !fast.count &&
+          !fast.group_count && !fast.case_clause_count);
+    if (i == 0) {
+      size_t size;
+      CHECK(shell_source_workspace_size(length, &size));
+      unsigned char *scratch = malloc(size + 1);
+      CHECK(scratch);
+      shell_limits_t retry = limits;
+      retry.workspace = scratch + 1;
+      retry.workspace_size = size;
+      CHECK(shell_parse_fast(source, length, &retry, &fast) == SHELL_OK);
+      CHECK(fast.count == 2);
+      free(scratch);
+    }
+    free(source);
+  }
+
+  /* Check the failed-preparation invariant directly, independent of whether
+   * adjacent TLS memory happens to be mapped on this platform. */
+  static const char brackets[] = "[[[[[[[[[[[[[[[[[[[[";
+  shell_source_operation_begin(brackets, sizeof(brackets) - 1);
+  shell_source_limits_t before = shell_source_limits_save();
+  CHECK(!shell_source_array_boundary(brackets));
+  CHECK(shell_source_scratch_exhausted());
+  shell_source_operation_t suspended = shell_source_operation_suspend();
+  CHECK(!suspended.arrays.prepared);
+  shell_source_operation_restore(suspended);
+  shell_source_limits_restore(before);
+  CHECK(!shell_source_array_boundary(brackets));
+  CHECK(shell_source_scratch_exhausted());
+  shell_source_operation_end();
+}
+
 static void source_indexed_boundary_work(void) {
   static const char parent[] = "[[]]", child[] = "[different]";
   shell_source_operation_begin(parent, sizeof(parent) - 1);
@@ -8448,6 +8497,7 @@ static int run_source(int argc, char **argv) {
   source_forward_prefix_products();
   source_indexed_word_boundaries();
   source_indexed_prefix_uncertainty();
+  source_indexed_boundary_failed_reservation();
   source_indexed_boundary_work();
   source_delimiter_phases();
   source_literal_queue_capacity();
