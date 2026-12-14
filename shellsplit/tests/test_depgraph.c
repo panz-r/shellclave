@@ -22328,6 +22328,87 @@ static void review9_case_value(const shell_dep_graph_t *graph,
   ASSERT(seen != 0);
 }
 
+TEST(case_fixed_width_nonmatch_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[100000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "case \"$KEEP\" in ?|*) :;; esac";
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_CASE_CHARACTER_BOUNDS) == 0);
+#endif
+  ASSERT(graph.node_count == 4 && shell_dep_graph_validate(&graph).valid);
+  review9_case_value(&graph, value, sizeof(value));
+  const char distinct[] =
+      "case \"$KEEP\" in ?) cat p/one;; *) cat p/many;; esac";
+  fact.value = "a";
+  fact.value_len = 1;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             distinct, sizeof(distinct) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/one") >= 0 &&
+         find_file_doc(&graph, "p/many") < 0);
+  /* A non-ASCII byte must never be treated as an ASCII character boundary. */
+  fact.value = "\xc3\xa9";
+  fact.value_len = 2;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             distinct, sizeof(distinct) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(!graph.node_count && !graph.sair_operation_count);
+  pass_count++;
+}
+
+TEST(case_anchored_nonmatch_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[70000];
+  memset(value, 'a', sizeof(value));
+  const shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                         .name_len = 4,
+                                         .value = value,
+                                         .value_len = sizeof(value)};
+  /* The first pattern has stars, so a fixed-width rejection cannot help.
+   * Its final literal rules it out irrespective of the entire middle. */
+  const char source[] = "case \"$KEEP\" in a*a*a*a*a*b) cat p/no;; "
+                        "*) cat p/yes;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  /* Both anchors match: do not infer acceptance without the middle proof. */
+  const char other[] = "case ab in a*[z]*b) cat p/no;; a*b) cat p/yes;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             other, sizeof(other) - 1, "/tmp", &limits, NULL, 0, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  const char matches[] = "case azb in a*[z]*b) cat p/yes;; *) cat p/no;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             matches, sizeof(matches) - 1, "/tmp", &limits, NULL, 0, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
 TEST(anchored_substring_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -24012,6 +24093,8 @@ int main(int argc, char **argv) {
   RUN(large_exact_guard_operands);
   RUN(exact_predicate_comparison_work);
   RUN(dynamic_iteration_snapshot_reads_validated_once);
+  RUN(case_fixed_width_nonmatch_work);
+  RUN(case_anchored_nonmatch_work);
   RUN(anchored_substring_work);
   RUN(fixed_width_trim_work);
   RUN(literal_replacement_search_work);
