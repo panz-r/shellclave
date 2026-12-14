@@ -41,7 +41,7 @@ typedef struct {
 typedef struct {
   literal_rope_t spelling;
   size_t start, end;
-  bool quoted;
+  bool quoted, array_fd;
 } literal_word_t;
 
 typedef void (*literal_byte_t)(unsigned char byte, void *context);
@@ -323,7 +323,7 @@ typedef struct {
 typedef struct {
   literal_walk_frame_t base;
   literal_word_t word;
-  size_t raw, subscript_open, subscript_after;
+  size_t raw, subscript_open, subscript_after, array_fd_open;
   char closing, quote;
   enum { PARAMETER_PART, OPERATOR_PART, WORD_PART, PATTERN_PART } parameter;
   bool parameter_byte, inherited_double, arithmetic;
@@ -331,7 +331,8 @@ typedef struct {
     WORD_PREFIX,
     WORD_SCANNING,
     WORD_AFTER_FRAGMENT,
-    WORD_AFTER_BALANCED
+    WORD_AFTER_BALANCED,
+    WORD_AFTER_ARRAY_FD
   } resume;
 } literal_walk_word_t;
 
@@ -359,7 +360,7 @@ typedef struct {
 typedef struct {
   literal_walk_frame_t base;
   literal_walk_list_t *list;
-  literal_rope_t words, redirects;
+  literal_rope_t words, redirects, array_fd_prefix;
   /* Where the word being scanned began; it decides reserved-word rejection. */
   size_t word_start;
   bool compound, brace, assignment_prefix, subscript_blocked;
@@ -590,6 +591,26 @@ static SHELL_NONNULL(1, 2) void literal_walk_finish_word(
   if (frame->quote && parser->status == SHELL_HEREDOC_WORD_COMPLETE)
     parser->status = SHELL_HEREDOC_WORD_INCOMPLETE;
   frame->word.end = parser->position;
+  if (!frame->closing && parser->status == SHELL_HEREDOC_WORD_COMPLETE &&
+      frame->word.start < frame->word.end) {
+    size_t open = shell_source_array_fd_subscript_open(
+        parser->input, parser->length, frame->word.start, frame->word.end);
+    if (open < frame->word.end) {
+      if (walk->scheduled && parser->input == walk->root->input) {
+        frame->array_fd_open = open;
+        frame->resume = WORD_AFTER_ARRAY_FD;
+        if (literal_walk_park(walk))
+          walk->subscript = open;
+        return;
+      }
+      size_t after;
+      frame->word.array_fd =
+          shell_source_skip_array_subscript(parser->input, frame->word.end,
+                                            open, &after) &&
+          shell_source_array_fd_after_subscript(parser->input, frame->word.end,
+                                                open, after);
+    }
+  }
   walk->word = frame->word;
   literal_walk_pop(walk, &frame->base);
 }
@@ -647,6 +668,11 @@ static SHELL_NONNULL(1, 2) bool literal_word_fragment_open(
 static SHELL_NONNULL(1, 2) void literal_walk_word(literal_walk_t *walk,
                                                   literal_walk_word_t *frame) {
   literal_parser_t *parser = frame->base.parser;
+  if (frame->resume == WORD_AFTER_ARRAY_FD) {
+    walk->word = frame->word;
+    literal_walk_pop(walk, &frame->base);
+    return;
+  }
   if (frame->resume == WORD_PREFIX) {
     frame->resume = WORD_SCANNING;
     if (walk->scheduled && parser->input == walk->root->input) {
@@ -1014,10 +1040,14 @@ static SHELL_NONNULL(1, 2) void literal_walk_redirect(
   if (frame->resume == REDIRECT_START) {
     size_t op;
     frame->start = op = parser->position;
-    frame->named = shell_source_parse_named_fd_at_word_start(
-        parser->input, frame->start, parser->length, &frame->fd_name_end);
+    frame->named =
+        frame->stage->array_fd_prefix.any ||
+        shell_source_parse_named_fd_at_word_start(
+            parser->input, frame->start, parser->length, &frame->fd_name_end);
     frame->number = SHELL_SOURCE_IO_NUMBER_NONE;
-    if (frame->named)
+    if (frame->stage->array_fd_prefix.any)
+      op = frame->start;
+    else if (frame->named)
       op = frame->fd_name_end;
     else
       frame->number = shell_source_parse_io_number(
@@ -1124,10 +1154,11 @@ static SHELL_NONNULL(1, 2) void literal_walk_redirect(
   if (word.end < parser->length &&
       (parser->input[word.end] == '<' || parser->input[word.end] == '>')) {
     shell_lex_redirect_t next;
-    if (shell_source_redirect_at(parser->input, word.start, parser->length,
-                                 &next) &&
-        next.operator_start == word.end &&
-        (next.named || (next.numeric && !frame->duplicate))) {
+    if (word.array_fd ||
+        (shell_source_redirect_at(parser->input, word.start, parser->length,
+                                  &next) &&
+         next.operator_start == word.end &&
+         (next.named || (next.numeric && !frame->duplicate)))) {
       parser->status = SHELL_HEREDOC_WORD_INVALID;
       literal_walk_finish_redirect(walk, frame);
       return;
@@ -1160,7 +1191,9 @@ static SHELL_NONNULL(1, 2) void literal_walk_redirect(
       parser->input[target_after] == '-' &&
       shell_source_skip_escaped_line_endings(parser->input, word.end,
                                              target_after + 1) == word.end;
-  if (frame->named)
+  if (frame->stage->array_fd_prefix.any)
+    literal_word_child(parser, redirects, frame->stage->array_fd_prefix);
+  else if (frame->named)
     literal_raw(parser, redirects, frame->start, frame->fd_name_end, false);
   else if (!frame->combined &&
            ((frame->number == SHELL_SOURCE_IO_NUMBER_VALID &&
@@ -1327,6 +1360,7 @@ static SHELL_NONNULL(1,
       frame->resume = STAGE_SCANNING;
     } else if (frame->resume == STAGE_AFTER_REDIRECT) {
       if (walk->boolean) {
+        frame->array_fd_prefix = (literal_rope_t){0};
         /* A redirect after an assignment ends command-word bracket framing.
          * A leading redirect, before any assignment, does not. */
         if (frame->assignment_prefix && frame->words.any)
@@ -1337,7 +1371,16 @@ static SHELL_NONNULL(1,
         if (start == parser->length || strchr(";&|()", parser->input[start]) ||
             parser->input[start] == '\n')
           break;
-        if (frame->compound) {
+        bool possible_array_fd = false;
+        if (frame->compound && parser->input[start] == '{') {
+          size_t name = shell_source_logical_following(parser->input,
+                                                       parser->length, start);
+          size_t bracket = shell_source_prefix_identifier_end(
+              parser->input, parser->length, name);
+          possible_array_fd = bracket != name && bracket < parser->length &&
+                              parser->input[bracket] == '[';
+        }
+        if (frame->compound && !possible_array_fd) {
           /* A descriptor prefix or final escape can still precede a redirect.
            */
           size_t diagnostic;
@@ -1375,19 +1418,26 @@ static SHELL_NONNULL(1,
         parser->status = SHELL_HEREDOC_WORD_INCOMPLETE;
         break;
       }
-      if (word.end == start || (!frame->words.any && !frame->redirects.any &&
-                                literal_reserved(parser, start, word.end))) {
-        parser->status = SHELL_HEREDOC_WORD_INVALID;
-        break;
+      if (word.array_fd) {
+        /* A REDIR_WORD belongs to the redirect list, not argv. The ordinary
+         * word walk has already produced its normalized lexical spelling. */
+        frame->array_fd_prefix = word.spelling;
+      } else {
+        if (frame->compound || word.end == start ||
+            (!frame->words.any && !frame->redirects.any &&
+             literal_reserved(parser, start, word.end))) {
+          parser->status = SHELL_HEREDOC_WORD_INVALID;
+          break;
+        }
+        if (frame->assignment_prefix) {
+          size_t equals;
+          frame->assignment_prefix = shell_source_assignment_equals(
+              parser->input + start, word.end - start, &equals);
+        }
+        if (frame->words.any)
+          literal_text(parser, &frame->words, " ");
+        literal_word_child(parser, &frame->words, word.spelling);
       }
-      if (frame->assignment_prefix) {
-        size_t equals;
-        frame->assignment_prefix = shell_source_assignment_equals(
-            parser->input + start, word.end - start, &equals);
-      }
-      if (frame->words.any)
-        literal_text(parser, &frame->words, " ");
-      literal_word_child(parser, &frame->words, word.spelling);
       frame->resume = STAGE_SCANNING;
     }
     if (parser->status != SHELL_HEREDOC_WORD_COMPLETE)
@@ -1649,7 +1699,12 @@ shell_source_scan_heredoc_word(const char *input, size_t length,
                                  false);
   } else {
     literal_walk_word_t *word = (literal_walk_word_t *)scan->walk.top;
-    if (child_failed)
+    if (word->resume == WORD_AFTER_ARRAY_FD) {
+      word->word.array_fd =
+          !child_failed &&
+          shell_source_array_fd_after_subscript(
+              input, word->word.end, word->array_fd_open, frame->cursor);
+    } else if (child_failed)
       word->subscript_open = 0;
     else
       word->subscript_after = frame->cursor;
@@ -1661,7 +1716,7 @@ shell_source_scan_heredoc_word(const char *input, size_t length,
                                      scan->walk.subscript);
   shell_source_scratch_release(frame->scratch_mark);
   if (scan->parser.status != SHELL_HEREDOC_WORD_COMPLETE ||
-      scan->parser.position == frame->start)
+      scan->walk.word.array_fd || scan->parser.position == frame->start)
     return SHELL_SCAN_INCOMPLETE;
   *after = scan->parser.position;
   return SHELL_SCAN_COMPLETE;
