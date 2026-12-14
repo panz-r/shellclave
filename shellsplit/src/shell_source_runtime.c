@@ -478,7 +478,13 @@ void *shell_source_scratch_take(size_t size) {
 
 void *shell_source_scratch_take_array(size_t count, size_t element_size,
                                       size_t alignment) {
-  size_t padding = alignment - 1;
+  /* Reserve the actual alignment gap, not its worst case. A caller-owned
+   * arena can have exactly enough room for an already-aligned array. */
+  unsigned char *base = source_operation.workspace
+                            ? source_operation.workspace
+                            : source_local_storage()->scratch;
+  size_t padding =
+      (-(uintptr_t)(base + source_operation.scratch_used)) & (alignment - 1);
   if (count > SIZE_MAX / element_size ||
       count * element_size > SIZE_MAX - padding) {
     source_operation.scratch_exhausted = true;
@@ -486,9 +492,7 @@ void *shell_source_scratch_take_array(size_t count, size_t element_size,
   }
   unsigned char *storage =
       shell_source_scratch_take(count * element_size + padding);
-  if (!storage)
-    return NULL;
-  return storage + (-(uintptr_t)storage & (uintptr_t)padding);
+  return storage ? storage + padding : NULL;
 }
 
 void shell_source_scratch_release(size_t mark) {

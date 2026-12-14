@@ -69,7 +69,7 @@ static void semantics_test_source_scratch_array_reservations(void) {
       {512, 1, 1},
   };
   const char source[] = "x";
-  unsigned char workspace[513];
+  _Alignas(max_align_t) unsigned char workspace[513];
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     shell_source_operation_begin(source, 1);
     shell_source_workspace_scope_t scope;
@@ -87,7 +87,8 @@ static void semantics_test_source_scratch_array_reservations(void) {
     CHECK(shell_source_scratch_mark() == mark);
     void *empty = shell_source_scratch_take_array(0, sizeof(size_t), 8);
     CHECK(empty != NULL && (uintptr_t)empty % 8 == 0);
-    CHECK(shell_source_scratch_mark() == mark + 7);
+    CHECK(shell_source_scratch_mark() ==
+          mark + ((-(uintptr_t)(workspace + 1 + mark)) & 7));
     CHECK(!shell_source_scratch_exhausted());
     mark = shell_source_scratch_mark();
     CHECK(shell_source_scratch_take_array(cases[i].count, cases[i].element_size,

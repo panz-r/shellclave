@@ -8778,6 +8778,36 @@ static void source_indexed_boundary_failed_reservation(void) {
   shell_source_operation_end();
 }
 
+/* Exact-fit alignment and a one-byte-short arena exercise the array
+ * reservation boundary without depending on the host allocator. */
+static void source_scratch_array_exact_fit(void) {
+  static const char source[] = "x";
+  _Alignas(max_align_t) unsigned char workspace[64];
+  const size_t alignment = _Alignof(max_align_t);
+  for (size_t offset = 0; offset < alignment; ++offset) {
+    size_t padding = offset ? alignment - offset : 0;
+    size_t bytes = padding + alignment;
+    for (size_t shortfall = 0; shortfall <= 1; ++shortfall) {
+      shell_source_operation_begin(source, sizeof(source) - 1);
+      shell_source_workspace_scope_t scope;
+      shell_source_workspace_begin_retained(&scope, source, sizeof(source) - 1,
+                                            workspace + offset,
+                                            bytes - shortfall);
+      void *array = shell_source_scratch_take_array(1, alignment, alignment);
+      if (shortfall) {
+        CHECK(!array && shell_source_scratch_exhausted());
+        CHECK(shell_source_scratch_mark() == 0);
+      } else {
+        CHECK(array == workspace + offset + padding);
+        CHECK(shell_source_scratch_mark() == bytes);
+        CHECK(shell_source_resource_error() == SHELL_OK);
+      }
+      shell_source_workspace_end(&scope);
+      shell_source_operation_end();
+    }
+  }
+}
+
 /* Deferred syntax walks restore earlier limits after running later probes.
  * A quoted document delimiter needs scratch even during lexical framing.
  * Exhaust it legitimately, release the reservation, and replay the same
@@ -11401,6 +11431,7 @@ static int run_source(int argc, char **argv) {
   source_indexed_word_boundaries();
   source_indexed_prefix_uncertainty();
   source_indexed_boundary_failed_reservation();
+  source_scratch_array_exact_fit();
   source_boundary_cache_resource_retry();
   source_indexed_boundary_work();
   source_delimiter_phases();
