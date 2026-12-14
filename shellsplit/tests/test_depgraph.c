@@ -23030,6 +23030,38 @@ TEST(entry_overlapping_span_admission) {
   pass_count++;
 }
 
+TEST(inert_overlapping_span_admission) {
+  static char bytes[160000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  const char source[] = "for x in ${KEEP:0:140000}; do :; done; for y in "
+                        "${KEEP:10000:140000}; do :; done";
+  parse_large_entry_graph(source, bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 5 && graph.scalar_assignment_count == 2);
+  ASSERT(graph.scalar_assignments[0].value == bytes &&
+         graph.scalar_assignments[0].value_len == 140000 &&
+         graph.scalar_assignments[1].value == bytes + 10000 &&
+         graph.scalar_assignments[1].value_len == 140000);
+  /* Unproved bytes outside the first span must still be inspected. */
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  bytes[145000] = ' ';
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = bytes,
+                                   .value_len = sizeof(bytes)};
+  shell_dep_error_t status = shell_dep_graph_parse_with_abstract_predicates(
+      source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph);
+  ASSERT(status != SHELL_DEP_OK && status != SHELL_DEP_ETRUNC);
+  bytes[145000] = 'a';
+  parse_large_entry_graph("for x in ${KEEP:10000:140000}; do :; done; for y in "
+                          "${KEEP:0:140000}; do :; done",
+                          bytes, sizeof(bytes), &graph);
+  ASSERT(graph.scalar_assignment_count == 2 &&
+         graph.scalar_assignments[1].value == bytes);
+  pass_count++;
+}
+
 TEST(partial_ascii_anchor_proves_borrowed_span) {
   static char bytes[240000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27171,6 +27203,7 @@ int main(int argc, char **argv) {
   RUN(repeated_exact_transform_work);
 
   RUN(entry_overlapping_span_admission);
+  RUN(inert_overlapping_span_admission);
   RUN(partial_ascii_anchor_proves_borrowed_span);
   RUN(shortest_longest_trim_share_nonmatch_proof);
   RUN(locale_candidate_skips_invariant_zero_slice);
