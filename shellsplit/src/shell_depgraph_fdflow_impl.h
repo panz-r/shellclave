@@ -6435,22 +6435,31 @@ static SHELL_NONNULL(1, 2) bool dep_fd_cleanup_registered(
 
 /* Run the undos ops[begin..end) registered in state, newest first, from
  * list. Returns the list state after them, or DEP_UNDO_EXHAUSTED. */
-static SHELL_NONNULL(1, 2, 3) dep_undo_result_t
+static SHELL_NONNULL(1, 2, 3, 4) dep_undo_result_t
     dep_fd_cleanup_range(dep_route_state_t *state, dep_route_journal_t *journal,
-                         const dep_fd_op_t *ops, uint32_t begin, uint32_t end,
-                         dep_undo_result_t list) {
+                         const dep_route_state_t *entry, const dep_fd_op_t *ops,
+                         uint32_t begin, uint32_t end, dep_undo_result_t list) {
   for (uint32_t op = end; op-- > begin;) {
     uint32_t keys[3];
     uint32_t count = dep_fd_cleanup_keys(journal, ops + op, keys);
+    bool target_saved = false;
     for (uint32_t i = 0; i < count; i++) {
       dep_fd_access_t access;
       if (!dep_fd_cleanup_registered(state, journal, keys[i], &access))
         continue;
+      if (journal->arena->allocations[keys[i] - SHELL_DEP_FD_MAX - 1].role ==
+          DEP_ALLOCATION_TARGET_UNDO)
+        target_saved = true;
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FAILURE_UNDO);
       list = dep_fd_unwind_key(state, journal, keys[i], false, list);
       if (list == DEP_UNDO_EXHAUSTED)
         return list;
     }
+    if (!target_saved && ops[op].kind != DEP_FD_OP_PROCESS &&
+        ops[op].undo_mode != DEP_UNDO_CHILD &&
+        dep_fd_op_saves_numeric(ops + op) &&
+        !dep_fd_restore_unobserved(state, journal, entry, ops[op].fd, list))
+      return DEP_UNDO_EXHAUSTED;
   }
   return list;
 }
@@ -6570,6 +6579,14 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
   collection.state_count = 0;
   uint32_t levels = 0;
   bool have_next = true;
+  /* Keep lineage in the same order as the recorded roots, independently of
+   * the persistent state's alternative-list order and deduplication. The
+   * state pins each distinct root; the scan retains each incoming path. */
+  dep_route_iterator_t initial = dep_route_iterator(&local);
+  uint32_t initial_root;
+  scan->count[0] = 0;
+  while (dep_route_next(&initial, journal, &initial_root))
+    scan->root[0][scan->count[0]++] = initial_root;
   for (uint32_t begin = 0; begin < op_count && have_next;) {
     uint32_t end = begin + 1;
     while (end < op_count && ops[end].pos == ops[begin].pos)
@@ -6586,19 +6603,14 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
     collection.roots[4] = &next;
     have_next = false;
     uint32_t children = 0;
-    dep_route_iterator_t paths = dep_route_iterator(&local);
-    uint32_t root, version = 0;
-    while (dep_route_next(&paths, journal, &root)) {
-      if (version == DEP_ROUTE_STATE_CAPACITY)
-        return false;
-      scan->root[level][version] = root;
-      dep_route_state_t one = dep_route_state_single(root);
+    for (uint32_t version = 0; version < scan->count[level]; version++) {
+      dep_route_state_t one =
+          dep_route_state_single(scan->root[level][version]);
       dep_route_state_inherit(&one, &local);
       dep_domain_collection_t path_pins = {
           .workspace = collection.workspace,
           .frame = collection.frame,
           .roots = {&one},
-          .remaining = &paths,
           .parent = &collection,
       };
       dep_route_domains_collect(journal, &path_pins, &one, &next);
@@ -6611,8 +6623,17 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
         if (reference) {
           /* The test reference unwinds every raise point on its own. */
           dep_route_state_t failed = one;
-          dep_undo_result_t list = dep_fd_cleanup_range(
-              &failed, journal, ops, 0, begin, DEP_UNDO_DONE);
+          dep_undo_result_t list = DEP_UNDO_DONE;
+          uint32_t ancestor = version;
+          for (uint32_t at = level; at-- > 0;) {
+            ancestor = scan->parent[at + 1][ancestor];
+            dep_route_state_t entry =
+                dep_route_state_single(scan->root[at][ancestor]);
+            list = dep_fd_cleanup_range(&failed, journal, &entry, ops,
+                                        scan->begin[at], scan->end[at], list);
+            if (list == DEP_UNDO_EXHAUSTED)
+              break;
+          }
           if (list == DEP_UNDO_EXHAUSTED ||
               !dep_failure_finish(&failed, journal, list) ||
               !dep_fd_add(failures, 1, failed, journal))
@@ -6629,6 +6650,7 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
         while (dep_route_next(&branches, journal, &applied_root)) {
           if (children == DEP_ROUTE_STATE_CAPACITY)
             return false;
+          scan->root[level + 1][children] = applied_root;
           scan->parent[level + 1][children++] = (uint8_t)version;
           if (!have_next) {
             next = dep_route_state_single(applied_root);
@@ -6638,9 +6660,7 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
             return false;
         }
       }
-      version++;
     }
-    scan->count[level] = version;
     if (have_next) {
       dep_route_state_inherit(&next, &local);
       local = next;
@@ -6654,12 +6674,6 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
    * ends for the walk below. */
   scan->level[levels] = have_next ? local : (dep_route_state_t){0};
   collection.state_count = levels + 1;
-  if (have_next) {
-    dep_route_iterator_t paths = dep_route_iterator(&local);
-    uint32_t root, version = 0;
-    while (dep_route_next(&paths, journal, &root))
-      scan->root[levels][version++] = root;
-  }
   memset(scan->present, 0, sizeof(scan->present));
   memset(scan->pending, 0, sizeof(scan->pending));
   for (uint32_t level = levels; level-- > 0;) {
@@ -6677,8 +6691,10 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
         dep_undo_result_t list = partition == 0   ? DEP_UNDO_DONE
                                  : partition == 1 ? DEP_UNDO_MAYBE_STOPPED
                                                   : DEP_UNDO_STOPPED;
-        list = dep_fd_cleanup_range(&state, journal, ops, scan->begin[level],
-                                    scan->end[level], list);
+        dep_route_state_t entry =
+            dep_route_state_single(scan->root[level][parent]);
+        list = dep_fd_cleanup_range(&state, journal, &entry, ops,
+                                    scan->begin[level], scan->end[level], list);
         if (list == DEP_UNDO_EXHAUSTED)
           return false;
         uint32_t into = list == DEP_UNDO_DONE            ? 0
