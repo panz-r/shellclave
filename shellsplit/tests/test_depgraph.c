@@ -23090,6 +23090,67 @@ TEST(materialized_iteration_snapshots_defer_framing) {
   pass_count++;
 }
 
+TEST(aliased_binding_argv_framing) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[70000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t facts[] = {{.name = "KEEP",
+                                       .name_len = 4,
+                                       .value = value,
+                                       .value_len = sizeof(value)},
+                                      {.name = "OTHER",
+                                       .name_len = 5,
+                                       .value = value,
+                                       .value_len = sizeof(value)}};
+  const char source[] =
+      "for x in \"$KEEP\"; do cat \"$x\"; cat \"$KEEP\"; done";
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 1, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_LOOP_ARGV_FRAMING) == 1);
+#endif
+  ASSERT(graph.node_count == 5 && shell_dep_graph_validate(&graph).valid);
+  /* Equal addresses alone are insufficient: lengths are part of the key.
+   * Also preserve both distinct source occurrences of the shared path. */
+  facts[0].value = facts[1].value = "p/abc";
+  facts[0].value_len = 5;
+  facts[1].value_len = 3;
+  const char different[] = "cat \"$KEEP\"; cat \"$OTHER\"; cat \"./$KEEP\"";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             different, sizeof(different) - 1, "/tmp", &limits, facts, 2,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_resolved_file_value(&graph, "p/abc") >= 0 &&
+         find_resolved_file_value(&graph, "p/a") >= 0 &&
+         find_resolved_file_value(&graph, "./p/abc") >= 0);
+  facts[1].value_len = 5;
+  const char paths[] = "cat \"$KEEP\"; cat \"$OTHER\"";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             paths, sizeof(paths) - 1, "/tmp", &limits, facts, 2, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  const char *shared = NULL;
+  unsigned seen = 0;
+  for (uint32_t j = 0; j < graph.node_count; ++j) {
+    const shell_dep_node_t *node = &graph.nodes[j];
+    if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_FILE)
+      continue;
+    ASSERT(node->doc.value_len == 5 && !memcmp(node->doc.value, "p/abc", 5));
+    ASSERT(!shared || shared == node->doc.value);
+    shared = node->doc.value;
+    ++seen;
+  }
+  ASSERT(seen == 2);
+  pass_count++;
+}
+
 TEST(inert_scalar_proof_across_lexical_sites) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25419,6 +25480,7 @@ int main(int argc, char **argv) {
   RUN(validation_proof_cache_colliding_sites);
   RUN(recent_argument_cache_colliding_sites);
   RUN(materialized_iteration_snapshots_defer_framing);
+  RUN(aliased_binding_argv_framing);
   RUN(inert_scalar_proof_across_lexical_sites);
   RUN(substring_reuses_complete_character_census);
   RUN(three_atom_wildcard_work);
