@@ -28311,6 +28311,11 @@ typedef struct {
 } dep_loop_segment_span_t;
 
 typedef struct {
+  uint8_t first_arm[SHELL_MAX_GROUPS], next_arm[SHELL_MAX_GROUPS];
+  bool arms_ready;
+} dep_case_dispatch_cache_t;
+
+typedef struct {
   const char *source;
   const shell_loop_span_t *spans;
   size_t span_count, next_span;
@@ -28328,6 +28333,7 @@ typedef struct {
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   uint32_t variable_root, variable_count;
   dep_for_list_t lists[SHELL_MAX_GROUPS];
+  dep_case_dispatch_cache_t case_cache;
   struct {
     const char *literal;
     size_t length;
@@ -29137,6 +29143,31 @@ dep_sair_case_pattern(const char *source, size_t start, size_t end,
   return SHELL_DEP_OK;
 }
 
+/* The span inventory is source ordered. Index direct case arms once,
+ * excluding nested compounds and arms belonging to other selectors. */
+static SHELL_NONNULL(1, 2) bool dep_case_index_arms(
+    dep_case_dispatch_cache_t *cache, const shell_loop_span_t *spans,
+    size_t count) {
+  if (cache->arms_ready)
+    return true;
+  if (!shell_source_work_charge(count))
+    return false;
+  for (size_t i = count; i; --i) {
+    const shell_loop_span_t *arm = &spans[i - 1];
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_ARM_INDEX);
+    if (arm->kind != SHELL_LOOP_CASE_ARM || !arm->case_parent ||
+        arm->case_parent >= i)
+      continue;
+    size_t owner = arm->case_parent - 1;
+    if (spans[owner].kind != SHELL_LOOP_CASE || arm->start >= spans[owner].end)
+      continue;
+    cache->next_arm[i - 1] = cache->first_arm[owner];
+    cache->first_arm[owner] = (uint8_t)i;
+  }
+  cache->arms_ready = true;
+  return true;
+}
+
 typedef struct {
   const char *value;
   size_t length;
@@ -29579,17 +29610,21 @@ typedef enum {
  * The two concrete interpretations are used only for a proved-exact,
  * strictly valid UTF-8 selector and must agree on the complete dispatch. */
 static shell_dep_error_t
-dep_sair_case_choose_mode(const char *source, const shell_loop_span_t *spans,
-                          size_t count, size_t owner,
-                          const dep_sair_selector_t *selector, size_t *chosen,
-                          dep_case_match_mode_t mode) {
+dep_sair_case_choose_mode(dep_case_dispatch_cache_t *cache, const char *source,
+                          const shell_loop_span_t *spans, size_t count,
+                          size_t owner, const dep_sair_selector_t *selector,
+                          size_t *chosen, dep_case_match_mode_t mode) {
   *chosen = SIZE_MAX;
   bool uncertain = false;
-  for (size_t i = owner + 1; i < count && spans[i].start < spans[owner].end;
-       ++i) {
+  if (!dep_case_index_arms(cache, spans, count))
+    return SHELL_DEP_ETRUNC;
+  for (size_t link = cache->first_arm[owner]; link;
+       link = cache->next_arm[link - 1]) {
+    size_t i = link - 1;
     const shell_loop_span_t *arm = &spans[i];
-    if (arm->kind != SHELL_LOOP_CASE_ARM || arm->case_parent != owner + 1)
-      continue;
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_ARM_VISIT);
+    if (!shell_source_work_charge(1))
+      return SHELL_DEP_ETRUNC;
     if (!arm->case_terminated)
       return SHELL_DEP_EUNMODELED;
     bool matches = false;
@@ -29732,11 +29767,13 @@ dep_sair_case_choose_mode(const char *source, const shell_loop_span_t *spans,
  * selected arm. Validate the complete first-match dispatch separately
  * in byte mode and strict UTF-8 mode, and require the same arm. */
 static shell_dep_error_t
-dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
-                         size_t count, size_t owner,
-                         const dep_sair_selector_t *selector, size_t *chosen) {
-  shell_dep_error_t status = dep_sair_case_choose_mode(
-      source, spans, count, owner, selector, chosen, DEP_CASE_MATCH_INVARIANT);
+dep_sair_case_choose_one(dep_case_dispatch_cache_t *cache, const char *source,
+                         const shell_loop_span_t *spans, size_t count,
+                         size_t owner, const dep_sair_selector_t *selector,
+                         size_t *chosen) {
+  shell_dep_error_t status =
+      dep_sair_case_choose_mode(cache, source, spans, count, owner, selector,
+                                chosen, DEP_CASE_MATCH_INVARIANT);
   if (status != SHELL_DEP_EUNMODELED ||
       selector->kind != SHELL_SAIR_VALUE_EXACT)
     return status;
@@ -29747,12 +29784,12 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
   if (!bounds.utf8_valid || bounds.lower == selector->length)
     return status;
   size_t byte_arm, utf8_arm;
-  status = dep_sair_case_choose_mode(source, spans, count, owner, selector,
-                                     &byte_arm, DEP_CASE_MATCH_BYTES);
+  status = dep_sair_case_choose_mode(cache, source, spans, count, owner,
+                                     selector, &byte_arm, DEP_CASE_MATCH_BYTES);
   if (status != SHELL_DEP_OK)
     return status;
-  status = dep_sair_case_choose_mode(source, spans, count, owner, selector,
-                                     &utf8_arm, DEP_CASE_MATCH_UTF8);
+  status = dep_sair_case_choose_mode(cache, source, spans, count, owner,
+                                     selector, &utf8_arm, DEP_CASE_MATCH_UTF8);
   if (status != SHELL_DEP_OK)
     return status;
   if (byte_arm != utf8_arm)
@@ -29764,21 +29801,21 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
 /* A mode-projected selector must be matched under that SAME mode.
  * A malformed UTF-8-mode output can only use an invariant proof. */
 static shell_dep_error_t dep_sair_case_choose_projected_mode(
-    const char *source, const shell_loop_span_t *spans, size_t count,
-    size_t owner, const dep_sair_selector_t *selector, bool utf8,
-    size_t *chosen) {
+    dep_case_dispatch_cache_t *cache, const char *source,
+    const shell_loop_span_t *spans, size_t count, size_t owner,
+    const dep_sair_selector_t *selector, bool utf8, size_t *chosen) {
   if (!utf8)
-    return dep_sair_case_choose_mode(source, spans, count, owner, selector,
-                                     chosen, DEP_CASE_MATCH_BYTES);
+    return dep_sair_case_choose_mode(cache, source, spans, count, owner,
+                                     selector, chosen, DEP_CASE_MATCH_BYTES);
   shell_scalar_character_bounds_t bounds;
   if (!shell_scalar_character_bounds(selector->value, selector->length,
                                      &bounds))
     return SHELL_DEP_ETRUNC;
   return bounds.utf8_valid
-             ? dep_sair_case_choose_mode(source, spans, count, owner, selector,
-                                         chosen, DEP_CASE_MATCH_UTF8)
-             : dep_sair_case_choose_one(source, spans, count, owner, selector,
-                                        chosen);
+             ? dep_sair_case_choose_mode(cache, source, spans, count, owner,
+                                         selector, chosen, DEP_CASE_MATCH_UTF8)
+             : dep_sair_case_choose_one(cache, source, spans, count, owner,
+                                        selector, chosen);
 }
 
 /* A finite selector has at most two possible strings. Dispatch each
@@ -29786,12 +29823,13 @@ static shell_dep_error_t dep_sair_case_choose_projected_mode(
  * match). Never publish either witness as the actual selector value.
  * Bound temporary composition independently of the caller's scalar size. */
 static shell_dep_error_t dep_sair_case_choose_abstract(
-    const char *source, const shell_loop_span_t *spans, size_t count,
-    size_t owner, const dep_sair_selector_t *selector, size_t *chosen) {
+    dep_case_dispatch_cache_t *cache, const char *source,
+    const shell_loop_span_t *spans, size_t count, size_t owner,
+    const dep_sair_selector_t *selector, size_t *chosen) {
   const shell_test_abstract_constraint_t *c = &selector->constraint;
   if (selector->kind == SHELL_SAIR_VALUE_EXACT)
-    return dep_sair_case_choose_one(source, spans, count, owner, selector,
-                                    chosen);
+    return dep_sair_case_choose_one(cache, source, spans, count, owner,
+                                    selector, chosen);
   /* Exact input can establish two locale-specific complete words.
    * Compare whole ordered dispatches, without publishing either value. */
   char locale_bytes[2][SHELL_TEST_CATEGORY_VALUE_BYTES];
@@ -29804,7 +29842,7 @@ static shell_dep_error_t dep_sair_case_choose_abstract(
                                    .length = locale_lengths[mode],
                                    .kind = SHELL_SAIR_VALUE_EXACT};
       shell_dep_error_t status = dep_sair_case_choose_projected_mode(
-          source, spans, count, owner, &exact, mode != 0, &arms[mode]);
+          cache, source, spans, count, owner, &exact, mode != 0, &arms[mode]);
       if (status != SHELL_DEP_OK)
         return status;
     }
@@ -29814,8 +29852,8 @@ static shell_dep_error_t dep_sair_case_choose_abstract(
     return SHELL_DEP_OK;
   }
   if (!c->finite) {
-    shell_dep_error_t status =
-        dep_sair_case_choose_one(source, spans, count, owner, selector, chosen);
+    shell_dep_error_t status = dep_sair_case_choose_one(
+        cache, source, spans, count, owner, selector, chosen);
     if (status != SHELL_DEP_EUNMODELED || c->middle_nonempty ||
         (uint64_t)c->prefix.value_len + c->suffix.value_len >
             SHELL_CASE_LOCAL_BYTES)
@@ -29839,12 +29877,12 @@ static shell_dep_error_t dep_sair_case_choose_abstract(
     dep_sair_selector_t nonempty = *selector;
     nonempty.constraint.middle_nonempty = true;
     size_t empty_arm, nonempty_arm;
-    status = dep_sair_case_choose_one(source, spans, count, owner, &empty,
-                                      &empty_arm);
+    status = dep_sair_case_choose_one(cache, source, spans, count, owner,
+                                      &empty, &empty_arm);
     if (status != SHELL_DEP_OK)
       return status;
-    status = dep_sair_case_choose_one(source, spans, count, owner, &nonempty,
-                                      &nonempty_arm);
+    status = dep_sair_case_choose_one(cache, source, spans, count, owner,
+                                      &nonempty, &nonempty_arm);
     if (status != SHELL_DEP_OK)
       return status;
     if (empty_arm != nonempty_arm)
@@ -29894,8 +29932,8 @@ static shell_dep_error_t dep_sair_case_choose_abstract(
     dep_sair_selector_t exact = {
         .value = bytes, .length = length, .kind = SHELL_SAIR_VALUE_EXACT};
     size_t arm;
-    shell_dep_error_t status =
-        dep_sair_case_choose_one(source, spans, count, owner, &exact, &arm);
+    shell_dep_error_t status = dep_sair_case_choose_one(
+        cache, source, spans, count, owner, &exact, &arm);
     if (status != SHELL_DEP_OK)
       return status;
     if (!first && *chosen != arm)
@@ -29910,14 +29948,14 @@ static shell_dep_error_t dep_sair_case_choose_abstract(
  * established a total one-string selector. Refine an unresolved tuple
  * without inventing its bytes, or claiming the tuple cannot occur. */
 static shell_dep_error_t
-dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
-                     size_t count, size_t owner,
+dep_sair_case_choose(dep_case_dispatch_cache_t *cache, const char *source,
+                     const shell_loop_span_t *spans, size_t count, size_t owner,
                      const dep_sair_selector_t *selector, size_t *chosen) {
   const shell_test_abstract_constraint_t *c = &selector->constraint;
   const shell_test_category_values_t *v = &selector->projection;
   if (selector->kind == SHELL_SAIR_VALUE_EXACT || c->finite || !v->domain)
-    return dep_sair_case_choose_abstract(source, spans, count, owner, selector,
-                                         chosen);
+    return dep_sair_case_choose_abstract(cache, source, spans, count, owner,
+                                         selector, chosen);
   if (v->locale_paired) {
     /* Both mode grids were established transactionally. Match every
      * feasible tuple in its own mode, preserving first-match ordering. */
@@ -29934,7 +29972,7 @@ dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
                                        .length = v->lengths[slot],
                                        .kind = SHELL_SAIR_VALUE_EXACT};
           status = dep_sair_case_choose_projected_mode(
-              source, spans, count, owner, &exact, m != 0, &arm);
+              cache, source, spans, count, owner, &exact, m != 0, &arm);
         } else {
           const shell_test_category_affix_t *a = &v->affixes[slot];
           size_t p = 0, s = a->suffix_length;
@@ -29952,8 +29990,8 @@ dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
                              .middle_nonempty = a->middle_nonempty ||
                                                 p < a->prefix_length || s != 0,
                              .projected_affix = a}};
-          status = dep_sair_case_choose_abstract(source, spans, count, owner,
-                                                 &partial, &arm);
+          status = dep_sair_case_choose_abstract(cache, source, spans, count,
+                                                 owner, &partial, &arm);
         }
         if (status != SHELL_DEP_OK)
           return status;
@@ -29968,7 +30006,7 @@ dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
   bool complete = shell_test_category_complete(v);
   if (!complete) {
     shell_dep_error_t status = dep_sair_case_choose_abstract(
-        source, spans, count, owner, selector, chosen);
+        cache, source, spans, count, owner, selector, chosen);
     if (status != SHELL_DEP_EUNMODELED)
       return status;
   }
@@ -30001,7 +30039,7 @@ dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
     }
     size_t arm;
     shell_dep_error_t status = dep_sair_case_choose_abstract(
-        source, spans, count, owner, &projected, &arm);
+        cache, source, spans, count, owner, &projected, &arm);
     if (status == SHELL_DEP_EUNMODELED && !(v->states & (1u << i))) {
       const shell_test_category_affix_t *a = &v->affixes[i];
       if (a->min_bytes || a->prefix_length || a->suffix_length) {
@@ -30016,14 +30054,14 @@ dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
             .middle_nonempty =
                 a->middle_nonempty || p < a->prefix_length || s != 0,
             .projected_affix = a};
-        status = dep_sair_case_choose_abstract(source, spans, count, owner,
-                                               &projected, &arm);
+        status = dep_sair_case_choose_abstract(cache, source, spans, count,
+                                               owner, &projected, &arm);
       }
     }
     /* Preserve prior universal wildcard proofs if a concrete non-ASCII
      * matcher cannot establish the optional complete finite proof. */
     if (status == SHELL_DEP_EUNMODELED && complete)
-      return dep_sair_case_choose_abstract(source, spans, count, owner,
+      return dep_sair_case_choose_abstract(cache, source, spans, count, owner,
                                            selector, chosen);
     if (status != SHELL_DEP_OK)
       return status;
@@ -30246,9 +30284,9 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           if (status != SHELL_DEP_OK)
             goto fail;
           size_t chosen;
-          status = dep_sair_case_choose(script->source, script->spans,
-                                        script->span_count, owner, &selector,
-                                        &chosen);
+          status = dep_sair_case_choose(&script->case_cache, script->source,
+                                        script->spans, script->span_count,
+                                        owner, &selector, &chosen);
           if (status != SHELL_DEP_OK)
             goto fail;
           status = dep_sair_plan_value(script, span->words_start,
@@ -37264,6 +37302,7 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
         dep_compare_loop_variable_names, variables, &variables[i], &match);
   }
 
+  dep_case_dispatch_cache_t case_cache = {0};
   uint32_t commands = 0, assignment = 0, node = 0, last = UINT32_MAX;
   uint32_t last_command_op = UINT32_MAX;
   bool seen_case = false, seen_abstract_case = false;
@@ -37574,8 +37613,9 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
             dep_sair_claim_observations(claimed, first, i) &&
             dep_sair_validate_value(graph->sair_source, value, &variable_view,
                                     true, &selector) &&
-            dep_sair_case_choose(graph->sair_source, spans, span_count, owner,
-                                 &selector, &chosen) == SHELL_DEP_OK &&
+            dep_sair_case_choose(&case_cache, graph->sair_source, spans,
+                                 span_count, owner, &selector,
+                                 &chosen) == SHELL_DEP_OK &&
             op->index == (chosen == SIZE_MAX ? SHELL_SAIR_NO_SELECTION
                                              : spans[chosen].start) &&
             branch->kind == SHELL_SAIR_BRANCH_SELECTION &&
