@@ -22800,6 +22800,67 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
   return true;
 }
 
+/* An independently established invariant trim can be used in either
+ * locale projection. Consult retained proofs without speculatively running
+ * an expensive invariant matcher for a genuinely ambiguous pattern. */
+static SHELL_NONNULL(2, 3, 4) bool dep_cached_exact_trim(
+    dep_scalar_bounds_cache_t *cache, const dep_loop_parameter_t *p,
+    const char **value, size_t *length) {
+  if (!cache || *length < 256u)
+    return false;
+  for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if (cache->trims[j].value == *value && cache->trims[j].length == *length &&
+        cache->trims[j].op == p->op && cache->trims[j].longest == p->longest &&
+        cache->trims[j].pattern_length == p->operand_length &&
+        shell_test_span_equal(cache->trims[j].pattern, p->operand,
+                              p->operand_length)) {
+      *value += cache->trims[j].offset;
+      *length = cache->trims[j].result_length;
+      return true;
+    }
+  }
+  return false;
+}
+
+/* Longest star-flanked containment has a locale-invariant result even
+ * when the actual matching character boundaries would differ. Use the
+ * invariant resolver (including its trim cache) for this bounded grammar. */
+static SHELL_NONNULL(1, 2) bool dep_longest_containment_shape(
+    const dep_loop_parameter_t *p, const shell_scalar_pattern_atom_t *a,
+    size_t count) {
+  if (!p->longest || count < 3u)
+    return false;
+  if (count == 3u && a[0].kind == '*' && a[2].kind == '*' && a[1].kind == '[' &&
+      a[1].negate)
+    return true;
+  size_t positive = 0, left = 0, right = 0;
+  bool before = false, after = false;
+  for (size_t j = 0; j < count; ++j) {
+    if (a[j].kind == '*') {
+      if (positive)
+        after = true;
+      else
+        before = true;
+    } else if (a[j].kind == '?') {
+      if (positive)
+        ++right;
+      else
+        ++left;
+    } else {
+      if ((!a[j].kind && a[j].literal < 128u) ||
+          (a[j].kind == '[' && !a[j].negate))
+        ++positive;
+      else
+        return false;
+    }
+  }
+  /* A single question mark only needs a nonempty byte span around an
+   * ASCII hit, which is also a nonempty character span in either mode. */
+  return positive == 1u && before && after && left <= 1u && right <= 1u;
+}
+
 /* A selected mode is private to a proof. Never publish exact argv or
  * assignment bytes from one mode alone. Malformed input keeps the
  * existing invariant-only path. */
@@ -22826,7 +22887,12 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
   if (p->op == '#' || p->op == '%') {
     shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
     size_t n = shell_scalar_pattern_atoms(p->operand, p->operand_length, atoms);
-    if (!dep_pattern_character_sensitive(atoms, n))
+    if (dep_cached_exact_trim(cache, p, value, length))
+      return true;
+    if (shell_source_work_exhausted())
+      return false;
+    if (!dep_pattern_character_sensitive(atoms, n) ||
+        dep_longest_containment_shape(p, atoms, n))
       return dep_for_resolve_parameter_from_value(p, value, length, decimal,
                                                   cache);
     if (dep_case_pattern_anchor_disjoint(atoms, n, *value, *length,
@@ -23328,12 +23394,22 @@ static SHELL_NONNULL(1, 2) bool dep_word_locale_candidate(
         p.operand_length <= SHELL_SCALAR_PATTERN_BYTES) {
       shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
       size_t n = shell_scalar_pattern_atoms(p.operand, p.operand_length, atoms);
-      if (!dep_pattern_character_sensitive(atoms, n))
+      if (!dep_pattern_character_sensitive(atoms, n) ||
+          dep_longest_containment_shape(&p, atoms, n))
         continue;
     }
     const dep_loop_variable_t *v = dep_for_find_bound_parameter(
         variables, p.name, p.name_length, p.name_logical_length);
     if (v && v->kind == SHELL_DEP_SCALAR_EXACT && v->value->word.first) {
+      if (p.op == '#' || p.op == '%') {
+        const char *selected = v->value->word.first;
+        size_t selected_length = v->value->word.first_length;
+        if (dep_cached_exact_trim(variables->character_bounds, &p, &selected,
+                                  &selected_length))
+          continue;
+        if (shell_source_work_exhausted())
+          return false;
+      }
       if ((p.op == '#' || p.op == '%') &&
           p.operand_length <= SHELL_SCALAR_PATTERN_BYTES) {
         shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
