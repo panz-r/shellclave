@@ -16610,8 +16610,8 @@ static bool shared_token_traits(void) {
 }
 
 /* Failed variable probes must not consume their dollar or continuations.
- */
-static bool variable_scans(void) {
+ * Quoted spans and opaque child escapes remain distinct from outer escapes. */
+static bool shared_quote_and_variable_scans(void) {
   static const struct {
     const char *word;
     shell_token_type_t type;
@@ -16624,6 +16624,16 @@ static bool variable_scans(void) {
       {"${x:-'q'}", SHELL_TOKEN_VARIABLE, true, false},
       {"${x:-a\\ b}", SHELL_TOKEN_VARIABLE, false, true},
       {"${x:-", SHELL_TOKEN_COMMAND, false, false},
+      {"\"$\\\n$\"", SHELL_TOKEN_VARIABLE_QUOTED, true, true},
+      {"x\"$\\\n$\"", SHELL_TOKEN_COMMAND, true, true},
+      {"\"a\\q\"", SHELL_TOKEN_ARGUMENT, true, false},
+      {"x\"a\\q\"", SHELL_TOKEN_COMMAND, true, false},
+      {"\"a\\$\"", SHELL_TOKEN_ARGUMENT, true, true},
+      {"x\"a\\$\"", SHELL_TOKEN_COMMAND, true, true},
+      {"\"$(echo \\x)\"", SHELL_TOKEN_ARGUMENT, true, false},
+      {"x\"$(echo \\x)\"", SHELL_TOKEN_COMMAND, true, false},
+      {"'a\\q'", SHELL_TOKEN_ARGUMENT, true, false},
+      {"x'a\\q'", SHELL_TOKEN_COMMAND, true, false},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
     char source[128];
@@ -16652,7 +16662,7 @@ int main(void) {
     bool (*run)(void);
   } cases[] = {
       {"shared token traits", shared_token_traits},
-      {"variable scans", variable_scans},
+      {"shared quote and variable scans", shared_quote_and_variable_scans},
       {"nested arithmetic frame limit", nested_arithmetic_frame_limit},
       {"allocating parser work cutoffs", allocating_parser_work_cutoffs},
       {"queued child keeps depth-first work budget",
