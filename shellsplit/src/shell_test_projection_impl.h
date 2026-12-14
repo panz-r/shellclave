@@ -271,10 +271,13 @@ static SHELL_NONNULL(1) bool project_program(shell_test_program_t *program,
       PROJECT_HARD_AND, PROJECT_HARD_OR, PROJECT_COUNTED, PROJECT_HARD_COUNTED};
   for (size_t length = 0; length <= count; ++length)
     for (size_t first = 0; first + length <= count; ++first)
-      for (size_t kind = 0; kind < sizeof(kinds) / sizeof(*kinds); ++kind)
+      for (size_t kind = 0; kind < sizeof(kinds) / sizeof(*kinds); ++kind) {
         project_visit(
             &projection,
             (test_projection_ref_t){kinds[kind], first, first + length}, false);
+        if (shell_source_work_exhausted())
+          goto exhausted;
+      }
   test_projection_ref_t root = {PROJECT_HARD_COUNTED, 0, count};
   if (project_has(&projection, root)) {
     projection.reached[count] = PROJECT_HARD_COUNTED;
@@ -288,13 +291,19 @@ static SHELL_NONNULL(1) bool project_program(shell_test_program_t *program,
         if (!projection.reached[cell])
           continue;
         for (size_t kind = sizeof(kinds) / sizeof(*kinds); kind-- > 0;)
-          if (projection.reached[cell] & kinds[kind])
+          if (projection.reached[cell] & kinds[kind]) {
             project_visit(&projection,
                           (test_projection_ref_t){kinds[kind], first, last},
                           true);
+            if (shell_source_work_exhausted())
+              goto exhausted;
+          }
       }
   } else
     program->proven_error = true;
   shell_source_scratch_release(mark);
   return true;
+exhausted:
+  shell_source_scratch_release(mark);
+  return false;
 }
