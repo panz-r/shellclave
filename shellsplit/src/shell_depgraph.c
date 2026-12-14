@@ -20619,6 +20619,54 @@ static SHELL_NONNULL(3, 4) const
   return digits;
 }
 
+/* The admitted literal replacement patterns and moving flanks of single-star
+ * trims are bounded by SHELL_SCALAR_PATTERN_BYTES. A failure table makes
+ * overlapping candidate prefixes linear even on repetitive subjects. Reverse
+ * search uses the same table over the reversed pattern and subject. */
+typedef struct {
+  const char *literal;
+  size_t length, matched;
+  bool reverse;
+  uint8_t failure[SHELL_SCALAR_PATTERN_BYTES];
+} dep_literal_search_t;
+
+static SHELL_NONNULL(1) unsigned char dep_literal_search_byte(
+    const dep_literal_search_t *s, size_t i) {
+  return (unsigned char)s->literal[s->reverse ? s->length - i - 1 : i];
+}
+
+/* Called with matched < length. Return the longest matching prefix after
+ * this byte, charging every comparison including failure transitions. */
+static SHELL_NONNULL(1, 3) bool dep_literal_search_advance(
+    const dep_literal_search_t *s, unsigned char byte, size_t *matched) {
+  for (;;) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if (byte == dep_literal_search_byte(s, *matched)) {
+      ++*matched;
+      return true;
+    }
+    if (!*matched)
+      return true;
+    *matched = s->failure[*matched - 1];
+  }
+}
+
+static SHELL_NONNULL(1, 2) bool dep_literal_search_init(dep_literal_search_t *s,
+                                                        const char *literal,
+                                                        size_t length,
+                                                        bool reverse) {
+  *s = (dep_literal_search_t){
+      .literal = literal, .length = length, .reverse = reverse};
+  size_t matched = 0;
+  for (size_t i = 1; i < length; ++i) {
+    if (!dep_literal_search_advance(s, dep_literal_search_byte(s, i), &matched))
+      return false;
+    s->failure[i] = (uint8_t)matched;
+  }
+  return true;
+}
+
 /* Single-star pattern L*R: for prefix removal L is anchored, and the
  * first/last occurrence of R selects the shortest/longest matching prefix.
  * For suffix removal R is anchored and the scan direction is reversed.
@@ -20858,8 +20906,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
                                  parameter->longest, value, length, full_match);
 }
 
-/* Charge all candidate comparisons, retain disjoint matches in ascending
- * order, and bound total match storage per composed word. Measure before any
+/* Charge search transitions, retain disjoint matches in ascending order,
+ * and bound total match storage per composed word. Measure before any
  * output allocation; emitted replacements are never rescanned as patterns. */
 static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
     dep_for_replacement_plan(const shell_scalar_replacement_t *r,
@@ -20876,11 +20924,11 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
                                     .pattern_length = r->pattern_length,
                                     .first_match = plan->match_count};
   if (r->pattern_length <= length) {
-    size_t last = length - r->pattern_length;
-    size_t at = r->mode == SHELL_SCALAR_REPLACE_SUFFIX ? last : 0;
-    if (r->mode == SHELL_SCALAR_REPLACE_PREFIX)
-      last = 0;
-    while (at <= last) {
+    if (r->mode == SHELL_SCALAR_REPLACE_PREFIX ||
+        r->mode == SHELL_SCALAR_REPLACE_SUFFIX) {
+      size_t at = r->mode == SHELL_SCALAR_REPLACE_PREFIX
+                      ? 0
+                      : length - r->pattern_length;
       if (!shell_source_work_charge(r->pattern_length + 1))
         return SHELL_DEP_ETRUNC;
       if (!memcmp(value + at, r->pattern, r->pattern_length)) {
@@ -20888,11 +20936,27 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
           return SHELL_DEP_EUNMODELED;
         plan->match_offsets[plan->match_count++] = at;
         ++fragment->count;
+      }
+    } else {
+      dep_literal_search_t search;
+      if (!dep_literal_search_init(&search, r->pattern, r->pattern_length,
+                                   false))
+        return SHELL_DEP_ETRUNC;
+      for (size_t at = 0; at < length; ++at) {
+        if (!dep_literal_search_advance(&search, (unsigned char)value[at],
+                                        &search.matched))
+          return SHELL_DEP_ETRUNC;
+        if (search.matched != r->pattern_length)
+          continue;
+        if (plan->match_count == DEP_LOOP_WORD_MATCH_LIMIT)
+          return SHELL_DEP_EUNMODELED;
+        plan->match_offsets[plan->match_count++] = at + 1 - r->pattern_length;
+        ++fragment->count;
         if (r->mode != SHELL_SCALAR_REPLACE_ALL)
           break;
-        at += r->pattern_length;
-      } else {
-        ++at;
+        /* Bash replaces nonoverlapping matches; do not retain a suffix of
+         * the match just emitted, even if it is also a pattern prefix. */
+        search.matched = 0;
       }
     }
   }
