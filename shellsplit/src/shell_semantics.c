@@ -1900,54 +1900,64 @@ semantic_command_step(semantic_command_task_t *command,
   return SEMANTIC_TASK_DONE;
 }
 
-/* A failed frame push can end the walk with the same boolean result as an
- * unsupported operation. Distinguish the two before ending the source
- * operation. The enclosing caller owns any failure that predates the scan. */
-static shell_semantic_result_t
+/* Keep the resource facts alongside the semantic finding, before ending the
+ * operation. A stopped scan is not evidence that the whole source is modeled;
+ * an incomplete arithmetic or conditional proof can also look unsupported. */
+typedef struct {
+  bool unsupported, allocation_failed, scratch_exhausted, bounded;
+} semantic_scan_result_t;
+
+static semantic_scan_result_t
 semantic_scan_source(const char *input, size_t input_length,
                      const shell_parse_result_t *parsed) {
   const char *previous_case_source = semantic_case_source;
   const shell_parse_result_t *previous_case_parse = semantic_case_parse;
   semantic_case_source = input;
   semantic_case_parse = parsed;
-  bool foreign_failure = shell_source_allocation_failed();
   shell_source_operation_begin(input ? input : "", input_length);
   bool unsupported = unsupported_semantics_scan(input, input_length, false);
-  bool failed = shell_source_allocation_failed() && !foreign_failure;
+  semantic_scan_result_t result = {
+      .unsupported = unsupported,
+      .allocation_failed = shell_source_allocation_failed(),
+      .scratch_exhausted = shell_source_scratch_exhausted(),
+      .bounded =
+          shell_source_work_exhausted() || shell_source_structural_exhausted(),
+  };
   shell_source_operation_end();
   semantic_case_source = previous_case_source;
   semantic_case_parse = previous_case_parse;
-  if (failed)
-    return SHELL_SEMANTIC_EWORKSPACE;
-  return unsupported ? SHELL_SEMANTIC_UNSUPPORTED : SHELL_SEMANTIC_OK;
+  return result;
 }
 
 shell_semantic_preflight_t
 shell_tokenizer_semantic_preflight(const char *input, size_t input_length) {
   bool previous_needs_grammar = semantic_needs_grammar;
   semantic_needs_grammar = false;
-  shell_semantic_result_t result =
+  semantic_scan_result_t result =
       semantic_scan_source(input, input_length, NULL);
-  bool needs_grammar =
-      semantic_needs_grammar || shell_source_work_exhausted() ||
-      shell_source_scratch_exhausted() || shell_source_structural_exhausted();
+  bool needs_grammar = semantic_needs_grammar;
   semantic_needs_grammar = previous_needs_grammar;
-  if (result == SHELL_SEMANTIC_OK)
-    return SHELL_SEMANTIC_PREFLIGHT_NO_FINDING;
-  if (result == SHELL_SEMANTIC_EWORKSPACE || needs_grammar)
+  if (result.allocation_failed || result.scratch_exhausted || result.bounded)
     return SHELL_SEMANTIC_PREFLIGHT_NEEDS_GRAMMAR;
-  return SHELL_SEMANTIC_PREFLIGHT_UNSUPPORTED;
+  if (!result.unsupported)
+    return SHELL_SEMANTIC_PREFLIGHT_NO_FINDING;
+  return needs_grammar ? SHELL_SEMANTIC_PREFLIGHT_NEEDS_GRAMMAR
+                       : SHELL_SEMANTIC_PREFLIGHT_UNSUPPORTED;
 }
 
 bool shell_tokenizer_has_unsupported_semantics(const char *input,
                                                size_t input_length) {
-  return semantic_scan_source(input, input_length, NULL) != SHELL_SEMANTIC_OK;
+  semantic_scan_result_t result =
+      semantic_scan_source(input, input_length, NULL);
+  return result.unsupported || result.allocation_failed;
 }
 
 bool shell_tokenizer_parsed_has_unsupported_semantics(
     const char *input, size_t input_length,
     const shell_parse_result_t *parsed) {
-  return semantic_scan_source(input, input_length, parsed) != SHELL_SEMANTIC_OK;
+  semantic_scan_result_t result =
+      semantic_scan_source(input, input_length, parsed);
+  return result.unsupported || result.allocation_failed;
 }
 
 shell_semantic_result_t
@@ -1975,14 +1985,19 @@ shell_tokenizer_inspect_semantics(const char *input, size_t input_length,
   semantic_test_observer = test;
   semantic_inventory_truncated = false;
   semantic_token_context = context;
-  shell_semantic_result_t result =
+  semantic_scan_result_t scan =
       semantic_scan_source(input, input_length, case_parse);
-  if (result == SHELL_SEMANTIC_OK) {
-    if (shell_source_scratch_exhausted())
-      result = SHELL_SEMANTIC_EWORKSPACE;
-    else if (semantic_inventory_truncated)
-      result = SHELL_SEMANTIC_TRUNCATED;
-  }
+  shell_semantic_result_t result = SHELL_SEMANTIC_OK;
+  if (scan.allocation_failed)
+    result = SHELL_SEMANTIC_EWORKSPACE;
+  else if (scan.bounded)
+    result = SHELL_SEMANTIC_TRUNCATED;
+  else if (scan.unsupported)
+    result = SHELL_SEMANTIC_UNSUPPORTED;
+  else if (scan.scratch_exhausted)
+    result = SHELL_SEMANTIC_EWORKSPACE;
+  else if (semantic_inventory_truncated)
+    result = SHELL_SEMANTIC_TRUNCATED;
   semantic_token_observer = previous;
   semantic_read_fd_observer = previous_read;
   semantic_process_observer = previous_process;

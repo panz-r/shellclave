@@ -2246,6 +2246,45 @@ static void source_heredoc_recognition_cutoffs(void) {
   }
 }
 
+static void source_semantic_resource_cutoffs(void) {
+  static const char *const inputs[] = {"echo a", "echo $((1+2))",
+                                       "[[ x == x ]]", "echo $(echo a)",
+                                       "cat <<EOF\nx\nEOF\n"};
+  for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+    const char *source = inputs[i];
+    size_t length = strlen(source);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+      bool finished = false;
+      for (size_t budget = 0; budget < 8192; ++budget) {
+        SHELL_SOURCE_INLINE_STORAGE(storage);
+        SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+        CHECK(shell_source_bytes_valid(source, length));
+        shell_source_work_limit(budget);
+        if (mode == 0) {
+          unsigned context = 0;
+          shell_semantic_result_t result = shell_tokenizer_inspect_semantics(
+              source, length, source_ignore_semantic_token,
+              source_ignore_semantic_read, source_ignore_semantic_process, NULL,
+              NULL, &context, NULL);
+          finished = shell_source_resource_error() == SHELL_OK;
+          CHECK(result ==
+                (finished ? SHELL_SEMANTIC_OK : SHELL_SEMANTIC_TRUNCATED));
+        } else {
+          shell_semantic_preflight_t result =
+              shell_tokenizer_semantic_preflight(source, length);
+          finished = shell_source_resource_error() == SHELL_OK;
+          CHECK(result == (finished ? SHELL_SEMANTIC_PREFLIGHT_NO_FINDING
+                                    : SHELL_SEMANTIC_PREFLIGHT_NEEDS_GRAMMAR));
+        }
+        shell_source_operation_end();
+        if (finished)
+          break;
+      }
+      CHECK(finished);
+    }
+  }
+}
+
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
 static void source_heredoc_ansi_allocation_progress(void) {
   static const char word[] = "$(echo x)";
@@ -2275,6 +2314,82 @@ static void source_heredoc_ansi_allocation_progress(void) {
                                                           pending.word_length));
   CHECK(shell_source_resource_error() == SHELL_OK);
   shell_source_operation_end();
+}
+
+/* Exercise persistent failure through owning public entry points as well as
+ * the individual scanner. The workspace is provisioned before fault injection
+ * so a legitimate scratch shortage cannot explain a resource result. */
+static void source_sustained_public_faults(void) {
+  char nested[256];
+  size_t used = 0;
+  memcpy(nested + used, "echo ", 5);
+  used += 5;
+  for (unsigned d = 0; d < 24; ++d) {
+    memcpy(nested + used, "$(echo ", 7);
+    used += 7;
+  }
+  static const char body[] = "cat <<$(echo x)\n$(echo x)\n";
+  memcpy(nested + used, body, sizeof body - 1);
+  used += sizeof body - 1;
+  memset(nested + used, ')', 24);
+  used += 24;
+  nested[used] = '\0';
+  const char *const sources[] = {body,
+                                 "cat <<'EOF'\nx\nEOF\n",
+                                 "echo $((1+2))",
+                                 "echo $(cat <<E\nx\nE\n)",
+                                 "[[ x == x ]]",
+                                 nested};
+  static shell_source_result_t draft;
+  for (size_t i = 0; i < sizeof sources / sizeof *sources; ++i) {
+    const char *source = sources[i];
+    size_t length = strlen(source), bytes;
+    CHECK(shell_source_workspace_size(length, &bytes));
+    void *workspace = malloc(bytes);
+    CHECK(workspace);
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = true;
+    limits.workspace = workspace;
+    limits.workspace_size = bytes;
+    for (unsigned mode = 0; mode < 3; ++mode) {
+      size_t allocations = 0;
+      /* Plain run, each of its persistent failures, then a plain retry. */
+      for (size_t fail = 0; fail <= allocations + 1; ++fail) {
+        bool inject = fail && fail <= allocations;
+        if (inject)
+          shellsplit_test_alloc_fail_from(fail);
+        else
+          shellsplit_test_alloc_reset();
+        if (mode == 0) {
+          shell_parse_result_t parsed;
+          CHECK(shell_parse_fast(source, length, &limits, &parsed) ==
+                (inject ? SHELL_ENOMEM : SHELL_OK));
+          if (inject)
+            CHECK(parsed.status == SHELL_STATUS_ERROR && !parsed.count &&
+                  !parsed.group_count && !parsed.case_clause_count);
+        } else if (mode == 1) {
+          CHECK(shell_parse_draft(source, length, &limits, &draft) ==
+                (inject ? SHELL_SOURCE_TRUNCATED : SHELL_SOURCE_COMPLETE));
+          if (inject)
+            CHECK(!draft.prefix_length && !draft.prefix.count &&
+                  !draft.prefix.group_count);
+        } else {
+          shell_command_t *commands = NULL;
+          size_t count = 0;
+          CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+                (inject ? SHELL_TOKENIZE_ENOMEM : SHELL_TOKENIZE_OK));
+          if (inject)
+            CHECK(!commands && !count);
+          shell_commands_free(commands, count);
+        }
+        CHECK(!shell_source_operation_active());
+        if (!fail)
+          allocations = shellsplit_test_alloc_count();
+        shellsplit_test_alloc_reset();
+      }
+    }
+    free(workspace);
+  }
 }
 
 #endif
@@ -9259,11 +9374,13 @@ static int run_source(int argc, char **argv) {
   source_conditional_resource_boundaries();
   source_heredoc_resource_boundaries();
   source_heredoc_recognition_cutoffs();
+  source_semantic_resource_cutoffs();
   source_word_resource_boundaries();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
   source_tokenizer_resource_faults();
   source_lexical_resource_faults();
   source_heredoc_ansi_allocation_progress();
+  source_sustained_public_faults();
 #endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   size_t case_work = case_matching_work(512, 64);
