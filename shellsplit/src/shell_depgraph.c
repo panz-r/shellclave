@@ -36664,9 +36664,10 @@ static void dep_sair_validate_fragment(const char *bytes, size_t length,
 static bool dep_sair_validate_value(const char *source,
                                     const shell_sair_operation_t *op,
                                     const dep_loop_variable_view_t *variables,
-                                    bool case_word,
+                                    shell_source_word_context_t context,
                                     dep_sair_selector_t *selector) {
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SAIR_VALUE_VALIDATION);
+  bool case_word = context == SHELL_SOURCE_WORD_CASE;
   dep_token_t word = {source + op->source_offset, op->source_length};
   *selector = (dep_sair_selector_t){
       .value = op->value, .length = op->value_len, .kind = op->value_kind};
@@ -36680,8 +36681,11 @@ static bool dep_sair_validate_value(const char *source,
   }
   dep_sair_value_check_t check = {
       .bytes = op->value, .length = op->value_len, .matches = true};
-  if (!shell_source_word_has_dynamic_syntax_in_context(
-          word.start, word.len, SHELL_SOURCE_WORD_CASE)) {
+  /* Only case selectors suppress pathname and brace expansion. A dynamic
+   * for-list snapshot must obey the same single-field admission rules as
+   * its constructor, even when the word contains no parameter fragments. */
+  if (!shell_source_word_has_dynamic_syntax_in_context(word.start, word.len,
+                                                       context)) {
     size_t decoded;
     return shell_process_visit_word_value(word.start, word.len,
                                           dep_sair_validate_byte, &check,
@@ -37179,6 +37183,9 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
         top->transfer = DEP_LOOP_TRANSFER_NONE;
         if (span->kind == SHELL_LOOP_FOR_LIST) {
           size_t count = span->literal_word_count;
+          if (span->literal && dep_for_validate_literal_iteration_list(
+                                   r->graph->sair_source, span) != SHELL_DEP_OK)
+            goto fail;
           if (!span->literal) {
             size_t cursor = span->words_start;
             count = 0;
@@ -37561,18 +37568,24 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
       break;
     case SHELL_SAIR_VALUE_COMPOSITION: {
       dep_sair_selector_t selector;
-      bool case_word =
+      shell_source_word_context_t context =
           i + 1 < graph->sair_operation_count &&
-          graph->sair_operations[i + 1].kind == SHELL_SAIR_CASE_SELECTION;
+                  graph->sair_operations[i + 1].kind ==
+                      SHELL_SAIR_CASE_SELECTION
+              ? SHELL_SOURCE_WORD_CASE
+              : SHELL_SOURCE_WORD_ARGUMENT;
+      for (size_t j = 0; j < span_count; ++j)
+        if (spans[j].kind == SHELL_LOOP_FOR_LIST &&
+            op->source_offset >= spans[j].words_start &&
+            op->source_offset + op->source_length <= spans[j].words_end) {
+          context = SHELL_SOURCE_WORD_FOR_LIST;
+          break;
+        }
       ok &= !op->index && !op->detail &&
             op->value_kind != SHELL_SAIR_VALUE_NONE &&
-            /* The immediately following selection validates this exact
-             * composition in the same variable state, and claims its reads. */
-            (case_word ||
+            (context == SHELL_SOURCE_WORD_CASE ||
              dep_sair_validate_value(graph->sair_source, op, &variable_view,
-                                     false, &selector));
-      /* Dynamic list snapshots validate their complete read inventory at
-       * the first assignment, where the observations are also claimed. */
+                                     context, &selector));
       break;
     }
     case SHELL_SAIR_SCALAR_ASSIGNMENT: {
@@ -37779,7 +37792,7 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
             dep_sair_validate_word_reads(graph, i - 1, &first) &&
             dep_sair_claim_observations(claimed, first, i) &&
             dep_sair_validate_value(graph->sair_source, value, &variable_view,
-                                    true, &selector) &&
+                                    SHELL_SOURCE_WORD_CASE, &selector) &&
             dep_sair_case_choose(&case_cache, graph->sair_source, spans,
                                  span_count, owner, &selector,
                                  &chosen) == SHELL_DEP_OK &&
