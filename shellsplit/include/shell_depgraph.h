@@ -1632,7 +1632,10 @@ typedef struct {
  * linefeeds and selected punctuation), stars, question marks and explicit
  * bracket sets, including ! or ^ negation, literal * and ? members, literal
  * opening brackets (excluding nested bracket constructs), initial literal
- * closing brackets and edge hyphens.
+ * closing brackets, parentheses, literal tilde set members and edge hyphens.
+ * Strictly valid UTF-8 literal patterns without wildcard atoms can also
+ * trim strictly valid exact UTF-8 values, but are not used in abstract
+ * trim proofs. Active extended-glob introducers are excluded.
  * Wildcard patterns are limited to 65 source bytes. Active ranges, character
  * classes, escapes and expanded patterns are excluded. ASCII literals, stars
  * and positive ASCII sets can trim known non-ASCII values. Character-sensitive
@@ -1651,7 +1654,9 @@ typedef struct {
  * A shortest prefix trim can omit its trailing stars, and a shortest suffix
  * trim its leading stars, before establishing the core matching boundary.
  * Literal replacement admits first, all, prefix and suffix
- * matches against a known value using ASCII patterns. The nonempty pattern
+ * matches against a known value using ASCII literal patterns or strictly
+ * valid UTF-8 literal patterns on strictly valid exact UTF-8 input.
+ * The nonempty pattern
  * has at most 64 bytes. Replacement text may be empty. A composed word can
  * replace up to 64 disjoint matches. Literal operands may include selected
  * punctuation, spaces, tabs and linefeeds; replacement text may also
