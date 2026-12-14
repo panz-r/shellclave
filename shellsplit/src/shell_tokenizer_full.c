@@ -30,6 +30,14 @@ void shell_tokenizer_arithmetic_content(const shell_token_t *token,
     end =
         shell_source_skip_inline_continuations_backward(token->start, end - 1) -
         1;
+  /* Bounded delimiter walkers can return a refusal sentinel. Do not turn
+   * it into a pointer beyond the token or a wrapped expression length. The
+   * enclosing operation propagates the sticky resource status. */
+  if (shell_source_resource_error() != SHELL_OK) {
+    *content = token->start;
+    *content_length = 0;
+    return;
+  }
   *content = token->start + open + 1;
   *content_length = end - open - 1;
 }

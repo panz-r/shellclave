@@ -115,6 +115,8 @@ bool shell_token_is_literal(const shell_token_t *token) SHELL_NONNULL(1);
  * immutable and live. Output destinations are distinct and do not alias the
  * token or its source. Only delimiter trivia
  * is inspected: no balancing, allocation or correspondence check is repeated.
+ * On resource refusal, returns an empty view at token->start; the enclosing
+ * operation must propagate its sticky resource status before using the view.
  */
 void shell_tokenizer_arithmetic_content(const shell_token_t *token,
                                         bool complete, const char **content,
