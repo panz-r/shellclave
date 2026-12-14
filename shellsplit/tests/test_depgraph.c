@@ -22991,6 +22991,91 @@ TEST(three_atom_wildcard_work) {
   pass_count++;
 }
 
+TEST(case_character_bounds_across_owners) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[100000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "case \"$KEEP\" in ?*z*) :;; *) :;; esac; "
+                        "case \"$KEEP\" in ?*z*) :;; *) :;; esac; "
+                        "case \"$KEEP\" in ?*z*) :;; *) :;; esac";
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_CASE_CHARACTER_BOUNDS) == 1);
+#endif
+  ASSERT(graph.node_count == 6 && shell_dep_graph_validate(&graph).valid);
+  /* Temporary locale projections must not reuse bounds by stack address. */
+  fact.value = "\xc3\xa9";
+  fact.value_len = 2;
+  const char ambiguous[] =
+      "case \"$KEEP\" in ?) cat p/yes;; *) cat p/no;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             ambiguous, sizeof(ambiguous) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_EUNMODELED);
+  const char changing[] =
+      "for x in a ab; do case \"$x\" in ?) cat p/a;; *) cat p/b;; esac; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             changing, sizeof(changing) - 1, "/tmp", &limits, NULL, 0,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/a") >= 0 &&
+         find_file_doc(&graph, "p/b") >= 0);
+  pass_count++;
+}
+
+TEST(character_bounds_aligned_cache_collision) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  /* Both keys collide in the old cache: same length and address mod 128. */
+  static _Alignas(128) char a[200000], b[200000];
+  memset(a, 'a', sizeof(a));
+  memset(b, 'b', sizeof(b));
+  shell_dep_entry_scalar_t facts[] = {
+      {.name = "KEEP", .name_len = 4, .value = a, .value_len = sizeof(a)},
+      {.name = "OTHER", .name_len = 5, .value = b, .value_len = sizeof(b)}};
+  const char source[] = "case \"${#KEEP}\" in *) :;; esac; "
+                        "case \"${#OTHER}\" in *) :;; esac; "
+                        "case \"${#KEEP}x\" in *) :;; esac; "
+                        "case \"${#OTHER}x\" in *) :;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 2, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 7 && shell_dep_graph_validate(&graph).valid);
+  unsigned seen = 0;
+  const char *expected[] = {"200000", "200000", "200000x", "200000x"};
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+      continue;
+    ASSERT(seen < 4 && op->value_len == strlen(expected[seen]) &&
+           !memcmp(op->value, expected[seen], op->value_len));
+    ++seen;
+  }
+  ASSERT(seen == 4);
+  /* Same-length distinct spans must retain distinct character counts. */
+  b[0] = (char)0xc3;
+  b[1] = (char)0xa9;
+  facts[0].value_len = facts[1].value_len = 32;
+  const char uncertain[] = "case \"${#KEEP}\" in *) :;; esac; case "
+                           "\"${#OTHER}\" in 32) cat p/a;; *) cat p/b;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             uncertain, sizeof(uncertain) - 1, "/tmp", &limits, facts, 2,
+             &graph) == SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(entry_shared_scalar_span_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -24952,6 +25037,8 @@ int main(int argc, char **argv) {
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
   RUN(three_atom_wildcard_work);
+  RUN(case_character_bounds_across_owners);
+  RUN(character_bounds_aligned_cache_collision);
   RUN(entry_shared_scalar_span_work);
   RUN(shortest_wildcard_ascii_anchor_work);
   RUN(long_wildcard_automaton_work);
