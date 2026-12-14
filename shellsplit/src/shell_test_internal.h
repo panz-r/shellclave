@@ -259,9 +259,10 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
                                   shell_test_preimages_t *out)
     SHELL_NONNULL(1, 2, 4);
 
-/* Repeated stable parameter fragments, with the original literal gaps
- * between them. The template describes only the middle (exterior affixes
- * are retained separately). Source and offsets borrow the admitted word. */
+/* Repeated stable parameter fragments with literal gaps between them.
+ * The template describes only the middle (exterior affixes are retained
+ * separately). Source and offsets borrow the admitted word or a bounded
+ * scratch template containing complete independently resolved slots. */
 enum { SHELL_TEST_REPEAT_LIMIT = 16, SHELL_TEST_REPEAT_SOURCE_BYTES = 4096 };
 typedef struct {
   const char *source;

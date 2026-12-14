@@ -1031,7 +1031,7 @@ bool shell_test_repeat_middle(const shell_test_repeat_t *repeat,
 }
 
 /* Slots are literal bytes; occurrence positions share one unknown byte
- * sequence. All templates borrow the already admitted immutable word. */
+ * sequence. Templates borrow immutable source or proof-lifetime scratch. */
 static shell_dep_scalar_literal_t
 test_equation_slot(const shell_test_repeat_t *r,
                    shell_dep_scalar_literal_t prefix,

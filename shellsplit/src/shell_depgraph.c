@@ -25091,8 +25091,12 @@ static SHELL_NONNULL(1, 2, 3, 5) void dep_partial_category_affixes(
   shell_word_fragment_view_t fragment;
   while (shell_source_next_word_fragment(word->start, word->len, &scan,
                                          &fragment)) {
+    /* This optional projection copies raw source gaps. A total word may
+     * instead have a quote-aware proof; do not treat its quote delimiters
+     * or escape syntax as emitted bytes. */
     if (fragment.start < cursor || fragment.after > end ||
-        !shell_source_work_charge(fragment.start - cursor))
+        fragment.quote != (quoted ? '"' : 0) ||
+        !dep_partial_gap(word->start + cursor, fragment.start - cursor, quoted))
       return;
     dep_partial_append_affix(&a, middle, word->start + cursor,
                              fragment.start - cursor);
@@ -25137,7 +25141,7 @@ static SHELL_NONNULL(1, 2, 3, 5) void dep_partial_category_affixes(
     cursor = fragment.after;
   }
   if (!middle || scan.position != word->len || cursor > end ||
-      !shell_source_work_charge(end - cursor) ||
+      !dep_partial_gap(word->start + cursor, end - cursor, quoted) ||
       shell_source_work_exhausted() || shell_source_structural_exhausted())
     return;
   dep_partial_append_affix(&a, middle, word->start + cursor, end - cursor);
@@ -25266,6 +25270,196 @@ static bool dep_partial_one_open_parts(
          !quote && !a->middle_nonempty &&
          a->min_bytes == (unsigned)a->prefix_length + a->suffix_length &&
          !shell_source_work_exhausted() && !shell_source_structural_exhausted();
+}
+
+/* A repeated unknown contribution can be separated by independently
+ * resolved fragments and decoded literal gaps. Preserve the existing
+ * repetition descriptor by retaining a compact proof template in source
+ * scratch: raw parameter spellings alternate with complete literal slots.
+ * This is not a rewritten script, and never leaves the proof lifetime.
+ * A slot is bounded to the same 32 bytes as a decoded single-open affix. */
+static SHELL_NONNULL(1, 3, 5, 6, 7, 8) bool dep_partial_resolved_repeat_parts(
+    const dep_token_t *word, bool case_word,
+    const dep_loop_variable_view_t *view,
+    const shell_dep_entry_partition_key_t *key, shell_test_repeat_t *repeat,
+    dep_loop_parameter_t *parameter, shell_dep_scalar_literal_t *prefix,
+    shell_dep_scalar_literal_t *suffix) {
+  *repeat = (shell_test_repeat_t){0};
+  if (word->len > SHELL_TEST_REPEAT_SOURCE_BYTES ||
+      !shell_source_work_charge(word->len))
+    return false;
+  const char *dollar = memchr(word->start, '$', word->len);
+  if (!dollar ||
+      !memchr(dollar + 1, '$',
+              word->len - (size_t)(dollar + 1 - word->start)) ||
+      !dep_for_word_tilde_is_inert(word))
+    return false;
+  bool quoted = word->len >= 2 && word->start[0] == '"' &&
+                word->start[word->len - 1] == '"';
+  /* Leave the source-backed grammar and its existing ownership unchanged. */
+  shell_test_repeat_t plain;
+  dep_loop_parameter_t plain_parameter;
+  if ((quoted || case_word) &&
+      dep_partial_repeat_template(word, quoted, view, key, &plain,
+                                  &plain_parameter))
+    return false;
+  char bytes[SHELL_TEST_REPEAT_SOURCE_BYTES];
+  size_t used = 0, cursor = 0, fragments = 0;
+  char quote = 0;
+  shell_test_category_affix_t slot = {0};
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t f;
+  shell_dep_scalar_literal_t first = {0};
+  while (shell_source_next_word_fragment(word->start, word->len, &scan, &f)) {
+    if (++fragments > DEP_LOOP_WORD_FRAGMENT_LIMIT || f.start < cursor ||
+        !dep_partial_decoded_gap(word->start, cursor, f.start, &quote, false,
+                                 &slot, case_word) ||
+        quote != f.quote ||
+        (f.kind != SHELL_WORD_FRAGMENT_ANSI_C && f.quote != '"' &&
+         (f.quote || !case_word)))
+      return false;
+    dep_loop_parameter_t p;
+    bool parsed = dep_partial_parse_fragment(word, &f, view, NULL, &p);
+    bool selected = key && parsed && p.name_length == key->name_len &&
+                    shell_source_work_charge(p.name_length) &&
+                    !memcmp(p.name, key->name, p.name_length);
+    dep_token_t token = {word->start + f.start, (uint32_t)(f.after - f.start)};
+    dep_loop_composition_t plan;
+    shell_dep_error_t status =
+        selected
+            ? SHELL_DEP_EPARSE
+            : dep_for_plan_scalar_composition(&token, view, true, true, &plan);
+    if (status == SHELL_DEP_OK) {
+      char data[SHELL_TEST_CATEGORY_AFFIX_BYTES], *write = data;
+      if (plan.payload > sizeof(data) ||
+          !shell_source_work_charge(plan.payload))
+        return false;
+      dep_for_emit_composed_field(&token, &plan,
+                                  dep_for_copy_composed_field_bytes, &write);
+      dep_partial_append_affix(&slot, false, data, plan.payload);
+    } else {
+      if (status != SHELL_DEP_EPARSE || !parsed || (key && !selected) ||
+          repeat->count == SHELL_TEST_REPEAT_LIMIT || slot.middle_nonempty)
+        return false;
+      shell_dep_scalar_literal_t spelling = {token.start, token.len};
+      shell_test_abstract_constraint_t part = {0};
+      /* Discovery is a hint only; construction must independently prove
+       * totality of EVERY open occurrence (including mixed identities). */
+      if (!key && dep_partial_parameter(p, view, spelling, &part) ==
+                      SHELL_DEP_SCALAR_EXACT)
+        return false;
+      if (!repeat->count) {
+        *parameter = p;
+        first = spelling;
+        repeat->direct = !p.op;
+        repeat->input_identity = dep_partial_input_identity(&p);
+      } else {
+        bool same_name = dep_scalar_literal_equal(
+            (shell_dep_scalar_literal_t){p.name, (uint32_t)p.name_length},
+            (shell_dep_scalar_literal_t){parameter->name,
+                                         (uint32_t)parameter->name_length},
+            true);
+        if (!same_name)
+          return false;
+        if ((p.op || parameter->op) &&
+            !dep_scalar_literal_equal(first, spelling, true)) {
+          if (!repeat->input_identity || !dep_partial_input_identity(&p) ||
+              (!key && part.scalar_states != SHELL_TEST_SCALAR_NONEMPTY))
+            return false;
+          repeat->nonempty_only = true;
+        }
+        repeat->direct &= !p.op;
+        repeat->gap_bytes += slot.prefix_length;
+      }
+      if (slot.prefix_length + (size_t)token.len > sizeof(bytes) - used ||
+          !shell_source_work_charge(slot.prefix_length + (size_t)token.len))
+        return false;
+      memcpy(bytes + used, slot.prefix, slot.prefix_length);
+      used += slot.prefix_length;
+      repeat->starts[repeat->count] = (uint16_t)used;
+      memcpy(bytes + used, token.start, token.len);
+      used += token.len;
+      repeat->ends[repeat->count++] = (uint16_t)used;
+      slot = (shell_test_category_affix_t){0};
+    }
+    cursor = f.after;
+  }
+  if (repeat->count < 2 || scan.position != word->len ||
+      !dep_partial_decoded_gap(word->start, cursor, word->len, &quote, false,
+                               &slot, case_word) ||
+      quote || slot.middle_nonempty ||
+      slot.prefix_length > sizeof(bytes) - used ||
+      shell_source_work_exhausted() || shell_source_structural_exhausted())
+    return false;
+  size_t end = used;
+  memcpy(bytes + used, slot.prefix, slot.prefix_length);
+  used += slot.prefix_length;
+  if (!shell_source_work_charge(used))
+    return false;
+  char *storage = shell_source_scratch_take(used);
+  if (!storage)
+    return false;
+  memcpy(storage, bytes, used);
+  repeat->source = storage;
+  *prefix = (shell_dep_scalar_literal_t){storage, repeat->starts[0]};
+  *suffix = (shell_dep_scalar_literal_t){storage + end, slot.prefix_length};
+  return true;
+}
+
+static SHELL_NONNULL(1, 2, 3) shell_dep_scalar_fact_kind_t
+    dep_partial_resolved_repeat(const dep_token_t *word,
+                                const dep_loop_variable_view_t *variables,
+                                shell_test_abstract_constraint_t *constraint,
+                                bool case_word) {
+  shell_test_repeat_t repeat;
+  dep_loop_parameter_t parameter;
+  shell_dep_scalar_literal_t prefix, suffix;
+  if (!dep_partial_resolved_repeat_parts(word, case_word, variables, NULL,
+                                         &repeat, &parameter, &prefix, &suffix))
+    return SHELL_DEP_SCALAR_EXACT;
+  shell_test_abstract_constraint_t part = {0};
+  if (dep_partial_parameter(
+          parameter, variables,
+          (shell_dep_scalar_literal_t){repeat.source + repeat.starts[0],
+                                       repeat.ends[0] - repeat.starts[0]},
+          &part) == SHELL_DEP_SCALAR_EXACT ||
+      (repeat.nonempty_only &&
+       part.scalar_states != SHELL_TEST_SCALAR_NONEMPTY))
+    return SHELL_DEP_SCALAR_EXACT;
+  repeat.maybe_nonempty_states = part.maybe_nonempty_states;
+  repeat.surely_nonempty_states = part.surely_nonempty_states;
+  repeat.max_chars = part.middle_max_chars;
+  repeat.length_bytes_upper = part.length_bytes_upper;
+  repeat.length_chars_lower = part.length_chars_lower;
+  repeat.length_two_modes = part.length_two_modes;
+  repeat.transform = part.transform;
+  repeat.finite = part.finite;
+  repeat.alternate = part.alternate;
+  unsigned states = part.scalar_states;
+  const shell_dep_entry_scalar_t *exclusions = part.inverse_fact;
+  if (repeat.input_identity) {
+    const dep_loop_variable_t *var = dep_for_find_bound_variable(
+        variables, parameter.name, parameter.name_length);
+    exclusions = var ? var->exclusion : NULL;
+  }
+  bool middle_nonempty = repeat.gap_bytes || part.middle_nonempty;
+  *constraint = (shell_test_abstract_constraint_t){
+      .prefix = prefix,
+      .suffix = suffix,
+      .repeat = repeat,
+      .inverse = part.inverse,
+      .inverse_fact = exclusions,
+      .scalar_name = part.scalar_name,
+      .scalar_states = states,
+      .maybe_nonempty_states =
+          repeat.gap_bytes ? states : part.maybe_nonempty_states,
+      .surely_nonempty_states =
+          repeat.gap_bytes ? states : part.surely_nonempty_states,
+      .middle_nonempty = middle_nonempty,
+      .stable_word = {word->start, word->len}};
+  return middle_nonempty || prefix.value_len || suffix.value_len
+             ? SHELL_DEP_SCALAR_NONEMPTY
+             : SHELL_DEP_SCALAR_PRESENT;
 }
 
 static shell_dep_scalar_fact_kind_t
@@ -25533,6 +25727,12 @@ dep_partial_operand(const dep_token_t *word,
     return SHELL_DEP_SCALAR_EXACT;
   shell_dep_scalar_fact_kind_t kind =
       dep_partial_operand_base(word, variables, constraint, case_word);
+  if (constraint->repeat.count < 2) {
+    shell_dep_scalar_fact_kind_t repeated =
+        dep_partial_resolved_repeat(word, variables, constraint, case_word);
+    if (repeated != SHELL_DEP_SCALAR_EXACT)
+      kind = repeated;
+  }
   if (kind == SHELL_DEP_SCALAR_EXACT &&
       dep_partial_locale_projection(word, variables, case_word,
                                     &projection->locale)) {
@@ -33677,6 +33877,19 @@ static void dep_discover_empty_transform(const dep_token_t *word,
       return;
     }
   }
+  if (discovery->entry_view) {
+    shell_test_repeat_t repeat;
+    dep_loop_parameter_t p;
+    shell_dep_scalar_literal_t prefix, suffix;
+    if (dep_partial_resolved_repeat_parts(word, case_word,
+                                          discovery->entry_view, discovery->key,
+                                          &repeat, &p, &prefix, &suffix)) {
+      if (!prefix.value_len && !suffix.value_len && !repeat.gap_bytes)
+        dep_discover_parameter_value(&p, (shell_dep_scalar_literal_t){"", 0},
+                                     false, discovery);
+      return;
+    }
+  }
   if (dep_partial_extended_spelling(word)) {
     dep_loop_parameter_t p;
     shell_word_fragment_view_t fragment;
@@ -33786,6 +33999,28 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
             (shell_dep_scalar_literal_t){
                 value + prefix, (uint32_t)(value_len - prefix - suffix)},
             true, discovery);
+      }
+      return;
+    }
+  }
+  if (discovery->entry_view &&
+      dynamic->length <= SHELL_TEST_REPEAT_SOURCE_BYTES) {
+    dep_token_t token = {dynamic->source, (uint32_t)dynamic->length};
+    shell_test_repeat_t repeat;
+    dep_loop_parameter_t p;
+    shell_dep_scalar_literal_t prefix, suffix;
+    if (dep_partial_resolved_repeat_parts(&token, case_word,
+                                          discovery->entry_view, discovery->key,
+                                          &repeat, &p, &prefix, &suffix)) {
+      size_t pre = prefix.value_len, suf = suffix.value_len;
+      if (pre <= value_len && suf <= value_len - pre &&
+          shell_source_work_charge(pre + suf) &&
+          !memcmp(prefix.value, value, pre) &&
+          !memcmp(suffix.value, value + value_len - suf, suf)) {
+        shell_dep_scalar_literal_t middle = {value + pre,
+                                             (uint32_t)(value_len - pre - suf)};
+        if (shell_test_repeat_middle(&repeat, &middle))
+          dep_discover_parameter_value(&p, middle, true, discovery);
       }
       return;
     }
@@ -33988,6 +34223,10 @@ static bool dep_discover_equation_word(const dep_token_t *word,
         (shell_dep_scalar_literal_t){word->start + end, word->len - 1u - end};
     return true;
   }
+  if (discovery->entry_view && dep_partial_resolved_repeat_parts(
+                                   word, false, discovery->entry_view,
+                                   discovery->key, repeat, p, prefix, suffix))
+    return true;
   shell_word_fragment_view_t f;
   if (!discovery->entry_view ||
       !dep_partial_one_open_parts(word, false, discovery->entry_view,
