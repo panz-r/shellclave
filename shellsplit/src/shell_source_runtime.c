@@ -460,7 +460,7 @@ void shell_source_workspace_discard(
 size_t shell_source_scratch_mark(void) { return source_operation.scratch_used; }
 
 void *shell_source_scratch_take(size_t size) {
-  if (!shell_source_work_charge(1))
+  if (shell_source_allocation_failed() || !shell_source_work_charge(1))
     return NULL;
   size_t capacity = source_operation.workspace ? source_operation.workspace_size
                                                : SHELL_SOURCE_INLINE_SCRATCH;
@@ -523,6 +523,8 @@ shell_source_stack_mark_t shell_source_stack_mark(void) {
 }
 
 void *shell_source_stack_push(size_t size, size_t alignment) {
+  if (shell_source_allocation_failed())
+    return NULL;
   shell_source_stack_mark_t *top = &source_operation.stack_top;
   shell_source_stack_block_t *block = top->block;
   size_t used = top->used, padding = -used & (alignment - 1);
@@ -592,6 +594,8 @@ struct word_region_metadata_task **shell_source_metadata_free_list(void) {
 }
 
 void *shell_source_record_push(size_t size, size_t alignment) {
+  if (shell_source_allocation_failed())
+    return NULL;
   /* Above the frames, down from the end of the frame buffer. An operation
    * without one is past that already. */
   size_t end = source_operation.record_end;
