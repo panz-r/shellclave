@@ -834,6 +834,42 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
     return (remaining != length || test_preimage_add(out, target, length)) &&
            !shell_source_work_exhausted();
   }
+  if (inverse->mode == SHELL_TEST_INVERSE_SET_FIRST_REPLACE ||
+      inverse->mode == SHELL_TEST_INVERSE_SET_PREFIX_REPLACE ||
+      inverse->mode == SHELL_TEST_INVERSE_SET_SUFFIX_REPLACE) {
+    /* If a finite positive pattern selects member M, replacing M alone
+     * at the same anchoring/first-match rule also produces the target.
+     * Union the necessary literal preimages; extra candidates are safe,
+     * but a truncated union would not be. Global heterogeneous matches
+     * are not covered by this argument. */
+    if (!pattern)
+      return false;
+    shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+    char members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
+    size_t width =
+        shell_scalar_pattern_atoms(inverse->pattern.value, pattern, atoms);
+    size_t count = shell_scalar_pattern_finite_literals(atoms, width, members);
+    if (!count || !width)
+      return false;
+    for (size_t i = 0; i < count; ++i) {
+      shell_test_literal_inverse_t member = *inverse;
+      member.mode = inverse->mode == SHELL_TEST_INVERSE_SET_FIRST_REPLACE
+                        ? SHELL_TEST_INVERSE_FIRST
+                    : inverse->mode == SHELL_TEST_INVERSE_SET_PREFIX_REPLACE
+                        ? SHELL_TEST_INVERSE_PREFIX
+                        : SHELL_TEST_INVERSE_SUFFIX;
+      member.pattern =
+          (shell_dep_scalar_literal_t){members[i], (uint32_t)width};
+      shell_test_preimages_t inputs;
+      if (!shell_test_literal_preimages(&member, target, length, &inputs))
+        return false;
+      out->empty |= inputs.empty;
+      for (size_t j = 0; j < inputs.count; ++j)
+        if (!test_preimage_add(out, inputs.bytes[j], inputs.lengths[j]))
+          return false;
+    }
+    return !shell_source_work_exhausted();
+  }
   if (inverse->mode == SHELL_TEST_INVERSE_SET_PREFIX ||
       inverse->mode == SHELL_TEST_INVERSE_SET_SUFFIX) {
     /* Every admitted finite trim member has one fixed byte width.

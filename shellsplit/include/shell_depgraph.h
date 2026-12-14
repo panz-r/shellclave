@@ -1914,9 +1914,11 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * otherwise a negative start yields a bounded character count. Zero-offset
  * unbounded slices, empty/shortest all-star trims and literal identity
  * replacements preserve the scalar's identity and exclusions. Nondeleting
- * literal replacements preserve nonemptiness; fixed-width literal or small
- * positive bracket-set trims and single-match deleting replacements do so
- * if every possible full match is excluded by a nonempty entry fact.
+ * literal and admitted wildcard replacements preserve nonemptiness;
+ * fixed-width literal or small positive bracket-set trims and single-match
+ * deleting replacements do so if every possible full match is excluded by
+ * a nonempty entry fact. A finite positive-set replacement can contribute
+ * its complete finite necessary empty-input language to correlation proofs.
  * Fixed-width UTF-8 literal/positive-set trims (including shortest trims
  * with free-end stars removed) and literal UTF-8 replacement patterns can
  * use these nullness proofs: complete removal requires a finite full-match
@@ -2017,15 +2019,18 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * choices for the same scalar. A default fallback is included in exclusion
  * proofs. For a single literal or small fixed-width positive bracket-set trim
  * (including shortest trims with free-end stars removed),
- * first or anchored literal replacement (including deletion), or a
- * nondeleting global literal replacement, bounded output
+ * first or anchored literal or finite positive-set replacement (including
+ * deletion), or a nondeleting global literal replacement, bounded output
  * preimages (including non-ASCII bytes) can be excluded using the input
  * scalar facts. Strictly valid UTF-8 literal matching patterns and finite
  * positive ASCII sets with UTF-8 literal runs are admitted too. Byte-mode
  * replay filters only ASCII-pattern or strictly valid UTF-8 candidates;
  * otherwise retain every necessary candidate. Global inversion rechecks
  * nonoverlapping match order where replay is valid and has a 4096-visit
- * cap. An empty anchored replacement has at most one preimage, obtained
+ * cap. Single finite positive-set replacement inverses conservatively union
+ * the literal-member inverses; any capacity failure abandons the proof.
+ * General wildcard and heterogeneous global replacement inverses are not
+ * admitted. An empty anchored replacement has at most one preimage, obtained
  * by stripping the inserted edge; there is no unchanged-target alternative.
  * A global one-byte deletion can exclude outputs containing that byte.
  * A longest trim of ASCII literals, stars and explicit positive ASCII
@@ -2282,8 +2287,9 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * including the fixed-width core of a shortest trim with free-end stars.
  * A bounded equality or finite literal case pattern can additionally
  * discover the preimages of an admitted literal or finite positive-set trim,
- * single-match literal replacement (including anchored and deleting forms),
- * nondeleting global literal replacement (including valid UTF-8 literal
+ * single-match literal or small finite positive-set replacement (including
+ * anchored and deleting forms), nondeleting global literal replacement
+ * (including valid UTF-8 literal
  * matching patterns and fixed-width UTF-8 trims; the inventory can retain
  * additional necessary candidates on malformed input), a longest ASCII
  * wildcard trim with an established extension witness in its nonempty output,

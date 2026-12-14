@@ -24835,6 +24835,9 @@ typedef struct {
   size_t max_chars;
 } dep_empty_input_t;
 
+static SHELL_NONNULL(1) shell_test_literal_inverse_t
+    dep_partial_literal_inverse(const dep_loop_parameter_t *p);
+
 static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
                                     dep_empty_input_t *out) {
   *out = (dep_empty_input_t){0};
@@ -24895,8 +24898,12 @@ static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
   if (p->op != 'R' || p->replacement.replacement_length ||
       !p->replacement.pattern_length)
     return false;
-  if (p->replacement.wildcard)
-    return false;
+  if (p->replacement.wildcard) {
+    shell_test_literal_inverse_t inverse = dep_partial_literal_inverse(p);
+    return inverse.mode &&
+           shell_test_literal_preimages(&inverse, "", 0, &out->finite) &&
+           out->finite.count;
+  }
   out->literal = (shell_dep_scalar_literal_t){
       p->replacement.pattern, (uint32_t)p->replacement.pattern_length};
   out->repeated = p->replacement.mode == SHELL_SCALAR_REPLACE_ALL;
@@ -25521,11 +25528,10 @@ static bool dep_partial_trim_excluded(const dep_loop_parameter_t *p,
   return !shell_source_work_exhausted();
 }
 
-/* Only bounded, total transforms have a finite inverse in this slice.
- * Wildcard replacement inverses are excluded. Fixed-width trims are anchored
- * deletion. */
-static shell_test_literal_inverse_t
-dep_partial_literal_inverse(const dep_loop_parameter_t *p) {
+/* A finite positive-set replacement can use the union of single-member
+ * preimages. Global replacements can select different members at each hit. */
+static SHELL_NONNULL(1) shell_test_literal_inverse_t
+    dep_partial_literal_inverse(const dep_loop_parameter_t *p) {
   shell_test_literal_inverse_t inverse = {0};
   if (p->op == '#' || p->op == '%') {
     return dep_partial_trim_inverse(p);
@@ -25539,8 +25545,26 @@ dep_partial_literal_inverse(const dep_loop_parameter_t *p) {
     }
   } else if (p->op == 'R') {
     const shell_scalar_replacement_t *r = &p->replacement;
-    if (r->wildcard)
+    if (r->wildcard) {
+      if (r->all_stars || r->mode == SHELL_SCALAR_REPLACE_ALL)
+        return inverse;
+      shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+      char members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
+      size_t count =
+          shell_scalar_pattern_atoms(r->pattern, r->pattern_length, atoms);
+      if (!shell_scalar_pattern_finite_literals(atoms, count, members))
+        return inverse;
+      inverse.mode = r->mode == SHELL_SCALAR_REPLACE_FIRST
+                         ? SHELL_TEST_INVERSE_SET_FIRST_REPLACE
+                     : r->mode == SHELL_SCALAR_REPLACE_PREFIX
+                         ? SHELL_TEST_INVERSE_SET_PREFIX_REPLACE
+                         : SHELL_TEST_INVERSE_SET_SUFFIX_REPLACE;
+      inverse.pattern =
+          (shell_dep_scalar_literal_t){r->pattern, (uint32_t)r->pattern_length};
+      inverse.replacement = (shell_dep_scalar_literal_t){
+          r->replacement, (uint32_t)r->replacement_length};
       return inverse;
+    }
     /* The literal grammar has already validated UTF-8 patterns. The
      * inverse retains necessary candidates for malformed subjects rather
      * than filtering them through a byte-only replay. */
@@ -25686,11 +25710,30 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
                    ? SHELL_TEST_SCALAR_NONEMPTY
                    : 0;
     } else if (parameter.op == 'R' && present) {
+      /* A single deleting match can erase a nonempty value only if the
+       * entire value matches the pattern. Global deletion need not have
+       * a finite full-match input language. */
       const shell_scalar_replacement_t *r = &parameter.replacement;
       if (r->all_stars)
-        return SHELL_DEP_SCALAR_EXACT;
+        return SHELL_DEP_SCALAR_EXACT; /* Exact planner proves constant output.
+                                        */
       if (r->wildcard) {
-        surely = r->replacement_length ? SHELL_TEST_SCALAR_NONEMPTY : 0;
+        bool nonempty_result = r->replacement_length != 0;
+        if (!nonempty_result && var->exclusion) {
+          shell_test_literal_inverse_t inverse =
+              dep_partial_literal_inverse(&parameter);
+          shell_test_preimages_t inputs;
+          if (inverse.mode &&
+              shell_test_literal_preimages(&inverse, "", 0, &inputs)) {
+            nonempty_result = true;
+            for (size_t i = 0; i < inputs.count; ++i)
+              nonempty_result &= dep_partial_literal_excluded(
+                  (shell_dep_scalar_literal_t){inputs.bytes[i],
+                                               inputs.lengths[i]},
+                  var->exclusion);
+          }
+        }
+        surely = nonempty_result ? SHELL_TEST_SCALAR_NONEMPTY : 0;
       } else if (!r->pattern_length && r->replacement_length &&
                  (r->mode == SHELL_SCALAR_REPLACE_PREFIX ||
                   r->mode == SHELL_SCALAR_REPLACE_SUFFIX)) {
