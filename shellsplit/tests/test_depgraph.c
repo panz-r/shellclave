@@ -21855,6 +21855,17 @@ TEST(lowered_scalar_metadata_reuse) {
   ASSERT(parse("for x in 'a b'; do for y in \"$x\"; do cat \"$y\"; done; done",
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
+  /* Admission and data-role selection share one counted classification. */
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(parse("for x in a b c d; do test \"$x\" = a; done", &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_LOOP_TEST_CLASSIFICATION) == 4);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
