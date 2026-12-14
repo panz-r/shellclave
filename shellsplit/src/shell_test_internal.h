@@ -226,7 +226,8 @@ static inline SHELL_NONNULL(1) bool shell_test_category_complete(
 }
 
 /* Invert a restricted literal transform against one concrete output. A
- * successful enumeration covers every possible input, not a witness set.
+ * successful enumeration covers every possible input, not a witness set;
+ * necessary candidates may be retained when exact replay is not proved.
  * Empty is a separate category and does not consume an exclusion slot. */
 enum {
   SHELL_TEST_INVERSE_NONE,

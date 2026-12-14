@@ -1872,11 +1872,12 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * literal replacements preserve nonemptiness; fixed-width literal or small
  * positive bracket-set trims and single-match deleting replacements do so
  * if every possible full match is excluded by a nonempty entry fact.
- * Literal-only UTF-8 trims and literal UTF-8 replacement patterns can also
- * use these nullness proofs: complete removal requires the literal input
- * (or positive repetitions for global deletion). Exact matching on malformed
- * inputs remains separately restricted. Global deletion needs a stronger
- * proof. Total admitted trims and deleting
+ * Fixed-width UTF-8 literal/positive-set trims (including shortest trims
+ * with free-end stars removed) and literal UTF-8 replacement patterns can
+ * use these nullness proofs: complete removal requires a finite full-match
+ * input (or positive repetitions for global deletion). Exact matching on
+ * malformed inputs remains separately restricted. Global deletion needs a
+ * stronger proof. Total admitted trims and deleting
  * replacements retain identity even when their result's nullness is unknown. A
  * composition of total transforms of the same scalar can prove nonemptiness
  * when their necessary nonempty-input languages for empty output are disjoint:
@@ -1974,11 +1975,13 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * first or anchored literal replacement (including deletion), or a
  * nondeleting global literal replacement, bounded output
  * preimages (including non-ASCII bytes) can be excluded using the input
- * scalar facts. Global inversion rechecks nonoverlapping match order and
- * has a 4096-visit cap. An empty anchored replacement has at most one
- * preimage, obtained by stripping the inserted edge; there is no
- * unchanged-target alternative. Non-ASCII literal matching patterns
- * remain excluded from these abstract inverse proofs.
+ * scalar facts. Strictly valid UTF-8 literal matching patterns and finite
+ * positive ASCII sets with UTF-8 literal runs are admitted too. Byte-mode
+ * replay filters only ASCII-pattern or strictly valid UTF-8 candidates;
+ * otherwise retain every necessary candidate. Global inversion rechecks
+ * nonoverlapping match order where replay is valid and has a 4096-visit
+ * cap. An empty anchored replacement has at most one preimage, obtained
+ * by stripping the inserted edge; there is no unchanged-target alternative.
  * A global one-byte deletion can exclude outputs containing that byte.
  * A longest trim of ASCII literals, stars and explicit positive ASCII
  * sets may invert a nonempty output when its fixed free-end portion could
@@ -2055,8 +2058,9 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * unrestricted. With non-ASCII affixes the byte-language path also uses
  * that counter for a one-character middle bound. A small positive bracket
  * pattern with at most SHELL_DEP_SCALAR_MAX_EXCLUSIONS distinct literal
- * products can be ruled out by the existing literal exclusions; an unrestricted
- * wildcard is not a finite literal exclusion. For a strictly valid
+ * products can be ruled out by the existing literal exclusions, including
+ * patterns with valid UTF-8 literal runs and positive ASCII sets. An
+ * unrestricted wildcard is not a finite literal exclusion. For a strictly valid
  * UTF-8 exact selector, byte-mode and UTF-8-mode case dispatch may also
  * prove the same first matching arm (or no match), even when individual
  * character-sensitive alternatives differ between the modes.
@@ -2230,16 +2234,17 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * A bounded equality or finite literal case pattern can additionally
  * discover the preimages of an admitted literal or finite positive-set trim,
  * single-match literal replacement (including anchored and deleting forms),
- * nondeleting global literal replacement, a longest wildcard trim with
- * an established extension witness in its nonempty output, or a
- * zero-offset bounded slice shorter than its
- * width. Repeated stable parameter reads with literal gaps can first invert
- * the repetition to obtain the unique contribution, then use the same
- * input inverse. Gap-free compositions can also supply empty-output hints:
- * one finite necessary nonempty input language of a removal suffices,
- * including literal UTF-8 necessary languages,
- * even when another contribution has an infinite wildcard, repetition
- * or bounded-character-count empty-input language. A bounded joint
+ * nondeleting global literal replacement (including valid UTF-8 literal
+ * matching patterns and fixed-width UTF-8 trims; the inventory can retain
+ * additional necessary candidates on malformed input), a longest ASCII
+ * wildcard trim with an established extension witness in its nonempty output,
+ * or a zero-offset bounded slice shorter than its width. Repeated stable
+ * parameter reads with literal gaps can first invert the repetition to obtain
+ * the unique contribution, then use the same input inverse. Gap-free
+ * compositions can also supply empty-output hints: one finite necessary
+ * nonempty input language of a removal suffices, including literal UTF-8
+ * necessary languages, even when another contribution has an infinite wildcard,
+ * repetition or bounded-character-count empty-input language. A bounded joint
  * symbolic product may also supply a complete finite ASCII inventory
  * even when no individual language supplies one. Only common members
  * of the retained necessary languages are needed.

@@ -5472,7 +5472,7 @@ bool bounded_slice_and_utf8_star_patterns(arena &workspace) {
   }
   const fixture negatives[] = {
       {R"SAIR(case "${x#é*}" in *) :;; esac)SAIR", &malformed, nullptr},
-      {R"SAIR(case "${x#é*}" in *) :;; esac)SAIR", &present, nullptr},
+      {R"SAIR(case "${x##é*}" in *) :;; esac)SAIR", &present, nullptr},
       {R"SAIR(case "${x#é?}" in *) :;; esac)SAIR", &utf8, nullptr},
       {R"SAIR(case "${x#é[!a]}" in *) :;; esac)SAIR", &utf8, nullptr},
       {R"SAIR(case "$x" in é*a*é) :;; *) :;; esac)SAIR", &malformed, nullptr},
@@ -12001,7 +12001,7 @@ bool utf8_abstract_nullness_and_skipped_patterns(arena &workspace) {
        &nonempty, nullptr},
       {R"SAIR(if test -n "${x//é/}${x: -2}"; then cat p/yes; else cat p/no; fi)SAIR",
        &nonempty, nullptr},
-      {R"SAIR(case "${x#é*}" in *) cat p/yes;; esac)SAIR", &present, nullptr},
+      {R"SAIR(case "${x##é*}" in *) cat p/yes;; esac)SAIR", &present, nullptr},
       {R"SAIR(case "${x/é/b}" in *) cat p/yes;; esac)SAIR", &mixed, nullptr},
       {R"SAIR(case "é${x-}" in ??) cat p/yes;; *) cat p/no;; esac)SAIR",
        nullptr, nullptr},

@@ -23704,8 +23704,7 @@ dep_partial_trim_inverse(const dep_loop_parameter_t *p) {
     return inverse;
   const char *pattern = p->operand;
   size_t length = p->operand_length;
-  if (!dep_for_value_is_ascii(pattern, length))
-    return inverse;
+  bool high = !dep_for_value_is_ascii(pattern, length);
   /* A shortest anchored trim never needs to consume anything with stars
    * on its free end. A set ends in ], not in its literal star member.
    * For a literal/positive-set remainder this gives an exact fixed-width
@@ -23723,6 +23722,34 @@ dep_partial_trim_inverse(const dep_loop_parameter_t *p) {
   }
   if (!length || !shell_source_work_charge(p->operand_length))
     return inverse;
+  if (high) {
+    /* The admitted non-ASCII grammar has valid UTF-8 literal runs,
+     * stars and positive ASCII sets. After dropping free-end shortest
+     * stars, a finite product has one fixed BYTE width in either mode.
+     * Do not invert a remaining star or a sensitive atom. */
+    if (length > SHELL_SCALAR_PATTERN_BYTES ||
+        !shell_scalar_valid_literal_utf8(pattern, length))
+      return inverse;
+    shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+    size_t count = shell_scalar_pattern_atoms(pattern, length, atoms);
+    bool sets = false;
+    for (size_t j = 0; j < count; ++j) {
+      if (atoms[j].kind && (atoms[j].kind != '[' || atoms[j].negate))
+        return inverse;
+      sets |= atoms[j].kind == '[';
+    }
+    if (sets) {
+      char members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
+      if (!shell_scalar_pattern_finite_literals(atoms, count, members))
+        return inverse;
+      inverse.mode = p->op == '#' ? SHELL_TEST_INVERSE_SET_PREFIX
+                                  : SHELL_TEST_INVERSE_SET_SUFFIX;
+    } else
+      inverse.mode =
+          p->op == '#' ? SHELL_TEST_INVERSE_PREFIX : SHELL_TEST_INVERSE_SUFFIX;
+    inverse.pattern = (shell_dep_scalar_literal_t){pattern, (uint32_t)length};
+    return inverse;
+  }
   bool star = false;
   if (p->longest && length <= SHELL_SCALAR_PATTERN_BYTES &&
       memchr(pattern, '*', length)) {
@@ -23787,14 +23814,15 @@ static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
     return true;
   }
   if (p->op == '#' || p->op == '%') {
-    if (!dep_for_value_is_ascii(p->operand, p->operand_length)) {
+    bool high = !dep_for_value_is_ascii(p->operand, p->operand_length);
+    shell_test_literal_inverse_t inverse = dep_partial_trim_inverse(p);
+    if (high && !inverse.mode) {
       if (!dep_partial_utf8_literal_trim(p))
         return false; /* The symbolic machine still uses ASCII atoms. */
       out->literal =
           (shell_dep_scalar_literal_t){p->operand, (uint32_t)p->operand_length};
       return true;
     }
-    shell_test_literal_inverse_t inverse = dep_partial_trim_inverse(p);
     if (inverse.mode == SHELL_TEST_INVERSE_PREFIX ||
         inverse.mode == SHELL_TEST_INVERSE_SUFFIX) {
       out->literal = inverse.pattern;
@@ -23807,7 +23835,8 @@ static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
       return true;
     /* The failed inverse may have written a partial inventory. */
     out->finite = (shell_test_preimages_t){0};
-    if (!p->operand_length || p->operand_length > SHELL_SCALAR_PATTERN_BYTES)
+    if (high || !p->operand_length ||
+        p->operand_length > SHELL_SCALAR_PATTERN_BYTES)
       return false;
     out->pattern =
         (shell_dep_scalar_literal_t){p->operand, (uint32_t)p->operand_length};
@@ -24460,8 +24489,9 @@ dep_partial_literal_inverse(const dep_loop_parameter_t *p) {
     }
   } else if (p->op == 'R') {
     const shell_scalar_replacement_t *r = &p->replacement;
-    if (!dep_for_value_is_ascii(r->pattern, r->pattern_length))
-      return inverse;
+    /* The literal grammar has already validated UTF-8 patterns. The
+     * inverse retains necessary candidates for malformed subjects rather
+     * than filtering them through a byte-only replay. */
     /* An anchored empty pattern inserts at exactly one edge. Its inverse
      * strips that edge, never admitting an unchanged-target alternative.
      * Unanchored empty patterns use the identity path. */
@@ -24520,12 +24550,13 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
     constraint->length_two_modes = bounds.utf8_valid;
   }
   /* UTF-8 literal trim/replacement can establish totality and nullness
-   * without establishing exact matching boundaries. The non-ASCII wildcard
-   * trim and the exact malformed-input planner remain restricted. The
-   * finite inverse below still admits ASCII matching patterns only. */
+   * without establishing exact matching boundaries. General non-ASCII
+   * wildcard trims and exact malformed-input planning remain restricted;
+   * the finite inverse admits fixed-width UTF-8 literal/set trims. */
   if ((parameter.op == '#' || parameter.op == '%') &&
       !dep_for_value_is_ascii(parameter.operand, parameter.operand_length) &&
-      !dep_partial_utf8_literal_trim(&parameter))
+      !dep_partial_utf8_literal_trim(&parameter) &&
+      !dep_partial_trim_inverse(&parameter).mode)
     return SHELL_DEP_SCALAR_EXACT;
   bool present =
       kind == SHELL_DEP_SCALAR_PRESENT || kind == SHELL_DEP_SCALAR_NONEMPTY;
@@ -31058,6 +31089,12 @@ static SHELL_NONNULL(1, 3) dep_case_abstract_match_t
     dep_case_abstract_pattern(const shell_scalar_pattern_atom_t *atoms,
                               size_t count,
                               const shell_test_abstract_constraint_t *c) {
+  /* A star-free finite positive pattern can match only its enumerated
+   * complete byte strings. This necessary condition is independent of
+   * UTF-8 character boundaries and can use literal exclusions even
+   * where the general wildcard automaton cannot consume high bytes. */
+  if (dep_case_finite_pattern_disjoint(atoms, count, c))
+    return DEP_CASE_CANNOT_MATCH;
   if ((c->prefix.value_len &&
        !dep_for_value_is_ascii(c->prefix.value, c->prefix.value_len)) ||
       (c->suffix.value_len &&
@@ -31086,8 +31123,7 @@ static SHELL_NONNULL(1, 3) dep_case_abstract_match_t
   if (c->middle_max_chars && ascii_required > fixed + c->middle_max_chars)
     return DEP_CASE_CANNOT_MATCH;
   uint64_t minimum = fixed + extra;
-  if ((!has_star && (minimum > required ||
-                     dep_case_finite_pattern_disjoint(atoms, count, c))) ||
+  if ((!has_star && minimum > required) ||
       dep_case_anchor_conflict(atoms, count, c->prefix, false, extra,
                                first_middle_char) ||
       dep_case_anchor_conflict(atoms, count, c->suffix, true, extra,

@@ -619,10 +619,11 @@ test_constraint_nonempty_middle(const shell_test_abstract_constraint_t *c) {
          (c->scalar_states && !(c->scalar_states & ~c->surely_nonempty_states));
 }
 
-/* ASCII literal removal/replacement preserves every non-ASCII byte in
- * order, including malformed sequences. Its bounded inverse can therefore
- * use byte strings in either locale family. Work and capacity failures
- * return false (no proof), never a truncated inventory. */
+/* A literal removal/replacement changes only complete occurrences of
+ * the admitted pattern. The inverse enumerates necessary byte strings;
+ * ASCII patterns and valid UTF-8 candidates allow exact replay, while
+ * malformed candidates of UTF-8 patterns remain possible. Work and
+ * capacity failures return false (no proof), never a truncated inventory. */
 static bool test_preimage_add(shell_test_preimages_t *out, const char *bytes,
                               size_t length) {
   if (!length) {
@@ -643,8 +644,8 @@ static bool test_preimage_add(shell_test_preimages_t *out, const char *bytes,
   return true;
 }
 
-/* Find the match selected by the admitted single literal operation. The
- * inverse candidate has bounded length; the literal pattern is ASCII. */
+/* Find the match selected by the admitted single literal operation. Use
+ * only where byte replay is valid for this candidate. */
 static size_t test_inverse_match(const shell_test_literal_inverse_t *inverse,
                                  const char *bytes, size_t length) {
   size_t width = inverse->pattern.value_len;
@@ -663,13 +664,23 @@ static size_t test_inverse_match(const shell_test_literal_inverse_t *inverse,
   return SIZE_MAX;
 }
 
+/* A valid UTF-8 pattern can only be replayed as bytes on a strictly
+ * valid subject. On malformed subjects keep every necessary candidate,
+ * rather than relying on Bash's fallback character segmentation. */
+static SHELL_NONNULL(2) bool test_inverse_replayable(bool high_pattern,
+                                                     const char *bytes,
+                                                     size_t length) {
+  return !high_pattern || shell_scalar_valid_literal_utf8(bytes, length);
+}
+
 /* A global nondeleting literal substitution maps each input segment either
  * to one unchanged byte or to the complete replacement. Enumerate both
  * possibilities, then replay greedy nonoverlapping matching on the candidate.
- * Replay is necessary: a reconstructed match can start across segment
- * boundaries, before the match guessed during inversion. Matching is
- * independent of the subject encoding because the pattern is ASCII.
- * No resource failure can masquerade as an empty preimage. */
+ * Replay removes spurious candidates where the byte match is exact:
+ * a reconstructed match can start across segment boundaries, before
+ * the match guessed during inversion. For malformed UTF-8 candidates
+ * keep the superset. No resource failure can masquerade as an empty
+ * preimage. */
 static bool
 test_global_forward_equal(const shell_test_literal_inverse_t *inverse,
                           const char *input, size_t input_length,
@@ -698,6 +709,7 @@ typedef struct {
   shell_test_preimages_t *out;
   char input[SHELL_TEST_INVERSE_BYTES];
   unsigned visits;
+  bool high_pattern;
 } test_global_inverse_t;
 
 static bool test_global_inverse_walk(test_global_inverse_t *search, size_t at,
@@ -707,8 +719,9 @@ static bool test_global_inverse_walk(test_global_inverse_t *search, size_t at,
   if (++search->visits > 4096 || !shell_source_work_charge(1))
     return false;
   if (at == search->length) {
-    if (test_global_forward_equal(search->inverse, search->input, used,
-                                  search->target, search->length) &&
+    if ((!test_inverse_replayable(search->high_pattern, search->input, used) ||
+         test_global_forward_equal(search->inverse, search->input, used,
+                                   search->target, search->length)) &&
         !test_preimage_add(search->out, search->input, used))
       return false;
     return !shell_source_work_exhausted();
@@ -745,6 +758,9 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
     return false;
   if (memchr(target, '\0', length))
     return false;
+  bool high_pattern = false;
+  for (size_t i = 0; i < pattern; ++i)
+    high_pattern |= (unsigned char)inverse->pattern.value[i] >= 128;
   if (inverse->mode == SHELL_TEST_INVERSE_PREFIX_SLICE ||
       inverse->mode == SHELL_TEST_INVERSE_TAIL_SLICE) {
     shell_scalar_character_bounds_t bounds;
@@ -820,10 +836,10 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
   }
   if (inverse->mode == SHELL_TEST_INVERSE_SET_PREFIX ||
       inverse->mode == SHELL_TEST_INVERSE_SET_SUFFIX) {
-    /* Every admitted finite trim member has one fixed ASCII byte width.
-     * An unchanged target is possible only if NONE of the members match
-     * its anchored end. Each member concatenated with the target is an
-     * input whose selected trim has precisely that width. */
+    /* Every admitted finite trim member has one fixed byte width.
+     * For a replayable subject, an unchanged target is possible only if
+     * NONE of the members match its anchored end. Otherwise retain it.
+     * Each member concatenated with the target is a necessary candidate. */
     if (!pattern)
       return false;
     shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
@@ -839,7 +855,8 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
       for (size_t i = 0; i < count; ++i)
         matched |= test_span_equal(
             members[i], target + (prefix ? 0 : length - width), width);
-    if (!matched && !test_preimage_add(out, target, length))
+    if ((!matched || !test_inverse_replayable(high_pattern, target, length)) &&
+        !test_preimage_add(out, target, length))
       return false;
     char bytes[SHELL_TEST_INVERSE_BYTES];
     if (width > sizeof(bytes) - length)
@@ -908,8 +925,11 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
       }
       return !shell_source_work_exhausted();
     }
-    test_global_inverse_t search = {
-        .inverse = inverse, .target = target, .length = length, .out = out};
+    test_global_inverse_t search = {.inverse = inverse,
+                                    .target = target,
+                                    .length = length,
+                                    .out = out,
+                                    .high_pattern = high_pattern};
     return test_global_inverse_walk(&search, 0, 0);
   }
   if (inverse->mode != SHELL_TEST_INVERSE_FIRST &&
@@ -921,8 +941,10 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
    * For deletion, every byte boundary is a potential insertion point,
    * even inside a multibyte output character: deleting an intervening
    * ASCII match can join malformed runs into a valid UTF-8 sequence.
-   * Filter candidates using the original first/anchored match rule. */
-  if (test_inverse_match(inverse, target, length) == SIZE_MAX &&
+   * Filter candidates using the original first/anchored match rule only
+   * where replay is valid. */
+  if ((!test_inverse_replayable(high_pattern, target, length) ||
+       test_inverse_match(inverse, target, length) == SIZE_MAX) &&
       !test_preimage_add(out, target, length))
     return false;
   if (replacement <= length) {
@@ -943,7 +965,8 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
       memcpy(bytes + at, inverse->pattern.value, pattern);
       memcpy(bytes + at + pattern, target + at + replacement,
              length - at - replacement);
-      if (test_inverse_match(inverse, bytes, size) == at &&
+      if ((!test_inverse_replayable(high_pattern, bytes, size) ||
+           test_inverse_match(inverse, bytes, size) == at) &&
           !test_preimage_add(out, bytes, size))
         return false;
     }
