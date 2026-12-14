@@ -23046,6 +23046,73 @@ TEST(case_match_proofs_across_owners) {
   pass_count++;
 }
 
+TEST(guard_numeric_span_reuse) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[30000];
+  memset(value, ' ', sizeof(value));
+  value[sizeof(value) - 1] = '1';
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "for x in a b c d e f g h; do if test \"$KEEP\" -eq 1; then :; fi; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 27 && shell_dep_graph_validate(&graph).valid);
+  value[sizeof(value) - 1] = 'x';
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) !=
+         SHELL_DEP_OK);
+  const char changing[] = "for x in ' 1' ' 2'; do if test \"$x\" -eq 1; then "
+                          "cat p/a; else cat p/b; fi; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             changing, sizeof(changing) - 1, "/tmp", &limits, NULL, 0,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/a") >= 0 &&
+         find_file_doc(&graph, "p/b") >= 0);
+  pass_count++;
+}
+
+TEST(recursive_string_guard_no_numeric_scan) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[50000];
+  memset(value, ' ', sizeof(value));
+  value[sizeof(value) - 1] = '1';
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  /* A single dynamic operand and one visit: caching a numeric scan cannot
+   * solve the unnecessary first scan. */
+  const char source[] = "if test -n \"$KEEP\" -a -n x; then :; fi";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 6 && shell_dep_graph_validate(&graph).valid);
+  const char numeric[] =
+      "if test -n x -a \"$KEEP\" -eq 1; then cat p/yes; else cat p/no; fi";
+  fact.value = " 1";
+  fact.value_len = 2;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             numeric, sizeof(numeric) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  fact.value = " x";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             numeric, sizeof(numeric) - 1, "/tmp", &limits, &fact, 1, &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(overlapping_slice_anchor_proofs) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25936,6 +26003,8 @@ int main(int argc, char **argv) {
 
   RUN(case_selector_spelling_reuse);
   RUN(case_match_proofs_across_owners);
+  RUN(guard_numeric_span_reuse);
+  RUN(recursive_string_guard_no_numeric_scan);
   RUN(overlapping_slice_anchor_proofs);
   RUN(replacement_inventory_ignores_emission_text);
   RUN(entry_name_installation_work);

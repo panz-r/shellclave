@@ -144,6 +144,9 @@ void shell_test_forget_condition_presence(shell_test_program_t *program)
  * Argument errors (e.g. invalid numeric values) are still evaluated. */
 bool shell_test_is_pure_scalar(const shell_test_program_t *program)
     SHELL_NONNULL(1);
+/* Numeric operand slots of an already admitted concrete grammar. */
+uint64_t shell_test_numeric_operand_mask(const shell_test_program_t *program)
+    SHELL_NONNULL(1);
 /* Prove a certain pure grammar with abstract string data operands. Masks
  * index program words, not command tokens. Unknown operand bytes are never
  * installed as static strings. Lookup/grammar roles cannot consume abstract
