@@ -21749,23 +21749,25 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     cache->root = shell_avl_insert(
         cache->index, cache->root, candidate, DEP_LOOP_WORD_CACHE_CAPACITY,
         dep_loop_compare_word_cache_keys, cache, &lookup, &match);
-    if (!match || shell_source_work_exhausted())
+    if (shell_source_work_exhausted())
       return SHELL_DEP_ETRUNC;
-    cached = &cache->words[match - 1];
-    if (match != candidate) {
-      *value = cached->value;
-      dep_loop_remember_argument(cache, word, default_ifs, plan.count,
-                                 plan.identities, plan.slots, *value);
-      return SHELL_DEP_OK;
+    if (match) {
+      cached = &cache->words[match - 1];
+      if (match != candidate) {
+        *value = cached->value;
+        dep_loop_remember_argument(cache, word, default_ifs, plan.count,
+                                   plan.identities, plan.slots, *value);
+        return SHELL_DEP_OK;
+      }
+      uintptr_t *stored = shell_source_scratch_take_array(
+          plan.count, sizeof(*stored), _Alignof(uintptr_t));
+      if (!stored)
+        return SHELL_DEP_EWORKSPACE;
+      memcpy(stored, plan.identities, plan.count * sizeof(*stored));
+      cached->key = lookup.key;
+      cached->key.bindings = stored;
+      cache->count++;
     }
-    uintptr_t *stored = shell_source_scratch_take_array(
-        plan.count, sizeof(*stored), _Alignof(uintptr_t));
-    if (!stored)
-      return SHELL_DEP_EWORKSPACE;
-    memcpy(stored, plan.identities, plan.count * sizeof(*stored));
-    cached->key = lookup.key;
-    cached->key.bindings = stored;
-    cache->count++;
   }
   shell_dep_word_value_t *entry = shell_source_scratch_take_array(
       1, sizeof(*entry), _Alignof(shell_dep_word_value_t));
@@ -21793,12 +21795,11 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
  * The caller finishes a new entry before graph construction proceeds or aborts
  * lowering on failure. Standalone iteration preparation can pass NULL for the
  * cache. */
-static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
-    dep_for_resolve_argument_field(const dep_token_t *word,
-                                   const dep_loop_variable_view_t *variables,
-                                   bool default_ifs,
-                                   dep_loop_word_cache_t *cache,
-                                   const shell_dep_word_value_t **value) {
+static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
+    dep_for_resolve_argument_field_mode(
+        const dep_token_t *word, const dep_loop_variable_view_t *variables,
+        bool default_ifs, dep_loop_word_cache_t *cache, bool require_frame,
+        const shell_dep_word_value_t **value) {
   if (cache) {
     const dep_loop_recent_argument_t *entry =
         dep_loop_recent_argument(cache, word);
@@ -21870,7 +21871,8 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   uint8_t slot = variable->kind == SHELL_DEP_SCALAR_EXACT
                      ? (uint8_t)(variable - variables->values)
                      : UINT8_MAX;
-  if ((!quoted || (!prefix && !suffix)) && (binding->word.netargv || !cache)) {
+  if ((!quoted || (!prefix && !suffix)) &&
+      (binding->word.netargv || !require_frame || !cache)) {
     if (!quoted &&
         !(binding->word.loop_path_known
               ? binding->word.loop_plain
@@ -21879,8 +21881,10 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EPARSE;
     *value = &binding->word;
-    dep_loop_remember_argument(cache, word, default_ifs, 1, &identity, &slot,
-                               *value);
+    /* Planning-only raw entry spans must not become publication cache hits. */
+    if (binding->word.netargv)
+      dep_loop_remember_argument(cache, word, default_ifs, 1, &identity, &slot,
+                                 *value);
     return SHELL_DEP_OK;
   }
   dep_loop_cached_word_t *cached = NULL;
@@ -21897,19 +21901,21 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     cache->root = shell_avl_insert(
         cache->index, cache->root, candidate, DEP_LOOP_WORD_CACHE_CAPACITY,
         dep_loop_compare_word_cache_keys, cache, &lookup, &match);
-    if (!match || shell_source_work_exhausted())
+    if (shell_source_work_exhausted())
       return SHELL_DEP_ETRUNC;
-    cached = &cache->words[match - 1];
-    if (match != candidate) {
-      if (!quoted && !cached->value->loop_plain)
-        return SHELL_DEP_EPARSE;
-      *value = cached->value;
-      dep_loop_remember_argument(cache, word, default_ifs, 1, &identity, &slot,
-                                 *value);
-      return SHELL_DEP_OK;
+    if (match) {
+      cached = &cache->words[match - 1];
+      if (match != candidate) {
+        if (!quoted && !cached->value->loop_plain)
+          return SHELL_DEP_EPARSE;
+        *value = cached->value;
+        dep_loop_remember_argument(cache, word, default_ifs, 1, &identity,
+                                   &slot, *value);
+        return SHELL_DEP_OK;
+      }
+      cached->key = lookup.key;
+      cache->count++;
     }
-    cached->key = lookup.key;
-    cache->count++;
   }
   if (!quoted && !binding->word.loop_path_known &&
       !dep_for_bytes_are_inert_unquoted(binding->word.first,
@@ -21942,6 +21948,16 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   dep_loop_remember_argument(cache, word, default_ifs, 1, &identity, &slot,
                              entry);
   return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
+    dep_for_resolve_argument_field(const dep_token_t *word,
+                                   const dep_loop_variable_view_t *variables,
+                                   bool default_ifs,
+                                   dep_loop_word_cache_t *cache,
+                                   const shell_dep_word_value_t **value) {
+  return dep_for_resolve_argument_field_mode(word, variables, default_ifs,
+                                             cache, true, value);
 }
 
 static bool dep_for_command_byte(unsigned char byte, size_t offset,
@@ -28081,6 +28097,7 @@ typedef struct {
   dep_loop_segment_span_t segments[DEP_SCRIPT_UNROLL_LIMIT];
   size_t segment_count, remaining_stages;
   shell_dep_for_plan_t *segment_plans;
+  dep_loop_word_cache_t *word_cache;
   size_t segment_plan_count;
   struct dep_segment_plan_key {
     size_t start, length;
@@ -28367,18 +28384,20 @@ static SHELL_NONNULL(1) void dep_loop_skip_compound_spans(
     script->next_span++;
 }
 
-/* A guard may consume statically known one-field argument values. This
- * uses the same admission as graph construction, but never caches temporary
+/* Counted guards can retain immutable dynamic values for publication.
+ * Recursive templates still use temporary scratch, never caching those
  * payloads. */
 /* During independent SAIR validation, retained is a composition already
  * checked against the source word and current scalar state. Borrow those
  * bytes instead of allocating a second copy in the validation scratch arena.
  * Planning has no retained composition and passes NULL. */
-static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
+static SHELL_NONNULL(1, 2, 6, 7) shell_dep_error_t
     dep_loop_resolve_guard_operand(const dep_loop_variable_view_t *variables,
                                    const dep_token_t *word,
                                    const shell_sair_operation_t *retained,
-                                   const char **bytes, size_t *length) {
+                                   dep_loop_word_cache_t *cache,
+                                   char *literal_storage, const char **bytes,
+                                   size_t *length) {
   if (retained) {
     if (retained->value_kind != SHELL_SAIR_VALUE_EXACT)
       return SHELL_DEP_EUNMODELED;
@@ -28388,15 +28407,16 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
   }
   if (shell_source_argument_has_dynamic_syntax(word->start, word->len)) {
     const shell_dep_word_value_t *value;
-    shell_dep_error_t status =
-        dep_for_resolve_argument_field(word, variables, true, NULL, &value);
+    shell_dep_error_t status = dep_for_resolve_argument_field_mode(
+        word, variables, true, cache, false, &value);
     if (status != SHELL_DEP_OK)
       return status == SHELL_DEP_EPARSE ? SHELL_DEP_EUNMODELED : status;
     *bytes = value->first;
     *length = value->first_length;
     return SHELL_DEP_OK;
   }
-  char *storage = shell_source_scratch_take(word->len);
+  char *storage =
+      literal_storage ? literal_storage : shell_source_scratch_take(word->len);
   if (!storage)
     return SHELL_DEP_EWORKSPACE;
   if (shell_process_write_word_value(word->start, word->len, storage, word->len,
@@ -28422,11 +28442,11 @@ static unsigned dep_loop_test_lookup(const char *name, size_t length,
 
 /* retained, when supplied, has one slot per token (NULL for literal words).
  * All non-NULL slots are source-checked compositions for this command. */
-static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
+static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     dep_loop_evaluate_test_guard(const dep_loop_variable_view_t *variables,
                                  const dep_token_list_t *tokens,
                                  const shell_sair_operation_t *const *retained,
-                                 bool *success) {
+                                 dep_loop_word_cache_t *cache, bool *success) {
   if (!dep_loop_test_source_bounded(tokens->tokens, tokens->count))
     return SHELL_DEP_EUNMODELED;
   uint32_t left, right;
@@ -28448,8 +28468,8 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
         const char *bytes;
         size_t length;
         status = dep_loop_resolve_guard_operand(
-            variables, word, retained ? retained[i + 1] : NULL, &bytes,
-            &length);
+            variables, word, retained ? retained[i + 1] : NULL, NULL, NULL,
+            &bytes, &length);
         if (status != SHELL_DEP_OK)
           break;
         if (shell_test_static_roles(bytes, length)) {
@@ -28498,16 +28518,20 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
     return SHELL_DEP_OK;
   }
   size_t mark = shell_source_scratch_mark();
+  /* The counted grammar's entire source argv has already been bounded by
+   * DEP_STATIC_TEST_BYTES. Static decoded operands fit this local buffer;
+   * no temporary scratch has to survive a cached dynamic allocation. */
+  char literals[DEP_STATIC_TEST_BYTES];
   const char *a, *b;
   size_t alen, blen;
   shell_dep_error_t status = dep_loop_resolve_guard_operand(
-      variables, &tokens->tokens[left], retained ? retained[left] : NULL, &a,
-      &alen);
+      variables, &tokens->tokens[left], retained ? retained[left] : NULL, cache,
+      literals, &a, &alen);
   if (status == SHELL_DEP_OK) {
     if (right) {
-      status = dep_loop_resolve_guard_operand(variables, &tokens->tokens[right],
-                                              retained ? retained[right] : NULL,
-                                              &b, &blen);
+      status = dep_loop_resolve_guard_operand(
+          variables, &tokens->tokens[right], retained ? retained[right] : NULL,
+          cache, literals + tokens->tokens[left].len, &b, &blen);
       if (status == SHELL_DEP_OK) {
         if (form == DEP_LOOP_TEST_AND)
           *success = alen != 0 && blen != 0;
@@ -28538,7 +28562,8 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
       *success = (alen != 0) == (form == DEP_LOOP_TEST_NONEMPTY);
     }
   }
-  shell_source_scratch_release(mark);
+  if (!cache)
+    shell_source_scratch_release(mark);
   if (status == SHELL_DEP_OK)
     *success ^= negated;
   return status;
@@ -28615,8 +28640,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   if (!*success && !dep_token_static_equals(&tokens.tokens[0], "false")) {
     const dep_loop_variable_view_t guard_variables =
         dep_loop_variable_view(script);
-    status =
-        dep_loop_evaluate_test_guard(&guard_variables, &tokens, NULL, success);
+    status = dep_loop_evaluate_test_guard(&guard_variables, &tokens, NULL,
+                                          script->word_cache, success);
     if (script->allow_abstract &&
         (status == SHELL_DEP_EUNMODELED || status == SHELL_DEP_EPARSE)) {
       const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
@@ -28733,8 +28758,8 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       dep_token_t word = {source + start, (uint32_t)(end - start)};
       const shell_dep_word_value_t *value;
       const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
-      shell_dep_error_t status =
-          dep_for_resolve_argument_field(&word, &variables, true, NULL, &value);
+      shell_dep_error_t status = dep_for_resolve_argument_field_mode(
+          &word, &variables, true, script->word_cache, false, &value);
       if (status != SHELL_DEP_OK)
         return status;
       /* Borrow both raw entry spans and already classified lowered values. */
@@ -30544,11 +30569,14 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
     return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
 
   dep_route_workspace_t *workspace = limits->workspace;
+  workspace->loop_words.count = workspace->loop_words.root = 0;
+  memset(workspace->loop_words.recent, 0, sizeof(workspace->loop_words.recent));
   dep_loop_lowering_t script = {.source = cmd,
                                 .spans = spans,
                                 .span_count = count,
                                 .remaining_stages = DEP_SCRIPT_UNROLL_LIMIT,
                                 .segment_plans = workspace->loop_segment_plans,
+                                .word_cache = &workspace->loop_words,
                                 .allow_abstract = allow_abstract,
                                 .allow_case = allow_case,
                                 .operations = workspace->loop_plan_ops,
@@ -30586,8 +30614,7 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
       cwd, strlen(cwd), normalized_cwd, sizeof(normalized_cwd), false);
   if (normalized_length == SIZE_MAX)
     return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
-  workspace->loop_words.count = workspace->loop_words.root = 0;
-  memset(workspace->loop_words.recent, 0, sizeof(workspace->loop_words.recent));
+  /* Planning and publication use the same immutable binding identities. */
   dep_loop_segment_analysis_t build = {
       .script = &script,
       .initial_cwd = normalized_cwd,
@@ -37268,7 +37295,7 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
           if (!dep_validation_borrow_argv(command, command->token_count,
                                           &tokens) ||
               dep_loop_evaluate_test_guard(&variable_view, &tokens, retained,
-                                           &success) != SHELL_DEP_OK)
+                                           NULL, &success) != SHELL_DEP_OK)
             ok = false;
           else
             truth = success ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE;

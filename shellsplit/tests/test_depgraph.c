@@ -21996,6 +21996,66 @@ TEST(dynamic_iteration_snapshot_equality_work) {
   pass_count++;
 }
 
+TEST(planning_and_publication_share_invariant_arguments) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[40000];
+  memset(value, 'a', sizeof(value));
+  const shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                         .name_len = 4,
+                                         .value = value,
+                                         .value_len = sizeof(value)};
+  const char *sources[] = {
+      "for x in a b c d; do for y in \"p$KEEP\"; do :; done; done",
+      "for x in a b c d; do if test -n \"p$KEEP\"; then :; fi; done"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < 2; ++j) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_LOOP_ARGV_FRAMING) == 5);
+#endif
+    ASSERT(graph.node_count == (j ? 15 : 7));
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    const char *shared = NULL;
+    size_t seen = 0;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const shell_sair_operation_t *op = &graph.sair_operations[i];
+      if (op->kind != SHELL_SAIR_VALUE_COMPOSITION ||
+          op->value_len != sizeof(value) + 1)
+        continue;
+      ASSERT(op->value[0] == 'p' &&
+             !memcmp(op->value + 1, value, sizeof(value)));
+      ASSERT(!shared || shared == op->value);
+      shared = op->value;
+      ++seen;
+    }
+    ASSERT(seen == 4);
+  }
+  /* Reassignment must invalidate planning and publication cache hits. */
+  const char changing[] =
+      "for x in a b c d; do for y in \"p$x\"; do "
+      "if test \"q$y\" = qpa; then cat p/yes; else cat p/no; fi; done; done";
+  ASSERT(parse(changing, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  size_t seen = 0;
+  for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+    const shell_sair_operation_t *op = &graph.sair_operations[i];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION && op->value_len == 2) {
+      ASSERT(op->value[0] == 'p' && op->value[1] == 'a' + (char)seen);
+      ++seen;
+    }
+  }
+  ASSERT(seen == 4 && find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") >= 0);
+  pass_count++;
+}
+
 TEST(large_exact_guard_operands) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -23418,6 +23478,7 @@ int main(int argc, char **argv) {
   RUN(validation_avoids_unused_inert_scans);
   RUN(case_selector_early_inert_rejection_work);
   RUN(dynamic_iteration_snapshot_equality_work);
+  RUN(planning_and_publication_share_invariant_arguments);
   RUN(large_exact_guard_operands);
   RUN(exact_predicate_comparison_work);
   RUN(dynamic_iteration_snapshot_reads_validated_once);
