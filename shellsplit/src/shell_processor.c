@@ -24,16 +24,6 @@
 #define PROCESS_METADATA_WORK(kind) ((void)0)
 #endif
 
-/* A completed processor phase must not hide an operation resource failure. */
-static shell_process_status_t
-process_complete_status(shell_process_status_t status) {
-  shell_process_status_t resource =
-      shell_process_resource_status(shell_source_resource_error());
-  return status == SHELL_PROCESS_ENOMEM || resource == SHELL_PROCESS_OK
-             ? status
-             : resource;
-}
-
 shell_process_status_t
 shell_process_cstring_allocation_size(size_t content_length,
                                       size_t *allocation_size) {

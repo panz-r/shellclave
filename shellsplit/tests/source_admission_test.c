@@ -2602,6 +2602,43 @@ static void source_empty_process_projection_cutoffs(void) {
 }
 #endif
 
+/* Empty case groups legitimately produce no anomaly stages. This must not
+ * skip the resource gate and publish successful empty signatures. */
+static void source_empty_anomaly_stage_failure(void) {
+  static const char source[] = "case x in esac";
+  shell_anomaly_stages_t stages = {0};
+  CHECK(shell_anomaly_stages_parse(source, sizeof source - 1, NULL, &stages) ==
+            SHELL_PROCESS_OK &&
+        !stages.count);
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source - 1);
+  shell_source_limits_t saved = shell_source_limits_save();
+  shell_source_structural_fail();
+  shell_netstring_buffer_t raw = {0}, typed = {0};
+  size_t count = 123;
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+  shellsplit_test_alloc_reset();
+#endif
+  CHECK(shell_build_anomaly_netseqs_from_stages(&stages, NULL, &raw, &typed,
+                                                &count) ==
+        SHELL_PROCESS_EOUTPUT_LIMIT);
+  CHECK(!raw.data && !raw.length && !typed.data && !typed.length && !count);
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+  CHECK(!shellsplit_test_alloc_count());
+#endif
+  shell_source_limits_restore(saved);
+  CHECK(shell_build_anomaly_netseqs_from_stages(&stages, NULL, &raw, &typed,
+                                                &count) == SHELL_PROCESS_OK);
+  CHECK(raw.data && typed.data && !raw.length && !typed.length && !count);
+  shell_netstring_buffer_free(&raw);
+  shell_netstring_buffer_free(&typed);
+  shell_source_operation_end();
+  shell_anomaly_stages_free(&stages);
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+  shellsplit_test_alloc_reset();
+#endif
+}
+
 /* An unresolved runtime operand is not a successful resource-limited decode.
  * Restore the saved allowance and retry with exactly the same scratch after
  * every failed pass; in particular, a failed write must not retain its buffer.
@@ -12159,6 +12196,7 @@ static int run_source(int argc, char **argv) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   source_empty_process_projection_cutoffs();
 #endif
+  source_empty_anomaly_stage_failure();
   source_conditional_resource_boundaries();
   source_redirect_resource_cutoffs();
   source_conditional_truth_resource_cutoffs();
