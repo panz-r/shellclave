@@ -1743,7 +1743,9 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * leaves the case before that retest; journal validation independently
  * requires the transfer. Reached patterns may also contain checked pure
  * constant arithmetic expansions in the bounded extended-pattern grammar;
- * decimal output retains its original quote protection. Other reached
+ * decimal output retains its original quote protection. Locale-invariant
+ * ANSI-C literal fragments can be mixed with these arithmetic patterns;
+ * their decoded bytes remain protected. Other reached
  * dynamic patterns remain unsupported. After
  * a proved match, subsequent patterns that are not evaluated may include
  * bounded static ranges/classes, admitted ordinary scalar transformations

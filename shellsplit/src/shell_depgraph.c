@@ -30452,6 +30452,11 @@ static SHELL_NONNULL(1, 4, 5) bool dep_case_arithmetic_gap(
   return true;
 }
 
+static SHELL_NONNULL(2) bool dep_case_ansi_byte(unsigned char byte,
+                                                void *context) {
+  return dep_case_pattern_byte(byte, true, context);
+}
+
 static SHELL_NONNULL(1, 3) bool dep_case_project_arithmetic(
     const char *word, size_t length, dep_case_pattern_projection_t *p) {
   dep_token_t token = {word, (uint32_t)length};
@@ -30464,9 +30469,22 @@ static SHELL_NONNULL(1, 3) bool dep_case_project_arithmetic(
   while (shell_source_next_word_fragment(word, length, &scan, &fragment)) {
     size_t content, n, after;
     if (++count > DEP_LOOP_WORD_FRAGMENT_LIMIT ||
-        fragment.kind != SHELL_WORD_FRAGMENT_ARITHMETIC ||
         !dep_case_arithmetic_gap(word, cursor, fragment.start, &quote, p) ||
-        quote != fragment.quote ||
+        quote != fragment.quote)
+      return false;
+    if (fragment.kind == SHELL_WORD_FRAGMENT_ANSI_C) {
+      size_t at = fragment.start;
+      shell_source_ansi_facts_t facts;
+      if (quote ||
+          !shell_source_decode_ansi_c_quote_policy(
+              word, fragment.after, &at, dep_case_ansi_byte, p,
+              SHELL_SOURCE_ANSI_WORD, true, &facts) ||
+          facts.locale_dependent || at != fragment.after)
+        return false;
+      cursor = at;
+      continue;
+    }
+    if (fragment.kind != SHELL_WORD_FRAGMENT_ARITHMETIC ||
         !shell_source_arithmetic_content(word, length, fragment.start, &content,
                                          &n, &after) ||
         after != fragment.after)
@@ -30530,7 +30548,8 @@ static bool dep_case_compile_extended(const char *word, size_t length,
         while (i < p.length && (p.protected_byte[i] || p.bytes[i] != ']')) {
           unsigned char member = p.bytes[i];
           if (!p.protected_byte[i] &&
-              (member == '[' ||
+              ((member == '[' &&
+                (i + 1 == p.length || strchr(":.=", p.bytes[i + 1]))) ||
                (member == '-' && i != first &&
                 (i + 1 == p.length || p.protected_byte[i + 1] ||
                  p.bytes[i + 1] != ']'))))
@@ -30541,11 +30560,11 @@ static bool dep_case_compile_extended(const char *word, size_t length,
           return false;
         a.set = (const char *)p.bytes + first;
         a.set_length = i - first;
-      } else if (!shell_scalar_inert_byte(c)) {
-        /* Permit additional ordinary punctuation, but do not admit extglob
-         * operators or unframed syntax through this path. */
-        if (!strchr(":=,+%@!^", c))
-          return false;
+      } else if (!shell_scalar_pattern_literal_byte(c) || c == '(' ||
+                 c == ')') {
+        /* Quote-aware literal projection has already framed this word.
+         * Bare parentheses still cannot start extended glob syntax. */
+        return false;
       }
     }
     atoms[(*count)++] = a;
