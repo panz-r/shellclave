@@ -22998,6 +22998,38 @@ TEST(overlapping_slice_anchor_proofs) {
   pass_count++;
 }
 
+TEST(replacement_inventory_ignores_emission_text) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[50000], expected[150000];
+  memset(value, 'a', sizeof(value));
+  memset(expected, 'a', sizeof(expected));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "case \"${KEEP/z/b}${KEEP/z/c}${KEEP/z/d}\" in *) :;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 4 && shell_dep_graph_validate(&graph).valid);
+  review9_case_value(&graph, expected, sizeof(expected));
+  fact.value = "zaz";
+  fact.value_len = 3;
+  const char modes[] = "case "
+                       "\"${KEEP/z/b}${KEEP/z/cc}${KEEP//z/d}${KEEP//z/"
+                       "ee}${KEEP/#z/f}${KEEP/%z/g}\" in *) :;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             modes, sizeof(modes) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  /* Separate emissions: baz, ccaz, dad, eeaee, faz, zag. */
+  review9_case_value(&graph, "bazccazdadeeaeefazzag", 21);
+  pass_count++;
+}
+
 TEST(entry_name_installation_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25810,6 +25842,7 @@ int main(int argc, char **argv) {
   RUN(repeated_exact_transform_work);
 
   RUN(overlapping_slice_anchor_proofs);
+  RUN(replacement_inventory_ignores_emission_text);
   RUN(entry_name_installation_work);
   RUN(recursive_guard_retained_operands);
   RUN(inert_scan_supplies_character_bounds);
