@@ -22494,6 +22494,57 @@ TEST(literal_list_and_composition_classification_reuse) {
   pass_count++;
 }
 
+TEST(symbolic_state_index_and_reverse_reachability) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_graph_t graph;
+  /* 64-state union: the long literal introduces a chain of reachable
+   * subsets, while the other alternatives cover every possible input. */
+  char source[256];
+  for (unsigned n = 8; n <= 56; n += 8) {
+    snprintf(source, sizeof(source),
+             "case \"${X-}\" in ''|[a]*|[!a]*|%.*s) "
+             "cat p/yes;; *) cat p/no;; esac",
+             (int)n,
+             "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq");
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               source, strlen(source), "/tmp", &limits, NULL, 0, &graph) ==
+           SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    size_t comparisons =
+        shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CASE_STATE_COMPARE);
+    ASSERT(comparisons > 0 && comparisons <= 13u * n);
+#endif
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(find_file_doc(&graph, "p/yes") >= 0);
+    ASSERT(find_file_doc(&graph, "p/no") < 0);
+  }
+  /* A pair of necessary empty-output languages with a long common prefix
+   * and disjoint final sets proves the concatenation nonempty. */
+  const char pair[] =
+      "if test -n \"${X##aaaaaaaaaaaaaaaaaaaa[ab]*}"
+      "${X##aaaaaaaaaaaaaaaaaaaa[cd]*}\"; then cat p/yes; else cat p/no; fi";
+  shell_dep_entry_scalar_t fact = {
+      .name = "X", .name_len = 1, .kind = SHELL_DEP_SCALAR_NONEMPTY};
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             pair, sizeof(pair) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_CASE_STATE_COMPARE) <= 100);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
 TEST(subgraph_snapshot_copy_work) {
   const char source[] = "echo \"$(cat p/a; echo \"$(cat p/b)\")\"";
   shell_dep_limits_t limits;
@@ -23764,6 +23815,7 @@ int main(int argc, char **argv) {
   RUN(literal_replacement_search_work);
   RUN(single_star_trim_search_work);
   RUN(literal_list_and_composition_classification_reuse);
+  RUN(symbolic_state_index_and_reverse_reachability);
   RUN(subgraph_snapshot_copy_work);
   RUN(lowered_scalar_metadata_reuse);
   RUN(entry_name_index_scaling);

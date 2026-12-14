@@ -22422,6 +22422,45 @@ typedef struct {
   unsigned count;
 } dep_case_machine_t;
 
+/* Keep breadth-first order in the record array and index immutable
+ * subset pairs separately. A zero right subset is the single-machine key.
+ * Lookup remains possible at capacity; only new states can overflow. */
+typedef struct {
+  uint64_t left, right;
+} dep_case_subset_pair_t;
+
+typedef struct {
+  dep_case_subset_pair_t states[DEP_CASE_MACHINE_SUBSETS];
+  shell_avl_node_t links[DEP_CASE_MACHINE_SUBSETS];
+  uint32_t root, used;
+} dep_case_subset_queue_t;
+
+static int dep_case_subset_compare(const void *context, uint32_t index,
+                                   const void *pending) {
+  const dep_case_subset_queue_t *queue = context;
+  const dep_case_subset_pair_t *a = &queue->states[index], *b = pending;
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CASE_STATE_COMPARE);
+  if (a->left != b->left)
+    return a->left < b->left ? -1 : 1;
+  return (a->right > b->right) - (a->right < b->right);
+}
+
+static bool dep_case_subset_enqueue(dep_case_subset_queue_t *queue,
+                                    uint64_t left, uint64_t right) {
+  dep_case_subset_pair_t key = {left, right};
+  uint32_t candidate = queue->used + 1, match = 0;
+  if (!shell_source_work_charge(1))
+    return false;
+  queue->root = shell_avl_insert(queue->links, queue->root, candidate,
+                                 DEP_CASE_MACHINE_SUBSETS,
+                                 dep_case_subset_compare, queue, &key, &match);
+  if (!match || shell_source_work_exhausted())
+    return false;
+  if (match == candidate)
+    queue->states[queue->used++] = key;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2) bool dep_case_machine_add(
     dep_case_machine_t *m, const shell_scalar_pattern_atom_t *atoms,
     size_t count, bool byte_language) {
@@ -22668,37 +22707,27 @@ static SHELL_NONNULL(1, 2) bool dep_empty_symbolic_disjoint(
     if (i == letters)
       alphabet[letters++] = ch;
   }
-  struct {
-    uint64_t left, right;
-  } queue[DEP_CASE_MACHINE_SUBSETS];
+  dep_case_subset_queue_t queue = {0};
   /* The first entry is the empty-input start. Test acceptance only after
    * consuming a symbol, including a transition back to the start pair. */
-  queue[0].left = dep_case_machine_close(&left, left.start);
-  queue[0].right = dep_case_machine_close(&right, right.start);
-  size_t used = 1;
-  for (size_t i = 0; i < used; ++i) {
+  if (!dep_case_subset_enqueue(&queue,
+                               dep_case_machine_close(&left, left.start),
+                               dep_case_machine_close(&right, right.start)))
+    return false;
+  for (size_t i = 0; i < queue.used; ++i) {
     for (size_t j = 0; j < letters; ++j) {
-      uint64_t l = dep_empty_language_step(&left, queue[i].left, alphabet[j],
-                                           a->repeated);
-      uint64_t r = dep_empty_language_step(&right, queue[i].right, alphabet[j],
-                                           b->repeated);
+      uint64_t l = dep_empty_language_step(&left, queue.states[i].left,
+                                           alphabet[j], a->repeated);
+      uint64_t r = dep_empty_language_step(&right, queue.states[i].right,
+                                           alphabet[j], b->repeated);
       if (shell_source_work_exhausted())
         return false;
       if (!l || !r)
         continue;
       if ((l & left.accept) && (r & right.accept))
         return false;
-      if (!shell_source_work_charge(used + 1u))
+      if (!dep_case_subset_enqueue(&queue, l, r))
         return false;
-      size_t k = 0;
-      while (k < used && (queue[k].left != l || queue[k].right != r))
-        ++k;
-      if (k == used) {
-        if (used == DEP_CASE_MACHINE_SUBSETS)
-          return false;
-        queue[used].left = l;
-        queue[used++].right = r;
-      }
     }
   }
   return !shell_source_work_exhausted();
@@ -29371,22 +29400,6 @@ static uint64_t dep_case_machine_affix(const dep_case_machine_t *m,
   return states;
 }
 
-/* A queue entry is a deterministic subset of the union NFA. Identical
- * subsets have identical behavior for all future suffixes; visiting each
- * once proves arbitrary-length middle strings without enumerating them. */
-static bool dep_case_machine_enqueue(uint64_t *queue, size_t *used,
-                                     uint64_t states) {
-  if (!shell_source_work_charge(*used + 1u))
-    return false;
-  for (size_t i = 0; i < *used; ++i)
-    if (queue[i] == states)
-      return true;
-  if (*used == DEP_CASE_MACHINE_SUBSETS)
-    return false;
-  queue[(*used)++] = states;
-  return true;
-}
-
 static unsigned dep_case_machine_outcome(const dep_case_machine_t *m,
                                          uint64_t states,
                                          shell_dep_scalar_literal_t suffix) {
@@ -29441,29 +29454,28 @@ dep_case_machine_match(const dep_case_machine_t *m,
     if (i == letters)
       alphabet[letters++] = mask;
   }
-  uint64_t queue[DEP_CASE_MACHINE_SUBSETS];
-  size_t used = 0;
+  dep_case_subset_queue_t queue = {0};
   if (decimal) {
     for (unsigned ch = '1'; ch <= '9'; ++ch)
-      if (!dep_case_machine_enqueue(
-              queue, &used,
-              dep_case_machine_step(m, start, m->matches[ch - 1])))
+      if (!dep_case_subset_enqueue(
+              &queue, dep_case_machine_step(m, start, m->matches[ch - 1]), 0))
         return DEP_CASE_MAY_MATCH;
   } else {
     for (size_t i = 0; i < letters; ++i)
-      if (!dep_case_machine_enqueue(
-              queue, &used, dep_case_machine_step(m, start, alphabet[i])))
+      if (!dep_case_subset_enqueue(
+              &queue, dep_case_machine_step(m, start, alphabet[i]), 0))
         return DEP_CASE_MAY_MATCH;
   }
-  for (size_t i = 0; i < used; ++i) {
-    outcomes |= dep_case_machine_outcome(m, queue[i], c->suffix);
+  for (size_t i = 0; i < queue.used; ++i) {
+    outcomes |= dep_case_machine_outcome(m, queue.states[i].left, c->suffix);
     if (outcomes == (SHELL_TEST_TRUE | SHELL_TEST_FALSE) ||
         shell_source_work_exhausted())
       return DEP_CASE_MAY_MATCH;
     if (!single)
       for (size_t j = 0; j < letters; ++j)
-        if (!dep_case_machine_enqueue(
-                queue, &used, dep_case_machine_step(m, queue[i], alphabet[j])))
+        if (!dep_case_subset_enqueue(
+                &queue,
+                dep_case_machine_step(m, queue.states[i].left, alphabet[j]), 0))
           return DEP_CASE_MAY_MATCH;
   }
   if (shell_source_work_exhausted())
