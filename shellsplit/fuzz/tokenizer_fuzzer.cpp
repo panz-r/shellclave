@@ -6225,6 +6225,48 @@ static bool tokenizer_matches_case_projection(
                   expected[next]->position);
 }
 
+static bool tokenizer_end_cleared(const shell_token_t &token) {
+  return token.type == SHELL_TOKEN_END && !token.start && !token.length &&
+         !token.position && !token.is_quoted && !token.is_escaped &&
+         !token.group_depth && !token.group_kinds;
+}
+
+static bool tokenizer_same_token(const shell_token_t &a,
+                                 const shell_token_t &b) {
+  return a.type == b.type && a.start == b.start && a.length == b.length &&
+         a.position == b.position && a.is_quoted == b.is_quoted &&
+         a.is_escaped == b.is_escaped && a.group_depth == b.group_depth &&
+         a.group_kinds == b.group_kinds;
+}
+
+/* Compare diagnostic state, not the workspace or private lexical history. */
+static bool tokenizer_same_diagnostics(const shell_tokenizer_state_t &a,
+                                       const shell_tokenizer_state_t &b) {
+  if (a.position != b.position || a.in_quotes != b.in_quotes ||
+      a.unfinished_pattern != b.unfinished_pattern ||
+      a.in_subshell != b.in_subshell || a.quote_char != b.quote_char ||
+      a.paren_depth != b.paren_depth || a.brace_depth != b.brace_depth ||
+      a.brace_group_depth != b.brace_group_depth ||
+      a.if_group_depth != b.if_group_depth || a.group_kinds != b.group_kinds ||
+      a.in_conditional != b.in_conditional ||
+      a.conditional_invalid != b.conditional_invalid ||
+      a.in_arithmetic != b.in_arithmetic || a.arith_depth != b.arith_depth ||
+      a.if_depth != b.if_depth || a.loop_depth != b.loop_depth ||
+      a.case_depth != b.case_depth || a.heredoc_error != b.heredoc_error ||
+      a.pending_heredoc_count != b.pending_heredoc_count ||
+      a.pending_heredoc_count > SHELL_MAX_SUBCOMMANDS)
+    return false;
+  for (size_t i = 0; i < a.pending_heredoc_count; ++i) {
+    const auto &x = a.pending_heredocs[i];
+    const auto &y = b.pending_heredocs[i];
+    if (x.delimiter_position != y.delimiter_position ||
+        x.delimiter_length != y.delimiter_length ||
+        x.strip_tabs != y.strip_tabs)
+      return false;
+  }
+  return true;
+}
+
 /* Scratch is a byte buffer, not an aligned object supplied by the caller.
  * Compare an isolated, aligned iteration with one using an exact-size,
  * deliberately unaligned arena. Interleave a different source using its own
@@ -6263,6 +6305,8 @@ static int test_iterator_workspace_isolation(const char *input, size_t length) {
             return tokenizer_invariant_failure("isolated iterator progress");
           it.tokens.push_back(token);
         }
+        if (!tokenizer_end_cleared(token))
+          return tokenizer_invariant_failure("isolated iterator end token");
         it.exhausted = it.state.heredoc_error;
       }
     }
@@ -6282,20 +6326,16 @@ static int test_iterator_workspace_isolation(const char *input, size_t length) {
         active[i] = false;
         if (next[i] != expected[i].tokens.size() ||
             it.state.heredoc_error != expected[i].exhausted ||
-            token.type != SHELL_TOKEN_END || token.start || token.length ||
-            token.position)
+            !tokenizer_end_cleared(token) ||
+            (!it.state.heredoc_error &&
+             !tokenizer_same_diagnostics(it.state, expected[i].state)))
           return tokenizer_invariant_failure("interleaved iterator end");
         continue;
       }
       if (next[i] == expected[i].tokens.size())
         return tokenizer_invariant_failure("interleaved iterator extra token");
       const shell_token_t &want = expected[i].tokens[next[i]++];
-      if (token.type != want.type || token.start != want.start ||
-          token.length != want.length || token.position != want.position ||
-          token.is_quoted != want.is_quoted ||
-          token.is_escaped != want.is_escaped ||
-          token.group_depth != want.group_depth ||
-          token.group_kinds != want.group_kinds)
+      if (!tokenizer_same_token(token, want))
         return tokenizer_invariant_failure("interleaved iterator token",
                                            token.position);
     }
@@ -6317,12 +6357,6 @@ static bool tokenizer_raw_trivia(const char *input, size_t start, size_t end) {
       ++start;
   }
   return start == end;
-}
-
-static bool tokenizer_end_cleared(const shell_token_t &token) {
-  return token.type == SHELL_TOKEN_END && !token.start && !token.length &&
-         !token.position && !token.is_quoted && !token.is_escaped &&
-         !token.group_depth && !token.group_kinds;
 }
 
 static int test_tokenizer_state(const char *input, size_t length) {
