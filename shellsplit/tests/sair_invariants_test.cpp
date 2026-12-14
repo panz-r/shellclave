@@ -3919,6 +3919,8 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
   shell_dep_graph_t graph;
   const shell_dep_entry_scalar_t abc = {
       "x", "abcdef", 1, 6, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t a = {"x", "a", 1, 1, SHELL_DEP_SCALAR_EXACT,
+                                      0,   {}};
   const shell_dep_entry_scalar_t b = {"x", "b", 1, 1, SHELL_DEP_SCALAR_EXACT,
                                       0,   {}};
   const shell_dep_entry_scalar_t present = {
@@ -3929,8 +3931,12 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
       "x", nullptr, 1, 0, SHELL_DEP_SCALAR_EXACT, 0, {}};
   const shell_dep_entry_scalar_t colon = {
       "x", "p:a", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t path = {
+      "x", "p/a", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
   const shell_dep_entry_scalar_t spaces = {
       "x", "p/a b", 1, 5, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t more_spaces = {
+      "x", "p/a b c", 1, 7, SHELL_DEP_SCALAR_EXACT, 0, {}};
   const shell_dep_entry_scalar_t hyphen = {
       "x", "-bc", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
   const shell_dep_entry_scalar_t closing = {
@@ -3971,6 +3977,17 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
        "p/yes"},
       {"if test -n \"${x#p:}\"; then cat p/yes; else cat p/no; fi",
        &excluded_colon, "p/yes"},
+      // Replacement data is never reinterpreted as syntax. Check the actual
+      // result for field splitting, including match-free and removed spaces.
+      {"case \"${x/:/_}\" in p_a) cat p/yes;; *) cat p/no;; esac", &colon,
+       "p/yes"},
+      {"case \"${x/a/a b}\" in 'a b') cat p/yes;; *) cat p/no;; esac", &a,
+       "p/yes"},
+      {"for y in ${x// /_}; do cat \"$y\"; done", &spaces, "p/a_b"},
+      {"for y in ${x/z/a b}; do cat \"$y\"; done", &path, "p/a"},
+      {"for y in a; do cat ${x// /_}; done", &spaces, "p/a_b"},
+      {"if test \"${x/:/_}\" = p_a; then cat p/yes; else cat p/no; fi", &colon,
+       "p/yes"},
       // Explicit sets with ^-negation, edge hyphens, initial closing brackets.
       {"case \"${x#[^b]}\" in bcdef) cat p/yes;; *) cat p/no;; esac", &abc,
        "p/yes"},
@@ -4025,6 +4042,10 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
       {"case \"${x::y=1}\" in *) cat p/no;; esac", &abc, nullptr},
       {"case \"${x#[a-z]}\" in *) cat p/no;; esac", &abc, nullptr},
       {"case \"${x#[[:alpha:]]}\" in *) cat p/no;; esac", &abc, nullptr},
+      {"case \"${x/a*/x}\" in *) cat p/no;; esac", &abc, nullptr},
+      {"case \"${x/a/&}\" in *) cat p/no;; esac", &abc, nullptr},
+      {"for y in ${x/a/a b}; do cat \"$y\"; done", &a, nullptr},
+      {"for y in ${x/ /_}; do cat \"$y\"; done", &more_spaces, nullptr},
       {"for y in p/a=$x; do cat \"$y\"; done", nullptr, nullptr},
       {"for y in p/a!$x; do cat \"$y\"; done", nullptr, nullptr},
       {"if test -n \"${x#p:}\"; then cat p/yes; else cat p/no; fi", &nonempty,
@@ -4038,6 +4059,35 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
         graph.edge_count || graph.sair_operation_count)
       return fail("round four unsafe specialization", source);
   }
+  // Coordinated value/assignment mutation: a replacement that now emits
+  // splitting whitespace cannot retain one for-list field.
+  std::string mutation = "for y in ${x// /_}; do :; done";
+  if (parse(mutation, &spaces) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid ||
+      graph.scalar_assignment_count != 1)
+    return fail("replacement field mutation fixture", mutation);
+  std::vector<shell_sair_operation_t> ops(graph.sair_operations,
+                                          graph.sair_operations +
+                                              graph.sair_operation_count);
+  std::vector<shell_dep_scalar_assignment_t> assignments(
+      graph.scalar_assignments,
+      graph.scalar_assignments + graph.scalar_assignment_count);
+  mutation[mutation.find("_}")] = ' ';
+  unsigned replaced = 0;
+  for (auto &op : ops) {
+    if (op.kind == SHELL_SAIR_VALUE_COMPOSITION ||
+        op.kind == SHELL_SAIR_SCALAR_ASSIGNMENT) {
+      op.value = spaces.value;
+      op.value_len = spaces.value_len;
+      ++replaced;
+    }
+  }
+  assignments[0].value = spaces.value;
+  assignments[0].value_len = spaces.value_len;
+  graph.sair_operations = ops.data();
+  graph.scalar_assignments = assignments.data();
+  if (replaced != 2 || shell_dep_graph_validate(&graph).valid)
+    return fail("replacement splitting field accepted by validator", mutation);
   return true;
 }
 
