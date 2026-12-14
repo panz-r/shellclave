@@ -20762,6 +20762,44 @@ static SHELL_NONNULL(1, 3) bool dep_pattern_anchor_disjoint(
   return false;
 }
 
+/* A bounded, star-free pattern cannot match a longer proved ASCII run.
+ * Neither proof requires a complete character census of the selector. */
+static SHELL_NONNULL(1, 3) bool dep_case_pattern_width_disjoint(
+    const shell_scalar_pattern_atom_t *atoms, size_t count, const char *value,
+    size_t length) {
+  if (!shell_source_work_charge(count))
+    return false;
+  size_t required = 0;
+  for (size_t j = 0; j < count; ++j)
+    required += atoms[j].kind != '*';
+  if (required > length)
+    return true;
+  return required == count && length > count &&
+         (dep_for_ascii_edge(value, length, count + 1, true) ||
+          dep_for_ascii_edge(value, length, count + 1, false));
+}
+
+/* A whole-value case match must satisfy both anchored runs. A mismatch
+ * before the first star (from either end), on an ASCII byte, is decisive
+ * without processing the intervening selector. */
+static SHELL_NONNULL(1, 3) bool dep_case_pattern_anchor_disjoint(
+    const shell_scalar_pattern_atom_t *atoms, size_t count, const char *value,
+    size_t length, bool prefix) {
+  for (size_t j = 0; j < count && j < length; ++j) {
+    const shell_scalar_pattern_atom_t *a = &atoms[prefix ? j : count - j - 1];
+    if (a->kind == '*')
+      break;
+    unsigned char byte = (unsigned char)value[prefix ? j : length - j - 1];
+    if (!shell_source_work_charge(a->set_length + 1u))
+      return false;
+    if (byte >= 128)
+      break;
+    if (!shell_scalar_pattern_atom_matches(a, byte))
+      return true;
+  }
+  return false;
+}
+
 /* Establish a whole-value match, not a byte-mode witness. A contiguous
  * block of stars and question marks containing at least one star matches
  * every middle of sufficient character count. Fixed flanks must match
@@ -29718,8 +29756,17 @@ dep_sair_case_choose_mode(dep_case_dispatch_cache_t *cache, const char *source,
          * of other bytes. Question marks and negated sets can consume a
          * non-ASCII character, so require proved one-byte units or a
          * separate invariant match/nonmatch proof. */
-        bool full = false, proved = false;
-        if (mode == DEP_CASE_MATCH_INVARIANT &&
+        bool full = false;
+        bool proved =
+            dep_case_pattern_width_disjoint(atoms, atom_count, selector->value,
+                                            selector->length) ||
+            dep_case_pattern_anchor_disjoint(atoms, atom_count, selector->value,
+                                             selector->length, true) ||
+            dep_case_pattern_anchor_disjoint(atoms, atom_count, selector->value,
+                                             selector->length, false);
+        if (shell_source_work_exhausted())
+          return SHELL_DEP_ETRUNC;
+        if (!proved && mode == DEP_CASE_MATCH_INVARIANT &&
             dep_pattern_character_sensitive(atoms, atom_count)) {
           if (!dep_case_character_info(selector, info))
             return SHELL_DEP_ETRUNC;
