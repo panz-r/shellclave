@@ -1718,8 +1718,9 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * (at most 65 source bytes) may mix active stars, question marks, explicit
  * ASCII bracket sets (including ! or ^ negation) and quoted or escaped
  * literal fragments. Bracket members are explicit non-NUL ASCII bytes;
- * literal initial closing brackets and protected or edge-position hyphens
- * are supported, but active ranges, classes and collating elements are not.
+ * literal opening brackets outside nested bracket constructs, initial closing
+ * brackets and protected or edge-position hyphens are supported. Evaluated
+ * active ranges, classes and collating elements are not.
  * Exact matching with ASCII literals, stars and positive ASCII sets supports
  * non-ASCII subjects under the C/POSIX or UTF-8 executor contract. A single
  * active star with non-ASCII literal anchors also admits an exact subject
@@ -1738,7 +1739,13 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * requires the transfer. Reached patterns may also contain checked pure
  * constant arithmetic expansions in the bounded extended-pattern grammar;
  * decimal output retains its original quote protection. Other reached
- * dynamic patterns remain unsupported.
+ * dynamic patterns remain unsupported. After
+ * a proved match, subsequent patterns that are not evaluated may include
+ * bounded static ranges/classes, admitted ordinary scalar transformations
+ * and checked constant arithmetic. No entry value or scalar read is needed
+ * for a skipped pattern. The full syntax pass is still required; skipped
+ * command/process substitutions, nonconstant arithmetic and unsupported
+ * extended-glob syntax remain outside this subset.
  * The caller must disable `nocasematch`. Case selectors expand
  * without field splitting or pathname expansion. Inert literal tilde affixes
  * are admitted only when whole-word source scanning excludes active tilde

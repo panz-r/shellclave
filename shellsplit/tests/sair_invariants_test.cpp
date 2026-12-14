@@ -3469,10 +3469,10 @@ bool extended_case_dispatch(arena &workspace) {
   if (parse(split) == SHELL_DEP_OK || graph.node_count ||
       graph.sair_operation_count)
     return fail("finite selector chose inconsistent arms", split);
-  const std::string bad = "case x in *) cat p/yes ;; [a-z]) cat p/no ;; esac";
+  const std::string bad = "case x in [a-z]) cat p/no ;; *) cat p/yes ;; esac";
   if (parse(bad) == SHELL_DEP_OK || graph.node_count ||
       graph.sair_operation_count)
-    return fail("unsupported skipped pattern accepted", bad);
+    return fail("unsupported reached pattern accepted", bad);
   // Ordinary argv admission must not inherit the case-only no-splitting rule.
   const std::string unsafe = "cat $MODE";
   fact = {"MODE", "a b", 4, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
@@ -4609,6 +4609,8 @@ bool inert_fields_and_skipped_case_patterns(arena &workspace) {
       "x", nullptr, 1, 0, SHELL_DEP_SCALAR_EXACT, 0, {}};
   const shell_dep_entry_scalar_t empty = {"x", "", 1, 0, SHELL_DEP_SCALAR_EXACT,
                                           0,   {}};
+  const shell_dep_entry_scalar_t present = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
   const shell_dep_entry_scalar_t nonempty = {
       "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
   const shell_dep_entry_scalar_t path = {
@@ -4697,6 +4699,20 @@ bool inert_fields_and_skipped_case_patterns(arena &workspace) {
        "p/yes"},
       {"case \"${MO\\\nDE+}\" in '') cat p/yes;; *) cat p/no;; esac", nullptr,
        "p/yes"},
+      // A matched arm suppresses expansion/matching of subsequent patterns,
+      // including a later alternative of that same arm.
+      {"case ${x-} in *) cat p/yes;; [a-z]) cat p/no;; esac", nullptr, "p/yes"},
+      {"case ${x-} in *) cat p/yes;; [[:alpha:]]) cat p/no;; esac", nullptr,
+       "p/yes"},
+      {"case ${x-} in *) cat p/yes;; \"$y\"?*) cat p/no;; esac", nullptr,
+       "p/yes"},
+      {"case ${x-} in *|\"$y\") cat p/yes;; esac", nullptr, "p/yes"},
+      {"case ${x-} in *|[a-z]) cat p/yes;; esac", nullptr, "p/yes"},
+      {"case ${x-} in *) ;& \"$y\") cat p/yes;; esac", nullptr, "p/yes"},
+      {"case ${x-} in *) ;& [a-z]) cat p/yes;; esac", nullptr, "p/yes"},
+      {"for y in a; do case ${x-} in *) if true; then break; fi ;;& \"$z\") "
+       "cat p/no;; esac; done; cat p/yes",
+       nullptr, "p/yes"},
   };
   for (const auto &f : positives) {
     const std::string source = f.source;
@@ -4748,6 +4764,12 @@ bool inert_fields_and_skipped_case_patterns(arena &workspace) {
       {"case \"${I\\\nFS:+}\" in '') :;; esac", nullptr, nullptr},
       {"case \"${MO\\\nDE:+a}\" in a) :;; *) cat p/no;; esac", nullptr,
        nullptr},
+      {"case ${x-} in \"$y\"|*) :;; esac", nullptr, nullptr},
+      {"case ${x-} in [a-z]) :;; *) :;; esac", nullptr, nullptr},
+      {"case ${x-} in *) :;;& \"$y\") :;; esac", nullptr, nullptr},
+      {"case ${x-} in *) :;; +(a)?) :;; esac", nullptr, nullptr},
+      {"case ${x-} in *) :;; $(cat p/no)) :;; esac", nullptr, nullptr},
+      {"case ${x-} in *) :;; ${bad) :;; esac", nullptr, nullptr},
   };
   for (const auto &f : negatives) {
     const std::string source = f.source;
@@ -4756,9 +4778,58 @@ bool inert_fields_and_skipped_case_patterns(arena &workspace) {
         graph.scalar_assignment_count || graph.entry_scalar_count)
       return fail("round six unsafe specialization", source);
   }
+  // Refine the unknown selector and require identical observations. A
+  // skipped pattern does not need an entry fact even under nounset.
+  const std::string skipped = "case ${x-} in *|\"$y\") cat p/yes;; esac";
+  for (const auto *fact :
+       {static_cast<const shell_dep_entry_scalar_t *>(nullptr), &absent, &empty,
+        &a, &present, &nonempty}) {
+    std::vector<std::string> paths;
+    if (parse(skipped, fact) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, paths) ||
+        paths != std::vector<std::string>{"/workspace/p/yes"})
+      return fail("skipped pattern entry refinement", skipped);
+  }
+  // An unknown selector that can choose different arms must not become
+  // deterministic merely because one later pattern can be skipped.
+  const std::string uncertain =
+      "case ${x:+a} in a) cat p/a;; *) cat p/b;; \"$y\") cat p/c;; esac";
+  if (parse(uncertain) == SHELL_DEP_OK || graph.node_count ||
+      graph.edge_count || graph.sair_operation_count ||
+      graph.entry_scalar_count)
+    return fail("ambiguous selection became deterministic", uncertain);
+  shell_dep_entry_analysis_t analysis;
+  const auto status = shell_dep_graph_parse_abstract_entry_or_source(
+      uncertain.data(), uncertain.size(), "/workspace", &limits, nullptr, 0,
+      &graph, &analysis);
+  if (status == SHELL_DEP_OK) {
+    std::vector<std::string> paths;
+    if (analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operation_count ||
+        graph.entry_scalar_count || !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, paths) ||
+        std::find(paths.begin(), paths.end(), "/workspace/p/a") ==
+            paths.end() ||
+        std::find(paths.begin(), paths.end(), "/workspace/p/b") == paths.end())
+      return fail("ambiguous selection lost possible dependencies", uncertain);
+  } else if (graph.node_count || graph.edge_count ||
+             graph.sair_operation_count || graph.scalar_assignment_count ||
+             graph.entry_scalar_count) {
+    return fail("ambiguous selection published a partial graph", uncertain);
+  }
+  // Changing a terminator may make an unsupported pattern reachable. The
+  // unchanged source offsets and command records cannot prove this retest.
+  std::string mutation =
+      "case ${x-} in *) cat p/yes ;;  \"$y\") cat p/no;; esac";
+  if (parse(mutation) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("skipped pattern mutation fixture", mutation);
+  mutation[mutation.find(";;  ") + 2] = '&';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("reached dynamic retest accepted", mutation);
   // A canceled tilde prefix must not become an active one while keeping
   // its previously claimed literal iteration value.
-  std::string mutation = "for y in ~\"\"/$x; do :; done";
+  mutation = "for y in ~\"\"/$x; do :; done";
   if (parse(mutation, &a) != SHELL_DEP_OK ||
       !shell_dep_graph_validate(&graph).valid)
     return fail("argument tilde mutation fixture", mutation);
@@ -7379,11 +7450,11 @@ b]?) cat p/yes;; *) cat p/no;; esac)SAIR",
   const char *uncertain[] = {
       R"SAIR(case "${X-}" in \*?*) cat p/yes;; *) cat p/no;; esac)SAIR",
       R"SAIR(case "${X-}" in ['a']*) cat p/no;; ''|['a']*|[^a]*) cat p/yes;; esac)SAIR",
-      R"SAIR(case "${X-}" in *) cat p/yes;; "$Y"?*) cat p/no;; esac)SAIR",
-      R"SAIR(case "${X-}" in *) cat p/yes;; ['a'-z]?) cat p/no;; esac)SAIR",
-      R"SAIR(case "${X-}" in *) cat p/yes;; [[:alpha:]]?) cat p/no;; esac)SAIR",
+      R"SAIR(case "${X-}" in "$Y"?*) cat p/no;; *) cat p/yes;; esac)SAIR",
+      R"SAIR(case "${X-}" in ['a'-z]?) cat p/no;; *) cat p/yes;; esac)SAIR",
+      R"SAIR(case "${X-}" in [[:alpha:]]?) cat p/no;; *) cat p/yes;; esac)SAIR",
       R"SAIR(case "${X-}" in *) cat p/yes;; +(a)?) cat p/no;; esac)SAIR",
-      R"SAIR(case "${X-}" in *) cat p/yes;; [a-b-c]?) cat p/no;; esac)SAIR",
+      R"SAIR(case "${X-}" in [a-b-c]?) cat p/no;; *) cat p/yes;; esac)SAIR",
   };
   for (const char *source : uncertain)
     if (parse(source) == SHELL_DEP_OK || graph.node_count || graph.edge_count ||

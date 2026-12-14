@@ -21954,14 +21954,15 @@ TEST(case_dispatch_decisive_patterns) {
       "case \"$x\" in *|\xc3\xa9*) cat p/yes;; esac",
       "case \"$x\" in \xc3\xa9*|*) cat p/yes;; esac",
       "case \"$x\" in \xc3\xa9*) cat p/no;; *) cat p/yes;; esac",
+      "case \"$x\" in *) cat p/yes;; \"$Y\") cat p/no;; esac",
       "case \"$x\" in ?) cat p/no;; ?"
       "?) cat p/yes;; esac",
-      "case \"$x\" in *) cat p/yes;; \"$Y\") cat p/no;; esac"};
+      "case \"$x\" in *) cat p/yes;; $(echo bad)) cat p/no;; esac"};
   shell_dep_graph_t graph;
   for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
     shell_dep_error_t status = shell_dep_graph_parse_with_abstract_predicates(
         sources[i], strlen(sources[i]), "/tmp", &limits, &fact, 1, &graph);
-    if (i < 4) {
+    if (i < 5) {
       ASSERT(status == SHELL_DEP_OK);
       ASSERT(shell_dep_graph_validate(&graph).valid);
       ASSERT(find_file_doc(&graph, i == 3 ? "p/no" : "p/yes") >= 0);
@@ -22836,8 +22837,14 @@ TEST(case_pattern_and_arm_index_reuse) {
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
          find_file_doc(&graph, "p/no") < 0);
-  /* The admission rule remains in force for patterns after a known match. */
-  const char unsupported[] = "case x in *) :;; [a-z]) :;; esac";
+  /* A skipped range needs no match proof. A retest reaches that same
+   * range and must not reuse either the skipped spelling or first choice. */
+  const char skipped[] = "case x in *) :;; [a-z]) :;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             skipped, sizeof(skipped) - 1, "/tmp", &limits, NULL, 0, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  const char unsupported[] = "case x in *) :;;& [a-z]) :;; esac";
   ASSERT(shell_dep_graph_parse_with_abstract_predicates(
              unsupported, sizeof(unsupported) - 1, "/tmp", &limits, NULL, 0,
              &graph) == SHELL_DEP_EUNMODELED);
