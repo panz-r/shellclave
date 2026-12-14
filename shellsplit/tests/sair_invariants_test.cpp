@@ -5344,6 +5344,257 @@ bool empty_patterns_and_constant_case_patterns(arena &workspace) {
   return true;
 }
 
+bool symbolic_insertions_and_literal_patterns(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph{};
+  auto exact = [](const char *name, const char *value) {
+    return shell_dep_entry_scalar_t{name,
+                                    value,
+                                    1,
+                                    value ? static_cast<uint32_t>(strlen(value))
+                                          : 0,
+                                    SHELL_DEP_SCALAR_EXACT,
+                                    0,
+                                    {}};
+  };
+  const shell_dep_entry_scalar_t present[] = {
+      {"x", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}},
+      {"y", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}}};
+  const shell_dep_entry_scalar_t nonempty = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const shell_dep_entry_scalar_t excludes = {
+      "x", "a", 1, 1, SHELL_DEP_SCALAR_EXCLUDES, 0, {}};
+  const shell_dep_entry_scalar_t nonempty_excludes = {
+      "x", "a", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  const auto absent = exact("x", nullptr), empty = exact("x", "");
+  const auto a = exact("x", "a"), ab = exact("x", "ab");
+  const auto paren = exact("x", "(a"), tilde = exact("x", "~b");
+  const auto bracket = exact("x", "["), punctuation = exact("x", "p#?a");
+  const auto a2 = exact("x", "a2"), star2 = exact("x", "*2");
+  const auto utf8 = exact("x", "éaé"), utf8_suffix = exact("x", "aå");
+  const auto malformed = exact("x", "\xc3\xa9\xff");
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *facts, size_t count) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, facts, count,
+        &graph);
+  };
+  auto path = [](const shell_dep_graph_t &g, const std::string &expected) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths == std::vector<std::string>{"/workspace/" + expected};
+  };
+  struct fixture {
+    const char *source;
+    const shell_dep_entry_scalar_t *facts;
+    size_t count;
+    const char *expected;
+  };
+  const fixture positives[] = {
+      // Insertion contributes a known run, not a representative input.
+      {R"SAIR(case "${x/#/p/}" in p/*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       present, 1, "p/yes"},
+      {R"SAIR(case ${x/#/p/} in p/*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       present, 1, "p/yes"},
+      {R"SAIR(case "${x/%/.txt}" in *.txt) cat p/yes;; *) cat p/no;; esac)SAIR",
+       present, 1, "p/yes"},
+      {R"SAIR(case "${x/#/p/}${y-}" in p/*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       present, 1, "p/yes"},
+      {R"SAIR(case "${x/#/p/}${y/%/.txt}" in p/*.txt) cat p/yes;; *) cat p/no;; esac)SAIR",
+       present, 2, "p/yes"},
+      {R"SAIR(case "${x/#/p/}" in p/?*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       &nonempty, 1, "p/yes"},
+      {R"SAIR(if test "${x/#/prefix}" != pre; then cat p/yes; else cat p/no; fi)SAIR",
+       present, 1, "p/yes"},
+      // An anchored empty-pattern insertion has one possible preimage.
+      {R"SAIR(if test "${x/#/p/}" != p/a; then cat p/yes; else cat p/no; fi)SAIR",
+       &nonempty_excludes, 1, "p/yes"},
+      {R"SAIR(if test "${x/%/.txt}" != a.txt; then cat p/yes; else cat p/no; fi)SAIR",
+       &excludes, 1, "p/yes"},
+      {R"SAIR(case "${x/%/.txt}" in a.txt) cat p/no;; *) cat p/yes;; esac)SAIR",
+       &nonempty_excludes, 1, "p/yes"},
+      {R"SAIR(if test "${x/#/p/}" != p/; then cat p/yes; else cat p/no; fi)SAIR",
+       &nonempty, 1, "p/yes"},
+      // Relative endpoint cannot precede a valid negative start when
+      // its magnitude is <= the start magnitude. Outside starts are empty.
+      {R"SAIR(if test -z "${x: -1:-1}"; then cat p/yes; else cat p/no; fi)SAIR",
+       present, 1, "p/yes"},
+      {R"SAIR(for y in "p/${x: -2:-2}a"; do cat "$y"; done)SAIR", present, 1,
+       "p/a"},
+      {R"SAIR(case "${x: -2:-1}" in ''|?) cat p/yes;; *) cat p/no;; esac)SAIR",
+       present, 1, "p/yes"},
+      {R"SAIR(case "${x: -2:-1}" in ??*) cat p/no;; *) cat p/yes;; esac)SAIR",
+       present, 1, "p/yes"},
+      {R"SAIR(if test -n "p/${x:0:-1}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &nonempty, 1, "p/yes"},
+      // Literal UTF-8 patterns, on a strictly valid exact subject.
+      {R"SAIR(case "${x#é}" in aé) cat p/yes;; *) cat p/no;; esac)SAIR", &utf8,
+       1, "p/yes"},
+      {R"SAIR(case "${x%å}" in a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       &utf8_suffix, 1, "p/yes"},
+      {R"SAIR(case "${x#é}" in a) cat p/yes;; *) cat p/no;; esac)SAIR", &a, 1,
+       "p/yes"},
+      {R"SAIR(case "${x/é/b}" in baé) cat p/yes;; *) cat p/no;; esac)SAIR",
+       &utf8, 1, "p/yes"},
+      {R"SAIR(for y in ${x//é/b}; do cat "p/$y"; done)SAIR", &utf8, 1, "p/bab"},
+      {R"SAIR(case "${x/%é/b}" in éab) cat p/yes;; *) cat p/no;; esac)SAIR",
+       &utf8, 1, "p/yes"},
+      // Literal parentheses and tilde members in admitted operand patterns.
+      {R"SAIR(case "${x#(}" in a) cat p/yes;; *) cat p/no;; esac)SAIR", &paren,
+       1, "p/yes"},
+      {R"SAIR(case "${x/(/b}" in ba) cat p/yes;; *) cat p/no;; esac)SAIR",
+       &paren, 1, "p/yes"},
+      {R"SAIR(case "${x#[(]}" in a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       &paren, 1, "p/yes"},
+      {R"SAIR(case "${x#[a~]}" in b) cat p/yes;; *) cat p/no;; esac)SAIR",
+       &tilde, 1, "p/yes"},
+      {R"SAIR(case "${x#[!~]}" in b) cat p/yes;; *) cat p/no;; esac)SAIR", &ab,
+       1, "p/yes"},
+      // Quote-aware bracket members and literal punctuation in extended
+      // patterns, and protected ANSI-C fragments mixed with arithmetic.
+      {R"SAIR(case "$x" in ['a'[]) cat p/yes;; *) cat p/no;; esac)SAIR",
+       &bracket, 1, "p/yes"},
+      {R"SAIR(case ${x:+[} in ''|['a'[]) cat p/yes;; esac)SAIR", nullptr, 0,
+       "p/yes"},
+      {R"SAIR(case "$x" in p#'?'?) cat p/yes;; *) cat p/no;; esac)SAIR",
+       &punctuation, 1, "p/yes"},
+      {R"SAIR(case "$x" in $'a'"$((1+1))") cat p/yes;; *) cat p/no;; esac)SAIR",
+       &a2, 1, "p/yes"},
+      {R"SAIR(case ${x:+a2} in ''|$'a'$((1+1))) cat p/yes;; esac)SAIR", nullptr,
+       0, "p/yes"},
+      {R"SAIR(case "$x" in $'\x2a'$((1+1))) cat p/yes;; *) cat p/no;; esac)SAIR",
+       &star2, 1, "p/yes"},
+      {R"SAIR(case "$x" in $'\x2a'$((1+1))) cat p/no;; *) cat p/yes;; esac)SAIR",
+       &a2, 1, "p/yes"},
+  };
+  for (const auto &f : positives) {
+    const std::string source = f.source;
+    if (parse(source, f.facts, f.count) != SHELL_DEP_OK ||
+        !path(graph, f.expected))
+      return fail("symbolic insertion or extended pattern", source);
+  }
+  const fixture negatives[] = {
+      {R"SAIR(case "${x/#/p/}" in p/*) cat p/yes;; esac)SAIR", nullptr, 0,
+       nullptr},
+      {R"SAIR(case "${x/%/.txt}" in *.txt) cat p/yes;; esac)SAIR", &absent, 1,
+       nullptr},
+      {R"SAIR(case "${x/#/p/}" in p/a) cat p/a;; *) cat p/b;; esac)SAIR",
+       present, 1, nullptr},
+      {R"SAIR(case "${x/#/p/}" in p/?*) cat p/a;; *) cat p/b;; esac)SAIR",
+       present, 1, nullptr},
+      {R"SAIR(if test "${x/#/p/}" != p/; then cat p/a; else cat p/b; fi)SAIR",
+       present, 1, nullptr},
+      {R"SAIR(for y in ${x/#/p/*}; do :; done)SAIR", &a, 1, nullptr},
+      {R"SAIR(case "${x: -1:-1}" in *) :;; esac)SAIR", nullptr, 0, nullptr},
+      {R"SAIR(case "${x:0:-1}" in *) :;; esac)SAIR", present, 1, nullptr},
+      {R"SAIR(case "${x: -1:-2}" in *) :;; esac)SAIR", present, 1, nullptr},
+      {R"SAIR(case "${x:1:-1}" in *) :;; esac)SAIR", &nonempty, 1, nullptr},
+      {R"SAIR(case "${x: -2:-1}" in '') cat p/a;; *) cat p/b;; esac)SAIR",
+       present, 1, nullptr},
+      {R"SAIR(case "${x#é}" in *) :;; esac)SAIR", present, 1, nullptr},
+      {R"SAIR(case "${x/é/a}" in *) :;; esac)SAIR", present, 1, nullptr},
+      {R"SAIR(case "${x#é}" in *) :;; esac)SAIR", &malformed, 1, nullptr},
+      {R"SAIR(case "${x/é/a}" in *) :;; esac)SAIR", &malformed, 1, nullptr},
+      {R"SAIR(case "${x#é*}" in *) :;; esac)SAIR", &utf8, 1, nullptr},
+      {R"SAIR(case "${x/é*/a}" in *) :;; esac)SAIR", &utf8, 1, nullptr},
+      {R"SAIR(case "${x#@(a)}" in *) :;; esac)SAIR", &a, 1, nullptr},
+      {R"SAIR(case "${x/@(a)/b}" in *) :;; esac)SAIR", &a, 1, nullptr},
+      {R"SAIR(case "$x" in $'a'$((y+1))) :;; *) :;; esac)SAIR", &a2, 1,
+       nullptr},
+      {R"SAIR(case "$x" in $'a'$((1/0))) :;; *) :;; esac)SAIR", &a2, 1,
+       nullptr},
+      {R"SAIR(case "$x" in $'\u00e9'$((1+1))) :;; *) :;; esac)SAIR", &a2, 1,
+       nullptr},
+      {R"SAIR(case "$x" in ['a'[:digit:]]) :;; *) :;; esac)SAIR", &a, 1,
+       nullptr},
+  };
+  for (const auto &f : negatives) {
+    const std::string source = f.source;
+    if (parse(source, f.facts, f.count) == SHELL_DEP_OK || graph.node_count ||
+        graph.edge_count || graph.sair_operation_count ||
+        graph.scalar_assignment_count || graph.entry_scalar_count)
+      return fail("unsafe symbolic insertion or pattern specialization",
+                  source);
+  }
+  // Refine abstract facts and verify the same dependency without filling
+  // unknown input bytes into the original journal.
+  for (const char *source :
+       {positives[0].source, positives[2].source, positives[11].source,
+        positives[13].source, positives[14].source}) {
+    for (const auto *fact : {&empty, &a, &ab, &utf8, &utf8_suffix}) {
+      const std::string text = source;
+      if (parse(text, fact, 1) != SHELL_DEP_OK || !path(graph, "p/yes"))
+        return fail("symbolic insertion/slice refinement", text);
+    }
+  }
+  // Re-derive semantics from the retained immutable source at validation.
+  // The externally mutated source is deliberately the same size.
+  std::string mutation = positives[0].source;
+  if (parse(mutation, present, 1) != SHELL_DEP_OK || !path(graph, "p/yes"))
+    return fail("insertion anchor mutation fixture", mutation);
+  mutation[mutation.find("/#/p") + 3] = 'q';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("stale insertion anchor", mutation);
+  mutation = positives[7].source;
+  if (parse(mutation, &nonempty_excludes, 1) != SHELL_DEP_OK ||
+      !path(graph, "p/yes"))
+    return fail("insertion inverse mutation fixture", mutation);
+  graph.entry_scalars = &nonempty;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("insertion preimage survives exclusion removal", mutation);
+  mutation = positives[11].source;
+  if (parse(mutation, present, 1) != SHELL_DEP_OK || !path(graph, "p/yes"))
+    return fail("negative slice mutation fixture", mutation);
+  mutation[mutation.find(":-1") + 2] = '2';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("negative slice error ignored", mutation);
+  mutation = positives[16].source;
+  if (parse(mutation, &utf8, 1) != SHELL_DEP_OK || !path(graph, "p/yes"))
+    return fail("UTF-8 trim mutation fixture", mutation);
+  mutation[mutation.find("é") + 1] = '\xb6';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("stale UTF-8 trim", mutation);
+  mutation = positives[30].source;
+  if (parse(mutation, &a2, 1) != SHELL_DEP_OK || !path(graph, "p/yes"))
+    return fail("mixed arithmetic pattern mutation fixture", mutation);
+  mutation[mutation.find("$'a'") + 2] = 'b';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("stale ANSI-C arithmetic pattern", mutation);
+  // Automatic partitions retain the unique inverse as an exact case, and
+  // prove the residual nonempty exclusion instead of claiming unknown is
+  // absent.
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  for (const char *expr : {R"SAIR(test "${x/#/p/}" = p/a)SAIR",
+                           R"SAIR(test "${x/%/.txt}" = a.txt)SAIR"}) {
+    const std::string source =
+        "if test -v x; then if " + std::string(expr) +
+        "; then cat p/yes; else cat p/no; fi; else cat p/absent; fi";
+    size_t count = 0;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            source.data(), source.size(), "/workspace", caps, nullptr, 0, "x",
+            1, cases.data(), &count) != SHELL_DEP_OK ||
+        count != 4 || !path(cases[0].graph, "p/absent") ||
+        !path(cases[1].graph, "p/no") || !path(cases[2].graph, "p/yes") ||
+        !path(cases[3].graph, "p/no") ||
+        cases[2].facts[0].kind != SHELL_DEP_SCALAR_EXACT ||
+        std::string(cases[2].facts[0].value, cases[2].facts[0].value_len) !=
+            "a" ||
+        cases[3].facts[0].kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+        std::string(cases[3].facts[0].value, cases[3].facts[0].value_len) !=
+            "a")
+      return fail("anchored insertion automatic preimage partition", source);
+  }
+  return true;
+}
+
 /* A for-list snapshot cannot reinterpret active expansion syntax as a
  * literal case selector. Keep all source spans and assignment references
  * live, and change the retained values together so that ownership and
@@ -11161,6 +11412,7 @@ int main() {
       !inert_fields_and_skipped_case_patterns(workspace) ||
       !continued_abstract_names_and_literal_transforms(workspace) ||
       !empty_patterns_and_constant_case_patterns(workspace) ||
+      !symbolic_insertions_and_literal_patterns(workspace) ||
       !snapshot_expansion_context(workspace) ||
       !unknown_compositions_and_repeated_guards(workspace) ||
       !abstract_transform_partitions(workspace) ||
