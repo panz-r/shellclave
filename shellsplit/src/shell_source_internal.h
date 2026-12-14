@@ -2316,10 +2316,13 @@ static inline SHELL_NONNULL(4) shell_source_scan_step_t
         if (result == SHELL_SCAN_COMPLETE)
           shell_source_index_put(input, length, frame->start, frame->index_kind,
                                  boundary, height);
+        /* A replay can restore earlier resource limits. A failed scan is
+         * an EOF fact only if it actually reached a syntax decision. */
         else if (frame->failed_kind &&
                  frame->entry_epoch == shell_source_scan_limit_epoch &&
                  !shell_source_work_exhausted() &&
-                 !shell_source_allocation_failed())
+                 !shell_source_scratch_exhausted() &&
+                 !shell_source_structural_exhausted())
           shell_source_index_put(input, length, frame->start,
                                  frame->failed_kind, length, height);
       }
@@ -2592,8 +2595,10 @@ static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
     ++position;
   }
 unfinished:
+  /* A resource-limited walk has not established an unclosed body. */
   if (frame->entry_epoch == shell_source_scan_limit_epoch &&
-      !shell_source_work_exhausted() && !shell_source_allocation_failed()) {
+      !shell_source_work_exhausted() && !shell_source_scratch_exhausted() &&
+      !shell_source_structural_exhausted()) {
     shell_source_arithmetic_note_height(state->heights, state->depth);
     size_t tracked = state->depth < SHELL_MAX_SUBCOMMANDS
                          ? state->depth
@@ -4374,9 +4379,11 @@ static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
       top->walk_height = shell_source_scan_returned_height;
   }
 unfinished:
-  /* A nesting refusal is a budget fact, not a missing source delimiter. */
+  /* A resource refusal is a budget fact, not a missing source delimiter.
+   * A later replay can restore earlier limits, so never cache that failure. */
   if (frame->entry_epoch == shell_source_scan_limit_epoch &&
-      !shell_source_work_exhausted() && !shell_source_allocation_failed()) {
+      !shell_source_work_exhausted() && !shell_source_scratch_exhausted() &&
+      !shell_source_structural_exhausted()) {
     if (top->walk_height < shell_source_scan_returned_height)
       top->walk_height = shell_source_scan_returned_height;
     while (top) {

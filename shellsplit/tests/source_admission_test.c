@@ -6101,6 +6101,46 @@ static void source_indexed_boundary_failed_reservation(void) {
   shell_source_operation_end();
 }
 
+/* Deferred syntax walks restore earlier limits after running later probes.
+ * A quoted document delimiter needs scratch even during lexical framing.
+ * Exhaust it legitimately, release the reservation, and replay the same
+ * immutable source. Each of the three negative caches must allow a retry. */
+static void source_boundary_cache_resource_retry(void) {
+  static const char *const sources[] = {
+      "(cat <<E'OF'\nx\nEOF\n)",
+      "(( $(cat <<E'OF'\nx\nEOF\n) ))",
+      "[$(cat <<E'OF'\nx\nEOF\n)]",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *source = sources[i];
+    size_t length = strlen(source);
+    shell_source_operation_begin(source, length);
+    shell_source_limits_t before = shell_source_limits_save();
+    size_t mark = shell_source_scratch_mark();
+    CHECK(shell_source_scratch_take(256));
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+      size_t after = 0, content, end;
+      bool complete =
+          i == 0 ? shell_source_find_balanced_parentheses(source, length, 0,
+                                                          &after)
+          : i == 1
+              ? shell_source_arithmetic_command(source, length, 0, &content,
+                                                &end, &after) ==
+                    SHELL_ARITHMETIC_FRAME_COMPLETE
+              : shell_source_skip_array_subscript(source, length, 0, &after);
+      CHECK(complete == (attempt != 0));
+      CHECK(shell_source_scratch_exhausted() == (attempt == 0));
+      if (attempt == 0) {
+        shell_source_scratch_release(mark);
+        shell_source_limits_restore(before);
+      } else {
+        CHECK(after == length);
+      }
+    }
+    shell_source_operation_end();
+  }
+}
+
 static void source_indexed_boundary_work(void) {
   static const char parent[] = "[[]]", child[] = "[different]";
   shell_source_operation_begin(parent, sizeof(parent) - 1);
@@ -8498,6 +8538,7 @@ static int run_source(int argc, char **argv) {
   source_indexed_word_boundaries();
   source_indexed_prefix_uncertainty();
   source_indexed_boundary_failed_reservation();
+  source_boundary_cache_resource_retry();
   source_indexed_boundary_work();
   source_delimiter_phases();
   source_literal_queue_capacity();
