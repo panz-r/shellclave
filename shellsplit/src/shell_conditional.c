@@ -51,7 +51,8 @@ static SHELL_NONNULL(1) size_t
       continue;
     }
     if (lines && s[p] == '#') {
-      p = shell_source_line_end(s, n, p);
+      if (!shell_source_scan_line_end(s, n, p, &p))
+        return n;
       continue;
     }
     return p;

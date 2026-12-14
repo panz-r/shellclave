@@ -107,6 +107,17 @@ static inline size_t shell_source_line_end(const char *input, size_t length,
   return found && !shell_source_work_exhausted() ? start + scanned - 1 : length;
 }
 
+/* A declaration or conditional probe may publish a delimiter only when
+ * the bounded line search completed. */
+static inline SHELL_NONNULL(1, 4) bool shell_source_scan_line_end(
+    const char *input, size_t length, size_t start, size_t *end) {
+  size_t position = shell_source_line_end(input, length, start);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  *end = position;
+  return true;
+}
+
 static inline size_t shell_source_next_line(const char *input, size_t length,
                                             size_t start) {
   size_t end = shell_source_line_end(input, length, start);

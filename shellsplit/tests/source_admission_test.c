@@ -2355,6 +2355,53 @@ static void source_resolved_conditional_cutoffs(void) {
   }
 }
 
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* Unlike exact-boundary lexical helpers, these parser probes may abandon
+ * their outputs after resource exhaustion. A failure must not scan the tail. */
+static void source_conditional_scan_cutoffs(void) {
+  char source[4096];
+  memset(source, 'x', sizeof source);
+  memcpy(source, "[[ #", 4);
+  memcpy(source + sizeof source - 6, "\nx ]] ", 6);
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source);
+  shell_source_limits_t saved = shell_source_limits_save();
+  shell_source_work_limit(4);
+  shellsplit_test_source_scan_reset();
+  shell_conditional_t condition =
+      shell_conditional_parse(source, sizeof source, 0);
+  CHECK(condition.frame == SHELL_CONDITIONAL_LIMIT &&
+        shell_source_work_exhausted());
+  CHECK(shellsplit_test_source_scan_work() <= 32);
+  shell_source_limits_restore(saved);
+  CHECK(shell_conditional_parse(source, sizeof source, 0).frame ==
+        SHELL_CONDITIONAL_COMPLETE);
+  shell_source_operation_end();
+
+  /* A mixed RHS first establishes quoted expansion context and then walks
+   * the remaining literal fragments. Sweep the cutoff across both passes. */
+  memset(source, 'a', sizeof source);
+  const char prefix[] = "[[ x == \"$v\"";
+  memcpy(source, prefix, sizeof prefix - 1);
+  memcpy(source + sizeof source - 3, " ]]", 3);
+  for (size_t budget = 0; budget <= 4 * sizeof source; budget += 64) {
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source);
+    shell_source_work_limit(budget);
+    shellsplit_test_source_scan_reset();
+    condition = shell_conditional_parse(source, sizeof source, 0);
+    CHECK(condition.frame == (shell_source_work_exhausted()
+                                  ? SHELL_CONDITIONAL_LIMIT
+                                  : SHELL_CONDITIONAL_COMPLETE));
+    CHECK(shellsplit_test_source_scan_work() <= budget + 32);
+    shell_source_operation_end();
+  }
+  SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source);
+  CHECK(shell_conditional_parse(source, sizeof source, 0).frame ==
+        SHELL_CONDITIONAL_COMPLETE);
+  shell_source_operation_end();
+}
+#endif
+
 /* An unresolved runtime operand is not a successful resource-limited decode.
  * Restore the saved allowance and retry with exactly the same scratch after
  * every failed pass; in particular, a failed write must not retain its buffer.
@@ -11912,6 +11959,9 @@ static int run_source(int argc, char **argv) {
   source_redirect_resource_cutoffs();
   source_conditional_truth_resource_cutoffs();
   source_resolved_conditional_cutoffs();
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  source_conditional_scan_cutoffs();
+#endif
   source_test_value_resource_cutoffs();
   source_test_program_resource_cutoffs();
   source_conditional_arithmetic_cutoffs();
