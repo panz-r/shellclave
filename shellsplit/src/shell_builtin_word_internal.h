@@ -93,6 +93,15 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_builtin_signed_index(
   return true;
 }
 
+/* A tilde following an ordinary identifier byte cannot begin a tilde
+ * prefix in these literal operands. In particular do not admit leading
+ * tildes or tildes after assignment-shaped separators. */
+static inline SHELL_NONNULL(1) bool shell_scalar_interior_tilde(
+    const char *text, size_t i) {
+  return i && text[i] == '~' &&
+         (shell_ascii_alnum((unsigned char)text[i - 1]) || text[i - 1] == '_');
+}
+
 /* Strict UTF-8 scalar decoding at a nonempty byte span, independent of
  * the embedding locale. Do not use this interpretation of a malformed span.
  * Bash can fall back to different byte/character operations on malformed input.
@@ -179,6 +188,13 @@ static inline bool shell_scalar_inert_byte(unsigned char c) {
   return shell_ascii_alnum(c) || c == '_' || c == '-' || c == '.' || c == '/';
 }
 
+/* ASCII pattern literals, excluding active wildcard and nested bracket
+ * introducers. A literal ampersand is allowed in patterns, not replacement
+ * text, where patsub_replacement can give it a special meaning. */
+static inline bool shell_scalar_pattern_literal_byte(unsigned char c) {
+  return shell_scalar_inert_byte(c) || (c && strchr(":=,+%@!^#;&|<>] \t\n", c));
+}
+
 static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
                                                               size_t length) {
   bool wildcard = false;
@@ -189,18 +205,31 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
     } else if (c == '[') {
       wildcard = true;
       ++i;
-      if (i < length && text[i] == '!')
+      if (i < length && (text[i] == '!' || text[i] == '^'))
         ++i;
       size_t first = i;
+      /* As in case patterns, an initial ] and edge hyphens are literal.
+       * Interior ranges and nested bracket constructs remain excluded. */
+      if (i < length && text[i] == ']')
+        ++i;
       while (i < length && text[i] != ']') {
-        /* '-' could create a range; exclude even its literal positions. */
-        if (!shell_scalar_inert_byte((unsigned char)text[i]) || text[i] == '-')
+        /* An ordinary opening bracket is a literal set member. Do not
+         * admit the introducers of a POSIX class, collating element or
+         * equivalence class (including malformed such constructs). */
+        bool open =
+            text[i] == '[' && i + 1 < length && !strchr(":.=", text[i + 1]);
+        if ((!open &&
+             !shell_scalar_pattern_literal_byte((unsigned char)text[i]) &&
+             text[i] != '*' && text[i] != '?') ||
+            (text[i] == '-' && i != first &&
+             (i + 1 == length || text[i + 1] != ']')))
           return false;
         ++i;
       }
       if (i == first || i == length)
         return false;
-    } else if (!shell_scalar_inert_byte(c)) {
+    } else if (!shell_scalar_pattern_literal_byte(c) &&
+               !shell_scalar_interior_tilde(text, i)) {
       return false;
     }
   }

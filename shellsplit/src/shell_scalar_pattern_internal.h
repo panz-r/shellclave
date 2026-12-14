@@ -27,9 +27,11 @@ static inline SHELL_NONNULL(1, 3) size_t
     else if (c == '[') {
       atom.kind = c;
       ++i;
-      atom.negate = pattern[i] == '!';
+      atom.negate = pattern[i] == '!' || pattern[i] == '^';
       i += atom.negate;
       atom.set = pattern + i;
+      if (pattern[i] == ']')
+        ++i; /* Initial closing bracket belongs to the admitted set. */
       while (pattern[i] != ']')
         ++i; /* shared admission established framing */
       atom.set_length = (size_t)(pattern + i - atom.set);
