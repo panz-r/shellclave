@@ -22,6 +22,17 @@ static inline bool shell_token_type_is_separator(shell_token_type_t type) {
          type == SHELL_TOKEN_BACKGROUND || type == SHELL_TOKEN_OR;
 }
 
+/* Positive classification: END and case punctuation are not words, even
+ * though neither is included in shell_token_type_is_syntax(). */
+static inline bool shell_token_type_is_word(shell_token_type_t type) {
+  return type == SHELL_TOKEN_COMMAND || type == SHELL_TOKEN_ARGUMENT ||
+         type == SHELL_TOKEN_ANSI_C_QUOTED || type == SHELL_TOKEN_EXTGLOB ||
+         type == SHELL_TOKEN_GLOB || type == SHELL_TOKEN_ARRAY_ASSIGNMENT ||
+         type == SHELL_TOKEN_VARIABLE || type == SHELL_TOKEN_VARIABLE_QUOTED ||
+         type == SHELL_TOKEN_SPECIAL_VAR || type == SHELL_TOKEN_SUBSHELL ||
+         type == SHELL_TOKEN_ARITHMETIC || type == SHELL_TOKEN_PROCESS_SUB;
+}
+
 static inline bool
 shell_token_type_is_expression_command(shell_token_type_t type) {
   return type == SHELL_TOKEN_ARITHMETIC_COMMAND ||

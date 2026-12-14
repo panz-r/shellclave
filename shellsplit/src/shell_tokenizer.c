@@ -260,19 +260,6 @@ typedef struct {
   shell_keyword_kind_t token_keyword;
 } fast_array_context_t;
 
-static bool fast_token_is_redirection(const shell_token_t *token) {
-  return token->type == SHELL_TOKEN_REDIRECT_IN ||
-         token->type == SHELL_TOKEN_REDIRECT_OUT ||
-         token->type == SHELL_TOKEN_REDIRECT_ERR ||
-         token->type == SHELL_TOKEN_REDIRECT_APPEND ||
-         token->type == SHELL_TOKEN_REDIRECT_READ_WRITE ||
-         token->type == SHELL_TOKEN_REDIRECT_CLOBBER ||
-         token->type == SHELL_TOKEN_REDIRECT_BOTH ||
-         token->type == SHELL_TOKEN_REDIRECT_BOTH_APPEND ||
-         token->type == SHELL_TOKEN_HEREDOC ||
-         token->type == SHELL_TOKEN_HERESTRING;
-}
-
 /* Recognize a complete logical prefix word, never a quoted/escaped spelling
  * or one fragment of time"". Only constant-sized prefix probes are needed. */
 static SHELL_NONNULL(1) shell_pipeline_prefix_word_t
@@ -450,7 +437,7 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
     context->compound_end = true;
     return true;
   }
-  if (fast_token_is_redirection(&context->token)) {
+  if (shell_token_type_is_redirection(context->token.type)) {
     context->redirect_operand = shell_source_redirection_consumes_word(
         context->token.start, context->token.length);
     context->prefix_open = false;
@@ -1455,7 +1442,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     if (command_context && !in_double_quotes && c == '{') {
       size_t operator_position = 0;
       if (fast_lexical_token_at(&array_context, i) &&
-          fast_token_is_redirection(&array_context.token) &&
+          shell_token_type_is_redirection(array_context.token.type) &&
           shell_source_parse_named_fd_redirect_at_word_start(
               p, i, len, &operator_position))
         *features |= SHELL_FEAT_NAMED_FD;

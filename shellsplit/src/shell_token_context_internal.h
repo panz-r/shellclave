@@ -2,6 +2,7 @@
 #define SHELL_TOKEN_CONTEXT_INTERNAL_H
 
 #include "shell_source_internal.h"
+#include "shell_token_traits_internal.h"
 #include "shell_tokenizer_full_internal.h"
 
 /* Pure lexical facts shared by list/control grammar and semantic admission.
@@ -26,12 +27,7 @@ static inline bool control_token_is_word(const shell_token_t *token) {
 /* An expansion can be the first fragment of a function-name WORD. This
  * does not make expansion tokens eligible for reserved-word roles. */
 static inline bool control_token_is_function_word(const shell_token_t *token) {
-  return control_token_is_word(token) || token->type == SHELL_TOKEN_VARIABLE ||
-         token->type == SHELL_TOKEN_VARIABLE_QUOTED ||
-         token->type == SHELL_TOKEN_SPECIAL_VAR ||
-         token->type == SHELL_TOKEN_SUBSHELL ||
-         token->type == SHELL_TOKEN_ARITHMETIC ||
-         token->type == SHELL_TOKEN_PROCESS_SUB;
+  return shell_token_type_is_word(token->type);
 }
 
 static inline bool control_token_starts_function_definition(

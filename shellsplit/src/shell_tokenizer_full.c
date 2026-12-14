@@ -3391,9 +3391,7 @@ static bool full_has_redirect_prefix_group(const char *input,
     if (token.type == SHELL_TOKEN_GROUP_START &&
         full_tokens_are_redirect_prefix(prefix, prefix_count))
       return true;
-    if (token.type == SHELL_TOKEN_PIPE || token.type == SHELL_TOKEN_PIPE_BOTH ||
-        token.type == SHELL_TOKEN_SEMICOLON || token.type == SHELL_TOKEN_AND ||
-        token.type == SHELL_TOKEN_OR || token.type == SHELL_TOKEN_BACKGROUND) {
+    if (shell_token_type_is_separator(token.type)) {
       prefix_count = 0;
       continue;
     }
@@ -7547,31 +7545,10 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
       pipeline_prefix = shell_pipeline_prefix_state_initial(true);
       continue;
     }
-    if (expect_command && (shell_token_type_is_redirection(token.type) ||
-                           token.type == SHELL_TOKEN_COMMAND ||
-                           token.type == SHELL_TOKEN_ARGUMENT ||
-                           token.type == SHELL_TOKEN_SUBSHELL ||
-                           token.type == SHELL_TOKEN_VARIABLE ||
-                           token.type == SHELL_TOKEN_VARIABLE_QUOTED ||
-                           token.type == SHELL_TOKEN_SPECIAL_VAR ||
-                           token.type == SHELL_TOKEN_ARITHMETIC ||
-                           token.type == SHELL_TOKEN_ARITHMETIC_COMMAND ||
-                           token.type == SHELL_TOKEN_CONDITIONAL_COMMAND ||
-                           token.type == SHELL_TOKEN_GLOB ||
-                           token.type == SHELL_TOKEN_ANSI_C_QUOTED ||
-                           token.type == SHELL_TOKEN_EXTGLOB ||
-                           token.type == SHELL_TOKEN_ARRAY_ASSIGNMENT ||
-                           token.type == SHELL_TOKEN_HEREDOC ||
-                           token.type == SHELL_TOKEN_HERESTRING ||
-                           token.type == SHELL_TOKEN_REDIRECT_IN ||
-                           token.type == SHELL_TOKEN_REDIRECT_OUT ||
-                           token.type == SHELL_TOKEN_REDIRECT_ERR ||
-                           token.type == SHELL_TOKEN_REDIRECT_APPEND ||
-                           token.type == SHELL_TOKEN_REDIRECT_READ_WRITE ||
-                           token.type == SHELL_TOKEN_REDIRECT_CLOBBER ||
-                           token.type == SHELL_TOKEN_REDIRECT_BOTH ||
-                           token.type == SHELL_TOKEN_REDIRECT_BOTH_APPEND ||
-                           token.type == SHELL_TOKEN_PROCESS_SUB)) {
+    if (expect_command &&
+        (shell_token_type_is_redirection(token.type) ||
+         shell_token_type_is_word(token.type) ||
+         shell_token_type_is_expression_command(token.type))) {
       if (!loop_header_pending)
         count++;
       loop_header_pending = false;
@@ -7588,9 +7565,7 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
       pipeline_prefix = shell_pipeline_prefix_state_initial(true);
     }
 
-    if (token.type == SHELL_TOKEN_PIPE || token.type == SHELL_TOKEN_PIPE_BOTH ||
-        token.type == SHELL_TOKEN_SEMICOLON || token.type == SHELL_TOKEN_AND ||
-        token.type == SHELL_TOKEN_BACKGROUND || token.type == SHELL_TOKEN_OR) {
+    if (shell_token_type_is_separator(token.type)) {
       if (!loop_header_pending && expect_command &&
           (pipeline_prefix.time_mode != SHELL_PIPE_TIME_NONE ||
            pipeline_prefix.negation_count != 0) &&
@@ -8148,20 +8123,8 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
       expect_command = false;
     if (expect_command &&
         ((shell_token_type_is_redirection(token.type) && !group_tail_active) ||
-         token.type == SHELL_TOKEN_COMMAND ||
-         token.type == SHELL_TOKEN_ARGUMENT ||
-         token.type == SHELL_TOKEN_SUBSHELL ||
-         token.type == SHELL_TOKEN_VARIABLE ||
-         token.type == SHELL_TOKEN_VARIABLE_QUOTED ||
-         token.type == SHELL_TOKEN_SPECIAL_VAR ||
-         token.type == SHELL_TOKEN_GLOB ||
-         token.type == SHELL_TOKEN_ANSI_C_QUOTED ||
-         token.type == SHELL_TOKEN_EXTGLOB ||
-         token.type == SHELL_TOKEN_ARRAY_ASSIGNMENT ||
-         token.type == SHELL_TOKEN_ARITHMETIC ||
-         token.type == SHELL_TOKEN_ARITHMETIC_COMMAND ||
-         token.type == SHELL_TOKEN_CONDITIONAL_COMMAND ||
-         token.type == SHELL_TOKEN_PROCESS_SUB)) {
+         shell_token_type_is_word(token.type) ||
+         shell_token_type_is_expression_command(token.type))) {
       /* The leading `!` is retained as the pipeline's syntax token, but it
        * does not occupy a simple-command slot. The first following word must
        * join that same record rather than create a phantom `!` command. */
@@ -8246,20 +8209,8 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
     size_t token_end = token.position + token.length;
     if (token_end > current_cmd->end_pos)
       current_cmd->end_pos = token_end;
-    if (token.type == SHELL_TOKEN_COMMAND ||
-        token.type == SHELL_TOKEN_ARGUMENT ||
-        token.type == SHELL_TOKEN_SUBSHELL ||
-        token.type == SHELL_TOKEN_VARIABLE ||
-        token.type == SHELL_TOKEN_VARIABLE_QUOTED ||
-        token.type == SHELL_TOKEN_SPECIAL_VAR ||
-        token.type == SHELL_TOKEN_GLOB ||
-        token.type == SHELL_TOKEN_ANSI_C_QUOTED ||
-        token.type == SHELL_TOKEN_EXTGLOB ||
-        token.type == SHELL_TOKEN_ARRAY_ASSIGNMENT ||
-        token.type == SHELL_TOKEN_ARITHMETIC ||
-        token.type == SHELL_TOKEN_PROCESS_SUB)
-      if (!redirect_operand)
-        current_cmd->ends_group = false;
+    if (shell_token_type_is_word(token.type) && !redirect_operand)
+      current_cmd->ends_group = false;
 
     switch (token.type) {
     case SHELL_TOKEN_VARIABLE:
@@ -8364,9 +8315,7 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
       pipeline_modifier_token_count = 0;
     }
 
-    if (token.type == SHELL_TOKEN_PIPE || token.type == SHELL_TOKEN_PIPE_BOTH ||
-        token.type == SHELL_TOKEN_SEMICOLON || token.type == SHELL_TOKEN_AND ||
-        token.type == SHELL_TOKEN_BACKGROUND || token.type == SHELL_TOKEN_OR) {
+    if (shell_token_type_is_separator(token.type)) {
       loop_header_pending = false;
       expect_command = true;
       pipeline_start =
