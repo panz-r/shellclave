@@ -1910,6 +1910,8 @@ int main(void) {
   CHECK(shellsplit_test_available_truncation_join_contract(limits.workspace));
   CHECK(shellsplit_test_free_domain_binding_contract(limits.workspace));
   CHECK(shellsplit_test_partial_scratch_retirement_contract(limits.workspace));
+  CHECK(shellsplit_test_weak_named_close_contract(limits.workspace, 0));
+  CHECK(shellsplit_test_weak_named_close_contract(limits.workspace, 1));
   CHECK(shellsplit_test_allocation_inventory_work_contract(limits.workspace));
   CHECK(shellsplit_test_read_frontier_reuse_contract(limits.workspace));
   CHECK(shellsplit_test_scratch_presence_join_contract(limits.workspace));

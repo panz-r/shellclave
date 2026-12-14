@@ -921,10 +921,10 @@ static SHELL_NONNULL(1, 2) dep_route_set_t
   return result;
 }
 
-/* added, when not NULL, makes a binding store a weak update of the domain: the
+/* added, when not NULL, identifies a weak update: the
  * place may or may not have received the descriptor added, so only added's
- * possibilities join the place's occupancy. routes is then the union of
- * added with the place's prior binding. fresh indicates that the store cannot
+ * possibilities join its occupancy and symbolic saves. routes is then the union
+ * of added with the place's prior fact. fresh indicates that the store cannot
  * overwrite a symbolic save. It either installs a newly allocated descriptor
  * or refines knowledge of a place without writing to it.
  * implicit restores an unstored inherited standard stream while retaining
@@ -1036,7 +1036,9 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_store_binding(
       return false;
     }
     /* A write to a marked place reaches the save it may hold: strongly when
-     * the place is the save's only one, otherwise as a possibility. */
+     * the write is strong and the place is the save's only one, otherwise as
+     * a possibility. Do not copy the numeric place's unrelated prior routes
+     * into the save when propagating a weak update. */
     if (changes->save_marks && !fresh && access <= DEP_FD_ACCESS_BINDING &&
         fd.value <= SHELL_DEP_FD_MAX) {
       uint32_t mark =
@@ -1054,8 +1056,8 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_store_binding(
             identity && changes->arena->snapshots[identity - 1].count
                 ? dep_slot_places(&changes->arena->snapshots[identity - 1])
                 : (shell_fd_allocation_t){0, true};
-        dep_route_set_t held = routes;
-        if (places.tail || fd.value >= 64 ||
+        dep_route_set_t held = added ? *added : routes;
+        if (added || places.tail || fd.value >= 64 ||
             places.candidates != UINT64_C(1) << fd.value) {
           uint32_t prior =
               dep_route_state_snapshot(&one, changes, holder, access);
