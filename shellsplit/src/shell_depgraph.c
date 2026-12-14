@@ -21522,6 +21522,45 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
         *full_match = false;
       return !shell_source_work_exhausted();
     }
+    /* In traversal order, ?*literal (optionally followed by a star)
+     * requires an ASCII literal with a nonempty preceding character span.
+     * Every matching literal is a character boundary in both locales.
+     * Thus the nearest/farthest qualifying byte selects the exact trim,
+     * without a census or a second matcher traversal. */
+    if (*length >= 4096u && (count == 3u || count == 4u)) {
+      const shell_scalar_pattern_atom_t *first = &atoms[prefix ? 0 : count - 1];
+      const shell_scalar_pattern_atom_t *star = &atoms[prefix ? 1 : count - 2];
+      const shell_scalar_pattern_atom_t *literal =
+          &atoms[prefix ? 2 : count - 3];
+      bool tail = count == 4u && atoms[prefix ? 3 : 0].kind == '*';
+      if (first->kind == '?' && star->kind == '*' && !literal->kind &&
+          literal->literal < 128u && (count == 3u || tail)) {
+        bool nearest = !parameter->longest || tail;
+        size_t extent = *length - 1u;
+        for (size_t done = 0; done < extent;) {
+          size_t chunk = extent - done < 64u ? extent - done : 64u;
+          if (!shell_source_work_charge(chunk))
+            return false;
+          for (size_t j = 0; j < chunk; ++j) {
+            size_t pos = nearest ? 1u + done + j : extent - done - j;
+            if ((unsigned char)(*value)[prefix ? pos : *length - pos - 1u] !=
+                literal->literal)
+              continue;
+            size_t removed = parameter->longest && tail ? *length : pos + 1u;
+            if (prefix)
+              *value += removed;
+            *length -= removed;
+            if (full_match)
+              *full_match = !*length;
+            return true;
+          }
+          done += chunk;
+        }
+        if (full_match)
+          *full_match = false;
+        return true;
+      }
+    }
     if (fixed && dep_for_ascii_edge(*value, *length, count, prefix))
       return dep_match_pattern_atoms(atoms, count, prefix, parameter->longest,
                                      value, length, full_match);

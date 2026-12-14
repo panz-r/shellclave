@@ -23080,6 +23080,36 @@ TEST(locale_projection_skips_erasing_question_trim) {
   pass_count++;
 }
 
+TEST(question_literal_trim_direct_search) {
+  static char bytes[90000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph("case \"${KEEP#?*z*}\" in *) :;; esac", bytes,
+                          sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 4);
+  review9_case_value(&graph, bytes, sizeof(bytes));
+  /* A literal at the first (last) byte alone cannot satisfy the question
+   * mark. Use a multibyte character before/after two eligible matches. */
+  size_t n = 5000;
+  bytes[0] = bytes[n - 1] = 'z';
+  bytes[1] = (char)0xc3;
+  bytes[2] = (char)0xa9;
+  bytes[n - 3] = (char)0xc3;
+  bytes[n - 2] = (char)0xa9;
+  bytes[10] = bytes[n - 11] = 'z';
+  parse_large_entry_graph("for x in \"${KEEP#?*z*}\" \"${KEEP##?*z*}\" "
+                          "\"${KEEP%*z*?}\" \"${KEEP%%*z*?}\"; do :; done",
+                          bytes, n, &graph);
+  ASSERT(graph.scalar_assignment_count == 4);
+  ASSERT(graph.scalar_assignments[0].value_len == n - 11 &&
+         graph.scalar_assignments[0].value == bytes + 11);
+  ASSERT(!graph.scalar_assignments[1].value_len);
+  ASSERT(graph.scalar_assignments[2].value_len == n - 11 &&
+         graph.scalar_assignments[2].value == bytes);
+  ASSERT(!graph.scalar_assignments[3].value_len);
+  pass_count++;
+}
+
 TEST(trim_proofs_reused_across_aliases) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -27066,6 +27096,7 @@ int main(int argc, char **argv) {
   RUN(locale_candidate_skips_invariant_zero_slice);
   RUN(locale_projection_skips_zero_length_slice);
   RUN(locale_projection_skips_erasing_question_trim);
+  RUN(question_literal_trim_direct_search);
   RUN(trim_proofs_reused_across_aliases);
   RUN(first_and_global_replacement_proofs);
   RUN(substring_anchor_reuses_containing_ascii_proof);
