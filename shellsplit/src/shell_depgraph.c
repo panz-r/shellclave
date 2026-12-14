@@ -22197,6 +22197,55 @@ static SHELL_NONNULL(1) bool dep_trim_requires_character(
   return false;
 }
 
+/* A prefix trim *literal and suffix trim literal* both test the
+ * existence of the same literal anywhere in the input. Only a proved
+ * nonmatch transfers between directions, never a successful boundary. */
+static SHELL_NONNULL(2, 3) bool dep_trim_moving_literal(char op,
+                                                        const char **pattern,
+                                                        size_t *n) {
+  if (*n < 2u || (op == '#' ? **pattern : (*pattern)[*n - 1u]) != '*')
+    return false;
+  if (op == '#')
+    ++*pattern;
+  --*n;
+  for (size_t j = 0; j < *n; ++j)
+    if (!shell_scalar_inert_byte((unsigned char)(*pattern)[j]))
+      return false;
+  return true;
+}
+
+/* Free-end stars cannot change a shortest matching boundary. Canonicalize
+ * only that direction/mode; longest removal must keep the original pattern. */
+static SHELL_NONNULL(2, 3) bool dep_trim_shortest_key(char op,
+                                                      const char **pattern,
+                                                      size_t *n) {
+  if (op == '#') {
+    while (*n && (*pattern)[*n - 1u] == '*') {
+      if (!shell_source_work_charge(1))
+        return false;
+      --*n;
+    }
+  } else {
+    while (*n && **pattern == '*') {
+      if (!shell_source_work_charge(1))
+        return false;
+      ++*pattern;
+      --*n;
+    }
+  }
+  return true;
+}
+
+static SHELL_NONNULL(3, 5) bool dep_trim_same_pattern(char op, bool shortest,
+                                                      const char *a, size_t an,
+                                                      const char *b,
+                                                      size_t bn) {
+  if (shortest && (!dep_trim_shortest_key(op, &a, &an) ||
+                   !dep_trim_shortest_key(op, &b, &bn)))
+    return false;
+  return an == bn && shell_test_span_equal(a, b, an);
+}
+
 /* Pure prefix/suffix removal returns a subspan of immutable input. Reuse
  * a successful locale-invariant proof even when another variable aliases
  * that span or the transformation is written at another lexical site. */
@@ -22213,14 +22262,27 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
       if (!shell_source_work_charge(1))
         return false;
       if (cache->trims[j].value == input && cache->trims[j].length == size &&
+          cache->trims[j].op != p->op &&
+          cache->trims[j].result_length == size) {
+        const char *a = cache->trims[j].pattern, *b = p->operand;
+        size_t an = cache->trims[j].pattern_length, bn = p->operand_length;
+        if (dep_trim_moving_literal(cache->trims[j].op, &a, &an) &&
+            dep_trim_moving_literal(p->op, &b, &bn) && an == bn &&
+            shell_test_span_equal(a, b, an))
+          return true;
+        if (shell_source_work_exhausted())
+          return false;
+      }
+      if (cache->trims[j].value == input && cache->trims[j].length == size &&
           cache->trims[j].op == p->op &&
           (cache->trims[j].longest == p->longest ||
            (cache->trims[j].longest && cache->trims[j].result_length == size) ||
            (!cache->trims[j].longest && !cache->trims[j].result_length) ||
            (!cache->trims[j].longest && cache->trims[j].result_length == size &&
             dep_trim_requires_character(p))) &&
-          cache->trims[j].pattern_length == p->operand_length &&
-          shell_test_span_equal(cache->trims[j].pattern, p->operand,
+          dep_trim_same_pattern(p->op, !p->longest && !cache->trims[j].longest,
+                                cache->trims[j].pattern,
+                                cache->trims[j].pattern_length, p->operand,
                                 p->operand_length)) {
         *value = input + cache->trims[j].offset;
         *length = cache->trims[j].result_length;

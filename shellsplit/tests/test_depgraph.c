@@ -23189,6 +23189,56 @@ TEST(locale_candidate_skips_anchored_trim_mismatch) {
   pass_count++;
 }
 
+TEST(shortest_trim_free_star_proof_reuse) {
+  static char bytes[200000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph(
+      "case \"${KEEP#*z}\" in *) :;; esac; case \"${KEEP#*z*}\" in *) :;; esac",
+      bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 5);
+  review9_case_value(&graph, bytes, sizeof(bytes));
+  /* Free-end stars change the longest result, not the shortest result. */
+  bytes[10] = bytes[400] = 'z';
+  parse_large_entry_graph(
+      "for x in \"${KEEP#*z}\" \"${KEEP#*z*}\" \"${KEEP%z*}\" \"${KEEP%*z*}\" "
+      "\"${KEEP##*z*}\" \"${KEEP%%*z*}\"; do :; done",
+      bytes, 512, &graph);
+  const size_t lengths[] = {501, 501, 400, 400, 0, 0};
+  ASSERT(graph.scalar_assignment_count == 6);
+  for (size_t j = 0; j < 6; ++j)
+    ASSERT(graph.scalar_assignments[j].value_len == lengths[j]);
+  ASSERT(graph.scalar_assignments[0].value == bytes + 11 &&
+         graph.scalar_assignments[1].value == bytes + 11 &&
+         graph.scalar_assignments[2].value == bytes &&
+         graph.scalar_assignments[3].value == bytes);
+  pass_count++;
+}
+
+TEST(opposite_trim_directions_share_nonmatch_proof) {
+  static char bytes[200000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph(
+      "case \"${KEEP#*z}\" in *) :;; esac; case \"${KEEP%z*}\" in *) :;; esac",
+      bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 5);
+  review9_case_value(&graph, bytes, sizeof(bytes));
+  parse_large_entry_graph(
+      "case \"${KEEP%z*}\" in *) :;; esac; case \"${KEEP#*z}\" in *) :;; esac",
+      bytes, sizeof(bytes), &graph);
+  review9_case_value(&graph, bytes, sizeof(bytes));
+  bytes[10] = bytes[400] = 'z';
+  parse_large_entry_graph("for x in \"${KEEP#*z}\" \"${KEEP%z*}\" "
+                          "\"${KEEP##*z}\" \"${KEEP%%z*}\"; do :; done",
+                          bytes, 512, &graph);
+  const size_t lengths[] = {501, 400, 111, 10};
+  ASSERT(graph.scalar_assignment_count == 4);
+  for (size_t j = 0; j < 4; ++j)
+    ASSERT(graph.scalar_assignments[j].value_len == lengths[j]);
+  pass_count++;
+}
+
 TEST(partial_ascii_anchor_proves_borrowed_span) {
   static char bytes[240000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27335,6 +27385,8 @@ int main(int argc, char **argv) {
   RUN(locale_projection_reuses_anchored_trim_mismatch);
   RUN(locale_candidate_skips_anchored_nonzero_slice);
   RUN(locale_candidate_skips_anchored_trim_mismatch);
+  RUN(shortest_trim_free_star_proof_reuse);
+  RUN(opposite_trim_directions_share_nonmatch_proof);
   RUN(partial_ascii_anchor_proves_borrowed_span);
   RUN(shortest_longest_trim_share_nonmatch_proof);
   RUN(locale_candidate_skips_invariant_zero_slice);
