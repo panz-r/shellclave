@@ -21942,6 +21942,60 @@ TEST(case_selector_early_inert_rejection_work) {
   pass_count++;
 }
 
+/* Successful construction and independent validation must agree even when
+ * iteration snapshots borrow large immutable entry values. */
+TEST(dynamic_iteration_snapshot_equality_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[50000];
+  memset(value, 'a', sizeof(value));
+  const shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                         .name_len = 4,
+                                         .value = value,
+                                         .value_len = sizeof(value)};
+  const char source[] = "for x in a b c d e f g h; do "
+                        "for y in \"$KEEP\"; do :; done; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 11 && graph.scalar_assignment_count == 16);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  /* A different, immutable span with different bytes is not equal merely
+   * because its length is the same. Change both assignment publications. */
+  shell_dep_scalar_assignment_t assignments[16];
+  shell_sair_operation_t operations[SHELL_SAIR_MAX_OPERATIONS];
+  memcpy(assignments, graph.scalar_assignments, sizeof(assignments));
+  memcpy(operations, graph.sair_operations,
+         graph.sair_operation_count * sizeof(*operations));
+  static char different[sizeof(value)];
+  memcpy(different, value, sizeof(value));
+  different[0] = 'b';
+  uint32_t changed = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+    shell_sair_operation_t *op = &operations[i];
+    if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT &&
+        op->value_len == sizeof(value)) {
+      changed = op->index;
+      ASSERT(changed < graph.scalar_assignment_count);
+      op->value = different;
+      assignments[changed].value = different;
+      break;
+    }
+  }
+  ASSERT(changed != UINT32_MAX);
+  const shell_dep_scalar_assignment_t *original_assignments =
+      graph.scalar_assignments;
+  const shell_sair_operation_t *original_operations = graph.sair_operations;
+  graph.scalar_assignments = assignments;
+  graph.sair_operations = operations;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.scalar_assignments = original_assignments;
+  graph.sair_operations = original_operations;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(large_exact_guard_operands) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -23278,6 +23332,7 @@ int main(int argc, char **argv) {
   RUN(dynamic_iteration_list_reuses_lexical_plan);
   RUN(validation_avoids_unused_inert_scans);
   RUN(case_selector_early_inert_rejection_work);
+  RUN(dynamic_iteration_snapshot_equality_work);
   RUN(large_exact_guard_operands);
   RUN(exact_predicate_comparison_work);
   RUN(subgraph_snapshot_copy_work);
