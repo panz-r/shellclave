@@ -423,12 +423,12 @@ bool next_boundaries(arena &workspace) {
 
   const char *rejected[] = {
       "for x in a; do cat \"${#unknown}\"; done",
-      "for x in a; do cat \"${x:01}\"; done",
-      "for x in a; do cat \"${x:1:01}\"; done",
+      "for x in a; do cat \"${x:08}\"; done",
+      "for x in a; do cat \"${x:1:08}\"; done",
       "for x in a; do cat \"${x:4294967296}\"; done",
-      "for x in a; do cat \"${x: -01}\"; done",
+      "for x in a; do cat \"${x: -08}\"; done",
       "for x in a; do cat \"${x:1:-1}\"; done",
-      "for x in a; do cat \"${x:0:1+1}\"; done",
+      "for x in a; do cat \"${x:0:1/0}\"; done",
       "for x in a; do cat \"${x:x=1}\"; done",
       "for x in a; do cat \"${x##a[0-9]c}\"; done",
       "for x in a; do cat \"${x%[[:alpha:]]}\"; done",
@@ -1986,7 +1986,7 @@ bool dynamic_entry_guards(arena &workspace) {
   }
   for (const std::string guard :
        {"test -v \"$MODE\" -a yes", "test yes \"$MODE\" yes -a yes",
-        "test -n \"${MODE:1+1}\"", "test -n \"${MODE:01}\"",
+        "test -n \"${MODE:1/0}\"", "test -n \"${MODE:08}\"",
         "test -n \"${MODE:2:-4}\""}) {
     const std::string source =
         "if " + guard + "; then cat p/yes; else cat p/no; fi";
@@ -3802,6 +3802,8 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
       "x", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
   const shell_dep_entry_scalar_t nonempty = {
       "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const shell_dep_entry_scalar_t absent = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_EXACT, 0, {}};
   const shell_dep_entry_scalar_t colon = {
       "x", "p:a", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
   const shell_dep_entry_scalar_t spaces = {
@@ -3826,6 +3828,15 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
     const char *path;
   };
   const fixture positives[] = {
+      // Omitted arithmetic bounds: empty length is zero, not unbounded.
+      {"case \"${x::2}\" in ab) cat p/yes;; *) cat p/no;; esac", &abc, "p/yes"},
+      {"case \"${x:1:}\" in '') cat p/yes;; *) cat p/no;; esac", &abc, "p/yes"},
+      {"case \"${x::}\" in '') cat p/yes;; *) cat p/no;; esac", &present,
+       "p/yes"},
+      {"if test -z \"${x:1:}\"; then cat p/yes; else cat p/no; fi", &present,
+       "p/yes"},
+      {"if test \"${x::2}\" = ab; then cat p/yes; else cat p/no; fi", &abc,
+       "p/yes"},
       // Prefix/suffix trims and finite inverse proofs over literal punctuation.
       {"case \"${x#p:}\" in a) cat p/yes;; *) cat p/no;; esac", &colon,
        "p/yes"},
@@ -3860,6 +3871,11 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
       return fail("round four positive SAIR extension", source);
   }
   const fixture negatives[] = {
+      {"case \"${x:}\" in *) cat p/no;; esac", &abc, nullptr},
+      {"case \"${x::}\" in *) cat p/no;; esac", nullptr, nullptr},
+      {"case \"${x:1:}\" in *) cat p/no;; esac", &absent, nullptr},
+      {"case \"${x::1/0}\" in *) cat p/no;; esac", &abc, nullptr},
+      {"case \"${x::y=1}\" in *) cat p/no;; esac", &abc, nullptr},
       {"case \"${x#[a-z]}\" in *) cat p/no;; esac", &abc, nullptr},
       {"case \"${x#[[:alpha:]]}\" in *) cat p/no;; esac", &abc, nullptr},
       {"for y in p/a=$x; do cat \"$y\"; done", nullptr, nullptr},

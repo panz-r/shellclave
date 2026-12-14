@@ -20610,20 +20610,11 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
   if (at == end)
     return false;
   char op = text[at];
-  if (colon &&
-      (shell_ascii_digit((unsigned char)op) || op == ' ' || op == '\t')) {
+  if (colon && op != '-' && op != '+' && op != '=' && op != '?') {
     parameter->op = 'S';
-    if (!shell_builtin_signed_index(text, end, &at, &parameter->offset,
-                                    &parameter->negative_offset))
-      return false;
-    if (at < end && text[at] == ':') {
-      ++at;
-      parameter->bounded = true;
-      if (!shell_builtin_signed_index(text, end, &at, &parameter->limit,
-                                      &parameter->negative_limit))
-        return false;
-    }
-    return at == end;
+    return shell_scalar_constant_substring(
+        text, end, at, &parameter->offset, &parameter->negative_offset,
+        &parameter->bounded, &parameter->limit, &parameter->negative_limit);
   }
   ++at;
   if (op == '-' || op == '+') {
