@@ -29641,28 +29641,33 @@ static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
   shell_dep_error_t status =
       dep_for_plan_scalar_composition(&word, &variables, true, true, &plan);
   if (status == SHELL_DEP_OK) {
-    /* A sole, unchanged exact binding already owns immutable bytes.
-     * Do not borrow plan-local decimal buffers or replacement output. */
+    /* A sole contiguous slice of an exact binding already has retained
+     * storage. Do not borrow plan-local decimals or replacement output. */
+    const char *bytes = NULL;
     if (plan.count == 1 && plan.slots[0] != UINT8_MAX &&
         !plan.replacements[0].count && plan.payload == plan.lengths[0]) {
       const dep_loop_variable_t *v = &variables.values[plan.slots[0]];
-      if (v->kind == SHELL_DEP_SCALAR_EXACT && v->value &&
-          plan.values[0] == v->value->word.first &&
-          plan.payload == v->value->word.first_length) {
-        selector->value = plan.values[0];
-        selector->length = plan.payload;
-        return SHELL_DEP_OK;
+      uintptr_t first = (uintptr_t)v->value->word.first;
+      uintptr_t selected = (uintptr_t)plan.values[0];
+      if (v->kind == SHELL_DEP_SCALAR_EXACT && first && selected >= first &&
+          selected - first <= v->value->word.first_length &&
+          plan.payload <= v->value->word.first_length - (selected - first)) {
+        bytes = plan.values[0];
       }
     }
-    if (!shell_source_work_charge(plan.payload))
-      return SHELL_DEP_ETRUNC;
-    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_SELECTOR_MATERIALIZATION);
-    char *bytes = shell_source_scratch_take(plan.payload ? plan.payload : 1);
-    if (!bytes)
-      return SHELL_DEP_EWORKSPACE;
-    char *out = bytes;
-    dep_for_emit_composed_field(&word, &plan, dep_for_copy_composed_field_bytes,
-                                &out);
+    if (!bytes) {
+      if (!shell_source_work_charge(plan.payload))
+        return SHELL_DEP_ETRUNC;
+      DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_SELECTOR_MATERIALIZATION);
+      char *storage =
+          shell_source_scratch_take(plan.payload ? plan.payload : 1);
+      if (!storage)
+        return SHELL_DEP_EWORKSPACE;
+      char *out = storage;
+      dep_for_emit_composed_field(&word, &plan,
+                                  dep_for_copy_composed_field_bytes, &out);
+      bytes = storage;
+    }
     selector->value = bytes;
     selector->length = plan.payload;
     bool cacheable = true;

@@ -22694,6 +22694,52 @@ TEST(validation_memoizes_exact_scalar_proofs) {
   pass_count++;
 }
 
+TEST(case_selector_borrows_contiguous_slice) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[100000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "case \"${KEEP:1}\" in *) :;; esac";
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_CASE_SELECTOR_MATERIALIZATION) == 0);
+#endif
+  ASSERT(graph.node_count == 4 && shell_dep_graph_validate(&graph).valid);
+  review9_case_value(&graph, value + 1, sizeof(value) - 1);
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_VALUE_COMPOSITION)
+      ASSERT(graph.sair_operations[j].value == value + 1);
+
+  /* Isolate scratch capacity from work exhaustion: the unpatched version
+   * can construct this 30 KB slice with generous scratch, but not here. */
+  size_t required;
+  ASSERT(shell_dep_workspace_size(NULL, &required));
+  size_t alignment = shell_dep_workspace_alignment();
+  required = (required + 4096 + alignment - 1) / alignment * alignment;
+  limits.workspace = aligned_alloc(alignment, required);
+  limits.workspace_size = required;
+  ASSERT(limits.workspace != NULL);
+  fact.value_len = 30000;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  review9_case_value(&graph, value + 1, 29999);
+  free(limits.workspace);
+  pass_count++;
+}
+
 TEST(case_character_bounds_once) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -24324,6 +24370,7 @@ int main(int argc, char **argv) {
   RUN(literal_replacement_search_work);
   RUN(single_star_trim_search_work);
   RUN(validation_memoizes_exact_scalar_proofs);
+  RUN(case_selector_borrows_contiguous_slice);
   RUN(case_character_bounds_once);
   RUN(case_exact_selector_memo_and_validation);
   RUN(case_pattern_and_arm_index_reuse);
