@@ -22508,6 +22508,8 @@ TEST(case_pattern_and_arm_index_reuse) {
                sources[i], strlen(sources[i]), "/tmp", &limits, NULL, 0,
                &graph) == SHELL_DEP_OK);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_CASE_PATTERN_PREPARATION) == 2);
     ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CASE_ARM_VISIT) ==
            8);
     ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CASE_ARM_INDEX) ==
@@ -22517,6 +22519,38 @@ TEST(case_pattern_and_arm_index_reuse) {
     ASSERT(find_file_doc(&graph, "p/yes") >= 0);
     ASSERT((find_file_doc(&graph, "p/no") >= 0) == !i);
   }
+  /* Union fallback reuses the already admitted literal and set storage. */
+  const char abstract[] =
+      "case \"${X-}\" in ''|[a]*|[!a]*) cat p/yes;; *) cat p/no;; esac";
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             abstract, sizeof(abstract) - 1, "/tmp", &limits, NULL, 0,
+             &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_CASE_PATTERN_PREPARATION) == 4);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  /* Exceed the bounded pattern cache; replacement must not leave a set
+   * pointer or simple literal referring to a different cache cell. */
+  const char evict[] =
+      "for x in a b c d; do case \"p$x\" in "
+      "p[a]|pb|pc|pd|pe|pf|pg|ph|pi) cat p/yes;; *) cat p/no;; esac; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             evict, sizeof(evict) - 1, "/tmp", &limits, NULL, 0, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  /* The admission rule remains in force for patterns after a known match. */
+  const char unsupported[] = "case x in *) :;; [a-z]) :;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             unsupported, sizeof(unsupported) - 1, "/tmp", &limits, NULL, 0,
+             &graph) == SHELL_DEP_EUNMODELED);
   pass_count++;
 }
 
