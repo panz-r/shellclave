@@ -10726,6 +10726,38 @@ draft_prefix_graph_equal(const char *prefix, size_t length,
          graph_sair_equal(prefix, length, *direct, *supplied);
 }
 
+/* An independently parsed, separator-terminated prefix cannot lose or
+ * mutate its complete records when a qualified suffix is received. This
+ * checks the diagnostic collector itself, not just its fast range table. */
+static bool draft_prefix_records_equal(const char *source,
+                                       const shell_source_result_t &prefix,
+                                       const shell_source_result_t &received) {
+  if (prefix.header_count > received.header_count ||
+      prefix.redirect_count > received.redirect_count ||
+      prefix.heredoc_count > received.heredoc_count)
+    return false;
+  for (uint32_t h = 0; h < prefix.header_count; ++h)
+    if (!shellsplit_test_header_equal(&prefix.headers[h], &received.headers[h]))
+      return false;
+  for (uint32_t r = 0; r < prefix.redirect_count; ++r)
+    if (!shellsplit_test_redirect_equal(&prefix.redirects[r],
+                                        &received.redirects[r]))
+      return false;
+  for (uint32_t d = 0; d < prefix.heredoc_count; ++d) {
+    shell_source_heredoc_t doc = received.heredocs[d];
+    /* The received body must belong to this prefix before translating its
+     * pointer into the shorter source allocation. */
+    if (doc.body_started != prefix.heredocs[d].body_started ||
+        doc.body_start != prefix.heredocs[d].body_start)
+      return false;
+    if (doc.body_started)
+      doc.content.value = source + doc.body_start;
+    if (!shellsplit_test_heredoc_equal(&prefix.heredocs[d], &doc))
+      return false;
+  }
+  return true;
+}
+
 static int test_draft_prefix_graph_cases() {
   static const struct {
     const char *prefix, *tail;
@@ -10740,6 +10772,7 @@ static int test_draft_prefix_graph_cases() {
       {"echo $((x));", " echo \"", SHELL_DEP_EPARSE},
   };
   auto draft = std::make_unique<shell_source_result_t>();
+  auto standalone = std::make_unique<shell_source_result_t>();
   for (const auto &fixture : cases) {
     const std::string source = std::string(fixture.prefix) + fixture.tail;
     const size_t length = strlen(fixture.prefix);
@@ -10748,6 +10781,9 @@ static int test_draft_prefix_graph_cases() {
     if (shell_parse_draft(source.data(), source.size(), nullptr, draft.get()) !=
             SHELL_SOURCE_INCOMPLETE ||
         draft->prefix_length != length ||
+        shell_parse_draft(prefix.get(), length, nullptr, standalone.get()) !=
+            SHELL_SOURCE_COMPLETE ||
+        !draft_prefix_records_equal(prefix.get(), *standalone, *draft) ||
         !draft_prefix_graph_equal(prefix.get(), length, draft->prefix,
                                   &fixture.graph_error)) {
       fprintf(stderr, "fixed draft prefix graph oracle failed: %s\n",
@@ -10834,6 +10870,22 @@ static int test_draft_source(const char *source, size_t length) {
                                        draft->prefix);
       if (!valid)
         fprintf(stderr, "draft prefix graph invariant: %u/%zu\n",
+                draft->prefix_length, length);
+    }
+    if (valid && draft->prefix_length < length &&
+        (prefix[draft->prefix_length - 1] == ';' ||
+         prefix[draft->prefix_length - 1] == '\n')) {
+      auto standalone = std::make_unique<shell_source_result_t>();
+      shell_source_status_t standalone_status = shell_parse_draft(
+          prefix.get(), draft->prefix_length, nullptr, standalone.get());
+      /* The shorter source has an independent work/scratch allowance. */
+      valid = standalone_status == SHELL_SOURCE_TRUNCATED ||
+              (standalone_status == SHELL_SOURCE_COMPLETE &&
+               draft_records_valid(prefix.get(), draft->prefix_length,
+                                   standalone_status, *standalone) &&
+               draft_prefix_records_equal(prefix.get(), *standalone, *draft));
+      if (!valid)
+        fprintf(stderr, "draft prefix record invariant: %u/%zu\n",
                 draft->prefix_length, length);
     }
   }
