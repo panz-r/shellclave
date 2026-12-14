@@ -255,8 +255,8 @@ typedef struct {
    * the entire reached prefix and the transfer command itself. */
   size_t continue_end, break_end;
   size_t else_continue_end, else_break_end; /* direct transfers in else */
-  size_t case_parent;   /* owning case span index + 1 for an arm */
-  bool case_terminated; /* explicit ;; or final esac */
+  size_t case_parent;    /* owning case span index + 1 for an arm */
+  bool case_terminated;  /* explicit ;; or final esac */
   bool case_fallthrough; /* explicit ;& (not ;;&) */
   bool case_retest;      /* explicit ;;& */
 } shell_loop_span_t;
