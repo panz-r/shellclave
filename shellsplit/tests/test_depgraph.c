@@ -21953,19 +21953,19 @@ TEST(case_dispatch_decisive_patterns) {
       "case \"$x\" in *) cat p/yes;; \xc3\xa9*) cat p/no;; esac",
       "case \"$x\" in *|\xc3\xa9*) cat p/yes;; esac",
       "case \"$x\" in \xc3\xa9*|*) cat p/yes;; esac",
+      "case \"$x\" in \xc3\xa9*) cat p/no;; *) cat p/yes;; esac",
       "case \"$x\" in ?) cat p/no;; ?"
       "?) cat p/yes;; esac",
-      "case \"$x\" in \xc3\xa9*) cat p/no;; *) cat p/yes;; esac",
       "case \"$x\" in *) cat p/yes;; \"$Y\") cat p/no;; esac"};
   shell_dep_graph_t graph;
   for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
     shell_dep_error_t status = shell_dep_graph_parse_with_abstract_predicates(
         sources[i], strlen(sources[i]), "/tmp", &limits, &fact, 1, &graph);
-    if (i < 3) {
+    if (i < 4) {
       ASSERT(status == SHELL_DEP_OK);
       ASSERT(shell_dep_graph_validate(&graph).valid);
-      ASSERT(find_file_doc(&graph, "p/yes") >= 0);
-      ASSERT(find_file_doc(&graph, "p/no") < 0);
+      ASSERT(find_file_doc(&graph, i == 3 ? "p/no" : "p/yes") >= 0);
+      ASSERT(find_file_doc(&graph, i == 3 ? "p/yes" : "p/no") < 0);
     } else {
       ASSERT(status == SHELL_DEP_EUNMODELED);
       ASSERT(!graph.node_count && !graph.sair_operation_count);
