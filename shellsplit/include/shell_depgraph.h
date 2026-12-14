@@ -1634,9 +1634,9 @@ typedef struct {
  * bracket sets, including ! or ^ negation, literal * and ? members, literal
  * opening brackets (excluding nested bracket constructs), initial literal
  * closing brackets, parentheses, literal tilde set members and edge hyphens.
- * Strictly valid UTF-8 patterns made only of literal runs and stars can
- * also trim strictly valid exact UTF-8 values. They are not used in
- * abstract trim proofs. Active extended-glob introducers are excluded.
+ * Patterns of strictly valid UTF-8 literal runs, stars and explicit positive
+ * ASCII sets can also trim strictly valid exact UTF-8 values. They are not used
+ * in abstract trim proofs. Active extended-glob introducers are excluded.
  * Wildcard patterns are limited to 65 source bytes. Active ranges, character
  * classes, escapes and expanded patterns are excluded. ASCII literals, stars
  * and positive ASCII sets can trim known non-ASCII values. Character-sensitive
@@ -1732,10 +1732,13 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * non-ASCII subjects under the C/POSIX or UTF-8 executor contract. A single
  * active star with non-ASCII literal anchors also admits an exact subject
  * when both anchors and the subject are strictly valid UTF-8 (the literal
- * byte boundaries then agree in both locale modes). The bounded raw
- * literal/star pattern grammar also admits multiple stars between strictly
- * valid UTF-8 literal runs, with the same exact-subject restriction. For
- * question marks and negated sets, exact matching requires proved one-byte
+ * byte boundaries then agree in both locale modes). The bounded extended
+ * grammar also admits multiple stars and positive ASCII sets between strictly
+ * valid UTF-8 literal runs, including quote-aware and constant-arithmetic
+ * compositions, with the same exact-subject restriction. Reached patterns
+ * reject locale-dependent ANSI-C Unicode escapes, including in the literal
+ * and single-star fast path; explicit invariant byte escapes remain admitted.
+ * For question marks and negated sets, exact matching requires proved one-byte
  * character units, or a minimum pattern width exceeding the subject bytes.
  * Abstract matching uses the bounded symbolic character model.
  * The first matching arm wins,

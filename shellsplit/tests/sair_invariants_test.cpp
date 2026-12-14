@@ -5474,7 +5474,7 @@ bool bounded_slice_and_utf8_star_patterns(arena &workspace) {
       {R"SAIR(case "${x#é*}" in *) :;; esac)SAIR", &malformed, nullptr},
       {R"SAIR(case "${x#é*}" in *) :;; esac)SAIR", &present, nullptr},
       {R"SAIR(case "${x#é?}" in *) :;; esac)SAIR", &utf8, nullptr},
-      {R"SAIR(case "${x#é[a]}" in *) :;; esac)SAIR", &utf8, nullptr},
+      {R"SAIR(case "${x#é[!a]}" in *) :;; esac)SAIR", &utf8, nullptr},
       {R"SAIR(case "$x" in é*a*é) :;; *) :;; esac)SAIR", &malformed, nullptr},
       {R"SAIR(case "$x" in é*a*é) cat p/a;; *) cat p/b;; esac)SAIR", &present,
        nullptr},

@@ -314,17 +314,19 @@ static inline bool shell_scalar_pattern_literal_byte(unsigned char c) {
 
 static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
                                                               size_t length) {
-  bool wildcard = false, sensitive_or_set = false, nonascii = false;
+  bool wildcard = false, sensitive = false, nonascii = false;
   for (size_t i = 0; i < length; ++i) {
     unsigned char c = (unsigned char)text[i];
     if (c == '*' || c == '?') {
       wildcard = true;
-      sensitive_or_set |= c == '?';
+      sensitive |= c == '?';
     } else if (c == '[') {
-      wildcard = sensitive_or_set = true;
+      wildcard = true;
       ++i;
-      if (i < length && (text[i] == '!' || text[i] == '^'))
+      if (i < length && (text[i] == '!' || text[i] == '^')) {
+        sensitive = true;
         ++i;
+      }
       size_t first = i;
       /* As in case patterns, an initial ] and edge hyphens are literal.
        * Interior ranges and nested bracket constructs remain excluded. */
@@ -357,8 +359,7 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
     }
   }
   if (nonascii)
-    return !sensitive_or_set &&
-           (!wildcard || length <= SHELL_SCALAR_PATTERN_BYTES) &&
+    return !sensitive && (!wildcard || length <= SHELL_SCALAR_PATTERN_BYTES) &&
            shell_scalar_valid_literal_utf8(text, length);
   return !wildcard || length <= SHELL_SCALAR_PATTERN_BYTES;
 }
