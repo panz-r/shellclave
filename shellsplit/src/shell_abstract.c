@@ -22,6 +22,23 @@
 
 /* --- Internal Helpers --- */
 
+/* Resource-limited lexical analysis is not a completed classification or
+ * sizing pass. Preserve explicit allocation errors from the allocating pass. */
+static shell_abstract_status_t abstract_resource_status(void) {
+  shell_error_t resource = shell_source_resource_error();
+  return resource == SHELL_OK       ? SHELL_ABSTRACT_OK
+         : resource == SHELL_ENOMEM ? SHELL_ABSTRACT_ENOMEM
+                                    : SHELL_ABSTRACT_EOVERFLOW;
+}
+
+static shell_abstract_status_t
+abstract_resource_result(shell_abstract_status_t status) {
+  shell_abstract_status_t resource = abstract_resource_status();
+  return status == SHELL_ABSTRACT_ENOMEM || resource == SHELL_ABSTRACT_OK
+             ? status
+             : resource;
+}
+
 static const char *SHELL_ABSTRACT_TYPE_NAMES[] = {
     "EV", "PV", "SV", "AP", "RP", "HP", "GB", "CS", "AR", "STR", "RD", "CT"};
 
@@ -231,6 +248,8 @@ static SHELL_NONNULL(1) char *abstract_variable_name_copy(
     logical_length++;
     position++;
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return NULL;
   if (logical_length == raw_length)
     return strndup(name, raw_length);
   char *copy = malloc(logical_length + 1);
@@ -245,6 +264,10 @@ static SHELL_NONNULL(1) char *abstract_variable_name_copy(
       continue;
     }
     copy[written++] = name[position++];
+  }
+  if (shell_source_resource_error() != SHELL_OK) {
+    free(copy);
+    return NULL;
   }
   copy[written] = '\0';
   return copy;
@@ -531,7 +554,7 @@ shell_token_type_t shell_classify_raw_token(const char *text, size_t len) {
   if (SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, text, len) != SHELL_OK)
     return SHELL_TOKEN_ARGUMENT;
   shell_token_type_t type = classify_raw_token(text, len);
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
+  if (shell_source_resource_error() != SHELL_OK)
     type = SHELL_TOKEN_ARGUMENT;
   shell_source_operation_end();
   return type;
@@ -634,7 +657,7 @@ static bool abstract_store_byte(unsigned char byte, size_t position,
 }
 
 /* Decode a static word value into an owned string. *path stays NULL when the
- * word has no value (an unterminated quote); false reports allocation failure.
+ * word has no value (an unterminated quote); false reports resource failure.
  * open_quote and close_quote, when not NUL, are the quote characters in effect
  * at the start and the end of a fragment of a longer word: the fragment is
  * decoded as it reads inside that word, so a delimiter it merely borders is
@@ -644,6 +667,8 @@ static SHELL_NONNULL(1, 5, 6) bool abstract_decode_value(
     char **path, size_t *decoded_length) {
   *path = NULL;
   *decoded_length = 0;
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   char *framed = NULL;
   if (open_quote || close_quote) {
     framed = malloc(length + 2);
@@ -659,10 +684,11 @@ static SHELL_NONNULL(1, 5, 6) bool abstract_decode_value(
     text = framed;
     length = framed_length;
   }
-  bool ok = true;
   size_t measured = 0;
-  if (shell_process_measure_word_value(text, length, &measured) ==
-      SHELL_PROCESS_OK) {
+  shell_process_status_t measure =
+      shell_process_measure_word_value(text, length, &measured);
+  bool ok = shell_source_resource_error() == SHELL_OK;
+  if (ok && measure == SHELL_PROCESS_OK) {
     char *value = malloc(measured + 1);
     size_t written = 0;
     if (value && shell_process_write_word_value(text, length, value, measured,
@@ -689,12 +715,18 @@ static SHELL_NONNULL(1, 2) bool abstract_fill_path(
     bool in_double, char open_quote, char close_quote) {
   size_t decoded_length = 0;
   char *path = NULL;
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (in_double) {
     path = malloc(length + 1);
     if (!path)
       return false;
     decoded_length =
         abstract_visit_double_quoted(text, length, abstract_store_byte, path);
+    if (shell_source_resource_error() != SHELL_OK) {
+      free(path);
+      return false;
+    }
     path[decoded_length] = '\0';
   } else {
     if (!abstract_decode_value(text, length, open_quote, close_quote, &path,
@@ -910,6 +942,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 12) bool compound_abstract_append(
     size_t *count, shell_abstract_type_t type, const char *text, size_t length,
     size_t position, bool is_quoted, bool in_double, char open_quote,
     char close_quote, size_t indices[SHELL_ABSTRACT_HP + 1]) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   size_t index = ++indices[type];
   shell_abstract_element_t *element = calloc(1, sizeof(*element));
   if (!element)
@@ -948,6 +982,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 12) bool compound_abstract_append(
     }
   }
 
+  if (shell_source_resource_error() != SHELL_OK) {
+    free_abstract_element(element);
+    return false;
+  }
   elements[(*count)++] = element;
   compound_abstract_set_flag(command, type);
   return true;
@@ -990,14 +1028,20 @@ static SHELL_NONNULL(1) size_t
  * successful extraction always returns an owned string. */
 static SHELL_NONNULL(1) char *abstract_fragment_content_copy(
     const char *text, size_t length, shell_abstract_type_t type) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return NULL;
   if (type == SHELL_ABSTRACT_CT) {
     shell_conditional_t condition = shell_conditional_parse(text, length, 0);
+    if (shell_source_resource_error() != SHELL_OK)
+      return NULL;
     return strndup(text + condition.content, condition.end - condition.content);
   }
   if (type == SHELL_ABSTRACT_STR)
     length = shell_source_skip_inline_continuations_backward(text, length);
   size_t start = abstract_fragment_content_start(text, length);
   size_t end = abstract_fragment_content_end(text, length, type);
+  if (shell_source_resource_error() != SHELL_OK)
+    return NULL;
   return strndup(text + start, end - start);
 }
 
@@ -1007,6 +1051,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 8) bool compound_abstract_append_fragment(
     shell_abstract_command_t *command, shell_abstract_element_t **elements,
     size_t *count, const char *text, size_t length, size_t position,
     shell_abstract_type_t type, size_t *index) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   shell_abstract_element_t *element = calloc(1, sizeof(*element));
   if (!element)
     return false;
@@ -1280,6 +1326,8 @@ static SHELL_NONNULL(1, 3) bool compound_abstract_element_count(
                         token, literal_start, token->length, literal_quote,
                         iterator.quote, home_prefix, &total))
     return false;
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   *count = total;
   return true;
 }
@@ -1365,6 +1413,8 @@ static SHELL_NONNULL(1, 4) shell_abstract_status_t
   size_t capacity = 0;
   shell_token_t token;
   while (shell_tokenizer_next_unstructured(&lexer, &token)) {
+    if (shell_source_resource_error() != SHELL_OK)
+      break;
     if (shell_source_is_escaped_line_ending(source, token.position,
                                             token.position + token.length))
       continue;
@@ -1380,7 +1430,7 @@ static SHELL_NONNULL(1, 4) shell_abstract_status_t
     }
     record->tokens[record->token_count++] = token;
   }
-  return SHELL_ABSTRACT_OK;
+  return abstract_resource_status();
 }
 
 /* The groups are retained in opening-delimiter order. Advance past each
@@ -1408,6 +1458,8 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_abstract_status_t
     abstract_retain_compound_words(const char *source, size_t length,
                                    const shell_parse_result_t *parsed,
                                    shell_command_t **commands, size_t *count) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return abstract_resource_status();
   if (!parsed->group_count)
     return SHELL_ABSTRACT_OK;
   size_t original_count = *count;
@@ -1434,10 +1486,14 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_abstract_status_t
     size_t tail_end =
         shell_source_parse_compound_tail(source, length, group->end)
             .redirect_end;
+    if (shell_source_resource_error() != SHELL_OK)
+      return abstract_resource_status();
     if (tail_end == group->end)
       continue;
     size_t start =
         shell_source_skip_inline_continuations(source, tail_end, group->end);
+    if (shell_source_resource_error() != SHELL_OK)
+      return abstract_resource_status();
     if (abstract_retained_redirect(records, original_count, start))
       continue;
 
@@ -1510,14 +1566,11 @@ abstract_command_parse_impl(const char *command, size_t command_length,
 
   // Count abstractable tokens first
   size_t max_elements = 0;
+  shell_abstract_status_t count_status = SHELL_ABSTRACT_EOVERFLOW;
   uint32_t selector_group = 0;
   for (size_t c = 0; c < cmd_count; c++) {
-    if (cmds[c].token_count > SIZE_MAX - max_elements) {
-      shell_commands_free(cmds, cmd_count);
-      free((void *)abst->original);
-      free(abst);
-      return SHELL_ABSTRACT_EOVERFLOW;
-    }
+    if (cmds[c].token_count > SIZE_MAX - max_elements)
+      goto count_failed;
     max_elements += cmds[c].token_count;
     /* An expandable heredoc body is not a token of its command; the
      * tokenizer reports its executable substitutions. */
@@ -1538,39 +1591,33 @@ abstract_command_parse_impl(const char *command, size_t command_length,
           &cmds[c].tokens[i], suppress_glob, &projected);
       /* Use the emission predicate, including multi-expansion quoted words.
        * Filtering only COMMAND/ARGUMENT undercounts VARIABLE_QUOTED tokens. */
-      if (!token_needs_compound_abstraction(token))
+      bool compound = token_needs_compound_abstraction(token);
+      if (shell_source_resource_error() != SHELL_OK)
+        goto count_failed;
+      if (!compound)
         continue;
       size_t compound_elements = 0;
       if (!compound_abstract_element_count(
               token, abstract_token_home_prefix(token, &word),
               &compound_elements) ||
           compound_elements == 0 ||
-          compound_elements - 1 > SIZE_MAX - max_elements) {
-        shell_commands_free(cmds, cmd_count);
-        free((void *)abst->original);
-        free(abst);
-        return SHELL_ABSTRACT_EOVERFLOW;
-      }
+          compound_elements - 1 > SIZE_MAX - max_elements)
+        goto count_failed;
       /* `max_elements` already includes this lexical token. Replace that one
        * slot with the exact number of sub-elements that emission will append.
        */
       max_elements += compound_elements - 1;
     }
   }
-  if (max_elements > SIZE_MAX / sizeof(shell_abstract_element_t *)) {
-    shell_commands_free(cmds, cmd_count);
-    free((void *)abst->original);
-    free(abst);
-    return SHELL_ABSTRACT_EOVERFLOW;
-  }
+  if (shell_source_resource_error() != SHELL_OK ||
+      max_elements > SIZE_MAX / sizeof(shell_abstract_element_t *))
+    goto count_failed;
   shell_abstract_element_t **elements =
       max_elements ? calloc(max_elements, sizeof(*elements)) : NULL;
 
   if (max_elements && !elements) {
-    shell_commands_free(cmds, cmd_count);
-    free((void *)abst->original);
-    free(abst);
-    return SHELL_ABSTRACT_ENOMEM;
+    count_status = SHELL_ABSTRACT_ENOMEM;
+    goto count_failed;
   }
 
   // Indices for each abstract type
@@ -1620,6 +1667,10 @@ abstract_command_parse_impl(const char *command, size_t command_length,
             !shell_lex_word_suppresses_pathname(&word))
           abst->has_globs |=
               shell_source_word_has_glob(word.span.start, word.span.length);
+      }
+      if (shell_source_resource_error() != SHELL_OK) {
+        allocation_failed = true;
+        break;
       }
       if (shell_token_type_is_redirection(tok->type)) {
         abst->has_redirects = true;
@@ -1696,6 +1747,8 @@ abstract_command_parse_impl(const char *command, size_t command_length,
           literal_start = span.after;
           literal_quote = quote;
         }
+        if (shell_source_resource_error() != SHELL_OK)
+          allocation_failed = true;
         if (compound && !allocation_failed &&
             !compound_abstract_append_literal(
                 abst, elements, &element_count, tok, literal_start, tok->length,
@@ -1779,6 +1832,11 @@ abstract_command_parse_impl(const char *command, size_t command_length,
         break;
       default:
         continue;
+      }
+
+      if (shell_source_resource_error() != SHELL_OK) {
+        allocation_failed = true;
+        break;
       }
 
       // Create abstract element
@@ -1874,7 +1932,8 @@ abstract_command_parse_impl(const char *command, size_t command_length,
         break;
       }
 
-      if (elem->original && elem->abstraction && detail_ok) {
+      if (elem->original && elem->abstraction && detail_ok &&
+          shell_source_resource_error() == SHELL_OK) {
         elements[element_count++] = elem;
 
         // Set flags
@@ -1927,16 +1986,17 @@ abstract_command_parse_impl(const char *command, size_t command_length,
         break;
       }
     }
-    if (allocation_failed)
+    if (allocation_failed || shell_source_resource_error() != SHELL_OK)
       break;
   }
 
-  if (allocation_failed) {
+  if (allocation_failed || shell_source_resource_error() != SHELL_OK) {
     abst->elements = elements;
     abst->element_count = element_count;
     shell_commands_free(cmds, cmd_count);
     shell_abstract_command_free(abst);
-    return SHELL_ABSTRACT_ENOMEM;
+    shell_abstract_status_t resource = abstract_resource_status();
+    return resource == SHELL_ABSTRACT_OK ? SHELL_ABSTRACT_ENOMEM : resource;
   }
 
   // Set elements in result
@@ -1944,6 +2004,11 @@ abstract_command_parse_impl(const char *command, size_t command_length,
   abst->element_count = element_count;
 
   abstract_case_features(abst, command, parsed);
+  if (shell_source_resource_error() != SHELL_OK) {
+    shell_commands_free(cmds, cmd_count);
+    shell_abstract_command_free(abst);
+    return abstract_resource_status();
+  }
   for (uint32_t i = 0; i < parsed->group_count; i++)
     abst->has_cmd_subst |= (parsed->groups[i].features &
                             (SHELL_FEAT_SUBSHELL | SHELL_FEAT_PROCESS_SUB |
@@ -1976,6 +2041,11 @@ abstract_command_parse_impl(const char *command, size_t command_length,
 
   *out = abst;
   return SHELL_ABSTRACT_OK;
+
+count_failed:
+  shell_commands_free(cmds, cmd_count);
+  shell_abstract_command_free(abst);
+  return abstract_resource_result(count_status);
 }
 
 static shell_abstract_status_t
@@ -1989,6 +2059,8 @@ abstract_command_parse(const char *command, size_t command_length,
     return SHELL_ABSTRACT_BLANK;
   if (validation == SHELL_PROCESS_EINPUT)
     return SHELL_ABSTRACT_EINPUT;
+  if (validation == SHELL_PROCESS_ENOMEM)
+    return SHELL_ABSTRACT_ENOMEM;
   if (validation == SHELL_PROCESS_EOUTPUT_LIMIT)
     return SHELL_ABSTRACT_EOVERFLOW;
   if (validation != SHELL_PROCESS_OK)
@@ -2009,15 +2081,10 @@ shell_abstract_command_parse(const char *command, size_t command_length,
                                  : SHELL_ABSTRACT_EOVERFLOW;
   shell_abstract_status_t status =
       abstract_command_parse(command, command_length, out);
-  if (shell_source_allocation_failed()) {
+  status = abstract_resource_result(status);
+  if (status != SHELL_ABSTRACT_OK) {
     shell_abstract_command_free(*out);
     *out = NULL;
-    status = SHELL_ABSTRACT_ENOMEM;
-  } else if (shell_source_work_exhausted() ||
-             shell_source_scratch_exhausted()) {
-    shell_abstract_command_free(*out);
-    *out = NULL;
-    status = SHELL_ABSTRACT_EOVERFLOW;
   }
   shell_source_operation_end();
   return status;

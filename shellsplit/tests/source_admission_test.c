@@ -2865,6 +2865,46 @@ static void source_literal_heredoc_prepare_rollback(void) {
   CHECK(finished);
 }
 
+/* The abstraction adapter owns two separate passes. Reject incomplete
+ * counting or classification before using it for another allocation. */
+static void source_abstraction_resource_cutoffs(void) {
+  static const char *const inputs[] = {
+      "echo /a/$X/b/$Y/c", "echo '/tmp/a'",  "case $x in a) echo a;; esac >out",
+      "echo $X",           "echo $(echo x)", "[[ 1 == 1 ]]",
+      "echo /a/$X/$Y",     "echo $na\\\nme"};
+  for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+    const char *source = inputs[i];
+    size_t length = strlen(source);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+      shellsplit_test_alloc_reset();
+#endif
+      shell_source_work_begin(length);
+      shell_source_work_limit(budget);
+      shell_abstract_command_t *result = NULL;
+      shell_abstract_status_t status =
+          shell_abstract_command_parse(source, length, &result);
+      finished = !shell_source_work_exhausted();
+      CHECK(!shell_source_operation_active());
+      CHECK(status ==
+            (finished ? SHELL_ABSTRACT_OK : SHELL_ABSTRACT_EOVERFLOW));
+      CHECK((result != NULL) == finished);
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+      CHECK(shellsplit_test_alloc_after_resource_failure() == 0);
+#endif
+      shell_abstract_command_free(result);
+      shell_source_work_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+  shellsplit_test_alloc_reset();
+#endif
+}
+
 static bool source_heredoc_body_visit_resource_check(const char *input,
                                                      size_t start,
                                                      size_t length, bool quoted,
@@ -10526,6 +10566,7 @@ static int run_source(int argc, char **argv) {
   source_builtin_projection_cutoffs();
   source_heredoc_lookup_scratch_lifetimes();
   source_literal_heredoc_prepare_rollback();
+  source_abstraction_resource_cutoffs();
   source_heredoc_visit_resource_cutoffs();
   source_backtick_scan_resource_cutoffs();
   source_semantic_resource_cutoffs();
