@@ -108,6 +108,9 @@ typedef struct {
   void *workspace;
   uintptr_t workspace_begin, workspace_end;
   size_t workspace_size, scratch_used;
+  /* Live private bytes reserved by an enclosing scope while an external
+   * arena is active. A foreign view must not reuse those bytes. */
+  size_t private_reserved;
   bool scratch_exhausted, structural_exhausted, allocation_failed;
   void *owned_workspace;
   /* The traversal stack: NULL denotes the frame buffer, a block denotes
@@ -207,10 +210,14 @@ void shell_source_operation_restore(shell_source_operation_t previous);
 void shell_source_operation_index(shell_source_index_t *index) SHELL_NONNULL(1);
 /* Borrow optional additional scratch for this operation. NULL/zero keeps the
  * bounded private default. Contained consumers inherit their owner's buffer;
- * application callbacks have independent operations regardless of overlap. */
+ * foreign views start a new array-index domain but cannot overwrite live
+ * scratch in an enclosing scope. A different external buffer must be disjoint
+ * from all live ancestor arenas. Reusing the current buffer preserves its
+ * active scratch and tail reservations. Application callbacks have independent
+ * operations regardless of overlap. */
 typedef struct {
   void *buffer;
-  size_t size, used;
+  size_t size, used, private_reserved;
   bool exhausted, inherit;
   uintptr_t begin, end;
   shell_source_array_index_t arrays;

@@ -176,6 +176,7 @@ static SHELL_NONNULL(1) void source_operation_begin(const char *input,
   source_operation.workspace_begin = source_operation.begin;
   source_operation.workspace_end = source_operation.end;
   source_operation.workspace_size = source_operation.scratch_used = 0;
+  source_operation.private_reserved = 0;
   source_operation.scratch_exhausted = false;
   source_operation.structural_exhausted = false;
   source_operation.allocation_failed = false;
@@ -309,6 +310,7 @@ void shell_source_operation_end(void) {
     source_operation.index = NULL;
     source_operation.workspace = NULL;
     source_operation.workspace_size = source_operation.scratch_used = 0;
+    source_operation.private_reserved = 0;
     /* Resource failures belong to the operation that has just ended. Leaf
      * graph readers also decode retained words outside a source operation. */
     source_operation.scratch_exhausted = false;
@@ -352,22 +354,26 @@ source_workspace_begin(const char *source, size_t length, void *buffer,
                        size_t size, bool retained) {
   uintptr_t begin = (uintptr_t)source;
   shell_source_workspace_scope_t previous = {
-      source_operation.workspace,
-      source_operation.workspace_size,
-      source_operation.scratch_used,
-      source_operation.scratch_exhausted,
-      begin >= source_operation.workspace_begin &&
-          begin <= source_operation.workspace_end &&
-          length <= source_operation.workspace_end - begin,
-      source_operation.workspace_begin,
-      source_operation.workspace_end,
-      source_operation.arrays,
-      false,
-      {{0}}};
+      .buffer = source_operation.workspace,
+      .size = source_operation.workspace_size,
+      .used = source_operation.scratch_used,
+      .private_reserved = source_operation.private_reserved,
+      .exhausted = source_operation.scratch_exhausted,
+      .inherit = begin >= source_operation.workspace_begin &&
+                 begin <= source_operation.workspace_end &&
+                 length <= source_operation.workspace_end - begin,
+      .begin = source_operation.workspace_begin,
+      .end = source_operation.workspace_end,
+      .arrays = source_operation.arrays};
+  /* Source-domain inheritance and physical arena ownership are independent.
+   * A foreign source may itself borrow bytes from the parent's scratch. */
+  size_t private_used =
+      previous.buffer ? previous.private_reserved : previous.used;
   if (!previous.inherit) {
     source_operation.scratch_exhausted = false;
     source_operation.workspace = NULL;
-    source_operation.workspace_size = source_operation.scratch_used = 0;
+    source_operation.workspace_size = 0;
+    source_operation.scratch_used = private_used;
     source_operation.workspace_begin = begin;
     source_operation.workspace_end = begin + length;
     source_operation.arrays = (shell_source_array_index_t){0};
@@ -382,10 +388,14 @@ source_workspace_begin(const char *source, size_t length, void *buffer,
            sizeof(previous.inline_arrays));
   if (replace) {
     source_operation.workspace = buffer;
-    source_operation.workspace_size = size;
-    source_operation.scratch_used = 0;
+    /* A foreign view may explicitly borrow the current external arena.
+     * Its new index must stay below the parent's retained tail facts. */
+    bool reuse = buffer == previous.buffer;
+    source_operation.workspace_size = reuse ? previous.size : size;
+    source_operation.scratch_used = reuse ? previous.used : 0;
     source_operation.arrays = (shell_source_array_index_t){0};
   }
+  source_operation.private_reserved = private_used;
   return previous;
 }
 
@@ -411,6 +421,7 @@ static void source_workspace_end(shell_source_workspace_scope_t previous,
   source_operation.workspace_size =
       previous.share_arrays ? size : previous.size;
   source_operation.scratch_used = previous.used;
+  source_operation.private_reserved = previous.private_reserved;
   source_operation.workspace_begin = previous.begin;
   source_operation.workspace_end = previous.end;
   source_operation.arrays = previous.share_arrays ? arrays : previous.arrays;
@@ -512,13 +523,17 @@ void *shell_source_stack_push(size_t size, size_t alignment) {
     size_t capacity = source_block_capacity(size);
     if (!capacity)
       goto exhausted;
-    bool fresh = !*next;
-    shell_source_stack_block_t *grown =
-        realloc(*next, sizeof(*grown) + capacity);
-    if (!grown)
-      goto exhausted;
-    if (fresh)
+    shell_source_stack_block_t *grown;
+    if (*next) {
+      grown = realloc(*next, sizeof(*grown) + capacity);
+      if (!grown)
+        goto exhausted;
+    } else {
+      grown = malloc(sizeof(*grown) + capacity);
+      if (!grown)
+        goto exhausted;
       grown->next = NULL;
+    }
     grown->capacity = capacity;
     *next = grown;
   }
