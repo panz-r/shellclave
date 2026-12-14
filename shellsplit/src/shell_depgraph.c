@@ -38498,6 +38498,7 @@ fail:
 enum { DEP_VALIDATED_SCALAR_SPANS = 16 };
 typedef struct {
   shell_dep_scalar_literal_t slots[DEP_VALIDATED_SCALAR_SPANS];
+  size_t next;
 } dep_validated_scalar_spans_t;
 
 static SHELL_NONNULL(1, 2) bool dep_validate_scalar_span(
@@ -38508,14 +38509,14 @@ static SHELL_NONNULL(1, 2) bool dep_validate_scalar_span(
     DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SCALAR_NUL_SCAN);
     return !memchr(value, '\0', length);
   }
-  size_t slot = (((uintptr_t)value >> 4) ^ length) % DEP_VALIDATED_SCALAR_SPANS;
-  shell_dep_scalar_literal_t *entry = &cache->slots[slot];
-  if (entry->value == value && entry->value_len == length)
-    return true;
+  for (size_t j = 0; j < DEP_VALIDATED_SCALAR_SPANS; ++j)
+    if (cache->slots[j].value == value && cache->slots[j].value_len == length)
+      return true;
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SCALAR_NUL_SCAN);
   if (memchr(value, '\0', length))
     return false;
-  *entry = (shell_dep_scalar_literal_t){value, length};
+  cache->slots[cache->next] = (shell_dep_scalar_literal_t){value, length};
+  cache->next = (cache->next + 1u) % DEP_VALIDATED_SCALAR_SPANS;
   return true;
 }
 
