@@ -4887,6 +4887,93 @@ static void source_arithmetic_span_cutoffs(void) {
   }
 }
 
+/* A failed continuation lookahead is not a negative process-substitution
+ * proof, nor does it prove that an operand has no remaining literal bytes. */
+static void source_redirect_refusal_cutoffs(void) {
+  static const struct {
+    const char *negative, *positive;
+  } cases[] = {{"$a\\\n\\\n!", "$a\\\n\\\nb"},
+               {"{a[x]}\\\n\\\ny", "{a[x]}\\\n\\\n"},
+               {"<\\\n\\\n(x)", "<\\\n\\\nx"},
+               {">\\\n\\\n(x)", ">\\\n\\\nx"},
+               {"2>&\\\n\\\n1", "2>&\\\n\\\n"},
+               {">&\\\n\\\n1", ">&\\\n\\\n"},
+               {"{fd}<\\\n\\\n(x)", "{fd}<\\\n\\\nx"},
+               {"{fd}<\\\n\\\n(x)", "{fd}<\\\n\\\nx"}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    for (unsigned positive = 0; positive < 2; ++positive) {
+      const char *source = positive ? cases[i].positive : cases[i].negative;
+      size_t length = strlen(source);
+      bool refused = false, finished = false;
+      for (size_t budget = 0; budget < 64; ++budget) {
+        size_t start = SIZE_MAX, end = SIZE_MAX;
+        shell_lex_redirect_t redirect = {.operator_start = SIZE_MAX};
+        shell_source_work_begin(length);
+        shell_source_work_limit(budget);
+        bool ok;
+        switch (i) {
+        case 0:
+          ok = shell_source_parse_named_fd_parameter(source, 0, length, &start,
+                                                     &end);
+          if (!ok)
+            CHECK(!start && !end);
+          break;
+        case 1:
+          ok = shell_source_array_fd_after_subscript(source, length, 2, 5);
+          break;
+        case 2:
+          ok = shell_source_named_fd_operator(source, length, 0);
+          break;
+        case 3:
+          ok = shell_source_redirect_at(source, 0, length, &redirect);
+          if (!ok)
+            CHECK(redirect.operator_start == SIZE_MAX);
+          break;
+        case 4:
+          ok = shell_source_redirection_consumes_word(source, length);
+          break;
+        case 5:
+          ok = shell_source_redirect_legacy_output(source, length);
+          break;
+        case 6:
+          ok = shell_source_parse_named_fd_redirect_at_word_start(
+              source, 0, length, &start);
+          break;
+        default:
+          ok = shell_source_parse_named_fd_redirect(source, 0, length, &start);
+          break;
+        }
+        if (shell_source_work_exhausted()) {
+          CHECK(!ok);
+          refused = true;
+        } else {
+          CHECK(ok == (positive != 0));
+          finished = true;
+        }
+        shell_source_work_end();
+      }
+      CHECK(refused && finished);
+    }
+  }
+  /* The combined operator can be partially recognized without exhausting
+   * the budget until its final continuation probe. Do not publish &> for
+   * an unexamined &>> tail. */
+  const char source[] = "&>\\\n\\\n>x";
+  for (size_t budget = 0; budget < 16; ++budget) {
+    shell_source_work_begin(sizeof(source) - 1);
+    shell_source_work_limit(budget);
+    shell_lex_redirect_t redirect = {.operator_start = SIZE_MAX};
+    bool ok =
+        shell_source_redirect_at(source, 0, sizeof(source) - 1, &redirect);
+    if (shell_source_work_exhausted())
+      CHECK(!ok && redirect.operator_start == SIZE_MAX);
+    else
+      CHECK(ok && redirect.type == SHELL_TOKEN_REDIRECT_BOTH_APPEND &&
+            redirect.operator_end == sizeof(source) - 2);
+    shell_source_work_end();
+  }
+}
+
 static size_t case_matching_work(size_t length, size_t alternatives) {
   char source[8192];
   char *cursor = source;
@@ -11829,6 +11916,7 @@ static int run_source(int argc, char **argv) {
   source_resumed_ansi_escape_cutoff();
   source_parameter_span_cutoffs();
   source_arithmetic_span_cutoffs();
+  source_redirect_refusal_cutoffs();
   size_t case_work = case_matching_work(512, 64);
   CHECK(case_work && case_matching_work(2048, 256) < 6 * case_work);
   size_t mixed_work = mixed_case_join_work(6);
