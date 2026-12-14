@@ -1414,6 +1414,10 @@ static SHELL_NONNULL(1, 2,
         size_t position = start;
         while (position < redirect_end && source[position] != '<') {
           SHELL_SOURCE_WORD_SCAN(1);
+          if (shell_source_work_exhausted()) {
+            collector->failure = SHELL_SOURCE_TRUNCATED;
+            return false;
+          }
           position++;
         }
         size_t operator_after = 0;
@@ -1466,6 +1470,10 @@ static SHELL_NONNULL(1, 2,
       size_t op = start, after_operator;
       while (op < length && source[op] != '<') {
         SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted()) {
+          collector->failure = SHELL_SOURCE_TRUNCATED;
+          return false;
+        }
         op++;
       }
       shell_source_match_logical_punctuation(source, length, op, "<<",
