@@ -22952,6 +22952,26 @@ TEST(repeated_exact_transform_work) {
  * independent validation so a resource failure cannot masquerade as success. */
 /* Round 14: each test has a failing round-13 resource or work-count
  * reproduction, with independent public graph validation on success. */
+TEST(entry_name_installation_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char name[60000];
+  memset(name, 'A', sizeof(name));
+  shell_dep_entry_scalar_t fact = {
+      .name = name, .name_len = sizeof(name), .value = "", .value_len = 0};
+  const char source[] = "cat p/no; cat p/other";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 7 && shell_dep_graph_validate(&graph).valid);
+  name[sizeof(name) - 1] = '-';
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(inert_scan_supplies_character_bounds) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25629,6 +25649,7 @@ int main(int argc, char **argv) {
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
 
+  RUN(entry_name_installation_work);
   RUN(inert_scan_supplies_character_bounds);
   RUN(entry_span_inventory_no_eviction);
   RUN(published_span_validation_cache_collisions);
