@@ -23000,6 +23000,55 @@ TEST(equal_distinct_guard_spans_reuse) {
   pass_count++;
 }
 
+TEST(planned_argument_upgrades_without_transform_replay) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[70000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "for x in \"${KEEP/z/b}\"; do cat \"${KEEP/z/b}\"; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 4 && graph.scalar_assignment_count == 1 &&
+         graph.scalar_assignments[0].value_len == sizeof(value) &&
+         !memcmp(graph.scalar_assignments[0].value, value, sizeof(value)) &&
+         shell_dep_graph_validate(&graph).valid);
+  /* Actual replacement output occupies reserved framing storage. The
+   * same spelling and a separate alias both retain the correct path. */
+  fact.value = "p/z";
+  fact.value_len = 3;
+  const char aliases[] =
+      "for x in \"${KEEP/z/b}\"; do cat \"${KEEP/z/b}\"; cat \"$x\"; done";
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             aliases, sizeof(aliases) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_LOOP_ARGV_FRAMING) == 1);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  size_t seen = 0;
+  for (uint32_t j = 0; j < graph.node_count; ++j) {
+    const shell_dep_node_t *node = &graph.nodes[j];
+    if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_FILE)
+      continue;
+    ASSERT_STRN_EQ(node->doc.value, node->doc.value_len, "p/b");
+    ASSERT(node->doc.value == graph.scalar_assignments[0].value);
+    ++seen;
+  }
+  ASSERT(seen == 2);
+  pass_count++;
+}
+
 TEST(case_selector_spelling_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26098,6 +26147,7 @@ int main(int argc, char **argv) {
   RUN(repeated_exact_transform_work);
 
   RUN(equal_distinct_guard_spans_reuse);
+  RUN(planned_argument_upgrades_without_transform_replay);
   RUN(case_selector_spelling_reuse);
   RUN(case_match_proofs_across_owners);
   RUN(guard_numeric_span_reuse);

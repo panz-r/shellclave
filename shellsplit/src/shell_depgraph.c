@@ -22770,21 +22770,18 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
         bool default_ifs, dep_loop_word_cache_t *cache, bool require_frame,
         const shell_dep_word_value_t **value) {
   if (cache) {
-    const dep_loop_recent_argument_t *home =
-        dep_loop_recent_argument(cache, word);
+    dep_loop_recent_argument_t *home = dep_loop_recent_argument(cache, word);
     if (!home)
       return SHELL_DEP_ETRUNC;
     /* The same complete word spelling in the same field context has the
      * same result under identical participating immutable bindings. Keep
      * source occurrence identity in the journal, not in this payload proof. */
     for (size_t j = 0; j <= DEP_LOOP_RECENT_ARGUMENTS; ++j) {
-      const dep_loop_recent_argument_t *entry =
-          j ? &cache->recent[j - 1] : home;
+      dep_loop_recent_argument_t *entry = j ? &cache->recent[j - 1] : home;
       if (j && entry == home)
         continue;
       if (!entry->word.start || entry->word.len != word->len ||
-          entry->default_ifs != default_ifs ||
-          (require_frame && !entry->value->netargv))
+          entry->default_ifs != default_ifs)
         continue;
       if (entry->word.start != word->start &&
           !shell_test_span_equal(entry->word.start, word->start, word->len))
@@ -22800,6 +22797,58 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
           break;
       }
       if (i == entry->count) {
+        /* Planning already proved the word's bytes and field admission.
+         * Upgrade that result without rerunning its scalar transformations. */
+        if (require_frame && !entry->value->netargv) {
+          const shell_dep_word_value_t *raw = entry->value;
+          /* Use the same span key as the ordinary single-parameter path.
+           * Another alias may already have framed these exact bytes. */
+          dep_loop_word_lookup_t lookup = {
+              .key = {.span_identity = (uintptr_t)raw->first,
+                      .span_length = raw->first_length},
+              .word = word->start,
+              .prefix_end = 1};
+          uint32_t candidate = cache->count + 1u, match = 0;
+          cache->root = shell_avl_insert(cache->index, cache->root, candidate,
+                                         DEP_LOOP_WORD_CACHE_CAPACITY,
+                                         dep_loop_compare_word_cache_keys,
+                                         cache, &lookup, &match);
+          if (shell_source_work_exhausted())
+            return SHELL_DEP_ETRUNC;
+          dep_loop_cached_word_t *cached =
+              match ? &cache->words[match - 1] : NULL;
+          if (match && match != candidate && cached->value->netargv) {
+            entry->value = cached->value;
+            *value = entry->value;
+            return SHELL_DEP_OK;
+          }
+          if (match && match == candidate) {
+            cached->key = lookup.key;
+            cached->value = NULL;
+            ++cache->count;
+          }
+          shell_dep_word_value_t *framed = shell_source_scratch_take_array(
+              1, sizeof(*framed), _Alignof(shell_dep_word_value_t));
+          if (!framed)
+            return SHELL_DEP_EWORKSPACE;
+          shell_dep_error_t status;
+          if (raw->loop_frame_reserved) {
+            status = dep_for_frame_raw_word(raw, framed);
+          } else {
+            char *bytes;
+            status =
+                dep_for_allocate_word_record(raw->first_length, framed, &bytes);
+            if (status == SHELL_DEP_OK) {
+              memcpy(bytes, raw->first, raw->first_length);
+              framed->loop_plain = dep_for_measure_display(framed);
+            }
+          }
+          if (status != SHELL_DEP_OK)
+            return status;
+          entry->value = framed;
+          if (cached)
+            cached->value = framed;
+        }
         *value = entry->value;
         return SHELL_DEP_OK;
       }
