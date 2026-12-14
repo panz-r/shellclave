@@ -20779,8 +20779,9 @@ static SHELL_NONNULL(1, 2) const dep_loop_variable_t
 enum { DEP_LOOP_WORD_MATCH_LIMIT = 64 };
 
 typedef struct {
-  const char *replacement;
+  const char *replacement, *pattern;
   size_t replacement_length, pattern_length, first_match, count;
+  shell_scalar_replace_mode_t mode;
 } dep_loop_replacement_plan_t;
 
 typedef struct {
@@ -21458,6 +21459,8 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
   dep_loop_replacement_plan_t *fragment = &plan->replacements[plan->count];
   *fragment =
       (dep_loop_replacement_plan_t){.replacement = r->replacement,
+                                    .pattern = r->pattern,
+                                    .mode = r->mode,
                                     .replacement_length = r->replacement_length,
                                     .pattern_length = r->pattern_length,
                                     .first_match = plan->match_count};
@@ -22021,22 +22024,19 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
         if (selection.op == 'R') {
           if (variable->kind != SHELL_DEP_SCALAR_EXACT || !selected)
             return SHELL_DEP_EPARSE;
-          /* Every fragment observes the same pre-word scalar state. Reuse
-           * a preceding identical replacement search, including no-match
-           * results. Keep the existing per-word match inventory bound. */
+          /* Match positions depend on the input, pattern and search mode,
+           * not on replacement bytes. Preserve the per-word match ceiling. */
           bool reused = false;
-          size_t raw = parameter.after - parameter.start;
           for (size_t j = 0; j < plan->count; ++j) {
-            const shell_word_fragment_view_t *prior = &plan->fragments[j];
             if (!shell_source_work_charge(1))
               return SHELL_DEP_ETRUNC;
-            if (!plan->replacements[j].pattern_length ||
-                plan->identities[j] != identity ||
-                prior->after - prior->start != raw ||
-                !shell_test_span_equal(word->start + prior->start,
-                                       word->start + parameter.start, raw))
-              continue;
             dep_loop_replacement_plan_t r = plan->replacements[j];
+            if (!r.pattern_length || plan->identities[j] != identity ||
+                r.mode != selection.replacement.mode ||
+                r.pattern_length != selection.replacement.pattern_length ||
+                !shell_test_span_equal(r.pattern, selection.replacement.pattern,
+                                       r.pattern_length))
+              continue;
             if (r.count > DEP_LOOP_WORD_MATCH_LIMIT - plan->match_count)
               return SHELL_DEP_EUNMODELED;
             if (!shell_source_work_charge(r.count))
@@ -22046,10 +22046,14 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
                    r.count * sizeof(plan->match_offsets[0]));
             r.first_match = plan->match_count;
             plan->match_count += r.count;
+            r.replacement = selection.replacement.replacement;
+            r.replacement_length = selection.replacement.replacement_length;
+            size_t retained = selected_length - r.count * r.pattern_length;
+            if (r.count &&
+                r.replacement_length > (SIZE_MAX - retained) / r.count)
+              return SHELL_DEP_ETRUNC;
+            emitted_length = retained + r.count * r.replacement_length;
             plan->replacements[plan->count] = r;
-            /* The same lengths already passed overflow checks. */
-            emitted_length = selected_length - r.count * r.pattern_length +
-                             r.count * r.replacement_length;
             reused = true;
             break;
           }
