@@ -21532,6 +21532,38 @@ TEST(subgraph_snapshot_copy_work) {
   pass_count++;
 }
 
+/* Distinct lexical segments also exercise the full-cache fallback. */
+TEST(loop_segment_plan_index_scaling) {
+  static const char loop[] = "for x in a; do :; done; ";
+  for (unsigned count = 8; count <= 32; count *= 2) {
+    char source[2048];
+    size_t used = 0;
+    for (unsigned i = 0; i < count; ++i) {
+      memcpy(source + used, loop, sizeof(loop) - 1);
+      used += sizeof(loop) - 1;
+    }
+    source[used] = '\0';
+    shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_LOOP_PLAN_LOOKUP) <= count * 12);
+#endif
+    ASSERT(graph.scalar_assignment_count == count);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    if (count == 32) {
+      memcpy(source + used, loop, sizeof(loop));
+      ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+      ASSERT(graph.scalar_assignment_count == count + 1);
+      ASSERT(shell_dep_graph_validate(&graph).valid);
+    }
+  }
+  pass_count++;
+}
+
 /* Several predicates in one lowered segment must replay only their own
  * incoming scalar reads, retaining repeated observations in edge order. */
 TEST(loop_predicate_read_publication_scaling) {
@@ -22541,6 +22573,7 @@ int main(int argc, char **argv) {
   RUN(subgraph_snapshot_copy_work);
   RUN(predicate_number_preparation_work);
   RUN(env_assignment_verification_reuse);
+  RUN(loop_segment_plan_index_scaling);
   RUN(loop_reuses_immutable_segment_plans);
   RUN(validation_shared_cwd_reference_bounds);
   RUN(cwd_relative_child_transition_scaling);
