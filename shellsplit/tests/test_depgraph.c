@@ -22074,6 +22074,43 @@ TEST(exact_predicate_comparison_work) {
   pass_count++;
 }
 
+TEST(dynamic_iteration_snapshot_reads_validated_once) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const shell_dep_entry_scalar_t fact = {
+      .name = "KEEP", .name_len = 4, .value = "p/keep", .value_len = 6};
+  const char source[] = "for x in a b c d; do for y in \"$KEEP\" \"p/$x\"; "
+                        "do :; done; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_SAIR_WORD_READ_VALIDATION) == 8);
+#endif
+  shell_sair_operation_t operations[SHELL_SAIR_MAX_OPERATIONS];
+  memcpy(operations, graph.sair_operations,
+         graph.sair_operation_count * sizeof(*operations));
+  uint32_t read = 0;
+  while (read < graph.sair_operation_count &&
+         (operations[read].kind != SHELL_SAIR_SCALAR_READ ||
+          operations[read].value_len != 4))
+    ++read;
+  ASSERT(read < graph.sair_operation_count);
+  operations[read].value = "FAIL";
+  const shell_sair_operation_t *original = graph.sair_operations;
+  graph.sair_operations = operations;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.sair_operations = original;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(subgraph_snapshot_copy_work) {
   const char source[] = "echo \"$(cat p/a; echo \"$(cat p/b)\")\"";
   shell_dep_limits_t limits;
@@ -23335,6 +23372,7 @@ int main(int argc, char **argv) {
   RUN(dynamic_iteration_snapshot_equality_work);
   RUN(large_exact_guard_operands);
   RUN(exact_predicate_comparison_work);
+  RUN(dynamic_iteration_snapshot_reads_validated_once);
   RUN(subgraph_snapshot_copy_work);
   RUN(lowered_scalar_metadata_reuse);
   RUN(entry_name_index_scaling);

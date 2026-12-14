@@ -36180,6 +36180,7 @@ static bool dep_sair_validate_value(const char *source,
                                     const dep_loop_variable_view_t *variables,
                                     bool case_word,
                                     dep_sair_selector_t *selector) {
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SAIR_VALUE_VALIDATION);
   dep_token_t word = {source + op->source_offset, op->source_length};
   *selector = (dep_sair_selector_t){
       .value = op->value, .length = op->value_len, .kind = op->value_kind};
@@ -36212,6 +36213,7 @@ static bool dep_sair_validate_value(const char *source,
 static bool dep_sair_validate_word_reads(const shell_dep_graph_t *graph,
                                          uint32_t composition,
                                          uint32_t *first_read) {
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SAIR_WORD_READ_VALIDATION);
   const shell_sair_operation_t *value = &graph->sair_operations[composition];
   dep_token_t word = {graph->sair_source + value->source_offset,
                       value->source_length};
@@ -37077,13 +37079,13 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
           graph->sair_operations[i + 1].kind == SHELL_SAIR_CASE_SELECTION;
       ok &= !op->index && !op->detail &&
             op->value_kind != SHELL_SAIR_VALUE_NONE &&
-            dep_sair_validate_value(graph->sair_source, op, &variable_view,
-                                    case_word, &selector);
-      for (size_t j = 0; j < span_count; ++j)
-        if (spans[j].kind == SHELL_LOOP_FOR_LIST &&
-            op->source_offset >= spans[j].words_start &&
-            op->source_offset + op->source_length <= spans[j].words_end)
-          ok &= dep_sair_validate_word_reads(graph, i, NULL);
+            /* The immediately following selection validates this exact
+             * composition in the same variable state, and claims its reads. */
+            (case_word ||
+             dep_sair_validate_value(graph->sair_source, op, &variable_view,
+                                     false, &selector));
+      /* Dynamic list snapshots validate their complete read inventory at
+       * the first assignment, where the observations are also claimed. */
       break;
     }
     case SHELL_SAIR_SCALAR_ASSIGNMENT: {
