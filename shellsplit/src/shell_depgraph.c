@@ -21095,12 +21095,13 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
   } else {
     return false;
   }
-  char storage[SHELL_SCALAR_OPERAND_BYTES], decoded[SHELL_SCALAR_OPERAND_BYTES];
+  char storage[SHELL_SCALAR_OPERAND_BYTES], decoded[SHELL_SCALAR_OPERAND_BYTES],
+      replacement_bytes[SHELL_SCALAR_OPERAND_BYTES];
   const char *operand;
   size_t bytes;
   if (!shell_scalar_logical_operand(text + at, end - at, storage, &operand,
                                     &bytes,
-                                    op == '#' || op == '%'))
+                                    op == '#' || op == '%' || op == '/'))
     return false;
   if (operand == storage) {
     char *retained = shell_source_scratch_take(bytes ? bytes : 1);
@@ -21109,9 +21110,29 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
     memcpy(retained, operand, bytes);
     operand = retained;
   }
-  if (op == '/')
-    return shell_scalar_literal_replacement(operand, bytes,
-                                            &parameter->replacement);
+  if (op == '/') {
+    shell_scalar_replacement_t *r = &parameter->replacement;
+    if (!shell_scalar_literal_replacement(operand, bytes, r, decoded,
+                                          replacement_bytes))
+      return false;
+    if (r->pattern == decoded) {
+      char *retained =
+          shell_source_scratch_take(r->pattern_length ? r->pattern_length : 1);
+      if (!retained)
+        return false;
+      memcpy(retained, decoded, r->pattern_length);
+      r->pattern = retained;
+    }
+    if (r->replacement == replacement_bytes) {
+      char *retained = shell_source_scratch_take(
+          r->replacement_length ? r->replacement_length : 1);
+      if (!retained)
+        return false;
+      memcpy(retained, replacement_bytes, r->replacement_length);
+      r->replacement = retained;
+    }
+    return true;
+  }
   if (op == '#' || op == '%') {
     parameter->literal_trim = shell_scalar_mixed_data(
         &operand, &bytes, SHELL_SCALAR_DATA_PATTERN, decoded);
