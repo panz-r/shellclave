@@ -1327,8 +1327,12 @@ static SHELL_NONNULL(1, 2,
     dep_route_set_set(
         &fact, (dep_fd_route_t){free ? DEP_ROUTE_CLOSED : DEP_ROUTE_INHERITED,
                                 UINT32_MAX});
-  return dep_route_state_store_access(state, journal, dep_fd_numeric(fd),
-                                      DEP_FD_ACCESS_BINDING, fact);
+  /* This is a restriction of the current world, not a write through a
+   * physical descriptor. In particular a free-place proof must not close a
+   * symbolic save which may occupy this place in a different world. */
+  return dep_route_state_store_binding(state, journal, dep_fd_numeric(fd),
+                                       DEP_FD_ACCESS_BINDING, fact, NULL, true,
+                                       false);
 }
 
 /* One requested rank and low-interval state. Returns the low-interval state
