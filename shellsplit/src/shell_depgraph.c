@@ -21544,22 +21544,26 @@ static SHELL_NONNULL(1, 3) bool dep_pattern_anchor_disjoint(
 /* A bounded sample can establish a character-count lower bound even
  * when a non-ASCII byte interrupts both anchored ASCII runs. Count each
  * ASCII byte and each maximal non-ASCII run, just as the conservative
- * malformed-input census does. Do not assume UTF-8 validity here. */
+ * malformed-input census does. Do not assume UTF-8 validity here.
+ * When requested, edge receives the byte extent of the sample. */
 static SHELL_NONNULL(1) size_t
     dep_pattern_sample_lower(const char *value, size_t length, size_t needed,
-                             bool reverse) {
+                             bool reverse, size_t *edge) {
   size_t extent = needed * 4u;
   if (extent > length)
     extent = length;
   size_t lower = 0;
   bool nonascii_run = false;
-  for (size_t j = 0; j < extent && lower < needed; ++j) {
+  size_t j = 0;
+  for (; j < extent && lower < needed; ++j) {
     if (!shell_source_work_charge(1))
       return 0;
     bool nonascii = (unsigned char)value[reverse ? length - j - 1u : j] >= 128;
     lower += !nonascii || !nonascii_run;
     nonascii_run = nonascii;
   }
+  if (edge)
+    *edge = j;
   return lower;
 }
 
@@ -21578,8 +21582,10 @@ static SHELL_NONNULL(1, 3) bool dep_case_pattern_width_disjoint(
   return required == count && length > count &&
          (dep_for_ascii_edge(value, length, count + 1, true) ||
           dep_for_ascii_edge(value, length, count + 1, false) ||
-          dep_pattern_sample_lower(value, length, count + 1u, false) > count ||
-          dep_pattern_sample_lower(value, length, count + 1u, true) > count);
+          dep_pattern_sample_lower(value, length, count + 1u, false, NULL) >
+              count ||
+          dep_pattern_sample_lower(value, length, count + 1u, true, NULL) >
+              count);
 }
 
 /* A whole-value case match must satisfy both anchored runs. A mismatch
@@ -21676,16 +21682,105 @@ static SHELL_NONNULL(1, 3) bool dep_pattern_bounded_full_match(
   b.lower = b.prefix > length - b.suffix ? length : b.prefix + b.suffix;
   b.lower += b.lower < length;
   if (b.lower < count) {
-    size_t lower = dep_pattern_sample_lower(value, length, count, false);
+    size_t lower = dep_pattern_sample_lower(value, length, count, false, NULL);
     if (lower > b.lower)
       b.lower = lower;
     if (b.lower < count) {
-      lower = dep_pattern_sample_lower(value, length, count, true);
+      lower = dep_pattern_sample_lower(value, length, count, true, NULL);
       if (lower > b.lower)
         b.lower = lower;
     }
   }
   return dep_pattern_full_match_proved(atoms, count, value, length, &b);
+}
+
+/* Find a conservative boundary after at least `needed` characters.
+ * A maximal run of non-ASCII bytes contributes at least one. A bounded
+ * sample suffices for many values; failure is inconclusive, not absence. */
+static SHELL_NONNULL(1) size_t
+    dep_case_question_edge(const char *value, size_t length, size_t needed,
+                           bool reverse) {
+  if (needed <= 1u)
+    return needed <= length ? needed : SIZE_MAX;
+  size_t edge;
+  return dep_pattern_sample_lower(value, length, needed, reverse, &edge) ==
+                 needed
+             ? edge
+             : SIZE_MAX;
+}
+
+/* A positive ASCII atom surrounded by stars and a fixed number of
+ * question marks requires a matching byte with enough characters before
+ * and after it. Byte-feasible but unproved candidates cannot establish a
+ * match; keep searching for a later proved witness before falling back. */
+static SHELL_NONNULL(1, 3, 5) bool dep_case_question_containment(
+    const shell_scalar_pattern_atom_t *atoms, size_t count, const char *value,
+    size_t length, bool *full) {
+  size_t literal = count, first = 0, last = 0;
+  bool left_star = false, right_star = false;
+  for (size_t j = 0; j < count; ++j) {
+    if (((!atoms[j].kind && atoms[j].literal < 128u) ||
+         (atoms[j].kind == '[' && !atoms[j].negate)) &&
+        literal == count)
+      literal = j;
+    else if (atoms[j].kind == '*') {
+      if (literal == count)
+        left_star = true;
+      else
+        right_star = true;
+    } else if (atoms[j].kind == '?') {
+      if (literal == count)
+        ++first;
+      else
+        ++last;
+    } else
+      return false;
+  }
+  if (literal == count || !left_star || !right_star || (!first && !last))
+    return false;
+  *full = false;
+  if (length <= first + last)
+    return true;
+  size_t left = dep_case_question_edge(value, length, first, false);
+  size_t right = dep_case_question_edge(value, length, last, true);
+  if (shell_source_work_exhausted())
+    return false;
+  bool possible = false;
+  const shell_scalar_pattern_atom_t *a = &atoms[literal];
+  bool members[128] = {0};
+  if (a->kind == '[') {
+    if (!shell_source_work_charge(128u + a->set_length))
+      return false;
+    for (size_t j = 0; j < a->set_length; ++j)
+      members[(unsigned char)a->set[j]] = true;
+  }
+  size_t end = length - last;
+  for (size_t at = first; at < end;) {
+    size_t chunk = end - at < 64u ? end - at : 64u;
+    if (!shell_source_work_charge(chunk))
+      return false;
+    size_t stop = at + chunk;
+    if (!a->kind) {
+      const char *hit = memchr(value + at, a->literal, chunk);
+      if (!hit) {
+        at = stop;
+        continue;
+      }
+      at = (size_t)(hit - value);
+    }
+    for (; at < stop; ++at) {
+      unsigned char c = (unsigned char)value[at];
+      if (a->kind ? c >= 128u || !members[c] : c != a->literal)
+        continue;
+      if (left != SIZE_MAX && right != SIZE_MAX && at >= left &&
+          length - at - 1u >= right) {
+        *full = true;
+        return true;
+      }
+      possible = true;
+    }
+  }
+  return !possible;
 }
 
 /* A whole-value *[!set]* match needs only one character outside the
@@ -21799,8 +21894,10 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
     }
   }
   bool contained;
-  if (parameter->longest && dep_pattern_negated_set_containment(
-                                atoms, count, *value, *length, &contained)) {
+  if (parameter->longest && (dep_pattern_negated_set_containment(
+                                 atoms, count, *value, *length, &contained) ||
+                             dep_case_question_containment(
+                                 atoms, count, *value, *length, &contained))) {
     if (contained) {
       if (parameter->op == '#')
         *value += *length;
@@ -32516,62 +32613,6 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   }
   cache->arm_admission[index] = catchall ? 2 : 1;
   return SHELL_DEP_OK;
-}
-
-/* A single ASCII literal with a star on each side is a containment
- * query with minimum character counts on either side. Byte counts rule
- * out impossible positions; conservative character samples can prove
- * a witness. If a candidate remains inconclusive, defer to the general
- * matcher instead of treating a byte-count witness as a character proof. */
-static SHELL_NONNULL(1, 3, 5) bool dep_case_question_containment(
-    const shell_scalar_pattern_atom_t *atoms, size_t count, const char *value,
-    size_t length, bool *full) {
-  size_t literal = count, first = 0, last = 0;
-  bool left_star = false, right_star = false;
-  for (size_t j = 0; j < count; ++j) {
-    if (!atoms[j].kind && atoms[j].literal < 128u && literal == count)
-      literal = j;
-    else if (atoms[j].kind == '*') {
-      if (literal == count)
-        left_star = true;
-      else
-        right_star = true;
-    } else if (atoms[j].kind == '?') {
-      if (literal == count)
-        ++first;
-      else
-        ++last;
-    } else
-      return false;
-  }
-  if (literal == count || !left_star || !right_star || (!first && !last))
-    return false;
-  *full = false;
-  if (length <= first + last)
-    return true;
-  size_t end = length - last;
-  for (size_t at = first; at < end;) {
-    size_t chunk = end - at < 64u ? end - at : 64u;
-    if (!shell_source_work_charge(chunk))
-      return false;
-    const char *hit = memchr(value + at, atoms[literal].literal, chunk);
-    if (hit) {
-      size_t offset = (size_t)(hit - value);
-      if ((first <= 1u ||
-           dep_pattern_sample_lower(value, offset, first, false) >= first) &&
-          (last <= 1u ||
-           dep_pattern_sample_lower(hit + 1u, length - offset - 1u, last,
-                                    true) >= last)) {
-        *full = true;
-        return !shell_source_work_exhausted();
-      }
-      /* The first byte-feasible candidate could match under one locale.
-       * Let the general matcher resolve the actual character boundaries. */
-      return false;
-    }
-    at += chunk;
-  }
-  return true;
 }
 
 /* An earlier possible match prevents a unique choice of a later arm.
