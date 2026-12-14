@@ -22955,6 +22955,53 @@ TEST(repeated_exact_transform_work) {
 /* Round 15: each large fixture previously exhausted construction work. */
 /* Round-16 regressions exercise independent work-limit failures, not wall
  * clock timing. All entry storage remains immutable throughout each call. */
+/* Round-17 work-limit regressions. Use immutable, caller-owned entry spans
+ * and independently validate each successfully published graph. */
+TEST(recursive_guard_equal_span_reuse) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char a[9000], b[9000];
+  memset(a, 'a', sizeof(a));
+  memset(b, 'a', sizeof(b));
+  shell_dep_entry_scalar_t facts[] = {
+      {.name = "KEEP", .name_len = 4, .value = a, .value_len = sizeof(a)},
+      {.name = "OTHER", .name_len = 5, .value = b, .value_len = sizeof(b)}};
+  const char source[] =
+      "for x in a b c d e f g h; do "
+      "if test \"$KEEP\" = \"$OTHER\" -a -n x; then :; fi; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 2, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 35 && graph.edge_count == 63 &&
+         shell_dep_graph_validate(&graph).valid);
+  /* Changing a participating binding, and then reversing the compared
+   * operands, must not reuse a comparison of different bytes. */
+  static char c[128];
+  memset(c, 'a', sizeof(c));
+  c[127] = 'b';
+  facts[0].value_len = facts[1].value_len = sizeof(c);
+  facts[1].name = "FIRST";
+  shell_dep_entry_scalar_t changed[] = {
+      facts[0],
+      facts[1],
+      {.name = "SECOND", .name_len = 6, .value = c, .value_len = sizeof(c)}};
+  const char changing[] = "for OTHER in \"$FIRST\" \"$SECOND\"; do "
+                          "if test \"$KEEP\" = \"$OTHER\" -a -n x; then cat "
+                          "p/yes; else cat p/no; fi; "
+                          "if test \"$OTHER\" != \"$KEEP\" -a -n x; then cat "
+                          "p/diff; else cat p/same; fi; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             changing, sizeof(changing) - 1, "/tmp", &limits, changed, 3,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") >= 0 &&
+         find_file_doc(&graph, "p/diff") >= 0 &&
+         find_file_doc(&graph, "p/same") >= 0);
+  pass_count++;
+}
+
 TEST(equal_distinct_guard_spans_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26366,6 +26413,7 @@ int main(int argc, char **argv) {
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
 
+  RUN(recursive_guard_equal_span_reuse);
   RUN(equal_distinct_guard_spans_reuse);
   RUN(planned_argument_upgrades_without_transform_replay);
   RUN(character_census_reuses_partial_ascii_anchors);
