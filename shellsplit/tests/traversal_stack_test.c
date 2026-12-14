@@ -651,7 +651,7 @@ static void test_frame_buffer_list(void) {
     atomic("a nested entry reserves one word",
            sizeof nested == sizeof(max_align_t));
     atomic("a nested entry begins",
-           SHELL_SOURCE_OPERATION_BEGIN_OWNED(nested, "echo y", 6));
+           SHELL_SOURCE_OPERATION_BEGIN_OWNED(nested, "echo y", 6) == SHELL_OK);
     void *shared = shell_source_stack_push(8, 16);
     atomic("a nested entry shares the frame buffer", shared == storage);
     shell_source_operation_end();
@@ -871,7 +871,7 @@ static void run_held(const char *api, held_call_t call, const char *source,
     shellsplit_test_alloc_reset();
     shellsplit_test_alloc_fail_at(fail_at);
     /* The operation's own allocation can be the one that fails. */
-    if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, source, length))
+    if (SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, source, length) != SHELL_OK)
       continue;
     shell_source_stack_mark_t before = shell_source_stack_mark();
     shell_source_record_mark_t owned = shell_source_record_mark();

@@ -1200,9 +1200,10 @@ shell_anomaly_stages_parse(const char *command_line, size_t command_length,
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
 
   *stages = (shell_anomaly_stages_t){0};
-  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
-                                          command_length))
-    return SHELL_PROCESS_ENOMEM;
+  shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
+      inline_storage, command_line, command_length);
+  if (begin != SHELL_OK)
+    return shell_process_resource_status(begin);
   shell_process_status_t status = shell_process_validate_supported_source(
       command_line, command_length, NULL);
   if (status == SHELL_PROCESS_OK)
@@ -1256,9 +1257,10 @@ shell_processed_commands_parse(const char *command_line, size_t command_length,
   size_t remaining = limits ? limits->max_group_io_ops : 0;
   *commands = NULL;
   *count = 0;
-  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
-                                          command_length))
-    return SHELL_PROCESS_ENOMEM;
+  shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
+      inline_storage, command_line, command_length);
+  if (begin != SHELL_OK)
+    return shell_process_resource_status(begin);
   shell_process_status_t status = shell_processed_commands_parse_impl(
       command_line, command_length, remaining != 0 ? &remaining : NULL,
       commands, count, true, false, NULL, NULL);
@@ -2316,9 +2318,10 @@ shell_process_commands(const char *command_line, size_t command_length,
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
 
   memset(result, 0, sizeof(*result));
-  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
-                                          command_length))
-    return SHELL_PROCESS_ENOMEM;
+  shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
+      inline_storage, command_line, command_length);
+  if (begin != SHELL_OK)
+    return shell_process_resource_status(begin);
   shell_process_status_t status =
       process_commands(command_line, command_length, limits, result);
   if (shell_source_allocation_failed()) {
@@ -2433,9 +2436,10 @@ shell_process_command(const char *command_line, size_t command_length,
 
   *command_infos = NULL;
   *command_count = 0;
-  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
-                                          command_length))
-    return SHELL_PROCESS_ENOMEM;
+  shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
+      inline_storage, command_line, command_length);
+  if (begin != SHELL_OK)
+    return shell_process_resource_status(begin);
   shell_process_status_t status = process_command(
       command_line, command_length, limits, command_infos, command_count);
   if (shell_source_allocation_failed()) {
@@ -2475,9 +2479,10 @@ static shell_process_status_t netargv_word(const shell_token_t *token,
                                            size_t *written) {
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
   *written = 0;
-  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, token->start,
-                                          token->length))
-    return SHELL_PROCESS_ENOMEM;
+  shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
+      inline_storage, token->start, token->length);
+  if (begin != SHELL_OK)
+    return shell_process_resource_status(begin);
   shell_process_status_t status = SHELL_PROCESS_OK;
   size_t length = 0, record = 0;
   if (shell_source_word_is_elided(token->start, token->length))
@@ -2684,8 +2689,8 @@ bool shell_command_info_has_dangerous_features(
     const shell_token_t *word = &info->command_tokens[i];
     if (word->group_depth != 0)
       return true;
-    if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, word->start,
-                                            word->length))
+    if (SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, word->start,
+                                           word->length) != SHELL_OK)
       return true; /* Cannot establish the absence of shell constructs. */
     bool requires_shell = shell_source_word_has_executable_substitution(
         word->start, word->length);
@@ -2874,9 +2879,10 @@ static SHELL_NONNULL(1, 4, 6, 7) shell_process_status_t
     *netargv_length = 0;
   *subcommand_count = 0;
   *has_shell_features = false;
-  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
-                                          command_length))
-    return SHELL_PROCESS_ENOMEM;
+  shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
+      inline_storage, command_line, command_length);
+  if (begin != SHELL_OK)
+    return shell_process_resource_status(begin);
   shell_process_status_t status = shell_build_netargv_sequence_body(
       command_line, command_length, limits, netargv_sequence, netargv_length,
       subcommand_count, has_shell_features);

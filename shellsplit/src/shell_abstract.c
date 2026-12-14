@@ -528,7 +528,7 @@ shell_token_type_t shell_classify_raw_token(const char *text, size_t len) {
 
   /* Framing a standalone substitution can need source-sized heredoc scratch.
    * This enum-only diagnostic API has no resource-error result. */
-  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, text, len))
+  if (SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, text, len) != SHELL_OK)
     return SHELL_TOKEN_ARGUMENT;
   shell_token_type_t type = classify_raw_token(text, len);
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
@@ -2002,9 +2002,11 @@ shell_abstract_command_parse(const char *command, size_t command_length,
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
 
   *out = NULL;
-  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command,
-                                          command_length))
-    return SHELL_ABSTRACT_ENOMEM;
+  shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
+      inline_storage, command, command_length);
+  if (begin != SHELL_OK)
+    return begin == SHELL_ENOMEM ? SHELL_ABSTRACT_ENOMEM
+                                 : SHELL_ABSTRACT_EOVERFLOW;
   shell_abstract_status_t status =
       abstract_command_parse(command, command_length, out);
   if (shell_source_allocation_failed()) {
@@ -2849,9 +2851,10 @@ static SHELL_NONNULL(1, 6) shell_process_status_t
                             size_t *subcommand_count) {
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
   *subcommand_count = 0;
-  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
-                                          command_length))
-    return SHELL_PROCESS_ENOMEM;
+  shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
+      inline_storage, command_line, command_length);
+  if (begin != SHELL_OK)
+    return shell_process_resource_status(begin);
   shell_process_status_t status;
   /* Classify invalid source bytes before selecting the graph-backed path.
    * The dependency graph intentionally coalesces byte and grammar errors. */
@@ -2928,9 +2931,10 @@ shell_process_status_t shell_build_anomaly_netseqs_with_entry_scalars(
   if (!command_length || command_length > UINT32_MAX ||
       entry_count > SHELL_MAX_GROUPS || (entry != NULL) != (entry_count != 0))
     return SHELL_PROCESS_EINPUT;
-  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
-                                          command_length))
-    return SHELL_PROCESS_ENOMEM;
+  shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
+      inline_storage, command_line, command_length);
+  if (begin != SHELL_OK)
+    return shell_process_resource_status(begin);
   shell_process_status_t status = build_loop_anomaly_sequences(
       command_line, command_length, limits, command, type, subcommand_count,
       true, entry, entry_count);

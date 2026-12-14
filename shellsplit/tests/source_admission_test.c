@@ -1967,6 +1967,32 @@ static void case_work_limit(void) {
   source_parse(source);
 }
 
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+static void source_lexical_resource_faults(void) {
+  static const char source[] = "cat <<EOF\nx\nEOF\n";
+  size_t length = sizeof source - 1;
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shellsplit_test_alloc_fail_at(1);
+  shell_source_work_begin(length);
+  shell_source_work_limit(0);
+  CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+        SHELL_TOKENIZE_EOVERFLOW);
+  CHECK(!commands && !count && !shellsplit_test_alloc_count());
+  CHECK(!shell_source_operation_active() && shell_source_work_exhausted());
+  shell_source_work_end();
+  shellsplit_test_alloc_fail_at(1);
+  CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+        SHELL_TOKENIZE_ENOMEM);
+  CHECK(!commands && !count && shellsplit_test_alloc_count() == 1);
+  CHECK(!shell_source_operation_active());
+  shellsplit_test_alloc_reset();
+  CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  shell_commands_free(commands, count);
+}
+#endif
+
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
 static size_t case_matching_work(size_t length, size_t alternatives) {
   char source[8192];
@@ -8486,6 +8512,9 @@ static int run_source(int argc, char **argv) {
   limits = fixture.limits;
   case_graph_dispatch();
   case_work_limit();
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+  source_lexical_resource_faults();
+#endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   size_t case_work = case_matching_work(512, 64);
   CHECK(case_work && case_matching_work(2048, 256) < 6 * case_work);

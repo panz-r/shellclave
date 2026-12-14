@@ -552,8 +552,11 @@ shell_transform_command(const shell_command_t *cmd,
   const shell_token_t *first = &cmd->tokens[0];
   const char *source = first->start - (first->position - cmd->start_pos);
   size_t length = cmd->end_pos - cmd->start_pos;
-  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, source, length))
-    return SHELL_TRANSFORM_ENOMEM;
+  shell_error_t begin =
+      SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, source, length);
+  if (begin != SHELL_OK)
+    return begin == SHELL_ENOMEM ? SHELL_TRANSFORM_ENOMEM
+                                 : SHELL_TRANSFORM_EOUTPUT_LIMIT;
   shell_transform_status_t status =
       transform_command_body(cmd, limits, transformed_cmd);
   bool allocation_failed = shell_source_allocation_failed();
@@ -658,9 +661,11 @@ shell_transform_command_line(const char *command_line, size_t command_length,
 
   *transformed_cmds = NULL;
   *transformed_count = 0;
-  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
-                                          command_length))
-    return SHELL_TRANSFORM_ENOMEM;
+  shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
+      inline_storage, command_line, command_length);
+  if (begin != SHELL_OK)
+    return begin == SHELL_ENOMEM ? SHELL_TRANSFORM_ENOMEM
+                                 : SHELL_TRANSFORM_EOUTPUT_LIMIT;
   shell_transform_status_t status =
       transform_command_line(command_line, command_length, limits,
                              transformed_cmds, transformed_count);
