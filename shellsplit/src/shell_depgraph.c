@@ -19799,11 +19799,20 @@ static inline bool dep_for_unquoted_byte_is_inert(unsigned char byte) {
 static SHELL_NONNULL(1) bool dep_for_bytes_are_inert_unquoted(const char *text,
                                                               size_t len) {
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOOP_INERT_SCAN);
-  if (!shell_source_work_charge(len))
-    return false;
-  for (size_t i = 0; i < len; ++i) {
-    unsigned char byte = (unsigned char)text[i];
-    if (!dep_for_unquoted_byte_is_inert(byte))
+  /* Charge inspected bytes, not the unvisited suffix after rejection.
+   * Bound work between charges while avoiding a call for every byte. */
+  size_t at = 0;
+  while (at < len) {
+    size_t start = at;
+    size_t end = len - at < 64 ? len : at + 64;
+    while (at < end) {
+      unsigned char byte = (unsigned char)text[at++];
+      if (!dep_for_unquoted_byte_is_inert(byte)) {
+        (void)shell_source_work_charge(at - start);
+        return false;
+      }
+    }
+    if (!shell_source_work_charge(at - start))
       return false;
   }
   return true;

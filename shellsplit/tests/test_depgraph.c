@@ -21578,6 +21578,55 @@ TEST(validation_avoids_unused_inert_scans) {
   pass_count++;
 }
 
+TEST(case_selector_early_inert_rejection_work) {
+  size_t workspace_bytes;
+  ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
+  size_t alignment = shell_dep_workspace_alignment();
+  workspace_bytes += 262144;
+  workspace_bytes = (workspace_bytes + alignment - 1) / alignment * alignment;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.workspace = aligned_alloc(alignment, workspace_bytes);
+  limits.workspace_size = workspace_bytes;
+  ASSERT(limits.workspace != NULL);
+  static char value[70000];
+  memset(value, 'a', sizeof(value));
+  value[0] = ' ';
+  const shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                         .name_len = 4,
+                                         .value = value,
+                                         .value_len = sizeof(value)};
+  /* Unlike ordinary argv, a bare case selector is not split. The ordinary
+   * field fast path rejects on the first byte; its fallback must retain
+   * enough work budget for the admitted case composition. */
+  const char *sources[] = {"case $KEEP in *) :;; esac",
+                           "case \"$KEEP\" in *) :;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(shell_dep_graph_parse_with_entry_scalars(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(graph.status == SHELL_DEP_STATUS_SAIR_CASE);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(graph.scalar_assignment_count == 0);
+    bool found = false;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const shell_sair_operation_t *op = &graph.sair_operations[i];
+      if (op->kind == SHELL_SAIR_CASE_SELECTION) {
+        ASSERT(i > 0 && op->index != SHELL_SAIR_NO_SELECTION);
+        op = &graph.sair_operations[i - 1];
+        ASSERT(op->kind == SHELL_SAIR_VALUE_COMPOSITION);
+        ASSERT(op->value_kind == SHELL_SAIR_VALUE_EXACT);
+        ASSERT(op->value_len == sizeof(value) &&
+               !memcmp(op->value, value, sizeof(value)));
+        found = true;
+      }
+    }
+    ASSERT(found);
+  }
+  free(limits.workspace);
+  pass_count++;
+}
+
 TEST(subgraph_snapshot_copy_work) {
   const char source[] = "echo \"$(cat p/a; echo \"$(cat p/b)\")\"";
   shell_dep_limits_t limits;
@@ -22821,6 +22870,7 @@ int main(int argc, char **argv) {
   RUN(entry_binding_lazy_argv);
   RUN(entry_binding_lazy_inert_work);
   RUN(validation_avoids_unused_inert_scans);
+  RUN(case_selector_early_inert_rejection_work);
   RUN(subgraph_snapshot_copy_work);
   RUN(lowered_scalar_metadata_reuse);
   RUN(entry_name_index_scaling);
