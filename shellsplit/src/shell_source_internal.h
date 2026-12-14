@@ -406,7 +406,7 @@ static inline size_t shell_source_skip_quoted_text(const char *input,
  * an enclosing double quote also enables removal before ". Inner body quotes
  * do not protect against this outer removal. Optional escape_sensitive receives
  * that semantic fact on completion or received EOF; NULL requests delimiter
- * location only.
+ * location only. An interrupted scan leaves the outputs and index unchanged.
  * The borrowed raw body cannot represent the removed layer faithfully, so the
  * supported-source boundary rejects active escape-sensitive forms.
  * input supplies length immutable bytes (NULL only for length zero),
@@ -437,6 +437,8 @@ static inline SHELL_NONNULL(5) bool shell_source_scan_backtick(
   for (size_t cursor = position + 1; cursor < length; cursor++) {
     SHELL_SOURCE_WORD_SCAN(1);
     SHELL_SOURCE_DELIMITER_SCAN(input, cursor);
+    if (shell_source_work_exhausted())
+      return false;
     if (input[cursor] == '\\' && cursor + 1 < length) {
       char next = input[cursor + 1];
       if (next == '$' || next == '`' || next == '\\' || next == '\n')
@@ -445,6 +447,8 @@ static inline SHELL_NONNULL(5) bool shell_source_scan_backtick(
         escapes |= 2u;
       SHELL_SOURCE_WORD_SCAN(1);
       SHELL_SOURCE_DELIMITER_SCAN(input, cursor + 1);
+      if (shell_source_work_exhausted())
+        return false;
       cursor++;
       continue;
     }
@@ -671,6 +675,10 @@ static inline SHELL_NONNULL(1, 3) size_t
   char quote = '\0';
   while (*position < length) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted()) {
+      *position = length;
+      return length;
+    }
     size_t cursor = *position;
     char c = word[cursor];
     if (!quote && cursor >= lex->extglob_end && c && strchr("@?+!*", c)) {
@@ -1172,6 +1180,8 @@ static inline SHELL_NONNULL(1, 2, 3) bool shell_source_decode_heredoc(
   size_t backtick_end = 0;
   for (size_t word = 0; word < pending->word_length;) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      break;
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
     shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_HEREDOC_PREPARATION);
 #endif
@@ -1203,9 +1213,10 @@ static inline SHELL_NONNULL(1, 2, 3) bool shell_source_decode_heredoc(
                                                  pending->word_length, &lex);
       continue;
     }
-    if (word > backtick_end && lexical_quote != '\'' && c == '`')
-      (void)shell_source_skip_complete_backtick(
-          pending->word, pending->word_length, word - 1, &backtick_end);
+    if (word > backtick_end && lexical_quote != '\'' && c == '`' &&
+        !shell_source_skip_complete_backtick(
+            pending->word, pending->word_length, word - 1, &backtick_end))
+      break;
     bool in_backtick = word <= backtick_end;
     if (c == '\\' && lexical_quote != '\'') {
       size_t continued = shell_source_skip_escaped_line_endings(
@@ -1709,20 +1720,37 @@ static SHELL_NONNULL(1, 4, 9) inline bool shell_source_visit_pending_heredoc_bod
   for (size_t h = 0; h < pending_count; h++) {
     shell_source_heredoc_frame_t frame =
         shell_source_frame_heredoc(input, length, line, &pending[h]);
-    if (!frame.complete) {
+    if (shell_source_resource_error() != SHELL_OK) {
       *after = length;
-      if (visit_confirmed_prefix && visitor &&
-          frame.confirmed_end > frame.body_start)
-        (void)visitor(
-            input, frame.body_start, frame.confirmed_end - frame.body_start,
-            shell_source_heredoc_delimiter_is_quoted(&pending[h]), context);
       return false;
     }
+    if (!frame.complete)
+      *after = length;
     if (visitor &&
-        !visitor(input, frame.body_start, frame.body_end - frame.body_start,
-                 shell_source_heredoc_delimiter_is_quoted(&pending[h]),
-                 context))
+        (frame.complete ||
+         (visit_confirmed_prefix && frame.confirmed_end > frame.body_start))) {
+      bool quoted = shell_source_heredoc_delimiter_is_quoted(&pending[h]);
+      /* Framing may have succeeded using a cached boundary, but quote-flag
+       * inspection has its own resource requirements. Do not hand a visitor
+       * incomplete metadata, even on the received-prefix path. */
+      if (shell_source_resource_error() != SHELL_OK) {
+        *after = length;
+        return false;
+      }
+      size_t end = frame.complete ? frame.body_end : frame.confirmed_end;
+      bool next = visitor(input, frame.body_start, end - frame.body_start,
+                          quoted, context);
+      if (shell_source_resource_error() != SHELL_OK) {
+        *after = length;
+        return false;
+      }
+      if (!next)
+        return false;
+    }
+    if (!frame.complete) {
+      *after = length;
       return false;
+    }
     line = frame.after;
   }
   *after = line;
