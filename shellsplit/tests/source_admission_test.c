@@ -3873,6 +3873,40 @@ static void source_pattern_classification_cutoffs(void) {
   }
 }
 
+static void source_case_resource_boundaries(void) {
+  const char pattern[] = "a)";
+  shell_source_operation_begin(pattern, sizeof pattern - 1);
+  shell_source_limits_t limits = shell_source_limits_save();
+  shell_source_structural_fail();
+  CHECK(shell_case_clause_match(pattern, 0, sizeof pattern - 1, "a", 1) ==
+        SHELL_CASE_MATCH_LIMIT);
+  shell_source_limits_restore(limits);
+  CHECK(shell_case_clause_match(pattern, 0, sizeof pattern - 1, "a", 1) ==
+        SHELL_CASE_MATCH);
+  shell_source_operation_end();
+
+  const char source[] = "case x in esac";
+  shell_parse_result_t parsed;
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  CHECK(shell_parse_fast(source, sizeof source - 1, &strict, &parsed) ==
+        SHELL_OK);
+  CHECK(parsed.group_count == 1 && !parsed.groups[0].case_clause_count);
+  shell_source_operation_begin(source, sizeof source - 1);
+  limits = shell_source_limits_save();
+  shell_source_work_fail();
+  bool possible = false;
+  shell_case_dispatch_t dispatch = {0};
+  CHECK(shell_case_select_arms(source, &parsed, &parsed.groups[0], "x", 1,
+                               &possible, &dispatch) == SHELL_ETRUNC);
+  CHECK(!dispatch.choices && !dispatch.empty_success);
+  shell_source_limits_restore(limits);
+  CHECK(shell_case_select_arms(source, &parsed, &parsed.groups[0], "x", 1,
+                               &possible, &dispatch) == SHELL_OK);
+  CHECK(dispatch.choices == 1 && dispatch.empty_success);
+  shell_source_operation_end();
+}
+
 static void source_retained_feature_resource_cutoffs(void) {
   static const char *const inputs[] = {"echo plain", "echo \"$(echo x)\"",
                                        "echo $((1+2))"};
@@ -10880,6 +10914,7 @@ static int run_source(int argc, char **argv) {
   source_lexical_classification_cutoffs();
   source_foreign_workspace_lifetimes();
   source_pattern_classification_cutoffs();
+  source_case_resource_boundaries();
   source_retained_feature_resource_cutoffs();
   source_test_chart_resource_cutoffs();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
