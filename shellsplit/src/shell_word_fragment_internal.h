@@ -425,6 +425,8 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_empty_process_fragment(
   size_t position = open + 1;
   while (position < length) {
     position = shell_source_skip_blank_continuations(word, length, position);
+    if (shell_source_work_exhausted())
+      return false;
     if (position == length)
       break;
     unsigned char byte = (unsigned char)word[position++];

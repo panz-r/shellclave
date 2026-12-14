@@ -8668,7 +8668,14 @@ static bool audit_io_number_work_accounting(void) {
         source, 5, sizeof(source), &after, &descriptor);
     bool exhausted = shell_source_work_exhausted();
     shell_source_operation_end();
-    CHECK(exhausted && after == 1005 && descriptor == 0 &&
+    CHECK(exhausted && after == 5 && descriptor == 0 &&
+          kind == SHELL_SOURCE_IO_NUMBER_NONE);
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    kind = shell_source_parse_io_number(source, 5, sizeof(source), &after,
+                                        &descriptor);
+    exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(!exhausted && after == 1005 && descriptor == 0 &&
           kind == (i ? SHELL_SOURCE_IO_NUMBER_OVERFLOW
                      : SHELL_SOURCE_IO_NUMBER_VALID));
   }
@@ -9147,7 +9154,8 @@ static bool audit_semantic_blank_work(void) {
         shell_source_empty_kind(source, sizeof(source));
     bool exhausted = shell_source_work_exhausted();
     shell_source_operation_end();
-    CHECK(exhausted == !enough && kind == SHELL_SOURCE_BLANK);
+    CHECK(exhausted == !enough &&
+          kind == (enough ? SHELL_SOURCE_BLANK : SHELL_SOURCE_NONEMPTY));
   }
   return true;
 }
@@ -9165,7 +9173,8 @@ static bool audit_empty_comment_work(void) {
         shell_source_empty_kind(source + 2, sizeof(source) - 3);
     bool exhausted = shell_source_work_exhausted();
     shell_source_operation_end();
-    CHECK(exhausted == !enough && kind == SHELL_SOURCE_COMMENT);
+    CHECK(exhausted == !enough &&
+          kind == (enough ? SHELL_SOURCE_COMMENT : SHELL_SOURCE_NONEMPTY));
     CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
     shell_source_work_limit(enough ? 32 * sizeof(source) : 64);
     size_t after = 0;
@@ -9173,7 +9182,8 @@ static bool audit_empty_comment_work(void) {
         shell_source_empty_process_fragment(source, sizeof(source), 0, &after);
     exhausted = shell_source_work_exhausted();
     shell_source_operation_end();
-    CHECK(exhausted == !enough && framed && after == sizeof(source));
+    CHECK(exhausted == !enough && framed == !!enough &&
+          after == (enough ? sizeof(source) : 0));
   }
   return true;
 }
@@ -9196,7 +9206,8 @@ static bool audit_reverse_continuation_work(void) {
           source, sizeof(source), sizeof(source));
       bool exhausted = shell_source_work_exhausted();
       shell_source_operation_end();
-      CHECK(exhausted == !enough && after == (even ? sizeof(source) : 1));
+      CHECK(exhausted == !enough &&
+            after == (even || !enough ? sizeof(source) : 1));
     }
   }
   return true;
@@ -9309,7 +9320,7 @@ static bool audit_inline_reverse_work(void) {
         shell_source_skip_inline_continuations_backward(source, sizeof(source));
     bool exhausted = shell_source_work_exhausted();
     shell_source_operation_end();
-    CHECK(after == 1 && exhausted == !enough);
+    CHECK(after == (enough ? 1 : sizeof(source)) && exhausted == !enough);
   }
   return true;
 }
@@ -9341,7 +9352,8 @@ static bool audit_fd_move_suffix_work(void) {
     bool matched = shell_source_fd_move_prefix(source, sizeof(source), &prefix);
     bool exhausted = shell_source_work_exhausted();
     shell_source_operation_end();
-    CHECK(matched && prefix == 1000 && exhausted == !enough);
+    CHECK(matched == !!enough && prefix == (enough ? 1000 : 0) &&
+          exhausted == !enough);
   }
   return true;
 }
@@ -9440,7 +9452,7 @@ static bool audit_token_fragment_gap_work(void) {
       bool continues = shell_tokenizer_token_continues_word(&token, 2);
       bool exhausted = shell_source_work_exhausted();
       shell_source_operation_end();
-      CHECK(exhausted == !enough && continues == !separated);
+      CHECK(exhausted == !enough && continues == (enough && !separated));
     }
   }
   return true;

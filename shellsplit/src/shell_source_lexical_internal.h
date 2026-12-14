@@ -20,13 +20,17 @@ static inline bool shell_source_space(unsigned char byte) {
   return shell_source_blank(byte) || byte == '\n';
 }
 
-/* Search a lexical span and charge the inspected prefix, including a failed
- * search. Preserve memchr's result; callers own exhaustion handling. */
+/* Search only the affordable prefix of a lexical span, charging through the
+ * first match or failed probe. NULL after refusal is not evidence of absence:
+ * callers must propagate the sticky resource status before publishing facts. */
 static inline const void *shell_source_find_byte(const char *input, int byte,
                                                  size_t length) {
-  const char *found = (const char *)memchr(input, byte, length);
-  SHELL_SOURCE_WORD_SCAN(found ? (size_t)(found - input) + 1 : length);
-  return found;
+  size_t probe = shell_source_work_probe_limit(length);
+  if (!probe)
+    return NULL;
+  const char *found = (const char *)memchr(input, byte, probe);
+  SHELL_SOURCE_WORD_SCAN(found ? (size_t)(found - input) + 1 : probe);
+  return shell_source_work_exhausted() ? NULL : found;
 }
 
 typedef enum {
@@ -39,17 +43,22 @@ typedef enum {
  * accepts descriptors through INT_MAX; larger digit sequences are ordinary
  * word text, not an fd and never the UINT32_MAX no-descriptor sentinel.
  * start <= end, and input provides immutable storage through end. NULL input
- * means an empty span (start == end). Both output destinations are required. */
+ * means an empty span (start == end). Both output destinations are required.
+ * On work refusal return NONE with the initial outputs; the sticky resource
+ * status distinguishes refusal from a non-number. */
 static inline SHELL_NONNULL(4, 5) shell_source_io_number_t
     shell_source_parse_io_number(const char *input, size_t start, size_t end,
                                  size_t *after, uint32_t *descriptor) {
   *after = start;
   *descriptor = 0;
+  if (start == end)
+    return SHELL_SOURCE_IO_NUMBER_NONE;
 
   size_t position = start;
   uint64_t value = 0;
   bool overflow = false;
-  while (position < end) {
+  size_t stop = start + shell_source_work_probe_limit(end - start);
+  while (position < stop) {
     /* Escaped physical line endings disappear before IO-number recognition.
      * Horizontal space and ordinary line endings must remain boundaries. */
     if (position > start && input[position] == '\\' && position + 1 < end &&
@@ -70,6 +79,8 @@ static inline SHELL_NONNULL(4, 5) shell_source_io_number_t
    * overflow has already made this candidate an ordinary word. */
   if (position != start)
     SHELL_SOURCE_WORD_SCAN(position - start);
+  if (shell_source_work_exhausted())
+    return SHELL_SOURCE_IO_NUMBER_NONE;
   *after = position;
   if (position == start)
     return SHELL_SOURCE_IO_NUMBER_NONE;
@@ -81,14 +92,19 @@ static inline SHELL_NONNULL(4, 5) shell_source_io_number_t
 
 /* Source text remains zero-copy throughout Shellsplit.  These helpers only
  * recognize physical line boundaries: callers retain the original bytes,
- * including carriage returns in CRLF document bodies. */
+ * including carriage returns in CRLF document bodies. start <= length.
+ * On work refusal a forward offset walker returns the view's end to terminate
+ * traversal, not to assert that the intervening source was examined. Check
+ * the resource status before interpreting the result as a lexical fact. */
 static inline size_t shell_source_line_end(const char *input, size_t length,
                                            size_t start) {
-  size_t end = start;
-  while (end < length && input[end] != '\n')
-    end++;
-  SHELL_SOURCE_LINE_SCAN(end - start + (end < length));
-  return end;
+  size_t probe = shell_source_work_probe_limit(length - start);
+  if (!probe)
+    return length;
+  const char *found = (const char *)memchr(input + start, '\n', probe);
+  size_t scanned = found ? (size_t)(found - (input + start)) + 1 : probe;
+  SHELL_SOURCE_LINE_SCAN(scanned);
+  return found && !shell_source_work_exhausted() ? start + scanned - 1 : length;
 }
 
 static inline size_t shell_source_next_line(const char *input, size_t length,
@@ -157,12 +173,14 @@ static inline size_t shell_source_skip_list_trivia(const char *input,
 /* Semantic blank bytes, shared with the source grammar.
  * Callers supply a position within the source span. Only Bash's space, tab,
  * LF and erased backslash-LF may disappear here: CR (even before LF), VT and
- * FF are word content, not evidence that a substitution is empty. */
+ * FF are word content, not evidence that a substitution is empty. Return
+ * length on work refusal to stop traversal. */
 static inline SHELL_NONNULL(1) size_t
     shell_source_skip_blank_continuations(const char *input, size_t length,
                                           size_t position) {
   size_t start = position;
-  while (position < length) {
+  size_t stop = position + shell_source_work_probe_limit(length - position);
+  while (position < stop) {
     char byte = input[position];
     if (byte == ' ' || byte == '\t' || byte == '\n') {
       position++;
@@ -175,14 +193,15 @@ static inline SHELL_NONNULL(1) size_t
   }
   if (position != start)
     SHELL_SOURCE_PREFIX_SCAN(position - start);
-  return position;
+  return shell_source_work_exhausted() ? length : position;
 }
 
 /* Complete-source lexical emptiness. The source is a valid byte span; this
  * boundary classifies trivia, not malformed shell grammar. Comments remain
  * distinguishable because Bash gives comment-only backticks a completion
  * status, unlike blank backticks and empty $(). Comments end only at LF; a
- * CR inside a comment remains comment text. */
+ * CR inside a comment remains comment text. NONEMPTY on work refusal
+ * declines to establish that the source consists only of trivia. */
 typedef enum {
   SHELL_SOURCE_NONEMPTY,
   SHELL_SOURCE_BLANK,
@@ -194,12 +213,16 @@ static inline SHELL_NONNULL(1) shell_source_empty_kind_t
   bool comment = false;
   for (size_t position = 0; position < length;) {
     position = shell_source_skip_blank_continuations(input, length, position);
+    if (shell_source_work_exhausted())
+      return SHELL_SOURCE_NONEMPTY;
     if (position == length)
       break;
     if (!shell_source_comment_starts(input[position], true))
       return SHELL_SOURCE_NONEMPTY;
     comment = true;
     position = shell_source_line_end(input, length, position);
+    if (shell_source_work_exhausted())
+      return SHELL_SOURCE_NONEMPTY;
   }
   return comment ? SHELL_SOURCE_COMMENT : SHELL_SOURCE_BLANK;
 }
@@ -227,7 +250,8 @@ static inline bool shell_source_is_escaped_line_ending(const char *input,
 /* Advance across horizontal space and escaped physical line endings. Unlike
  * list trivia this deliberately does not cross an ordinary line break or a
  * comment: a caller using it is still examining syntax attached to the same
- * shell grammar token, such as a redirect list following a compound group. */
+ * shell grammar token, such as a redirect list following a compound group.
+ * On work refusal return length as a traversal-stop sentinel. */
 static inline size_t shell_source_skip_inline_continuations(const char *input,
                                                             size_t length,
                                                             size_t position) {
@@ -235,6 +259,8 @@ static inline size_t shell_source_skip_inline_continuations(const char *input,
     return 0;
   while (position < length) {
     SHELL_SOURCE_PREFIX_SCAN(1);
+    if (shell_source_work_exhausted())
+      return length;
     if (input[position] == ' ' || input[position] == '\t') {
       position++;
       continue;
@@ -265,14 +291,16 @@ static inline size_t shell_source_skip_pipeline_negator_gap(const char *input,
  * horizontal whitespace remains significant for syntax that requires lexical
  * adjacency. In particular, Bash accepts `{fd}\\\n>out` as a named-FD
  * redirect and rejects `{fd} >out`. Keep this deliberately narrower than
- * shell_source_skip_inline_continuations(). */
+ * shell_source_skip_inline_continuations(). Return length on work refusal;
+ * the skipped span is not a proved continuation-only span in that case. */
 static inline size_t shell_source_skip_escaped_line_endings(const char *input,
                                                             size_t length,
                                                             size_t position) {
   if (!input || position > length)
     return 0;
   size_t start = position;
-  while (position + 1 < length && input[position] == '\\') {
+  size_t stop = position + shell_source_work_probe_limit(length - position);
+  while (position < stop && position + 1 < length && input[position] == '\\') {
     if (input[position + 1] == '\n') {
       position += 2;
       continue;
@@ -281,26 +309,34 @@ static inline size_t shell_source_skip_escaped_line_endings(const char *input,
   }
   if (position != start)
     SHELL_SOURCE_PREFIX_SCAN(position - start);
-  return position;
+  return shell_source_work_exhausted() ? length : position;
 }
 
 /* Reverse counterpart for source ranges that end immediately after logical
  * punctuation.  It strips only physical continuations, never horizontal
- * whitespace, ordinary line breaks or a newline after an escaped backslash. */
+ * whitespace, ordinary line breaks or a newline after an escaped backslash.
+ * On work refusal retain the original boundary, not a partially stripped run.
+ */
 static inline size_t shell_source_skip_escaped_line_endings_backward(
     const char *input, size_t length, size_t position) {
   if (!input || position > length)
     return 0;
+  size_t original = position;
   while (position >= 2 && input[position - 1] == '\n') {
     /* The final backslash continues the line only when the run of backslashes
      * before the newline is odd; a pair is an escaped backslash. A strip
      * leaves an even run, so the next iteration stops after one byte and the
      * run is never rescanned. */
+    size_t probe = shell_source_work_probe_limit(position);
+    if (!probe)
+      return original;
     size_t run = 0;
-    while (run < position - 1 && input[position - 2 - run] == '\\')
+    while (run < probe - 1 && input[position - 2 - run] == '\\')
       run++;
-    /* Charge the inspected run even if its parity prevents stripping. */
+    /* Charge the inspected run and LF even if parity prevents stripping. */
     SHELL_SOURCE_PREFIX_SCAN(run + 1);
+    if (shell_source_work_exhausted())
+      return original;
     if (!(run & 1u))
       break;
     position -= 2;
@@ -432,7 +468,8 @@ static inline SHELL_NONNULL(1) bool shell_source_pending_process_opener(
   if (position == length || (input[position] != '<' && input[position] != '>'))
     return false;
   size_t next = shell_source_logical_following(input, length, position);
-  return next == length || (next + 1 == length && input[next] == '\\');
+  return !shell_source_work_exhausted() &&
+         (next == length || (next + 1 == length && input[next] == '\\'));
 }
 
 /* Brace group delimiters, for every parser path. A `{` or `}` is a delimiter
@@ -448,7 +485,7 @@ static SHELL_NONNULL(1) inline bool shell_source_brace_follows_boundary(
     return true;
   size_t before =
       shell_source_skip_escaped_line_endings_backward(input, length, position);
-  if (before == 0)
+  if (shell_source_work_exhausted() || before == 0)
     return false;
   char preceding = input[before - 1];
   return shell_source_space((unsigned char)preceding) || preceding == ';' ||
@@ -464,10 +501,11 @@ static SHELL_NONNULL(1) inline bool shell_source_brace_word_ends(
     const char *input, size_t length, size_t position) {
   size_t following = shell_source_logical_following(input, length, position);
   size_t open;
-  return following == length ||
-         (shell_source_word_separator(input[following]) &&
-          !shell_source_process_substitution_open(input, length, following,
-                                                  &open));
+  bool ends = following == length ||
+              (shell_source_word_separator(input[following]) &&
+               !shell_source_process_substitution_open(input, length, following,
+                                                       &open));
+  return ends && !shell_source_work_exhausted();
 }
 
 /* Match one complete, unquoted shell word after removing escaped physical
@@ -501,6 +539,8 @@ static SHELL_NONNULL(1, 4) inline bool shell_source_match_plain_word(
     if (!shell_source_space(next) && !redirect_boundary && !operator_boundary)
       return false;
   }
+  if (shell_source_work_exhausted())
+    return false;
   if (after)
     *after = cursor;
   return true;

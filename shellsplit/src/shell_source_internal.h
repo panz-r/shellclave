@@ -5676,7 +5676,9 @@ static inline bool shell_source_word_is_process_substitution(const char *input,
   return input &&
          shell_source_process_substitution_open(input, length, 0, &open) &&
          shell_source_find_balanced_parentheses(input, length, open, &after) &&
-         shell_source_skip_escaped_line_endings(input, length, after) == length;
+         shell_source_skip_escaped_line_endings(input, length, after) ==
+             length &&
+         !shell_source_work_exhausted();
 }
 
 /* Detect an unquoted process substitution in one raw shell word. A redirect
@@ -7366,13 +7368,19 @@ static SHELL_NONNULL(1, 4) inline shell_source_fd_prefix_t
   bool first = true;
   for (;;) {
     size_t next = shell_source_skip_escaped_line_endings(input, end, position);
+    if (shell_source_work_exhausted())
+      return SHELL_SOURCE_FD_PREFIX_NONE;
     SHELL_SOURCE_WORD_SCAN(next - position);
+    if (shell_source_work_exhausted())
+      return SHELL_SOURCE_FD_PREFIX_NONE;
     position = next;
     if (position == end) {
       *after = end;
       return SHELL_SOURCE_FD_PREFIX_PENDING;
     }
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return SHELL_SOURCE_FD_PREFIX_NONE;
     unsigned char c = (unsigned char)input[position];
     if (c == '\\' && position + 1 == end) {
       *after = position;
@@ -7439,12 +7447,18 @@ static SHELL_NONNULL(1, 4) inline shell_source_fd_prefix_t
     uint32_t descriptor;
     shell_source_io_number_t number =
         shell_source_parse_io_number(input, start, end, &after, &descriptor);
+    if (shell_source_work_exhausted())
+      return SHELL_SOURCE_FD_PREFIX_NONE;
     SHELL_SOURCE_WORD_SCAN(after - start);
-    if (number != SHELL_SOURCE_IO_NUMBER_VALID)
+    if (shell_source_work_exhausted() || number != SHELL_SOURCE_IO_NUMBER_VALID)
       return SHELL_SOURCE_FD_PREFIX_NONE;
   }
   size_t next = shell_source_skip_escaped_line_endings(input, end, after);
+  if (shell_source_work_exhausted())
+    return SHELL_SOURCE_FD_PREFIX_NONE;
   SHELL_SOURCE_WORD_SCAN(next - after);
+  if (shell_source_work_exhausted())
+    return SHELL_SOURCE_FD_PREFIX_NONE;
   after = next;
   if (after == end) {
     *diagnostic = start;
@@ -7498,6 +7512,8 @@ static SHELL_NONNULL(1) inline size_t
   while (close - start >= 2 && input[close - 2] == '\\' &&
          input[close - 1] == '\n') {
     SHELL_SOURCE_WORD_SCAN(2);
+    if (shell_source_work_exhausted())
+      return word_end;
     close -= 2;
   }
   if (close == start || input[close - 1] != '}')
@@ -7571,13 +7587,16 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_fd_move_prefix(
     const char *input, size_t length, size_t *prefix_length) {
   length =
       shell_source_skip_escaped_line_endings_backward(input, length, length);
-  if (length < 2 || input[length - 1] != '-')
+  if (shell_source_work_exhausted() || length < 2 || input[length - 1] != '-')
     return false;
   size_t prefix = length - 1, escapes = 0;
-  for (size_t i = prefix; i != 0 && input[i - 1] == '\\'; i--)
+  size_t probe = shell_source_work_probe_limit(prefix);
+  while (escapes < probe && input[prefix - escapes - 1] == '\\')
     escapes++;
   if (escapes)
     SHELL_SOURCE_PREFIX_SCAN(escapes);
+  if (shell_source_work_exhausted())
+    return false;
   if (escapes & 1u)
     prefix--;
   if (prefix == 0)
@@ -7608,6 +7627,8 @@ static inline bool shell_source_parse_named_fd_parameter(const char *input,
   while (end >= 2 && end - 2 >= start && input[end - 2] == '\\' &&
          input[end - 1] == '\n') {
     SHELL_SOURCE_PREFIX_SCAN(2);
+    if (shell_source_work_exhausted())
+      return false;
     end -= 2;
   }
   if (start >= end)
@@ -7624,6 +7645,8 @@ static inline bool shell_source_parse_named_fd_parameter(const char *input,
     while (end >= 2 && end - 2 >= start && input[end - 2] == '\\' &&
            input[end - 1] == '\n') {
       SHELL_SOURCE_PREFIX_SCAN(2);
+      if (shell_source_work_exhausted())
+        return false;
       end -= 2;
     }
   }
@@ -8183,12 +8206,9 @@ static SHELL_NONNULL(
                                                                         *input,
                                                                     size_t
                                                                         length) {
-  const char *dollar = memchr(input, '$', length);
-  /* The negative prefilter is itself a source traversal. */
-  SHELL_SOURCE_WORD_SCAN(dollar ? (size_t)(dollar - input) + 1 : length);
-  return dollar && !shell_source_work_exhausted()
-             ? shell_source_parameter_glob_walk(input, length, 0, false)
-             : 0;
+  /* The negative prefilter is itself a bounded source traversal. */
+  const char *dollar = shell_source_find_byte(input, '$', length);
+  return dollar ? shell_source_parameter_glob_walk(input, length, 0, false) : 0;
 }
 
 static SHELL_NONNULL(1) inline bool shell_source_word_has_parameter_value_glob(

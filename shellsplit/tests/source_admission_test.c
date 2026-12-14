@@ -4257,6 +4257,223 @@ static void source_tokenizer_work_cutoffs(void) {
   free(source);
 }
 
+/* Shared low-level probes must obey a remaining work limit even when their
+ * callers have already admitted the full, potentially much larger source.
+ * Measure each probe directly so an early refusal in some other tokenizer
+ * path cannot hide an unbounded traversal. */
+static void source_bulk_lexical_probe_cutoffs(void) {
+  static const struct {
+    const char *prefix, *suffix;
+    bool continuations;
+    char byte;
+  } cases[] = {
+      {"", "", false, 'x'},      /* absent byte */
+      {"", ">x", false, '9'},    /* IO number overflow */
+      {"", "", false, 'x'},      /* physical line without LF */
+      {"", "x", false, ' '},     /* blank/continuation trivia */
+      {"", "x", false, ' '},     /* inline gap */
+      {"", "x", true, 0},        /* forward continuation run */
+      {"\\", "\n", false, '\\'}, /* reverse escape parity */
+      {"{", "}>x", false, 'x'},  /* named redirector */
+      {"{x[0]}", ">x", true, 0}, /* trailing array redirector trivia */
+      {"", "-", false, '\\'},    /* descriptor move escape parity */
+      {"$x", "", true, 0},       /* unquoted descriptor parameter */
+      {"\"$x", "\"", true, 0},   /* quoted descriptor parameter */
+      {"", "", false, 'x'},      /* negative parameter glob prefilter */
+  };
+  const size_t body_length = 65536;
+  char *source = malloc(body_length + 32);
+  CHECK(source);
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    size_t prefix = strlen(cases[i].prefix);
+    size_t suffix = strlen(cases[i].suffix);
+    size_t length = prefix + body_length + suffix;
+    memcpy(source, cases[i].prefix, prefix);
+    if (cases[i].continuations) {
+      for (size_t j = 0; j < body_length; j += 2) {
+        source[prefix + j] = '\\';
+        source[prefix + j + 1] = '\n';
+      }
+    } else
+      memset(source + prefix, cases[i].byte, body_length);
+    memcpy(source + prefix + body_length, cases[i].suffix, suffix);
+    static const size_t budgets[] = {0, 1, 63, 64, 65, SIZE_MAX};
+    for (size_t j = 0; j < sizeof(budgets) / sizeof(*budgets); ++j) {
+      size_t budget = budgets[j], after = 0, name_end = 0;
+      uint32_t descriptor = 0;
+      bool limited = budget != SIZE_MAX;
+      shell_source_work_begin(length);
+      if (limited)
+        shell_source_work_limit(budget);
+      shellsplit_test_source_scan_reset();
+      switch (i) {
+      case 0:
+        CHECK(!shell_source_find_byte(source, '$', length));
+        break;
+      case 1:
+        CHECK(shell_source_parse_io_number(source, 0, length, &after,
+                                           &descriptor) ==
+              (limited ? SHELL_SOURCE_IO_NUMBER_NONE
+                       : SHELL_SOURCE_IO_NUMBER_OVERFLOW));
+        CHECK(after == (limited ? 0 : body_length));
+        break;
+      case 2:
+        CHECK(shell_source_line_end(source, length, 0) == length);
+        break;
+      case 3:
+        CHECK(shell_source_skip_blank_continuations(source, length, 0) ==
+              (limited ? length : body_length));
+        break;
+      case 4:
+        CHECK(shell_source_skip_inline_continuations(source, length, 0) ==
+              (limited ? length : body_length));
+        break;
+      case 5:
+        CHECK(shell_source_skip_escaped_line_endings(source, length, 0) ==
+              (limited ? length : body_length));
+        break;
+      case 6:
+        CHECK(shell_source_skip_escaped_line_endings_backward(
+                  source, length, length) == (limited ? length : length - 2));
+        break;
+      case 7:
+        CHECK(shell_source_probe_named_fd_at_word_start(source, 0, length,
+                                                        &after) ==
+              (limited ? SHELL_SOURCE_FD_PREFIX_NONE
+                       : SHELL_SOURCE_FD_PREFIX_CLOSED));
+        CHECK(after == (limited ? 0 : length - 2));
+        break;
+      case 8:
+        CHECK(shell_source_array_fd_subscript_open(
+                  source, length, 0, length - 2) == (limited ? length - 2 : 2));
+        break;
+      case 9:
+        CHECK(shell_source_fd_move_prefix(source, length, &after) == !limited);
+        CHECK(after == (limited ? 0 : length - 1));
+        break;
+      case 10:
+      case 11:
+        CHECK(shell_source_parse_named_fd_parameter(source, 0, length, &after,
+                                                    &name_end) == !limited);
+        if (!limited) {
+          CHECK(after == prefix - 1 && name_end == prefix);
+        }
+        break;
+      case 12:
+        CHECK(!shell_source_word_parameter_value_glob_kinds(source, length));
+        break;
+      }
+      CHECK(shell_source_work_exhausted() == limited);
+      if (limited) {
+        /* Two-byte continuations are indivisible and may charge one extra
+         * byte at the failed step. No scan may charge the remaining suffix. */
+        CHECK(shellsplit_test_source_scan_work() <= budget + 2);
+        shellsplit_test_source_scan_reset();
+        CHECK(!shell_source_find_byte(source, 'x', length));
+        CHECK(!shellsplit_test_source_scan_work());
+      }
+      shell_source_work_end();
+    }
+  }
+  /* An affordable early match must not be refused because the suffix is
+   * large, nor may a failed probe consume the unused suffix's allowance. */
+  memset(source, 'x', body_length);
+  source[3] = '$';
+  source[7] = '\n';
+  shell_source_work_begin(body_length);
+  shell_source_work_limit(12);
+  shellsplit_test_source_scan_reset();
+  CHECK(shell_source_find_byte(source, '$', body_length) == source + 3);
+  CHECK(shell_source_line_end(source, body_length, 0) == 7);
+  CHECK(!shell_source_work_exhausted());
+  CHECK(shellsplit_test_source_scan_work() == 12);
+  CHECK(!shell_source_find_byte(source, 'x', body_length));
+  CHECK(shell_source_work_exhausted());
+  CHECK(shellsplit_test_source_scan_work() == 13);
+  shell_source_work_end();
+
+  /* A stopped continuation scan must not prove that the entire gap was
+   * erased, that a reserved word ended, or that a draft opener is pending. */
+  for (size_t j = 0; j < body_length; j += 2) {
+    source[2 + j] = '\\';
+    source[3 + j] = '\n';
+  }
+  source[body_length + 2] = 'x';
+  size_t length = body_length + 3;
+  for (unsigned kind = 0; kind < 4; ++kind) {
+    static const char *const prefixes[] = {"if", " {", " <", "11"};
+    memcpy(source, prefixes[kind], 2);
+    size_t after = 0;
+    shell_source_work_begin(length);
+    shell_source_work_limit(64);
+    shellsplit_test_source_scan_reset();
+    if (kind == 0) {
+      CHECK(!shell_source_match_plain_word(source, length, 0, "if", 2, &after));
+      CHECK(!after);
+    } else if (kind == 1) {
+      CHECK(!shell_source_brace_word_ends(source, length, 1));
+    } else if (kind == 2) {
+      CHECK(!shell_source_pending_process_opener(source, length, 1));
+    } else {
+      /* A failed descriptor probe cannot publish a pending draft prefix. */
+      CHECK(shell_source_pending_fd_prefix(source, 0, length, &after) ==
+            SHELL_SOURCE_FD_PREFIX_NONE);
+    }
+    CHECK(shell_source_work_exhausted());
+    CHECK(shellsplit_test_source_scan_work() <= 66);
+    shell_source_work_end();
+  }
+  free(source);
+}
+
+/* Exercise distinct callers of the bounded probes, including a parameter
+ * operand embedded in a word rather than a leading parameter token. */
+static void source_tokenizer_bulk_probe_cutoffs(void) {
+  static const struct {
+    const char *prefix, *suffix;
+    char byte;
+  } cases[] = {{"a${x:-", "}", 'x'},
+               {"", ">x", '9'},
+               {"{", "}>x", 'x'},
+               {"${x:-", "}", 0},
+               {"a$", "", 0}};
+  const size_t body_length = 65536, budget = 64;
+  char *source = malloc(body_length + 32);
+  CHECK(source);
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    size_t prefix = strlen(cases[i].prefix), suffix = strlen(cases[i].suffix);
+    size_t length = prefix + body_length + suffix;
+    memcpy(source, cases[i].prefix, prefix);
+    if (cases[i].byte)
+      memset(source + prefix, cases[i].byte, body_length);
+    else
+      for (size_t j = 0; j < body_length; j += 2) {
+        source[prefix + j] = '\\';
+        source[prefix + j + 1] = '\n';
+      }
+    memcpy(source + prefix + body_length, cases[i].suffix, suffix);
+    for (unsigned structured = 0; structured <= 1; ++structured) {
+      shell_tokenizer_state_t state;
+      shell_token_t token;
+      CHECK(shell_tokenizer_init(&state, source, length, NULL));
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+      shell_source_operation_note_admitted(source, length);
+      shell_source_work_limit(budget);
+      shellsplit_test_source_scan_reset();
+      CHECK(!(structured ? shell_tokenizer_next(&state, &token)
+                         : shell_tokenizer_next_unstructured(&state, &token)));
+      CHECK(shell_source_resource_error() == SHELL_ETRUNC);
+      CHECK(state.heredoc_error && state.position == length);
+      CHECK(token.type == SHELL_TOKEN_END && !token.start && !token.length);
+      CHECK(shellsplit_test_source_scan_work() <= 2 * budget);
+      shell_source_operation_end();
+      CHECK(!shell_source_operation_active());
+    }
+  }
+  free(source);
+}
+
 static size_t case_matching_work(size_t length, size_t alternatives) {
   char source[8192];
   char *cursor = source;
@@ -11126,6 +11343,8 @@ static int run_source(int argc, char **argv) {
 #endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   source_tokenizer_work_cutoffs();
+  source_bulk_lexical_probe_cutoffs();
+  source_tokenizer_bulk_probe_cutoffs();
   size_t case_work = case_matching_work(512, 64);
   CHECK(case_work && case_matching_work(2048, 256) < 6 * case_work);
   size_t mixed_work = mixed_case_join_work(6);

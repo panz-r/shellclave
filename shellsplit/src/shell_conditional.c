@@ -83,7 +83,11 @@ static SHELL_NONNULL(1, 4, 5) conditional_token_t
   const bool closer = *expected == ']';
   for (; *expected; ++expected) {
     size_t next = shell_source_skip_escaped_line_endings(s, n, p);
+    if (shell_source_work_exhausted())
+      return CONDITIONAL_TOKEN_NONE;
     SHELL_SOURCE_WORD_SCAN(next - p + 1);
+    if (shell_source_work_exhausted())
+      return CONDITIONAL_TOKEN_NONE;
     p = next;
     if (p == n || (p + 1 == n && s[p] == '\\'))
       return CONDITIONAL_TOKEN_PREFIX;
@@ -91,12 +95,17 @@ static SHELL_NONNULL(1, 4, 5) conditional_token_t
       return CONDITIONAL_TOKEN_NONE;
   }
   size_t next = shell_source_skip_escaped_line_endings(s, n, p);
+  if (shell_source_work_exhausted())
+    return CONDITIONAL_TOKEN_NONE;
   SHELL_SOURCE_WORD_SCAN(next - p + 1);
+  if (shell_source_work_exhausted())
+    return CONDITIONAL_TOKEN_NONE;
   if (next + 1 == n && s[next] == '\\')
     return CONDITIONAL_TOKEN_PREFIX;
   /* A conditional closer is a reserved word, not punctuation. Adjacent
    * process substitutions continue its word, just as for other keywords. */
-  if (closer && shell_source_process_substitution_open(s, n, next, NULL))
+  if ((closer && shell_source_process_substitution_open(s, n, next, NULL)) ||
+      shell_source_work_exhausted())
     return CONDITIONAL_TOKEN_NONE;
   if (next == n || shell_source_space((unsigned char)s[next]) ||
       strchr(";|&()<>", s[next])) {
@@ -350,7 +359,11 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
         operator_end = p + 1;
         size_t next =
             shell_source_skip_escaped_line_endings(s, n, operator_end);
+        if (shell_source_work_exhausted())
+          return r;
         SHELL_SOURCE_WORD_SCAN(next - p + (next < n));
+        if (shell_source_work_exhausted())
+          return r;
         if (next < n && s[next] == '(') {
           r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
           return r;
