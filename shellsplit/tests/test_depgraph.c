@@ -21544,6 +21544,81 @@ TEST(entry_binding_lazy_inert_work) {
   pass_count++;
 }
 
+TEST(dynamic_iteration_list_workspace) {
+  size_t workspace_bytes;
+  ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
+  size_t alignment = shell_dep_workspace_alignment();
+  workspace_bytes += 4096;
+  workspace_bytes = (workspace_bytes + alignment - 1) / alignment * alignment;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.workspace = aligned_alloc(alignment, workspace_bytes);
+  limits.workspace_size = workspace_bytes;
+  ASSERT(limits.workspace != NULL);
+  const char source[] = "for x in a b c d e f g h; do for y in \"p/$x\"; do "
+                        "cat \"$y\"; done; done";
+  shell_dep_graph_t graph;
+  ASSERT(raw_dep_graph_parse(source, sizeof(source) - 1, "/tmp", &limits,
+                             &graph) == SHELL_DEP_OK);
+  ASSERT(graph.node_count == 19 && graph.scalar_assignment_count == 16);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  for (char c = 'a'; c <= 'h'; ++c) {
+    char path[] = {'p', '/', c, '\0'};
+    ASSERT(find_resolved_file_value(&graph, path) >= 0);
+  }
+  free(limits.workspace);
+  pass_count++;
+}
+
+TEST(dynamic_iteration_list_reuses_lexical_plan) {
+  const char source[] = "for x in a b c d; do for y in \"p/$x\" p/static; do "
+                        "cat \"$y\"; done; done";
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_LOOP_LIST_WORD_PREPARATION) == 2);
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_LOOP_LIST_BINDING) == 8);
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_LOOP_LIST_LITERAL) == 1);
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_LOOP_ARGV_FRAMING) == 9);
+#endif
+  ASSERT(graph.scalar_assignment_count == 12);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  const char *literal = NULL;
+  for (uint32_t i = 0; i < 4; ++i) {
+    const shell_dep_scalar_assignment_t *outer =
+        &graph.scalar_assignments[3 * i];
+    const shell_dep_scalar_assignment_t *dynamic = outer + 1;
+    const shell_dep_scalar_assignment_t *fixed = outer + 2;
+    ASSERT_STRN_EQ(outer->name, outer->name_len, "x");
+    ASSERT_STRN_EQ(dynamic->name, dynamic->name_len, "y");
+    ASSERT_STRN_EQ(fixed->name, fixed->name_len, "y");
+    ASSERT(dynamic->value_len == 3 && dynamic->value[0] == 'p' &&
+           dynamic->value[1] == '/' && dynamic->value[2] == 'a' + (char)i);
+    ASSERT_STRN_EQ(fixed->value, fixed->value_len, "p/static");
+    if (literal)
+      ASSERT(fixed->value == literal);
+    literal = fixed->value;
+  }
+  /* Resolution remains occurrence-local, including when the loop's target
+   * also appears in a later list word. All list words use the pre-loop state.
+   */
+  ASSERT(parse("for x in a b; do for x in \"p/$x\" \"q/$x\"; do cat \"$x\"; "
+               "done; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_resolved_file_value(&graph, "p/a") >= 0 &&
+         find_resolved_file_value(&graph, "q/a") >= 0 &&
+         find_resolved_file_value(&graph, "p/b") >= 0 &&
+         find_resolved_file_value(&graph, "q/b") >= 0);
+  pass_count++;
+}
+
 TEST(validation_avoids_unused_inert_scans) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -22869,6 +22944,8 @@ int main(int argc, char **argv) {
   RUN(loop_predicate_read_publication_scaling);
   RUN(entry_binding_lazy_argv);
   RUN(entry_binding_lazy_inert_work);
+  RUN(dynamic_iteration_list_workspace);
+  RUN(dynamic_iteration_list_reuses_lexical_plan);
   RUN(validation_avoids_unused_inert_scans);
   RUN(case_selector_early_inert_rejection_work);
   RUN(subgraph_snapshot_copy_work);
