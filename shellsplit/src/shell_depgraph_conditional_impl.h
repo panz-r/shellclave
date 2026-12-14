@@ -110,7 +110,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
                                       (uint32_t)primary->operand_lengths[i]};
       bool reached =
           dep_condition_qualified(ctx, operation->active, primary->operands[i]);
-      if (reached && primary->predicate != SHELL_CONDITIONAL_VARIABLE_SET) {
+      if (reached && !shell_conditional_name_query(primary->predicate)) {
         shell_dep_error_t error = dep_resolve_word(
             ctx->graph, ctx->context, &operand->source, ctx->cwd, ctx->owner,
             shell_conditional_numeric(primary->predicate)
@@ -218,15 +218,16 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
   shell_test_set_condition_result(ctx->program, operation->index, known, truth);
   if (shell_source_scratch_exhausted())
     return SHELL_DEP_ETRUNC;
-  if (primary->predicate == SHELL_CONDITIONAL_VARIABLE_SET && qualified) {
+  if (shell_conditional_name_query(primary->predicate) && qualified) {
     const shell_test_value_t *name = &ctx->program->words[operation->index];
     if (name->known && shell_word_scalar_name(name->value, name->value_length))
       dep_condition_reference(name->value, name->value_length, ctx);
     if (ctx->graph->status & SHELL_DEP_STATUS_TRUNCATED)
       return SHELL_DEP_ETRUNC;
-    return dep_test_body_status_at(ctx->graph, ctx->streams, ctx->context,
-                                   ctx->owner, operation->index, true,
-                                   &result->status);
+    if (primary->predicate == SHELL_CONDITIONAL_VARIABLE_SET)
+      return dep_test_body_status_at(ctx->graph, ctx->streams, ctx->context,
+                                     ctx->owner, operation->index, true,
+                                     &result->status);
   }
   result->status = known ? truth ? DEP_STATUS_MAY_SUCCEED : DEP_STATUS_MAY_FAIL
                          : DEP_STATUS_EITHER;

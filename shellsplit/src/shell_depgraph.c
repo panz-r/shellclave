@@ -37669,8 +37669,9 @@ static SHELL_NONNULL(1, 2) bool dep_reparse_retained_conditional(
 }
 
 /* A literal primary with unknown filesystem, variable-presence, terminal
- * state or collation still has a Boolean outcome. Unknown arithmetic or an
- * active word expansion can instead fail before the right subtree is reached.
+ * state, nameref attribute or collation still has a Boolean outcome. Unknown
+ * arithmetic or an active word expansion can instead fail before the right
+ * subtree is reached.
  * Only the former may justify a proof from a decisive right operand. */
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_compound_literal_primary(
     const shell_dep_cmd_t *cmd, const shell_condition_node_t *node, bool *truth,
@@ -37696,7 +37697,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_compound_literal_primary(
            primary.predicate == SHELL_CONDITIONAL_TERMINAL ||
            primary.predicate == SHELL_CONDITIONAL_OPTION_SET ||
            shell_conditional_order(primary.predicate) ||
-           primary.predicate == SHELL_CONDITIONAL_VARIABLE_SET;
+           shell_conditional_name_query(primary.predicate);
   return known;
 }
 
@@ -37806,7 +37807,7 @@ static SHELL_NONNULL(1, 3) bool dep_compound_coverage_valid(
   for (unsigned i = 0; i < condition->count; ++i) {
     const shell_condition_node_t *node = &condition->nodes[i];
     if (!reachable[i] || node->operation != SHELL_CONDITION_PRIMARY ||
-        node->primary.predicate == SHELL_CONDITIONAL_VARIABLE_SET)
+        shell_conditional_name_query(node->primary.predicate))
       continue;
     const shell_conditional_primary_t *primary = &node->primary;
     for (unsigned side = 0; side < primary->operand_count; ++side) {
@@ -37869,12 +37870,12 @@ static SHELL_NONNULL(1, 2) bool dep_compound_truth_valid(
                                                     : SHELL_CONDITIONAL_FALSE);
 }
 
-/* A conditional -v operand is a static identifier, not an expansion.
+/* A conditional -v or -R operand is a static identifier, not an expansion.
  * Decode the name as shell_test_compile_conditional does. */
 static bool
-dep_visit_conditional_presence(const char *word, size_t length,
-                               shell_test_presence_observer_t observer,
-                               void *context) {
+dep_visit_conditional_name_query(const char *word, size_t length,
+                                 shell_test_presence_observer_t observer,
+                                 void *context) {
   shell_test_value_t value;
   if (!shell_test_prepare_value(word, length, &value))
     return false;
@@ -37904,7 +37905,7 @@ static bool dep_visit_compound_reads(const shell_dep_cmd_t *cmd,
       continue;
     const shell_conditional_primary_t *primary = &node->primary;
     bool numeric = shell_conditional_numeric(primary->predicate);
-    bool presence = primary->predicate == SHELL_CONDITIONAL_VARIABLE_SET;
+    bool name_query = shell_conditional_name_query(primary->predicate);
     for (unsigned side = 0; side < primary->operand_count; ++side) {
       if (primary->operands[side] < 3 ||
           primary->operands[side] - 3 > cmd->conditional_expression_length ||
@@ -37917,11 +37918,10 @@ static bool dep_visit_compound_reads(const shell_dep_cmd_t *cmd,
           cmd->conditional_expression + (primary->operands[side] - 3);
       size_t length = primary->operand_lengths[side];
       shell_source_operation_begin(word, length);
-      proved &=
-          presence
-              ? dep_visit_conditional_presence(word, length, observer, context)
-              : shell_conditional_visit_parameters(word, length, observer,
-                                                   context);
+      proved &= name_query ? dep_visit_conditional_name_query(word, length,
+                                                              observer, context)
+                           : shell_conditional_visit_parameters(
+                                 word, length, observer, context);
       if (numeric) {
         shell_arithmetic_scalar_result_t facts =
             shell_conditional_arithmetic_operand(word, length, NULL, 0, false,
@@ -40149,11 +40149,11 @@ static bool dep_compound_reads_complete(const shell_dep_cmd_t *cmd) {
     if (node->operation != SHELL_CONDITION_PRIMARY)
       continue;
     const shell_conditional_primary_t *p = &node->primary;
-    /* Restrict completeness to distinct ordinary scalar presence queries.
+    /* Restrict completeness to distinct ordinary scalar name queries.
      * Repeated names can correlate outcomes and prune later operands; the
      * bounded literal reachability walk deliberately ignores correlations. */
-    if (p->predicate != SHELL_CONDITIONAL_VARIABLE_SET ||
-        p->operand_count != 1 || p->operands[0] < 3 ||
+    if (!shell_conditional_name_query(p->predicate) || p->operand_count != 1 ||
+        p->operands[0] < 3 ||
         p->operands[0] - 3 > cmd->conditional_expression_length ||
         p->operand_lengths[0] >
             cmd->conditional_expression_length - (p->operands[0] - 3))
@@ -40224,14 +40224,14 @@ static bool dep_compound_first_reads(const shell_dep_cmd_t *cmd,
     n = condition.nodes[n].left;
   const shell_conditional_primary_t *p = &condition.nodes[n].primary;
   bool numeric = shell_conditional_numeric(p->predicate);
-  bool presence = p->predicate == SHELL_CONDITIONAL_VARIABLE_SET;
+  bool name_query = shell_conditional_name_query(p->predicate);
   for (unsigned side = 0; side < p->operand_count; ++side) {
     size_t offset = p->operands[side], length = p->operand_lengths[side];
     if (offset < 3 || offset - 3 > cmd->conditional_expression_length ||
         length > cmd->conditional_expression_length - (offset - 3))
       return false;
     const char *word = cmd->conditional_expression + offset - 3;
-    if (presence) {
+    if (name_query) {
       if (!dep_logical_env_name_valid(word, length) ||
           !dep_loop_scalar_name_allowed(word, length))
         return false;
@@ -40307,10 +40307,10 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
                    cmd->conditional_operand_count > 0;
     bool compound = !group && cmd->kind == SHELL_COMMAND_CONDITIONAL &&
                     !cmd->conditional_operand_count;
-    bool conditional_presence =
+    bool conditional_name_query =
         !group && cmd->kind == SHELL_COMMAND_CONDITIONAL &&
         cmd->conditional_operand_count == 1 &&
-        cmd->conditional_predicate == SHELL_CONDITIONAL_VARIABLE_SET;
+        shell_conditional_name_query(cmd->conditional_predicate);
     bool simple = !group && cmd->kind == SHELL_COMMAND_SIMPLE &&
                   !(graph->status & SHELL_DEP_STATUS_TRUNCATED) &&
                   cmd->effective_command_known &&
@@ -40401,8 +40401,8 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
                                                  dep_match_parameter_read,
                                                  &replay);
         proved = facts.result.supported && !facts.unresolved;
-      } else if (conditional_presence) {
-        proved = dep_visit_conditional_presence(
+      } else if (conditional_name_query) {
+        proved = dep_visit_conditional_name_query(
             word, length, dep_match_parameter_read, &replay);
       } else {
         proved = shell_conditional_visit_parameters(
@@ -43017,8 +43017,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           ((n->cmd.conditional_arithmetic_unresolved &&
             shell_conditional_numeric(n->cmd.conditional_predicate) &&
             n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN) ||
-           (n->cmd.conditional_predicate == SHELL_CONDITIONAL_VARIABLE_SET &&
-            n->cmd.conditional_unresolved))) {
+           (shell_conditional_name_query(n->cmd.conditional_predicate) &&
+            n->cmd.conditional_unresolved) ||
+           (n->cmd.conditional_predicate ==
+                SHELL_CONDITIONAL_VARIABLE_NAMEREF &&
+            n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN))) {
         dep_validation_error(
             &r, "CMD node %u: inconsistent conditional coverage", i);
       }

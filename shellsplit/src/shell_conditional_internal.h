@@ -83,6 +83,14 @@ shell_conditional_order(shell_conditional_predicate_t predicate) {
          predicate == SHELL_CONDITIONAL_STRING_GREATER;
 }
 
+/* Both queries take a decoded static scalar name, not a value expansion.
+ * Only -v participates in the scalar-presence transfer model. */
+static inline bool
+shell_conditional_name_query(shell_conditional_predicate_t predicate) {
+  return predicate == SHELL_CONDITIONAL_VARIABLE_SET ||
+         predicate == SHELL_CONDITIONAL_VARIABLE_NAMEREF;
+}
+
 /* Zero denotes an invalid/no predicate. Arity is a semantic property, not an
  * ordering relationship between public enum values. */
 static inline unsigned
@@ -91,6 +99,7 @@ shell_conditional_arity(shell_conditional_predicate_t predicate) {
   case SHELL_CONDITIONAL_STRING_NONEMPTY:
   case SHELL_CONDITIONAL_STRING_EMPTY:
   case SHELL_CONDITIONAL_VARIABLE_SET:
+  case SHELL_CONDITIONAL_VARIABLE_NAMEREF:
   case SHELL_CONDITIONAL_TERMINAL:
   case SHELL_CONDITIONAL_OPTION_SET:
 #define FILE_ARITY(kind, name, ordinal, spelling, alias)                       \

@@ -137,6 +137,45 @@ class ConditionalCommands(unittest.TestCase):
                 self.assertTrue(self.bash_result(source, syntax=True).stderr)
                 self.assertEqual(self.probe_result(source, "--status"), 2)
 
+    def test_nameref_predicate(self):
+        # Qualify the attribute test independently from the analyzer's shell
+        # state. Setup snippets are reference-only; admitting the test does
+        # not admit nameref creation or indirection in submitted source.
+        for operand in ("ref", "'re'f", '"ref"', "re\\\nf", "$'ref\\0tail'"):
+            for negate in ("", "! "):
+                source = f"[[ {negate}-R {operand} ]]"
+                with self.subTest(source=source):
+                    self.assertEqual(self.probe_result(source, "--status"), 0)
+                    self.assertEqual(self.probe_result(source), 0)
+                    for setup, attribute in (("unset ref target", False),
+                                             ("ref=target", False),
+                                             ("unset target; declare -n ref=target", True),
+                                             ("target=; declare -n ref=target", True)):
+                        reference = self.bash_result(setup + "; " + source)
+                        self.assertFalse(reference.stderr)
+                        self.assertEqual(reference.returncode == 0,
+                                         attribute != bool(negate))
+        for source, expected in (("[[ -R ref || x ]]", 2),
+                                 ("[[ -R ref && '' ]]", 1),
+                                 ("[[ ! ( -R ref && -R other ) ]]", 0),
+                                 ("[[ -R ref && ! -v ref ]]", 0)):
+            self.assertEqual(self.probe_result(source, "--status"), 0)
+            self.assertEqual(self.probe_result(source), expected)
+            for setup in ("ref=target", "unset target; declare -n ref=target"):
+                reference = self.bash_result(setup + "; " + source)
+                self.assertIn(reference.returncode, (0, 1))
+                self.assertFalse(reference.stderr)
+                if expected:
+                    self.assertEqual(reference.returncode == 0, expected == 2)
+        for operand in ('"$name"', "'a[0]'", "$(printf ref)", "1", "''"):
+            source = f"[[ -R {operand} ]]"
+            self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+            self.assertEqual(self.probe_result(source, "--status"), 4)
+        for source in ("[[ -R ]] ", "[[ -R ref -R other ]]", "[[ -R $(|) ]]",
+                       "[[ -R ref && ]] "):
+            self.assertTrue(self.bash_result(source, syntax=True).stderr)
+            self.assertEqual(self.probe_result(source, "--status"), 2)
+
     def test_numeric_tilde_expansion(self):
         for word in ("~+0", "~-0", "~+0/$((1))"):
             source = f"[[ {word} -eq -1 ]]"
@@ -885,7 +924,7 @@ class ConditionalCommands(unittest.TestCase):
                 completed = prefix + "(printf x) == x ]]" if "!" not in prefix else prefix + "(printf x) ]]"
                 self.assertEqual(self.bash_result(completed, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(completed, "--status"), 0)
-        for source in ("[[ x == ? ]]", "[[ x =~ y ]]", "[[ -R name ]]"):
+        for source in ("[[ x == ? ]]", "[[ x =~ y ]]", "[[ -R $name ]]"):
             with self.subTest(source=source):
                 self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(source, "--status"), 4)
@@ -939,7 +978,7 @@ class ConditionalCommands(unittest.TestCase):
                 with self.subTest(source=wrapped):
                     self.assertTrue(self.bash_result(wrapped, syntax=True).stderr)
                     self.assertEqual(self.probe_result(wrapped, "--status"), 2)
-        for source in ("[[ x =~ y ]]", "[[ -R name ]]"):
+        for source in ("[[ x =~ y ]]", "[[ -R $name ]]"):
             with self.subTest(unsupported=source):
                 reference = self.bash_result(source, syntax=True)
                 self.assertEqual(reference.returncode, 0)

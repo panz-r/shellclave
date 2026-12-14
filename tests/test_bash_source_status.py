@@ -486,12 +486,13 @@ class SourceStatusContract(unittest.TestCase):
                     timeout=10)
                 self.assertTrue(reference.stderr)
                 self.assertEqual(self.classify(source), 2)
-        for source in (b"[[ x =~ y ]]", b"[[ -R name ]]"):
+        for source in (b"[[ x =~ y ]]", b"[[ -R $name ]]"):
             with self.subTest(unsupported=source):
                 self.assertEqual(self.syntax(source), 0)
                 self.assertEqual(self.classify(source), 4)
         for source in (b"[[ x < y ]]", b"[[ x > y ]]", b"[[ x<y ]]",
-                       b"[[ -o nounset ]]", b"[[ -o $(printf nounset) ]]"):
+                       b"[[ -o nounset ]]", b"[[ -o $(printf nounset) ]]",
+                       b"[[ -R name ]]", b"[[ ! -R 'na'me ]]"):
             with self.subTest(supported=source):
                 self.assertEqual(self.syntax(source), 0)
                 self.assertEqual(self.classify(source), 0)
