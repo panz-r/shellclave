@@ -22727,6 +22727,8 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
         return SHELL_DEP_OK;
       }
     }
+    if (shell_source_work_exhausted())
+      return SHELL_DEP_ETRUNC;
     DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOOP_ARGUMENT_PREPARATION);
   }
   shell_word_fragment_scan_t scan = {0};
@@ -29325,8 +29327,9 @@ static SHELL_NONNULL(1) shell_dep_error_t
   for (size_t i = 0; i < count; ++i) {
     const shell_dep_entry_scalar_t *fact = &entry[i];
     values[i] = (shell_dep_for_binding_t){0};
-    if (!shell_source_work_charge(fact->name_len))
-      return SHELL_DEP_ETRUNC;
+    /* Names were admitted at the entry boundary. Installing their borrowed
+     * spans does not inspect their bytes; the index comparisons below have
+     * their own accounting. */
     if (fact->kind == SHELL_DEP_SCALAR_EXACT && fact->value) {
       /* Entry bytes are immutable for the graph lifetime. Planning needs
        * only the scalar span; canonical argv framing is lazy and cached
