@@ -12567,14 +12567,20 @@ bool entry_aware_partition_discovery(arena &workspace) {
     if (!check_partition(source, f))
       return fail("round 14 entry-aware comparison partition", source);
   }
+  const std::string rebound =
+      "for y in b; do " + guard(positives[0].condition) + "; done";
+  if (parse(rebound, &y_a) != SHELL_DEP_OK || count != 5 ||
+      !path(cases[0].graph, "absent") || !path(cases[1].graph, "no") ||
+      !path(cases[2].graph, "no") || !path(cases[3].graph, "yes") ||
+      !path(cases[4].graph, "no"))
+    return fail("rebound comparison with an absent branch", rebound);
   // The actual current binding, not the discovery-time entry fact, controls
-  // the reached graph. A rebound value with an omitted hint must fail closed.
+  // the reached graph. Unresolved or failing comparisons must fail closed.
   for (const auto &f :
        std::vector<std::pair<std::string, const shell_dep_entry_scalar_t *>>{
            {guard(R"SAIR(test "${x-}" = "$y")SAIR"), &y_present},
            {guard(R"SAIR(test "${x-}" = "${y:?required}")SAIR"), &y_absent},
            {guard(R"SAIR(test "${x-}" = "${#y}")SAIR"), &y_utf8},
-           {"for y in b; do " + guard(positives[0].condition) + "; done", &y_a},
            {guard(R"SAIR(test "${x-}" = "$((1/0))")SAIR"), nullptr},
            {guard(R"SAIR(test "${x-}" = "$((z+1))")SAIR"), nullptr}}) {
     if (parse(f.first, f.second) == SHELL_DEP_OK || count || !empty())
@@ -12848,15 +12854,17 @@ bool resolved_repetitions_and_character_patterns(arena &workspace) {
     return fail("round 15 mixed repeated identities", source);
   if (parse(source, &present, 1) == SHELL_DEP_OK || !cleared(graph))
     return fail("round 15 possible error expansion", source);
+  source = "for y in a; do " + guard(R"SAIR(test "${x-}$y${x-}" = aaa)SAIR") +
+           "; done";
+  if (partition(source, &yp) != SHELL_DEP_OK || count != 4 ||
+      !path(cases[2].graph, "yes") || !path(cases[3].graph, "no"))
+    return fail("rebound repeated operand", source);
   for (const auto &f :
        std::vector<std::pair<std::string, const shell_dep_entry_scalar_t *>>{
            {guard(R"SAIR(test "${x-}$y${x-}" = apa)SAIR"), nullptr},
            {guard(R"SAIR(test "${x-}$((1/0))${x-}" = a2a)SAIR"), nullptr},
            {guard(R"SAIR(test "${x-}"$'\u00e9'"${x-}" = aéa)SAIR"), nullptr},
-           {guard(R"SAIR(test "${x-}${x-}$y" = "${x-}${y}${x-}")SAIR"), &ya},
-           {"for y in a; do " + guard(R"SAIR(test "${x-}$y${x-}" = aaa)SAIR") +
-                "; done",
-            &yp}}) {
+           {guard(R"SAIR(test "${x-}${x-}$y" = "${x-}${y}${x-}")SAIR"), &ya}}) {
     if (partition(f.first, f.second) == SHELL_DEP_OK || count)
       return fail("round 15 unresolved partition", f.first);
     for (const auto &item : cases)
