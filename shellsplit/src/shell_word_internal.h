@@ -3,6 +3,7 @@
 
 #include "shell_ascii.h"
 #include "shell_processor.h"
+#include "shell_source_runtime_internal.h"
 
 /* Map the shared source-operation resource result (OK, ENOMEM, ETRUNC)
  * to the processor/word-decoder result domain. */
@@ -11,6 +12,16 @@ shell_process_resource_status(shell_error_t resource) {
   return resource == SHELL_ENOMEM   ? SHELL_PROCESS_ENOMEM
          : resource == SHELL_ETRUNC ? SHELL_PROCESS_EOUTPUT_LIMIT
                                     : SHELL_PROCESS_OK;
+}
+
+/* A completed processor phase must not hide an operation resource failure. */
+static inline shell_process_status_t
+process_complete_status(shell_process_status_t status) {
+  shell_process_status_t resource =
+      shell_process_resource_status(shell_source_resource_error());
+  return status == SHELL_PROCESS_ENOMEM || resource == SHELL_PROCESS_OK
+             ? status
+             : resource;
 }
 
 /* ASCII scalar identifiers and static conditional-word spellings. */

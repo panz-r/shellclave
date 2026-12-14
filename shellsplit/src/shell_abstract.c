@@ -2607,9 +2607,7 @@ measure_stage_signature(const shell_command_t *stage,
       *inner_length += framed;
     }
   }
-  return shell_source_work_exhausted() || shell_source_scratch_exhausted()
-             ? SHELL_PROCESS_EOUTPUT_LIMIT
-             : SHELL_PROCESS_OK;
+  return process_complete_status(SHELL_PROCESS_OK);
 }
 
 /* The signature's inner destination is bounded by the measured outer record.
@@ -2666,12 +2664,8 @@ write_stage_signature(const shell_command_t *stage,
       written += framed;
     }
   }
-  if (shell_source_allocation_failed())
-    return SHELL_PROCESS_ENOMEM;
-  return written != capacity || shell_source_work_exhausted() ||
-                 shell_source_scratch_exhausted()
-             ? SHELL_PROCESS_EOUTPUT_LIMIT
-             : SHELL_PROCESS_OK;
+  return process_complete_status(
+      written != capacity ? SHELL_PROCESS_EOUTPUT_LIMIT : SHELL_PROCESS_OK);
 }
 
 /* A NULL raw destination selects typed-only rendering. Both paths use the
@@ -2687,8 +2681,10 @@ build_typed_stages(const shell_anomaly_stages_t *stages,
   size_t inner_lengths[DEP_EXECUTION_EVENT_CAPACITY];
   size_t stage_count = stages->count;
   size_t raw_total = 0, typed_total = 0;
-  shell_process_status_t status = SHELL_PROCESS_OK;
+  shell_process_status_t status = process_complete_status(SHELL_PROCESS_OK);
   char *raw = NULL, *typed = NULL;
+  if (status != SHELL_PROCESS_OK)
+    return status;
   for (size_t c = 0; c < stage_count; ++c) {
     bool source_operation =
         shell_stage_source_operation_begin(&stages->commands[c]);
@@ -2724,6 +2720,9 @@ build_typed_stages(const shell_anomaly_stages_t *stages,
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
     goto fail;
   }
+  status = process_complete_status(SHELL_PROCESS_OK);
+  if (status != SHELL_PROCESS_OK)
+    goto fail;
   size_t allocation_size = 0;
   if (command) {
     status = shell_process_cstring_allocation_size(raw_total, &allocation_size);
@@ -2745,10 +2744,18 @@ build_typed_stages(const shell_anomaly_stages_t *stages,
   }
   size_t raw_offset = 0, typed_offset = 0;
   for (size_t c = 0; c < stage_count; ++c) {
-    size_t prefix = 0;
-    (void)shell_netstring_write_prefix(typed + typed_offset,
-                                       typed_total - typed_offset,
-                                       inner_lengths[c], &prefix);
+    size_t prefix = 0, framed = 0;
+    if (shell_netstring_encoded_length(inner_lengths[c], &framed) !=
+            SHELL_NETSTRING_OK ||
+        framed > typed_total - typed_offset ||
+        raw_lengths[c] > inner_lengths[c] ||
+        (command && raw_lengths[c] > raw_total - raw_offset) ||
+        shell_netstring_write_prefix(
+            typed + typed_offset, typed_total - typed_offset, inner_lengths[c],
+            &prefix) != SHELL_NETSTRING_OK) {
+      status = SHELL_PROCESS_EOUTPUT_LIMIT;
+      goto fail;
+    }
     char *payload = typed + typed_offset + prefix;
     bool source_operation =
         shell_stage_source_operation_begin(&stages->commands[c]);
@@ -2759,20 +2766,18 @@ build_typed_stages(const shell_anomaly_stages_t *stages,
     if (status != SHELL_PROCESS_OK)
       goto fail;
     payload[inner_lengths[c]] = ',';
-    typed_offset += prefix + inner_lengths[c] + 1;
+    typed_offset += framed;
     if (command) {
       memcpy(raw + raw_offset, payload, raw_lengths[c]);
       raw_offset += raw_lengths[c];
     }
   }
-  if (shell_source_allocation_failed()) {
-    status = SHELL_PROCESS_ENOMEM;
+  status = process_complete_status(typed_offset != typed_total ||
+                                           (command && raw_offset != raw_total)
+                                       ? SHELL_PROCESS_EOUTPUT_LIMIT
+                                       : SHELL_PROCESS_OK);
+  if (status != SHELL_PROCESS_OK)
     goto fail;
-  }
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
-    status = SHELL_PROCESS_EOUTPUT_LIMIT;
-    goto fail;
-  }
   typed[typed_total] = '\0';
   type->data = (unsigned char *)typed;
   type->length = typed_total;
@@ -2787,11 +2792,7 @@ build_typed_stages(const shell_anomaly_stages_t *stages,
 fail:
   free(raw);
   free(typed);
-  if (shell_source_allocation_failed())
-    return SHELL_PROCESS_ENOMEM;
-  return shell_source_work_exhausted() || shell_source_scratch_exhausted()
-             ? SHELL_PROCESS_EOUTPUT_LIMIT
-             : status;
+  return process_complete_status(status);
 }
 
 shell_process_status_t shell_build_anomaly_netseqs_from_stages(
@@ -2946,17 +2947,11 @@ static SHELL_NONNULL(1, 6) shell_process_status_t
                           &stages, limits, command, subcommand_count);
     shell_anomaly_stages_free(&stages);
   }
-  if (shell_source_allocation_failed()) {
+  status = process_complete_status(status);
+  if (status != SHELL_PROCESS_OK) {
     shell_netstring_buffer_free(command);
     shell_netstring_buffer_free(type);
     *subcommand_count = 0;
-    status = SHELL_PROCESS_ENOMEM;
-  } else if (shell_source_work_exhausted() ||
-             shell_source_scratch_exhausted()) {
-    shell_netstring_buffer_free(command);
-    shell_netstring_buffer_free(type);
-    *subcommand_count = 0;
-    status = SHELL_PROCESS_EOUTPUT_LIMIT;
   }
   shell_source_operation_end();
   return status;
@@ -3005,10 +3000,7 @@ shell_process_status_t shell_build_anomaly_netseqs_with_entry_scalars(
   shell_process_status_t status = build_loop_anomaly_sequences(
       command_line, command_length, limits, command, type, subcommand_count,
       true, entry, entry_count);
-  if (shell_source_allocation_failed())
-    status = SHELL_PROCESS_ENOMEM;
-  else if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
-    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  status = process_complete_status(status);
   if (status != SHELL_PROCESS_OK) {
     shell_netstring_buffer_free(command);
     shell_netstring_buffer_free(type);
