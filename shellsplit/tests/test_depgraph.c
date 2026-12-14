@@ -21479,6 +21479,59 @@ TEST(env_assignment_verification_reuse) {
   pass_count++;
 }
 
+TEST(subgraph_snapshot_copy_work) {
+  const char source[] = "echo \"$(cat p/a; echo \"$(cat p/b)\")\"";
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(raw_dep_graph_parse(source, sizeof(source) - 1, "/tmp", &limits,
+                             &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t copies = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_SUBGRAPH_SNAPSHOT_COPY);
+  ASSERT(copies > 0 && copies % 2 == 0);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "p/a") >= 0 &&
+         find_file_doc(&graph, "p/b") >= 0);
+  /* Exercise the shared work limit near successful completion, not just
+   * early tokenization failure. Find the boundary without a fixed cost
+   * assumption about unrelated passes. */
+  size_t lo = 0, hi = 1000000;
+  while (hi - lo > 1) {
+    size_t mid = lo + (hi - lo) / 2;
+    shell_source_operation_begin(source, sizeof(source) - 1);
+    shell_source_work_limit(mid);
+    shell_dep_error_t status = raw_dep_graph_parse(source, sizeof(source) - 1,
+                                                   "/tmp", &limits, &graph);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    if (status == SHELL_DEP_OK && !exhausted)
+      hi = mid;
+    else
+      lo = mid;
+  }
+  shell_source_operation_begin(source, sizeof(source) - 1);
+  shell_source_work_limit(hi - 1);
+  shell_dep_error_t status =
+      raw_dep_graph_parse(source, sizeof(source) - 1, "/tmp", &limits, &graph);
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  ASSERT(status == SHELL_DEP_ETRUNC && exhausted);
+  ASSERT((graph.status &
+          (SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_WORK_LIMIT)) ==
+         (SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_WORK_LIMIT));
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  /* A subsequent parse must not inherit stale suspended rows or work state. */
+  ASSERT(raw_dep_graph_parse(source, sizeof(source) - 1, "/tmp", &limits,
+                             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 /* Different scalar bindings must still produce distinct per-visit graph
  * occurrences, without rebuilding the same immutable lexical plan. */
 TEST(loop_reuses_immutable_segment_plans) {
@@ -22442,6 +22495,7 @@ int main(int argc, char **argv) {
   RUN(file_identity_preserves_ambient_source_work);
   RUN(validation_rejects_nonadjacent_pipe_list_escape);
   RUN(loop_scalar_binding_lookup_scaling);
+  RUN(subgraph_snapshot_copy_work);
   RUN(predicate_number_preparation_work);
   RUN(env_assignment_verification_reuse);
   RUN(loop_reuses_immutable_segment_plans);
