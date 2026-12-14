@@ -9064,6 +9064,55 @@ static void source_workspace_replay(void) {
   }
 }
 
+/* A positive cache fact learned on a longer immutable view may not cross
+ * the supplied EOF. A negative fact learned on a shorter view may not hide
+ * a delimiter that has since become visible. */
+static void source_parenthesis_clipped_view_replay(void) {
+  static const char *const sources[] = {
+      "(echo $(echo x)) tail",
+      "(cat <<E'OF'\n)\nEOF\n) tail",
+      "(echo \"${x:-)}\") tail",
+      "(case x in x) :;; esac) tail",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *source = sources[i];
+    size_t length = strlen(source), size;
+    CHECK(shell_source_workspace_size(length, &size));
+    void *arena = malloc(size);
+    CHECK(arena);
+    for (size_t end = 1; end <= length; ++end) {
+      size_t expected = 0;
+      shell_source_operation_begin(source, length);
+      shell_source_workspace_scope_t scope =
+          shell_source_workspace_begin_retained(source, length, arena, size);
+      bool complete =
+          shell_source_find_balanced_parentheses(source, end, 0, &expected);
+      CHECK(!shell_source_scratch_exhausted() &&
+            !shell_source_work_exhausted() &&
+            !shell_source_structural_exhausted());
+      shell_source_workspace_end(scope);
+      shell_source_operation_end();
+      for (unsigned longer = 0; longer < 2; ++longer) {
+        shell_source_operation_begin(source, length);
+        scope =
+            shell_source_workspace_begin_retained(source, length, arena, size);
+        size_t ignored = 0, after = 0;
+        (void)shell_source_find_balanced_parentheses(
+            source, longer ? length : 1, 0, &ignored);
+        CHECK(shell_source_find_balanced_parentheses(source, end, 0, &after) ==
+              complete);
+        CHECK(!complete || after == expected);
+        CHECK(!shell_source_scratch_exhausted() &&
+              !shell_source_work_exhausted() &&
+              !shell_source_structural_exhausted());
+        shell_source_workspace_end(scope);
+        shell_source_operation_end();
+      }
+    }
+    free(arena);
+  }
+}
+
 static void source_empty_compound_tokenizer_result(void) {
   static const char *const unfinished[] = {"time(", "time if", "! time ("};
   for (size_t i = 0; i < sizeof(unfinished) / sizeof(unfinished[0]); ++i) {
@@ -9127,6 +9176,7 @@ static int run_source(int argc, char **argv) {
   source_empty_timed_headers();
   source_empty_compound_tokenizer_result();
   source_workspace_replay();
+  source_parenthesis_clipped_view_replay();
   source_group_tail_tokenizer_context();
   source_failed_headers_contain_their_words();
   source_failed_headers_retain_owned_extents();
