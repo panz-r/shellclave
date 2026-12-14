@@ -30983,7 +30983,7 @@ typedef struct {
   char decoded[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
   bool copied[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
   size_t count;
-  bool overflow;
+  bool full;
 } dep_discovered_values_t;
 
 /* The caller has already established the decoded value. Locating identical
@@ -31065,8 +31065,7 @@ done:
 static SHELL_NONNULL(1) void dep_discover_add_literal(
     dep_discovered_values_t *discovery, shell_dep_scalar_literal_t literal,
     bool copy) {
-  if (!literal.value_len || discovery->overflow ||
-      shell_source_work_exhausted() ||
+  if (!literal.value_len || discovery->full || shell_source_work_exhausted() ||
       (copy && literal.value_len > SHELL_SCALAR_PATTERN_BYTES))
     return;
   if (discovery->fact)
@@ -31084,7 +31083,7 @@ static SHELL_NONNULL(1) void dep_discover_add_literal(
     /* Optional hints are not a proof inventory. The residual domain still
      * contains every omitted value and must independently lower. Do not
      * reject just because an unreachable guard contributes another hint. */
-    discovery->overflow = true;
+    discovery->full = true;
     return;
   }
   if (copy) {
@@ -31096,6 +31095,7 @@ static SHELL_NONNULL(1) void dep_discover_add_literal(
     discovery->copied[discovery->count] = true;
   }
   discovery->literals[discovery->count++] = literal;
+  discovery->full = discovery->count == available;
 }
 
 /* Optional hints for a single contribution. The residual domain must
@@ -31217,7 +31217,7 @@ static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
     const shell_test_value_t *dynamic, const char *source, size_t source_len,
     const char *value, size_t value_len, dep_discovered_values_t *discovery,
     bool case_word) {
-  if (discovery->overflow || shell_source_work_exhausted() ||
+  if (discovery->full || shell_source_work_exhausted() ||
       value_len > UINT32_MAX)
     return;
   if (!value_len) {
@@ -31315,7 +31315,7 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
   /* Recursive grammar templates use known placeholder values for dynamic
    * operands. Source spelling, not that placeholder, establishes eligibility.
    */
-  if (other->known &&
+  if (!discovery->full && other->known &&
       (!dynamic->known || shell_source_argument_has_dynamic_syntax(
                               dynamic->source, dynamic->length)) &&
       !shell_source_argument_has_dynamic_syntax(other->source, other->length))
@@ -31330,7 +31330,7 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
 static void dep_discover_word_equation(const shell_test_value_t *a,
                                        const shell_test_value_t *b,
                                        dep_discovered_values_t *discovery) {
-  if (a->known || b->known || discovery->overflow ||
+  if (a->known || b->known || discovery->full ||
       shell_source_work_exhausted() ||
       a->length > SHELL_TEST_REPEAT_SOURCE_BYTES ||
       b->length > SHELL_TEST_REPEAT_SOURCE_BYTES || a->length < 4 ||
@@ -31421,19 +31421,33 @@ dep_discover_values(const char *cmd, size_t length,
                                                       : SHELL_DEP_EPARSE;
   if (status == SHELL_DEP_OK && heredoc)
     status = SHELL_DEP_EUNMODELED;
-  for (size_t i = 0; status == SHELL_DEP_OK && i < count; ++i) {
+  uint8_t selector_kind[SHELL_MAX_GROUPS] = {0};
+  for (size_t i = 0; status == SHELL_DEP_OK && i < count && !discovery->full;
+       ++i) {
     if (spans[i].kind == SHELL_LOOP_FOR_LIST ||
         spans[i].kind == SHELL_LOOP_CASE)
       continue;
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DISCOVERY_GUARD);
     if (spans[i].kind == SHELL_LOOP_CASE_ARM) {
       const shell_loop_span_t *arm = &spans[i];
       const shell_loop_span_t *owner = &spans[arm->case_parent - 1];
+      uint8_t *kind = &selector_kind[arm->case_parent - 1];
+      shell_test_value_t selector = {.source = cmd + owner->words_start,
+                                     .length =
+                                         owner->words_end - owner->words_start};
+      /* Every arm shares the selector. Discovery needs its source fragments,
+       * never its decoded static value; classify the selector only once. */
+      if (!*kind) {
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DISCOVERY_SELECTOR);
+        *kind = shell_source_argument_has_dynamic_syntax(selector.source,
+                                                         selector.length)
+                    ? 2
+                    : 1;
+      }
       size_t mark = shell_source_scratch_mark();
-      shell_test_value_t selector;
-      if (shell_test_prepare_value(cmd + owner->words_start,
-                                   owner->words_end - owner->words_start,
-                                   &selector)) {
-        for (size_t cursor = arm->words_start; cursor < arm->words_end;) {
+      if (*kind == 2) {
+        for (size_t cursor = arm->words_start;
+             cursor < arm->words_end && !discovery->full;) {
           size_t end;
           if (!shell_source_skip_shell_word(cmd, arm->words_end, cursor,
                                             &end) ||
