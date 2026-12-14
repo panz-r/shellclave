@@ -1668,8 +1668,8 @@ typedef struct {
  * replace up to 64 disjoint matches. Literal operands may include selected
  * punctuation, spaces, tabs, linefeeds, carriage returns, vertical tabs
  * and formfeeds. Replacement text may also contain literal glob characters
- * and high bytes. A literal & is admitted in patterns and quoted
- * replacement fragments. Active wildcards and unquoted replacement ampersands
+ * and high bytes. A literal & is admitted in patterns and protected
+ * replacement fragments. Active wildcards and unprotected replacement ampersands
  * remain excluded. Unquoted replacement requires all retained and
  * emitted bytes to be inert, not the bytes removed by the replacement.
  * Substring indices are pure, checked constant arithmetic with magnitude at
@@ -1811,10 +1811,17 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * inside a single-quoted operand, and context-dependent single quotes in
  * selection operands remain unsupported. Mixed selection operands also
  * exclude empty quote fragments (which can retain a quoted-null marker
- * in unquoted case selectors). Nested operand expansions, arbitrary
- * escape processing, unprotected replacement ampersands and
- * active tilde expansion remain unsupported. Unquoted fields are checked
- * after substitution.
+ * in unquoted case selectors). Bounded literal escape pairs are admitted
+ * in selection/error operands only when invariant in both surrounding
+ * quote contexts (dollar, backtick, quote, backslash, and a closing brace
+ * outside an explicit inner quote). In matching/replacement operands,
+ * escapes may also protect literal wildcard bytes, pattern separators and
+ * anchors, or replacement ampersands. Single-quoted matching/replacement
+ * data may contain literal dollar and backslash bytes; raw backticks remain
+ * excluded. Decoded bytes are data, not rescanned expansion syntax. Nested
+ * operand expansions, context-dependent escape processing, unprotected
+ * replacement ampersands and active tilde expansion remain unsupported.
+ * Unquoted fields are checked after substitution.
  * Quoted error operators are admitted only when entry or current scalar facts
  * prove expansion totality. Bounded recursive tests admit pure scalar groups
  * and Boolean predicates with static operators and presence-query names.

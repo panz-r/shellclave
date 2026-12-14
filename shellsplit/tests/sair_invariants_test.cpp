@@ -14680,11 +14680,302 @@ bool mixed_literal_operands(arena &workspace) {
   return true;
 }
 
+bool escaped_literal_operands(arena &workspace) {
+  shell_dep_limits_t limits;
+  shell_dep_graph_t graph{};
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *fact) {
+    graph = {};
+    if (!workspace.limits(source.size() + 512, limits))
+      return SHELL_DEP_EWORKSPACE;
+    return shell_dep_graph_parse_abstract_entry_ir(
+        source.data(), source.size(), "/workspace", &limits, fact, fact ? 1 : 0,
+        &graph, nullptr);
+  };
+  const shell_dep_entry_scalar_t present = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  const shell_dep_entry_scalar_t nonempty = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const shell_dep_entry_scalar_t excludes = {
+      "x", "*", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  struct fixture {
+    std::string source;
+    const char *exact;
+    const shell_dep_entry_scalar_t *abstract = nullptr;
+  };
+  const fixture positives[] = {
+      {R"SAIR(case "${x:+"\""}" in ''|'"') cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case ${x:+\$y} in ''|'$y') cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case ${x:+\`y} in ''|'`y') cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case "${x:+"p\"q"}" in ''|'p"q') cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case "${x:+"\\"}" in ''|'\') cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case ${x:+\}} in ''|\}) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case "${x:-\$y}" in '$y') cat p/yes;; *) cat p/no;; esac)SAIR",
+       ""},
+      {R"SAIR(if test -n "${x:?p\$q}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &nonempty},
+      {R"SAIR(case "${x#\*}" in a) cat p/yes;; *) cat p/no;; esac)SAIR", "*a"},
+      {R"SAIR(if test -n "${x##\*}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &excludes},
+      {R"SAIR(if test -n "${x#\*}${x%\?}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &nonempty},
+      {R"SAIR(case "${x#\$y}" in a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "$ya"},
+      {R"SAIR(case "${x#\`}" in a) cat p/yes;; *) cat p/no;; esac)SAIR", "`a"},
+      {R"SAIR(case "${x#'$y'}" in a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "$ya"},
+      {R"SAIR(case "${x#'\'}" in a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "\\a"},
+      {R"SAIR(case "${x/\//b}" in abb) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "a/b"},
+      {R"SAIR(case "${x//\//b}" in abb) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "a/b"},
+      {R"SAIR(case "${x/\#a/b}" in pb) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "p#a"},
+      {R"SAIR(case "${x/\%a/b}" in bp) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "%ap"},
+      {R"SAIR(case "${x/a/\&}" in \&) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "a"},
+      {R"SAIR(case "${x/a/\ }" in " ") cat p/yes;; *) cat p/no;; esac)SAIR",
+       "a"},
+      {R"SAIR(case "${x/a/\\}" in '\') cat p/yes;; *) cat p/no;; esac)SAIR",
+       "a"},
+      {R"SAIR(case "${x/a/'$y'}" in '$y') cat p/yes;; *) cat p/no;; esac)SAIR",
+       "a"},
+      {R"SAIR(case "${x/a/\`}" in '`') cat p/yes;; *) cat p/no;; esac)SAIR",
+       "a"},
+      {R"SAIR(case "${x/#\*/p}" in pa) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "*a"},
+      {R"SAIR(case "${x/#"\$"/p}" in pa) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "$a"},
+      {R"SAIR(case "${x/a/'\&'}" in '\&') cat p/yes;; *) cat p/no;; esac)SAIR",
+       "a"},
+  };
+  auto fact_for = [](const char *v) {
+    return shell_dep_entry_scalar_t{
+        "x", v, 1, v ? (uint32_t)strlen(v) : 0, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  };
+  auto paths_are = [&](const shell_dep_graph_t &g, const char *expected) {
+    std::vector<std::string> paths;
+    return predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/") + expected};
+  };
+  for (const auto &f : positives) {
+    auto fact = fact_for(f.exact);
+    if (parse(f.source, f.exact ? &fact : f.abstract) != SHELL_DEP_OK ||
+        !graph.sair_source || !shell_dep_graph_validate(&graph).valid ||
+        !paths_are(graph, "p/yes"))
+      return fail("round 22 literal operand admission", f.source);
+    for (size_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind == SHELL_SAIR_SCALAR_READ && op.value_len == 1 &&
+          op.value[0] == 'y')
+        return fail("round 22 protected dollar is not a scalar read", f.source);
+    }
+  }
+  const fixture negatives[] = {
+      {R"SAIR(if test -n "${x:?p\$q}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
+      {R"SAIR(if test -n "${x##\*}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &nonempty},
+      {R"SAIR(if test -n "${x#\*}${x%\?}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
+      {R"SAIR(case "${x:+\*}" in *) cat p/no;; esac)SAIR", "a"},
+      {R"SAIR(case "${x:+"\}"}" in *) cat p/no;; esac)SAIR", "a"},
+      {R"SAIR(case "${x#\**}" in *) cat p/no;; esac)SAIR", "*a"},
+      {R"SAIR(case "${x/\**/b}" in *) cat p/no;; esac)SAIR", "*a"},
+      {R"SAIR(case "${x/a/\\&}" in *) cat p/no;; esac)SAIR", "a"},
+      {R"SAIR(case "${x/a/'`'}" in *) cat p/no;; esac)SAIR", "a"},
+      {R"SAIR(for t in ${x/a/\ }; do cat "$t"; done)SAIR", "a"},
+      {R"SAIR(for t in ${x/a/\*}; do cat "$t"; done)SAIR", "a"},
+      {R"SAIR(case ${x:+\$y} in '$y') cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+  };
+  for (const auto &f : negatives) {
+    auto fact = fact_for(f.exact);
+    if (parse(f.source, f.exact ? &fact : f.abstract) == SHELL_DEP_OK ||
+        graph.node_count || graph.edge_count || graph.sair_source ||
+        graph.sair_operations)
+      return fail("round 22 unsupported operand publication", f.source);
+  }
+  // Decoded data may also reach exact file arguments. No expansion of a
+  // retained dollar or backslash is invented by the graph constructor.
+  const struct {
+    const char *source, *value, *path;
+  } fields[] = {
+      {R"SAIR(for t in ${x:-p/\$y}; do cat "$t"; done)SAIR", "", "p/$y"},
+      {R"SAIR(for t in ${x/a/p/\\b}; do cat "$t"; done)SAIR", "a", "p/\\b"},
+      {R"SAIR(for t in "${x/a/p/\ }"; do cat "$t"; done)SAIR", "a", "p/ "},
+  };
+  for (const auto &f : fields) {
+    std::string source = f.source;
+    auto fact = fact_for(f.value);
+    if (parse(source, &fact) != SHELL_DEP_OK || !graph.sair_source ||
+        !shell_dep_graph_validate(&graph).valid || !paths_are(graph, f.path))
+      return fail("round 22 escaped field identity", source);
+  }
+  // Source mutations must invalidate the decoded proof, not just its raw
+  // spelling.
+  struct mutation {
+    std::string source;
+    const char *value;
+    std::string needle;
+    size_t offset;
+    char byte;
+  };
+  const mutation mutations[] = {
+      {R"SAIR(case "${x:-\$y}" in '$y') cat p/yes;; *) cat p/no;; esac)SAIR",
+       "", "\\$y", 2, 'z'},
+      {R"SAIR(case "${x#\*}" in a) cat p/yes;; *) cat p/no;; esac)SAIR", "*a",
+       "\\*", 1, '?'},
+      {R"SAIR(case "${x/\//b}" in abb) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "a/b", "\\/", 1, '#'},
+      {R"SAIR(case "${x/\#a/b}" in pb) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "p#a", "\\#", 1, '%'},
+      {R"SAIR(case "${x/a/\&}" in \&) cat p/yes;; *) cat p/no;; esac)SAIR", "a",
+       "/\\&", 2, '$'},
+      {R"SAIR(case "${x#'$y'}" in a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "$ya", "'$y'", 2, 'z'},
+  };
+  for (const auto &m : mutations) {
+    std::string source = m.source;
+    auto fact = fact_for(m.value);
+    if (parse(source, &fact) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("round 22 mutation setup", source);
+    source[source.find(m.needle) + m.offset] = m.byte;
+    if (shell_dep_graph_validate(&graph).valid)
+      return fail("round 22 stale decoded operand", source);
+  }
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t partition_limits[capacity];
+  shell_dep_entry_partition_t parts[capacity]{};
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, partition_limits[i]))
+      return false;
+  struct partition_fixture {
+    std::string source;
+    std::vector<std::string> hints;
+    bool empty_yes;
+    bool absent_yes;
+    bool has_absent;
+  };
+  const partition_fixture fixtures[] = {
+      {R"SAIR(case ${x:-\$y} in '$y') cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"$y"},
+       true,
+       true,
+       false},
+      {R"SAIR(if test -v x; then if test -z "${x#\*}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"*"},
+       true,
+       false,
+       true},
+      {R"SAIR(if test -v x; then if test -z "${x#'$y'}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"$y"},
+       true,
+       false,
+       true},
+      {R"SAIR(if test -v x; then if test "${x/\//b}" = b; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"/", "b"},
+       false,
+       false,
+       true},
+      {R"SAIR(if test -v x; then if test "${x/\#a/b}" = b; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"#a", "b"},
+       false,
+       false,
+       true},
+      {R"SAIR(if test -v x; then if test "${x/a/\&}" = '&'; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"a", "&"},
+       false,
+       false,
+       true},
+      {R"SAIR(if test -v x; then if test "${x/a/'$y'}" = '$y'; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"a", "$y"},
+       false,
+       false,
+       true},
+      {R"SAIR(if test -v x; then if test -z "${x#'\'}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"\\"},
+       true,
+       false,
+       true},
+  };
+  for (const auto &f : fixtures) {
+    size_t count = 0;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            f.source.data(), f.source.size(), "/workspace", partition_limits,
+            nullptr, 0, "x", 1, parts, &count) != SHELL_DEP_OK ||
+        count != f.hints.size() + 3)
+      return fail("round 22 automatic partition", f.source);
+    std::vector<std::string> hints;
+    for (size_t i = 0; i < count; ++i) {
+      auto &item = parts[i];
+      auto &fact = item.facts[0];
+      auto owns = [&](const char *p, size_t n) {
+        auto inside = [&](const void *base, size_t size) {
+          auto start = reinterpret_cast<uintptr_t>(base),
+               addr = reinterpret_cast<uintptr_t>(p);
+          return addr >= start && addr - start <= size &&
+                 n <= size - (addr - start);
+        };
+        return !n || inside(f.source.data(), f.source.size()) ||
+               inside(partition_limits[i].workspace,
+                      partition_limits[i].workspace_size);
+      };
+      if (!owns(fact.value, fact.value_len) ||
+          !shell_dep_graph_validate(&item.graph).valid)
+        return fail("round 22 partition lifetime/validation", f.source);
+      for (size_t j = 0; j < fact.additional_exclusion_count; ++j)
+        if (!owns(fact.additional_exclusions[j].value,
+                  fact.additional_exclusions[j].value_len))
+          return fail("round 22 exclusion lifetime", f.source);
+      if (fact.kind == SHELL_DEP_SCALAR_EXACT) {
+        const char *expected =
+            !fact.value && f.has_absent ? "p/absent"
+            : (fact.value_len || (fact.value ? f.empty_yes : f.absent_yes))
+                ? "p/yes"
+                : "p/no";
+        if (!paths_are(item.graph, expected))
+          return fail("round 22 exact partition branch", f.source);
+        if (fact.value_len)
+          hints.emplace_back(fact.value, fact.value_len);
+      } else {
+        if (fact.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+            !paths_are(item.graph, "p/no"))
+          return fail("round 22 residual partition branch", f.source);
+        auto saved = fact;
+        fact = nonempty;
+        bool stale = shell_dep_graph_validate(&item.graph).valid;
+        fact = saved;
+        if (stale || !shell_dep_graph_validate(&item.graph).valid)
+          return fail("round 22 residual exclusion mutation", f.source);
+      }
+    }
+    auto wanted = f.hints;
+    std::sort(wanted.begin(), wanted.end());
+    std::sort(hints.begin(), hints.end());
+    if (hints != wanted)
+      return fail("round 22 literal inverse inventory", f.source);
+  }
+  return true;
+}
+
 } // namespace
 
 int main() {
   sair_test::arena workspace;
-  if (!mixed_literal_operands(workspace) ||
+  if (!escaped_literal_operands(workspace) ||
+      !mixed_literal_operands(workspace) ||
       !literal_operand_projections(workspace) || !reached_retest_partitions() ||
       !reached_refinement_partitions() || !loop_conditioned_partitions() ||
       !peer_conditioned_partitions_and_decoded_equations() ||
