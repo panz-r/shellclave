@@ -21558,6 +21558,37 @@ static SHELL_NONNULL(1, 3) bool dep_pattern_bounded_full_match(
   return dep_pattern_full_match_proved(atoms, count, value, length, &b);
 }
 
+/* A whole-value *[!set]* match needs only one character outside the
+ * explicit ASCII set. Every non-ASCII unit matches, regardless of its
+ * width; thus a byte-level existence test suffices in either locale. */
+static SHELL_NONNULL(1, 3, 5) bool dep_pattern_negated_set_containment(
+    const shell_scalar_pattern_atom_t *atoms, size_t count, const char *value,
+    size_t length, bool *full) {
+  if (count != 3u || atoms[0].kind != '*' || atoms[2].kind != '*' ||
+      atoms[1].kind != '[' || !atoms[1].negate)
+    return false;
+  bool members[128] = {0};
+  if (!shell_source_work_charge(128u + atoms[1].set_length))
+    return false;
+  for (size_t j = 0; j < atoms[1].set_length; ++j)
+    members[(unsigned char)atoms[1].set[j]] = true;
+  *full = false;
+  for (size_t at = 0; at < length;) {
+    size_t chunk = length - at < 64u ? length - at : 64u;
+    if (!shell_source_work_charge(chunk))
+      return false;
+    size_t end = at + chunk;
+    for (; at < end; ++at) {
+      unsigned char c = (unsigned char)value[at];
+      if (c >= 128u || !members[c]) {
+        *full = true;
+        return true;
+      }
+    }
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
     const dep_loop_parameter_t *parameter, const char **value, size_t *length,
     bool *full_match, dep_scalar_bounds_cache_t *cache) {
@@ -21579,7 +21610,33 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
       }
     }
   }
-  if (dep_pattern_character_sensitive(atoms, count)) {
+  bool contained;
+  if (parameter->longest && dep_pattern_negated_set_containment(
+                                atoms, count, *value, *length, &contained)) {
+    if (contained) {
+      if (parameter->op == '#')
+        *value += *length;
+      *length = 0;
+    }
+    if (full_match)
+      *full_match = contained;
+    return true;
+  }
+  if (shell_source_work_exhausted())
+    return false;
+  bool sensitive = dep_pattern_character_sensitive(atoms, count);
+  if (!sensitive && parameter->longest && count >= 3u &&
+      dep_pattern_bounded_full_match(atoms, count, *value, *length)) {
+    if (parameter->op == '#')
+      *value += *length;
+    *length = 0;
+    if (full_match)
+      *full_match = true;
+    return true;
+  }
+  if (shell_source_work_exhausted())
+    return false;
+  if (sensitive) {
     bool prefix = parameter->op == '#', fixed = true;
     if (!shell_source_work_charge(count))
       return false;
@@ -32303,12 +32360,14 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
         if (shell_source_work_exhausted())
           return SHELL_DEP_ETRUNC;
         if (!proved &&
-            dep_case_question_containment(atoms, atom_count, selector->value,
-                                          selector->length, &full))
+            (dep_case_question_containment(atoms, atom_count, selector->value,
+                                           selector->length, &full) ||
+             dep_pattern_negated_set_containment(
+                 atoms, atom_count, selector->value, selector->length, &full)))
           proved = true;
         if (shell_source_work_exhausted())
           return SHELL_DEP_ETRUNC;
-        if (!proved && mode == DEP_CASE_MATCH_INVARIANT && sensitive &&
+        if (!proved && mode == DEP_CASE_MATCH_INVARIANT &&
             dep_pattern_bounded_full_match(atoms, atom_count, selector->value,
                                            selector->length)) {
           full = proved = true;
