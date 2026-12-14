@@ -22991,6 +22991,43 @@ TEST(three_atom_wildcard_work) {
   pass_count++;
 }
 
+TEST(entry_shared_scalar_span_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[40000], bad[40000];
+  memset(value, 'a', sizeof(value));
+  memcpy(bad, value, sizeof(value));
+  bad[sizeof(bad) - 1] = '\0';
+  shell_dep_entry_scalar_t facts[] = {
+      {.name = "A", .name_len = 1, .value = value, .value_len = sizeof(value)},
+      {.name = "B", .name_len = 1, .value = value, .value_len = sizeof(value)},
+      {.name = "C", .name_len = 1, .value = value, .value_len = sizeof(value)},
+      {.name = "D", .name_len = 1, .value = value, .value_len = sizeof(value)}};
+  const char source[] = "cat p/no; cat p/other";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 4, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 7 && shell_dep_graph_validate(&graph).valid);
+  facts[3].kind = SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 4, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  facts[3].additional_exclusion_count = 1;
+  facts[3].additional_exclusions[0] =
+      (shell_dep_scalar_literal_t){value, sizeof(value)};
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 4, &graph) !=
+         SHELL_DEP_OK);
+  facts[3].additional_exclusion_count = 0;
+  facts[3].value = bad;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 4, &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(shortest_wildcard_ascii_anchor_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -24915,6 +24952,7 @@ int main(int argc, char **argv) {
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
   RUN(three_atom_wildcard_work);
+  RUN(entry_shared_scalar_span_work);
   RUN(shortest_wildcard_ascii_anchor_work);
   RUN(long_wildcard_automaton_work);
   RUN(raw_iteration_field_plan_reuse);
