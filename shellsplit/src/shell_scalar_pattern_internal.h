@@ -359,6 +359,88 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
       return true;
     }
   }
+  /* With a free star at both ends and only literal runs between stars,
+   * the earliest occurrence of each successive run leaves the greatest
+   * possible suffix for the next run. Thus ordered containment suffices;
+   * the shortest match ends at the earliest final occurrence. For a
+   * reverse shortest trim use the reversed pattern and subject. ASCII
+   * literals always match at character boundaries in both locales. */
+  if (count >= 5u && *length >= 256u && atoms[0].kind == '*' &&
+      atoms[count - 1u].kind == '*') {
+    bool literal_runs = true;
+    for (size_t j = 0; j < count; ++j)
+      literal_runs &=
+          atoms[j].kind == '*' || (!atoms[j].kind && atoms[j].literal < 128u);
+    if (literal_runs) {
+      if (!shell_source_work_charge(count))
+        return false;
+      bool forward = prefix || longest;
+      size_t pos = 0, at = 0;
+      bool found = true;
+      while (pos < count) {
+        if (atoms[forward ? pos : count - pos - 1u].kind == '*') {
+          ++pos;
+          continue;
+        }
+        unsigned char needle[SHELL_SCALAR_PATTERN_BYTES];
+        uint8_t failure[SHELL_SCALAR_PATTERN_BYTES] = {0};
+        size_t width = 0;
+        while (pos < count) {
+          const shell_scalar_pattern_atom_t *a =
+              &atoms[forward ? pos : count - pos - 1u];
+          if (a->kind == '*')
+            break;
+          needle[width++] = a->literal;
+          ++pos;
+        }
+        size_t k = 0;
+        for (size_t j = 1; j < width; ++j) {
+          for (;;) {
+            if (!shell_source_work_charge(1))
+              return false;
+            if (needle[j] == needle[k]) {
+              ++k;
+              break;
+            }
+            if (!k)
+              break;
+            k = failure[k - 1u];
+          }
+          failure[j] = (uint8_t)k;
+        }
+        k = 0;
+        while (at < *length && k < width) {
+          unsigned char c =
+              (unsigned char)(*value)[forward ? at : *length - at - 1u];
+          ++at;
+          for (;;) {
+            if (!shell_source_work_charge(1))
+              return false;
+            if (c == needle[k]) {
+              ++k;
+              break;
+            }
+            if (!k)
+              break;
+            k = failure[k - 1u];
+          }
+        }
+        if (k != width) {
+          found = false;
+          break;
+        }
+      }
+      size_t matched = found ? (longest ? *length : at) : 0;
+      if (full_match)
+        *full_match = found && matched == *length;
+      if (found) {
+        if (prefix)
+          *value += matched;
+        *length -= matched;
+      }
+      return true;
+    }
+  }
   if (count >= 3u && *length >= 256u)
     return shell_scalar_pattern_match_long(atoms, count, prefix, longest, utf8,
                                            value, length, full_match);
