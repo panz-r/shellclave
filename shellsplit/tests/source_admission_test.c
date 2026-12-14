@@ -8983,6 +8983,87 @@ static void source_group_tail_tokenizer_context(void) {
   }
 }
 
+/* Smaller workspaces may stop analysis, but cannot change a qualified
+ * grammar judgment or the metadata accompanying a successful parse. Use
+ * the same immutable source and retry with the full arena after each probe. */
+static void source_workspace_replay(void) {
+  static const char *const sources[] = {
+      "echo x; echo $(cat <<E'OF'\nhi\nEOF\n)",
+      "echo x; echo $(cat <<E'OF'\nhi\n",
+      "a[${indices[0]:-1}]=x; echo ${a[0]}",
+      "[[ ( a == a || b != c ) && -n x ]]; echo x",
+      "if :; then cat <in >out; fi",
+      "echo \"$(echo | | echo)\"",
+      "echo before; echo \"unfinished",
+      "case x in x) cat <<'E'\nhello\nE\n;; esac",
+  };
+  static const size_t capacities[] = {0, 257, 514, 1028, 2056, 4112};
+  static shell_source_result_t expected, actual;
+  shell_parse_result_t fast_expected, fast_actual;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    size_t length = strlen(sources[i]), size;
+    CHECK(shell_source_workspace_size(length, &size));
+    char *source = malloc(length);
+    unsigned char *arena = malloc(size + 1);
+    CHECK(source && arena);
+    memcpy(source, sources[i], length);
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = true;
+    limits.workspace = arena + 1;
+    limits.workspace_size = size;
+    shell_error_t f = shell_parse_fast(source, length, &limits, &fast_expected);
+    shell_source_status_t d =
+        shell_parse_draft(source, length, &limits, &expected);
+    CHECK(f != SHELL_ETRUNC && f != SHELL_ENOMEM);
+    CHECK(d != SHELL_SOURCE_TRUNCATED);
+    for (size_t j = 0; j < sizeof(capacities) / sizeof(*capacities); ++j) {
+      if (capacities[j] >= size)
+        continue;
+      limits.workspace_size = capacities[j];
+      shell_error_t fr =
+          shell_parse_fast(source, length, &limits, &fast_actual);
+      CHECK(fr == f || fr == SHELL_ETRUNC);
+      if (fr == SHELL_OK)
+        CHECK(shellsplit_test_parse_equal(&fast_expected, &fast_actual));
+      shell_source_status_t dr =
+          shell_parse_draft(source, length, &limits, &actual);
+      CHECK(dr == d || dr == SHELL_SOURCE_TRUNCATED);
+      if (dr == SHELL_SOURCE_TRUNCATED) {
+        CHECK(!actual.prefix_length && !actual.tail_start &&
+              !actual.prefix.count);
+      } else if (dr == SHELL_SOURCE_COMPLETE || dr == SHELL_SOURCE_INCOMPLETE) {
+        CHECK(actual.prefix_length == expected.prefix_length &&
+              actual.tail_start == expected.tail_start &&
+              actual.incomplete_at == expected.incomplete_at &&
+              actual.need == expected.need &&
+              actual.header_count == expected.header_count &&
+              actual.redirect_count == expected.redirect_count &&
+              actual.heredoc_count == expected.heredoc_count);
+        CHECK(shellsplit_test_parse_equal(&expected.prefix, &actual.prefix));
+        for (size_t k = 0; k < actual.header_count; ++k)
+          CHECK(shellsplit_test_header_equal(&expected.headers[k],
+                                             &actual.headers[k]));
+        for (size_t k = 0; k < actual.redirect_count; ++k)
+          CHECK(shellsplit_test_redirect_equal(&expected.redirects[k],
+                                               &actual.redirects[k]));
+        for (size_t k = 0; k < actual.heredoc_count; ++k)
+          CHECK(shellsplit_test_heredoc_equal(&expected.heredocs[k],
+                                              &actual.heredocs[k]));
+      }
+      limits.workspace_size = size;
+      CHECK(shell_parse_fast(source, length, &limits, &fast_actual) == f);
+      if (f == SHELL_OK)
+        CHECK(shellsplit_test_parse_equal(&fast_expected, &fast_actual));
+      CHECK(shell_parse_draft(source, length, &limits, &actual) == d);
+      CHECK(actual.prefix_length == expected.prefix_length &&
+            shellsplit_test_parse_equal(&expected.prefix, &actual.prefix));
+      CHECK(!memcmp(source, sources[i], length));
+    }
+    free(arena);
+    free(source);
+  }
+}
+
 static void source_empty_compound_tokenizer_result(void) {
   static const char *const unfinished[] = {"time(", "time if", "! time ("};
   for (size_t i = 0; i < sizeof(unfinished) / sizeof(unfinished[0]); ++i) {
@@ -9045,6 +9126,7 @@ static int run_source(int argc, char **argv) {
   source_heredoc_substitution_depths();
   source_empty_timed_headers();
   source_empty_compound_tokenizer_result();
+  source_workspace_replay();
   source_group_tail_tokenizer_context();
   source_failed_headers_contain_their_words();
   source_failed_headers_retain_owned_extents();
