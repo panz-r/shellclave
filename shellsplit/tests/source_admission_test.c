@@ -2944,6 +2944,50 @@ static void source_legacy_redirect_resource_cutoffs(void) {
   }
 }
 
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+/* Cover both aliased original/transformed strings and independently owned
+ * replacements, including every partially constructed token array. */
+static void source_transform_ownership_faults(void) {
+  static const char *const inputs[] = {"echo literal $x", "echo /a/$X/b/$Y/c"};
+  for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+    const char *source = inputs[i];
+    size_t length = strlen(source);
+    for (unsigned persistent = 0; persistent < 2; ++persistent) {
+      size_t allocations = 0;
+      for (size_t fail = 0; fail <= allocations + 1; ++fail) {
+        bool inject = fail && fail <= allocations;
+        if (!inject)
+          shellsplit_test_alloc_reset();
+        else if (persistent)
+          shellsplit_test_alloc_fail_from(fail);
+        else
+          shellsplit_test_alloc_fail_at(fail);
+        shell_transformed_command_t **result = NULL;
+        size_t count = 0;
+        shell_transform_status_t status =
+            shell_transform_command_line(source, length, NULL, &result, &count);
+        CHECK(status == (inject ? SHELL_TRANSFORM_ENOMEM : SHELL_TRANSFORM_OK));
+        CHECK(inject ? !result && !count : result && count == 1);
+        CHECK(!shell_source_operation_active());
+        if (!fail)
+          allocations = shellsplit_test_alloc_count();
+        if (!inject) {
+          bool aliased = false, separate = false;
+          for (size_t j = 0; j < result[0]->token_count; ++j) {
+            const shell_transformed_token_t *token = &result[0]->tokens[j];
+            aliased |= token->original == token->transformed;
+            separate |= token->original != token->transformed;
+          }
+          CHECK(aliased && separate);
+        }
+        shell_transformed_command_list_free(result, count);
+      }
+    }
+  }
+  shellsplit_test_alloc_reset();
+}
+#endif
+
 static bool source_heredoc_body_visit_resource_check(const char *input,
                                                      size_t start,
                                                      size_t length, bool quoted,
@@ -10607,6 +10651,9 @@ static int run_source(int argc, char **argv) {
   source_literal_heredoc_prepare_rollback();
   source_abstraction_resource_cutoffs();
   source_legacy_redirect_resource_cutoffs();
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+  source_transform_ownership_faults();
+#endif
   source_heredoc_visit_resource_cutoffs();
   source_backtick_scan_resource_cutoffs();
   source_semantic_resource_cutoffs();

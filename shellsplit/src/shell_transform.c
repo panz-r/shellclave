@@ -130,9 +130,10 @@ void shell_transformed_command_free(shell_transformed_command_t *command) {
   free((void *)command->display_text);
   if (command->tokens) {
     for (size_t i = 0; i < command->token_count; i++) {
-      free((void *)command->tokens[i].original);
+      /* The strings may alias. Decide ownership before either free. */
       if (command->tokens[i].transformed != command->tokens[i].original)
         free((void *)command->tokens[i].transformed);
+      free((void *)command->tokens[i].original);
     }
     free(command->tokens);
   }
@@ -175,16 +176,6 @@ static SHELL_NONNULL(1, 2) shell_transformed_token_t
   token.type = type;
   token.is_shell_construct = is_shell_construct;
   return token;
-}
-
-static void free_transformed_tokens(shell_transformed_token_t *tokens,
-                                    size_t count) {
-  for (size_t i = 0; i < count; i++) {
-    free((void *)tokens[i].original);
-    if (tokens[i].transformed != tokens[i].original)
-      free((void *)tokens[i].transformed);
-  }
-  free(tokens);
 }
 
 /* A display scan must use the live token span, never a transformed string:
@@ -358,6 +349,8 @@ transform_command_body(const shell_command_t *cmd,
   if (cmd->token_count > SIZE_MAX / sizeof(shell_transformed_token_t))
     return SHELL_TRANSFORM_EOVERFLOW;
 
+  if (transform_scan_exhausted())
+    return SHELL_TRANSFORM_EOUTPUT_LIMIT;
   shell_transformed_command_t *tcmd =
       malloc(sizeof(shell_transformed_command_t));
   if (!tcmd)
@@ -389,6 +382,7 @@ transform_command_body(const shell_command_t *cmd,
     return SHELL_TRANSFORM_ENOMEM;
   }
 
+  tcmd->tokens = tokens;
   shell_lex_word_iterator_t words;
   shell_lex_word_iterator_init(&words, cmd);
   shell_lex_word_view_t word = {0};
@@ -396,6 +390,8 @@ transform_command_body(const shell_command_t *cmd,
     const shell_token_t *tok = &cmd->tokens[i];
     if (i == word.after)
       (void)shell_lex_word_next(&words, &word);
+    if (transform_scan_exhausted())
+      goto output_limit;
     bool here_string =
         word.role == SHELL_LEX_ROLE_REDIRECT_OPERAND && word.first > 0 &&
         cmd->tokens[word.first - 1].type == SHELL_TOKEN_HERESTRING;
@@ -439,21 +435,25 @@ transform_command_body(const shell_command_t *cmd,
       break;
     }
 
-    if (!replacement &&
+    if (transform_scan_exhausted())
+      goto output_limit;
+    bool has_variable =
+        !replacement &&
         (tok->type == SHELL_TOKEN_COMMAND ||
          tok->type == SHELL_TOKEN_ARGUMENT ||
          tok->type == SHELL_TOKEN_VARIABLE_QUOTED ||
          (suppress_glob && (tok->type == SHELL_TOKEN_GLOB ||
                             tok->type == SHELL_TOKEN_EXTGLOB))) &&
-        shell_tokenizer_token_has_variable(tok)) {
+        shell_tokenizer_token_has_variable(tok);
+    if (transform_scan_exhausted())
+      goto output_limit;
+    if (has_variable) {
       bool replaced = false;
       shell_transform_status_t replace_status =
           transform_replace_word_variables(tok, &word_variable_replacement,
                                            &replaced);
       if (replace_status != SHELL_TRANSFORM_OK) {
-        free_transformed_tokens(tokens, i);
-        free((void *)tcmd->original_command);
-        free(tcmd);
+        shell_transformed_command_free(tcmd);
         return replace_status;
       }
       if (replaced) {
@@ -462,19 +462,6 @@ transform_command_body(const shell_command_t *cmd,
       }
     }
 
-    char *original = strndup(tok->start, tok->length);
-    char *transformed = word_variable_replacement
-                            ? word_variable_replacement
-                            : (replacement ? strdup(replacement) : original);
-    if (!original || !transformed) {
-      free(original);
-      if (transformed != original)
-        free(transformed);
-      free_transformed_tokens(tokens, i);
-      free((void *)tcmd->original_command);
-      free(tcmd);
-      return SHELL_TRANSFORM_ENOMEM;
-    }
     /* Expansion facts belong to the complete lexical word, not to an
      * isolated suffix fragment (which could invent a tilde prefix). Keep
      * display text unchanged for tilde and brace expansions. */
@@ -493,8 +480,27 @@ transform_command_body(const shell_command_t *cmd,
         (shell_token_type_is_syntax(tok->type) ||
          tok->type == SHELL_TOKEN_PROCESS_SUB) ||
         shell_source_word_has_executable_substitution(tok->start, tok->length);
+    if (transform_scan_exhausted()) {
+      free(word_variable_replacement);
+      goto output_limit;
+    }
+    char *original = strndup(tok->start, tok->length);
+    if (!original) {
+      free(word_variable_replacement);
+      shell_transformed_command_free(tcmd);
+      return SHELL_TRANSFORM_ENOMEM;
+    }
+    char *transformed = word_variable_replacement
+                            ? word_variable_replacement
+                            : (replacement ? strdup(replacement) : original);
+    if (!transformed) {
+      free(original);
+      shell_transformed_command_free(tcmd);
+      return SHELL_TRANSFORM_ENOMEM;
+    }
     tokens[i] = create_transformed_token(original, transformed, type,
                                          is_shell_construct);
+    tcmd->token_count++;
     if (replacement) {
       tcmd->has_transformations = true;
     }
@@ -502,16 +508,12 @@ transform_command_body(const shell_command_t *cmd,
       tcmd->has_shell_syntax = true;
   }
 
-  tcmd->tokens = tokens;
-  tcmd->token_count = cmd->token_count;
   shell_transform_status_t build_status = SHELL_TRANSFORM_OK;
   tcmd->display_text =
       build_transformed_command(cmd, tokens, tcmd->token_count, &build_status);
 
   if (!tcmd->display_text) {
-    free_transformed_tokens(tokens, tcmd->token_count);
-    free((void *)tcmd->original_command);
-    free(tcmd);
+    shell_transformed_command_free(tcmd);
     return build_status;
   }
 
