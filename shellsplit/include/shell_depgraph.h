@@ -1641,7 +1641,7 @@ typedef struct {
  * wildcard trims remain exact-only; literal-only UTF-8 trims may also
  * participate in abstract nullness proofs. Active extended-glob introducers
  * are excluded.
- * Wildcard patterns are limited to 65 source bytes. Active ranges, character
+ * Wildcard trims are limited to 65 logical bytes. Active ranges, character
  * classes, escapes and expanded patterns are excluded. ASCII literals, stars
  * and positive ASCII sets can trim known non-ASCII values. Character-sensitive
  * atoms (question marks and negated sets) also admit known one-byte character
@@ -1797,15 +1797,17 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * literal pattern byte, so slash deletion/replacement is distinct from an empty
  * unanchored pattern. Selection and replacement data may contain literal
  * parentheses, and a tilde following an ordinary identifier byte within a
- * literal operand is inert. Leading tilde expansion and nested operand
- * expansions remain unsupported. Quoted error operators are admitted only when
- * entry or current scalar facts prove expansion totality. Bounded recursive
- * tests admit pure scalar groups and Boolean predicates with static operators
- * and presence-query names. Resolved data operands must be single fields with
- * no test-operator role. The grammar admits at most 4096 bytes of source argv.
- * Missing ordinary argument values fail closed unless every represented scalar
- * state yields the same bytes and field count. PRESENT selects ${name+word}.
- * NONEMPTY also selects ${name:+word}. NULLISH selects ${name:-word},
+ * literal operand is inert. Backslash-newline pairs are removed before operand
+ * matching. Operands changed by this projection are limited to 256 logical
+ * bytes. Leading tilde expansion and nested operand expansions remain
+ * unsupported. Quoted error operators are admitted only when entry or current
+ * scalar facts prove expansion totality. Bounded recursive tests admit pure
+ * scalar groups and Boolean predicates with static operators and presence-query
+ * names. Resolved data operands must be single fields with no test-operator
+ * role. The grammar admits at most 4096 bytes of source argv. Missing ordinary
+ * argument values fail closed unless every represented scalar state yields the
+ * same bytes and field count. PRESENT selects ${name+word}. NONEMPTY also
+ * selects ${name:+word}. NULLISH selects ${name:-word},
  * ${name:+word} (empty), or ${name-} (empty). A known-present zero-length
  * substring and a longest trim whose pattern consists only of stars yield
  * empty. For a composition with up to three uncertain scalar names, a bounded
