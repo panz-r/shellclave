@@ -15333,6 +15333,29 @@ bool bounded_wildcard_replacements(arena &workspace) {
        "éaéb"},
       {R"SAIR(case "${x/$'\xc3\xa9'?/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
        "éa"},
+      {R"SAIR(case "${x/?*/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, &nonempty},
+      {R"SAIR(case "${x//*?*/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, &nonempty},
+      {R"SAIR(case "${x/#*?/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, &nonempty},
+      {R"SAIR(case "${x/%?*/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, &nonempty},
+      {R"SAIR(case "${x/?*/z}" in '') cat p/yes;; *) cat p/no;; esac)SAIR", ""},
+      {R"SAIR(case "${x/?*/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "\xff"},
+      {R"SAIR(case "${x/*?*/}" in '') cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, &present},
+      {R"SAIR(if test -z "${x//*?/}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
+      {R"SAIR(case "${x/*?/z}" in ''|z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, &present},
+      {R"SAIR(case "p${x/?*/z}q" in pq|pzq) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, &present},
+      {R"SAIR(if test "${x/*?/z}" = "${x:+z}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
+      {R"SAIR(if test "${x/?*/z}" != a; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
   };
   for (const auto &f : positives) {
     auto fact = exact(f.value);
@@ -15364,6 +15387,14 @@ bool bounded_wildcard_replacements(arena &workspace) {
       {R"SAIR(case "${x/"é"*/z}" in *) cat p/no;; esac)SAIR", "\xff"},
       {R"SAIR(case "${x/$'\xc3'*$'\xa9'/z}" in *) cat p/no;; esac)SAIR", "é"},
       {R"SAIR(case "${x/"é"[a-z]/z}" in *) cat p/no;; esac)SAIR", "éa"},
+      {R"SAIR(case "${x/?*/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, &present},
+      {R"SAIR(case "${x/?*/z}" in *) cat p/yes;; esac)SAIR", nullptr},
+      {R"SAIR(case "${x/?*/}" in '') cat p/yes;; esac)SAIR", nullptr, &nullish},
+      {R"SAIR(case "${x/??*/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, &nonempty},
+      {R"SAIR(for t in ${x/?*/p/a b}; do cat "$t"; done)SAIR", nullptr,
+       &nonempty},
   };
   for (const auto &f : negatives) {
     auto fact = exact(f.value);
@@ -15424,6 +15455,16 @@ bool bounded_wildcard_replacements(arena &workspace) {
   if (shell_dep_graph_validate(&graph).valid)
     return fail("round 24 weakened presence", abstract_source);
 
+  {
+    std::string source =
+        R"SAIR(case "${x/?*/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR";
+    if (parse(source, &nonempty) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("round 25 abstract mutation setup", source);
+    graph.entry_scalars = &present;
+    if (shell_dep_graph_validate(&graph).valid)
+      return fail("round 25 weakened nonempty", source);
+  }
   constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
   arena arenas[capacity];
   shell_dep_limits_t partition_limits[capacity];
@@ -15459,6 +15500,10 @@ bool bounded_wildcard_replacements(arena &workspace) {
       {R"SAIR(if test -v x; then case "${x//*/z}" in z) cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR",
        {},
        true,
+       true},
+      {R"SAIR(if test -v x; then case "${x/*?/z}" in z) cat p/yes;; '') cat p/no;; esac; else cat p/absent; fi)SAIR",
+       {},
+       false,
        true},
   };
   for (const auto &f : fixtures) {

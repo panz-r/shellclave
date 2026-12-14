@@ -1822,7 +1822,10 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * selects the longest match at the first viable position (or the longest
  * anchored match). Global nonnullable matches are disjoint and inserted
  * bytes are not rescanned. An all-star pattern replaces a present scalar
- * once, even when empty or known only to be present. Other exact wildcard
+ * once, even when empty or known only to be present. Stars with exactly
+ * one question mark replace the entire nonempty scalar once and leave an
+ * empty scalar unchanged. A present scalar thus has at most two outputs,
+ * which coincide for deletion. Other exact wildcard
  * matches require ASCII or strictly
  * valid UTF-8 input and identical match byte spans in C/POSIX and UTF-8.
  * The existing 64-match per-word limit and source-work budget apply.

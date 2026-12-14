@@ -751,13 +751,14 @@ typedef struct {
   const char *pattern, *replacement;
   size_t pattern_length, replacement_length;
   shell_scalar_replace_mode_t mode;
-  bool wildcard, all_stars;
+  bool wildcard, all_stars, all_nonempty;
 } shell_scalar_replacement_t;
 
 /* A literal pattern of at most 64 bytes or a bounded wildcard pattern
  * using the trim grammar, followed by an optional literal replacement.
  * An all-star pattern matches the entire present scalar once, including
- * empty input. Other wildcard matches consume at least one character.
+ * empty input. Stars with one question mark match the whole nonempty
+ * scalar once and leave empty input unchanged.
  * The first unprotected separator ends the pattern. Quoted fragments and
  * supported escape pairs protect wildcard and slash bytes in patterns and
  * ampersands in replacement text. Reject nested expansions and
@@ -875,9 +876,16 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_parse_replacement(
       !shell_scalar_valid_literal_utf8(out->pattern, out->pattern_length))
     return false;
   if (out->wildcard) {
-    out->all_stars = true;
-    for (size_t i = 0; i < out->pattern_length; ++i)
-      out->all_stars &= out->pattern[i] == '*';
+    bool only_wildcards = true, star = false;
+    size_t questions = 0;
+    for (size_t i = 0; i < out->pattern_length; ++i) {
+      char c = out->pattern[i];
+      star |= c == '*';
+      questions += c == '?';
+      only_wildcards &= c == '*' || c == '?';
+    }
+    out->all_stars = only_wildcards && star && !questions;
+    out->all_nonempty = only_wildcards && star && questions == 1;
   }
   if (at < length)
     ++at;

@@ -23231,15 +23231,25 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
           temporary |= variable == &variables->refined[i];
         if (variable->kind == SHELL_DEP_SCALAR_EXACT && !temporary)
           slot = (uint8_t)(variable - variables->values);
-        if (selection.op == 'R' && selection.replacement.all_stars) {
+        if (selection.op == 'R' && (selection.replacement.all_stars ||
+                                    selection.replacement.all_nonempty)) {
+          const shell_scalar_replacement_t *r = &selection.replacement;
           shell_dep_scalar_fact_kind_t kind = dep_fact_category(variable->kind);
           if ((kind == SHELL_DEP_SCALAR_EXACT && !selected) ||
               (kind != SHELL_DEP_SCALAR_EXACT &&
                kind != SHELL_DEP_SCALAR_PRESENT &&
                kind != SHELL_DEP_SCALAR_NONEMPTY))
             return SHELL_DEP_EPARSE;
-          selected = selection.replacement.replacement;
-          selected_length = selection.replacement.replacement_length;
+          /* Exactly one '?' with at least one star matches every nonempty
+           * scalar, but never the empty scalar. Do not select one output
+           * for a merely present binding unless both outputs are empty. */
+          if (!r->all_stars && kind == SHELL_DEP_SCALAR_PRESENT &&
+              r->replacement_length)
+            return SHELL_DEP_EPARSE;
+          bool empty = !r->all_stars && kind == SHELL_DEP_SCALAR_EXACT &&
+                       !selected_length;
+          selected = empty ? "" : r->replacement;
+          selected_length = empty ? 0 : r->replacement_length;
           /* This operand can borrow a temporary validator source copy. */
           if (!case_word && !quote && default_ifs) {
             inert_known = true;
@@ -25652,23 +25662,34 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
        (parameter.op == 'D' && (nonempty || !parameter.operand_length)) ||
        dep_partial_identity_transform(&parameter));
   /* An uncertain alternate has exactly two possible middle strings: empty
-   * or the literal operand. Nullish non-colon defaults have the same finite
-   * domain. Deterministic selections still use the ordinary exact planner. */
-  bool finite =
-      parameter.operand_length &&
-      ((parameter.op == '+' && !present) ||
-       (parameter.op == 'A' && !nonempty && kind != SHELL_DEP_SCALAR_NULLISH) ||
-       (parameter.op == '-' && kind == SHELL_DEP_SCALAR_NULLISH));
+   * or the literal operand. Nullish non-colon defaults and whole-nonempty
+   * replacements of a present scalar have the same finite domain.
+   * Deterministic selections still use the ordinary exact planner. */
+  bool finite_replacement = present && !nonempty && parameter.op == 'R' &&
+                            parameter.replacement.all_nonempty &&
+                            parameter.replacement.replacement_length;
+  bool finite = finite_replacement ||
+                (parameter.operand_length &&
+                 ((parameter.op == '+' && !present) ||
+                  (parameter.op == 'A' && !nonempty &&
+                   kind != SHELL_DEP_SCALAR_NULLISH) ||
+                  (parameter.op == '-' && kind == SHELL_DEP_SCALAR_NULLISH)));
   if (!unchanged) {
     if (finite) {
       constraint->finite = true;
       constraint->finite_states = states;
       surely = maybe = parameter.op == '+' ? SHELL_TEST_SCALAR_EMPTY |
                                                  SHELL_TEST_SCALAR_NONEMPTY
-                       : parameter.op == 'A' ? SHELL_TEST_SCALAR_NONEMPTY
-                                             : SHELL_TEST_SCALAR_ABSENT;
-      constraint->alternate = (shell_dep_scalar_literal_t){
-          parameter.operand, (uint32_t)parameter.operand_length};
+                       : parameter.op == 'A' || finite_replacement
+                           ? SHELL_TEST_SCALAR_NONEMPTY
+                           : SHELL_TEST_SCALAR_ABSENT;
+      constraint->alternate =
+          finite_replacement
+              ? (shell_dep_scalar_literal_t){parameter.replacement.replacement,
+                                             (uint32_t)parameter.replacement
+                                                 .replacement_length}
+              : (shell_dep_scalar_literal_t){
+                    parameter.operand, (uint32_t)parameter.operand_length};
     } else if (parameter.op == 'L' && present) {
       /* A decimal length always has at least one byte, regardless of
        * the locale-dependent character count. */
@@ -25715,7 +25736,7 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
        * entire value matches the pattern. Global deletion need not have
        * a finite full-match input language. */
       const shell_scalar_replacement_t *r = &parameter.replacement;
-      if (r->all_stars)
+      if (r->all_stars || r->all_nonempty)
         return SHELL_DEP_SCALAR_EXACT; /* Exact planner proves constant output.
                                         */
       if (r->wildcard) {
@@ -33411,6 +33432,7 @@ static SHELL_NONNULL(1, 2, 3, 7, 8) shell_dep_error_t
       alternate = state != SHELL_TEST_SCALAR_ABSENT;
       break;
     case 'A':
+    case 'R': /* Finite whole-nonempty replacement. */
       alternate = state == SHELL_TEST_SCALAR_NONEMPTY;
       break;
     case '-':

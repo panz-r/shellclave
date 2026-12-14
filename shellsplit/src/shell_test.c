@@ -589,6 +589,7 @@ static bool test_selector_literal(char transform, unsigned state) {
   case '+':
     return state != SHELL_TEST_SCALAR_ABSENT;
   case 'A':
+  case 'R': /* Finite whole-nonempty replacement. */
     return state == SHELL_TEST_SCALAR_NONEMPTY;
   case '-':
     return state == SHELL_TEST_SCALAR_ABSENT;
