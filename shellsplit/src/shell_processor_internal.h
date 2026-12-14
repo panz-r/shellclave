@@ -217,6 +217,8 @@ bool shell_processed_word_view_next(shell_processed_word_iterator_t *iterator,
  * assignments. */
 size_t shell_processed_command_word_count(const shell_command_t *command)
     SHELL_NONNULL(1);
+/* Conservative query: true also when resource exhaustion prevents proving
+ * the absence of shell features. A standalone call owns its temporary state. */
 bool shell_processed_command_has_dangerous_features(
     const shell_command_t *command, bool has_pipe_input) SHELL_NONNULL(1);
 bool shell_processed_command_has_pipe_output(const shell_command_t *command)

@@ -1293,13 +1293,24 @@ bool shell_processed_command_has_dangerous_features(
   }
   shell_lex_word_iterator_t iterator;
   shell_lex_word_iterator_init(&iterator, command);
-  shell_lex_word_view_t word;
-  while (shell_lex_word_next(&iterator, &word)) {
+  while (iterator.token_index < command->token_count) {
+    shell_lex_word_view_t word =
+        shell_lex_word_at(command, iterator.token_index);
+    /* A retained record can be queried outside the operation that built it.
+     * Scope each complete word, including its role and elision inspection.
+     * A nested query shares the enclosing operation's resource state. */
+    if (!shell_source_operation_begin_owned(word.span.start, word.span.length))
+      return true; /* Cannot establish absence of dangerous features. */
+    word = shell_lex_word_classify(&iterator, word);
     /* Grammar roles precede elision: a surviving assignment-shaped argument
      * is not a shell assignment. */
-    if (word.role == SHELL_LEX_ROLE_ASSIGNMENT ||
+    bool requires_shell =
+        word.role == SHELL_LEX_ROLE_ASSIGNMENT ||
         (!word.elided && shell_source_word_has_executable_substitution(
-                             word.span.start, word.span.length)))
+                             word.span.start, word.span.length));
+    requires_shell |= shell_source_resource_error() != SHELL_OK;
+    shell_source_operation_end();
+    if (requires_shell)
       return true;
   }
   return false;
@@ -2716,8 +2727,7 @@ bool shell_command_info_has_dangerous_features(
       return true; /* Cannot establish the absence of shell constructs. */
     bool requires_shell = shell_source_word_has_executable_substitution(
         word->start, word->length);
-    requires_shell |=
-        shell_source_work_exhausted() || shell_source_scratch_exhausted();
+    requires_shell |= shell_source_resource_error() != SHELL_OK;
     shell_source_operation_end();
     if (requires_shell)
       return true;
