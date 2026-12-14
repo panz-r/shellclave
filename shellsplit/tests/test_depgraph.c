@@ -22134,6 +22134,10 @@ TEST(sair_constant_arithmetic_parameter_operands) {
       {"${x:-$((-9223372036854775807-1))}", NULL, "-9223372036854775808"},
       {"${x:-$((1 ? 2 : 3))}", NULL, "2"},
       {"${x:-$((1+$((2+3))))}", NULL, "6"},
+      {"${x:-\"{a,b}\"}", NULL, "{a,b}"},
+      {"${x:-p\"{\"q\"}\"}", "", "p{q}"},
+      {"${x#\"{a,b}\"}", "{a,b}tail", "tail"},
+      {"${x/5/\"{a,b}\"}", "56", "{a,b}6"},
   };
   shell_dep_graph_t graph;
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
@@ -22176,7 +22180,8 @@ TEST(sair_constant_arithmetic_unknown_entry) {
   shell_dep_graph_t graph;
   const char *total[] = {
       "if test -n \"${x:-$((2+3))}\"; then cat p/yes; else cat p/no; fi",
-      "case \"${x:-$((2+3))}\" in ?*) cat p/yes;; *) cat p/no;; esac"};
+      "case \"${x:-$((2+3))}\" in ?*) cat p/yes;; *) cat p/no;; esac",
+      "if test -n \"${x:-\"{a,b}\"}\"; then cat p/yes; else cat p/no; fi"};
   for (size_t i = 0; i < sizeof(total) / sizeof(*total); ++i) {
     ASSERT(shell_dep_graph_parse_with_abstract_predicates(
                total[i], strlen(total[i]), "/tmp", &limits, NULL, 0, &graph) ==
