@@ -912,24 +912,31 @@ static inline SHELL_NONNULL(1) bool shell_builtin_parameter_guarantees_argument(
     const char *word, size_t length) {
   if (shell_builtin_parameter_is_scalar(word, length))
     return true;
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   size_t brace;
   if (!shell_source_logical_next_is(word, length, 0, '{', &brace))
     return false; /* The only non-scalar unbraced selector is $@. */
   size_t head = shell_source_logical_following(word, length, brace);
   size_t selector_end = head;
   bool indirect, length_operator;
-  (void)shell_source_skip_parameter_head(
-      word, length, selector_end, &selector_end, &indirect, &length_operator);
+  if (shell_source_skip_parameter_head(
+          word, length, selector_end, &selector_end, &indirect,
+          &length_operator) != SHELL_SOURCE_PARAMETER_COMPLETE)
+    return false;
   (void)length_operator;
   selector_end =
       shell_source_skip_escaped_line_endings(word, length, selector_end);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (indirect)
     return word[selector_end] == '*'; /* Quoted name enumeration joins *. */
   if (word[head] != '@')
     return true;
   if (word[selector_end] == ':')
     selector_end = shell_source_logical_following(word, length, selector_end);
-  return word[selector_end] == '-' || word[selector_end] == '?';
+  return shell_source_resource_error() == SHELL_OK &&
+         (word[selector_end] == '-' || word[selector_end] == '?');
 }
 
 /* A lower bound, not an exact cardinality or another syntax boundary. word

@@ -7905,10 +7905,14 @@ enum { SHELL_SOURCE_GLOB_PLAIN = 1, SHELL_SOURCE_GLOB_EXTENDED = 2 };
  * source-validation boundary: diagnostic callers may supply an unfinished
  * word. Quotes and expansion interiors are opaque to outer pattern syntax.
  * Bracket candidates share a bounded forward state, including literal members
- * supplied by quoted/escaped fragments. The span is scanned once. */
+ * supplied by quoted/escaped fragments. The span is scanned once. Resource
+ * failure returns zero, not a qualified partial union; inspect the operation
+ * status before using a negative classification. */
 static SHELL_NONNULL(1) inline unsigned shell_source_word_glob_kinds_impl(
     const char *input, size_t length, bool parameter_value,
     bool array_element) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return 0;
   shell_source_glob_scan_t brackets = {0};
   unsigned kinds = 0;
   char quote = 0;
@@ -7926,11 +7930,13 @@ static SHELL_NONNULL(1) inline unsigned shell_source_word_glob_kinds_impl(
   }
   for (size_t position = 0; position < length;) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_resource_error() != SHELL_OK)
+      return 0;
     unsigned char byte = (unsigned char)input[position];
     size_t previous = position;
     if (!shell_source_glob_fragment_step(input, length, &position, &quote,
                                          &brackets))
-      return kinds;
+      return shell_source_resource_error() == SHELL_OK ? kinds : 0;
     if (position != previous)
       continue;
     if (!quote && strchr("*?+@!", byte)) {
@@ -7955,7 +7961,7 @@ static SHELL_NONNULL(1) inline unsigned shell_source_word_glob_kinds_impl(
       kinds |= SHELL_SOURCE_GLOB_PLAIN;
     position++;
   }
-  return kinds;
+  return shell_source_resource_error() == SHELL_OK ? kinds : 0;
 }
 
 static SHELL_NONNULL(1) inline unsigned shell_source_word_glob_kinds(
@@ -8040,7 +8046,8 @@ static SHELL_NONNULL(1) inline size_t
  * contribute pathname patterns to the enclosing word. Match patterns and
  * error-message operands do not. This entry receives an already framed
  * expansion, including its closing brace. No descendant command body is
- * scanned as part of its parent's pathname context. */
+ * scanned as part of its parent's pathname context. Publish the operand and
+ * its direct kinds together, only after resource-complete inspection. */
 static SHELL_NONNULL(
     1, 4, 5,
     6) inline bool shell_source_parameter_value_glob_operand(const char *input,
@@ -8053,7 +8060,8 @@ static SHELL_NONNULL(
                                                              unsigned *
                                                                  direct_kinds) {
   size_t open;
-  if (depth >= SHELL_MAX_SUBCOMMANDS ||
+  if (shell_source_resource_error() != SHELL_OK ||
+      depth >= SHELL_MAX_SUBCOMMANDS ||
       !shell_source_logical_next_is(input, length, 0, '{', &open))
     return false;
   size_t cursor = open + 1;
@@ -8078,10 +8086,13 @@ static SHELL_NONNULL(
   }
   if (operand >= end)
     return false;
+  unsigned kinds = shell_source_word_glob_kinds_impl(
+      input + operand, end - operand, true, false);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   *operand_input = input + operand;
   *operand_length = end - operand;
-  *direct_kinds = shell_source_word_glob_kinds_impl(
-      *operand_input, *operand_length, true, false);
+  *direct_kinds = kinds;
   return true;
 }
 
@@ -8114,6 +8125,10 @@ static SHELL_NONNULL(1) inline unsigned shell_source_parameter_glob_walk(
   };
   shell_source_parameter_glob_frame_t *frame = &root;
   while (frame) {
+    if (shell_source_resource_error() != SHELL_OK) {
+      shell_source_stack_rewind(mark);
+      return 0;
+    }
     shell_word_fragment_view_t fragment;
     if (!shell_source_next_word_fragment(frame->input, frame->length,
                                          &frame->scan, &fragment)) {
@@ -8149,7 +8164,7 @@ static SHELL_NONNULL(1) inline unsigned shell_source_parameter_glob_walk(
     };
     frame = child;
   }
-  return kinds;
+  return shell_source_resource_error() == SHELL_OK ? kinds : 0;
 }
 
 /* Returns the union of the SHELL_SOURCE_GLOB_* kinds that the value operand
@@ -8215,7 +8230,8 @@ static SHELL_NONNULL(1, 3, 4) inline bool shell_source_word_parameter_name(
  * Required source points at an opening '{'. Unmatched literal braces are not
  * malformed. Dynamic fragments are consumed too, never reported with an
  * unchanged cursor. own_expands distinguishes removed outer braces from
- * literal outer braces surrounding a nested expansion. */
+ * literal outer braces surrounding a nested expansion. A resource-limited
+ * scan never establishes a valid brace fragment. */
 static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
     shell_source_scan_brace_fragment(const char *input, size_t length,
                                      size_t open) {
@@ -8227,6 +8243,8 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
   unsigned char previous = 0;
   for (size_t position = open; position < length;) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_resource_error() != SHELL_OK)
+      return (shell_source_brace_fragment_t){.after = length};
     unsigned char c = (unsigned char)input[position];
     if (quote == '\'') {
       if (c == '\'')
@@ -8339,6 +8357,8 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
       break;
     }
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return (shell_source_brace_fragment_t){.after = length};
   result.valid = result.valid && quote == 0;
   result.expands = braces.expands;
   result.own_expands = braces.root_expands;
