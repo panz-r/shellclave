@@ -8511,8 +8511,9 @@ static int test_generated_static_arithmetic_case(const uint8_t *data,
   shell_process_status_t status = shell_build_anomaly_netseqs_buffer(
       input.data(), input.size(), nullptr, &raw, &type, &count);
   bool valid = expect_reject
-                   ? status == SHELL_PROCESS_EPARSE && raw.data == nullptr &&
-                         type.data == nullptr && count == 0
+                   ? status == SHELL_PROCESS_EOUTPUT_LIMIT &&
+                         raw.data == nullptr && type.data == nullptr &&
+                         count == 0
                    : status == SHELL_PROCESS_OK && raw.data != nullptr &&
                          type.data != nullptr && count == 1;
   shell_netstring_buffer_free(&raw);

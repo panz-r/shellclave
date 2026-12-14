@@ -5946,13 +5946,15 @@ static void tokenizer_test_static_arithmetic_depth_is_bounded(void) {
   raw = (shell_netstring_buffer_t){0};
   count = SIZE_MAX;
   shell_dep_graph_t graph = {0};
+  /* A complete expression can exceed the evaluator's fixed traversal cap.
+   * Report a capacity stop, not malformed syntax. */
   bool rejected =
       shell_process_validate_supported_source(input, used, NULL) ==
-          SHELL_PROCESS_EPARSE &&
+          SHELL_PROCESS_EOUTPUT_LIMIT &&
       shell_build_command_netseq_buffer(input, used, NULL, &raw, &count) ==
-          SHELL_PROCESS_EPARSE &&
+          SHELL_PROCESS_EOUTPUT_LIMIT &&
       raw.data == NULL && count == 0 &&
-      shell_dep_graph_parse(input, used, ".", NULL, &graph) == SHELL_DEP_EPARSE;
+      shell_dep_graph_parse(input, used, ".", NULL, &graph) == SHELL_DEP_ETRUNC;
   valid = valid && rejected;
 
   /* Right-associative exponentiation and chained conditionals have their own
@@ -5983,7 +5985,7 @@ static void tokenizer_test_static_arithmetic_depth_is_bounded(void) {
           shell_build_command_netseq_buffer(input, used, NULL, &raw, &count);
       bool expected = boundary == 0 ? status == SHELL_PROCESS_OK &&
                                           raw.data != NULL && count == 1
-                                    : status == SHELL_PROCESS_EPARSE &&
+                                    : status == SHELL_PROCESS_EOUTPUT_LIMIT &&
                                           raw.data == NULL && count == 0;
       valid = valid && expected;
       shell_netstring_buffer_free(&raw);
