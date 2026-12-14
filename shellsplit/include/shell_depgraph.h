@@ -1732,7 +1732,10 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * and the final arm may omit `;;`. Unconditional ;& and deterministic ;;&
  * are admitted; retests use the original selector and must have one proved
  * next arm (or no match) for every represented state if the retest is reached.
- * Reached patterns may also contain checked pure
+ * The path prefix is proved before arm bodies. An unresolved retest suffix
+ * is admissible only if traversal proves a loop transfer (possibly nested)
+ * leaves the case before that retest; journal validation independently
+ * requires the transfer. Reached patterns may also contain checked pure
  * constant arithmetic expansions in the bounded extended-pattern grammar;
  * decimal output retains its original quote protection. Other reached
  * dynamic patterns remain unsupported.
