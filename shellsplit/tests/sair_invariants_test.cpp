@@ -14211,6 +14211,20 @@ bool literal_operand_projections(arena &workspace) {
        nullptr},
       {R"SAIR(if test -n "${x:?"required"}"; then cat p/yes; else cat p/no; fi)SAIR",
        nullptr, &nonempty},
+      {R"SAIR(case "${x/"*"/b}" in ba) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "*a"},
+      {R"SAIR(case "${x//"*"/b}" in bb) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "**"},
+      {R"SAIR(case "${x/#"*"/b}" in ba) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "*a"},
+      {R"SAIR(if test "${x/"/"/b}" = ab; then cat p/yes; else cat p/no; fi)SAIR",
+       "a/"},
+      {R"SAIR(case "${x/"a/b"/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "a/b"},
+      {R"SAIR(case "${x/a/"b c"}" in 'b c') cat p/yes;; *) cat p/no;; esac)SAIR",
+       "a"},
+      {R"SAIR(case "${x/a/"&"}" in '&') cat p/yes;; *) cat p/no;; esac)SAIR",
+       "a"},
       {long_pattern, "aaaaaaaaaaaaaaaaaaaaaaaaa"},
   };
   auto fact_for = [](const char *v) {
@@ -14238,6 +14252,8 @@ bool literal_operand_projections(arena &workspace) {
       {"for t in ${x:-a\\\n b}; do cat \"$t\"; done", ""},
       {"for t in ${x/a/*}; do cat \"$t\"; done", "a"},
       {R"SAIR(case "${x:-"$y"}" in *) cat p/no;; esac)SAIR", ""},
+      {R"SAIR(case "${x/a/&}" in *) cat p/no;; esac)SAIR", "a"},
+      {R"SAIR(case "${x/""/a}" in *) cat p/no;; esac)SAIR", "a"},
       {"case \"$x\" in " + std::string(257, 'a') + "?) cat p/yes;; esac", "a"},
   };
   for (const auto &f : negatives) {
@@ -14259,6 +14275,8 @@ bool literal_operand_projections(arena &workspace) {
   const mutation mutations[] = {
       {"case \"${x:-a\\\nb}\" in ab) cat p/yes;; *) cat p/no;; esac", "",
        "a\\\nb", 3, 'c'},
+      {R"SAIR(case "${x/a/"&"}" in '&') cat p/yes;; *) cat p/no;; esac)SAIR",
+       "a", "\"&\"", 1, '!'},
   };
   for (const auto &m : mutations) {
     std::string source = m.source;
@@ -14289,6 +14307,16 @@ bool literal_operand_projections(arena &workspace) {
        "else cat p/no; fi; else cat p/absent; fi",
        {"pq"},
        true,
+       false,
+       true},
+      {R"SAIR(if test -v x; then if test "${x/"*"/b}" = b; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"*", "b"},
+       false,
+       false,
+       true},
+      {R"SAIR(if test -v x; then if test "${x/a/"&"}" = "&"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+       {"a", "&"},
+       false,
        false,
        true},
       {R"SAIR(case ${x:-"a b"} in 'a b') cat p/yes;; *) cat p/no;; esac)SAIR",
