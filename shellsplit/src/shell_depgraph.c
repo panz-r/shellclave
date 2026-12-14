@@ -185,7 +185,7 @@ static SHELL_NONNULL(1) bool dep_source_word_span_valid(const char *word,
 
 static SHELL_NONNULL(1, 4) bool dep_doc_env_assignment(
     const shell_dep_doc_t *doc, shell_source_byte_visitor_t visitor,
-    void *context, shell_source_decoded_assignment_t *out) {
+    void *context, shell_source_decoded_assignment_t *out, bool verify_word) {
   if (doc->kind != SHELL_DOC_ENVVAR || !doc->name || !doc->value)
     return false;
   uintptr_t start = (uintptr_t)(const void *)doc->name;
@@ -194,7 +194,9 @@ static SHELL_NONNULL(1, 4) bool dep_doc_env_assignment(
       doc->value_len > UINT32_MAX - (value - start))
     return false;
   size_t word_length = (size_t)(value - start) + doc->value_len;
-  return dep_source_word_span_valid(doc->name, word_length) &&
+  if (verify_word)
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_ENV_WORD_VERIFY);
+  return (!verify_word || dep_source_word_span_valid(doc->name, word_length)) &&
          shell_source_scan_decoded_assignment(doc->name, word_length, visitor,
                                               context, out) &&
          out->source_delimiter && out->equals + 1 == value - start &&
@@ -234,7 +236,7 @@ bool shell_dep_doc_env_name_length(const shell_dep_doc_t *doc,
     return true;
   }
   shell_source_decoded_assignment_t assignment;
-  if (!dep_doc_env_assignment(doc, NULL, NULL, &assignment))
+  if (!dep_doc_env_assignment(doc, NULL, NULL, &assignment, true))
     return false;
   *name_length = assignment.name_length;
   return true;
@@ -264,7 +266,10 @@ bool shell_dep_doc_write_env_name(const shell_dep_doc_t *doc, char *destination,
   }
   dep_doc_env_name_sink_t sink = {.destination = destination};
   shell_source_decoded_assignment_t assignment;
-  if (!dep_doc_env_assignment(doc, dep_doc_env_name_byte, &sink, &assignment))
+  /* The measurement above checked the immutable complete word. Replay only
+   * the identifier decoder, rather than revalidating its entire RHS. */
+  if (!dep_doc_env_assignment(doc, dep_doc_env_name_byte, &sink, &assignment,
+                              false))
     return false;
   *written = sink.position;
   return true;
@@ -298,7 +303,7 @@ bool shell_dep_doc_env_name_equals(const shell_dep_doc_t *doc, const char *name,
   };
   shell_source_decoded_assignment_t assignment;
   return dep_doc_env_assignment(doc, dep_decoded_span_match_byte, &match,
-                                &assignment) &&
+                                &assignment, true) &&
          match.matches && match.position == name_length;
 }
 
@@ -2590,8 +2595,9 @@ static SHELL_NONNULL(1, 2) unsigned dep_startup_operand_name(
   return 0;
 }
 
-/* Decode the identifier once. This shares the public ENVVAR decoder, but
- * avoids checking the entire assignment separately for each tracked name. */
+/* Decode the identifier once. The construction path owns the admitted
+ * assignment; the validator calls replay only after validating DOC spans.
+ * Neither needs to reparse the RHS in an independent source operation. */
 static bool dep_startup_name_byte(unsigned char byte, void *context) {
   dep_startup_export_operand_t *operand = context;
   if (operand->name_length < sizeof(operand->name))
@@ -2604,8 +2610,8 @@ static SHELL_NONNULL(1) unsigned dep_startup_doc_name(
     const shell_dep_doc_t *doc) {
   dep_startup_export_operand_t operand = {0};
   shell_source_decoded_assignment_t assignment;
-  if (!dep_doc_env_assignment(doc, dep_startup_name_byte, &operand,
-                              &assignment))
+  if (!dep_doc_env_assignment(doc, dep_startup_name_byte, &operand, &assignment,
+                              false))
     return 0;
   bool append;
   return dep_startup_operand_name(&operand, &append);
@@ -38423,7 +38429,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           if (shape_valid && doc->value) {
             shell_source_decoded_assignment_t assignment;
             shape_valid =
-                dep_doc_env_assignment(doc, NULL, NULL, &assignment) &&
+                dep_doc_env_assignment(doc, NULL, NULL, &assignment, true) &&
                 assignment.append ==
                     ((doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) != 0);
           } else if (shape_valid) {
