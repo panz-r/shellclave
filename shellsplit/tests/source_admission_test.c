@@ -2611,6 +2611,59 @@ static void source_arithmetic_resolver_allocation_failures(void) {
   shellsplit_graph_fixture_destroy(&graph);
 }
 
+/* Rendering retained stages outside their collecting operation must own and
+ * clean up its traversal state on both one-shot and sustained OOM. No unrelated
+ * operation may be needed to make a retry succeed. */
+static void source_retained_stage_allocation_failures(void) {
+  static const char *const inputs[] = {"$(echo echo) hi", "\"$(echo echo)\" hi",
+                                       "$((1+2)) hi", "<(echo hi) arg"};
+  for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+    shell_anomaly_stages_t stages = {0};
+    CHECK(shell_anomaly_stages_parse(inputs[i], strlen(inputs[i]), NULL,
+                                     &stages) == SHELL_PROCESS_OK);
+    CHECK(!shell_source_operation_active());
+    shell_netstring_buffer_t reference = {0}, typed = {0};
+    size_t reference_count;
+    CHECK(shell_build_anomaly_netseqs_from_stages(&stages, NULL, &reference,
+                                                  &typed, &reference_count) ==
+          SHELL_PROCESS_OK);
+    shell_netstring_buffer_free(&typed);
+    shellsplit_test_alloc_reset();
+    shell_netstring_buffer_t sequence = {0};
+    size_t count;
+    CHECK(shell_build_command_netseq_from_stages(&stages, NULL, &sequence,
+                                                 &count) == SHELL_PROCESS_OK);
+    size_t allocations = shellsplit_test_alloc_count();
+    CHECK(allocations > 1 && count == reference_count &&
+          sequence.length == reference.length &&
+          !memcmp(sequence.data, reference.data, reference.length));
+    shell_netstring_buffer_free(&sequence);
+    for (unsigned persistent = 0; persistent < 2; ++persistent) {
+      for (size_t failure = 1; failure <= allocations; ++failure) {
+        sequence = (shell_netstring_buffer_t){0};
+        count = SIZE_MAX;
+        if (persistent)
+          shellsplit_test_alloc_fail_from(failure);
+        else
+          shellsplit_test_alloc_fail_at(failure);
+        shell_process_status_t status = shell_build_command_netseq_from_stages(
+            &stages, NULL, &sequence, &count);
+        shellsplit_test_alloc_reset();
+        CHECK(status == SHELL_PROCESS_ENOMEM);
+        CHECK(!sequence.data && !sequence.length && !count);
+        CHECK(!shell_source_operation_active() &&
+              shell_source_resource_error() == SHELL_OK);
+        CHECK(shell_build_command_netseq_from_stages(
+                  &stages, NULL, &sequence, &count) == SHELL_PROCESS_OK);
+        CHECK(count == reference_count && sequence.length == reference.length &&
+              !memcmp(sequence.data, reference.data, reference.length));
+        shell_netstring_buffer_free(&sequence);
+      }
+    }
+    shell_netstring_buffer_free(&reference);
+    shell_anomaly_stages_free(&stages);
+  }
+}
 #endif
 
 static void source_heredoc_resource_boundaries(void) {
@@ -9868,6 +9921,7 @@ static int run_source(int argc, char **argv) {
   source_sustained_public_faults();
   source_arithmetic_projection_allocation_failures();
   source_arithmetic_resolver_allocation_failures();
+  source_retained_stage_allocation_failures();
 #endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   size_t case_work = case_matching_work(512, 64);
