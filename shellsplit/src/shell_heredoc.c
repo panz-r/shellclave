@@ -50,8 +50,8 @@ typedef struct {
   void *context;
 } literal_output_t;
 
-static void literal_emit(literal_piece_t *piece, literal_output_t output);
-static void literal_emit_word(literal_piece_t *piece, literal_output_t output);
+static bool literal_emit(literal_piece_t *piece, literal_output_t output);
+static bool literal_emit_word(literal_piece_t *piece, literal_output_t output);
 
 static SHELL_NONNULL(1) literal_piece_t *literal_piece(literal_parser_t *parser,
                                                        literal_kind_t kind,
@@ -116,8 +116,9 @@ static SHELL_NONNULL(1) void literal_append(literal_rope_t *rope,
    * Pending document bodies acquire text later and are followed by their
    * delimiter/newline, so they cannot determine a command's final bytes. */
   if (piece->kind != LIT_CHILD && piece->kind != LIT_WORD &&
-      piece->kind != LIT_DOCUMENT)
-    literal_emit(piece, (literal_output_t){literal_tail_byte, &tail});
+      piece->kind != LIT_DOCUMENT &&
+      !literal_emit(piece, (literal_output_t){literal_tail_byte, &tail}))
+    return;
   literal_tail_join(&rope->tail, tail);
 }
 
@@ -194,22 +195,26 @@ static SHELL_NONNULL(2) void literal_remove_byte(unsigned char byte,
 
 static shell_source_heredoc_delimiter_t
 literal_prepare_word(literal_word_t word) {
+  size_t mark = shell_source_scratch_mark();
   shell_source_heredoc_decode_t measure = {0};
   shell_source_heredoc_remove_t remove = {&measure, word.quoted, false, '\0'};
-  literal_emit_word(word.spelling.first,
-                    (literal_output_t){literal_remove_byte, &remove});
+  if (!literal_emit_word(word.spelling.first,
+                         (literal_output_t){literal_remove_byte, &remove}))
+    goto failed;
   unsigned char *bytes = shell_source_scratch_take(measure.length);
-  if (bytes) {
-    shell_source_heredoc_decode_t fill = {.bytes = bytes,
-                                          .capacity = measure.length};
-    remove = (shell_source_heredoc_remove_t){&fill, word.quoted, false, '\0'};
-    literal_emit_word(word.spelling.first,
-                      (literal_output_t){literal_remove_byte, &remove});
-    if (fill.length != measure.length || shell_source_work_exhausted() ||
-        shell_source_scratch_exhausted() || shell_source_structural_exhausted())
-      bytes = NULL;
-  }
+  if (!bytes)
+    goto failed;
+  shell_source_heredoc_decode_t fill = {.bytes = bytes,
+                                        .capacity = measure.length};
+  remove = (shell_source_heredoc_remove_t){&fill, word.quoted, false, '\0'};
+  if (!literal_emit_word(word.spelling.first,
+                         (literal_output_t){literal_remove_byte, &remove}) ||
+      fill.length != measure.length)
+    goto failed;
   return (shell_source_heredoc_delimiter_t){bytes, measure.length, word.quoted};
+failed:
+  shell_source_scratch_release(mark);
+  return (shell_source_heredoc_delimiter_t){.quoted = word.quoted};
 }
 
 static SHELL_NONNULL(1) void literal_gap(literal_parser_t *parser) {
@@ -772,8 +777,11 @@ static SHELL_NONNULL(1, 2) void literal_walk_word(literal_walk_t *walk,
       if (parser->build) {
         /* The declaration admitted this complete quote already. Construction
          * needs its extent, not another unsupported-feature validation. */
-        (void)shell_source_skip_complete_ansi_c_quote(
-            parser->input, parser->length, position, &after);
+        if (!shell_source_skip_complete_ansi_c_quote(
+                parser->input, parser->length, position, &after)) {
+          parser->status = SHELL_HEREDOC_WORD_INCOMPLETE;
+          break;
+        }
       } else {
         bool has_nul, locale_dependent;
         if (!shell_source_ansi_c_quote_facts(parser->input, parser->length,
@@ -1920,6 +1928,8 @@ static SHELL_NONNULL(1) bool literal_emit_byte_filtered(
   literal_emit_pending_t *top = NULL;
   shell_source_stack_mark_t base = {0};
   for (;;) {
+    if (shell_source_resource_error() != SHELL_OK)
+      goto failed;
     if (!filter) {
       emitter->output.byte(byte, emitter->output.context);
     } else if (filter->kind == LITERAL_FILTER_WORD) {
@@ -2056,8 +2066,13 @@ static SHELL_NONNULL(1, 3) void literal_emit_leaf(literal_piece_t *current,
     literal_output_t ansi_output = {literal_filtered_byte, &filtered};
     literal_ansi_t ansi = {.output = ansi_output,
                            .raw = current->kind == LIT_ANSI_RAW};
-    (void)shell_source_decode_ansi_c_quote(current->text, current->length,
-                                           &position, literal_ansi_byte, &ansi);
+    if (!shell_source_decode_ansi_c_quote(current->text, current->length,
+                                          &position, literal_ansi_byte,
+                                          &ansi) ||
+        emitter->failed || shell_source_resource_error() != SHELL_OK) {
+      emitter->failed = true;
+      return;
+    }
     if (!ansi.raw)
       literal_finish_quote((literal_quote_t){ansi_output, ansi.first,
                                              ansi.have_first, ansi.started});
@@ -2067,6 +2082,10 @@ static SHELL_NONNULL(1, 3) void literal_emit_leaf(literal_piece_t *current,
   for (size_t i = 0; i < current->length && !emitter->failed; i++) {
     SHELL_SOURCE_WORD_SCAN(1);
     SHELL_SOURCE_DELIMITER_SCAN(current->text, i);
+    if (shell_source_resource_error() != SHELL_OK) {
+      emitter->failed = true;
+      break;
+    }
     unsigned char byte = (unsigned char)current->text[i];
     if ((current->kind == LIT_BYTES ||
          (current->kind == LIT_DOCUMENT && current->join_lines)) &&
@@ -2098,23 +2117,26 @@ static SHELL_NONNULL(1) bool literal_piece_is_leaf(
 /* Walks the piece tree. A frame holds the rest of one child list and the
  * filter that encloses it; a LIT_WORD or LIT_QUOTED_CHILD frame owns its
  * filter. piece is NULL for an empty tree, as it is when nothing was built;
- * filter is NULL for an unfiltered tree. */
-static void literal_emit_filtered(literal_piece_t *piece,
+ * filter is NULL for an unfiltered tree. False means traversal did not
+ * finish; callers must not allocate from a partial measurement. */
+static bool literal_emit_filtered(literal_piece_t *piece,
                                   literal_output_t output,
                                   literal_emit_filter_t *filter) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   /* Most trees are one appended leaf. Its bytes need no list frame, and the
    * tail facts that literal_append computes are read from that leaf alone. */
   if (piece && !piece->next && literal_piece_is_leaf(piece)) {
     literal_emitter_t emitter = {.output = output};
     literal_emit_leaf(piece, filter, &emitter);
-    return;
+    return !emitter.failed && shell_source_resource_error() == SHELL_OK;
   }
   shell_source_stack_mark_t mark = shell_source_stack_mark();
   literal_emitter_t emitter = {.output = output};
   literal_emit_frame_t *top = NULL;
   if (!literal_emit_frame_push(&top, piece, filter, LITERAL_FILTER_WORD, false))
     goto done;
-  while (top && !emitter.failed) {
+  while (top && !emitter.failed && shell_source_resource_error() == SHELL_OK) {
     if (!top->piece) {
       literal_emit_frame_t *frame = top;
       literal_emit_frame_t *parent = frame->parent;
@@ -2143,18 +2165,21 @@ static void literal_emit_filtered(literal_piece_t *piece,
     } else
       literal_emit_leaf(current, top->filter, &emitter);
   }
-done:
+done:;
+  bool complete =
+      !top && !emitter.failed && shell_source_resource_error() == SHELL_OK;
   shell_source_stack_rewind(mark);
+  return complete;
 }
 
 /* piece may be NULL: an empty tree emits nothing. */
-static void literal_emit_word(literal_piece_t *piece, literal_output_t output) {
+static bool literal_emit_word(literal_piece_t *piece, literal_output_t output) {
   literal_emit_filter_t word = {.kind = LITERAL_FILTER_WORD};
-  literal_emit_filtered(piece, output, &word);
+  return literal_emit_filtered(piece, output, &word);
 }
 
-static void literal_emit(literal_piece_t *piece, literal_output_t output) {
-  literal_emit_filtered(piece, output, NULL);
+static bool literal_emit(literal_piece_t *piece, literal_output_t output) {
+  return literal_emit_filtered(piece, output, NULL);
 }
 
 shell_source_heredoc_word_status_t
@@ -2177,13 +2202,19 @@ shell_source_heredoc_fragment(const char *input, size_t length,
 bool shell_source_prepare_literal_heredoc(
     const shell_source_pending_heredoc_t *pending,
     shell_source_heredoc_delimiter_t *delimiter) {
+  size_t mark = shell_source_scratch_mark();
   literal_parser_t parser = {.input = pending->word,
                              .length = pending->word_length,
                              .build = true,
                              .status = SHELL_HEREDOC_WORD_COMPLETE};
   literal_word_t word = literal_walk_root_word(&parser);
-  if (parser.status != SHELL_HEREDOC_WORD_COMPLETE)
-    return false;
-  *delimiter = literal_prepare_word(word);
-  return parser.status == SHELL_HEREDOC_WORD_COMPLETE && delimiter->bytes;
+  if (parser.status == SHELL_HEREDOC_WORD_COMPLETE) {
+    shell_source_heredoc_delimiter_t prepared = literal_prepare_word(word);
+    if (prepared.bytes) {
+      *delimiter = prepared;
+      return true;
+    }
+  }
+  shell_source_scratch_release(mark);
+  return false;
 }
