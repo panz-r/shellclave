@@ -23146,6 +23146,15 @@ TEST(case_arm_catchall_precedes_expensive_matching) {
   ASSERT(shell_dep_graph_parse_with_abstract_predicates(
              unsupported, sizeof(unsupported) - 1, "/tmp", &limits, &fact, 1,
              &graph) != SHELL_DEP_OK);
+  const char skipped[] = "case \"$KEEP\" in *|[[:alpha:]]) :;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             skipped, sizeof(skipped) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  const char dynamic[] = "case \"$KEEP\" in *|$(echo bad)) :;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             dynamic, sizeof(dynamic) - 1, "/tmp", &limits, &fact, 1, &graph) !=
+         SHELL_DEP_OK);
   pass_count++;
 }
 
