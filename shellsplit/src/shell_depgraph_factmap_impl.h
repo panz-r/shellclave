@@ -926,11 +926,13 @@ static SHELL_NONNULL(1, 2) dep_route_set_t
  * possibilities join the place's occupancy. routes is then the union of
  * added with the place's prior binding. fresh says the store installs a newly
  * allocated descriptor: the place was free wherever it lands, so it held no
- * save there, and a save it is marked as possibly holding is unaffected. */
+ * save there, and a save it is marked as possibly holding is unaffected.
+ * implicit restores an unstored inherited standard stream while retaining
+ * the occupancy update. */
 static SHELL_NONNULL(1, 2) bool dep_route_state_store_binding(
     dep_route_state_t *state, dep_route_journal_t *changes, dep_fd_ref_t fd,
     dep_fd_access_t access, dep_route_set_t routes,
-    const dep_route_set_t *added, bool fresh) {
+    const dep_route_set_t *added, bool fresh, bool implicit) {
   dep_route_state_t previous = *state;
   dep_route_state_t updated = {0};
   uint32_t count = dep_route_state_count(&previous);
@@ -1027,7 +1029,9 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_store_binding(
           return false;
       }
     }
-    if (!dep_route_state_append_one(&one, changes, fd, access, routes)) {
+    if (implicit
+            ? !dep_route_map_put(changes, &one.root, fd, access, 0)
+            : !dep_route_state_append_one(&one, changes, fd, access, routes)) {
       state->truncated = true;
       return false;
     }
@@ -1084,7 +1088,7 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_store_access(
     dep_route_state_t *state, dep_route_journal_t *changes, dep_fd_ref_t fd,
     dep_fd_access_t access, dep_route_set_t routes) {
   return dep_route_state_store_binding(state, changes, fd, access, routes, NULL,
-                                       false);
+                                       false, false);
 }
 
 /* Store a fact of a descriptor just allocated on fd. */
@@ -1092,7 +1096,7 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_store_allocated(
     dep_route_state_t *state, dep_route_journal_t *changes, dep_fd_ref_t fd,
     dep_fd_access_t access, dep_route_set_t routes) {
   return dep_route_state_store_binding(state, changes, fd, access, routes, NULL,
-                                       true);
+                                       true, false);
 }
 
 /* Undo/process-private identities cannot be referenced after disposal.

@@ -2511,7 +2511,7 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
         }
         if (!dep_route_state_store_binding(&after, changes, fd,
                                            (dep_fd_access_t)access, installed,
-                                           NULL, allocated != NULL))
+                                           NULL, allocated != NULL, false))
           return false;
       }
     }
@@ -2538,7 +2538,7 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
         }
         if (!dep_route_state_store_binding(
                 &after, changes, fd, DEP_FD_ACCESS_BINDING, installed,
-                weak ? &bound : NULL, allocated != NULL))
+                weak ? &bound : NULL, allocated != NULL, false))
           return false;
         /* dup2 clears close-on-exec; Bash propagates it from a scratch
          * source only to nonstandard descriptors. Opens and closes discard
@@ -3168,6 +3168,23 @@ static SHELL_NONNULL(1, 2) dep_route_set_t
   return result;
 }
 
+/* Keep an untouched standard descriptor sparse when restoration returns
+ * exactly its inherited default. A stored fact is emission provenance as
+ * well as a capability: materializing defaults would advertise reverse
+ * byte flow at a later untouched owner. Keep explicit rebindings and changed
+ * saves, and update the occupancy domain even when erasing the key. */
+static SHELL_NONNULL(1, 2) bool dep_fd_store_restored_access(
+    dep_route_state_t *state, dep_route_journal_t *journal, dep_fd_ref_t fd,
+    dep_fd_access_t access, dep_route_set_t routes, bool implicit_entry) {
+  bool implicit = implicit_entry && fd.value <= 2 && routes.count == 1 &&
+                  !routes.truncated &&
+                  routes.routes[0].kind == DEP_ROUTE_INHERITED &&
+                  routes.routes[0].value ==
+                      (access == DEP_FD_ACCESS_BINDING ? UINT32_MAX : fd.value);
+  return dep_route_state_store_binding(state, journal, fd, access, routes, NULL,
+                                       false, implicit);
+}
+
 /* Apply one undo in the selected execution version. Numeric and symbolic
  * scratch descriptors are read at unwind time, not copied from a stale entry
  * map. Only unobserved saves without a selector reuse the immutable entry.
@@ -3307,8 +3324,13 @@ static SHELL_NONNULL(1, 2) dep_undo_result_t
               !dep_route_set_add(&restored, routes.routes[i]))
             return DEP_UNDO_EXHAUSTED;
       }
-      if (!dep_route_state_store_access(state, journal, fd,
-                                        (dep_fd_access_t)access, restored))
+      bool implicit_entry = fd.value <= 2 && entry.count && !entry.truncated;
+      for (uint32_t i = 0; implicit_entry && i < entry.count; i++)
+        implicit_entry = !dep_route_root_snapshot(
+            entry.routes[i].value, journal, fd, (dep_fd_access_t)access);
+      if (!dep_fd_store_restored_access(state, journal, fd,
+                                        (dep_fd_access_t)access, restored,
+                                        implicit_entry))
         return DEP_UNDO_EXHAUSTED;
     }
     dep_route_set_t scratch =
@@ -3366,6 +3388,31 @@ static SHELL_NONNULL(1, 2) dep_undo_result_t
                                                      : DEP_UNDO_EXHAUSTED;
 }
 
+/* A numeric redirect without a registered save still has a logical undo.
+ * Restore the immutable pre-setup version, not the descriptor left by setup.
+ * This is also needed by the exceptional-control-flow unwind. */
+static SHELL_NONNULL(1, 2, 3) bool dep_fd_restore_unobserved(
+    dep_route_state_t *state, dep_route_journal_t *journal,
+    const dep_route_state_t *entry, uint32_t fd, dep_undo_result_t list) {
+  if (list == DEP_UNDO_STOPPED)
+    return true;
+  dep_route_state_t unrestored = *state;
+  for (uint32_t access = DEP_FD_ACCESS_READ; access <= DEP_FD_ACCESS_BINDING;
+       access <<= 1) {
+    dep_route_set_t fact = dep_fd_raw_fact(entry, journal, dep_fd_numeric(fd),
+                                           (dep_fd_access_t)access);
+    bool implicit_entry =
+        fd <= 2 && !dep_route_state_stores(entry, journal, dep_fd_numeric(fd),
+                                           (dep_fd_access_t)access);
+    if (fact.truncated || !dep_fd_store_restored_access(
+                              state, journal, dep_fd_numeric(fd),
+                              (dep_fd_access_t)access, fact, implicit_entry))
+      return false;
+  }
+  return list != DEP_UNDO_MAYBE_STOPPED ||
+         dep_fd_join(state, &unrestored, journal);
+}
+
 /* Publish completed mutations, not a replay against the destination table:
  * a duplication can read a temporary group route even when its target survives
  * the group. The outcome stream handles joins and restoration separately. */
@@ -3405,23 +3452,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_route_state_publish_one(
       return false;
     if (list != DEP_UNDO_STOPPED && !descriptor_exec &&
         target_key == SHELL_DEP_FD_NONE && dep_fd_op_saves_numeric(op)) {
-      /* No live observer can distinguish a save in this simple command.
-       * Restore only the changed target from the selected parent version;
-       * do not manufacture scratch state for unrelated later commands. A
-       * maybe-stopped list restores it on some paths only. */
-      dep_route_state_t unrestored = *route_state;
-      for (uint32_t access = DEP_FD_ACCESS_READ;
-           access <= DEP_FD_ACCESS_BINDING; access <<= 1) {
-        dep_route_set_t fact =
-            dep_fd_raw_fact(&original, changes, dep_fd_numeric(op->fd),
-                            (dep_fd_access_t)access);
-        if (fact.truncated || !dep_route_state_store_access(
-                                  route_state, changes, dep_fd_numeric(op->fd),
-                                  (dep_fd_access_t)access, fact))
-          return false;
-      }
-      if (list == DEP_UNDO_MAYBE_STOPPED &&
-          !dep_fd_join(route_state, &unrestored, changes))
+      if (!dep_fd_restore_unobserved(route_state, changes, &original, op->fd,
+                                     list))
         return false;
     }
     if (op->fd == SHELL_DEP_FD_NAMED && op->resets_descriptor &&
