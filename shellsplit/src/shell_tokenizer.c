@@ -4089,15 +4089,16 @@ shell_error_t shell_parse_fast(const char *cmd, size_t cmd_len,
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
 
   SHELL_SOURCE_OPERATION_BEGIN(inline_storage, cmd, cmd_len);
-  shell_source_workspace_scope_t previous = shell_source_workspace_begin(
-      cmd, cmd_len, limits ? limits->workspace : NULL,
-      limits ? limits->workspace_size : 0);
+  shell_source_workspace_scope_t previous;
+  shell_source_workspace_begin(&previous, cmd, cmd_len,
+                               limits ? limits->workspace : NULL,
+                               limits ? limits->workspace_size : 0);
   shell_error_t error =
       shell_parse_fast_impl(cmd, cmd_len, limits, result, false);
   if (error != SHELL_OK)
     discard_open_group_suffix(result);
   error = finish_fast_parse(error, result);
-  shell_source_workspace_end(previous);
+  shell_source_workspace_end(&previous);
   shell_source_operation_end();
   return error;
 }

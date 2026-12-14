@@ -1266,10 +1266,11 @@ shell_process_status_t shell_anomaly_stages_collect_prevalidated(
 
   SHELL_SOURCE_OPERATION_BEGIN(inline_storage, command_line, command_length);
   shell_source_operation_prechecked();
-  shell_source_workspace_scope_t previous = shell_source_workspace_begin(
-      command_line, command_length,
-      source_limits ? source_limits->workspace : NULL,
-      source_limits ? source_limits->workspace_size : 0);
+  shell_source_workspace_scope_t previous;
+  shell_source_workspace_begin(&previous, command_line, command_length,
+                               source_limits ? source_limits->workspace : NULL,
+                               source_limits ? source_limits->workspace_size
+                                             : 0);
   shell_process_status_t status =
       anomaly_stages_collect(command_line, command_length, limits, stages);
   if (shell_source_allocation_failed()) {
@@ -1280,7 +1281,7 @@ shell_process_status_t shell_anomaly_stages_collect_prevalidated(
     shell_anomaly_stages_free(stages);
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
   }
-  shell_source_workspace_end(previous);
+  shell_source_workspace_end(&previous);
   shell_source_operation_end();
   return status;
 }

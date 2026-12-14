@@ -72,8 +72,9 @@ static void semantics_test_source_scratch_array_reservations(void) {
   unsigned char workspace[513];
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     shell_source_operation_begin(source, 1);
-    shell_source_workspace_scope_t scope = shell_source_workspace_begin(
-        source, 1, workspace + 1, sizeof(workspace) - 1);
+    shell_source_workspace_scope_t scope;
+    shell_source_workspace_begin(&scope, source, 1, workspace + 1,
+                                 sizeof(workspace) - 1);
     CHECK(!shell_source_scratch_exhausted());
     CHECK(shell_source_scratch_take(1) != NULL);
     size_t *values =
@@ -98,12 +99,13 @@ static void semantics_test_source_scratch_array_reservations(void) {
     shell_source_scratch_release(0);
     CHECK(shell_source_scratch_mark() == 0);
     CHECK(shell_source_scratch_exhausted());
-    shell_source_workspace_end(scope);
+    shell_source_workspace_end(&scope);
     shell_source_operation_end();
   }
   shell_source_operation_begin(source, 1);
-  shell_source_workspace_scope_t scope = shell_source_workspace_begin(
-      source, 1, workspace + 1, sizeof(workspace) - 1);
+  shell_source_workspace_scope_t scope;
+  shell_source_workspace_begin(&scope, source, 1, workspace + 1,
+                               sizeof(workspace) - 1);
   CHECK(!shell_source_scratch_exhausted());
   CHECK(shell_source_scratch_take(sizeof(workspace) - 1) != NULL);
   size_t mark = shell_source_scratch_mark();
@@ -113,7 +115,7 @@ static void semantics_test_source_scratch_array_reservations(void) {
   CHECK(shell_source_scratch_take_array(0, 1, 8) == NULL);
   CHECK(shell_source_scratch_mark() == mark);
   CHECK(shell_source_scratch_exhausted());
-  shell_source_workspace_end(scope);
+  shell_source_workspace_end(&scope);
   shell_source_operation_end();
 }
 

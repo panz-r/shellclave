@@ -313,8 +313,10 @@ tokenizer_unsupported_semantics_rejected(const char *input, size_t length,
     if (semantic_workspace.size() < units)
       semantic_workspace.resize(units);
     shell_source_operation_begin(input, length);
-    shell_source_workspace_scope_t previous = shell_source_workspace_begin(
-        input, length, semantic_workspace.data(), source_workspace_size);
+    shell_source_workspace_scope_t previous;
+    shell_source_workspace_begin(&previous, input, length,
+                                 semantic_workspace.data(),
+                                 source_workspace_size);
     shell_semantic_result_t inspected = shell_tokenizer_inspect_semantics(
         input, length, tokenizer_observe_semantic_token,
         tokenizer_observe_read_fd, tokenizer_observe_process, nullptr, nullptr,
@@ -337,7 +339,7 @@ tokenizer_unsupported_semantics_rejected(const char *input, size_t length,
                                   inspected == SHELL_SEMANTIC_UNSUPPORTED;
       }
     }
-    shell_source_workspace_end(previous);
+    shell_source_workspace_end(&previous);
     shell_source_operation_end();
   }
   if (!require_rejection &&
@@ -6383,14 +6385,15 @@ static int test_tokenizer_state(const char *input, size_t length) {
   if (workspace.size() < units)
     workspace.resize(units);
   shell_source_operation_begin(input, length);
-  shell_source_workspace_scope_t previous = shell_source_workspace_begin(
-      input, length, workspace.data(), workspace_size);
+  shell_source_workspace_scope_t previous;
+  shell_source_workspace_begin(&previous, input, length, workspace.data(),
+                               workspace_size);
   shell_source_status_t bytes = shell_source_bytes_status(input, length);
   shell_error_t syntax =
       bytes == SHELL_SOURCE_COMPLETE
           ? shell_tokenizer_syntax_status(input, length, false)
           : SHELL_EPARSE;
-  shell_source_workspace_end(previous);
+  shell_source_workspace_end(&previous);
   shell_source_operation_end();
   shell_tokenizer_state_t state = {};
   shell_limits_t limits = SHELL_LIMITS_DEFAULT;

@@ -6163,18 +6163,18 @@ static shell_dep_limits_t dep_prepare_limits(const shell_dep_limits_t *limits) {
 /* Graph state occupies the fixed prefix. Additional bytes in that same
  * evaluation buffer are available to lexical preparation throughout parsing,
  * including while a recursive child borrows the parent's route journals. */
-static SHELL_NONNULL(1, 3) shell_source_workspace_scope_t
-    dep_source_workspace(const char *source, size_t length,
-                         const shell_dep_limits_t *limits) {
+static SHELL_NONNULL(1, 2, 4) void dep_source_workspace(
+    shell_source_workspace_scope_t *scope, const char *source, size_t length,
+    const shell_dep_limits_t *limits) {
   if (limits->workspace) {
     dep_route_workspace_t *workspace = limits->workspace;
     shell_source_operation_index(&workspace->source_index);
-    return shell_source_workspace_begin_retained(
-        source, length,
+    shell_source_workspace_begin_retained(
+        scope, source, length,
         (unsigned char *)limits->workspace + sizeof(dep_route_workspace_t),
         limits->workspace_size - sizeof(dep_route_workspace_t));
-  }
-  return shell_source_workspace_begin(source, length, NULL, 0);
+  } else
+    shell_source_workspace_begin(scope, source, length, NULL, 0);
 }
 
 bool shell_dep_resolved_workspace_size(size_t command_length,
@@ -33640,8 +33640,8 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
   }
   if (fast && fast->status == SHELL_STATUS_OK)
     shell_source_operation_prechecked();
-  shell_source_workspace_scope_t previous =
-      dep_source_workspace(cmd, cmd_len, limits);
+  shell_source_workspace_scope_t previous;
+  dep_source_workspace(&previous, cmd, cmd_len, limits);
   /* The raw constructor initializes streams for the ordinary path. Loop
    * lowering accumulates its own root stream journal. */
   dep_subgraph_streams_t streams;
@@ -33712,7 +33712,7 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
   }
 finish:
   shell_source_stack_rewind(streams_mark);
-  shell_source_workspace_end(previous);
+  shell_source_workspace_end(&previous);
   shell_source_operation_end();
   return status;
 }
@@ -34860,8 +34860,8 @@ static SHELL_NONNULL(1, 3, 6) shell_dep_error_t
   shell_dep_limits_t prepared = dep_prepare_limits(limits);
   if (!prepared.workspace)
     return SHELL_DEP_EWORKSPACE;
-  shell_source_workspace_scope_t scope =
-      dep_source_workspace(cmd, length, &prepared);
+  shell_source_workspace_scope_t scope;
+  dep_source_workspace(&scope, cmd, length, &prepared);
   /* Borrow caller facts for this optional discovery pass. The constructor
    * will build its own immutable bindings for every actual partition. */
   dep_loop_variable_t variables[SHELL_MAX_GROUPS];
@@ -34909,7 +34909,7 @@ static SHELL_NONNULL(1, 3, 6) shell_dep_error_t
     status = SHELL_DEP_ETRUNC;
   for (size_t i = 0; i < batch->count; ++i)
     batch->axes[i].entry_view = NULL;
-  shell_source_workspace_end(scope);
+  shell_source_workspace_end(&scope);
   return status;
 }
 
@@ -36092,8 +36092,9 @@ dep_prepare_test_observations(const shell_dep_graph_t *graph,
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
   shell_source_operation_begin(source, length);
-  shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
-      source, length, scratch, sizeof(scratch));
+  shell_source_workspace_scope_t scope;
+  shell_source_workspace_begin_retained(&scope, source, length, scratch,
+                                        sizeof(scratch));
   bool prepared = true;
   for (uint32_t i = 0; i < count; ++i) {
     if (!shell_test_prepare_value(source + offsets[i],
@@ -36114,7 +36115,7 @@ dep_prepare_test_observations(const shell_dep_graph_t *graph,
   }
   inventory->prepared = prepared && !shell_source_scratch_exhausted() &&
                         !shell_source_work_exhausted();
-  shell_source_workspace_end(scope);
+  shell_source_workspace_end(&scope);
   shell_source_operation_end();
   shell_source_operation_restore(&previous);
 }
@@ -36999,15 +37000,15 @@ static SHELL_NONNULL(1) bool dep_group_delimiters_valid(
     shell_source_suspension_t previous;
     shell_source_operation_suspend(&previous);
     shell_source_operation_begin(group->start, group->length);
-    shell_source_workspace_scope_t scope =
-        shell_source_workspace_begin_retained(group->start, group->length,
-                                              scratch, sizeof(scratch));
+    shell_source_workspace_scope_t scope;
+    shell_source_workspace_begin_retained(&scope, group->start, group->length,
+                                          scratch, sizeof(scratch));
     shell_source_case_header_t header;
     shell_source_case_header_status_t status = shell_source_case_read_selector(
         group->start, group->length, keyword_end, &header);
     bool limited =
         shell_source_scratch_exhausted() || shell_source_work_exhausted();
-    shell_source_workspace_end(scope);
+    shell_source_workspace_end(&scope);
     shell_source_operation_end();
     shell_source_operation_restore(&previous);
     return group->case_selector == group->start + header.selector_start &&
@@ -37835,12 +37836,13 @@ static SHELL_NONNULL(1, 3) bool dep_validation_word_may_match(
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
   shell_source_operation_begin(word, length);
-  shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
-      word, length, scratch, sizeof(scratch));
+  shell_source_workspace_scope_t scope;
+  shell_source_workspace_begin_retained(&scope, word, length, scratch,
+                                        sizeof(scratch));
   bool matched = matches(word, length);
   bool limited =
       shell_source_scratch_exhausted() || shell_source_work_exhausted();
-  shell_source_workspace_end(scope);
+  shell_source_workspace_end(&scope);
   shell_source_operation_end();
   shell_source_operation_restore(&previous);
   return matched || limited;
@@ -38524,9 +38526,9 @@ static SHELL_NONNULL(1, 2) char dep_direct_argv_substitution_kind(
     shell_source_suspension_t previous;
     shell_source_operation_suspend(&previous);
     shell_source_operation_begin(word.start, word.len);
-    shell_source_workspace_scope_t scope =
-        shell_source_workspace_begin_retained(word.start, word.len, scratch,
-                                              sizeof(scratch));
+    shell_source_workspace_scope_t scope;
+    shell_source_workspace_begin_retained(&scope, word.start, word.len, scratch,
+                                          sizeof(scratch));
     shell_source_substitution_scan_t scan = {0};
     dep_token_t fragment;
     char kind = 0;
@@ -38539,7 +38541,7 @@ static SHELL_NONNULL(1, 2) char dep_direct_argv_substitution_kind(
     }
     if (shell_source_scratch_exhausted() || shell_source_work_exhausted())
       kind = 0;
-    shell_source_workspace_end(scope);
+    shell_source_workspace_end(&scope);
     shell_source_operation_end();
     shell_source_operation_restore(&previous);
     return kind;
@@ -38592,8 +38594,9 @@ static SHELL_NONNULL(1, 3) bool dep_validation_file_capture_scan(
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
   shell_source_operation_begin(word, length);
-  shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
-      word, length, scratch, sizeof(scratch));
+  shell_source_workspace_scope_t scope;
+  shell_source_workspace_begin_retained(&scope, word, length, scratch,
+                                        sizeof(scratch));
   dep_token_t token = {word, length}, substitution;
   shell_source_substitution_scan_t scan = {
       .scope = {.heredoc = heredoc, .suppress_process = heredoc}};
@@ -38627,7 +38630,7 @@ static SHELL_NONNULL(1, 3) bool dep_validation_file_capture_scan(
   }
   bool limited =
       shell_source_scratch_exhausted() || shell_source_work_exhausted();
-  shell_source_workspace_end(scope);
+  shell_source_workspace_end(&scope);
   shell_source_operation_end();
   shell_source_operation_restore(&previous);
   if (inventory)
@@ -38866,8 +38869,9 @@ static bool dep_validation_test_program(const dep_token_t *tokens,
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
   shell_source_operation_begin(source, length);
-  shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
-      source, length, scratch, sizeof(scratch));
+  shell_source_workspace_scope_t scope;
+  shell_source_workspace_begin_retained(&scope, source, length, scratch,
+                                        sizeof(scratch));
   shell_test_program_t program;
   bool proved = lowered
                     ? dep_loop_template_test_program(copy, count, &program)
@@ -38879,7 +38883,7 @@ static bool dep_validation_test_program(const dep_token_t *tokens,
     else
       shell_test_observe_presence(&program, observer, context);
   }
-  shell_source_workspace_end(scope);
+  shell_source_workspace_end(&scope);
   shell_source_operation_end();
   shell_source_operation_restore(&previous);
   return proved;
@@ -39429,10 +39433,11 @@ static bool dep_validate_partial_test(const dep_token_list_t *argv,
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
   shell_source_operation_begin(source, length);
-  shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
-      source, length, scratch, sizeof(scratch));
+  shell_source_workspace_scope_t scope;
+  shell_source_workspace_begin_retained(&scope, source, length, scratch,
+                                        sizeof(scratch));
   bool valid = dep_prove_partial_test(&copy, variables, proof) == SHELL_DEP_OK;
-  shell_source_workspace_end(scope);
+  shell_source_workspace_end(&scope);
   shell_source_operation_end();
   shell_source_operation_restore(&previous);
   return valid;
@@ -40480,8 +40485,9 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
         result, "SAIR validation could not allocate traversal storage");
     goto no_scratch;
   }
-  shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
-      graph->sair_source, graph->sair_source_len, scratch, 64u * 1024u);
+  shell_source_workspace_scope_t scope;
+  shell_source_workspace_begin_retained(
+      &scope, graph->sair_source, graph->sair_source_len, scratch, 64u * 1024u);
   for (uint32_t i = 0; i < graph->sair_operation_count; ++i) {
     const shell_sair_operation_t *op = &graph->sair_operations[i];
     bool value_ok =
@@ -41034,7 +41040,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
       shell_source_structural_exhausted() || shell_source_scratch_exhausted())
     dep_validation_error(result, "incomplete SAIR operation sequence");
 finish:
-  shell_source_workspace_end(scope);
+  shell_source_workspace_end(&scope);
 no_scratch:
   /* This operation is isolated from its caller's and ends here: storage it
    * still holds would be released by nobody. */

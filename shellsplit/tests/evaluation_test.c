@@ -3980,8 +3980,9 @@ static void presence_check_observation_roles(void) {
     for (unsigned observers = 0; observers < 4; ++observers) {
       presence_observed_test_t observed = {0};
       shell_source_operation_begin(presence_current, length);
-      shell_source_workspace_scope_t previous = shell_source_workspace_begin(
-          presence_current, length, scratch, bytes);
+      shell_source_workspace_scope_t previous;
+      shell_source_workspace_begin(&previous, presence_current, length, scratch,
+                                   bytes);
       CHECK(shell_tokenizer_inspect_semantics(
                 presence_current, length, presence_observe_token,
                 presence_observe_read, presence_observe_process,
@@ -3991,7 +3992,7 @@ static void presence_check_observation_roles(void) {
       CHECK(!shell_source_scratch_exhausted());
       CHECK(observed.queries == (observers & 1 ? cases[i].queries : 0));
       CHECK(observed.programs == (observers & 2 ? cases[i].programs : 0));
-      shell_source_workspace_end(previous);
+      shell_source_workspace_end(&previous);
       shell_source_operation_end();
     }
     free(scratch);
@@ -4015,8 +4016,8 @@ static void presence_check_inspection_outcomes(void) {
       for (unsigned exhaust = 0; exhaust < 2; ++exhaust) {
         presence_observed_test_t observed = {0};
         shell_source_operation_begin(source, length);
-        shell_source_workspace_scope_t previous =
-            shell_source_workspace_begin(source, length, scratch, bytes);
+        shell_source_workspace_scope_t previous;
+        shell_source_workspace_begin(&previous, source, length, scratch, bytes);
         if (exhaust)
           CHECK(shell_source_scratch_take(bytes));
         shell_semantic_result_t result = shell_tokenizer_inspect_semantics(
@@ -4028,7 +4029,7 @@ static void presence_check_inspection_outcomes(void) {
                          : unsupported        ? SHELL_SEMANTIC_UNSUPPORTED
                          : observers          ? SHELL_SEMANTIC_TRUNCATED
                                               : SHELL_SEMANTIC_OK));
-        shell_source_workspace_end(previous);
+        shell_source_workspace_end(&previous);
         shell_source_operation_end();
       }
     }
@@ -4042,8 +4043,9 @@ static void presence_check_inspection_outcomes(void) {
   for (unsigned observers = 1; observers < 4; ++observers) {
     presence_observed_test_t observed = {0};
     shell_source_operation_begin(presence_current, length);
-    shell_source_workspace_scope_t previous =
-        shell_source_workspace_begin(presence_current, length, scratch, bytes);
+    shell_source_workspace_scope_t previous;
+    shell_source_workspace_begin(&previous, presence_current, length, scratch,
+                                 bytes);
     CHECK(shell_source_scratch_take(bytes));
     CHECK(shell_tokenizer_inspect_semantics(
               presence_current, length, presence_observe_token,
@@ -4052,7 +4054,7 @@ static void presence_check_inspection_outcomes(void) {
               observers & 2 ? presence_observe_test : NULL, &observed,
               NULL) == SHELL_SEMANTIC_EWORKSPACE);
     CHECK(!observed.queries && !observed.programs);
-    shell_source_workspace_end(previous);
+    shell_source_workspace_end(&previous);
     shell_source_operation_end();
   }
   free(scratch);
@@ -4486,8 +4488,10 @@ static void presence_check_prepared_test_values(void) {
     for (unsigned value = 0; value < 3; ++value) {
       shell_source_operation_begin(presence_current, strlen(presence_current));
       char scratch[4096];
-      shell_source_workspace_scope_t previous = shell_source_workspace_begin(
-          presence_current, strlen(presence_current), scratch, sizeof(scratch));
+      shell_source_workspace_scope_t previous;
+      shell_source_workspace_begin(&previous, presence_current,
+                                   strlen(presence_current), scratch,
+                                   sizeof(scratch));
       shell_test_value_t words[7];
       size_t count = bracket ? 7 : 6;
       for (size_t word = 0; word < count; ++word)
@@ -4506,7 +4510,7 @@ static void presence_check_prepared_test_values(void) {
                  ? SHELL_TEST_FALSE | SHELL_TEST_TRUE | SHELL_TEST_ERROR_RESULT
              : value == 1 ? SHELL_TEST_FALSE
                           : SHELL_TEST_TRUE));
-      shell_source_workspace_end(previous);
+      shell_source_workspace_end(&previous);
       shell_source_operation_end();
     }
   }
@@ -4587,9 +4591,10 @@ static void presence_check_projected_test_alternatives(void) {
         shell_source_operation_begin(presence_current,
                                      strlen(presence_current));
         unsigned char scratch[32768];
-        shell_source_workspace_scope_t previous = shell_source_workspace_begin(
-            presence_current, strlen(presence_current), scratch,
-            sizeof(scratch));
+        shell_source_workspace_scope_t previous;
+        shell_source_workspace_begin(&previous, presence_current,
+                                     strlen(presence_current), scratch,
+                                     sizeof(scratch));
         shell_test_value_t abstract_words[13], concrete_words[13];
         unsigned count = word_count + bracket;
         for (unsigned i = 0; i < count; ++i) {
@@ -4653,15 +4658,17 @@ static void presence_check_projected_test_alternatives(void) {
           if (result & (SHELL_TEST_FALSE | SHELL_TEST_TRUE))
             CHECK(refreshed.masks[i] == exact.masks[i]);
         }
-        shell_source_workspace_end(previous);
+        shell_source_workspace_end(&previous);
         shell_source_operation_end();
       }
   }
   presence_current = "bounded test projection scratch exhaustion";
   shell_source_operation_begin(presence_current, strlen(presence_current));
   unsigned char scratch[512];
-  shell_source_workspace_scope_t previous = shell_source_workspace_begin(
-      presence_current, strlen(presence_current), scratch, sizeof(scratch));
+  shell_source_workspace_scope_t previous;
+  shell_source_workspace_begin(&previous, presence_current,
+                               strlen(presence_current), scratch,
+                               sizeof(scratch));
   CHECK(shell_source_scratch_take(384) != NULL);
   static const char *const source[] = {"-e", "\"$op\"", "-e",
                                        "-a", "-f",      "target"};
@@ -4671,7 +4678,7 @@ static void presence_check_projected_test_alternatives(void) {
   shell_test_program_t program;
   CHECK(!shell_test_compile(words, 6, false, &program));
   CHECK(shell_source_scratch_exhausted());
-  shell_source_workspace_end(previous);
+  shell_source_workspace_end(&previous);
   shell_source_operation_end();
 }
 
@@ -4740,8 +4747,10 @@ static void presence_check_chained_group_progress(void) {
       presence_current = "chained group compilation and refresh";
       shell_source_operation_begin(presence_current, strlen(presence_current));
       unsigned char scratch[32768];
-      shell_source_workspace_scope_t previous = shell_source_workspace_begin(
-          presence_current, strlen(presence_current), scratch, sizeof(scratch));
+      shell_source_workspace_scope_t previous;
+      shell_source_workspace_begin(&previous, presence_current,
+                                   strlen(presence_current), scratch,
+                                   sizeof(scratch));
       shell_test_value_t words[SHELL_DEP_MAX_TOKENS];
       unsigned count = groups * 7 + 2 + bracket;
       unsigned dynamic = (groups - 1) * 7 + 4;
@@ -4766,7 +4775,7 @@ static void presence_check_chained_group_progress(void) {
       CHECK(captured.count <= count * 2 + 2);
       CHECK(shell_test_evaluate(&captured, unknown_test_lookup, &captured) ==
             SHELL_TEST_ERROR_RESULT);
-      shell_source_workspace_end(previous);
+      shell_source_workspace_end(&previous);
       shell_source_operation_end();
     }
   /* A consumed candidate ')' can be data; the actual later ')' still closes

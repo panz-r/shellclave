@@ -19,7 +19,8 @@ static shell_source_local_storage_t *source_local_storage(void) {
 }
 
 static shell_source_array_boundary_t *source_inline_arrays(void) {
-  return source_local_storage()->arrays;
+  return source_operation.inline_arrays ? source_operation.inline_arrays
+                                        : source_local_storage()->arrays;
 }
 static _Thread_local shell_source_index_t default_index;
 static _Thread_local unsigned default_generation;
@@ -192,6 +193,7 @@ static SHELL_NONNULL(1) void source_operation_begin(const char *input,
   source_operation.allocation_failed = false;
   source_operation.owned_workspace = NULL;
   source_operation.arrays = (shell_source_array_index_t){0};
+  source_operation.inline_arrays = NULL;
 }
 
 void shell_source_operation_prechecked(void) {
@@ -321,6 +323,7 @@ void shell_source_operation_end(void) {
     source_operation.workspace = NULL;
     source_operation.workspace_size = source_operation.scratch_used = 0;
     source_operation.private_reserved = 0;
+    source_operation.inline_arrays = NULL;
     /* Resource failures belong to the operation that has just ended. Leaf
      * graph readers also decode retained words outside a source operation. */
     source_operation.scratch_exhausted = false;
@@ -358,11 +361,11 @@ void shell_source_operation_index(shell_source_index_t *index) {
   source_operation.generation = 1;
 }
 
-static shell_source_workspace_scope_t
-source_workspace_begin(const char *source, size_t length, void *buffer,
-                       size_t size, bool retained) {
+static SHELL_NONNULL(1, 2) void source_workspace_begin(
+    shell_source_workspace_scope_t *previous, const char *source, size_t length,
+    void *buffer, size_t size, bool retained) {
   uintptr_t begin = (uintptr_t)source;
-  shell_source_workspace_scope_t previous = {
+  *previous = (shell_source_workspace_scope_t){
       .buffer = source_operation.workspace,
       .size = source_operation.workspace_size,
       .used = source_operation.scratch_used,
@@ -373,12 +376,13 @@ source_workspace_begin(const char *source, size_t length, void *buffer,
                  length <= source_operation.workspace_end - begin,
       .begin = source_operation.workspace_begin,
       .end = source_operation.workspace_end,
-      .arrays = source_operation.arrays};
+      .arrays = source_operation.arrays,
+      .previous_inline_arrays = source_operation.inline_arrays};
   /* Source-domain inheritance and physical arena ownership are independent.
    * A foreign source may itself borrow bytes from the parent's scratch. */
   size_t private_used =
-      previous.buffer ? previous.private_reserved : previous.used;
-  if (!previous.inherit) {
+      previous->buffer ? previous->private_reserved : previous->used;
+  if (!previous->inherit) {
     source_operation.scratch_exhausted = false;
     source_operation.workspace = NULL;
     source_operation.workspace_size = 0;
@@ -387,66 +391,60 @@ source_workspace_begin(const char *source, size_t length, void *buffer,
     source_operation.workspace_end = begin + length;
     source_operation.arrays = (shell_source_array_index_t){0};
   }
-  bool replace = buffer &&
-                 (retained || size > SHELL_SOURCE_INLINE_SCRATCH) &&
+  bool replace = buffer && (retained || size > SHELL_SOURCE_INLINE_SCRATCH) &&
                  buffer != source_operation.workspace;
-  previous.share_arrays = previous.inherit && !replace;
-  if (!previous.share_arrays && previous.arrays.prepared &&
-      !previous.arrays.entries)
-    memcpy(previous.inline_arrays, source_inline_arrays(),
-           sizeof(previous.inline_arrays));
+  previous->share_arrays = previous->inherit && !replace;
+  if (!previous->share_arrays)
+    source_operation.inline_arrays = previous->inline_arrays;
   if (replace) {
     source_operation.workspace = buffer;
     /* A foreign view may explicitly borrow the current external arena.
      * Its new index must stay below the parent's retained tail facts. */
-    bool reuse = buffer == previous.buffer;
-    source_operation.workspace_size = reuse ? previous.size : size;
-    source_operation.scratch_used = reuse ? previous.used : 0;
+    bool reuse = buffer == previous->buffer;
+    source_operation.workspace_size = reuse ? previous->size : size;
+    source_operation.scratch_used = reuse ? previous->used : 0;
     source_operation.arrays = (shell_source_array_index_t){0};
   }
   source_operation.private_reserved = private_used;
-  return previous;
 }
 
-shell_source_workspace_scope_t shell_source_workspace_begin(const char *source,
-                                                            size_t length,
-                                                            void *buffer,
-                                                            size_t size) {
-  return source_workspace_begin(source, length, buffer, size, false);
+void shell_source_workspace_begin(shell_source_workspace_scope_t *previous,
+                                  const char *source, size_t length,
+                                  void *buffer, size_t size) {
+  source_workspace_begin(previous, source, length, buffer, size, false);
 }
 
-shell_source_workspace_scope_t
-shell_source_workspace_begin_retained(const char *source, size_t length,
-                                      void *buffer, size_t size) {
-  return source_workspace_begin(source, length, buffer, size, true);
+void shell_source_workspace_begin_retained(
+    shell_source_workspace_scope_t *previous, const char *source, size_t length,
+    void *buffer, size_t size) {
+  source_workspace_begin(previous, source, length, buffer, size, true);
 }
 
-static void source_workspace_end(shell_source_workspace_scope_t previous,
-                                 bool propagate_failure) {
+static SHELL_NONNULL(1) void source_workspace_end(
+    const shell_source_workspace_scope_t *previous, bool propagate_failure) {
   bool failed = source_operation.scratch_exhausted;
   size_t size = source_operation.workspace_size;
   shell_source_array_index_t arrays = source_operation.arrays;
-  source_operation.workspace = previous.buffer;
+  source_operation.workspace = previous->buffer;
   source_operation.workspace_size =
-      previous.share_arrays ? size : previous.size;
-  source_operation.scratch_used = previous.used;
-  source_operation.private_reserved = previous.private_reserved;
-  source_operation.workspace_begin = previous.begin;
-  source_operation.workspace_end = previous.end;
-  source_operation.arrays = previous.share_arrays ? arrays : previous.arrays;
-  if (!previous.share_arrays && previous.arrays.prepared &&
-      !previous.arrays.entries)
-    memcpy(source_inline_arrays(), previous.inline_arrays,
-           sizeof(previous.inline_arrays));
+      previous->share_arrays ? size : previous->size;
+  source_operation.scratch_used = previous->used;
+  source_operation.private_reserved = previous->private_reserved;
+  source_operation.workspace_begin = previous->begin;
+  source_operation.workspace_end = previous->end;
+  source_operation.arrays = previous->share_arrays ? arrays : previous->arrays;
+  source_operation.inline_arrays = previous->previous_inline_arrays;
   source_operation.scratch_exhausted =
-      previous.exhausted || (propagate_failure && previous.inherit && failed);
+      previous->exhausted || (propagate_failure && previous->inherit && failed);
 }
 
-void shell_source_workspace_end(shell_source_workspace_scope_t previous) {
+void shell_source_workspace_end(
+    const shell_source_workspace_scope_t *previous) {
   source_workspace_end(previous, true);
 }
 
-void shell_source_workspace_discard(shell_source_workspace_scope_t previous) {
+void shell_source_workspace_discard(
+    const shell_source_workspace_scope_t *previous) {
   source_workspace_end(previous, false);
 }
 
@@ -960,23 +958,23 @@ void shell_source_operation_note_admitted(const char *source, size_t length) {
     source_operation.bytes_prechecked = true;
 }
 
-shell_source_iterator_scope_t
-shell_source_iterator_begin(const char *source, size_t length, void **workspace,
-                            size_t *workspace_size, bool initialize) {
+void shell_source_iterator_begin(shell_source_iterator_scope_t *previous,
+                                 const char *source, size_t length,
+                                 void **workspace, size_t *workspace_size,
+                                 bool initialize) {
   shell_source_operation_begin(source, length);
   bool independent = source_operation.depth == 1;
   if (initialize &&
       (!independent ||
-       *workspace_size <= SHELL_SOURCE_INLINE_SCRATCH +
-                              sizeof(source_iterator_workspace_t))) {
+       *workspace_size <=
+           SHELL_SOURCE_INLINE_SCRATCH + sizeof(source_iterator_workspace_t))) {
     *workspace = NULL;
     *workspace_size = 0;
   }
-  shell_source_iterator_scope_t previous = {
-      .workspace = shell_source_workspace_begin(source, length, *workspace,
-                                                *workspace_size),
-      .persistent = independent && *workspace};
-  if (previous.persistent) {
+  shell_source_workspace_begin(&previous->workspace, source, length, *workspace,
+                               *workspace_size);
+  previous->persistent = independent && *workspace;
+  if (previous->persistent) {
     if (initialize)
       source_operation.workspace_size -= sizeof(source_iterator_workspace_t);
     else {
@@ -987,13 +985,12 @@ shell_source_iterator_begin(const char *source, size_t length, void **workspace,
       source_operation.arrays = saved.arrays;
     }
   }
-  return previous;
 }
 
-void shell_source_iterator_end(shell_source_iterator_scope_t previous,
+void shell_source_iterator_end(const shell_source_iterator_scope_t *previous,
                                void *workspace, size_t workspace_size) {
-  if (previous.persistent)
+  if (previous->persistent)
     source_iterator_workspace_save(workspace, workspace_size);
-  shell_source_workspace_end(previous.workspace);
+  shell_source_workspace_end(&previous->workspace);
   shell_source_operation_end();
 }
