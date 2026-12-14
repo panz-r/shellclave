@@ -19885,6 +19885,18 @@ static SHELL_NONNULL(1) bool dep_for_bytes_are_inert_unquoted(const char *text,
   return true;
 }
 
+static SHELL_NONNULL(1) bool dep_for_bytes_are_literal_pattern(const char *text,
+                                                               size_t len) {
+  if (!shell_source_work_charge(len))
+    return false;
+  for (size_t i = 0; i < len; ++i) {
+    unsigned char byte = (unsigned char)text[i];
+    if (!shell_scalar_pattern_literal_byte(byte))
+      return false;
+  }
+  return true;
+}
+
 /* Allocate the canonical framing and leave its payload span writable. */
 static SHELL_NONNULL(2, 3) shell_dep_error_t
     dep_for_allocate_word_record(size_t payload, shell_dep_word_value_t *word,
@@ -22635,7 +22647,7 @@ dep_partial_trim_inverse(const dep_loop_parameter_t *p) {
   const char *pattern = p->operand;
   size_t length = p->operand_length;
   /* A shortest anchored trim never needs to consume anything with stars
-   * on its free end. In the admitted grammar stars cannot be set members.
+   * on its free end. A set ends in ], not in its literal star member.
    * For a literal/positive-set remainder this gives an exact fixed-width
    * inverse; longest trims must NOT discard these stars. */
   if (!p->longest) {
@@ -22651,17 +22663,22 @@ dep_partial_trim_inverse(const dep_loop_parameter_t *p) {
   }
   if (!length || !shell_source_work_charge(p->operand_length))
     return inverse;
+  bool star = false;
   if (p->longest && length <= SHELL_SCALAR_PATTERN_BYTES &&
       memchr(pattern, '*', length)) {
     shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
     size_t count = shell_scalar_pattern_atoms(pattern, length, atoms);
-    if (!dep_pattern_character_sensitive(atoms, count))
+    for (size_t j = 0; j < count; ++j)
+      star |= atoms[j].kind == '*';
+    if (star && !dep_pattern_character_sensitive(atoms, count))
       inverse.mode = p->op == '#' ? SHELL_TEST_INVERSE_LONGEST_PREFIX
                                   : SHELL_TEST_INVERSE_LONGEST_SUFFIX;
-  } else if (dep_for_bytes_are_inert_unquoted(pattern, length))
+  }
+  if (!star && dep_for_bytes_are_literal_pattern(pattern, length))
     inverse.mode =
         p->op == '#' ? SHELL_TEST_INVERSE_PREFIX : SHELL_TEST_INVERSE_SUFFIX;
-  else if (length <= SHELL_SCALAR_PATTERN_BYTES && memchr(pattern, '[', length))
+  else if (!star && length <= SHELL_SCALAR_PATTERN_BYTES &&
+           memchr(pattern, '[', length))
     inverse.mode = p->op == '#' ? SHELL_TEST_INVERSE_SET_PREFIX
                                 : SHELL_TEST_INVERSE_SET_SUFFIX;
   if (inverse.mode)

@@ -3786,6 +3786,98 @@ bool additional_sair_boundaries(arena &workspace) {
   return true;
 }
 
+/* Exercise the scalar syntax slice at both construction and independent
+ * replay. These fixtures deliberately include unknown, abstract, absent,
+ * and exact entry states, and check resolved dependency paths. */
+bool scalar_transform_and_transfer_extensions(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  const shell_dep_entry_scalar_t abc = {
+      "x", "abcdef", 1, 6, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t b = {"x", "b", 1, 1, SHELL_DEP_SCALAR_EXACT,
+                                      0,   {}};
+  const shell_dep_entry_scalar_t present = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  const shell_dep_entry_scalar_t nonempty = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const shell_dep_entry_scalar_t colon = {
+      "x", "p:a", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t spaces = {
+      "x", "p/a b", 1, 5, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t hyphen = {
+      "x", "-bc", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t closing = {
+      "x", "]bc", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t excluded_colon = {
+      "x", "p:", 1, 2, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  const shell_dep_entry_scalar_t excluded_set = {
+      "x", "-", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 1, {{"a", 1}}};
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *entry = nullptr) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, entry,
+        entry ? 1 : 0, &graph);
+  };
+  struct fixture {
+    const char *source;
+    const shell_dep_entry_scalar_t *entry;
+    const char *path;
+  };
+  const fixture positives[] = {
+      // Prefix/suffix trims and finite inverse proofs over literal punctuation.
+      {"case \"${x#p:}\" in a) cat p/yes;; *) cat p/no;; esac", &colon,
+       "p/yes"},
+      {"case \"${x%:a}\" in p) cat p/yes;; *) cat p/no;; esac", &colon,
+       "p/yes"},
+      {"case \"${x% b}\" in p/a) cat p/yes;; *) cat p/no;; esac", &spaces,
+       "p/yes"},
+      {"if test -n \"${x#p:}\"; then cat p/yes; else cat p/no; fi",
+       &excluded_colon, "p/yes"},
+      // Explicit sets with ^-negation, edge hyphens, initial closing brackets.
+      {"case \"${x#[^b]}\" in bcdef) cat p/yes;; *) cat p/no;; esac", &abc,
+       "p/yes"},
+      {"case \"${x#[-a]}\" in bc) cat p/yes;; *) cat p/no;; esac", &hyphen,
+       "p/yes"},
+      {"case \"${x#[]a]}\" in bc) cat p/yes;; *) cat p/no;; esac", &closing,
+       "p/yes"},
+      {"if test -n \"${x#[-a]}\"; then cat p/yes; else cat p/no; fi",
+       &excluded_set, "p/yes"},
+      {"case \"${x#[^a]}\" in *) cat p/yes;; esac", &present, "p/yes"},
+      // '=' and '!' are literal affixes, not command grammar or glob syntax.
+      {"for y in p/a=$x; do cat \"$y\"; done", &b, "p/a=b"},
+      {"for y in a; do cat p/a!$x; done", &b, "p/a!b"},
+      {"case ${x-}! in *'!') cat p/yes;; *) cat p/no;; esac", nullptr, "p/yes"},
+  };
+  for (const auto &f : positives) {
+    const std::string source = f.source;
+    std::vector<std::string> paths;
+    if (parse(source, f.entry) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, paths) ||
+        paths != std::vector<std::string>{std::string("/workspace/") + f.path})
+      return fail("round four positive SAIR extension", source);
+  }
+  const fixture negatives[] = {
+      {"case \"${x#[a-z]}\" in *) cat p/no;; esac", &abc, nullptr},
+      {"case \"${x#[[:alpha:]]}\" in *) cat p/no;; esac", &abc, nullptr},
+      {"for y in p/a=$x; do cat \"$y\"; done", nullptr, nullptr},
+      {"for y in p/a!$x; do cat \"$y\"; done", nullptr, nullptr},
+      {"if test -n \"${x#p:}\"; then cat p/yes; else cat p/no; fi", &nonempty,
+       nullptr},
+      {"if test -n \"${x#[-a]}\"; then cat p/yes; else cat p/no; fi", &nonempty,
+       nullptr},
+  };
+  for (const auto &f : negatives) {
+    const std::string source = f.source;
+    if (parse(source, f.entry) == SHELL_DEP_OK || graph.node_count ||
+        graph.edge_count || graph.sair_operation_count)
+      return fail("round four unsafe specialization", source);
+  }
+  return true;
+}
+
 /* A for-list snapshot cannot reinterpret active expansion syntax as a
  * literal case selector. Keep all source spans and assignment references
  * live, and change the retained values together so that ownership and
@@ -9596,6 +9688,7 @@ int main() {
       !loop_history_validation(workspace) ||
       !source_journal_validation(workspace) ||
       !additional_sair_boundaries(workspace) ||
+      !scalar_transform_and_transfer_extensions(workspace) ||
       !snapshot_expansion_context(workspace) ||
       !unknown_compositions_and_repeated_guards(workspace) ||
       !abstract_transform_partitions(workspace) ||

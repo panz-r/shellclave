@@ -1618,16 +1618,19 @@ typedef struct {
  * results, including equal output at different offsets. Both must be total
  * and yield identical bytes. Malformed spans keep the invariant-boundary
  * rules.
- * Trim patterns use inert ASCII literals, stars, question marks and explicit
- * bracket sets, including !-negation. Wildcard patterns are limited to 65
- * source bytes. Ranges, character classes, escapes and expanded patterns are
- * excluded. ASCII literals, stars and positive ASCII sets can trim known
- * non-ASCII values. Character-sensitive atoms (question marks and negated
- * sets) also admit known one-byte character boundaries, fixed-width trims
- * contained in an ASCII anchor, or a proved impossible match width or
- * anchored mismatch. A shortest trim can also select a match wholly in
- * its anchored ASCII run, including patterns with interior stars. A
- * longest trim can erase the whole value if a wildcard block of stars
+ * Trim patterns use admitted ASCII literals (including spaces, tabs,
+ * linefeeds and selected punctuation), stars, question marks and explicit
+ * bracket sets, including ! or ^ negation, literal * and ? members, literal
+ * opening brackets (excluding nested bracket constructs), initial literal
+ * closing brackets and edge hyphens.
+ * Wildcard patterns are limited to 65 source bytes. Active ranges, character
+ * classes, escapes and expanded patterns are excluded. ASCII literals, stars
+ * and positive ASCII sets can trim known non-ASCII values. Character-sensitive
+ * atoms (question marks and negated sets) also admit known one-byte character
+ * boundaries, fixed-width trims contained in an ASCII anchor, or a proved
+ * impossible match width or anchored mismatch. A shortest trim can also select
+ * a match wholly in its anchored ASCII run, including patterns with interior
+ * stars. A longest trim can erase the whole value if a wildcard block of stars
  * and question marks has sufficient character count between proved ASCII
  * flanks. On strictly valid UTF-8 input a character-sensitive trim may
  * also compare the selected byte-mode and UTF-8-mode removal boundaries;
