@@ -289,8 +289,9 @@ typedef enum {
    * modeled for conditional expressions and the test/[ builtins. The document
    * has a logical name and NULL/zero value, never an assignment. This records
    * a conservative direct dependency, including scalar reads in positional/
-   * special parameter operands; it does not establish export, presence,
-   * unconditional execution or a complete recursive value. */
+   * special parameter operands and static nameref-attribute queries; it does
+   * not establish export, presence, unconditional execution or a complete
+   * recursive value. */
   SHELL_DEP_EDGE_FLAG_ENV_READ = 1 << 23,
   /* The redirection open this edge records must succeed for a safe run: a
    * later descriptor use depends on it. An application must check or provide
@@ -541,7 +542,10 @@ typedef struct {
    * a static name needs no expansion callback. OPTION_SET tests a decoded
    * set -o name: unknown names are false before negation; the enabled state
    * of recognized options is not modeled. It has no filesystem or implicit
-   * variable-read dependency. nocasematch must be disabled. */
+   * variable-read dependency. VARIABLE_NAMEREF queries the named variable's
+   * nameref attribute (not its target), using an ENV_READ observation of the
+   * decoded static scalar name. Its truth remains unknown and neither outcome
+   * implies a scalar-presence fact. nocasematch must be disabled. */
   const char *conditional_expression;
   uint32_t conditional_expression_length;
   const char *conditional_operands[2];
@@ -555,8 +559,8 @@ typedef struct {
   bool conditional_negated; /* Single-primary ! parity; false for compounds. */
   shell_conditional_truth_t conditional_truth;
   /* A reached expanded operand remains unknown. Unknown collation or option
-   * state of known operands does not set this expansion flag. A single
-   * static -v primary does not expand its name. */
+   * state of known operands does not set this expansion flag. Static -v and
+   * -R primaries do not expand their names. */
   bool conditional_unresolved;
   /* Arithmetic interpretation lacks a dependency-resolved pure value.
    * A single numeric primary with this flag has unknown truth; a compound

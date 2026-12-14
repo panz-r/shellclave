@@ -2683,6 +2683,109 @@ static void conditional_check_option_predicate(void) {
   CHECK(!shell_dep_graph_validate(graph).valid);
 }
 
+/* -R observes the static name, not the value or presence of its target.
+ * Unknown attribute state must not create pathname or expansion obligations,
+ * and Boolean short circuiting must qualify each observation independently. */
+static void conditional_check_nameref_predicate(void) {
+  static const struct {
+    const char *source;
+    shell_conditional_truth_t truth;
+    bool first, second, reached;
+  } cases[] = {
+      {"[[ -R ref ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true, false,
+       true},
+      {"[[ ! -R 're'\"f\" ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true,
+       false, true},
+      {"[[ -R ref && -R other ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN,
+       true, true, true},
+      {"[[ -R ref || -R other ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN,
+       true, true, true},
+      {"[[ x || -R ref ]] && cat <reached", SHELL_CONDITIONAL_TRUE, false,
+       false, true},
+      {"[[ -R ref || x || -R other ]] || cat <reached", SHELL_CONDITIONAL_TRUE,
+       true, false, false},
+      {"[[ -R ref && '' && -R other ]] && cat <reached",
+       SHELL_CONDITIONAL_FALSE, true, false, false},
+      {"[[ '' && -R ref ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false,
+       false, false},
+      {"[[ -R ref && ! -v other ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN,
+       true, true, true},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    conditional_parse(cases[i].source);
+    unsigned owner = conditional_condition_node();
+    const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+    CHECK(cmd->conditional_truth == cases[i].truth);
+    CHECK(!cmd->conditional_unresolved &&
+          !cmd->conditional_arithmetic_unresolved);
+    CHECK(reads_file("reached") == cases[i].reached);
+    unsigned first = 0, second = 0;
+    for (unsigned e = 0; e < graph->edge_count; ++e) {
+      const shell_dep_edge_t *edge = &graph->edges[e];
+      CHECK(edge->type != SHELL_EDGE_FILE_TEST &&
+            edge->type != SHELL_EDGE_SUBST);
+      if (edge->flags != SHELL_DEP_EDGE_FLAG_ENV_READ)
+        continue;
+      CHECK(edge->type == SHELL_EDGE_ENV && edge->to == owner);
+      const shell_dep_doc_t *doc = &graph->nodes[edge->from].doc;
+      CHECK(!doc->value && !doc->value_len);
+      if (shell_dep_doc_env_name_equals(doc, "ref", 3))
+        first++;
+      else if (shell_dep_doc_env_name_equals(doc, "other", 5))
+        second++;
+      else
+        CHECK(false);
+    }
+    CHECK(first == cases[i].first && second == cases[i].second);
+  }
+  conditional_parse("if [[ -R ref ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && reads_file("right"));
+  /* A nameref may reference an unset target, and a set ordinary scalar is
+   * not necessarily a nameref. Do not feed -R into TEST_PRESENT. */
+  conditional_parse("[[ -R ref ]] && [[ ! -v ref ]] && cat <reached");
+  CHECK(reads_file("reached"));
+  conditional_parse("[[ ! -R ref ]] && [[ -v ref ]] && cat <reached");
+  CHECK(reads_file("reached"));
+  conditional_parse("ref=target; [[ -R ref ]] || cat <reached");
+  CHECK(reads_file("reached"));
+  conditional_parse("unset ref; [[ -R ref ]] && cat <reached");
+  CHECK(reads_file("reached")); /* No attribute-state proof is modeled. */
+
+  conditional_current = "[[ -R 're'\"f\" ]]";
+  conditional_comparison_resolver_t resolver = {.unresolved = {true, true}};
+  uint8_t unresolved[SHELL_DEP_MAX_NODES];
+  CHECK(shell_dep_graph_parse_resolved(
+            conditional_current, strlen(conditional_current), "/workspace",
+            &limits, graph, resolve_comparison, &resolver,
+            unresolved) == SHELL_DEP_OK);
+  CHECK(!resolver.calls && shell_dep_graph_validate(graph).valid);
+  unsigned owner = conditional_condition_node();
+  shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+  CHECK(cmd->conditional_predicate == SHELL_CONDITIONAL_VARIABLE_NAMEREF &&
+        cmd->conditional_operand_count == 1 &&
+        cmd->conditional_truth == SHELL_CONDITIONAL_UNKNOWN &&
+        !cmd->conditional_unresolved && !unresolved[owner]);
+  /* Graph validation is a boundary for external graphs, not a caller
+   * precondition. Reject a fabricated attribute proof or missing name read. */
+  cmd->conditional_truth = SHELL_CONDITIONAL_TRUE;
+  CHECK(!shell_dep_graph_validate(graph).valid);
+  cmd->conditional_truth = SHELL_CONDITIONAL_FALSE;
+  CHECK(!shell_dep_graph_validate(graph).valid);
+  cmd->conditional_truth = SHELL_CONDITIONAL_UNKNOWN;
+  cmd->conditional_unresolved = true;
+  CHECK(!shell_dep_graph_validate(graph).valid);
+  cmd->conditional_unresolved = false;
+  CHECK(shell_dep_graph_validate(graph).valid);
+  for (unsigned e = 0; e < graph->edge_count; ++e)
+    if (graph->edges[e].flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+      memmove(&graph->edges[e], &graph->edges[e + 1],
+              (graph->edge_count - e - 1) * sizeof(graph->edges[e]));
+      --graph->edge_count;
+      break;
+    }
+  CHECK(!shell_dep_graph_validate(graph).valid);
+}
+
 static void conditional_check_comparisons(void) {
   conditional_current = "[[ ! 'left' != \"right\" ]]";
   CHECK(shell_parse_draft(conditional_current, strlen(conditional_current),
@@ -3162,6 +3265,8 @@ static void conditional_check_patterns(void) {
       {"[[ x != x* ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ x == \"\"* ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
       {"[[ -v UID ]]", SHELL_CONDITIONAL_VARIABLE_SET},
+      {"[[ -R 're'f ]]", SHELL_CONDITIONAL_VARIABLE_NAMEREF},
+      {"[[ ! -R ref ]]", SHELL_CONDITIONAL_VARIABLE_NAMEREF},
       {"[[ -o nounset ]]", SHELL_CONDITIONAL_OPTION_SET},
       {"[[ ! -o 'extglob' ]]", SHELL_CONDITIONAL_OPTION_SET},
       {"[[ -e config.json ]]", SHELL_CONDITIONAL_FILE_EXISTS},
@@ -3700,6 +3805,7 @@ static int run_conditional(int argc, char **argv) {
   conditional_check_comparisons();
   conditional_check_ordering();
   conditional_check_option_predicate();
+  conditional_check_nameref_predicate();
   conditional_check_grouped_draft_summaries();
   conditional_check_mixed_literal_comparisons();
   conditional_check_tilde_comparisons();
@@ -5450,7 +5556,7 @@ static int run_presence(int argc, char **argv) {
   static const char *const unsupported[] = {
       "[[ -v \"$name\" ]]", "[[ -v 1 ]]",
       "[[ -v 'a[0]' ]]",    "[[ -v 'a[$(printf marker)]' ]]",
-      "[[ -R name ]]",
+      "[[ -R \"$name\" ]]", "[[ -R 'a[0]' ]]",
   };
   CHECK(presence_truth("unset name other; [[ -v name && -v other ]]") ==
         SHELL_CONDITIONAL_FALSE);

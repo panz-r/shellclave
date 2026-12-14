@@ -269,6 +269,7 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
   if (p == n)
     return r;
   bool variable = plain(s, n, p, end, "-v");
+  bool nameref = plain(s, n, p, end, "-R");
   bool terminal = plain(s, n, p, end, "-t");
   bool option = plain(s, n, p, end, "-o");
 #define FILE_WORD(kind, name, ordinal, spelling, alias)                        \
@@ -277,21 +278,16 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
   SHELL_FILE_PREDICATES(FILE_WORD)
 #undef FILE_WORD
 #define FILE_UNARY(kind, name, ordinal, spelling, alias) || file_##name
-  bool unmodeled_unary = plain(s, n, p, end, "-R");
-  bool unary = unmodeled_unary || option || variable ||
+  bool unary = nameref || option || variable ||
                terminal SHELL_FILE_PREDICATES(FILE_UNARY) ||
                plain(s, n, p, end, "-n") || plain(s, n, p, end, "-z");
 #undef FILE_UNARY
   r.predicate = SHELL_CONDITIONAL_STRING_NONEMPTY;
   if (unary) {
-    if (unmodeled_unary) {
-      /* Frame the operand and following grammar even when the predicate
-       * cannot be evaluated. Otherwise invalid children and Boolean tails
-       * are hidden by an early unsupported result. */
-      r.unsupported = true;
-      r.predicate = SHELL_CONDITIONAL_PREDICATE_NONE;
-    } else if (variable) {
+    if (variable) {
       r.predicate = SHELL_CONDITIONAL_VARIABLE_SET;
+    } else if (nameref) {
+      r.predicate = SHELL_CONDITIONAL_VARIABLE_NAMEREF;
     } else if (terminal) {
       r.predicate = SHELL_CONDITIONAL_TERMINAL;
     } else if (option) {
@@ -318,7 +314,8 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
     }
     if (!operand(s, n, p, 0, &r, &end))
       return r;
-    if (variable && !shell_word_static_scalar(s + p, end - p))
+    if (shell_conditional_name_query(r.predicate) &&
+        !shell_word_static_scalar(s + p, end - p))
       r.unsupported = true;
   }
   p = trivia(s, n, end, unary);
@@ -1005,8 +1002,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
     *truth = condition->negated;
     return true;
   }
-  if (condition->predicate == SHELL_CONDITIONAL_VARIABLE_SET)
-    return false; /* Presence is a path-local graph fact, not a string value. */
+  if (shell_conditional_name_query(condition->predicate))
+    return false; /* Presence belongs to graph state; nameref attributes are
+                   * not modeled. Neither query tests the operand's value. */
   if (condition->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
       condition->predicate <= SHELL_CONDITIONAL_FILE_SAME) {
     bool empty[2] = {false, false};

@@ -119,6 +119,9 @@ typedef enum {
   /* -o queries an executor set -o option (not shopt). A decoded name
    * outside that namespace proves false; enabled state is a runtime fact. */
   SHELL_CONDITIONAL_OPTION_SET,
+  /* -R queries the named variable's nameref attribute without following its
+   * target. Static scalar names only; attribute state is not modeled. */
+  SHELL_CONDITIONAL_VARIABLE_NAMEREF,
 } shell_conditional_predicate_t;
 
 /**

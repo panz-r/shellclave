@@ -11076,7 +11076,7 @@ static bool unsupported_predicate_preserves_grammar_error(void) {
       "[[ a == $x && ]] ", "[[ a < b && ]] ", "[[ -v \"$x\" && ]] ",
       "[[ a < b || c ) ]]", "[[ a == $x && b && ]] "};
   static const char *const unsupported[] = {
-      "[[ a == $x && b ]]", "[[ -R name && c ]]", "[[ -R name && c",
+      "[[ a == $x && b ]]", "[[ -R $name && c ]]", "[[ -R $name && c",
       "[[ a < b && x =~ a(b) ]]"};
   shell_source_result_t draft;
   bool ok = true;
@@ -11352,7 +11352,7 @@ static bool unsupported_conditional_closing_state(void) {
     CHECK(correct);
   }
   /* A proven unsupported envelope must not swallow a following command. */
-  static const char followed[] = "[[ -R foo ]]; echo";
+  static const char followed[] = "[[ -R $foo ]]; echo";
   shell_tokenizer_state_t state;
   shell_token_t token;
   CHECK(shell_tokenizer_init(&state, followed, sizeof(followed) - 1, NULL));
@@ -12340,9 +12340,10 @@ static bool unary_predicate_retains_grammar(void) {
   static const char *const invalid[] = {
       "[[ -o $(|) ]]", "[[ -R $(|) ]]", "[[ -o foo && ]] ", "[[ -R name || ]] ",
       "[[ -o ]] ",     "[[ -R ]] ",     "[[ a -o b ]]",     "[[ a -R b ]]"};
-  static const char *const valid[] = {"[[ -R name ]]", "[[ -R name && x ]]"};
+  static const char *const valid[] = {"[[ -R $name ]]", "[[ -R 'a[0]' && x ]]"};
   static const char *const supported[] = {
-      "[[ -o nounset ]]", "[[ -o $(echo x) ]]", "[[ -o foo && x ]]"};
+      "[[ -o nounset ]]", "[[ -o $(echo x) ]]", "[[ -o foo && x ]]",
+      "[[ -R name ]]",    "[[ -R name && x ]]", "[[ ! -R 'na'me ]]"};
   bool ok = true;
   for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
     shell_source_status_t status =
@@ -13062,8 +13063,15 @@ static bool unsupported_conditional_open_child(void) {
       ok = false;
     }
   }
-  static const char valid[] = "[[ -R $(echo hi";
-  CHECK(shell_parse_draft(valid, sizeof(valid) - 1, NULL, &draft) ==
+  /* Like -v, the now-supported static-name predicate retains an unfinished
+   * operand as a draft. Completing the dynamic name remains unsupported. */
+  static const char *const prefixes[] = {"[[ -R", "[[ -R ", "[[ -R ref",
+                                         "[[ -R 'ref", "[[ -R $(echo hi"};
+  for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); ++i)
+    CHECK(shell_parse_draft(prefixes[i], strlen(prefixes[i]), NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+  static const char dynamic[] = "[[ -R $(echo hi) ]]";
+  CHECK(shell_parse_draft(dynamic, sizeof(dynamic) - 1, NULL, &draft) ==
         SHELL_SOURCE_UNSUPPORTED);
   return ok;
 }

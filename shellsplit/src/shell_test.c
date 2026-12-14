@@ -545,12 +545,15 @@ bool shell_test_compile_conditional(const char *source,
     if (node->operation != SHELL_CONDITION_PRIMARY)
       continue;
     program->nodes[i].left = (uint16_t)i;
-    if (node->primary.predicate == SHELL_CONDITIONAL_VARIABLE_SET) {
+    if (shell_conditional_name_query(node->primary.predicate)) {
       if (!shell_test_prepare_value(source + node->primary.operands[0],
                                     node->primary.operand_lengths[0],
                                     &program->words[i]))
         return test_compile_abort(program, mark);
-      program->nodes[i].operation = TEST_PRESENT;
+      /* A nameref query observes the name but neither proves presence nor
+       * permits a presence assumption on either continuation. */
+      if (node->primary.predicate == SHELL_CONDITIONAL_VARIABLE_SET)
+        program->nodes[i].operation = TEST_PRESENT;
     } else {
       shell_conditional_value_t unknown[2] = {0};
       bool truth = false;
