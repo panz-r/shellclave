@@ -12159,11 +12159,280 @@ bool utf8_abstract_nullness_and_skipped_patterns(arena &workspace) {
   return true;
 }
 
+bool utf8_finite_inverses_and_unknown_continued_names(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph{};
+  const shell_dep_entry_scalar_t present = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  const shell_dep_entry_scalar_t nonempty = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  auto exclusion = [](const char *first, const char *second = nullptr) {
+    shell_dep_entry_scalar_t fact = {"x",
+                                     first,
+                                     1,
+                                     static_cast<uint32_t>(strlen(first)),
+                                     SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES,
+                                     0,
+                                     {}};
+    if (second) {
+      fact.additional_exclusion_count = 1;
+      fact.additional_exclusions[0] = {second,
+                                       static_cast<uint32_t>(strlen(second))};
+    }
+    return fact;
+  };
+  const auto not_e = exclusion("é"), not_ee = exclusion("éé");
+  const auto not_b = exclusion("b"), not_b_e = exclusion("b", "é");
+  const auto not_ea = exclusion("éa"), not_ea_eb = exclusion("éa", "éb");
+  const shell_dep_entry_scalar_t malformed = {
+      "x", "\xc3\xa9\xff", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *fact) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, fact, fact ? 1 : 0,
+        &graph);
+  };
+  auto path = [](const shell_dep_graph_t &g, const char *expected) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths == std::vector<std::string>{std::string("/workspace/p/") +
+                                             expected};
+  };
+  struct fixture {
+    const char *source;
+    const shell_dep_entry_scalar_t *fact;
+    const char *expected;
+  };
+  const fixture positives[] = {
+      // Fixed-width UTF-8 literal trim preimages, including nonempty output.
+      {R"SAIR(if test "${x#é}" = é; then cat p/yes; else cat p/no; fi)SAIR",
+       &not_ee, "no"},
+      {R"SAIR(if test "${x%é}" = é; then cat p/yes; else cat p/no; fi)SAIR",
+       &not_ee, "no"},
+      // First, anchored and global literal replacement use different inverses.
+      {R"SAIR(if test "${x/é/b}" = b; then cat p/yes; else cat p/no; fi)SAIR",
+       &not_b_e, "no"},
+      {R"SAIR(if test "${x/#é/b}" = b; then cat p/yes; else cat p/no; fi)SAIR",
+       &not_b_e, "no"},
+      {R"SAIR(if test "${x/%é/b}" = b; then cat p/yes; else cat p/no; fi)SAIR",
+       &not_b_e, "no"},
+      {R"SAIR(if test "${x//é/b}" = b; then cat p/yes; else cat p/no; fi)SAIR",
+       &not_b_e, "no"},
+      {R"SAIR(if test "${x//é/b}" = é; then cat p/yes; else cat p/no; fi)SAIR",
+       &present, "no"},
+      // A shortest free-end star cannot increase the necessary trim width.
+      {R"SAIR(if test -n "${x#é*}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &not_e, "yes"},
+      {R"SAIR(if test -n "${x%*é}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &not_e, "yes"},
+      // All members, not just one of the finite set, must be excluded.
+      {R"SAIR(if test -n "${x#é[ab]}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &not_ea_eb, "yes"},
+      {R"SAIR(if test -n "${x%%é[ab]}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &not_ea_eb, "yes"},
+      {R"SAIR(case ${x-} in é[ab]) cat p/yes;; *) cat p/no;; esac)SAIR",
+       &not_ea_eb, "no"},
+      {R"SAIR(case "é${x-}" in a[b]) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, "no"},
+      // With no binding, the continued spelling identifies the same unknown
+      // axis as the contiguous spelling. It is not treated as an absent fact.
+      {"case ${MO\\\nDE:+a} in ''|a) cat p/yes;; esac", nullptr, "yes"},
+      {"case \"${MO\\\nDE:+a}${MODE:+b}\" in ''|ab) cat p/yes;; *) cat p/no;; "
+       "esac",
+       nullptr, "yes"},
+      {"if test \"${MO\\\nDE:+a}${MODE:+b}\" != a; then cat p/yes; else cat "
+       "p/no; fi",
+       nullptr, "yes"},
+  };
+  for (const auto &f : positives) {
+    const std::string source = f.source;
+    if (parse(source, f.fact) != SHELL_DEP_OK || !path(graph, f.expected))
+      return fail("round 13 admitted proof", source);
+    if (source.find("MO\\\nDE") != std::string::npos) {
+      unsigned reads = 0;
+      for (size_t i = 0; i < graph.sair_operation_count; ++i) {
+        const auto &op = graph.sair_operations[i];
+        if (op.kind == SHELL_SAIR_SCALAR_READ) {
+          ++reads;
+          if (op.value_len != 4 || memcmp(op.value, "MODE", 4))
+            return fail("round 13 logical continued name", source);
+        }
+      }
+      if (!reads)
+        return fail("round 13 missing continued-name read", source);
+    }
+  }
+  const fixture negatives[] = {
+      {positives[0].source, &nonempty, nullptr},
+      {positives[1].source, &present, nullptr},
+      {positives[2].source, &not_b, nullptr},
+      {positives[3].source, &not_b, nullptr},
+      {positives[4].source, &not_b, nullptr},
+      {positives[5].source, &not_b, nullptr},
+      {positives[6].source, nullptr, nullptr},
+      {positives[7].source, &nonempty, nullptr},
+      {positives[8].source, &nonempty, nullptr},
+      {positives[9].source, &not_ea, nullptr},
+      {positives[10].source, &not_ea, nullptr},
+      {positives[11].source, &not_ea, nullptr},
+      {R"SAIR(case "${x##é*}" in *) cat p/yes;; esac)SAIR", &present, nullptr},
+      {R"SAIR(case "${x#é*}" in *) cat p/yes;; esac)SAIR", &malformed, nullptr},
+      {R"SAIR(if test -n "${x//é/}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &not_e, nullptr},
+      {"case ${MO\\\nDE} in *) cat p/yes;; esac", nullptr, nullptr},
+      {"case \"${MO\\\nDE:+a}${MODX:+b}\" in ''|ab) cat p/yes;; *) cat p/no;; "
+       "esac",
+       nullptr, nullptr},
+      {"case ${BA\\\nSHOPTS:+a} in ''|a) cat p/yes;; esac", nullptr, nullptr},
+  };
+  for (const auto &f : negatives) {
+    const std::string source = f.source;
+    if (parse(source, f.fact) == SHELL_DEP_OK || graph.node_count ||
+        graph.edge_count || graph.sair_operation_count ||
+        graph.scalar_assignment_count || graph.entry_scalar_count)
+      return fail("round 13 unsafe specialization", source);
+  }
+  // Refine wholly unknown logical names under all entry categories.
+  const shell_dep_entry_scalar_t refinements[] = {
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"MODE", "", 4, 0, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"MODE", "é", 4, 2, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"MODE", "\xff", 4, 1, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}},
+  };
+  for (size_t i : {13u, 14u, 15u}) {
+    const std::string source = positives[i].source;
+    for (const auto &fact : refinements)
+      if (parse(source, &fact) != SHELL_DEP_OK || !path(graph, "yes"))
+        return fail("round 13 continued-name refinement", source);
+  }
+  for (size_t i : {0u, 2u, 3u, 4u, 5u, 7u, 9u, 11u}) {
+    std::string source = positives[i].source;
+    if (parse(source, positives[i].fact) != SHELL_DEP_OK ||
+        !path(graph, positives[i].expected))
+      return fail("round 13 inverse mutation setup", source);
+    graph.entry_scalars = &nonempty;
+    if (shell_dep_graph_validate(&graph).valid)
+      return fail("round 13 proof survived exclusion removal", source);
+  }
+  std::string source = positives[14].source;
+  if (parse(source, nullptr) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("round 13 name mutation setup", source);
+  source[source.find("MODE:+b") + 3] = 'X';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("round 13 unrelated name reused stale correlation", source);
+
+  // Automatic partitions cover absent, empty, every necessary nonempty
+  // preimage and the complement; independently validate each graph.
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  struct partition_fixture {
+    const char *condition;
+    std::vector<std::string> hints;
+    const char *empty_path;
+  };
+  const partition_fixture partitions[] = {
+      {R"SAIR(test "${x#é}" = é)SAIR", {"éé"}, "no"},
+      {R"SAIR(test "${x%é}" = é)SAIR", {"éé"}, "no"},
+      {R"SAIR(test "${x/é/b}" = b)SAIR", {"b", "é"}, "no"},
+      {R"SAIR(test "${x/#é/b}" = b)SAIR", {"b", "é"}, "no"},
+      {R"SAIR(test "${x/%é/b}" = b)SAIR", {"b", "é"}, "no"},
+      {R"SAIR(test "${x//é/b}" = bb)SAIR", {"bb", "bé", "éb", "éé"}, "no"},
+      {R"SAIR(test "${x#é*}" = é)SAIR", {"éé"}, "no"},
+      {R"SAIR(test "${x%*é}" = é)SAIR", {"éé"}, "no"},
+      {R"SAIR(test -z "${x#é[ab]}")SAIR", {"éa", "éb"}, "yes"},
+      {R"SAIR(test -z "${x%%é[ab]}")SAIR", {"éa", "éb"}, "yes"},
+  };
+  auto check_partition = [&](const std::vector<std::string> &hints,
+                             const char *empty_path) {
+    size_t count = 0;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            source.data(), source.size(), "/workspace", caps, nullptr, 0, "x",
+            1, cases.data(), &count) != SHELL_DEP_OK ||
+        count != hints.size() + 3 || !path(cases[0].graph, "absent") ||
+        !path(cases[1].graph, empty_path) ||
+        !path(cases[count - 1].graph, "no"))
+      return false;
+    std::vector<std::string> actual;
+    for (size_t i = 2; i + 1 < count; ++i) {
+      const auto &f = cases[i].facts[0];
+      if (f.kind != SHELL_DEP_SCALAR_EXACT || !path(cases[i].graph, "yes"))
+        return false;
+      actual.emplace_back(f.value, f.value_len);
+    }
+    auto expected = hints;
+    std::sort(expected.begin(), expected.end());
+    std::sort(actual.begin(), actual.end());
+    if (actual != expected)
+      return false;
+    auto &residual = cases[count - 1].facts[0];
+    if (residual.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+        residual.additional_exclusion_count + 1u != hints.size())
+      return false;
+    actual = {std::string(residual.value, residual.value_len)};
+    for (size_t i = 0; i < residual.additional_exclusion_count; ++i) {
+      const auto &v = residual.additional_exclusions[i];
+      actual.emplace_back(v.value, v.value_len);
+    }
+    std::sort(actual.begin(), actual.end());
+    if (actual != expected)
+      return false;
+    const auto saved = residual;
+    // Every exclusion is necessary for these fixtures. Remove just one.
+    if (residual.additional_exclusion_count) {
+      --residual.additional_exclusion_count;
+      residual.additional_exclusions[residual.additional_exclusion_count] = {};
+    } else
+      residual = nonempty;
+    bool stale = shell_dep_graph_validate(&cases[count - 1].graph).valid;
+    residual = saved;
+    return !stale && shell_dep_graph_validate(&cases[count - 1].graph).valid;
+  };
+  for (const auto &f : partitions) {
+    source = std::string("if test -v x; then if ") + f.condition +
+             "; then cat p/yes; else cat p/no; fi; else cat p/absent; fi";
+    if (!check_partition(f.hints, f.empty_path))
+      return fail("round 13 complete inverse partition", source);
+  }
+  source =
+      R"SAIR(if test -v x; then case "$x" in é[ab]) cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR";
+  if (!check_partition({"éa", "éb"}, "no"))
+    return fail("round 13 finite UTF-8 case partition", source);
+  // Both infinite preimages and finite sets exceeding the public bound
+  // must fail without publishing a partial partition inventory.
+  for (const char *condition :
+       {R"SAIR(test -z "${x//é/}")SAIR", R"SAIR(test "${x//é/b}" = bbb)SAIR"}) {
+    source = std::string("if test -v x; then if ") + condition +
+             "; then cat p/yes; else cat p/no; fi; else cat p/absent; fi";
+    size_t count = 99;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            source.data(), source.size(), "/workspace", caps, nullptr, 0, "x",
+            1, cases.data(), &count) == SHELL_DEP_OK ||
+        count)
+      return fail("round 13 incomplete inverse partition published", source);
+    for (const auto &item : cases)
+      if (item.graph.node_count || item.graph.sair_operation_count ||
+          item.graph.entry_scalar_count)
+        return fail("round 13 failed inverse retained graph", source);
+  }
+  return true;
+}
+
 } // namespace
 
 int main() {
   sair_test::arena workspace;
-  if (!utf8_abstract_nullness_and_skipped_patterns(workspace) ||
+  if (!utf8_finite_inverses_and_unknown_continued_names(workspace) ||
+      !utf8_abstract_nullness_and_skipped_patterns(workspace) ||
       !error_identity_partitions_and_utf8_patterns(workspace) ||
       !boundaries(workspace) || !admission(workspace) ||
       !extra_words(workspace) || !next_boundaries(workspace) ||
