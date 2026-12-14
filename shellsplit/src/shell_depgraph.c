@@ -32209,18 +32209,34 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
-/* A single ASCII literal surrounded by stars, optionally with one
- * question mark at either outer edge, is a containment query. A literal
- * byte outside the first/last position has a whole character before/after
- * it in either locale. No complete character census is required. */
+/* A single ASCII literal with a star on each side and at most one
+ * question mark on each side is a containment query. A literal byte
+ * outside the first/last position has a whole character before/after it
+ * in either locale, whether the question is next to the literal or the
+ * star. No complete character census is required. */
 static SHELL_NONNULL(1, 3, 5) bool dep_case_question_containment(
     const shell_scalar_pattern_atom_t *atoms, size_t count, const char *value,
     size_t length, bool *full) {
-  size_t first = count && atoms[0].kind == '?' ? 1u : 0u;
-  size_t last = count && atoms[count - 1].kind == '?' ? 1u : 0u;
-  if ((!first && !last) || count != first + last + 3u ||
-      atoms[first].kind != '*' || atoms[first + 1].kind ||
-      atoms[first + 1].literal >= 128u || atoms[first + 2].kind != '*')
+  size_t literal = count, first = 0, last = 0;
+  bool left_star = false, right_star = false;
+  for (size_t j = 0; j < count; ++j) {
+    if (!atoms[j].kind && atoms[j].literal < 128u && literal == count)
+      literal = j;
+    else if (atoms[j].kind == '*') {
+      if (literal == count)
+        left_star = true;
+      else
+        right_star = true;
+    } else if (atoms[j].kind == '?') {
+      if (literal == count)
+        ++first;
+      else
+        ++last;
+    } else
+      return false;
+  }
+  if (literal == count || !left_star || !right_star || first > 1u ||
+      last > 1u || (!first && !last))
     return false;
   *full = false;
   if (length <= first + last)
@@ -32230,7 +32246,7 @@ static SHELL_NONNULL(1, 3, 5) bool dep_case_question_containment(
     size_t chunk = end - at < 64u ? end - at : 64u;
     if (!shell_source_work_charge(chunk))
       return false;
-    if (memchr(value + at, atoms[first + 1].literal, chunk)) {
+    if (memchr(value + at, atoms[literal].literal, chunk)) {
       *full = true;
       break;
     }

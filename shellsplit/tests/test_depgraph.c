@@ -23347,6 +23347,36 @@ TEST(longest_negated_set_trim_containment) {
   pass_count++;
 }
 
+TEST(case_adjacent_question_containment_work) {
+  static char bytes[140000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  const char *sources[] = {
+      "case \"$KEEP\" in *?z*) cat p/no;; *) cat p/yes;; esac",
+      "case \"$KEEP\" in *z?*) cat p/no;; *) cat p/yes;; esac",
+      "case \"$KEEP\" in *?z?*) cat p/no;; *) cat p/yes;; esac"};
+  for (size_t j = 0; j < 3; ++j) {
+    parse_large_entry_graph(sources[j], bytes, sizeof(bytes), &graph);
+    ASSERT(graph.node_count == 5 && find_file_doc(&graph, "p/yes") >= 0 &&
+           find_file_doc(&graph, "p/no") < 0);
+  }
+  /* A question consumes one character, not an empty string. ASCII z
+   * separates the possibly multibyte preceding/following characters. */
+  const char *values[] = {"z", "az", "za", "\xc3\xa9z\xc3\xa9", "azb"};
+  const bool matches[][3] = {
+      {0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 1}, {1, 1, 1}};
+  for (size_t k = 0; k < 5; ++k) {
+    size_t n = strlen(values[k]);
+    memcpy(bytes, values[k], n);
+    for (size_t j = 0; j < 3; ++j) {
+      parse_large_entry_graph(sources[j], bytes, n, &graph);
+      ASSERT((find_file_doc(&graph, "p/no") >= 0) == matches[k][j] &&
+             (find_file_doc(&graph, "p/yes") >= 0) != matches[k][j]);
+    }
+  }
+  pass_count++;
+}
+
 TEST(partial_ascii_anchor_proves_borrowed_span) {
   static char bytes[240000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27499,6 +27529,7 @@ int main(int argc, char **argv) {
   RUN(case_negated_set_containment_work);
   RUN(longest_positive_set_trim_bounded_proof);
   RUN(longest_negated_set_trim_containment);
+  RUN(case_adjacent_question_containment_work);
   RUN(partial_ascii_anchor_proves_borrowed_span);
   RUN(shortest_longest_trim_share_nonmatch_proof);
   RUN(locale_candidate_skips_invariant_zero_slice);
