@@ -28310,7 +28310,18 @@ typedef struct {
   dep_partial_test_t partial;
 } dep_loop_segment_span_t;
 
+enum { DEP_CASE_PATTERN_CACHE_SIZE = 8 };
 typedef struct {
+  size_t start, arm_end, next, atom_count;
+  bool ready, catchall, extended;
+  unsigned char storage[SHELL_CASE_LOCAL_BYTES];
+  shell_case_pattern_t pattern;
+  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+} dep_case_cached_pattern_t;
+
+typedef struct {
+  dep_case_cached_pattern_t patterns[DEP_CASE_PATTERN_CACHE_SIZE];
+  size_t replacement;
   uint8_t first_arm[SHELL_MAX_GROUPS], next_arm[SHELL_MAX_GROUPS];
   bool arms_ready;
 } dep_case_dispatch_cache_t;
@@ -29143,6 +29154,41 @@ dep_sair_case_pattern(const char *source, size_t start, size_t end,
   return SHELL_DEP_OK;
 }
 
+/* Cache only admitted immutable patterns. A cell owns its literal/set
+ * storage; matching consumes it before another lookup can evict it. */
+static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
+    dep_case_cached_pattern(dep_case_dispatch_cache_t *cache,
+                            const char *source, size_t start, size_t arm_end,
+                            const dep_case_cached_pattern_t **out) {
+  if (!shell_source_work_charge(1))
+    return SHELL_DEP_ETRUNC;
+  for (size_t i = 0; i < DEP_CASE_PATTERN_CACHE_SIZE; ++i) {
+    const dep_case_cached_pattern_t *p = &cache->patterns[i];
+    if (p->ready && p->start == start && p->arm_end == arm_end) {
+      *out = p;
+      return SHELL_DEP_OK;
+    }
+  }
+  dep_case_cached_pattern_t *p = &cache->patterns[cache->replacement];
+  cache->replacement = (cache->replacement + 1) % DEP_CASE_PATTERN_CACHE_SIZE;
+  p->ready = false;
+  size_t end;
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_PATTERN_PREPARATION);
+  if (!shell_source_skip_shell_word(source, arm_end, start, &end))
+    return SHELL_DEP_EUNMODELED;
+  shell_dep_error_t status = dep_sair_case_pattern(
+      source, start, end, p->storage, &p->pattern, &p->catchall, &p->extended,
+      p->atoms, &p->atom_count);
+  if (status != SHELL_DEP_OK)
+    return status;
+  p->next = shell_source_skip_inline_continuations(source, arm_end, end);
+  p->start = start;
+  p->arm_end = arm_end;
+  p->ready = true;
+  *out = p;
+  return SHELL_DEP_OK;
+}
+
 /* The span inventory is source ordered. Index direct case arms once,
  * excluding nested compounds and arms belonging to other selectors. */
 static SHELL_NONNULL(1, 2) bool dep_case_index_arms(
@@ -29557,37 +29603,36 @@ dep_case_machine_match(const dep_case_machine_t *m,
 }
 
 /* Only attempt the optional union proof after the ordinary individual
- * pattern proofs were inconclusive. The same source admission is repeated;
+ * pattern proofs were inconclusive. Reuse admitted immutable patterns;
  * unsupported patterns and resource limits never become a no-match proof. */
 static dep_case_abstract_match_t
-dep_case_arm_language(const char *source, const shell_loop_span_t *arm,
+dep_case_arm_language(dep_case_dispatch_cache_t *cache, const char *source,
+                      const shell_loop_span_t *arm,
                       const shell_test_abstract_constraint_t *constraint) {
   dep_case_machine_t machine = {0};
   for (size_t cursor = arm->words_start;;) {
-    size_t end;
-    if (!shell_source_skip_shell_word(source, arm->words_end, cursor, &end))
+    const dep_case_cached_pattern_t *p;
+    if (dep_case_cached_pattern(cache, source, cursor, arm->words_end, &p) !=
+        SHELL_DEP_OK)
       return DEP_CASE_MAY_MATCH;
-    unsigned char storage[SHELL_CASE_LOCAL_BYTES];
-    shell_case_pattern_t pattern;
-    bool catchall, extended;
-    shell_scalar_pattern_atom_t atoms[DEP_CASE_ATOM_CAPACITY];
-    size_t count;
-    if (dep_sair_case_pattern(source, cursor, end, storage, &pattern, &catchall,
-                              &extended, atoms, &count) != SHELL_DEP_OK)
-      return DEP_CASE_MAY_MATCH;
-    if (!extended) {
+    shell_case_pattern_t pattern = p->pattern;
+    const unsigned char *storage = p->storage;
+    shell_scalar_pattern_atom_t simple[DEP_CASE_ATOM_CAPACITY];
+    const shell_scalar_pattern_atom_t *atoms = p->atoms;
+    size_t count = p->atom_count;
+    if (!p->extended) {
+      atoms = simple;
       for (size_t j = 0; j < pattern.prefix_length; ++j)
-        atoms[count++] = (shell_scalar_pattern_atom_t){.literal = storage[j]};
+        simple[count++] = (shell_scalar_pattern_atom_t){.literal = storage[j]};
       if (pattern.has_star)
-        atoms[count++] = (shell_scalar_pattern_atom_t){.kind = '*'};
+        simple[count++] = (shell_scalar_pattern_atom_t){.kind = '*'};
       for (size_t j = 0; j < pattern.suffix_length; ++j)
-        atoms[count++] = (shell_scalar_pattern_atom_t){
+        simple[count++] = (shell_scalar_pattern_atom_t){
             .literal = storage[pattern.prefix_length + j]};
     }
     if (!dep_case_machine_add(&machine, atoms, count, false))
       return DEP_CASE_MAY_MATCH;
-    size_t next =
-        shell_source_skip_inline_continuations(source, arm->words_end, end);
+    size_t next = p->next;
     if (next == arm->words_end)
       break;
     if (source[next] != '|')
@@ -29630,21 +29675,18 @@ dep_sair_case_choose_mode(dep_case_dispatch_cache_t *cache, const char *source,
     bool matches = false;
     bool possible = false;
     for (size_t cursor = arm->words_start;;) {
-      size_t end;
-      if (!shell_source_skip_shell_word(source, arm->words_end, cursor, &end))
-        return SHELL_DEP_EUNMODELED;
-      unsigned char storage[SHELL_CASE_LOCAL_BYTES];
-      shell_case_pattern_t pattern;
-      bool catchall, extended;
-      shell_scalar_pattern_atom_t atoms[DEP_CASE_ATOM_CAPACITY];
-      size_t atom_count;
+      const dep_case_cached_pattern_t *p;
       shell_dep_error_t status =
-          dep_sair_case_pattern(source, cursor, end, storage, &pattern,
-                                &catchall, &extended, atoms, &atom_count);
+          dep_case_cached_pattern(cache, source, cursor, arm->words_end, &p);
       if (status != SHELL_DEP_OK)
         return status;
-      size_t next =
-          shell_source_skip_inline_continuations(source, arm->words_end, end);
+      const unsigned char *storage = p->storage;
+      shell_case_pattern_t pattern = p->pattern;
+      bool catchall = p->catchall, extended = p->extended;
+      shell_scalar_pattern_atom_t simple[DEP_CASE_ATOM_CAPACITY];
+      const shell_scalar_pattern_atom_t *atoms = p->atoms;
+      size_t atom_count = p->atom_count;
+      size_t next = p->next;
       /* Keep lexical admission for every pattern, but do not evaluate
        * patterns that cannot affect first-match dispatch. */
       if (*chosen != SIZE_MAX || matches) {
@@ -29718,12 +29760,13 @@ dep_sair_case_choose_mode(dep_case_dispatch_cache_t *cache, const char *source,
       } else {
         if (extended || pattern.has_star) {
           if (!extended) {
+            atoms = simple;
             for (size_t j = 0; j < pattern.prefix_length; ++j)
-              atoms[atom_count++] =
+              simple[atom_count++] =
                   (shell_scalar_pattern_atom_t){.literal = storage[j]};
-            atoms[atom_count++] = (shell_scalar_pattern_atom_t){.kind = '*'};
+            simple[atom_count++] = (shell_scalar_pattern_atom_t){.kind = '*'};
             for (size_t j = 0; j < pattern.suffix_length; ++j)
-              atoms[atom_count++] = (shell_scalar_pattern_atom_t){
+              simple[atom_count++] = (shell_scalar_pattern_atom_t){
                   .literal = storage[pattern.prefix_length + j]};
           }
           dep_case_abstract_match_t match = dep_case_abstract_pattern(
@@ -29748,7 +29791,7 @@ dep_sair_case_choose_mode(dep_case_dispatch_cache_t *cache, const char *source,
     if (*chosen == SIZE_MAX) {
       if (!matches && possible && selector->kind != SHELL_SAIR_VALUE_EXACT) {
         dep_case_abstract_match_t match =
-            dep_case_arm_language(source, arm, &selector->constraint);
+            dep_case_arm_language(cache, source, arm, &selector->constraint);
         matches = match == DEP_CASE_MUST_MATCH;
         possible = match == DEP_CASE_MAY_MATCH;
       }
