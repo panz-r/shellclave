@@ -22979,6 +22979,57 @@ static SHELL_NONNULL(1, 2,
   ASSERT(shell_dep_graph_validate(graph).valid);
 }
 
+TEST(entry_overlapping_span_admission) {
+  static char bytes[65000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const char source[] = "cat p/no; cat p/other";
+  shell_dep_entry_scalar_t facts[] = {{.name = "KEEP",
+                                       .name_len = 4,
+                                       .value = bytes,
+                                       .value_len = sizeof(bytes)},
+                                      {.name = "OTHER",
+                                       .name_len = 5,
+                                       .value = bytes + 1,
+                                       .value_len = sizeof(bytes) - 1}};
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 2, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 7 && shell_dep_graph_validate(&graph).valid);
+  /* Partial overlaps in either order must validate only the missing bytes. */
+  facts[0].value = bytes + 10000;
+  facts[0].value_len = 55000;
+  facts[1].value = bytes;
+  facts[1].value_len = 55000;
+  for (size_t j = 0; j < 2; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               source, sizeof(source) - 1, "/tmp", &limits, facts, 2, &graph) ==
+           SHELL_DEP_OK);
+    ASSERT(graph.node_count == 7 && shell_dep_graph_validate(&graph).valid);
+    const char *v = facts[0].value;
+    facts[0].value = facts[1].value;
+    facts[1].value = v;
+  }
+  /* The unproved gap between two admitted spans is not NUL-free merely
+   * because its outer endpoints are covered by admitted ranges. */
+  shell_dep_entry_scalar_t gap[] = {
+      {.name = "A", .name_len = 1, .value = bytes, .value_len = 100},
+      {.name = "B", .name_len = 1, .value = bytes + 200, .value_len = 100},
+      {.name = "C", .name_len = 1, .value = bytes + 50, .value_len = 200}};
+  bytes[150] = 0;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, gap, 3, &graph) ==
+         SHELL_DEP_EINPUT);
+  bytes[150] = 'a';
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, gap, 3, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(partial_ascii_anchor_proves_borrowed_span) {
   static char bytes[240000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27119,6 +27170,7 @@ int main(int argc, char **argv) {
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
 
+  RUN(entry_overlapping_span_admission);
   RUN(partial_ascii_anchor_proves_borrowed_span);
   RUN(shortest_longest_trim_share_nonmatch_proof);
   RUN(locale_candidate_skips_invariant_zero_slice);
