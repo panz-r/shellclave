@@ -20504,8 +20504,8 @@ static SHELL_NONNULL(1, 2) const dep_loop_variable_t
  * Every unprotected literal byte and unquoted substituted byte must be
  * inert under default IFS and pathname expansion. No substituted bytes
  * are interpreted as source. Only proved constant arithmetic is allowed.
- * ANSI-C fragments mixed with expansions and locale-translated quotes
- * remain outside this subset. */
+ * ANSI-C fragments must decode independently of locale. Locale-translated
+ * quotes remain outside this subset. */
 enum { DEP_LOOP_WORD_MATCH_LIMIT = 64 };
 
 typedef struct {
@@ -21456,6 +21456,35 @@ static SHELL_NONNULL(1, 3, 4) bool dep_for_resolve_parameter_from_fact(
   return false;
 }
 
+typedef struct {
+  size_t length;
+  dep_loop_emit_bytes_t emit;
+  void *context;
+} dep_loop_ansi_projection_t;
+
+static bool dep_loop_ansi_byte(unsigned char byte, void *context) {
+  dep_loop_ansi_projection_t *projection = context;
+  if (projection->length == SIZE_MAX || !shell_source_work_charge(1))
+    return false;
+  ++projection->length;
+  if (projection->emit) {
+    char literal = (char)byte;
+    projection->emit(&literal, 1, projection->context);
+  }
+  return true;
+}
+
+static bool dep_loop_ansi_fragment(const dep_token_t *word,
+                                   const shell_word_fragment_view_t *fragment,
+                                   dep_loop_ansi_projection_t *projection) {
+  size_t at = fragment->start;
+  shell_source_ansi_facts_t facts;
+  return shell_source_decode_ansi_c_quote_policy(
+             word->start, fragment->after, &at, dep_loop_ansi_byte, projection,
+             SHELL_SOURCE_ANSI_WORD, true, &facts) &&
+         !facts.locale_dependent && at == fragment->after;
+}
+
 /* Substitution operands may contain literal splitting bytes. Check only
  * the gaps and replacements actually emitted by the selected match plan.
  * No removed byte contributes to field splitting or pathname expansion. */
@@ -21576,6 +21605,16 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
           inert = binding->word.loop_plain;
         }
       }
+    } else if (parameter.kind == SHELL_WORD_FRAGMENT_ANSI_C) {
+      dep_loop_ansi_projection_t projection = {0};
+      if (quote || !dep_loop_ansi_fragment(word, &parameter, &projection))
+        return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                             : SHELL_DEP_EPARSE;
+      quoted_word = true;
+      selected = "";
+      selected_length = 0;
+      identity = 0;
+      emitted_length = projection.length;
     } else if (parameter.kind == SHELL_WORD_FRAGMENT_ARITHMETIC) {
       size_t start, length, after;
       if (!shell_source_arithmetic_content(word->start, word->len,
@@ -21617,7 +21656,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
         return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                              : SHELL_DEP_EPARSE;
     }
-    if (!replacement)
+    if (!replacement && parameter.kind != SHELL_WORD_FRAGMENT_ANSI_C)
       emitted_length = selected_length;
     if (emitted_length > SIZE_MAX - plan->payload)
       return SHELL_DEP_ETRUNC;
@@ -21675,6 +21714,14 @@ static SHELL_NONNULL(1, 2, 3) void dep_for_emit_composed_field(
     (void)dep_for_decode_composition_literals(
         word->start, cursor, fragment->start, &quote, &quoted_word, &length,
         emit, context, plan->case_word);
+    if (fragment->kind == SHELL_WORD_FRAGMENT_ANSI_C) {
+      dep_loop_ansi_projection_t projection = {.emit = emit,
+                                               .context = context};
+      if (!dep_loop_ansi_fragment(word, fragment, &projection))
+        return;
+      cursor = fragment->after;
+      continue;
+    }
     const dep_loop_replacement_plan_t *r = &plan->replacements[i];
     size_t consumed = 0;
     for (size_t j = 0; j < r->count; ++j) {
@@ -21932,7 +21979,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_category_axes(
                                          &fragment)) {
     if (++count > DEP_LOOP_WORD_FRAGMENT_LIMIT)
       return false;
-    if (fragment.kind == SHELL_WORD_FRAGMENT_ARITHMETIC)
+    if (fragment.kind == SHELL_WORD_FRAGMENT_ARITHMETIC ||
+        fragment.kind == SHELL_WORD_FRAGMENT_ANSI_C)
       continue;
     dep_loop_parameter_t p;
     if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
@@ -24150,7 +24198,9 @@ static SHELL_NONNULL(1, 2, 4) bool dep_partial_locale_affixes(
   while (shell_source_next_word_fragment(word->start, word->len, &scan,
                                          &fragment)) {
     if (++fragments > DEP_LOOP_WORD_FRAGMENT_LIMIT ||
-        (fragment.quote != '"' && (fragment.quote || !case_word)) ||
+        (fragment.quote != '"' &&
+         (fragment.quote ||
+          (!case_word && fragment.kind != SHELL_WORD_FRAGMENT_ANSI_C))) ||
         fragment.start < cursor || fragment.after > end ||
         !dep_partial_decoded_gap(word->start, cursor, fragment.start, &quote,
                                  middle, &a, case_word) ||
