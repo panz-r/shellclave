@@ -22707,13 +22707,27 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
         bool default_ifs, dep_loop_word_cache_t *cache, bool require_frame,
         const shell_dep_word_value_t **value) {
   if (cache) {
-    const dep_loop_recent_argument_t *entry =
+    const dep_loop_recent_argument_t *home =
         dep_loop_recent_argument(cache, word);
-    if (!entry)
+    if (!home)
       return SHELL_DEP_ETRUNC;
-    if (entry->word.start == word->start && entry->word.len == word->len &&
-        entry->default_ifs == default_ifs &&
-        (!require_frame || entry->value->netargv)) {
+    /* The same complete word spelling in the same field context has the
+     * same result under identical participating immutable bindings. Keep
+     * source occurrence identity in the journal, not in this payload proof. */
+    for (size_t j = 0; j <= DEP_LOOP_RECENT_ARGUMENTS; ++j) {
+      const dep_loop_recent_argument_t *entry =
+          j ? &cache->recent[j - 1] : home;
+      if (j && entry == home)
+        continue;
+      if (!entry->word.start || entry->word.len != word->len ||
+          entry->default_ifs != default_ifs ||
+          (require_frame && !entry->value->netargv))
+        continue;
+      if (entry->word.start != word->start &&
+          !shell_test_span_equal(entry->word.start, word->start, word->len))
+        continue;
+      if (shell_source_work_exhausted())
+        return SHELL_DEP_ETRUNC;
       size_t i = 0;
       for (; i < entry->count; ++i) {
         const dep_loop_variable_t *variable =
@@ -37807,9 +37821,10 @@ static bool dep_sair_validate_value(const char *source,
     if (!candidate->op) {
       if (!proof)
         proof = candidate;
-    } else if (candidate->op->source_offset == op->source_offset &&
-               candidate->op->source_length == op->source_length &&
-               candidate->case_word == case_word) {
+    } else if (candidate->op->source_length == op->source_length &&
+               candidate->case_word == case_word &&
+               shell_test_span_equal(source + candidate->op->source_offset,
+                                     word.start, word.len)) {
       return candidate->op->value_len == op->value_len &&
              shell_test_span_equal(candidate->op->value, op->value,
                                    op->value_len);
