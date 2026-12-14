@@ -20664,9 +20664,24 @@ static SHELL_NONNULL(1, 5, 6) bool dep_match_pattern_atoms(
 static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
     const dep_loop_parameter_t *parameter, const char **value, size_t *length,
     bool *full_match) {
-  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  shell_scalar_pattern_atom_t storage[SHELL_SCALAR_PATTERN_BYTES];
+  const shell_scalar_pattern_atom_t *atoms = storage;
   size_t count = shell_scalar_pattern_atoms(parameter->operand,
-                                            parameter->operand_length, atoms);
+                                            parameter->operand_length, storage);
+  /* Free-end stars cannot change the shortest matching boundary. In
+   * particular, a star-free sensitive core may now fit an established
+   * ASCII run. Do not remove any star from a longest trim. */
+  if (!parameter->longest) {
+    if (parameter->op == '#') {
+      while (count && atoms[count - 1].kind == '*')
+        --count;
+    } else {
+      while (count && atoms->kind == '*') {
+        ++atoms;
+        --count;
+      }
+    }
+  }
   if (dep_pattern_character_sensitive(atoms, count)) {
     shell_scalar_character_bounds_t bounds;
     if (!shell_scalar_character_bounds(*value, *length, &bounds))
