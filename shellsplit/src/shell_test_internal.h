@@ -102,24 +102,28 @@ typedef void (*shell_test_comparison_observer_t)(
 extern "C" {
 #endif
 /* Prepare a static word value in operation scratch; dynamic words remain
- * unresolved. Returns false only on scratch exhaustion. */
+ * unresolved. Returns false on source resource exhaustion, leaving no
+ * borrowed value or new scratch reservation. */
 bool shell_test_prepare_value(const char *source, size_t length,
                               shell_test_value_t *value) SHELL_NONNULL(1, 3);
 /* words has count prepared entries, count <= SHELL_DEP_MAX_TOKENS. A NULL
  * words pointer is meaningful only when count is zero. bracket removes its
- * final, statically established ] before applying Bash argument-count rules. */
+ * final, statically established ] before applying Bash argument-count rules.
+ * Failed compilation clears the output and releases its new scratch. */
 bool shell_test_compile(shell_test_value_t *words, size_t count, bool bracket,
                         shell_test_program_t *program) SHELL_NONNULL(4);
 /* Refresh a program produced by shell_test_compile in its reserved storage
  * after prepared values change. Call before body snapshots read it; words
  * retain their source-token map. Returns false when a traversal frame or
- * scratch could not be obtained. */
+ * scratch could not be obtained or source resources are exhausted. A failed
+ * refresh has no usable program until a successful refresh. */
 bool shell_test_refresh(shell_test_program_t *program) SHELL_NONNULL(1);
 /* Admission has proved that every grammar path ends in an argument error. */
 void shell_test_prove_error(shell_test_program_t *program) SHELL_NONNULL(1);
 /* condition is a complete supported parse of this unchanged source. The
  * program borrows decoded values from operation scratch; output storage is
- * distinct. Tree node ordinals remain stable in the compiled program. */
+ * distinct. Tree node ordinals remain stable in the compiled program. On
+ * resource failure the output is cleared and new scratch is released. */
 bool shell_test_compile_conditional(const char *source,
                                     const shell_conditional_t *condition,
                                     shell_test_program_t *program)

@@ -28,6 +28,7 @@
 #include "../src/shell_source_admission_internal.h"
 #include "../src/shell_source_draft_internal.h"
 #include "../src/shell_source_internal.h"
+#include "../src/shell_test_internal.h"
 #include "../src/shell_tokenizer_full_internal.h"
 #include "../src/shell_word_internal.h"
 #include "ansi_nul_cases.h"
@@ -2133,6 +2134,118 @@ static void source_conditional_resource_boundaries(void) {
   CHECK(shell_source_resource_error() == SHELL_OK);
   CHECK(result.frame != SHELL_CONDITIONAL_LIMIT);
   shell_source_operation_end();
+}
+
+/* An unresolved runtime operand is not a successful resource-limited decode.
+ * Restore the saved allowance and retry with exactly the same scratch after
+ * every failed pass; in particular, a failed write must not retain its buffer.
+ */
+static void source_test_value_resource_cutoffs(void) {
+  static const struct {
+    const char *word, *value;
+  } cases[] = {
+      {"abc", "abc"}, {"$'abc'", "abc"}, {"a\\\nb", "ab"}, {"\"$x\"", NULL}};
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *word = cases[i].word;
+    size_t length = strlen(word);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, word, length);
+      shell_source_limits_t saved = shell_source_limits_save();
+      size_t mark = shell_source_scratch_mark();
+      shell_source_work_limit(budget);
+      shell_test_value_t value;
+      bool ok = shell_test_prepare_value(word, length, &value);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(ok == finished);
+      if (!finished) {
+        CHECK(!value.known && !value.value && !value.value_length);
+        CHECK(shell_source_scratch_mark() == mark);
+        shell_source_limits_restore(saved);
+        CHECK(shell_test_prepare_value(word, length, &value));
+        CHECK(shell_source_resource_error() == SHELL_OK);
+      }
+      CHECK(value.source == word && value.length == length);
+      CHECK(value.known == (cases[i].value != NULL));
+      if (value.known)
+        CHECK(value.value_length == strlen(cases[i].value) &&
+              !memcmp(value.value, cases[i].value, value.value_length));
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+}
+
+static void source_test_program_resource_cutoffs(void) {
+  /* A zero-argument test still allocates a node. Failed zero-length role
+   * reservations must not leave an active program. */
+  static const char empty_test[] = "test";
+  bool finished = false;
+  for (size_t budget = 0; budget < 32; ++budget) {
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    SHELL_SOURCE_OPERATION_BEGIN(storage, empty_test, sizeof empty_test - 1);
+    size_t mark = shell_source_scratch_mark();
+    shell_source_limits_t saved = shell_source_limits_save();
+    shell_source_work_limit(budget);
+    shell_test_program_t program;
+    bool ok = shell_test_compile(NULL, 0, false, &program);
+    finished = shell_source_resource_error() == SHELL_OK;
+    CHECK(ok == finished);
+    if (!finished) {
+      CHECK(!program.active && !program.nodes && !program.count);
+      CHECK(shell_source_scratch_mark() == mark);
+      shell_source_limits_restore(saved);
+      CHECK(shell_test_compile(NULL, 0, false, &program));
+    }
+    CHECK(program.active && program.count == 1 && program.root == 0);
+    shell_source_operation_end();
+    if (finished)
+      break;
+  }
+  CHECK(finished);
+
+  static const char *const conditions[] = {"[[ -v name ]]", "[[ x == x ]]",
+                                           "[[ -n x && -v name ]]",
+                                           "[[ 1 -eq 1 ]]", "[[ abc -ef '' ]]"};
+  for (size_t i = 0; i < sizeof conditions / sizeof *conditions; ++i) {
+    const char *source = conditions[i];
+    size_t length = strlen(source);
+    finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+      unsigned char scratch[4096];
+      shell_source_workspace_scope_t ws = shell_source_workspace_begin_retained(
+          source, length, scratch, sizeof scratch);
+      shell_conditional_t condition =
+          shell_conditional_parse(source, length, 0);
+      CHECK(condition.frame == SHELL_CONDITIONAL_COMPLETE);
+      size_t mark = shell_source_scratch_mark();
+      shell_source_limits_t saved = shell_source_limits_save();
+      shell_source_work_limit(budget);
+      shell_test_program_t program;
+      bool ok = shell_test_compile_conditional(source, &condition, &program);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(ok == finished);
+      if (!finished) {
+        CHECK(!program.active && !program.nodes && !program.words &&
+              !program.count);
+        CHECK(shell_source_scratch_mark() == mark);
+        shell_source_limits_restore(saved);
+        CHECK(shell_test_compile_conditional(source, &condition, &program));
+      }
+      CHECK(program.active && program.count == condition.count &&
+            program.root == condition.root);
+      shell_source_workspace_end(ws);
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
 }
 
 static void source_heredoc_resource_boundaries(void) {
@@ -9372,6 +9485,8 @@ static int run_source(int argc, char **argv) {
   case_work_limit();
   source_prevalidated_resource_boundaries();
   source_conditional_resource_boundaries();
+  source_test_value_resource_cutoffs();
+  source_test_program_resource_cutoffs();
   source_heredoc_resource_boundaries();
   source_heredoc_recognition_cutoffs();
   source_semantic_resource_cutoffs();
