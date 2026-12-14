@@ -612,6 +612,38 @@ static SHELL_NONNULL(1, 2) void literal_walk_finish_balanced(
   frame->resume = WORD_SCANNING;
 }
 
+/* Bash uses different lexical rules for ordinary words, quoted strings,
+ * parameter matched pairs, arithmetic matched pairs and extglob patterns.
+ * In a plain pattern, unquoted substitution-like bytes only participate in
+ * parenthesis balancing. Arithmetic pairs recognize command substitutions,
+ * but ordinary ${ and $[ do not open independent matched pairs there. */
+static SHELL_NONNULL(1, 2) bool literal_word_fragment_open(
+    const literal_walk_word_t *frame, const literal_parser_t *parser,
+    size_t position) {
+  const char *input = parser->input;
+  size_t length = parser->length;
+  char c = input[position];
+  if (frame->quote)
+    return c == '$' &&
+           shell_source_heredoc_fragment_open(input, length, position);
+  if (!frame->closing || frame->closing == '}')
+    return shell_source_heredoc_fragment_open(input, length, position);
+  if (!frame->arithmetic || c != '$')
+    return false;
+  size_t next = shell_source_logical_following(input, length, position);
+  if (next == length)
+    return false;
+  if (input[next] == '(')
+    return true;
+  if (input[next] != '{')
+    return false;
+  /* Keep the explicit unsupported current-shell substitution check. */
+  size_t first =
+      shell_source_skip_escaped_line_endings(input, length, next + 1);
+  return first < length && (shell_source_space((unsigned char)input[first]) ||
+                            input[first] == '|');
+}
+
 static SHELL_NONNULL(1, 2) void literal_walk_word(literal_walk_t *walk,
                                                   literal_walk_word_t *frame) {
   literal_parser_t *parser = frame->base.parser;
@@ -694,9 +726,7 @@ static SHELL_NONNULL(1, 2) void literal_walk_word(literal_walk_t *walk,
     if (shell_source_skip_pid_parameter(parser->input, parser->length, position,
                                         &parser->position))
       continue;
-    if ((!frame->quote || c == '$') && (!frame->arithmetic || c == '$') &&
-        shell_source_heredoc_fragment_open(parser->input, parser->length,
-                                           position)) {
+    if (literal_word_fragment_open(frame, parser, position)) {
       literal_raw(parser, &frame->word.spelling, frame->raw, position, false);
       frame->resume = WORD_AFTER_FRAGMENT;
       (void)literal_walk_push_fragment(
@@ -755,7 +785,7 @@ static SHELL_NONNULL(1, 2) void literal_walk_word(literal_walk_t *walk,
       continue;
     }
     size_t extglob_open;
-    if (!frame->quote && strchr("@?+!*", c) &&
+    if (!frame->closing && !frame->quote && strchr("@?+!*", c) &&
         shell_source_logical_next_is(parser->input, parser->length, position,
                                      '(', &extglob_open)) {
       /* Enter first: on refusal the unfinished span closes the word once. */

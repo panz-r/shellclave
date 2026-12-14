@@ -1803,6 +1803,131 @@ static bool literal_delimiter_admission(const char *word, const char *delimiter,
   return true;
 }
 
+/* Verify that the application-facing tokenizers consume the same terminating
+ * line as the delimiter printer. The payload must not become command tokens. */
+static bool literal_delimiter_tokenization(const char *word,
+                                           const char *delimiter) {
+  char source[512];
+  int n = snprintf(source, sizeof(source), "cat <<%s\npayload\n%s\necho AFTER",
+                   word, delimiter);
+  CHECK(n > 0 && (size_t)n < sizeof(source));
+  size_t length = (size_t)n, size = 0;
+  size_t header_end = 6 + strlen(word);
+  size_t next_start = length - strlen("echo AFTER");
+  CHECK(shell_source_workspace_size(length, &size));
+  void *workspace = malloc(size);
+  CHECK(workspace);
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  limits.workspace = workspace;
+  limits.workspace_size = size;
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  bool ok = shell_tokenizer_init(&state, source, length, &limits);
+  size_t declarations = 0, after_tokens = 0;
+  if (ok) {
+    while (shell_tokenizer_next(&state, &token)) {
+      if (token.type == SHELL_TOKEN_HEREDOC) {
+        ++declarations;
+        ok &= token.position == 4 && token.length == header_end - 4 &&
+              !token.is_quoted;
+      }
+      if (token.position >= next_start)
+        ++after_tokens;
+      else
+        ok &= token.position + token.length <= header_end + 1;
+    }
+    ok &= !state.heredoc_error && !state.pending_heredoc_count &&
+          declarations == 1 && after_tokens == 2;
+  }
+  shell_parse_result_t fast;
+  ok &= shell_parse_fast(source, length, &limits, &fast) == SHELL_OK &&
+        fast.count == 3 && fast.cmds[1].start == 4 &&
+        fast.cmds[1].len == header_end - 4 &&
+        (fast.cmds[1].type & SHELL_TYPE_HEREDOC) &&
+        fast.cmds[2].start == next_start;
+  free(workspace);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shell_tokenize_status_t status =
+      shell_tokenize_commands(source, length, &commands, &count);
+  ok &= status == SHELL_TOKENIZE_OK && count == 2 &&
+        commands[1].start_pos == next_start && commands[1].token_count == 2;
+  shell_commands_free(commands, count);
+  if (!ok)
+    fprintf(stderr, "unexpected delimiter tokenization for %s\n", word);
+  CHECK(ok);
+  return true;
+}
+
+/* Matched-pair lexing is not command parsing: plain extglob contents
+ * retain substitution-like text, except inside nested double quotes. */
+static bool literal_extglob_matched_pair_context(void) {
+  static const struct {
+    const char *word, *delimiter;
+  } cases[] = {
+      {"@($(echo x;))", "@($(echo x;))"},
+      {"@($(echo  x))", "@($(echo  x))"},
+      {"@($(|))", "@($(|))"},
+      {"@(${x:-$(echo  x)})", "@(${x:-$(echo  x)})"},
+      {"@(a\"$(echo  x)\")", "@(a\"$(echo x)\")"},
+      {"@(@($(echo  x)))", "@(@($(echo  x)))"},
+      {"@(<(echo  x))", "@(<(echo  x))"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    CHECK(literal_delimiter_equals(cases[i].word, cases[i].delimiter, false));
+    CHECK(literal_delimiter_admission(cases[i].word, cases[i].delimiter, true));
+    CHECK(literal_delimiter_tokenization(cases[i].word, cases[i].delimiter));
+  }
+  CHECK(literal_delimiter_equals("@($(echo x # comment\n))",
+                                 "@($(echo x # comment\n))", false));
+  CHECK(literal_delimiter_admission("@(${x:-a)b})", "@(${x:-a)b})", false));
+  return true;
+}
+
+/* Braced parameters balance braces, not an ordinary extglob-looking
+ * sequence. Genuine nested command substitutions still get printed. */
+static bool literal_parameter_matched_pair_context(void) {
+  static const struct {
+    const char *word, *delimiter;
+  } cases[] = {
+      {"${v:-@(a}b", "${v:-@(a}b"},
+      {"${v:-@(a(b)}", "${v:-@(a(b)}"},
+      {"${v:-@(a$(echo  x))}", "${v:-@(a$(echo x))}"},
+      {"${v:-@(a)b)}", "${v:-@(a)b)}"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    CHECK(literal_delimiter_equals(cases[i].word, cases[i].delimiter, false));
+    CHECK(literal_delimiter_admission(cases[i].word, cases[i].delimiter, true));
+    CHECK(literal_delimiter_tokenization(cases[i].word, cases[i].delimiter));
+  }
+  CHECK(literal_delimiter_admission("${v:-@(a}b)}", "${v:-@(a}b)}", false));
+  return true;
+}
+
+/* Arithmetic matched pairs must see parentheses in ordinary ${ and $[
+ * spellings. Only actual nested command substitutions change that scope. */
+static bool literal_arithmetic_matched_pair_context(void) {
+  static const struct {
+    const char *word, *delimiter;
+  } cases[] = {
+      {"$(( ${x:-a(b} )))", "$(( ${x:-a(b} )))"},
+      {"$(( $[a(b] )))", "$(( $[a(b] )))"},
+      {"$(( ${x:-$(echo  x)} ))", "$(( ${x:-$(echo x)} ))"},
+      {"$(( \"${x:-a(b}\" ))", "$(( \"${x:-a(b}\" ))"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    CHECK(literal_delimiter_equals(cases[i].word, cases[i].delimiter, false));
+    CHECK(literal_delimiter_admission(cases[i].word, cases[i].delimiter, true));
+    CHECK(literal_delimiter_tokenization(cases[i].word, cases[i].delimiter));
+  }
+  CHECK(literal_delimiter_admission("$(( ${x:-a(b} ))", "$(( ${x:-a(b} ))",
+                                    false));
+  CHECK(literal_delimiter_admission("$(( $[a(b] ))", "$(( $[a(b] ))", false));
+  CHECK(literal_delimiter_admission("$(( $[a)b] ))", "$(( $[a)b] ))", false));
+  return true;
+}
+
 static bool literal_redirect_comment_operand(void) {
   static const char *const rejected[] = {
       "$(echo >#comment)",        "$(echo > #comment\n:)",
@@ -17039,6 +17164,12 @@ int main(void) {
        declaration_indexed_pathname_context},
       {"substitution contextual subscript", substitution_contextual_subscript},
       {"heredoc contextual subscript", heredoc_contextual_subscript},
+      {"literal extglob matched pair context",
+       literal_extglob_matched_pair_context},
+      {"literal parameter matched pair context",
+       literal_parameter_matched_pair_context},
+      {"literal arithmetic matched pair context",
+       literal_arithmetic_matched_pair_context},
       {"literal redirect comment operand", literal_redirect_comment_operand},
       {"literal group brace word roles", literal_group_brace_word_roles},
       {"literal pid parameter spelling", literal_pid_parameter_spelling},
