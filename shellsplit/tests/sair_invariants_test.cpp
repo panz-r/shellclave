@@ -14178,6 +14178,8 @@ bool literal_operand_projections(arena &workspace) {
         source.data(), source.size(), "/workspace", &limits, fact, fact ? 1 : 0,
         &graph, nullptr);
   };
+  const shell_dep_entry_scalar_t present = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
   const shell_dep_entry_scalar_t nonempty = {
       "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
   std::string prefix, decoded(24, 'a');
@@ -14197,6 +14199,18 @@ bool literal_operand_projections(arena &workspace) {
       {"case \"${x%p\\\nq}\" in a) cat p/yes;; *) cat p/no;; esac", "apq"},
       {"case \"${x/a\\\nb/z}\" in z) cat p/yes;; *) cat p/no;; esac", "ab"},
       {"case \"${x/a/b\\\nc}\" in bc) cat p/yes;; *) cat p/no;; esac", "a"},
+      {R"SAIR(case "${x:-"a b"}" in 'a b') cat p/yes;; *) cat p/no;; esac)SAIR",
+       ""},
+      {R"SAIR(case ${x:-"a b"} in 'a b') cat p/yes;; *) cat p/no;; esac)SAIR",
+       ""},
+      {R"SAIR(case ${x:+"~"} in ''|'~') cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(case ${x:+"a b"} in ''|'a b') cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr},
+      {R"SAIR(if test "${x:+"a b"}" = "${x:+"a b"}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr},
+      {R"SAIR(if test -n "${x:?"required"}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &nonempty},
       {long_pattern, "aaaaaaaaaaaaaaaaaaaaaaaaa"},
   };
   auto fact_for = [](const char *v) {
@@ -14217,8 +14231,13 @@ bool literal_operand_projections(arena &workspace) {
       return fail("literal operand admission", f.source);
   }
   const fixture negatives[] = {
+      {R"SAIR(if test -n "${x:?"required"}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
+      {R"SAIR(if test -n "${x:?"required"}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr},
       {"for t in ${x:-a\\\n b}; do cat \"$t\"; done", ""},
       {"for t in ${x/a/*}; do cat \"$t\"; done", "a"},
+      {R"SAIR(case "${x:-"$y"}" in *) cat p/no;; esac)SAIR", ""},
       {"case \"$x\" in " + std::string(257, 'a') + "?) cat p/yes;; esac", "a"},
   };
   for (const auto &f : negatives) {
@@ -14272,6 +14291,11 @@ bool literal_operand_projections(arena &workspace) {
        true,
        false,
        true},
+      {R"SAIR(case ${x:-"a b"} in 'a b') cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"a b"},
+       true,
+       true,
+       false},
       {"case ${x-} in " + prefix + "[bc]) cat p/yes;; *) cat p/no;; esac",
        {decoded + "b", decoded + "c"},
        false,
