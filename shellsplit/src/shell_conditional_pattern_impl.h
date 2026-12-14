@@ -326,12 +326,16 @@ static SHELL_NONNULL(1, 5) bool match_pattern(const pattern_unit_t *units,
     return false;
   for (size_t i = 0; i < first; ++i) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     if (units[i].byte != (unsigned char)data[i])
       return false;
   }
   size_t stop = length - suffix;
   for (size_t i = 0; i < suffix; ++i) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     if (units[last + i].byte != (unsigned char)data[stop + i])
       return false;
   }
@@ -344,8 +348,12 @@ static SHELL_NONNULL(1, 5) bool match_pattern(const pattern_unit_t *units,
     prefix[0] = 0;
     for (size_t i = 1, matched = 0; i < size; ++i) {
       SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted())
+        return false;
       while (matched && units[run + i].byte != units[run + matched].byte) {
         SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted())
+          return false;
         matched = prefix[matched - 1];
       }
       if (units[run + i].byte == units[run + matched].byte)
@@ -355,9 +363,13 @@ static SHELL_NONNULL(1, 5) bool match_pattern(const pattern_unit_t *units,
     size_t matched = 0;
     while (cursor < stop && matched < size) {
       SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted())
+        return false;
       unsigned char byte = (unsigned char)data[cursor++];
       while (matched && byte != units[run + matched].byte) {
         SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted())
+          return false;
         matched = prefix[matched - 1];
       }
       if (byte == units[run + matched].byte)
@@ -410,5 +422,5 @@ static SHELL_NONNULL(1, 2, 3, 4) bool evaluate_pattern(
   }
   *matched =
       match_pattern(units, build.length, subject.data, subject.length, prefix);
-  return true;
+  return shell_source_resource_error() == SHELL_OK;
 }

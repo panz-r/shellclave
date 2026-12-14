@@ -2204,6 +2204,46 @@ static void source_redirect_resource_cutoffs(void) {
   shell_source_operation_end();
 }
 
+/* A partial match is not a truth proof, including a proof of non-match.
+ * All scratch belongs to the enclosing conditional evaluation. */
+static void source_conditional_truth_resource_cutoffs(void) {
+  static const struct {
+    const char *source;
+    bool truth;
+  } inputs[] = {{"[[ abc == a* ]]", true},
+                {"[[ abcd == a*d ]]", true},
+                {"[[ abc == a*z ]]", false},
+                {"[[ abcdefghijklmnopqrstuvwxyz == *mnop* ]]", true},
+                {"[[ '' -ef abc ]]", false}};
+  for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+    const char *source = inputs[i].source;
+    size_t length = strlen(source);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+      shell_conditional_t condition =
+          shell_conditional_parse(source, length, 0);
+      CHECK(condition.frame == SHELL_CONDITIONAL_COMPLETE &&
+            condition.count == 1);
+      shell_source_work_limit(budget);
+      size_t mark = shell_source_scratch_mark();
+      shell_conditional_value_t unknown[2] = {0};
+      bool truth = !inputs[i].truth;
+      bool known = shell_conditional_evaluate(
+          source, &condition.nodes[condition.root].primary, unknown, &truth);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(known == finished);
+      CHECK(truth == (finished ? inputs[i].truth : !inputs[i].truth));
+      CHECK(shell_source_scratch_mark() == mark);
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+}
+
 /* An unresolved runtime operand is not a successful resource-limited decode.
  * Restore the saved allowance and retry with exactly the same scratch after
  * every failed pass; in particular, a failed write must not retain its buffer.
@@ -9757,6 +9797,7 @@ static int run_source(int argc, char **argv) {
   source_prevalidated_resource_boundaries();
   source_conditional_resource_boundaries();
   source_redirect_resource_cutoffs();
+  source_conditional_truth_resource_cutoffs();
   source_test_value_resource_cutoffs();
   source_test_program_resource_cutoffs();
   source_conditional_arithmetic_cutoffs();
