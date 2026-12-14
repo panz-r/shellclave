@@ -538,7 +538,10 @@ typedef struct {
    * negation. PATTERN_MATCH and PATTERN_NOT_MATCH use static RHS patterns
    * with active stars. VARIABLE_SET queries scalar presence
    * from execution state, independently of string length or descriptor access;
-   * a static name needs no expansion callback. nocasematch must be disabled. */
+   * a static name needs no expansion callback. OPTION_SET tests a decoded
+   * set -o name: unknown names are false before negation; the enabled state
+   * of recognized options is not modeled. It has no filesystem or implicit
+   * variable-read dependency. nocasematch must be disabled. */
   const char *conditional_expression;
   uint32_t conditional_expression_length;
   const char *conditional_operands[2];
@@ -551,9 +554,9 @@ typedef struct {
   shell_conditional_predicate_t conditional_predicate;
   bool conditional_negated; /* Single-primary ! parity; false for compounds. */
   shell_conditional_truth_t conditional_truth;
-  /* A reached expanded operand remains unknown. Unknown collation of known
-   * operands does not set this expansion flag. A single static -v primary
-   * does not expand its name. */
+  /* A reached expanded operand remains unknown. Unknown collation or option
+   * state of known operands does not set this expansion flag. A single
+   * static -v primary does not expand its name. */
   bool conditional_unresolved;
   /* Arithmetic interpretation lacks a dependency-resolved pure value.
    * A single numeric primary with this flag has unknown truth; a compound
@@ -2876,8 +2879,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * retained command opening owner when that owner establishes its CWD. A
  * conditional word capture must agree with a potentially reached primary
  * operand. Direct ENV_READ edges to a case selector, retained test/[ arguments,
- * a terminal operand, or numeric conditional operands available for static
- * analysis cannot outnumber the corresponding logical identifier references
+ * a terminal or option operand, or numeric conditional operands available for
+ * static analysis cannot outnumber corresponding logical identifier references
  * when static analysis proves those counts. Persistent descriptor-only exec has
  * no body byte reads or non-stderr body writes, including PIPE and
  * descriptor-bearing SUBST routes; independently collected setup diagnostics

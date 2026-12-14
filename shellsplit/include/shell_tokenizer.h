@@ -116,6 +116,9 @@ typedef enum {
    * prove false; other orders depend on the executor's locale. */
   SHELL_CONDITIONAL_STRING_LESS,
   SHELL_CONDITIONAL_STRING_GREATER,
+  /* -o queries an executor set -o option (not shopt). A decoded name
+   * outside that namespace proves false; enabled state is a runtime fact. */
+  SHELL_CONDITIONAL_OPTION_SET,
 } shell_conditional_predicate_t;
 
 /**
