@@ -23080,6 +23080,44 @@ TEST(opposite_ascii_anchors_share_overlap) {
   pass_count++;
 }
 
+TEST(case_bounded_noncontiguous_character_lower_bound) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[180000];
+  memset(value, 'a', sizeof(value));
+  value[0] = value[sizeof(value) - 2] = (char)0xc3;
+  value[1] = value[sizeof(value) - 1] = (char)0xa9;
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "case \"$KEEP\" in ?) cat p/no;; *) cat p/yes;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  /* The same bounded lower-count proof can establish a positive match. */
+  fact.value_len = 110000;
+  value[109998] = (char)0xc3;
+  value[109999] = (char)0xa9;
+  const char positive[] = "case \"$KEEP\" in ??*) :;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             positive, sizeof(positive) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(graph.node_count == 4 && shell_dep_graph_validate(&graph).valid);
+  /* A single multibyte run is not proof of two characters. */
+  fact.value = "\xc3\xa9";
+  fact.value_len = 2;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(!graph.node_count && !graph.sair_operation_count);
+  pass_count++;
+}
+
 TEST(equal_distinct_guard_spans_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26494,6 +26532,7 @@ int main(int argc, char **argv) {
   RUN(recursive_guard_equal_span_reuse);
   RUN(inert_containing_span_admission);
   RUN(opposite_ascii_anchors_share_overlap);
+  RUN(case_bounded_noncontiguous_character_lower_bound);
   RUN(equal_distinct_guard_spans_reuse);
   RUN(planned_argument_upgrades_without_transform_replay);
   RUN(character_census_reuses_partial_ascii_anchors);
