@@ -117,10 +117,17 @@ static inline SHELL_NONNULL(1, 3) shell_process_status_t
       return SHELL_PROCESS_EOUTPUT_LIMIT;
     char c = text[i];
     size_t after;
-    if (!quote && (c == '<' || c == '>') &&
-        shell_source_empty_process_fragment(text, length, i, &after)) {
-      i = after;
-      continue;
+    if (!quote && (c == '<' || c == '>')) {
+      bool empty =
+          shell_source_probe_empty_process_fragment(text, length, i, &after);
+      shell_process_status_t resource =
+          shell_process_resource_status(shell_source_resource_error());
+      if (resource != SHELL_PROCESS_OK)
+        return resource;
+      if (empty) {
+        i = after;
+        continue;
+      }
     }
     /* Both dollars belong to the PID parameter. The second cannot open an
      * ANSI-C quote or another expansion. Remove intervening continuations. */

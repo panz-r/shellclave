@@ -2535,6 +2535,73 @@ static void source_conditional_and_declaration_scan_cutoffs(void) {
 }
 #endif
 
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+static bool empty_process_projection_byte(unsigned char byte, bool quoted,
+                                          void *context) {
+  (void)byte;
+  (void)quoted;
+  ++*(size_t *)context;
+  return true;
+}
+
+/* The exact-boundary helper intentionally returns a complete boundary even
+ * when work runs out. The projection consumers do not need that guarantee. */
+static void source_empty_process_projection_cutoffs(void) {
+  char source[4096];
+  for (unsigned kind = 0; kind < 3; ++kind) {
+    memset(source, ' ', sizeof source);
+    source[0] = '<';
+    source[1] = '(';
+    source[sizeof source - 1] = ')';
+    if (kind == 1) {
+      source[2] = '#';
+      memset(source + 3, 'x', sizeof source - 5);
+      source[sizeof source - 2] = '\n';
+    } else if (kind == 2) {
+      /* Logical opener with a long continuation run. */
+      for (size_t i = 1; i < sizeof source - 3; i += 2) {
+        source[i] = '\\';
+        source[i + 1] = '\n';
+      }
+      source[sizeof source - 3] = '(';
+    }
+    for (unsigned mode = 0; mode < 3; ++mode) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source);
+      shell_source_limits_t saved = shell_source_limits_save();
+      shell_source_work_limit(4);
+      shellsplit_test_source_scan_reset();
+      size_t measured = 123, visited = 0;
+      if (mode == 0) {
+        CHECK(shell_process_measure_word_value(source, sizeof source,
+                                               &measured) ==
+                  SHELL_PROCESS_EOUTPUT_LIMIT &&
+              !measured);
+      } else if (mode == 1) {
+        CHECK(!shell_source_visit_quoted_word(source, sizeof source,
+                                              empty_process_projection_byte,
+                                              &visited) &&
+              !visited);
+      } else {
+        CHECK(!shell_source_word_is_elided(source, sizeof source));
+      }
+      CHECK(shell_source_work_exhausted() &&
+            shellsplit_test_source_scan_work() <= 8);
+      shell_source_limits_restore(saved);
+      CHECK(shell_process_measure_word_value(source, sizeof source,
+                                             &measured) == SHELL_PROCESS_OK &&
+            !measured);
+      CHECK(shell_source_visit_quoted_word(source, sizeof source,
+                                           empty_process_projection_byte,
+                                           &visited) &&
+            !visited);
+      CHECK(shell_source_word_is_elided(source, sizeof source));
+      shell_source_operation_end();
+    }
+  }
+}
+#endif
+
 /* An unresolved runtime operand is not a successful resource-limited decode.
  * Restore the saved allowance and retry with exactly the same scratch after
  * every failed pass; in particular, a failed write must not retain its buffer.
@@ -12089,6 +12156,9 @@ static int run_source(int argc, char **argv) {
 #endif
   source_prevalidated_resource_boundaries();
   source_expansion_cache_failure();
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  source_empty_process_projection_cutoffs();
+#endif
   source_conditional_resource_boundaries();
   source_redirect_resource_cutoffs();
   source_conditional_truth_resource_cutoffs();
