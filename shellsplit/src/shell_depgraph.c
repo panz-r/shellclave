@@ -34582,62 +34582,14 @@ static SHELL_NONNULL(1, 2, 4, 6) void dep_discover_batch_equality_bytes(
                                   value_len, &batch->axes[i], true);
 }
 
-static SHELL_NONNULL(1, 3, 6) shell_dep_error_t
-    dep_discover_values(const char *cmd, size_t length,
-                        const shell_dep_limits_t *limits,
-                        const shell_dep_entry_scalar_t *entry,
-                        size_t entry_count, dep_discovery_batch_t *batch) {
-  /* A NULL entry denotes zero facts. A full axis needs no further hints. */
-  for (size_t i = 0; i < batch->count; ++i) {
-    dep_discovered_values_t *axis = &batch->axes[i];
-    const shell_dep_entry_scalar_t *fact = axis->fact;
-    axis->full |= fact && (fact->kind == SHELL_DEP_SCALAR_EXACT ||
-                           fact->kind == SHELL_DEP_SCALAR_NULLISH ||
-                           dep_fact_exclusion_count(fact) ==
-                               SHELL_DEP_SCALAR_MAX_EXCLUSIONS);
-  }
-  if (!dep_discovery_pending(batch))
-    return SHELL_DEP_OK;
-  shell_dep_limits_t prepared = dep_prepare_limits(limits);
-  if (!prepared.workspace)
-    return SHELL_DEP_EWORKSPACE;
-  shell_source_workspace_scope_t scope =
-      dep_source_workspace(cmd, length, &prepared);
-  /* Borrow caller facts for this optional discovery pass. The constructor
-   * will build its own immutable bindings for every actual partition. */
-  dep_loop_variable_t variables[SHELL_MAX_GROUPS];
-  shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
-  shell_avl_node_t links[SHELL_MAX_GROUPS] = {0};
-  dep_loop_variable_view_t view = {.values = variables, .links = links};
-  for (uint32_t i = 0; i < entry_count; ++i) {
-    const shell_dep_entry_scalar_t *f = &entry[i];
-    if (f->kind == SHELL_DEP_SCALAR_EXACT) {
-      bindings[i].word.first = f->value;
-      bindings[i].word.first_length = f->value_len;
-    }
-    variables[i] =
-        (dep_loop_variable_t){f->name, f->name_len, &bindings[i], f->kind,
-                              dep_fact_excludes(f->kind) ? f : NULL};
-    uint32_t match = 0;
-    view.root = shell_avl_insert(links, view.root, i + 1, SHELL_MAX_GROUPS,
-                                 dep_compare_loop_variable_names, variables,
-                                 &variables[i], &match);
-  }
-  for (size_t i = 0; i < batch->count; ++i)
-    batch->axes[i].entry_view = &view;
-  shell_loop_span_t spans[SHELL_MAX_GROUPS];
-  size_t count;
-  bool heredoc;
-  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_DISCOVERY_SPANS);
-  shell_error_t parsed = shell_tokenizer_analysis_spans(
-      cmd, length, spans, SHELL_MAX_GROUPS, &count, &heredoc, true);
-  shell_dep_error_t status = parsed == SHELL_OK       ? SHELL_DEP_OK
-                             : parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC
-                                                      : SHELL_DEP_EPARSE;
-  if (status == SHELL_DEP_OK && heredoc)
-    status = SHELL_DEP_EUNMODELED;
+/* Inspect optional hints without asserting that any arm is reached. */
+static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
+    dep_discover_spans(const char *cmd, const shell_loop_span_t *spans,
+                       size_t first, size_t count,
+                       dep_discovery_batch_t *batch) {
+  shell_dep_error_t status = SHELL_DEP_OK;
   uint8_t selector_kind[SHELL_MAX_GROUPS] = {0};
-  for (size_t i = 0;
+  for (size_t i = first;
        status == SHELL_DEP_OK && i < count && dep_discovery_pending(batch);
        ++i) {
     if (spans[i].kind == SHELL_LOOP_FOR_LIST ||
@@ -34751,6 +34703,69 @@ static SHELL_NONNULL(1, 3, 6) shell_dep_error_t
     if (shell_source_work_exhausted() || shell_source_structural_exhausted())
       status = SHELL_DEP_ETRUNC;
   }
+  if (shell_source_scratch_exhausted())
+    status = SHELL_DEP_EWORKSPACE;
+  if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+    status = SHELL_DEP_ETRUNC;
+  return status;
+}
+
+static SHELL_NONNULL(1, 3, 6) shell_dep_error_t
+    dep_discover_values(const char *cmd, size_t length,
+                        const shell_dep_limits_t *limits,
+                        const shell_dep_entry_scalar_t *entry,
+                        size_t entry_count, dep_discovery_batch_t *batch) {
+  /* A NULL entry denotes zero facts. A full axis needs no further hints. */
+  for (size_t i = 0; i < batch->count; ++i) {
+    dep_discovered_values_t *axis = &batch->axes[i];
+    const shell_dep_entry_scalar_t *fact = axis->fact;
+    axis->full |= fact && (fact->kind == SHELL_DEP_SCALAR_EXACT ||
+                           fact->kind == SHELL_DEP_SCALAR_NULLISH ||
+                           dep_fact_exclusion_count(fact) ==
+                               SHELL_DEP_SCALAR_MAX_EXCLUSIONS);
+  }
+  if (!dep_discovery_pending(batch))
+    return SHELL_DEP_OK;
+  shell_dep_limits_t prepared = dep_prepare_limits(limits);
+  if (!prepared.workspace)
+    return SHELL_DEP_EWORKSPACE;
+  shell_source_workspace_scope_t scope =
+      dep_source_workspace(cmd, length, &prepared);
+  /* Borrow caller facts for this optional discovery pass. The constructor
+   * will build its own immutable bindings for every actual partition. */
+  dep_loop_variable_t variables[SHELL_MAX_GROUPS];
+  shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
+  shell_avl_node_t links[SHELL_MAX_GROUPS] = {0};
+  dep_loop_variable_view_t view = {.values = variables, .links = links};
+  for (uint32_t i = 0; i < entry_count; ++i) {
+    const shell_dep_entry_scalar_t *f = &entry[i];
+    if (f->kind == SHELL_DEP_SCALAR_EXACT) {
+      bindings[i].word.first = f->value;
+      bindings[i].word.first_length = f->value_len;
+    }
+    variables[i] =
+        (dep_loop_variable_t){f->name, f->name_len, &bindings[i], f->kind,
+                              dep_fact_excludes(f->kind) ? f : NULL};
+    uint32_t match = 0;
+    view.root = shell_avl_insert(links, view.root, i + 1, SHELL_MAX_GROUPS,
+                                 dep_compare_loop_variable_names, variables,
+                                 &variables[i], &match);
+  }
+  for (size_t i = 0; i < batch->count; ++i)
+    batch->axes[i].entry_view = &view;
+  shell_loop_span_t spans[SHELL_MAX_GROUPS];
+  size_t count;
+  bool heredoc;
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_DISCOVERY_SPANS);
+  shell_error_t parsed = shell_tokenizer_analysis_spans(
+      cmd, length, spans, SHELL_MAX_GROUPS, &count, &heredoc, true);
+  shell_dep_error_t status = parsed == SHELL_OK       ? SHELL_DEP_OK
+                             : parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC
+                                                      : SHELL_DEP_EPARSE;
+  if (status == SHELL_DEP_OK && heredoc)
+    status = SHELL_DEP_EUNMODELED;
+  if (status == SHELL_DEP_OK)
+    status = dep_discover_spans(cmd, spans, 0, count, batch);
   if (shell_source_scratch_exhausted())
     status = SHELL_DEP_EWORKSPACE;
   if (shell_source_work_exhausted() || shell_source_structural_exhausted())
