@@ -23110,6 +23110,34 @@ TEST(question_literal_trim_direct_search) {
   pass_count++;
 }
 
+TEST(tiny_character_censuses_do_not_evict_large_proof) {
+  static char bytes[300000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph(
+      "case \"${#KEEP}\" in *) :;; esac;"
+      "for x in a b c d e f g h; do case \"${#x}\" in *) :;; esac;done;"
+      "case \"${#KEEP}x\" in *) :;; esac",
+      bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 13);
+  size_t seen = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind != SHELL_SAIR_CASE_SELECTION)
+      continue;
+    const shell_sair_operation_t *v = &graph.sair_operations[j - 1];
+    if (!seen)
+      ASSERT_STRN_EQ(v->value, v->value_len, "300000");
+    else if (seen == 9)
+      ASSERT_STRN_EQ(v->value, v->value_len, "300000x");
+    else
+      ASSERT_STRN_EQ(v->value, v->value_len, "1");
+    ++seen;
+  }
+  ASSERT(seen == 10);
+  pass_count++;
+}
+
 TEST(trim_proofs_reused_across_aliases) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -27097,6 +27125,7 @@ int main(int argc, char **argv) {
   RUN(locale_projection_skips_zero_length_slice);
   RUN(locale_projection_skips_erasing_question_trim);
   RUN(question_literal_trim_direct_search);
+  RUN(tiny_character_censuses_do_not_evict_large_proof);
   RUN(trim_proofs_reused_across_aliases);
   RUN(first_and_global_replacement_proofs);
   RUN(substring_anchor_reuses_containing_ascii_proof);

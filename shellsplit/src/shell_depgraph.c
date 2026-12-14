@@ -20736,7 +20736,9 @@ static SHELL_NONNULL(2, 4) bool dep_for_character_bounds_impl(
             : !shell_scalar_character_bounds(value, length, bounds))
       return false;
   }
-  if (cache) {
+  /* Cheap, short censuses must not evict proofs of large scalar values
+   * during intervening loop visits. */
+  if (cache && length >= 64u) {
     cache->entries[cache->next] =
         (dep_scalar_bounds_entry_t){value, length, *bounds};
     cache->next = (cache->next + 1u) % DEP_SCALAR_BOUNDS_CACHE_SIZE;
