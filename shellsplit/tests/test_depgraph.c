@@ -22777,6 +22777,99 @@ TEST(two_ended_anchored_substring_work) {
   pass_count++;
 }
 
+TEST(character_sensitive_trim_anchored_nonmatch_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[150000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char *sources[] = {"case \"${KEEP##z?*}\" in *) :;; esac",
+                           "case \"${KEEP%%*?z}\" in *) :;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < 2; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(graph.node_count == 4 && shell_dep_graph_validate(&graph).valid);
+    review9_case_value(&graph, value, sizeof(value));
+  }
+  fact.value = "a\xc3\xa9"
+               "b";
+  fact.value_len = 4;
+  for (size_t j = 0; j < 2; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    review9_case_value(&graph, fact.value, fact.value_len);
+  }
+  pass_count++;
+}
+
+TEST(bounded_positive_pattern_proof_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[100000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  /* Neither fixed-width nor anchor-disjointness applies, and the final
+   * atom in the case pattern is not a star. A bounded positive proof is
+   * sufficient even though the interior may contain multibyte units. */
+  const char *sources[] = {
+      "case \"$KEEP\" in a*?*a) cat p/yes;; *) cat p/no;; esac",
+      "case \"${KEEP##a*?*a}\" in '') cat p/yes;; *) cat p/no;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < 2; ++j) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_CASE_CHARACTER_BOUNDS) == 0);
+#endif
+    ASSERT(shell_dep_graph_validate(&graph).valid &&
+           find_file_doc(&graph, "p/yes") >= 0 &&
+           find_file_doc(&graph, "p/no") < 0);
+  }
+  fact.value = "a\xc3\xa9"
+               "a";
+  fact.value_len = 4;
+  for (size_t j = 0; j < 2; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid &&
+           find_file_doc(&graph, "p/yes") >= 0 &&
+           find_file_doc(&graph, "p/no") < 0);
+  }
+  fact.value = "aa";
+  fact.value_len = 2;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             sources[0], strlen(sources[0]), "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/no") >= 0 &&
+         find_file_doc(&graph, "p/yes") < 0);
+  const char interior[] =
+      "case aaaa in a*z*?*a) cat p/no;; *) cat p/yes;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             interior, sizeof(interior) - 1, "/tmp", &limits, NULL, 0,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
 TEST(case_character_bounds_once) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -24409,6 +24502,8 @@ int main(int argc, char **argv) {
   RUN(validation_memoizes_exact_scalar_proofs);
   RUN(case_selector_borrows_contiguous_slice);
   RUN(two_ended_anchored_substring_work);
+  RUN(character_sensitive_trim_anchored_nonmatch_work);
+  RUN(bounded_positive_pattern_proof_work);
   RUN(case_character_bounds_once);
   RUN(case_exact_selector_memo_and_validation);
   RUN(case_pattern_and_arm_index_reuse);

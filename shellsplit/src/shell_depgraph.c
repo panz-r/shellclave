@@ -20955,6 +20955,33 @@ static SHELL_NONNULL(1, 3, 5) bool dep_pattern_full_match_proved(
   return true;
 }
 
+/* For a whole-match proof only a bounded number of established characters
+ * is needed. Count ASCII anchors up to the atom count, and at most one
+ * character in the unexamined middle. Never assume a byte count is a
+ * character count. */
+static SHELL_NONNULL(1, 3) bool dep_pattern_bounded_full_match(
+    const shell_scalar_pattern_atom_t *atoms, size_t count, const char *value,
+    size_t length) {
+  shell_scalar_character_bounds_t b = {0};
+  while (b.prefix < count && b.prefix < length) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if ((unsigned char)value[b.prefix] >= 128)
+      break;
+    ++b.prefix;
+  }
+  while (b.suffix < count && b.suffix < length) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if ((unsigned char)value[length - b.suffix - 1] >= 128)
+      break;
+    ++b.suffix;
+  }
+  b.lower = b.prefix > length - b.suffix ? length : b.prefix + b.suffix;
+  b.lower += b.lower < length;
+  return dep_pattern_full_match_proved(atoms, count, value, length, &b);
+}
+
 static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
     const dep_loop_parameter_t *parameter, const char **value, size_t *length,
     bool *full_match) {
@@ -20987,9 +21014,24 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
         *full_match = false;
       return true;
     }
+    if (dep_case_pattern_anchor_disjoint(atoms, count, *value, *length,
+                                         prefix)) {
+      if (full_match)
+        *full_match = false;
+      return !shell_source_work_exhausted();
+    }
     if (fixed && dep_for_ascii_edge(*value, *length, count, prefix))
       return dep_match_pattern_atoms(atoms, count, prefix, parameter->longest,
                                      value, length, full_match);
+    if (parameter->longest &&
+        dep_pattern_bounded_full_match(atoms, count, *value, *length)) {
+      if (prefix)
+        *value += *length;
+      *length = 0;
+      if (full_match)
+        *full_match = true;
+      return true;
+    }
     if (shell_source_work_exhausted())
       return false;
     shell_scalar_character_bounds_t bounds;
@@ -30198,6 +30240,14 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
                                              selector->length, true) ||
             dep_case_pattern_anchor_disjoint(atoms, atom_count, selector->value,
                                              selector->length, false);
+        if (shell_source_work_exhausted())
+          return SHELL_DEP_ETRUNC;
+        if (!proved && mode == DEP_CASE_MATCH_INVARIANT &&
+            dep_pattern_character_sensitive(atoms, atom_count) &&
+            dep_pattern_bounded_full_match(atoms, atom_count, selector->value,
+                                           selector->length)) {
+          full = proved = true;
+        }
         if (shell_source_work_exhausted())
           return SHELL_DEP_ETRUNC;
         if (!proved && mode == DEP_CASE_MATCH_INVARIANT &&
