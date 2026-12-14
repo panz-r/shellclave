@@ -21586,11 +21586,17 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
                              const char *value, size_t length,
                              dep_loop_composition_t *plan, size_t *payload,
                              dep_scalar_bounds_cache_t *cache) {
-  /* The admitted matching pattern is inert ASCII. Replacement
-   * bytes are literal data. Every match starts/ends at ASCII character
-   * boundaries in both locale families; unchanged non-ASCII bytes are
-   * copied, not interpreted.
-   * The caller still enforces the original unquoted-field restriction. */
+  /* ASCII literal patterns match at ASCII boundaries. A non-ASCII
+   * pattern must be strictly valid UTF-8 (admission), as must its exact
+   * input: a literal byte match then also matches whole characters.
+   * Replacement bytes are data; the caller checks emitted field bytes. */
+  if (!dep_for_value_is_ascii(r->pattern, r->pattern_length)) {
+    shell_scalar_character_bounds_t bounds;
+    if (!shell_scalar_character_bounds(value, length, &bounds) ||
+        !bounds.utf8_valid)
+      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                           : SHELL_DEP_EPARSE;
+  }
   dep_loop_replacement_plan_t *fragment = &plan->replacements[plan->count];
   *fragment =
       (dep_loop_replacement_plan_t){.replacement = r->replacement,
@@ -21976,6 +21982,15 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
         memchr(parameter->operand, '[', n) ||
         (star &&
          memchr(star + 1, '*', n - (size_t)(star - parameter->operand) - 1));
+    if (!dep_for_value_is_ascii(parameter->operand, n)) {
+      /* The operand grammar admits non-ASCII only in strictly valid UTF-8
+       * literal patterns, not in wildcard patterns. A byte match in a
+       * valid subject has identical character boundaries in both locales. */
+      shell_scalar_character_bounds_t bounds;
+      if (!shell_scalar_character_bounds(*value, *length, &bounds) ||
+          !bounds.utf8_valid)
+        return false;
+    }
     if (general)
       return dep_for_pattern_trim(parameter, value, length, NULL, cache);
     if (star)
@@ -22007,7 +22022,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
   if (mode == DEP_WORD_INVARIANT || !*value ||
       (p->op != 'L' && p->op != 'S' && p->op != '#' && p->op != '%') ||
       ((p->op == '#' || p->op == '%') &&
-       p->operand_length > SHELL_SCALAR_PATTERN_BYTES))
+       (p->operand_length > SHELL_SCALAR_PATTERN_BYTES ||
+        !dep_for_value_is_ascii(p->operand, p->operand_length))))
     return dep_for_resolve_parameter_from_value(p, value, length, decimal,
                                                 cache);
   const shell_scalar_character_bounds_t *known =
@@ -23636,6 +23652,8 @@ dep_partial_trim_inverse(const dep_loop_parameter_t *p) {
     return inverse;
   const char *pattern = p->operand;
   size_t length = p->operand_length;
+  if (!dep_for_value_is_ascii(pattern, length))
+    return inverse;
   /* A shortest anchored trim never needs to consume anything with stars
    * on its free end. A set ends in ], not in its literal star member.
    * For a literal/positive-set remainder this gives an exact fixed-width
@@ -24356,9 +24374,13 @@ dep_partial_literal_inverse(const dep_loop_parameter_t *p) {
     }
   } else if (p->op == 'R') {
     const shell_scalar_replacement_t *r = &p->replacement;
-    /* Zero-width insertion needs a different inverse than replacement
-     * of a nonempty pattern. The identity path handles no-op forms. */
-    if (!r->pattern_length)
+    if (!dep_for_value_is_ascii(r->pattern, r->pattern_length))
+      return inverse;
+    /* An anchored empty pattern inserts at exactly one edge. Its inverse
+     * strips that edge, never admitting an unchanged-target alternative.
+     * Unanchored empty patterns use the identity path. */
+    if (!r->pattern_length && r->mode != SHELL_SCALAR_REPLACE_PREFIX &&
+        r->mode != SHELL_SCALAR_REPLACE_SUFFIX)
       return inverse;
     switch (r->mode) {
     case SHELL_SCALAR_REPLACE_FIRST:
@@ -24411,6 +24433,14 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
     constraint->length_chars_lower = bounds.lower;
     constraint->length_two_modes = bounds.utf8_valid;
   }
+  /* UTF-8 literal trim/replacement is exact-only: an abstract input can
+   * include malformed sequences and does not prove character boundaries. */
+  if (((parameter.op == '#' || parameter.op == '%') &&
+       !dep_for_value_is_ascii(parameter.operand, parameter.operand_length)) ||
+      (parameter.op == 'R' &&
+       !dep_for_value_is_ascii(parameter.replacement.pattern,
+                               parameter.replacement.pattern_length)))
+    return SHELL_DEP_SCALAR_EXACT;
   bool present =
       kind == SHELL_DEP_SCALAR_PRESENT || kind == SHELL_DEP_SCALAR_NONEMPTY;
   bool nonempty = kind == SHELL_DEP_SCALAR_NONEMPTY;

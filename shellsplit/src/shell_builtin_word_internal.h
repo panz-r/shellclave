@@ -284,6 +284,15 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_character_bounds(
   return true;
 }
 
+/* A literal non-ASCII pattern is supported only with strict UTF-8
+ * spelling. Its matcher separately establishes valid input boundaries. */
+static inline SHELL_NONNULL(1) bool shell_scalar_valid_literal_utf8(
+    const char *text, size_t length) {
+  shell_scalar_character_bounds_t bounds;
+  return shell_scalar_character_bounds(text, length, &bounds) &&
+         bounds.utf8_valid;
+}
+
 /* The scalar pattern alphabet is deliberately byte-oriented. Bracket sets
  * contain explicit inert characters, not locale-dependent ranges/classes,
  * collating symbols or escapes. Character-sensitive atoms require ASCII
@@ -299,12 +308,13 @@ static inline bool shell_scalar_inert_byte(unsigned char c) {
  * introducers. A literal ampersand is allowed in patterns, not replacement
  * text, where patsub_replacement can give it a special meaning. */
 static inline bool shell_scalar_pattern_literal_byte(unsigned char c) {
-  return shell_scalar_inert_byte(c) || (c && strchr(":=,+%@!^#;&|<>] \t\n", c));
+  return shell_scalar_inert_byte(c) ||
+         (c && strchr(":=,+%@!^#;&|<>]() \t\n", c));
 }
 
 static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
                                                               size_t length) {
-  bool wildcard = false;
+  bool wildcard = false, nonascii = false;
   for (size_t i = 0; i < length; ++i) {
     unsigned char c = (unsigned char)text[i];
     if (c == '*' || c == '?') {
@@ -327,7 +337,7 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
             text[i] == '[' && i + 1 < length && !strchr(":.=", text[i + 1]);
         if ((!open &&
              !shell_scalar_pattern_literal_byte((unsigned char)text[i]) &&
-             text[i] != '*' && text[i] != '?') ||
+             text[i] != '*' && text[i] != '?' && text[i] != '~') ||
             (text[i] == '-' && i != first &&
              (i + 1 == length || text[i + 1] != ']')))
           return false;
@@ -335,11 +345,18 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
       }
       if (i == first || i == length)
         return false;
+    } else if (c == '(' && i && strchr("@+!?*", text[i - 1])) {
+      /* Do not admit an extended-glob introducer as a literal pattern. */
+      return false;
+    } else if (c >= 0x80) {
+      nonascii = true;
     } else if (!shell_scalar_pattern_literal_byte(c) &&
                !shell_scalar_interior_tilde(text, i)) {
       return false;
     }
   }
+  if (nonascii)
+    return !wildcard && shell_scalar_valid_literal_utf8(text, length);
   return !wildcard || length <= SHELL_SCALAR_PATTERN_BYTES;
 }
 
@@ -359,7 +376,8 @@ typedef struct {
 /* A literal pattern of at most 64 bytes, and a literal replacement
  * (possibly omitted/empty). The first slash separates the two; later slashes
  * are literal replacement bytes. Literal whitespace and punctuation are
- * admitted. The ASCII pattern cannot contain wildcards; the replacement
+ * admitted. The ASCII or strictly valid UTF-8 literal pattern cannot
+ * contain wildcards; the replacement
  * may contain high bytes and literal glob metacharacters, which do not
  * themselves perform matching. Ampersand is literal in the pattern only;
  * neither operand admits nested expansions or quoting. An empty unanchored
@@ -389,14 +407,20 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
    * the pattern /z with w. Only the subsequent slash delimits replacement. */
   if (out->mode == SHELL_SCALAR_REPLACE_ALL && at < length && text[at] == '/')
     ++at;
+  bool nonascii = false;
   while (at < length && text[at] != '/') {
-    if (!shell_scalar_pattern_literal_byte((unsigned char)text[at]) &&
-        !shell_scalar_interior_tilde(text + start, at - start))
+    unsigned char c = (unsigned char)text[at];
+    nonascii |= c >= 0x80;
+    if ((c == '(' && at > start && strchr("@+!?*", text[at - 1])) ||
+        (c < 0x80 && !shell_scalar_pattern_literal_byte(c) &&
+         !shell_scalar_interior_tilde(text + start, at - start)))
       return false;
     ++at;
   }
   out->pattern_length = at - start;
-  if (out->pattern_length > 64)
+  if (out->pattern_length > 64 ||
+      (nonascii &&
+       !shell_scalar_valid_literal_utf8(out->pattern, out->pattern_length)))
     return false;
   if (at < length)
     ++at;
