@@ -22948,6 +22948,52 @@ TEST(repeated_exact_transform_work) {
   pass_count++;
 }
 
+TEST(long_wildcard_automaton_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[30000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "case \"$KEEP\" in *aaaaaaaaaaaaaaaaaaaaaz*) "
+                        "cat p/no;; *) cat p/yes;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  value[29000] = 'z';
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/no") >= 0 &&
+         find_file_doc(&graph, "p/yes") < 0);
+  /* Two-word NFA: 65 atoms. Exercise acceptance across the word boundary. */
+  char pattern[66], script[200];
+  for (size_t j = 0; j < 64; ++j)
+    pattern[j] = j % 2 ? '*' : 'a';
+  pattern[64] = 'b';
+  pattern[65] = 0;
+  int n =
+      snprintf(script, sizeof(script),
+               "case \"$KEEP\" in %s) cat p/yes;; *) cat p/no;; esac", pattern);
+  ASSERT(n > 0 && (size_t)n < sizeof(script));
+  fact.value_len = 320;
+  value[319] = 'b';
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             script, (size_t)n, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
 TEST(exclusion_early_difference_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -24652,6 +24698,7 @@ int main(int argc, char **argv) {
   RUN(bounded_positive_pattern_proof_work);
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
+  RUN(long_wildcard_automaton_work);
   RUN(exclusion_early_difference_work);
   RUN(long_entry_identifier_work);
   RUN(case_character_bounds_once);
