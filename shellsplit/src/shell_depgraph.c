@@ -20663,6 +20663,15 @@ static SHELL_NONNULL(2) bool dep_for_ascii_subspan(
          dep_ascii_contains(cache->inert[j].value, cache->inert[j].length,
                             value, length)))
       return true;
+    if (cache->anchors[j].value) {
+      const char *base = cache->anchors[j].value;
+      size_t size = cache->anchors[j].length;
+      size_t prefix = cache->anchors[j].prefix;
+      size_t suffix = cache->anchors[j].suffix;
+      if (dep_ascii_contains(base, prefix, value, length) ||
+          dep_ascii_contains(base + size - suffix, suffix, value, length))
+        return true;
+    }
   }
   return false;
 }
