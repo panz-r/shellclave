@@ -29207,7 +29207,7 @@ typedef struct {
 
 enum { DEP_CASE_PATTERN_CACHE_SIZE = 8 };
 typedef struct {
-  size_t start, arm_end, next, atom_count;
+  size_t start, arm_end, next, atom_count, spelling_length;
   bool ready, catchall, extended;
   unsigned char storage[SHELL_CASE_LOCAL_BYTES];
   shell_case_pattern_t pattern;
@@ -29217,6 +29217,13 @@ typedef struct {
 typedef struct {
   dep_case_cached_pattern_t patterns[DEP_CASE_PATTERN_CACHE_SIZE];
   size_t replacement;
+  struct {
+    const char *value;
+    size_t length, pattern_start, pattern_length;
+    unsigned mode;
+    bool full, ready;
+  } matches[DEP_CASE_PATTERN_CACHE_SIZE];
+  size_t match_next;
   uint8_t first_arm[SHELL_MAX_GROUPS], next_arm[SHELL_MAX_GROUPS];
   bool arms_ready;
   struct {
@@ -30187,6 +30194,7 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   }
   p->next = shell_source_skip_inline_continuations(source, arm_end, end);
   p->start = start;
+  p->spelling_length = end - start;
   p->arm_end = arm_end;
   p->ready = status == SHELL_DEP_OK;
   *out = p;
@@ -30278,6 +30286,35 @@ static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
       return SHELL_DEP_OK;
     }
   }
+  /* Identical selector spellings at distinct case owners can share the
+   * scalar proof, but never the selection or occurrence metadata. */
+  for (size_t j = 0; j < script->span_count; ++j) {
+    if (j == owner || !script->case_selectors[j].exact_cached)
+      continue;
+    const shell_loop_span_t *prior = &script->spans[j];
+    if (prior->words_end - prior->words_start != word.len ||
+        !shell_test_span_equal(script->source + prior->words_start, word.start,
+                               word.len))
+      continue;
+    size_t i = 0;
+    for (; i < script->case_selectors[j].count; ++i) {
+      if (!shell_source_work_charge(1))
+        return SHELL_DEP_ETRUNC;
+      const dep_loop_variable_t *v =
+          &variables.values[script->case_selectors[j].slots[i]];
+      if (v->kind != SHELL_DEP_SCALAR_EXACT ||
+          (uintptr_t)v->value != script->case_selectors[j].identities[i])
+        break;
+    }
+    if (i == script->case_selectors[j].count) {
+      script->case_selectors[owner] = script->case_selectors[j];
+      selector->value = script->case_selectors[j].literal;
+      selector->length = script->case_selectors[j].length;
+      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_OK;
+    }
+  }
+  if (shell_source_work_exhausted())
+    return SHELL_DEP_ETRUNC;
   /* A case selector is a scalar, not argv: no splitting, globbing,
    * netstring framing or argument display/path classification is needed. */
   dep_loop_composition_t plan;
@@ -30871,12 +30908,46 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
           }
         }
         if (!proved) {
-          const char *value = selector->value;
-          size_t length = selector->length;
-          if (!shell_scalar_pattern_match(atoms, atom_count, true, true,
-                                          mode == DEP_CASE_MATCH_UTF8, &value,
-                                          &length, &full))
+          bool found = false;
+          bool retain = info->retained && selector->length >= 256u;
+          if (retain)
+            for (size_t j = 0; j < DEP_CASE_PATTERN_CACHE_SIZE; ++j) {
+              if (!shell_source_work_charge(1))
+                return SHELL_DEP_ETRUNC;
+              if (cache->matches[j].ready &&
+                  cache->matches[j].value == selector->value &&
+                  cache->matches[j].length == selector->length &&
+                  cache->matches[j].mode == (unsigned)mode &&
+                  cache->matches[j].pattern_length == p->spelling_length &&
+                  shell_test_span_equal(
+                      source + cache->matches[j].pattern_start,
+                      source + p->start, p->spelling_length)) {
+                full = cache->matches[j].full;
+                found = true;
+                break;
+              }
+            }
+          if (shell_source_work_exhausted())
             return SHELL_DEP_ETRUNC;
+          if (!found) {
+            const char *value = selector->value;
+            size_t length = selector->length;
+            if (!shell_scalar_pattern_match(atoms, atom_count, true, true,
+                                            mode == DEP_CASE_MATCH_UTF8, &value,
+                                            &length, &full))
+              return SHELL_DEP_ETRUNC;
+            if (retain) {
+              size_t j = cache->match_next;
+              cache->matches[j].value = selector->value;
+              cache->matches[j].length = selector->length;
+              cache->matches[j].pattern_start = p->start;
+              cache->matches[j].pattern_length = p->spelling_length;
+              cache->matches[j].mode = (unsigned)mode;
+              cache->matches[j].full = full;
+              cache->matches[j].ready = true;
+              cache->match_next = (j + 1u) % DEP_CASE_PATTERN_CACHE_SIZE;
+            }
+          }
         }
         matches |= full;
       } else if (selector->kind == SHELL_SAIR_VALUE_EXACT) {
