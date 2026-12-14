@@ -1034,7 +1034,8 @@ typedef struct {
    * source and caller workspace must remain immutable and alive. Scalar reads
    * in non-command operations (including for headers and case selectors) are
    * dependencies in this sequence, not command-argv observations. The sequence
-   * can be nonempty even when there are no reached commands. */
+   * can be nonempty even when there are no reached commands. A successful
+   * empty lowering retains its source with NULL operations and zero count. */
   const char *sair_source;
   uint32_t sair_source_len;
   const shell_sair_operation_t *sair_operations;
@@ -1593,7 +1594,8 @@ typedef struct {
  * simple lists can follow or separate compounds. Explicit `for NAME in`
  * lists may include words proved to yield one field from the pre-loop state.
  * An empty list skips the body without assigning NAME.
- * A script must reach at least one command. Guards in `while`, `until`,
+ * Command-free successful lowerings retain their scalar history, if any.
+ * Guards in `while`, `until`,
  * `if` and `elif` are sequential lists ending in `true`, `false`, `:` or
  * a supported `test` or `[` expression with a provable result. The guard may
  * negate its final command. An entering `while` or `until` body must reach a

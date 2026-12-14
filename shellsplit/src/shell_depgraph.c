@@ -31037,8 +31037,10 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
                                         DEP_LOOP_TRANSFER_NONE, &transfer);
   if (lowering_status != SHELL_DEP_OK)
     return dep_stop_graph_construction(out, lowering_status);
+  /* A fully traversed compound may have no reached commands or even no
+   * operations (an empty literal iteration list). Preserve its source. */
   if (transfer != DEP_LOOP_TRANSFER_NONE || script.next_span != count ||
-      (script.remaining_stages == DEP_SCRIPT_UNROLL_LIMIT && !script.has_case))
+      (!script.operation_count && !count))
     return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
   /* Planning updated scalar state. Restore entry bindings for graph
    * construction and apply the recorded assignments before each segment. */
@@ -31087,7 +31089,7 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
   out->entry_scalar_count = (uint32_t)entry_count;
   out->sair_source = cmd;
   out->sair_source_len = (uint32_t)length;
-  out->sair_operations = build.operations;
+  out->sair_operations = build.operation_count ? build.operations : NULL;
   out->sair_operation_count = (uint32_t)build.operation_count;
   if (script.has_case)
     out->status |= SHELL_DEP_STATUS_SAIR_CASE;
@@ -31220,8 +31222,7 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
     status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
   status = dep_finish_public_graph(out, status, &streams, limits);
   if (loop && status != SHELL_DEP_OK) {
-    if (status == SHELL_DEP_ETRUNC &&
-        (out->node_count || out->sair_operation_count))
+    if (status == SHELL_DEP_ETRUNC && (out->node_count || out->sair_source))
       status = dep_stop_graph_construction(out, status);
     if (ir)
       *ir = (shell_analysis_ir_t){0};
@@ -37372,10 +37373,11 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
                                          uint32_t final_ordinal) {
   bool case_graph = !!(graph->status & SHELL_DEP_STATUS_SAIR_CASE);
   bool abstract_case = !!(graph->status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE);
-  bool has_lowering = command_count || case_graph;
-  if ((graph->sair_operations != NULL) != has_lowering ||
+  bool has_lowering = command_count || case_graph ||
+                      graph->scalar_assignment_count || graph->sair_source;
+  if ((graph->sair_operations != NULL) != !!graph->sair_operation_count ||
       (graph->sair_source != NULL) != has_lowering ||
-      (!!graph->sair_operation_count) != has_lowering ||
+      (graph->sair_operation_count && !has_lowering) ||
       (!!graph->sair_source_len) != has_lowering ||
       graph->sair_operation_count > SHELL_SAIR_MAX_OPERATIONS ||
       (abstract_case && !case_graph) ||
@@ -37442,7 +37444,7 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
   if (shell_tokenizer_analysis_spans(graph->sair_source, graph->sair_source_len,
                                      spans, SHELL_MAX_GROUPS, &span_count,
                                      &heredoc, case_graph) != SHELL_OK ||
-      heredoc) {
+      heredoc || (!graph->sair_operation_count && !span_count)) {
     dep_validation_error(result, "invalid SAIR source spans");
     goto finish;
   }
@@ -38170,7 +38172,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   }
   if (g->entry_scalar_count &&
       ((g->status & (SHELL_DEP_STATUS_ERROR | SHELL_DEP_STATUS_TRUNCATED)) ||
-       (!g->node_count && !(g->status & SHELL_DEP_STATUS_SAIR_CASE))))
+       (!g->node_count && !g->sair_source)))
     dep_validation_error(&r, "entry scalars require a complete graph");
   if (g->scalar_assignment_count > SHELL_MAX_GROUPS * DEP_SCRIPT_UNROLL_LIMIT ||
       (g->scalar_assignments != NULL) != (g->scalar_assignment_count != 0)) {
@@ -38179,7 +38181,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   }
   if (g->scalar_assignment_count &&
       ((g->status & (SHELL_DEP_STATUS_ERROR | SHELL_DEP_STATUS_TRUNCATED)) ||
-       (!g->node_count && !(g->status & SHELL_DEP_STATUS_SAIR_CASE))))
+       (!g->node_count && !g->sair_source)))
     dep_validation_error(&r, "scalar assignments require a complete graph");
   uint32_t previous_assignment_ordinal = 0;
   const shell_dep_scalar_assignment_t
@@ -39687,12 +39689,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
 
   /* Assignments take effect at the next segment ordinal, including a possible
    * assignment at script exit. A later ordinal cannot be published. */
-  if (g->entry_scalar_count && !lowered_command_count &&
-      !(g->status & SHELL_DEP_STATUS_SAIR_CASE))
-    dep_validation_error(&r, "entry scalars require lowered commands");
+  if (g->entry_scalar_count && !lowered_command_count && !g->sair_source)
+    dep_validation_error(&r, "entry scalars require SAIR source");
   if (g->scalar_assignment_count &&
-      ((!previous_command_ordinal &&
-        !(g->status & SHELL_DEP_STATUS_SAIR_CASE)) ||
+      ((!previous_command_ordinal && !g->sair_source) ||
        (previous_assignment_ordinal &&
         previous_assignment_ordinal - 1 > previous_command_ordinal)))
     dep_validation_error(&r, "scalar assignment lies beyond graph exit");

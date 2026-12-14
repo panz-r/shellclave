@@ -3669,6 +3669,48 @@ bool operation_ownership(arena &workspace) {
   return true;
 }
 
+/* Exercise entry facts and journal replay at the same admission boundary. */
+bool additional_sair_boundaries(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *facts = nullptr,
+                   size_t count = 0) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, facts, count,
+        &graph);
+  };
+  auto valid = [&]() { return shell_dep_graph_validate(&graph).valid; };
+  /* A break does not relax the constructor's bound on the complete list.
+   * Replace padding with more words without moving any source pointers. */
+  std::string list = "for x in a" + std::string(32, ' ') + "; do break; done";
+  if (parse(list) != SHELL_DEP_OK || !valid())
+    return fail("literal list limit fixture", list);
+  for (size_t i = 11; i < 42; i += 2)
+    list[i] = 'a';
+  if (valid() || parse(list) != SHELL_DEP_EUNMODELED)
+    return fail("oversize literal list accepted after break", list);
+
+  const shell_dep_entry_scalar_t entry = {
+      "x", "a:b+v,@%^", 1, 9, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const std::string empty = "for y in; do cat p/unreachable; done";
+  if (parse(empty, &entry, 1) != SHELL_DEP_OK || !valid() || graph.node_count ||
+      graph.edge_count || graph.sair_operations || graph.sair_operation_count ||
+      graph.sair_source != empty.data() || graph.entry_scalar_count != 1)
+    return fail("empty iteration source-only lowering", empty);
+  const std::string assignment_only =
+      "for y in a b; do for z in; do cat p/unreachable; done; done";
+  if (parse(assignment_only, &entry, 1) != SHELL_DEP_OK || !valid() ||
+      graph.node_count || graph.edge_count ||
+      graph.scalar_assignment_count != 2 || graph.sair_operation_count != 2 ||
+      graph.scalar_assignments[1].value_len != 1 ||
+      graph.scalar_assignments[1].value[0] != 'b')
+    return fail("command-free scalar history", assignment_only);
+  return true;
+}
+
 /* A for-list snapshot cannot reinterpret active expansion syntax as a
  * literal case selector. Keep all source spans and assignment references
  * live, and change the retained values together so that ownership and
@@ -9478,6 +9520,7 @@ int main() {
       !retained_case_operations(workspace) || !operation_ownership(workspace) ||
       !loop_history_validation(workspace) ||
       !source_journal_validation(workspace) ||
+      !additional_sair_boundaries(workspace) ||
       !snapshot_expansion_context(workspace) ||
       !unknown_compositions_and_repeated_guards(workspace) ||
       !abstract_transform_partitions(workspace) ||
