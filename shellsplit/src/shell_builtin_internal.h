@@ -937,13 +937,15 @@ static inline SHELL_NONNULL(1) bool shell_builtin_parameter_guarantees_argument(
  * a surviving literal in any alternative suffices. Classify each outer brace
  * fragment once, then walk its contents without rebalancing nested prefixes.
  * The fixed executor has nullglob/failglob disabled. */
-static inline SHELL_NONNULL(1) bool shell_builtin_word_guarantees_argument(
+static inline SHELL_NONNULL(1) bool shell_builtin_word_guarantees_argument_body(
     const char *word, size_t length) {
   char quote = 0;
   bool quoted_list = false;
   size_t brace_end = 0;
   for (size_t position = 0; position < length;) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     unsigned char byte = (unsigned char)word[position];
     if (!quote && brace_end && strchr("{},", byte)) {
       if (byte == '{' &&
@@ -988,16 +990,19 @@ static inline SHELL_NONNULL(1) bool shell_builtin_word_guarantees_argument(
     bool dynamic = false, preserves_argument = false;
     if (byte == '`') {
       dynamic = preserves_argument = true;
-      (void)shell_source_skip_complete_backtick(word, length, position, &after);
+      if (!shell_source_skip_complete_backtick(word, length, position, &after))
+        return false;
     } else if (byte == '$' && shell_source_dollar_arithmetic_open(
                                   word, length, position, &open)) {
       dynamic = preserves_argument = true;
-      (void)shell_source_skip_arithmetic_expansion(word, length, position,
-                                                   &after);
+      if (!shell_source_skip_arithmetic_expansion(word, length, position,
+                                                  &after))
+        return false;
     } else if (byte == '$' && shell_source_dollar_parentheses_open(
                                   word, length, position, &open)) {
       dynamic = preserves_argument = true;
-      (void)shell_source_find_balanced_parentheses(word, length, open, &after);
+      if (!shell_source_find_balanced_parentheses(word, length, open, &after))
+        return false;
     } else if (byte == '$' && shell_source_skip_variable_expansion(
                                   word, length, position, &after)) {
       dynamic = true;
@@ -1005,6 +1010,11 @@ static inline SHELL_NONNULL(1) bool shell_builtin_word_guarantees_argument(
           word + position, after - position);
     }
     if (dynamic) {
+      /* Every successful fragment advances. A failed traversal must not
+       * restart at offset zero or prove cardinality from an incomplete child.
+       */
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
       if (quote && preserves_argument)
         return true;
       quoted_list |= quote != 0;
@@ -1023,6 +1033,16 @@ static inline SHELL_NONNULL(1) bool shell_builtin_word_guarantees_argument(
     return true;
   }
   return false;
+}
+
+/* This is a proof, not a best-effort projection. False also covers stopped
+ * analysis; callers retain the operation's resource status. In particular,
+ * no literal/quoted/brace early exit can qualify after a failed lookahead. */
+static inline SHELL_NONNULL(1) bool shell_builtin_word_guarantees_argument(
+    const char *word, size_t length) {
+  return shell_source_resource_error() == SHELL_OK &&
+         shell_builtin_word_guarantees_argument_body(word, length) &&
+         shell_source_resource_error() == SHELL_OK;
 }
 
 /* getopts accepts an optional --, an optstring, then one variable name. Keep
