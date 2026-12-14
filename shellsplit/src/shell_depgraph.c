@@ -23562,6 +23562,7 @@ typedef struct {
   uint64_t start, accept, stars, other_loops;
   uint64_t matches[DEP_CASE_MACHINE_ALPHABET]; /* 1..127, then OTHER */
   unsigned count;
+  bool character_sensitive;
 } dep_case_machine_t;
 
 /* Keep breadth-first order in the record array and index immutable
@@ -23614,6 +23615,7 @@ static SHELL_NONNULL(1, 2) bool dep_case_machine_add(
     if (m->count >= DEP_CASE_MACHINE_STATES - 1u)
       return false;
     const shell_scalar_pattern_atom_t *a = &atoms[j];
+    m->character_sensitive |= a->kind == '?' || a->negate;
     uint64_t bit = UINT64_C(1) << m->count++;
     if (a->kind == '*') {
       m->stars |= bit;
@@ -31110,9 +31112,12 @@ static SHELL_NONNULL(1, 3) dep_case_abstract_match_t
 static uint64_t dep_case_machine_affix(const dep_case_machine_t *m,
                                        uint64_t states,
                                        shell_dep_scalar_literal_t affix) {
-  for (size_t i = 0; states && i < affix.value_len; ++i)
-    states = dep_case_machine_step(
-        m, states, m->matches[(unsigned char)affix.value[i] - 1u]);
+  for (size_t i = 0; states && i < affix.value_len; ++i) {
+    unsigned ch = (unsigned char)affix.value[i];
+    if (ch >= DEP_CASE_MACHINE_ALPHABET)
+      ch = DEP_CASE_MACHINE_ALPHABET;
+    states = dep_case_machine_step(m, states, m->matches[ch - 1u]);
+  }
   return states;
 }
 
@@ -31127,24 +31132,30 @@ static unsigned dep_case_machine_outcome(const dep_case_machine_t *m,
 static dep_case_abstract_match_t
 dep_case_machine_match(const dep_case_machine_t *m,
                        const shell_test_abstract_constraint_t *c) {
-  /* Only non-NUL ASCII affixes give stable character boundaries in both
-   * locale families, and also fit the transition alphabet. */
+  /* Character-sensitive patterns need stable ASCII affix boundaries.
+   * For ASCII literals/positive sets/stars, every high byte can instead
+   * be mapped to OTHER: stars absorb them, and no other atom matches
+   * them. This byte language is invariant even at malformed boundaries. */
+  bool high_affix = false;
   shell_dep_scalar_literal_t affixes[] = {c->prefix, c->suffix};
   for (size_t i = 0; i < 2; ++i) {
     if (!shell_source_work_charge(affixes[i].value_len))
       return DEP_CASE_MAY_MATCH;
     for (size_t j = 0; j < affixes[i].value_len; ++j) {
       unsigned char ch = (unsigned char)affixes[i].value[j];
-      if (!ch || ch >= 128)
+      if (!ch || (ch >= 128 && m->character_sensitive))
         return DEP_CASE_MAY_MATCH;
+      high_affix |= ch >= 128;
     }
   }
   uint64_t start =
       dep_case_machine_affix(m, dep_case_machine_close(m, m->start), c->prefix);
   bool decimal = c->transform == 'L';
-  bool single = !decimal && c->middle_max_chars == 1;
+  /* In the byte-language path even a one-character middle may have
+   * several high bytes. Count only ASCII symbols against its bound. */
+  bool single = !decimal && !high_affix && c->middle_max_chars == 1;
   bool bounded =
-      !decimal && c->middle_max_chars > 1 && c->middle_max_chars <= 8;
+      !decimal && !single && c->middle_max_chars && c->middle_max_chars <= 8;
   unsigned outcomes = 0;
   if (decimal) {
     /* A canonical length is exactly "0" or a nonzero digit followed by

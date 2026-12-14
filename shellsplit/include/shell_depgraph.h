@@ -2037,15 +2037,19 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * combine exact and abstract tuple proofs when all select the same arm.
  * A bounded symbolic pattern-union proof can establish coverage or
  * disjointness of a whole arm (up to 64 pattern NFA states and 128 reachable
- * subsets). Canonical decimal lengths and single-character substring
+ * subsets). For ASCII literal, positive ASCII set and star patterns, known
+ * non-ASCII affix bytes may map to the OTHER symbol; character-sensitive
+ * patterns still require ASCII affixes in this proof. Canonical decimal
+ * lengths and single-character substring
  * bounds can constrain its language. For any bounded substring, its middle
  * cannot contain more ASCII bytes than the character bound, irrespective
  * of possible malformed-input matching. Required ASCII literals and
  * positive sets can therefore prove nonmatches; for bounds of 2..8 the
  * union proof also tracks ASCII consumption, leaving non-ASCII units
- * unrestricted. A small positive bracket pattern
- * with at most SHELL_DEP_SCALAR_MAX_EXCLUSIONS distinct literal products
- * can be ruled out by the existing literal exclusions; an unrestricted
+ * unrestricted. With non-ASCII affixes the byte-language path also uses
+ * that counter for a one-character middle bound. A small positive bracket
+ * pattern with at most SHELL_DEP_SCALAR_MAX_EXCLUSIONS distinct literal
+ * products can be ruled out by the existing literal exclusions; an unrestricted
  * wildcard is not a finite literal exclusion. For a strictly valid
  * UTF-8 exact selector, byte-mode and UTF-8-mode case dispatch may also
  * prove the same first matching arm (or no match), even when individual
