@@ -21025,11 +21025,14 @@ static SHELL_NONNULL(1) bool dep_loop_parameter_name_allowed(
          dep_loop_scalar_name_allowed(logical, parameter->name_logical_length);
 }
 
+static SHELL_NONNULL(1) const
+    char *dep_sair_parameter_name(const dep_loop_parameter_t *parameter);
+
 /* Abstract constraints and category axes borrow contiguous logical names.
- * For a continued spelling, use the existing binding's immutable name, if
- * available. Discovery may instead borrow its caller-supplied logical key;
- * this is a name match only, not a scalar fact. No temporary decoded name
- * escapes and an omitted fact is never assumed absent. */
+ * Prefer the binding or the caller's discovery key. For an unspecified
+ * continued name, retain the decoded spelling in the enclosing source
+ * scratch scope, just as for journal reads. This is a name only, not a
+ * scalar fact: an omitted binding is never assumed absent. */
 static SHELL_NONNULL(1) bool dep_partial_canonical_name(
     dep_loop_parameter_t *parameter, const dep_loop_variable_view_t *variables,
     const shell_dep_entry_partition_key_t *key) {
@@ -21059,10 +21062,16 @@ static SHELL_NONNULL(1) bool dep_partial_canonical_name(
   const dep_loop_variable_t *v = dep_for_find_bound_parameter(
       variables, parameter->name, parameter->name_length,
       parameter->name_logical_length);
-  if (!v)
-    return false;
-  parameter->name = v->name;
-  parameter->name_length = v->name_length;
+  if (v) {
+    parameter->name = v->name;
+    parameter->name_length = v->name_length;
+  } else {
+    const char *logical = dep_sair_parameter_name(parameter);
+    if (!logical || shell_source_work_exhausted())
+      return false;
+    parameter->name = logical;
+    parameter->name_length = parameter->name_logical_length;
+  }
   return true;
 }
 
@@ -29715,9 +29724,6 @@ static shell_dep_error_t dep_sair_plan_op(dep_loop_lowering_t *script,
 
 /* A qualified pure word can contain parameter reads even when its result
  * is independent of the binding. Preserve occurrences, not only names. */
-static const char *
-dep_sair_parameter_name(const dep_loop_parameter_t *parameter);
-
 static shell_dep_error_t dep_sair_word_reads(const char *source,
                                              const dep_token_t *word,
                                              uint32_t ordinal,

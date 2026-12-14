@@ -2247,6 +2247,9 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * identity/default/error-operator repetitions are inverted only for nonempty
  * inputs. A continued parameter name can match the caller's logical key
  * without a pre-existing scalar binding; that match supplies no value fact.
+ * Abstract proofs likewise retain a decoded logical name in scratch when
+ * no binding exists, so repeated continued/contiguous names share an axis
+ * without assuming the scalar absent.
  * An equality or inequality between two admitted repeated/single scalar
  * words can also discover a unique necessary contribution by a bounded
  * word equation. On the nonempty input category, equivalent identity
