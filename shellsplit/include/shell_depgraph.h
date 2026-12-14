@@ -2282,8 +2282,17 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * against current bindings. Complete decoded ANSI-C literal slots and
  * mixed quoted single-contribution words may also enter the bounded word
  * equation proof, using the same invariant decoding and totality checks.
- * Entry-derived hints are not assumed stable
- * across assignments: each resulting graph must prove its current guards.
+ * Entry-derived hints are not assumed stable across assignments: each
+ * resulting graph must prove its current guards. After an unsuccessful
+ * lowering, an optional lexical pass may also discover hints using exact
+ * values from explicit for-list words, including independently resolved
+ * compositions and two nested lexical loops. At most 16 such candidate
+ * binding views are tried per axis. These temporary bindings do not prove
+ * that a loop is reached, that a word is an actual iteration value, or that
+ * the value survives a transfer or later assignment. The original entry
+ * facts still define the partition domain; every graph independently proves
+ * its reached scalar history. Unknown list values are never replaced with
+ * representative strings.
  * Only complete preimage inventories of at most
  * four distinct nonempty inputs of at most 65 bytes each are used as hints;
  * the empty category is already separate. Discovered input values may be
@@ -2319,13 +2328,14 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_auto_partition(
 /* Discover comparison hints first independently for two distinct scalar keys.
  * If the initial Cartesian lowering is unmodeled, up to two bounded discovery
  * retries can use the other axis's exact hints and then its feasible categories
- * as temporary facts. All returned graphs still refine the original entry
- * domain; no temporary fact is assumed to hold in another partition. Resource
- * failures are not retried. Return the exhaustive Cartesian product (first
- * key is the major axis),
- * subject to the same per-axis exclusion bound and a total of 16 alternatives.
- * A larger product is unmodeled, never truncated to a subset. Same shared
- * work, workspace, source lifetime, and atomic publication contract. */
+ * as temporary facts. If those do not suffice, the bounded explicit for-list
+ * hint pass described above may also be tried. All returned graphs still refine
+ * the original entry domain; no temporary fact is assumed to hold in another
+ * partition. Resource failures are not retried. Return the exhaustive Cartesian
+ * product (first key is the major axis), subject to the same per-axis exclusion
+ * bound and a total of 16 alternatives. A larger product is unmodeled, never
+ * truncated to a subset. Same shared work, workspace, source lifetime, and
+ * atomic publication contract. */
 #define SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS 16u
 shell_dep_error_t shell_dep_graph_parse_abstract_entry_auto_partition_pair(
     const char *cmd, size_t cmd_len, const char *initial_cwd,

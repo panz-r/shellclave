@@ -33937,6 +33937,7 @@ typedef struct {
   bool copied[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
   size_t count;
   bool full;
+  bool has_loop; /* An explicit for-list was seen during initial discovery. */
 } dep_discovered_values_t;
 
 /* The caller has already established the decoded value. Locating identical
@@ -34592,8 +34593,12 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   for (size_t i = first;
        status == SHELL_DEP_OK && i < count && dep_discovery_pending(batch);
        ++i) {
-    if (spans[i].kind == SHELL_LOOP_FOR_LIST ||
-        spans[i].kind == SHELL_LOOP_CASE)
+    if (spans[i].kind == SHELL_LOOP_FOR_LIST) {
+      for (size_t j = 0; j < batch->count; ++j)
+        batch->axes[j].has_loop = true;
+      continue;
+    }
+    if (spans[i].kind == SHELL_LOOP_CASE)
       continue;
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DISCOVERY_GUARD);
     if (spans[i].kind == SHELL_LOOP_CASE_ARM) {
@@ -34710,11 +34715,136 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   return status;
 }
 
+/* Retry hint discovery with bounded exact values from explicit for lists.
+ * These temporary bindings provide optional candidates
+ * for inversion. The actual constructor still establishes each iteration,
+ * transfer, current scalar binding and all subsequent guards. In particular,
+ * a skipped loop, break, or overwritten entry fact cannot make a hint true.
+ * Use at most two nested lexical loops and a shared cap on candidate views.
+ * No body is interpreted and no unknown value is replaced by a witness. */
+#define DEP_DISCOVER_LOOP_VIEWS 16u
+#define DEP_DISCOVER_LOOP_DEPTH 2u
+static SHELL_NONNULL(1, 2, 6, 8, 9) shell_dep_error_t
+    dep_discover_loop_spans(const char *cmd, const shell_loop_span_t *spans,
+                            size_t count, size_t first, size_t end,
+                            const dep_loop_variable_view_t *base,
+                            size_t binding_count, dep_discovered_values_t *d,
+                            unsigned *remaining, unsigned depth) {
+  if (!depth || !*remaining || d->full)
+    return SHELL_DEP_OK;
+  for (size_t i = first;
+       i < count && spans[i].start < end && *remaining && !d->full; ++i) {
+    const shell_loop_span_t *span = &spans[i];
+    if (span->kind != SHELL_LOOP_FOR_LIST ||
+        (span->literal && span->literal_word_count > DEP_FOR_ITERATION_LIMIT))
+      continue;
+    char name[256];
+    size_t name_length;
+    size_t name_bytes = span->name_end - span->name_start;
+    if (name_bytes > sizeof(name) ||
+        shell_process_write_word_value(cmd + span->name_start, name_bytes, name,
+                                       sizeof(name),
+                                       &name_length) != SHELL_PROCESS_OK ||
+        !dep_logical_env_name_valid(name, name_length) ||
+        !dep_loop_scalar_name_allowed(name, name_length) ||
+        (name_length == d->key->name_len &&
+         !memcmp(name, d->key->name, name_length)))
+      continue;
+    dep_loop_variable_t variables[SHELL_MAX_GROUPS];
+    shell_avl_node_t links[SHELL_MAX_GROUPS];
+    if (!shell_source_work_charge(binding_count + name_length))
+      return SHELL_DEP_ETRUNC;
+    memcpy(variables, base->values, binding_count * sizeof(*variables));
+    memcpy(links, base->links, binding_count * sizeof(*links));
+    dep_loop_variable_view_t view = {
+        .values = variables, .links = links, .root = base->root};
+    shell_dep_for_binding_t binding = {0};
+    dep_loop_variable_t candidate = {name, name_length, &binding,
+                                     SHELL_DEP_SCALAR_EXACT, NULL};
+    const dep_loop_variable_t *original =
+        dep_for_find_bound_variable(base, name, name_length);
+    size_t used = binding_count;
+    uint32_t slot;
+    if (original) {
+      slot = (uint32_t)(original - base->values);
+    } else {
+      if (used == SHELL_MAX_GROUPS)
+        continue;
+      uint32_t match = 0;
+      slot = (uint32_t)used++;
+      links[slot] = (shell_avl_node_t){0};
+      view.root = shell_avl_insert(links, view.root, slot + 1, SHELL_MAX_GROUPS,
+                                   dep_compare_loop_variable_names, variables,
+                                   &candidate, &match);
+      if (match != slot + 1)
+        continue;
+    }
+    variables[slot] = candidate;
+    size_t cursor = span->words_start;
+    for (unsigned word_index = 0;
+         word_index < DEP_FOR_ITERATION_LIMIT && cursor < span->words_end &&
+         *remaining && !d->full;
+         ++word_index) {
+      size_t start, after;
+      if (!shell_tokenizer_for_list_word(cmd, span->words_end, cursor, &start,
+                                         &after) ||
+          start == after)
+        break;
+      cursor = after;
+      size_t mark = shell_source_scratch_mark();
+      char bytes[SHELL_TEST_CATEGORY_VALUE_BYTES];
+      size_t length = 0;
+      bool known;
+      dep_token_t word = {cmd + start, (uint32_t)(after - start)};
+      if (shell_source_word_has_dynamic_syntax_in_context(
+              word.start, word.len, SHELL_SOURCE_WORD_FOR_LIST)) {
+        dep_loop_composition_t plan;
+        known = dep_for_plan_argument_composition(&word, base, true, &plan) ==
+                    SHELL_DEP_OK &&
+                plan.payload <= sizeof(bytes) &&
+                shell_source_work_charge(plan.payload);
+        if (known) {
+          char *write = bytes;
+          dep_for_emit_composed_field(
+              &word, &plan, dep_for_copy_composed_field_bytes, &write);
+          length = plan.payload;
+        }
+      } else {
+        known = shell_process_write_word_value(word.start, word.len, bytes,
+                                               sizeof(bytes),
+                                               &length) == SHELL_PROCESS_OK;
+      }
+      shell_source_scratch_release(mark);
+      if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+        return SHELL_DEP_ETRUNC;
+      if (shell_source_scratch_exhausted())
+        return SHELL_DEP_EWORKSPACE;
+      if (!known || memchr(bytes, '\0', length))
+        continue;
+      binding.word.first = bytes;
+      binding.word.first_length = length;
+      --*remaining;
+      d->entry_view = &view;
+      shell_dep_error_t status = dep_discover_spans(
+          cmd, spans, i + 1, count, &(dep_discovery_batch_t){d, 1});
+      if (status == SHELL_DEP_OK && depth > 1)
+        status =
+            dep_discover_loop_spans(cmd, spans, count, i + 1, span->body_end,
+                                    &view, used, d, remaining, depth - 1);
+      d->entry_view = base;
+      if (status != SHELL_DEP_OK)
+        return status;
+    }
+  }
+  return SHELL_DEP_OK;
+}
+
 static SHELL_NONNULL(1, 3, 6) shell_dep_error_t
     dep_discover_values(const char *cmd, size_t length,
                         const shell_dep_limits_t *limits,
                         const shell_dep_entry_scalar_t *entry,
-                        size_t entry_count, dep_discovery_batch_t *batch) {
+                        size_t entry_count, dep_discovery_batch_t *batch,
+                        bool loop_hints) {
   /* A NULL entry denotes zero facts. A full axis needs no further hints. */
   for (size_t i = 0; i < batch->count; ++i) {
     dep_discovered_values_t *axis = &batch->axes[i];
@@ -34764,8 +34894,14 @@ static SHELL_NONNULL(1, 3, 6) shell_dep_error_t
                                                       : SHELL_DEP_EPARSE;
   if (status == SHELL_DEP_OK && heredoc)
     status = SHELL_DEP_EUNMODELED;
-  if (status == SHELL_DEP_OK)
+  if (status == SHELL_DEP_OK && !loop_hints)
     status = dep_discover_spans(cmd, spans, 0, count, batch);
+  else if (status == SHELL_DEP_OK) {
+    unsigned remaining = DEP_DISCOVER_LOOP_VIEWS;
+    status = dep_discover_loop_spans(cmd, spans, count, 0, length, &view,
+                                     entry_count, batch->axes, &remaining,
+                                     DEP_DISCOVER_LOOP_DEPTH);
+  }
   if (shell_source_scratch_exhausted())
     status = SHELL_DEP_EWORKSPACE;
   if (shell_source_work_exhausted() || shell_source_structural_exhausted())
@@ -34806,7 +34942,7 @@ static SHELL_NONNULL(1, 3, 6, 7) shell_dep_error_t dep_discover_peer_values(
     dep_partition_refine(&axis, discovery->peer, rank, facts);
     shell_dep_error_t status =
         dep_discover_values(cmd, length, limits, facts, entry_count,
-                            &(dep_discovery_batch_t){discovery, 1});
+                            &(dep_discovery_batch_t){discovery, 1}, false);
     if (status != SHELL_DEP_OK)
       return status;
   }
@@ -34911,13 +35047,14 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
     goto finish;
   if (discover) {
     dep_discovery_batch_t batch = {discovered, key_count};
-    status =
-        dep_discover_values(cmd, cmd_len, limits, entry, entry_count, &batch);
+    status = dep_discover_values(cmd, cmd_len, limits, entry, entry_count,
+                                 &batch, false);
     if (status != SHELL_DEP_OK)
       goto finish;
   }
   size_t checked[2] = {0};
   unsigned peer_refinements = 0;
+  bool loop_refined = !(discovered[0].has_loop || discovered[1].has_loop);
 construct_partitions:
   count = entry_count;
   needed = 1;
@@ -34968,7 +35105,8 @@ construct_partitions:
                                   &item->graph, NULL, NULL, NULL, true,
                                   item->facts, count, allow_abstract, true);
     if (status != SHELL_DEP_OK) {
-      if (!discover || key_count != 2 || peer_refinements == 2 ||
+      if (!discover ||
+          (loop_refined && (key_count != 2 || peer_refinements == 2)) ||
           (status != SHELL_DEP_EUNMODELED && status != SHELL_DEP_EPARSE) ||
           shell_source_work_exhausted() || shell_source_structural_exhausted())
         goto finish;
@@ -34984,17 +35122,32 @@ construct_partitions:
       /* Try existing exact hints first. Category-specific hints from
        * unrelated or unreachable comparisons can inflate the Cartesian
        * product; do not retain them if the exact-hint pass suffices. */
-      do {
-        bool exact_hints = peer_refinements++ == 0;
-        for (size_t j = 0; j < 2; ++j) {
-          status = dep_discover_peer_values(cmd, cmd_len, limits, entry,
-                                            entry_count, &axes[1 - j],
-                                            &discovered[j], exact_hints);
+      if (key_count == 2) {
+        while (peer_refinements < 2 &&
+               previous == discovered[0].count + discovered[1].count) {
+          bool exact_hints = peer_refinements++ == 0;
+          for (size_t j = 0; j < 2; ++j) {
+            status = dep_discover_peer_values(cmd, cmd_len, limits, entry,
+                                              entry_count, &axes[1 - j],
+                                              &discovered[j], exact_hints);
+            if (status != SHELL_DEP_OK)
+              goto finish;
+          }
+        }
+      }
+      if (!loop_refined &&
+          previous == discovered[0].count + discovered[1].count) {
+        loop_refined = true;
+        for (size_t j = 0; j < key_count; ++j) {
+          if (!discovered[j].has_loop || discovered[j].full)
+            continue;
+          status = dep_discover_values(
+              cmd, cmd_len, limits, entry, entry_count,
+              &(dep_discovery_batch_t){&discovered[j], 1}, true);
           if (status != SHELL_DEP_OK)
             goto finish;
         }
-      } while (peer_refinements < 2 &&
-               previous == discovered[0].count + discovered[1].count);
+      }
       if (previous == discovered[0].count + discovered[1].count) {
         status = original_status;
         goto finish;
