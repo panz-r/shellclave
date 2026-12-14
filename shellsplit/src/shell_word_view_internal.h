@@ -94,17 +94,12 @@ static SHELL_NONNULL(1) inline void shell_lex_word_iterator_init(
       (shell_lex_word_iterator_t){.command = command, .prefix_open = true};
 }
 
-/* Yields syntax, operands, assignments, and command/argument words in source
- * order, including a word that later disappears from argv. Assignment-shaped
- * arguments cannot reopen the prefix. This is a simple-stage projection of
- * the existing list grammar; it does not recognize reserved words anew. */
-static SHELL_NONNULL(1, 2) inline bool shell_lex_word_next(
-    shell_lex_word_iterator_t *iterator, shell_lex_word_view_t *out) {
-  const shell_command_t *command = iterator->command;
-  if (!command || iterator->token_index == command->token_count)
-    return false;
-  shell_lex_word_view_t view =
-      shell_lex_word_at(command, iterator->token_index);
+/* Classify the next framed word and advance its iterator. Separating framing
+ * from classification lets standalone readers establish a word-local source
+ * operation before invoking the scanners below. */
+static SHELL_NONNULL(1) inline shell_lex_word_view_t
+    shell_lex_word_classify(shell_lex_word_iterator_t *iterator,
+                            shell_lex_word_view_t view) {
   iterator->token_index = view.after;
   if (view.role == SHELL_LEX_ROLE_SYNTAX) {
     /* Redirections do not terminate scalar declaration-assignment context.
@@ -143,7 +138,20 @@ static SHELL_NONNULL(1, 2) inline bool shell_lex_word_next(
       iterator->prefix_open = false;
     }
   }
-  *out = view;
+  return view;
+}
+
+/* Yields syntax, operands, assignments, and command/argument words in source
+ * order, including a word that later disappears from argv. Assignment-shaped
+ * arguments cannot reopen the prefix. This is a simple-stage projection of
+ * the existing list grammar; it does not recognize reserved words anew. */
+static SHELL_NONNULL(1, 2) inline bool shell_lex_word_next(
+    shell_lex_word_iterator_t *iterator, shell_lex_word_view_t *out) {
+  const shell_command_t *command = iterator->command;
+  if (!command || iterator->token_index == command->token_count)
+    return false;
+  *out = shell_lex_word_classify(
+      iterator, shell_lex_word_at(command, iterator->token_index));
   return true;
 }
 

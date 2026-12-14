@@ -348,6 +348,8 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_parse_scalar_assignment_word
     SHELL_SOURCE_WORD_SCAN(1);
     size_t next =
         shell_source_skip_escaped_line_endings(input, length, position);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (next != position) {
       position = next;
       continue;
@@ -364,7 +366,8 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_parse_scalar_assignment_word
     if (byte == '+' && identifier_length != 0) {
       size_t equals =
           shell_source_skip_escaped_line_endings(input, length, position + 1);
-      if (equals < length && input[equals] == '=') {
+      if (shell_source_resource_error() == SHELL_OK && equals < length &&
+          input[equals] == '=') {
         out->name_end = position;
         out->equals = equals;
         out->append = true;
@@ -5131,11 +5134,16 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_variable_expansion(
     return false;
   size_t next =
       shell_source_skip_escaped_line_endings(input, length, position + 1);
-  if (next >= length)
+  if (next >= length || shell_source_resource_error() != SHELL_OK)
     return false;
-  if (input[next] == '{')
-    return shell_source_skip_parameter_expansion(input, length, position,
-                                                 after);
+  if (input[next] == '{') {
+    size_t end;
+    if (!shell_source_skip_parameter_expansion(input, length, position, &end) ||
+        shell_source_resource_error() != SHELL_OK)
+      return false;
+    *after = end;
+    return true;
+  }
 
   SHELL_SOURCE_WORD_SCAN(1);
   if (shell_source_work_exhausted())
@@ -5154,6 +5162,8 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_variable_expansion(
   while (position < length) {
     size_t continued =
         shell_source_skip_escaped_line_endings(input, length, position);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (continued != position) {
       position = continued;
       continue;
@@ -5204,6 +5214,8 @@ static inline SHELL_NONNULL(3, 4) bool shell_source_next_word_fragment(
     shell_word_fragment_view_t *out) {
   while (scan->position < length) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     size_t position = scan->position;
     char c = input[position];
     if (scan->quote == '\'') {
@@ -5244,6 +5256,8 @@ static inline SHELL_NONNULL(3, 4) bool shell_source_next_word_fragment(
           shell_source_frame_parameter_expansion(input, length, position,
                                                  &after) ==
               SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED) {
+        if (shell_source_resource_error() != SHELL_OK)
+          return false;
         scan->position = after;
         continue;
       }
@@ -5276,6 +5290,8 @@ static inline SHELL_NONNULL(3, 4) bool shell_source_next_word_fragment(
         }
       }
     }
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     *out = (shell_word_fragment_view_t){position, after, kind, scan->quote};
     scan->position = after;
     return true;
@@ -5492,11 +5508,16 @@ static SHELL_NONNULL(1) inline shell_source_glob_probe_t
   size_t cursor = position + 1, match = 0;
   while (cursor < length) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_resource_error() != SHELL_OK)
+      return (shell_source_glob_probe_t){length, false};
     size_t previous = cursor;
     if (!shell_source_glob_fragment_step(input, length, &cursor, &quote,
                                          &brackets))
-      return match ? (shell_source_glob_probe_t){match, true}
-                   : (shell_source_glob_probe_t){length, false};
+      return match && shell_source_resource_error() == SHELL_OK
+                 ? (shell_source_glob_probe_t){match, true}
+                 : (shell_source_glob_probe_t){length, false};
+    if (shell_source_resource_error() != SHELL_OK)
+      return (shell_source_glob_probe_t){length, false};
     if (cursor != previous)
       continue;
     unsigned char byte = (unsigned char)input[cursor];
@@ -5510,6 +5531,8 @@ static SHELL_NONNULL(1) inline shell_source_glob_probe_t
       cursor = group;
       continue;
     }
+    if (shell_source_resource_error() != SHELL_OK)
+      return (shell_source_glob_probe_t){length, false};
     if (shell_source_space(byte) || strchr("|&;<>()", byte))
       break;
     if (shell_source_glob_scan_step(&brackets, byte, false) && !anchored_only)
@@ -5544,9 +5567,10 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_glob_bracket(
     return false;
   shell_source_glob_probe_t probe =
       shell_source_probe_glob_bracket_impl(input, length, position, true);
-  if (probe.complete)
-    *after = probe.after;
-  return probe.complete;
+  if (!probe.complete || shell_source_resource_error() != SHELL_OK)
+    return false;
+  *after = probe.after;
+  return true;
 }
 
 /* Extglob alternatives are shell-word grammar in the supported Bash dialect.
@@ -7010,11 +7034,15 @@ static inline SHELL_NONNULL(1) bool shell_source_possible_indexed_assignment(
     const char *input, size_t length, size_t open) {
   for (size_t cursor = open + 1; cursor < length; ++cursor) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (input[cursor] != ']')
       continue;
     size_t next = shell_source_logical_following(input, length, cursor);
     if (next < length && input[next] == '+')
       next = shell_source_logical_following(input, length, next);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (next < length && input[next] == '=')
       return true;
   }
@@ -7028,11 +7056,13 @@ static inline SHELL_NONNULL(1) bool shell_source_possible_indexed_assignment(
 static inline SHELL_NONNULL(1, 3) bool shell_source_assignment_equals(
     const char *input, size_t length, size_t *equals) {
   size_t position = shell_source_skip_escaped_line_endings(input, length, 0);
-  if (position == length ||
+  if (shell_source_resource_error() != SHELL_OK || position == length ||
       !(shell_ascii_alpha((unsigned char)input[position]) ||
         input[position] == '_'))
     return false;
   position = shell_source_prefix_identifier_end(input, length, position);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (position < length && input[position] == '[') {
     /* An '=' inside a bracket pattern or a non-assignment suffix is
      * insufficient to justify allocating persistent subscript facts. */
@@ -7043,7 +7073,8 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_assignment_equals(
   }
   if (position < length && input[position] == '+')
     position = shell_source_logical_following(input, length, position);
-  if (position == length || input[position] != '=')
+  if (shell_source_resource_error() != SHELL_OK || position == length ||
+      input[position] != '=')
     return false;
   *equals = position;
   return true;

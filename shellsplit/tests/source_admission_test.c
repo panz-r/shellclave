@@ -3404,6 +3404,100 @@ static void source_word_resource_boundaries(void) {
   }
 }
 
+/* These are semantic recognition results, not the intentionally exhaustive
+ * framing of an empty process comment. Failed lookahead must not qualify a
+ * fragment, operator, or elision proof. */
+static void source_lexical_classification_cutoffs(void) {
+  enum {
+    FRAGMENT,
+    VARIABLE,
+    VARIABLE_END,
+    SCALAR_ASSIGNMENT,
+    ASSIGNMENT,
+    ELIDED,
+    BRACKET
+  };
+  static const struct {
+    const char *source;
+    unsigned mode;
+  } cases[] = {{"$x\\\n", FRAGMENT},
+               {"${x}", FRAGMENT},
+               {"$(echo x)", FRAGMENT},
+               {"$x\\\n-", VARIABLE},
+               {"$\\\n?", VARIABLE},
+               {"$x\\\n", VARIABLE_END},
+               {"${x}", VARIABLE_END},
+               {"x=1", SCALAR_ASSIGNMENT},
+               {"x+\\\n=y", SCALAR_ASSIGNMENT},
+               {"x\\\n=y", SCALAR_ASSIGNMENT},
+               {"x=1", ASSIGNMENT},
+               {"x+\\\n=y", ASSIGNMENT},
+               {"x\\\n=y", ASSIGNMENT},
+               {"<( # hi\n)", ELIDED},
+               {"<( )", ELIDED},
+               {"\\\n", ELIDED},
+               {"[abc]", BRACKET},
+               {"[$x]", BRACKET}};
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      shell_source_operation_begin(source, length);
+      shell_source_work_limit(budget);
+      size_t start = SIZE_MAX, after = SIZE_MAX;
+      bool ok = false;
+      switch (cases[i].mode) {
+      case FRAGMENT: {
+        shell_word_fragment_scan_t scan = {0};
+        shell_word_fragment_view_t view = {.start = SIZE_MAX,
+                                           .after = SIZE_MAX};
+        ok = shell_source_next_word_fragment(source, length, &scan, &view);
+        if (!ok)
+          CHECK(view.start == SIZE_MAX && view.after == SIZE_MAX);
+        break;
+      }
+      case VARIABLE: {
+        shell_source_variable_scan_t scan = {0};
+        ok = shell_source_next_variable_expansion(source, length, &scan, &start,
+                                                  &after);
+        break;
+      }
+      case VARIABLE_END:
+        ok = shell_source_skip_variable_expansion(source, length, 0, &after);
+        break;
+      case SCALAR_ASSIGNMENT: {
+        shell_source_assignment_word_t assignment = {
+            .name_end = SIZE_MAX, .equals = SIZE_MAX, .append = true};
+        ok = shell_source_parse_scalar_assignment_word(source, length,
+                                                       &assignment);
+        if (!ok)
+          CHECK(!assignment.name_end && !assignment.equals &&
+                !assignment.append);
+        break;
+      }
+      case ASSIGNMENT:
+        ok = shell_source_assignment_equals(source, length, &after);
+        break;
+      case ELIDED:
+        ok = shell_source_word_is_elided(source, length);
+        break;
+      case BRACKET:
+        ok = shell_source_skip_glob_bracket(source, length, 0, &after);
+        break;
+      }
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(ok == finished);
+      if (!ok)
+        CHECK(start == SIZE_MAX && after == SIZE_MAX);
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+}
+
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
 static void source_lexical_resource_faults(void) {
   static const char source[] = "cat <<EOF\nx\nEOF\n";
@@ -10350,6 +10444,7 @@ static int run_source(int argc, char **argv) {
   source_semantic_resource_cutoffs();
   source_word_resource_boundaries();
   source_lexical_event_cutoffs();
+  source_lexical_classification_cutoffs();
   source_test_chart_resource_cutoffs();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
   source_tokenizer_resource_faults();

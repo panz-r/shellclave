@@ -458,6 +458,8 @@ static inline SHELL_NONNULL(1) bool shell_source_word_is_elided(
   size_t position = 0;
   while (position < length) {
     position = shell_source_skip_escaped_line_endings(word, length, position);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (position == length)
       break;
     SHELL_SOURCE_WORD_SCAN(1);
@@ -468,7 +470,7 @@ static inline SHELL_NONNULL(1) bool shell_source_word_is_elided(
       return false;
     position = after;
   }
-  return true;
+  return shell_source_resource_error() == SHELL_OK;
 }
 
 /* Consume one ordinary quote/escape/literal step of a preframed word.
