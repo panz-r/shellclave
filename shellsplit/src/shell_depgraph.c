@@ -27997,9 +27997,11 @@ typedef struct {
   size_t segment_count, remaining_stages;
   shell_dep_for_plan_t *segment_plans;
   size_t segment_plan_count;
-  struct {
+  struct dep_segment_plan_key {
     size_t start, length;
   } segment_plan_keys[DEP_SCRIPT_UNROLL_LIMIT / 2];
+  shell_avl_node_t segment_plan_links[DEP_SCRIPT_UNROLL_LIMIT / 2];
+  uint32_t segment_plan_root;
   dep_loop_variable_t variables[SHELL_MAX_GROUPS];
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   uint32_t variable_root, variable_count;
@@ -28176,18 +28178,35 @@ static SHELL_NONNULL(1) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
+static int dep_compare_segment_plan_keys(const void *context, uint32_t index,
+                                         const void *pending) {
+  const dep_loop_lowering_t *script = context;
+  const struct dep_segment_plan_key *a = &script->segment_plan_keys[index],
+                                    *b = pending;
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_LOOP_PLAN_LOOKUP);
+  if (a->start != b->start)
+    return a->start < b->start ? -1 : 1;
+  return a->length < b->length ? -1 : a->length != b->length;
+}
+
 /* Plans contain only lexical facts. Transfers and scalar bindings belong
- * to each occurrence. The fixed stage limit also bounds the key scan. */
+ * to each occurrence. Cache by source interval, not occurrence order. */
 static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
     dep_loop_get_segment_plan(dep_loop_lowering_t *script, size_t start,
                               size_t length, shell_dep_for_plan_t *local,
                               const shell_dep_for_plan_t **result) {
-  for (size_t i = 0; i < script->segment_plan_count; ++i) {
-    if (script->segment_plan_keys[i].start == start &&
-        script->segment_plan_keys[i].length == length) {
-      *result = &script->segment_plans[i];
-      return SHELL_DEP_OK;
-    }
+  const struct dep_segment_plan_key key = {start, length};
+  uint32_t match = 0;
+  /* An over-capacity candidate performs a lookup without mutating the tree. */
+  (void)shell_avl_insert(script->segment_plan_links, script->segment_plan_root,
+                         DEP_SCRIPT_UNROLL_LIMIT / 2 + 1,
+                         DEP_SCRIPT_UNROLL_LIMIT / 2,
+                         dep_compare_segment_plan_keys, script, &key, &match);
+  if (shell_source_work_exhausted())
+    return SHELL_DEP_ETRUNC;
+  if (match) {
+    *result = &script->segment_plans[match - 1];
+    return SHELL_DEP_OK;
   }
   size_t slot = script->segment_plan_count;
   if (slot == DEP_SCRIPT_UNROLL_LIMIT / 2) {
@@ -28199,8 +28218,13 @@ static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
       dep_loop_parse_segment(script->source, start, length, plan);
   if (status != SHELL_DEP_OK)
     return status;
-  script->segment_plan_keys[slot].start = start;
-  script->segment_plan_keys[slot].length = length;
+  script->segment_plan_keys[slot] = key;
+  script->segment_plan_root =
+      shell_avl_insert(script->segment_plan_links, script->segment_plan_root,
+                       (uint32_t)slot + 1, DEP_SCRIPT_UNROLL_LIMIT / 2,
+                       dep_compare_segment_plan_keys, script, &key, &match);
+  if (shell_source_work_exhausted())
+    return SHELL_DEP_ETRUNC;
   script->segment_plan_count++;
   *result = plan;
   return SHELL_DEP_OK;
