@@ -1019,13 +1019,79 @@ static void case_resolver_scalar_contract(void) {
   free(workspace);
 }
 
-static void source_expansion_cache_layout(void) {
+/* A resolution failure is terminal for the cache, even if an enclosing
+ * analysis attempts to revisit a word or asks for another word. The cache's
+ * first error and callback at-most-once contract must survive those requests.
+ */
+static shell_expand_status_t
+cache_failure_resolver(const shell_expand_word_request_t *request,
+                       const char **netargv, size_t *length, void *context) {
+  case_resolver_fixture_t *fixture = context;
+  CHECK(request->purpose == SHELL_EXPAND_WORD_ARGUMENT);
+  ++fixture->calls;
+  *netargv = fixture->payload;
+  *length = fixture->size;
+  return SHELL_EXPAND_RESOLVED;
+}
+
+static void source_expansion_cache_failure(void) {
   static const char source[] = "echo $x $y";
-  size_t length = sizeof source - 1, size, tail_size;
+  size_t length = sizeof source - 1, size;
+  CHECK(shell_expand_cache_size(length, &size));
+  void *workspace = malloc(size);
+  CHECK(workspace);
   shell_expand_cache_t cache;
-  void *workspace, *tail;
+  void *tail;
+  size_t tail_size;
+  shell_dep_expand_request_t request = {.word = source + 5,
+                                        .word_length = 2,
+                                        .owner = source,
+                                        .owner_length = length,
+                                        .purpose = SHELL_EXPAND_WORD_ARGUMENT,
+                                        .eligible = true};
+  case_resolver_fixture_t fixture = {"bad", 3, 0};
+  CHECK(shell_expand_cache_init(cache_failure_resolver, &fixture, source,
+                                length, false, workspace, size, &cache, &tail,
+                                &tail_size));
+  CHECK(!shell_expand_resolve(&request, &cache));
+  CHECK(cache.error == SHELL_DEP_EEXPAND && fixture.calls == 1 &&
+        !cache.count && !shell_expand_lookup(&cache, request.word));
+  /* A subsequent callback would return valid bytes. It must not be invoked. */
+  fixture.payload = "1:x,";
+  fixture.size = 4;
+  CHECK(!shell_expand_resolve(&request, &cache));
+  request.word = source + 8;
+  CHECK(!shell_expand_resolve(&request, &cache));
+  CHECK(cache.error == SHELL_DEP_EEXPAND && fixture.calls == 1 &&
+        !cache.count && !shell_expand_lookup(&cache, request.word));
+
+  /* A fresh cache can resolve normally. Resource failure must take
+   * precedence over a previously successful cached value. */
+  for (unsigned structural = 0; structural < 2; ++structural) {
+    fixture.calls = 0;
+    CHECK(shell_expand_cache_init(cache_failure_resolver, &fixture, source,
+                                  length, false, workspace, size, &cache, &tail,
+                                  &tail_size));
+    CHECK(!tail_size && (uintptr_t)tail % shell_dep_workspace_alignment() == 0);
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+    const shell_dep_word_value_t *value =
+        shell_expand_resolve(&request, &cache);
+    CHECK(value && value->resolved && fixture.calls == 1);
+    CHECK(shell_expand_resolve(&request, &cache) == value &&
+          fixture.calls == 1);
+    if (structural)
+      shell_source_structural_fail();
+    else
+      shell_source_work_fail();
+    CHECK(!shell_expand_resolve(&request, &cache));
+    CHECK(cache.error == SHELL_DEP_ETRUNC && fixture.calls == 1 &&
+          cache.count == 1);
+    shell_source_operation_end();
+  }
   /* Exact advertised storage leaves an aligned empty tail; shorter storage
    * must not be partitioned. Check both offset-table alignment residues. */
+  free(workspace);
   for (size_t n = 0; n < length; ++n) {
     CHECK(shell_expand_cache_size(n, &size));
     workspace = malloc(size);
@@ -12022,7 +12088,7 @@ static int run_source(int argc, char **argv) {
   source_raw_token_cutoffs();
 #endif
   source_prevalidated_resource_boundaries();
-  source_expansion_cache_layout();
+  source_expansion_cache_failure();
   source_conditional_resource_boundaries();
   source_redirect_resource_cutoffs();
   source_conditional_truth_resource_cutoffs();

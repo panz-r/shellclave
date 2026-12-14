@@ -141,6 +141,16 @@ static shell_dep_error_t expand_resource_error(void) {
 const shell_dep_word_value_t *
 shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
   shell_expand_cache_t *cache = context;
+  /* A refused result terminates this resolution session. In particular a
+   * missing handle is not an invitation to invoke the callback again, and a
+   * cached value cannot disguise a resource failure. */
+  if (cache->error != SHELL_DEP_OK)
+    return NULL;
+  shell_dep_error_t resource = expand_resource_error();
+  if (resource != SHELL_DEP_OK) {
+    cache->error = resource;
+    return NULL;
+  }
   size_t offset = (size_t)(request->word - cache->source);
   uint32_t handle = cache->offsets[offset];
   if (handle)
@@ -168,7 +178,7 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
                                      request->word, request->word_length)
                                : shell_source_argument_has_dynamic_syntax(
                                      request->word, request->word_length);
-  shell_dep_error_t resource = expand_resource_error();
+  resource = expand_resource_error();
   if (resource != SHELL_DEP_OK) {
     cache->error = resource;
     goto refused;

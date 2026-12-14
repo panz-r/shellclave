@@ -113,7 +113,8 @@ bool shell_expand_cache_init(shell_expand_word_netargv_fn expand, void *context,
 /* Lookup/resolution require a successfully initialized cache and a word within
  * its unchanged source. entries and offsets reference its live workspace;
  * count <= capacity, and every nonzero offset handle is in [1, count] and
- * identifies an initialized entry. Zero is the sole cache-miss sentinel. */
+ * identifies an initialized entry. Zero is the sole cache-miss sentinel.
+ * Resolution failure is sticky until the cache is initialized again. */
 const shell_dep_word_value_t *
 shell_expand_lookup(const shell_expand_cache_t *cache, const char *word)
     SHELL_NONNULL(1, 2);
