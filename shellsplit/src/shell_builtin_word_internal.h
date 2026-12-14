@@ -633,7 +633,7 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
   return !wildcard || length <= SHELL_SCALAR_PATTERN_BYTES;
 }
 
-/* Project a bounded mixed ASCII trim pattern into the existing atom
+/* Project a bounded mixed trim pattern into the existing atom
  * grammar. Protected wildcard bytes become singleton positive sets;
  * active stars/questions and complete unquoted sets remain operators.
  * Do not interpret quotes/escapes inside an active set, or introduce
@@ -641,7 +641,7 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
 static inline SHELL_NONNULL(1, 2) bool shell_scalar_project_trim_byte(
     char storage[SHELL_SCALAR_OPERAND_BYTES], size_t *used, unsigned char c,
     bool protected_byte) {
-  if (c >= 128 || !c)
+  if (!c)
     return false;
   bool singleton = protected_byte && strchr("*?[~", c);
   if (singleton) {
@@ -653,7 +653,7 @@ static inline SHELL_NONNULL(1, 2) bool shell_scalar_project_trim_byte(
     return true;
   }
   if (*used == SHELL_SCALAR_PATTERN_BYTES ||
-      !(shell_scalar_pattern_literal_byte(c) ||
+      !(c >= 128 || shell_scalar_pattern_literal_byte(c) ||
         (!protected_byte && (c == '*' || c == '?' || c == '~'))))
     return false;
   storage[(*used)++] = (char)c;
