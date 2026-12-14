@@ -23239,6 +23239,114 @@ TEST(opposite_trim_directions_share_nonmatch_proof) {
   pass_count++;
 }
 
+TEST(case_positive_set_bounded_full_match) {
+  static char bytes[200000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  const char source[] =
+      "case \"$KEEP\" in [a]*[a]) cat p/yes;; *) cat p/no;; esac";
+  parse_large_entry_graph(source, bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 5 && find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  bytes[sizeof(bytes) - 1] = 'b';
+  parse_large_entry_graph(source, bytes, sizeof(bytes), &graph);
+  ASSERT(find_file_doc(&graph, "p/no") >= 0 &&
+         find_file_doc(&graph, "p/yes") < 0);
+  /* Two anchored atoms cannot consume the same character. */
+  parse_large_entry_graph(source, bytes, 1, &graph);
+  ASSERT(find_file_doc(&graph, "p/no") >= 0 &&
+         find_file_doc(&graph, "p/yes") < 0);
+  bytes[1] = (char)0xc3;
+  bytes[2] = (char)0xa9;
+  bytes[3] = 'a';
+  parse_large_entry_graph(source, bytes, 4, &graph);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
+TEST(case_negated_set_containment_work) {
+  static char bytes[120000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  const char source[] =
+      "case \"$KEEP\" in *[!a]*) cat p/no;; *) cat p/yes;; esac";
+  parse_large_entry_graph(source, bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 5 && find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  bytes[sizeof(bytes) - 1] = 'z';
+  parse_large_entry_graph(source, bytes, sizeof(bytes), &graph);
+  ASSERT(find_file_doc(&graph, "p/no") >= 0 &&
+         find_file_doc(&graph, "p/yes") < 0);
+  bytes[sizeof(bytes) - 2] = (char)0xc3;
+  bytes[sizeof(bytes) - 1] = (char)0xa9;
+  parse_large_entry_graph(source, bytes, sizeof(bytes), &graph);
+  ASSERT(find_file_doc(&graph, "p/no") >= 0 &&
+         find_file_doc(&graph, "p/yes") < 0);
+  parse_large_entry_graph(source, bytes, 0, &graph);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
+TEST(longest_positive_set_trim_bounded_proof) {
+  static char bytes[200000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph("case \"${KEEP##[a][a]*[a][a]}\" in *) :;; esac",
+                          bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 4);
+  review9_case_value(&graph, "", 0);
+  parse_large_entry_graph("case \"${KEEP%%[a][a]*[a][a]}\" in *) :;; esac",
+                          bytes, sizeof(bytes), &graph);
+  review9_case_value(&graph, "", 0);
+  /* Two positive sets cannot consume one character. */
+  parse_large_entry_graph("case \"${KEEP##[a]*[a]}\" in *) :;; esac", bytes, 1,
+                          &graph);
+  review9_case_value(&graph, "a", 1);
+  bytes[1] = (char)0xc3;
+  bytes[2] = (char)0xa9;
+  parse_large_entry_graph("case \"${KEEP##[a]*[a]}\" in *) :;; esac", bytes, 4,
+                          &graph);
+  review9_case_value(&graph, "", 0);
+  bytes[3] = 'b';
+  parse_large_entry_graph("case \"${KEEP##[a]*[a]}\" in *) :;; esac", bytes, 4,
+                          &graph);
+  review9_case_value(&graph, bytes, 4);
+  pass_count++;
+}
+
+TEST(longest_negated_set_trim_containment) {
+  static char bytes[100000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  const char prefix[] = "case \"${KEEP##*[!a]*}\" in *) :;; esac";
+  const char suffix[] = "case \"${KEEP%%*[!a]*}\" in *) :;; esac";
+  parse_large_entry_graph(prefix, bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 4);
+  review9_case_value(&graph, bytes, sizeof(bytes));
+  parse_large_entry_graph(suffix, bytes, sizeof(bytes), &graph);
+  review9_case_value(&graph, bytes, sizeof(bytes));
+  bytes[sizeof(bytes) - 1] = 'z';
+  parse_large_entry_graph(prefix, bytes, sizeof(bytes), &graph);
+  review9_case_value(&graph, "", 0);
+  bytes[sizeof(bytes) - 2] = (char)0xc3;
+  bytes[sizeof(bytes) - 1] = (char)0xa9;
+  parse_large_entry_graph(suffix, bytes, sizeof(bytes), &graph);
+  review9_case_value(&graph, "", 0);
+  /* Shortest removal still needs its actual matching boundary. */
+  memcpy(bytes, "abz", 3);
+  parse_large_entry_graph(
+      "for x in \"${KEEP#*[!a]*}\" \"${KEEP%*[!a]*}\"; do :; done", bytes, 3,
+      &graph);
+  ASSERT(graph.scalar_assignment_count == 2);
+  ASSERT_STRN_EQ(graph.scalar_assignments[0].value,
+                 graph.scalar_assignments[0].value_len, "z");
+  ASSERT_STRN_EQ(graph.scalar_assignments[1].value,
+                 graph.scalar_assignments[1].value_len, "ab");
+  pass_count++;
+}
+
 TEST(partial_ascii_anchor_proves_borrowed_span) {
   static char bytes[240000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27387,6 +27495,10 @@ int main(int argc, char **argv) {
   RUN(locale_candidate_skips_anchored_trim_mismatch);
   RUN(shortest_trim_free_star_proof_reuse);
   RUN(opposite_trim_directions_share_nonmatch_proof);
+  RUN(case_positive_set_bounded_full_match);
+  RUN(case_negated_set_containment_work);
+  RUN(longest_positive_set_trim_bounded_proof);
+  RUN(longest_negated_set_trim_containment);
   RUN(partial_ascii_anchor_proves_borrowed_span);
   RUN(shortest_longest_trim_share_nonmatch_proof);
   RUN(locale_candidate_skips_invariant_zero_slice);
