@@ -4206,6 +4206,56 @@ static void source_tokenizer_inline_frames(void) {
 #endif
 
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* Byte admission is already established. An enclosing operation can leave
+ * the iterator with only a small fraction of its normal allowance. Refusing
+ * a token must also stop scalar scanner work, not just hide its result. */
+static void source_tokenizer_work_cutoffs(void) {
+  static const struct {
+    const char *prefix, *suffix;
+  } cases[] = {{"#", ""},   {"'", "'"},    {"\"", "\""},   {"", ""},
+               {"a'", "'"}, {"a\"", "\""}, {"${x:-", "}"}, {"a=(", ")"}};
+  const size_t body_length = 65536, budget = 64;
+  char *source = malloc(body_length + 32);
+  CHECK(source);
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    size_t prefix = strlen(cases[i].prefix), suffix = strlen(cases[i].suffix);
+    size_t length = prefix + body_length + suffix;
+    memcpy(source, cases[i].prefix, prefix);
+    memset(source + prefix, 'x', body_length);
+    memcpy(source + prefix + body_length, cases[i].suffix, suffix);
+    for (unsigned structured = 0; structured <= 1; ++structured) {
+      shell_tokenizer_state_t state;
+      shell_token_t token;
+      CHECK(shell_tokenizer_init(&state, source, length, NULL));
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+      shell_source_operation_note_admitted(source, length);
+      shell_source_work_limit(budget);
+      shellsplit_test_source_scan_reset();
+      memset(&token, 0xa5, sizeof token);
+      CHECK(!(structured ? shell_tokenizer_next(&state, &token)
+                         : shell_tokenizer_next_unstructured(&state, &token)));
+      CHECK(shell_source_resource_error() == SHELL_ETRUNC);
+      CHECK(state.heredoc_error && state.position == length);
+      CHECK(token.type == SHELL_TOKEN_END && !token.start && !token.length &&
+            !token.position && !token.group_depth && !token.group_kinds);
+      /* A failed charge and a small fixed-size probe may overshoot the
+       * allowance. The received word's size must not determine the cost. */
+      CHECK(shellsplit_test_source_scan_work() <= 2 * budget);
+      shell_source_operation_end();
+      CHECK(!shell_source_operation_active());
+      CHECK(shell_tokenizer_init(&state, source, length, NULL));
+      bool found = structured
+                       ? shell_tokenizer_next(&state, &token)
+                       : shell_tokenizer_next_unstructured(&state, &token);
+      CHECK(found == (i != 0));
+      CHECK(!state.heredoc_error);
+      if (found)
+        CHECK(token.start == source && token.length == length);
+    }
+  }
+  free(source);
+}
 
 static size_t case_matching_work(size_t length, size_t alternatives) {
   char source[8192];
@@ -11075,6 +11125,7 @@ static int run_source(int argc, char **argv) {
   source_retained_stage_allocation_failures();
 #endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  source_tokenizer_work_cutoffs();
   size_t case_work = case_matching_work(512, 64);
   CHECK(case_work && case_matching_work(2048, 256) < 6 * case_work);
   size_t mixed_work = mixed_case_join_work(6);

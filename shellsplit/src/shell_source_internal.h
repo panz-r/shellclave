@@ -1587,6 +1587,8 @@ static inline size_t shell_source_prefix_identifier_end(const char *input,
   size_t position = start;
   do {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return start;
     position = shell_source_logical_following(input, length, position);
   } while (position < length &&
            (shell_ascii_alnum((unsigned char)input[position]) ||
