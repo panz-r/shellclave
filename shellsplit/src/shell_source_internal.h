@@ -263,10 +263,14 @@ static SHELL_NONNULL(1) inline shell_source_pipeline_prefix_t
   for (;;) {
     while (start < end && shell_source_blank((unsigned char)input[start])) {
       SHELL_SOURCE_PREFIX_SCAN(1);
+      if (shell_source_work_exhausted())
+        goto refused;
       start++;
     }
     size_t continued =
         shell_source_skip_escaped_line_endings(input, end, start);
+    if (shell_source_work_exhausted())
+      goto refused;
     if (continued == start)
       break;
     start = continued;
@@ -277,6 +281,8 @@ static SHELL_NONNULL(1) inline shell_source_pipeline_prefix_t
       shell_pipeline_prefix_state_initial(allow_time);
   for (;;) {
     SHELL_SOURCE_PREFIX_SCAN(1);
+    if (shell_source_work_exhausted())
+      goto refused;
     size_t after = position;
     shell_pipeline_prefix_word_t word = SHELL_PIPE_PREFIX_WORD_OTHER;
     if (shell_source_match_pipeline_negator(input, end, position, &after)) {
@@ -292,6 +298,8 @@ static SHELL_NONNULL(1) inline shell_source_pipeline_prefix_t
       word = SHELL_PIPE_PREFIX_WORD_END_OPTIONS;
     }
 
+    if (shell_source_work_exhausted())
+      goto refused;
     shell_pipeline_prefix_step_t step =
         shell_pipeline_prefix_step(&state, word);
     if (step == SHELL_PIPE_PREFIX_OVERFLOW) {
@@ -303,6 +311,8 @@ static SHELL_NONNULL(1) inline shell_source_pipeline_prefix_t
     result.modifier_end =
         shell_source_skip_escaped_line_endings(input, end, after);
     position = shell_source_skip_pipeline_negator_gap(input, end, after);
+    if (shell_source_work_exhausted())
+      goto refused;
 
     if (position >= end || input[position] == '\n' ||
         shell_source_comment_starts(input[position], true))
@@ -315,6 +325,11 @@ static SHELL_NONNULL(1) inline shell_source_pipeline_prefix_t
   result.ends_with_negator = state.ends_with_negator;
   result.valid = state.valid;
   return result;
+
+refused:
+  /* A stopped probe cannot establish an empty stage or accepted modifiers. */
+  return (shell_source_pipeline_prefix_t){.prefix_start = result.prefix_start,
+                                          .stage_start = result.prefix_start};
 }
 
 static SHELL_NONNULL(1) inline shell_source_pipeline_prefix_t
@@ -528,6 +543,8 @@ static inline SHELL_NONNULL(1) bool shell_source_ansi_child_needs_translation(
     const char *input, size_t start, size_t after) {
   for (size_t position = start; position < after;) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return true; /* Byte identity is not established. */
     if (input[position++] != '\\')
       continue;
     size_t escape_start = position - 1;
@@ -4543,6 +4560,8 @@ static inline SHELL_NONNULL(
     return false;
   for (size_t cursor = position + 1; cursor < length; ++cursor) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     unsigned char byte = (unsigned char)input[cursor];
     if (shell_source_space(byte) || (byte && strchr("|&;<>()", byte))) {
       /* Protected separators (or separators inside a nested expansion) do
@@ -4632,40 +4651,47 @@ static inline SHELL_NONNULL(1) bool shell_source_parameter_at_eof(
 
 /* Consume a scalar base on a forward cursor. Required position is in
  * [0,length] and receives the consumed/terminal offset for every status.
- * COMPLETE means one base, not a complete enclosing ${...} expansion. */
+ * COMPLETE means one base, not a complete enclosing ${...} expansion.
+ * Resource refusal is MALFORMED with the last inspected boundary; the
+ * sticky resource status distinguishes it from malformed syntax. */
 static inline SHELL_NONNULL(1, 3) shell_source_parameter_status_t
     shell_source_skip_parameter_base(const char *input, size_t length,
                                      size_t *position) {
-  size_t cursor =
-      shell_source_skip_escaped_line_endings(input, length, *position);
-  *position = cursor;
-  if (shell_source_parameter_at_eof(input, length, cursor))
+  size_t cursor = *position;
+  size_t next = shell_source_skip_escaped_line_endings(input, length, cursor);
+  if (shell_source_work_exhausted())
+    goto refused;
+  cursor = next;
+  if (shell_source_parameter_at_eof(input, length, cursor)) {
+    *position = cursor;
     return SHELL_SOURCE_PARAMETER_INCOMPLETE;
+  }
   SHELL_SOURCE_WORD_SCAN(1);
+  if (shell_source_work_exhausted())
+    goto refused;
   unsigned char c = (unsigned char)input[cursor];
-  if (shell_ascii_alpha(c) || c == '_') {
+  bool numeric = shell_ascii_digit(c);
+  if (numeric || shell_ascii_alpha(c) || c == '_') {
     cursor++;
     while (cursor < length) {
-      cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
+      next = shell_source_skip_escaped_line_endings(input, length, cursor);
+      if (shell_source_work_exhausted())
+        goto refused;
+      cursor = next;
       if (cursor >= length)
         break;
       SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted())
+        goto refused;
       c = (unsigned char)input[cursor];
-      if (!(shell_ascii_alnum(c) || c == '_'))
+      if (numeric ? !shell_ascii_digit(c) : !(shell_ascii_alnum(c) || c == '_'))
         break;
       cursor++;
     }
-  } else if (shell_ascii_digit(c)) {
-    do {
-      cursor++;
-      cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
-      if (cursor < length)
-        SHELL_SOURCE_WORD_SCAN(1);
-    } while (cursor < length &&
-             shell_ascii_digit((unsigned char)input[cursor]));
   } else if (shell_source_parameter_is_special(c)) {
     cursor++;
   } else {
+    *position = cursor;
     return SHELL_SOURCE_PARAMETER_MALFORMED;
   }
 
@@ -4673,6 +4699,10 @@ static inline SHELL_NONNULL(1, 3) shell_source_parameter_status_t
   return cursor < length && shell_source_parameter_at_eof(input, length, cursor)
              ? SHELL_SOURCE_PARAMETER_INCOMPLETE
              : SHELL_SOURCE_PARAMETER_COMPLETE;
+
+refused:
+  *position = cursor;
+  return SHELL_SOURCE_PARAMETER_MALFORMED;
 }
 
 static inline bool shell_source_parameter_indirect_target(unsigned char c) {
@@ -4797,6 +4827,8 @@ static inline SHELL_NONNULL(4) shell_source_parameter_status_t
 
   position =
       shell_source_parameter_selector_tail(input, length, position, indirect);
+  if (shell_source_work_exhausted())
+    return SHELL_SOURCE_PARAMETER_MALFORMED;
 
   *after = position;
   return SHELL_SOURCE_PARAMETER_COMPLETE;
@@ -5604,17 +5636,27 @@ static inline SHELL_NONNULL(1) bool shell_source_extglob_is_parameter_tail(
     const char *input, size_t position) {
   if (input[position] != '+') {
     size_t first = shell_source_extglob_previous(input, position);
+    if (shell_source_work_exhausted())
+      return false;
     size_t dollars = 0;
     while (first && input[first - 1] == '$') {
       SHELL_SOURCE_PREFIX_SCAN(1);
+      if (shell_source_work_exhausted())
+        return false;
       ++dollars;
       first = shell_source_extglob_previous(input, first - 1);
+      if (shell_source_work_exhausted())
+        return false;
     }
     size_t escapes = 0;
     while (dollars && first && input[first - 1] == '\\') {
       SHELL_SOURCE_PREFIX_SCAN(1);
+      if (shell_source_work_exhausted())
+        return false;
       ++escapes;
       first = shell_source_extglob_previous(input, first - 1);
+      if (shell_source_work_exhausted())
+        return false;
     }
     /* Remove a protected first dollar, then consume $$ pairs. Only an
      * unpaired unescaped dollar can bind the punctuation as a parameter. */
@@ -5636,10 +5678,12 @@ static inline bool shell_source_extglob_unfinished(const char *input,
                                                    size_t position) {
   if (!shell_source_extglob_open(input, length, position, NULL))
     return false;
-  if (shell_source_extglob_is_parameter_tail(input, position))
+  if (shell_source_extglob_is_parameter_tail(input, position) ||
+      shell_source_resource_error() != SHELL_OK)
     return false;
   size_t after = 0;
-  return !shell_source_skip_extglob(input, length, position, &after);
+  return !shell_source_skip_extglob(input, length, position, &after) &&
+         shell_source_resource_error() == SHELL_OK;
 }
 
 /* A dollar byte is literal unless it begins syntax whose result depends on
@@ -8009,8 +8053,12 @@ static SHELL_NONNULL(1) inline size_t
   char quote = 0;
   for (size_t position = 0; position < length;) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return length;
     size_t logical =
         shell_source_skip_escaped_line_endings(input, length, position);
+    if (shell_source_work_exhausted())
+      return length;
     if (logical != position) {
       position = logical;
       continue;
