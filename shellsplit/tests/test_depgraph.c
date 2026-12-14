@@ -23091,6 +23091,44 @@ TEST(substring_anchor_reuses_containing_ascii_proof) {
   pass_count++;
 }
 
+TEST(longest_final_literal_run_reverse_search) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[200000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "case \"$KEEP\" in a*a*a) cat p/yes;; *) cat p/no;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 5 && shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  /* The final literal run may overlap other candidates, but may not
+   * overlap a preceding required run. Test both trimming directions. */
+  fact.value_len = 512;
+  const char *forms[] = {"case \"${KEEP#a*a*aa}\" in *) :;; esac",
+                         "case \"${KEEP##a*a*aa}\" in *) :;; esac",
+                         "case \"${KEEP%aa*a*a}\" in *) :;; esac",
+                         "case \"${KEEP%%aa*a*a}\" in *) :;; esac"};
+  for (size_t j = 0; j < 4; ++j) {
+    memset(value, 'a', 512);
+    value[j < 2 ? 511 : 0] = 'b';
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               forms[j], strlen(forms[j]), "/tmp", &limits, &fact, 1, &graph) ==
+           SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    size_t off = j < 2 ? (j & 1 ? 511 : 4) : 0;
+    review9_case_value(&graph, value + off, j & 1 ? 1 : 508);
+  }
+  pass_count++;
+}
+
 TEST(recursive_guard_equal_span_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26791,6 +26829,7 @@ int main(int argc, char **argv) {
   RUN(trim_proofs_reused_across_aliases);
   RUN(first_and_global_replacement_proofs);
   RUN(substring_anchor_reuses_containing_ascii_proof);
+  RUN(longest_final_literal_run_reverse_search);
   RUN(recursive_guard_equal_span_reuse);
   RUN(inert_containing_span_admission);
   RUN(opposite_ascii_anchors_share_overlap);

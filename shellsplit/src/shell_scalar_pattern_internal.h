@@ -466,6 +466,16 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
           at = width;
           continue;
         }
+        /* Earliest preceding runs maximize the available suffix. For a
+         * longest anchored final run, search backwards from the far end
+         * rather than visiting every occurrence in that suffix. */
+        bool last_run = longest && pos == count;
+        if (last_run)
+          for (size_t j = 0; j < width / 2u; ++j) {
+            unsigned char tmp = needle[j];
+            needle[j] = needle[width - j - 1u];
+            needle[width - j - 1u] = tmp;
+          }
         size_t k = 0;
         for (size_t j = 1; j < width; ++j) {
           for (;;) {
@@ -481,13 +491,13 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
           }
           failure[j] = (uint8_t)k;
         }
-        bool last_run = longest && pos == count;
         size_t match = 0;
         k = 0;
-        while (at < *length) {
+        size_t scan = last_run ? *length : at;
+        while (last_run ? scan > at : scan < *length) {
+          size_t i = last_run ? --scan : scan++;
           unsigned char c =
-              (unsigned char)(*value)[prefix ? at : *length - at - 1u];
-          ++at;
+              (unsigned char)(*value)[prefix ? i : *length - i - 1u];
           for (;;) {
             if (!shell_source_work_charge(1))
               return false;
@@ -500,10 +510,8 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
             k = failure[k - 1u];
           }
           if (k == width) {
-            match = at;
-            if (!last_run)
-              break;
-            k = failure[k - 1u];
+            match = last_run ? i + width : scan;
+            break;
           }
         }
         if (!match) {
