@@ -3450,12 +3450,19 @@ static SHELL_NONNULL(1, 2, 3) bool dep_route_state_publish_one(
     }
     uint32_t target_key =
         dep_undo_slot(changes, op, DEP_ALLOCATION_TARGET_UNDO, false);
+    /* The key may have been allocated by a different execution version.
+     * Only a registration in this version replaces its logical undo. */
+    bool registered =
+        target_key != SHELL_DEP_FD_NONE &&
+        dep_fd_raw_fact(route_state, changes, dep_fd_numeric(target_key),
+                        DEP_FD_ACCESS_UNDO_TARGET)
+            .count;
     list = dep_fd_unwind_key(route_state, changes, target_key, descriptor_exec,
                              list);
     if (list == DEP_UNDO_EXHAUSTED)
       return false;
-    if (list != DEP_UNDO_STOPPED && !descriptor_exec &&
-        target_key == SHELL_DEP_FD_NONE && dep_fd_op_saves_numeric(op)) {
+    if (list != DEP_UNDO_STOPPED && !descriptor_exec && !registered &&
+        dep_fd_op_saves_numeric(op)) {
       if (!dep_fd_restore_unobserved(route_state, changes, &original, op->fd,
                                      list))
         return false;
