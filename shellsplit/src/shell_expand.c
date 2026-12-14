@@ -13,15 +13,38 @@ static size_t shell_expand_capacity(size_t length) {
   return length < SHELL_EXPAND_CAPACITY ? length + 1 : SHELL_EXPAND_CAPACITY;
 }
 
-bool shell_expand_cache_size(size_t length, size_t *size) {
+/* Keep sizing and partitioning in the same checked offset domain. The base
+ * workspace is aligned for both the cache and the resolver. */
+static SHELL_NONNULL(2, 3, 4) bool expand_cache_layout(size_t length,
+                                                       size_t *entry_bytes,
+                                                       size_t *offset_bytes,
+                                                       size_t *total) {
   size_t capacity = shell_expand_capacity(length);
+  if (capacity >
+      (SIZE_MAX - SHELL_DEP_MAX_NODES) / sizeof(shell_expand_entry_t))
+    return false;
   size_t entries =
       capacity * sizeof(shell_expand_entry_t) + SHELL_DEP_MAX_NODES;
-  size_t padding = _Alignof(shell_expand_entry_t) - 1;
-  if (length > (SIZE_MAX - entries - padding) / sizeof(uint32_t) - 1)
+  size_t alignment = shell_dep_workspace_alignment();
+  if (length >= SIZE_MAX / sizeof(uint32_t))
     return false;
-  *size = entries + (length + 1) * sizeof(uint32_t) + padding;
+  size_t offsets = (length + 1) * sizeof(uint32_t);
+  if (offsets > SIZE_MAX - entries)
+    return false;
+  size_t used = entries + offsets;
+  size_t padding = -used & (alignment - 1);
+  if (padding > SIZE_MAX - used)
+    return false;
+  *entry_bytes = entries;
+  *offset_bytes = offsets;
+  *total = used + padding;
   return true;
+}
+
+bool shell_expand_cache_size(size_t length, size_t *size) {
+  size_t entries, offsets;
+  *size = 0;
+  return expand_cache_layout(length, &entries, &offsets, size);
 }
 
 /* The partitioned evaluation tail is aligned for Shellsplit's workspace.
@@ -33,16 +56,11 @@ bool shell_expand_cache_init(shell_expand_word_netargv_fn expand, void *context,
                              size_t workspace_size, shell_expand_cache_t *cache,
                              void **resolver_workspace,
                              size_t *resolver_workspace_size) {
-  size_t capacity = shell_expand_capacity(length);
-  size_t entry_bytes =
-      capacity * sizeof(shell_expand_entry_t) + SHELL_DEP_MAX_NODES;
-  size_t offset_bytes = (length + 1) * sizeof(uint32_t);
-  uintptr_t base = (uintptr_t)workspace;
-  uintptr_t cursor = base + entry_bytes + offset_bytes;
-  size_t alignment = shell_dep_workspace_alignment();
-  cursor = (cursor + alignment - 1) & ~(uintptr_t)(alignment - 1);
-  if (cursor < base || cursor - base > workspace_size)
+  size_t entry_bytes, offset_bytes, used;
+  if (!expand_cache_layout(length, &entry_bytes, &offset_bytes, &used) ||
+      used > workspace_size)
     return false;
+  size_t capacity = shell_expand_capacity(length);
   *cache = (shell_expand_cache_t){
       .expand = expand,
       .context = context,
@@ -56,8 +74,8 @@ bool shell_expand_cache_init(shell_expand_word_netargv_fn expand, void *context,
       .entries = workspace,
   };
   memset(cache->offsets, 0, offset_bytes);
-  *resolver_workspace = (void *)cursor;
-  *resolver_workspace_size = workspace_size - (size_t)(cursor - base);
+  *resolver_workspace = (unsigned char *)workspace + used;
+  *resolver_workspace_size = workspace_size - used;
   return true;
 }
 

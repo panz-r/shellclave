@@ -1019,6 +1019,28 @@ static void case_resolver_scalar_contract(void) {
   free(workspace);
 }
 
+static void source_expansion_cache_layout(void) {
+  static const char source[] = "echo $x $y";
+  size_t length = sizeof source - 1, size, tail_size;
+  shell_expand_cache_t cache;
+  void *workspace, *tail;
+  /* Exact advertised storage leaves an aligned empty tail; shorter storage
+   * must not be partitioned. Check both offset-table alignment residues. */
+  for (size_t n = 0; n < length; ++n) {
+    CHECK(shell_expand_cache_size(n, &size));
+    workspace = malloc(size);
+    CHECK(workspace);
+    CHECK(!shell_expand_cache_init(NULL, NULL, source, n, false, workspace,
+                                   size - 1, &cache, &tail, &tail_size));
+    CHECK(shell_expand_cache_init(NULL, NULL, source, n, false, workspace, size,
+                                  &cache, &tail, &tail_size));
+    CHECK(!tail_size && (uintptr_t)tail % shell_dep_workspace_alignment() == 0);
+    free(workspace);
+  }
+  size = 123;
+  CHECK(!shell_expand_cache_size(SIZE_MAX, &size) && !size);
+}
+
 /* Leading-loop lowering must preserve the processor byte-admission status,
  * rather than exposing the dependency graph's coarser grammar error. */
 static void status_anomaly_loop_bytes(void) {
@@ -12000,6 +12022,7 @@ static int run_source(int argc, char **argv) {
   source_raw_token_cutoffs();
 #endif
   source_prevalidated_resource_boundaries();
+  source_expansion_cache_layout();
   source_conditional_resource_boundaries();
   source_redirect_resource_cutoffs();
   source_conditional_truth_resource_cutoffs();
