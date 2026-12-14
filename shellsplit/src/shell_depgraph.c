@@ -21589,6 +21589,64 @@ static SHELL_NONNULL(1, 3, 5) bool dep_pattern_negated_set_containment(
   return true;
 }
 
+/* A star followed by one ASCII literal and one question mark (in
+ * either order), optionally followed by a free-end star, has an exact
+ * boundary if the chosen adjacent character is ASCII or if the literal
+ * itself is the final atom. A failed search is also invariant. Otherwise
+ * defer to the two character interpretations; do not trim part of a
+ * multibyte character. */
+static SHELL_NONNULL(1, 5, 6) bool dep_trim_adjacent_question(
+    const shell_scalar_pattern_atom_t *atoms, size_t count, bool prefix,
+    bool longest, const char **value, size_t *length, bool *full_match) {
+  if (*length < 4096u || (count != 3u && count != 4u))
+    return false;
+  const shell_scalar_pattern_atom_t *a = &atoms[prefix ? 1u : count - 2u];
+  const shell_scalar_pattern_atom_t *b = &atoms[prefix ? 2u : count - 3u];
+  bool terminal = count == 4u;
+  if (atoms[prefix ? 0u : count - 1u].kind != '*' ||
+      (terminal && atoms[prefix ? 3u : 0u].kind != '*'))
+    return false;
+  bool before = a->kind == '?';
+  const shell_scalar_pattern_atom_t *literal = before ? b : a;
+  if ((before ? a : b)->kind != '?' || literal->kind ||
+      literal->literal >= 128u)
+    return false;
+  size_t lo = before ? 1u : 0u;
+  size_t hi = *length - (before ? 0u : 1u);
+  bool nearest = !longest || terminal;
+  for (size_t done = 0; done < hi - lo;) {
+    size_t chunk = hi - lo - done < 64u ? hi - lo - done : 64u;
+    if (!shell_source_work_charge(chunk))
+      return false;
+    for (size_t j = 0; j < chunk; ++j) {
+      size_t at = nearest ? lo + done + j : hi - done - j - 1u;
+      if ((unsigned char)(*value)[prefix ? at : *length - at - 1u] !=
+          literal->literal)
+        continue;
+      size_t removed = longest && terminal ? *length : at + 1u;
+      if (!before && !(longest && terminal)) {
+        if (!shell_source_work_charge(1))
+          return false;
+        unsigned char adjacent =
+            (unsigned char)(*value)[prefix ? at + 1u : *length - at - 2u];
+        if (adjacent >= 128u)
+          return false;
+        ++removed;
+      }
+      if (prefix)
+        *value += removed;
+      *length -= removed;
+      if (full_match)
+        *full_match = !*length;
+      return true;
+    }
+    done += chunk;
+  }
+  if (full_match)
+    *full_match = false;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
     const dep_loop_parameter_t *parameter, const char **value, size_t *length,
     bool *full_match, dep_scalar_bounds_cache_t *cache) {
@@ -21653,6 +21711,11 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
         *full_match = false;
       return !shell_source_work_exhausted();
     }
+    if (dep_trim_adjacent_question(atoms, count, prefix, parameter->longest,
+                                   value, length, full_match))
+      return true;
+    if (shell_source_work_exhausted())
+      return false;
     /* In traversal order, ?*literal (optionally followed by a star)
      * requires an ASCII literal with a nonempty preceding character span.
      * Every matching literal is a character boundary in both locales.
@@ -32259,11 +32322,11 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
-/* A single ASCII literal with a star on each side and at most one
- * question mark on each side is a containment query. A literal byte
- * outside the first/last position has a whole character before/after it
- * in either locale, whether the question is next to the literal or the
- * star. No complete character census is required. */
+/* A single ASCII literal with a star on each side is a containment
+ * query with minimum character counts on either side. Byte counts rule
+ * out impossible positions; conservative character samples can prove
+ * a witness. If a candidate remains inconclusive, defer to the general
+ * matcher instead of treating a byte-count witness as a character proof. */
 static SHELL_NONNULL(1, 3, 5) bool dep_case_question_containment(
     const shell_scalar_pattern_atom_t *atoms, size_t count, const char *value,
     size_t length, bool *full) {
@@ -32285,8 +32348,7 @@ static SHELL_NONNULL(1, 3, 5) bool dep_case_question_containment(
     } else
       return false;
   }
-  if (literal == count || !left_star || !right_star || first > 1u ||
-      last > 1u || (!first && !last))
+  if (literal == count || !left_star || !right_star || (!first && !last))
     return false;
   *full = false;
   if (length <= first + last)
@@ -32296,9 +32358,20 @@ static SHELL_NONNULL(1, 3, 5) bool dep_case_question_containment(
     size_t chunk = end - at < 64u ? end - at : 64u;
     if (!shell_source_work_charge(chunk))
       return false;
-    if (memchr(value + at, atoms[literal].literal, chunk)) {
-      *full = true;
-      break;
+    const char *hit = memchr(value + at, atoms[literal].literal, chunk);
+    if (hit) {
+      size_t offset = (size_t)(hit - value);
+      if ((first <= 1u ||
+           dep_pattern_sample_lower(value, offset, first, false) >= first) &&
+          (last <= 1u ||
+           dep_pattern_sample_lower(hit + 1u, length - offset - 1u, last,
+                                    true) >= last)) {
+        *full = true;
+        return !shell_source_work_exhausted();
+      }
+      /* The first byte-feasible candidate could match under one locale.
+       * Let the general matcher resolve the actual character boundaries. */
+      return false;
     }
     at += chunk;
   }
