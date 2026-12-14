@@ -728,16 +728,16 @@ shell_conditional_t shell_conditional_parse_prefix(const char *s, size_t n,
     *classified_end = start;
   size_t p, after;
   if (!shell_source_match_logical_punctuation(s, n, start, "[[", &p))
-    return r;
+    goto done;
   p = shell_source_skip_escaped_line_endings(s, n, p);
   if (p < n && !shell_source_space((unsigned char)s[p]) &&
       !strchr(";|&()<>", s[p]))
-    return r;
+    goto done;
   /* A process substitution continues the word, so `[[<(cmd)` is an ordinary
    * command word and only a separated `[[ <(cmd)` opens a conditional. */
   if (p < n && (s[p] == '<' || s[p] == '>') &&
       shell_source_process_substitution_open(s, n, p, NULL))
-    return r;
+    goto done;
   r.content = p;
   r.end = r.after = n;
   r.frame = SHELL_CONDITIONAL_COMPLETE;
@@ -747,26 +747,22 @@ shell_conditional_t shell_conditional_parse_prefix(const char *s, size_t n,
   r.root = condition_expression(&parser);
   if (classified_end)
     *classified_end = parser.position;
-  if (shell_source_work_exhausted()) {
-    r.frame = SHELL_CONDITIONAL_LIMIT;
-    return r;
-  }
+  if (shell_source_resource_error() != SHELL_OK)
+    goto done;
   if (r.root == UINT16_MAX) {
     /* Unsupported value semantics do not erase a later grammar proof. A
      * primary which cannot be framed still reports UNSUPPORTED itself. */
     if (parser.unsupported && r.frame != SHELL_CONDITIONAL_LIMIT &&
         r.frame != SHELL_CONDITIONAL_INVALID)
       r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
-    return r;
+    goto done;
   }
   p = trivia(s, n, parser.position, true);
   if (classified_end)
     *classified_end = p;
   conditional_token_t closer = token_at(s, n, p, "]]", &after);
-  if (shell_source_work_exhausted()) {
-    r.frame = SHELL_CONDITIONAL_LIMIT;
-    return r;
-  }
+  if (shell_source_resource_error() != SHELL_OK)
+    goto done;
   if (closer != CONDITIONAL_TOKEN_COMPLETE) {
     bool incomplete =
         closer == CONDITIONAL_TOKEN_PREFIX || condition_join_prefix(s, n, p);
@@ -775,7 +771,7 @@ shell_conditional_t shell_conditional_parse_prefix(const char *s, size_t n,
     r.frame = !incomplete          ? SHELL_CONDITIONAL_INVALID
               : parser.unsupported ? SHELL_CONDITIONAL_UNSUPPORTED
                                    : SHELL_CONDITIONAL_INCOMPLETE;
-    return r;
+    goto done;
   }
   r.end = p;
   r.after = after;
@@ -783,6 +779,18 @@ shell_conditional_t shell_conditional_parse_prefix(const char *s, size_t n,
     *classified_end = after;
   if (parser.unsupported)
     r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
+done:
+  /* A failed resource probe is not a grammar decision. In particular,
+   * the final join-prefix lookahead can consume work after the closer probe,
+   * and operand framing can exhaust scratch without exhausting work. */
+  if (shell_source_resource_error() != SHELL_OK) {
+    if (r.frame == SHELL_CONDITIONAL_NONE) {
+      r.content = start;
+      r.root = UINT16_MAX;
+    }
+    r.frame = SHELL_CONDITIONAL_LIMIT;
+    r.end = r.after = n;
+  }
   return r;
 }
 
