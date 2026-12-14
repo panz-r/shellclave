@@ -8778,6 +8778,39 @@ static void source_indexed_boundary_failed_reservation(void) {
   shell_source_operation_end();
 }
 
+/* A work-limited census or fill must not publish the persistent bracket
+ * index or consume its arena tail. Replaying a deferred probe gets a full
+ * index, not facts created after the previous budget was exhausted. */
+static void source_array_index_work_retry(void) {
+  static const char source[] = "a[0]=1 # [[[[[[[[[[";
+  const size_t length = sizeof(source) - 1;
+  _Alignas(max_align_t) unsigned char workspace[4096];
+  const size_t budgets[] = {length - 1, 2 * length - 1};
+  for (size_t i = 0; i < sizeof(budgets) / sizeof(*budgets); ++i) {
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+    shell_source_workspace_scope_t scope;
+    shell_source_workspace_begin_retained(&scope, source, length, workspace,
+                                          sizeof(workspace));
+    shell_source_limits_t before = shell_source_limits_save();
+    shell_source_work_limit(budgets[i]);
+    CHECK(!shell_source_array_boundary(source + 1));
+    CHECK(shell_source_work_exhausted());
+    shell_source_suspension_t suspended;
+    shell_source_operation_suspend(&suspended);
+    CHECK(!suspended.previous.arrays.prepared);
+    CHECK(suspended.previous.workspace_size == sizeof(workspace));
+    shell_source_operation_restore(&suspended);
+    shell_source_limits_restore(before);
+    shell_source_array_boundary_t *fact =
+        shell_source_array_boundary(source + 1);
+    CHECK(fact && fact->key == (uintptr_t)(source + 1));
+    CHECK(shell_source_resource_error() == SHELL_OK);
+    shell_source_workspace_end(&scope);
+    shell_source_operation_end();
+  }
+}
+
 /* Exact-fit alignment and a one-byte-short arena exercise the array
  * reservation boundary without depending on the host allocator. */
 static void source_scratch_array_exact_fit(void) {
@@ -11431,6 +11464,7 @@ static int run_source(int argc, char **argv) {
   source_indexed_word_boundaries();
   source_indexed_prefix_uncertainty();
   source_indexed_boundary_failed_reservation();
+  source_array_index_work_retry();
   source_scratch_array_exact_fit();
   source_boundary_cache_resource_retry();
   source_indexed_boundary_work();
