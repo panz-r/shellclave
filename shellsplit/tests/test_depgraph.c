@@ -23527,6 +23527,54 @@ TEST(locale_full_trim_proof_reuse) {
   pass_count++;
 }
 
+TEST(trim_nonmatch_free_star_across_modes) {
+  static char bytes[200000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph("case \"${KEEP#*z}\" in *) :;; esac; case "
+                          "\"${KEEP##*z*}\" in *) :;; esac",
+                          bytes, sizeof(bytes), &graph);
+  review9_case_value(&graph, bytes, sizeof(bytes));
+  parse_large_entry_graph("case \"${KEEP##*z*}\" in *) :;; esac; case "
+                          "\"${KEEP#*z}\" in *) :;; esac",
+                          bytes, sizeof(bytes), &graph);
+  review9_case_value(&graph, bytes, sizeof(bytes));
+  bytes[10] = 'z';
+  parse_large_entry_graph("for x in \"${KEEP#*z}\" \"${KEEP##*z*}\" "
+                          "\"${KEEP#*}\" \"${KEEP##*}\"; do :; done",
+                          bytes, 512, &graph);
+  const size_t lengths[] = {501, 0, 512, 0};
+  ASSERT(graph.scalar_assignment_count == 4);
+  for (size_t j = 0; j < 4; ++j)
+    ASSERT(graph.scalar_assignments[j].value_len == lengths[j]);
+  pass_count++;
+}
+
+TEST(trim_replacement_share_literal_absence) {
+  static char bytes[200000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph("case \"${KEEP//z/b}\" in *) :;; esac; case "
+                          "\"${KEEP#*z}\" in *) :;; esac",
+                          bytes, sizeof(bytes), &graph);
+  review9_case_value(&graph, bytes, sizeof(bytes));
+  parse_large_entry_graph("case \"${KEEP#*z}\" in *) :;; esac; case "
+                          "\"${KEEP//z/b}\" in *) :;; esac",
+                          bytes, sizeof(bytes), &graph);
+  review9_case_value(&graph, bytes, sizeof(bytes));
+  bytes[10] = bytes[400] = 'z';
+  parse_large_entry_graph(
+      "for x in \"${KEEP//z/b}\" \"${KEEP#*z}\" \"${KEEP%z*}\"; do :; done",
+      bytes, 512, &graph);
+  ASSERT(graph.scalar_assignment_count == 3 &&
+         graph.scalar_assignments[0].value_len == 512 &&
+         graph.scalar_assignments[0].value[10] == 'b' &&
+         graph.scalar_assignments[0].value[400] == 'b' &&
+         graph.scalar_assignments[1].value_len == 501 &&
+         graph.scalar_assignments[2].value_len == 400);
+  pass_count++;
+}
+
 TEST(ordered_positive_set_runs_work) {
   static char bytes[140000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27717,6 +27765,8 @@ int main(int argc, char **argv) {
   RUN(adjacent_positive_set_runs_work);
   RUN(character_census_retains_field_admission);
   RUN(locale_full_trim_proof_reuse);
+  RUN(trim_nonmatch_free_star_across_modes);
+  RUN(trim_replacement_share_literal_absence);
   RUN(ordered_positive_set_runs_work);
   RUN(partial_ascii_anchor_proves_borrowed_span);
   RUN(shortest_longest_trim_share_nonmatch_proof);

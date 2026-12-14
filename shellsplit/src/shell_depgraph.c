@@ -21877,6 +21877,49 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
                                  parameter->longest, value, length, full_match);
 }
 
+/* A prefix trim *literal[*] and a suffix trim [*]literal* have a
+ * match exactly when the inert literal occurs in the input. Strip only
+ * outer stars; an interior star or a nonliteral atom is not this language. */
+static SHELL_NONNULL(2, 3) bool dep_trim_moving_literal(char op,
+                                                        const char **pattern,
+                                                        size_t *n) {
+  if (*n < 2u || (op == '#' ? **pattern : (*pattern)[*n - 1u]) != '*')
+    return false;
+  while (*n && **pattern == '*') {
+    ++*pattern;
+    --*n;
+  }
+  while (*n && (*pattern)[*n - 1u] == '*')
+    --*n;
+  if (!*n)
+    return false;
+  for (size_t j = 0; j < *n; ++j)
+    if (!shell_scalar_inert_byte((unsigned char)(*pattern)[j]))
+      return false;
+  return true;
+}
+
+/* A failed literal replacement search and a failed moving-literal trim
+ * establish the same immutable-input absence fact. Share that fact, not
+ * the successful match positions or emitted replacement bytes. */
+static SHELL_NONNULL(1, 2, 4) bool dep_trim_absence_proved(
+    dep_scalar_bounds_cache_t *cache, const char *value, size_t length,
+    const char *literal, size_t width) {
+  for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if (cache->trims[j].value != value || cache->trims[j].length != length ||
+        cache->trims[j].result_length != length)
+      continue;
+    const char *pattern = cache->trims[j].pattern;
+    size_t n = cache->trims[j].pattern_length;
+    if (dep_trim_moving_literal(cache->trims[j].op, &pattern, &n) &&
+        n == width && shell_test_span_equal(pattern, literal, width))
+      return true;
+  }
+  return false;
+}
+
 /* Charge search transitions, retain disjoint matches in ascending order,
  * and bound total match storage per composed word. Measure before any
  * output allocation; emitted replacements are never rescanned as patterns. */
@@ -21947,7 +21990,9 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
       return SHELL_DEP_ETRUNC;
   }
   if (!reused && (r->pattern_length || anchored) &&
-      r->pattern_length <= length) {
+      r->pattern_length <= length &&
+      !(retain && dep_trim_absence_proved(cache, value, length, r->pattern,
+                                          r->pattern_length))) {
     if (r->mode == SHELL_SCALAR_REPLACE_PREFIX ||
         r->mode == SHELL_SCALAR_REPLACE_SUFFIX) {
       size_t at = r->mode == SHELL_SCALAR_REPLACE_PREFIX
@@ -22323,23 +22368,6 @@ static SHELL_NONNULL(1) bool dep_trim_requires_character(
   return false;
 }
 
-/* A prefix trim *literal and suffix trim literal* both test the
- * existence of the same literal anywhere in the input. Only a proved
- * nonmatch transfers between directions, never a successful boundary. */
-static SHELL_NONNULL(2, 3) bool dep_trim_moving_literal(char op,
-                                                        const char **pattern,
-                                                        size_t *n) {
-  if (*n < 2u || (op == '#' ? **pattern : (*pattern)[*n - 1u]) != '*')
-    return false;
-  if (op == '#')
-    ++*pattern;
-  --*n;
-  for (size_t j = 0; j < *n; ++j)
-    if (!shell_scalar_inert_byte((unsigned char)(*pattern)[j]))
-      return false;
-  return true;
-}
-
 /* Free-end stars cannot change a shortest matching boundary. Canonicalize
  * only that direction/mode; longest removal must keep the original pattern. */
 static SHELL_NONNULL(2, 3) bool dep_trim_shortest_key(char op,
@@ -22384,6 +22412,19 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
                 (p->op == '#' || p->op == '%') &&
                 p->operand_length <= SHELL_SCALAR_PATTERN_BYTES;
   if (retain) {
+    const char *literal = p->operand;
+    size_t width = p->operand_length;
+    if (dep_trim_moving_literal(p->op, &literal, &width)) {
+      for (size_t j = 0; j < DEP_REPLACEMENT_PROOF_CACHE_SIZE; ++j) {
+        if (!shell_source_work_charge(1))
+          return false;
+        const dep_replacement_proof_t *r = &cache->replacements[j];
+        if (r->value == input && r->length == size && !r->count &&
+            r->pattern_length == width &&
+            shell_test_span_equal(r->pattern, literal, width))
+          return true;
+      }
+    }
     for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
       if (!shell_source_work_charge(1))
         return false;
@@ -22399,17 +22440,22 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
         if (shell_source_work_exhausted())
           return false;
       }
-      if (cache->trims[j].value == input && cache->trims[j].length == size &&
-          cache->trims[j].op == p->op &&
-          (cache->trims[j].longest == p->longest ||
+      /* A failed match requiring a character is independent of free-end
+       * stars and trim mode. An all-star shortest trim may also leave the
+       * input unchanged even though a longest trim consumes it. */
+      if (cache->trims[j].value != input || cache->trims[j].length != size ||
+          cache->trims[j].op != p->op)
+        continue;
+      bool absent = cache->trims[j].result_length == size &&
+                    dep_trim_requires_character(p);
+      if ((cache->trims[j].longest == p->longest ||
            (cache->trims[j].longest && cache->trims[j].result_length == size) ||
            (!cache->trims[j].longest && !cache->trims[j].result_length) ||
-           (!cache->trims[j].longest && cache->trims[j].result_length == size &&
-            dep_trim_requires_character(p))) &&
-          dep_trim_same_pattern(p->op, !p->longest && !cache->trims[j].longest,
-                                cache->trims[j].pattern,
-                                cache->trims[j].pattern_length, p->operand,
-                                p->operand_length)) {
+           absent) &&
+          dep_trim_same_pattern(
+              p->op, absent || (!p->longest && !cache->trims[j].longest),
+              cache->trims[j].pattern, cache->trims[j].pattern_length,
+              p->operand, p->operand_length)) {
         *value = input + cache->trims[j].offset;
         *length = cache->trims[j].result_length;
         return true;
