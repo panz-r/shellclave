@@ -3320,6 +3320,41 @@ static void source_lexical_event_cutoffs(void) {
   }
 }
 
+static void source_test_chart_resource_cutoffs(void) {
+  static const char source[] = "$x -a $y -o $z";
+  static const size_t offsets[] = {0, 3, 6, 9, 12};
+  bool finished = false;
+  for (size_t budget = 0; budget < 8192; ++budget) {
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source - 1);
+    unsigned char scratch[16384];
+    shell_source_workspace_scope_t ws = shell_source_workspace_begin_retained(
+        source, sizeof source - 1, scratch, sizeof scratch);
+    shell_test_value_t values[5];
+    for (size_t i = 0; i < 5; ++i)
+      CHECK(shell_test_prepare_value(source + offsets[i], 2, &values[i]));
+    size_t mark = shell_source_scratch_mark();
+    shell_source_limits_t saved = shell_source_limits_save();
+    shell_source_work_limit(budget);
+    shell_test_program_t program;
+    bool ok = shell_test_compile(values, 5, false, &program);
+    finished = shell_source_resource_error() == SHELL_OK;
+    CHECK(ok == finished);
+    if (!finished) {
+      CHECK(!program.active && !program.nodes && !program.words);
+      CHECK(shell_source_scratch_mark() == mark);
+      shell_source_limits_restore(saved);
+      CHECK(shell_test_compile(values, 5, false, &program));
+    }
+    CHECK(program.active && program.uncertain);
+    shell_source_workspace_end(ws);
+    shell_source_operation_end();
+    if (finished)
+      break;
+  }
+  CHECK(finished);
+}
+
 static bool resource_projection_byte(unsigned char byte, bool quoted,
                                      void *context) {
   (void)byte;
@@ -10315,6 +10350,7 @@ static int run_source(int argc, char **argv) {
   source_semantic_resource_cutoffs();
   source_word_resource_boundaries();
   source_lexical_event_cutoffs();
+  source_test_chart_resource_cutoffs();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
   source_tokenizer_resource_faults();
   source_lexical_resource_faults();
