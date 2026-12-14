@@ -576,7 +576,7 @@ static int validate_fast_result(const char *input, size_t length,
                                 const shell_parse_result_t *result,
                                 uint32_t max_commands) {
   if (err != SHELL_OK && err != SHELL_EINPUT && err != SHELL_ETRUNC &&
-      err != SHELL_EPARSE) {
+      err != SHELL_EPARSE && err != SHELL_ENOMEM) {
     if (g_verbose)
       fprintf(stderr, "\n=== FAST PARSER ERROR: Invalid return code %d ===\n",
               err);
@@ -597,6 +597,25 @@ static int validate_fast_result(const char *input, size_t length,
     if (g_verbose)
       fprintf(stderr, "\n=== FAST PARSER ERROR: Invalid count %u ===\n",
               result->count);
+    return 1;
+  }
+
+  /* Input rejection, traversal allocation failure, and shared work
+   * exhaustion cannot publish any qualified ranges or group descriptors.
+   * Range-capacity truncation, by contrast, may retain a completed prefix. */
+  if ((err == SHELL_EINPUT || err == SHELL_ENOMEM ||
+       (result->status & SHELL_STATUS_WORK_LIMIT)) &&
+      (result->count || result->group_count || result->case_clause_count ||
+       ((err == SHELL_EINPUT || err == SHELL_ENOMEM) &&
+        result->status != SHELL_STATUS_ERROR) ||
+       ((result->status & SHELL_STATUS_WORK_LIMIT) &&
+        (err != SHELL_ETRUNC ||
+         result->status !=
+             (SHELL_STATUS_TRUNCATED | SHELL_STATUS_WORK_LIMIT))))) {
+    if (g_verbose)
+      fprintf(
+          stderr,
+          "\n=== FAST PARSER ERROR: Non-atomic resource/input failure ===\n");
     return 1;
   }
 
@@ -769,8 +788,13 @@ static int test_fast_parser(const char *input, size_t length) {
   memset(&implicit, 0x5a, sizeof(implicit));
   shell_error_t err = shell_parse_fast(input, length, nullptr, &implicit);
   if (validate_fast_result(input, length, err, &implicit,
-                           SHELL_MAX_SUBCOMMANDS) ||
-      err != baseline_status[0])
+                           SHELL_MAX_SUBCOMMANDS))
+    return 1;
+  /* An individual temporary allocation may fail on either replay. Both
+   * results have already been checked for the atomic ENOMEM contract. */
+  if (err == SHELL_ENOMEM || baseline_status[0] == SHELL_ENOMEM)
+    return 0;
+  if (err != baseline_status[0])
     return 1;
   const char *field = shellsplit_test_parse_difference(&baseline[0], &implicit);
   if (field) {
