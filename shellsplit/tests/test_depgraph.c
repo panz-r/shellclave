@@ -21443,6 +21443,42 @@ TEST(predicate_number_preparation_work) {
   pass_count++;
 }
 
+TEST(env_assignment_verification_reuse) {
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(parse("BASH_ENV=/dev/stdin bash -c :", &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_ENV_WORD_VERIFY) ==
+         0);
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_ENV_WORD_VERIFY) ==
+         1);
+#endif
+  int owner = find_cmd_tokens(&graph, "bash", "-c");
+  ASSERT(owner >= 0 &&
+         graph.nodes[owner].cmd.stdin_code != SHELL_DEP_STDIN_CODE_NONE);
+  int env = find_doc(&graph, SHELL_DOC_ENVVAR);
+  ASSERT(env >= 0);
+  char name[16] = {0};
+  size_t written;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_doc_write_env_name(&graph.nodes[env].doc, name, sizeof(name),
+                                      &written));
+  ASSERT(written == 8 && !memcmp(name, "BASH_ENV", 8));
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_ENV_WORD_VERIFY) ==
+         1);
+#endif
+  pass_count++;
+}
+
 /* Different scalar bindings must still produce distinct per-visit graph
  * occurrences, without rebuilding the same immutable lexical plan. */
 TEST(loop_reuses_immutable_segment_plans) {
@@ -22407,6 +22443,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_nonadjacent_pipe_list_escape);
   RUN(loop_scalar_binding_lookup_scaling);
   RUN(predicate_number_preparation_work);
+  RUN(env_assignment_verification_reuse);
   RUN(loop_reuses_immutable_segment_plans);
   RUN(validation_shared_cwd_reference_bounds);
   RUN(cwd_relative_child_transition_scaling);

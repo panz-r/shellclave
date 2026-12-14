@@ -163,6 +163,7 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_SUBST_CONSUMER_PREPARATION,
   SHELLSPLIT_TEST_WORK_LOWERED_PATH_CHECK,
   SHELLSPLIT_TEST_WORK_GROUP_ANCESTRY_STEP,
+  SHELLSPLIT_TEST_WORK_ENV_WORD_VERIFY,
   SHELLSPLIT_TEST_WORK_COUNT
 } shellsplit_test_metadata_kind_t;
 void shellsplit_test_metadata_charge(shellsplit_test_metadata_kind_t kind);
