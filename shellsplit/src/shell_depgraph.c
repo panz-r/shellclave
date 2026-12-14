@@ -37569,14 +37569,29 @@ static bool dep_sair_validate_value(const char *source,
                                           &decoded) == SHELL_PROCESS_OK &&
            check.matches && decoded == op->value_len;
   }
-  dep_sair_value_proof_t *proof =
-      &cache[(op->source_offset ^ (op->source_offset >> 4)) %
-             DEP_SAIR_VALIDATION_CACHE_SIZE];
-  if (proof->op && proof->op->source_offset == op->source_offset &&
-      proof->op->source_length == op->source_length &&
-      proof->case_word == case_word)
-    return proof->op->value_len == op->value_len &&
-           shell_test_span_equal(proof->op->value, op->value, op->value_len);
+  /* Distinct lexical occurrences may hash to the same cell. Retain all
+   * established proofs while there is space, including after invalidation. */
+  size_t home = (op->source_offset ^ (op->source_offset >> 4)) %
+                DEP_SAIR_VALIDATION_CACHE_SIZE;
+  dep_sair_value_proof_t *proof = NULL;
+  for (size_t j = 0; j < DEP_SAIR_VALIDATION_CACHE_SIZE; ++j) {
+    if (!shell_source_work_charge(1))
+      return false;
+    dep_sair_value_proof_t *candidate =
+        &cache[(home + j) % DEP_SAIR_VALIDATION_CACHE_SIZE];
+    if (!candidate->op) {
+      if (!proof)
+        proof = candidate;
+    } else if (candidate->op->source_offset == op->source_offset &&
+               candidate->op->source_length == op->source_length &&
+               candidate->case_word == case_word) {
+      return candidate->op->value_len == op->value_len &&
+             shell_test_span_equal(candidate->op->value, op->value,
+                                   op->value_len);
+    }
+  }
+  if (!proof)
+    proof = &cache[home];
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SAIR_COMPOSITION_PROOF);
   dep_loop_composition_t plan;
   if (dep_for_plan_scalar_composition(&word, variables, true, case_word,
