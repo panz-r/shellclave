@@ -20,7 +20,8 @@ typedef struct {
  * disjoint writable storage of at least length bytes. The decoded literal
  * projection never exceeds the source length. On success out borrows
  * storage, which must stay alive and unchanged through every match.
- * Reject expansion and unsupported active metacharacters. Adjacent active
+ * Reject expansion, locale-dependent ANSI-C escapes and unsupported active
+ * metacharacters. Adjacent active
  * stars collapse, even when separated by empty quoted fragments.
  * On failure out is unchanged and storage may have been written. */
 bool shell_case_pattern_compile(const char *word, size_t length,

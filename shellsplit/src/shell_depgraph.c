@@ -22002,8 +22002,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
          memchr(star + 1, '*', n - (size_t)(star - parameter->operand) - 1));
     if (!dep_for_value_is_ascii(parameter->operand, n)) {
       /* Non-ASCII operands contain only strictly valid UTF-8 literal runs
-       * and optional stars. Each literal run matches at whole-character
-       * boundaries in a valid subject; stars absorb intervening runs.
+       * and optional stars or positive ASCII sets. Each literal run or
+       * set matches at whole-character boundaries in a valid subject.
        * The shortest/longest byte boundaries therefore agree in both
        * locale families. */
       shell_scalar_character_bounds_t bounds;
@@ -30474,7 +30474,7 @@ typedef struct {
 static bool dep_case_pattern_byte(unsigned char byte, bool quoted,
                                   void *context) {
   dep_case_pattern_projection_t *p = context;
-  if (!byte || byte >= 128 || p->length == SHELL_SCALAR_PATTERN_BYTES ||
+  if (!byte || p->length == SHELL_SCALAR_PATTERN_BYTES ||
       !shell_source_work_charge(1))
     return false;
   p->bytes[p->length] = byte;
@@ -30572,10 +30572,11 @@ static bool dep_case_compile_extended(const char *word, size_t length,
   bool dynamic = shell_source_word_has_dynamic_syntax_in_context(
       word, length, SHELL_SOURCE_WORD_CASE);
   if (!(dynamic ? dep_case_project_arithmetic(word, length, &p)
-                : shell_source_visit_quoted_word(word, length,
-                                                 dep_case_pattern_byte, &p)))
+                : shell_source_visit_quoted_word_policy(
+                      word, length, dep_case_pattern_byte, &p, true)))
     return false;
   *count = 0;
+  bool high = false;
   for (size_t i = 0; i < p.length; ++i) {
     unsigned char c = p.bytes[i];
     shell_scalar_pattern_atom_t a = {.literal = c};
@@ -30600,12 +30601,13 @@ static bool dep_case_compile_extended(const char *word, size_t length,
           ++i;
         while (i < p.length && (p.protected_byte[i] || p.bytes[i] != ']')) {
           unsigned char member = p.bytes[i];
-          if (!p.protected_byte[i] &&
-              ((member == '[' &&
-                (i + 1 == p.length || strchr(":.=", p.bytes[i + 1]))) ||
-               (member == '-' && i != first &&
-                (i + 1 == p.length || p.protected_byte[i + 1] ||
-                 p.bytes[i + 1] != ']'))))
+          if (member >= 128 ||
+              (!p.protected_byte[i] &&
+               ((member == '[' &&
+                 (i + 1 == p.length || strchr(":.=", p.bytes[i + 1]))) ||
+                (member == '-' && i != first &&
+                 (i + 1 == p.length || p.protected_byte[i + 1] ||
+                  p.bytes[i + 1] != ']')))))
             return false;
           ++i;
         }
@@ -30613,14 +30615,33 @@ static bool dep_case_compile_extended(const char *word, size_t length,
           return false;
         a.set = (const char *)p.bytes + first;
         a.set_length = i - first;
-      } else if (!shell_scalar_pattern_literal_byte(c) || c == '(' ||
-                 c == ')') {
+      } else if (c < 128 && (!shell_scalar_pattern_literal_byte(c) ||
+                             c == '(' || c == ')')) {
         /* Quote-aware literal projection has already framed this word.
          * Bare parentheses still cannot start extended glob syntax. */
         return false;
       }
     }
+    high |= !a.kind && c >= 128;
     atoms[(*count)++] = a;
+  }
+  if (high) {
+    /* A high literal run must be complete UTF-8 by itself, not just
+     * after deleting an intervening wildcard. Only stars and positive
+     * ASCII sets can coexist with these byte-mode literal runs. */
+    char run[SHELL_SCALAR_PATTERN_BYTES];
+    size_t n = 0;
+    for (size_t i = 0; i <= *count; ++i) {
+      if (i < *count && !atoms[i].kind) {
+        run[n++] = (char)atoms[i].literal;
+      } else {
+        if (n && !shell_scalar_valid_literal_utf8(run, n))
+          return false;
+        n = 0;
+        if (i < *count && (atoms[i].kind == '?' || atoms[i].negate))
+          return false;
+      }
+    }
   }
   return true;
 }
