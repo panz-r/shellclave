@@ -22999,6 +22999,54 @@ TEST(trim_proofs_reused_across_aliases) {
   pass_count++;
 }
 
+TEST(first_and_global_replacement_proofs) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[200000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char *sources[] = {"case \"${KEEP//z/b}\" in *) :;; esac; case "
+                           "\"${KEEP/z/c}\" in *) :;; esac",
+                           "case \"${KEEP/z/c}\" in *) :;; esac; case "
+                           "\"${KEEP//z/b}\" in *) :;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < 2; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(graph.node_count == 5 && shell_dep_graph_validate(&graph).valid);
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i)
+      if (graph.sair_operations[i].kind == SHELL_SAIR_VALUE_COMPOSITION)
+        ASSERT(graph.sair_operations[i].value == value &&
+               graph.sair_operations[i].value_len == sizeof(value));
+  }
+  /* A successful first search cannot establish a full inventory; a
+   * complete inventory may supply just its first position. */
+  fact.value_len = 512;
+  value[10] = value[400] = 'z';
+  const char *matches[] = {
+      "for x in \"${KEEP//z/b}\" \"${KEEP/z/c}\"; do :; done",
+      "for x in \"${KEEP/z/c}\" \"${KEEP//z/b}\"; do :; done"};
+  for (size_t j = 0; j < 2; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               matches[j], strlen(matches[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(graph.scalar_assignment_count == 2 &&
+           shell_dep_graph_validate(&graph).valid);
+    const shell_dep_scalar_assignment_t *all = &graph.scalar_assignments[j];
+    const shell_dep_scalar_assignment_t *first =
+        &graph.scalar_assignments[1 - j];
+    ASSERT(all->value_len == 512 && all->value[10] == 'b' &&
+           all->value[400] == 'b');
+    ASSERT(first->value_len == 512 && first->value[10] == 'c' &&
+           first->value[400] == 'z');
+  }
+  pass_count++;
+}
+
 TEST(recursive_guard_equal_span_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26697,6 +26745,7 @@ int main(int argc, char **argv) {
   RUN(repeated_exact_transform_work);
 
   RUN(trim_proofs_reused_across_aliases);
+  RUN(first_and_global_replacement_proofs);
   RUN(recursive_guard_equal_span_reuse);
   RUN(inert_containing_span_admission);
   RUN(opposite_ascii_anchors_share_overlap);
