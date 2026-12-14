@@ -23190,6 +23190,55 @@ TEST(replacement_inventory_ignores_emission_text) {
   pass_count++;
 }
 
+TEST(ordered_literal_run_match_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[120000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "case \"$KEEP\" in *a*z*) cat p/no;; *) cat p/yes;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  value[sizeof(value) - 1] = 'z';
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/no") >= 0 &&
+         find_file_doc(&graph, "p/yes") < 0);
+  /* Ordered, nonoverlapping runs, including reverse and UTF-8 interiors. */
+  fact.value_len = 512;
+  memset(value, 'x', fact.value_len);
+  value[0] = (char)0xc3;
+  value[1] = (char)0xa9;
+  memcpy(value + 100, "aba", 3);
+  memcpy(value + 200, "aba", 3);
+  memcpy(value + 300, "aba", 3);
+  memcpy(value + 400, "aba", 3);
+  const char *trims[] = {"case \"${KEEP#*aba*aba*}\" in *) :;; esac",
+                         "case \"${KEEP%*aba*aba*}\" in *) :;; esac",
+                         "case \"${KEEP##*aba*aba*}\" in *) :;; esac",
+                         "case \"${KEEP%%*aba*aba*}\" in *) :;; esac"};
+  const size_t lengths[] = {309, 300, 0, 0};
+  for (size_t j = 0; j < 4; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               trims[j], strlen(trims[j]), "/tmp", &limits, &fact, 1, &graph) ==
+           SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    review9_case_value(&graph, value + (j == 0 ? 203 : 0), lengths[j]);
+  }
+  pass_count++;
+}
+
 TEST(entry_name_installation_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26007,6 +26056,7 @@ int main(int argc, char **argv) {
   RUN(recursive_string_guard_no_numeric_scan);
   RUN(overlapping_slice_anchor_proofs);
   RUN(replacement_inventory_ignores_emission_text);
+  RUN(ordered_literal_run_match_work);
   RUN(entry_name_installation_work);
   RUN(recursive_guard_retained_operands);
   RUN(inert_scan_supplies_character_bounds);
