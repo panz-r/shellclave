@@ -5473,8 +5473,8 @@ bool bounded_slice_and_utf8_star_patterns(arena &workspace) {
   const fixture negatives[] = {
       {R"SAIR(case "${x#é*}" in *) :;; esac)SAIR", &malformed, nullptr},
       {R"SAIR(case "${x##é*}" in *) :;; esac)SAIR", &present, nullptr},
-      {R"SAIR(case "${x#é?}" in *) :;; esac)SAIR", &utf8, nullptr},
-      {R"SAIR(case "${x#é[!a]}" in *) :;; esac)SAIR", &utf8, nullptr},
+      {R"SAIR(case "${x#é[é]}" in *) :;; esac)SAIR", &utf8, nullptr},
+      {R"SAIR(case "${x#é[!é]}" in *) :;; esac)SAIR", &utf8, nullptr},
       {R"SAIR(case "$x" in é*a*é) :;; *) :;; esac)SAIR", &malformed, nullptr},
       {R"SAIR(case "$x" in é*a*é) cat p/a;; *) cat p/b;; esac)SAIR", &present,
        nullptr},
@@ -5747,7 +5747,7 @@ bool symbolic_insertions_and_literal_patterns(arena &workspace) {
       {R"SAIR(case "${x/é/a}" in a) :;; *) :;; esac)SAIR", present, 1, nullptr},
       {R"SAIR(case "${x#é}" in *) :;; esac)SAIR", &malformed, 1, nullptr},
       {R"SAIR(case "${x/é/a}" in *) :;; esac)SAIR", &malformed, 1, nullptr},
-      {R"SAIR(case "${x#é?}" in *) :;; esac)SAIR", &utf8, 1, nullptr},
+      {R"SAIR(case "${x#é[é]}" in *) :;; esac)SAIR", &utf8, 1, nullptr},
       {R"SAIR(case "${x/é*/a}" in *) :;; esac)SAIR", &utf8, 1, nullptr},
       {R"SAIR(case "${x#@(a)}" in *) :;; esac)SAIR", &a, 1, nullptr},
       {R"SAIR(case "${x/@(a)/b}" in *) :;; esac)SAIR", &a, 1, nullptr},
@@ -11734,7 +11734,9 @@ bool error_identity_partitions_and_utf8_patterns(arena &workspace) {
       {positives[3].source, &malformed, nullptr},
       {positives[3].source, &present, nullptr},
       {positives[5].source, &malformed, nullptr},
-      {R"SAIR(case "$x" in é[!a]*é) cat p/yes;; *) cat p/no;; esac)SAIR", &utf8,
+      // A negated ASCII set alongside UTF-8 literals is now admitted when
+      // both modes agree. This last set consumes é only in UTF-8 mode.
+      {R"SAIR(case "$x" in éa[!b]) cat p/yes;; *) cat p/no;; esac)SAIR", &utf8,
        nullptr},
       {R"SAIR(case "$x" in é[é]*é) cat p/yes;; *) cat p/no;; esac)SAIR", &utf8,
        nullptr},
