@@ -21694,6 +21694,55 @@ static SHELL_NONNULL(1, 3) bool dep_pattern_bounded_full_match(
   return dep_pattern_full_match_proved(atoms, count, value, length, &b);
 }
 
+/* Every non-star atom must consume one matching character. Before a
+ * costly character-sensitive matcher, prove absence of a mandatory atom
+ * using the byte alphabet. Non-ASCII units cannot match positive ASCII
+ * sets/literals, and always match a negated explicit ASCII set. This is
+ * only a necessary-condition rejection; presence does not prove a match. */
+static SHELL_NONNULL(1, 3) bool dep_pattern_required_atom_absent(
+    const shell_scalar_pattern_atom_t *atoms, size_t count, const char *value,
+    size_t length) {
+  if (length < 4096u)
+    return false;
+  const shell_scalar_pattern_atom_t *a = NULL;
+  for (size_t j = count; j; --j) {
+    const shell_scalar_pattern_atom_t *candidate = &atoms[j - 1u];
+    if (candidate->kind == '[' && candidate->negate) {
+      a = candidate;
+      break;
+    }
+    if (!a && (!candidate->kind || candidate->kind == '['))
+      a = candidate;
+  }
+  if (!a)
+    return false;
+  bool members[128] = {0};
+  if (a->kind == '[') {
+    if (!shell_source_work_charge(128u + a->set_length))
+      return false;
+    for (size_t j = 0; j < a->set_length; ++j)
+      members[(unsigned char)a->set[j]] = true;
+  }
+  for (size_t at = 0; at < length;) {
+    size_t chunk = length - at < 64u ? length - at : 64u;
+    if (!shell_source_work_charge(chunk))
+      return false;
+    if (!a->kind) {
+      if (memchr(value + at, a->literal, chunk))
+        return false;
+      at += chunk;
+    } else {
+      size_t end = at + chunk;
+      for (; at < end; ++at) {
+        unsigned char c = (unsigned char)value[at];
+        if ((c < 128u && members[c]) != a->negate)
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
 /* Find a conservative boundary after at least `needed` characters.
  * A maximal run of non-ASCII bytes contributes at least one. A bounded
  * sample suffices for many values; failure is inconclusive, not absence. */
@@ -22025,6 +22074,13 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
         }
       }
     }
+    if (dep_pattern_required_atom_absent(atoms, count, *value, *length)) {
+      if (full_match)
+        *full_match = false;
+      return true;
+    }
+    if (shell_source_work_exhausted())
+      return false;
     shell_scalar_character_bounds_t bounds;
     if (!dep_for_character_bounds(cache, *value, *length, &bounds))
       return false;
@@ -32751,6 +32807,15 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
         }
         if (shell_source_work_exhausted())
           return SHELL_DEP_ETRUNC;
+        if (!proved && mode == DEP_CASE_MATCH_INVARIANT && sensitive) {
+          if (dep_pattern_required_atom_absent(
+                  atoms, atom_count, selector->value, selector->length)) {
+            full = false;
+            proved = true;
+          }
+          if (shell_source_work_exhausted())
+            return SHELL_DEP_ETRUNC;
+        }
         if (!proved && mode == DEP_CASE_MATCH_INVARIANT && sensitive) {
           if (!dep_case_character_info(selector, info))
             return SHELL_DEP_ETRUNC;
