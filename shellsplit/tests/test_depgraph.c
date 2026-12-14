@@ -23377,6 +23377,38 @@ TEST(case_adjacent_question_containment_work) {
   pass_count++;
 }
 
+TEST(ordered_positive_set_runs_work) {
+  static char bytes[140000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  const char source[] =
+      "case \"$KEEP\" in *[a]*[z]*) cat p/no;; *) cat p/yes;; esac";
+  parse_large_entry_graph(source, bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 5 && find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  bytes[sizeof(bytes) - 1] = 'z';
+  parse_large_entry_graph(source, bytes, sizeof(bytes), &graph);
+  ASSERT(find_file_doc(&graph, "p/no") >= 0 &&
+         find_file_doc(&graph, "p/yes") < 0);
+  bytes[sizeof(bytes) - 1] = 'a';
+  bytes[0] = 'z';
+  parse_large_entry_graph(source, bytes, sizeof(bytes), &graph);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  /* Exercise the long-subject path and nonoverlapping extreme boundaries. */
+  memset(bytes, 'a', 512);
+  bytes[10] = bytes[400] = 'z';
+  parse_large_entry_graph(
+      "for x in \"${KEEP#*[a]*[z]}\" \"${KEEP##*[a]*[z]}\" "
+      "\"${KEEP%[z]*[a]*}\" \"${KEEP%%[z]*[a]*}\"; do :; done",
+      bytes, 512, &graph);
+  const size_t lengths[] = {501, 111, 400, 10};
+  ASSERT(graph.scalar_assignment_count == 4);
+  for (size_t j = 0; j < 4; ++j)
+    ASSERT(graph.scalar_assignments[j].value_len == lengths[j]);
+  pass_count++;
+}
+
 TEST(partial_ascii_anchor_proves_borrowed_span) {
   static char bytes[240000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27530,6 +27562,7 @@ int main(int argc, char **argv) {
   RUN(longest_positive_set_trim_bounded_proof);
   RUN(longest_negated_set_trim_containment);
   RUN(case_adjacent_question_containment_work);
+  RUN(ordered_positive_set_runs_work);
   RUN(partial_ascii_anchor_proves_borrowed_span);
   RUN(shortest_longest_trim_share_nonmatch_proof);
   RUN(locale_candidate_skips_invariant_zero_slice);

@@ -418,6 +418,79 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
    * earliest intermediate occurrences leave the largest possible suffix.
    * If there is no terminal star, longest removal must find the last
    * occurrence of the final run, including overlapping candidates. */
+  /* Star-separated single ASCII literals and positive sets also form
+   * ordered runs. Each consumes exactly one ASCII byte, so search the
+   * next run once rather than update an NFA row for every subject byte.
+   * Contiguous runs of multiple atoms are left to the general matcher. */
+  if (count >= 3u && *length >= 256u) {
+    bool admitted = true, previous_atom = false, has_set = false;
+    for (size_t j = 0; j < count; ++j) {
+      const shell_scalar_pattern_atom_t *a = &atoms[j];
+      if (a->kind == '*') {
+        previous_atom = false;
+        continue;
+      }
+      if (previous_atom || (a->kind && (a->kind != '[' || a->negate)) ||
+          (!a->kind && a->literal >= 128u)) {
+        admitted = false;
+        break;
+      }
+      previous_atom = true;
+      has_set |= a->kind == '[';
+    }
+    if (admitted && has_set) {
+      if (!shell_source_work_charge(count))
+        return false;
+      size_t at = 0;
+      bool found = true;
+      bool terminal = atoms[prefix ? count - 1u : 0].kind == '*';
+      for (size_t j = 0; j < count; ++j) {
+        const shell_scalar_pattern_atom_t *a =
+            &atoms[prefix ? j : count - j - 1u];
+        if (a->kind == '*')
+          continue;
+        bool members[128] = {0};
+        if (!shell_source_work_charge(128u + a->set_length))
+          return false;
+        if (!a->kind)
+          members[a->literal] = true;
+        else
+          for (size_t k = 0; k < a->set_length; ++k)
+            members[(unsigned char)a->set[k]] = true;
+        bool anchored = j == 0,
+             farthest = longest && j + 1u == count && !anchored;
+        size_t scan = farthest ? *length : at;
+        bool hit = false;
+        while (farthest ? scan > at : scan < *length) {
+          if (!shell_source_work_charge(1))
+            return false;
+          size_t i = farthest ? --scan : scan++;
+          unsigned char c =
+              (unsigned char)(*value)[prefix ? i : *length - i - 1u];
+          if (c < 128u && members[c]) {
+            at = i + 1u;
+            hit = true;
+            break;
+          }
+          if (anchored)
+            break;
+        }
+        if (!hit) {
+          found = false;
+          break;
+        }
+      }
+      size_t matched = found ? (longest && terminal ? *length : at) : 0;
+      if (full_match)
+        *full_match = found && matched == *length;
+      if (found) {
+        if (prefix)
+          *value += matched;
+        *length -= matched;
+      }
+      return true;
+    }
+  }
   if (count >= 3u && *length >= 256u) {
     bool literal_runs = true, star = false;
     for (size_t j = 0; j < count; ++j) {
