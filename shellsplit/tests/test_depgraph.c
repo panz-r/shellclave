@@ -23550,6 +23550,23 @@ TEST(trim_nonmatch_free_star_across_modes) {
   pass_count++;
 }
 
+TEST(quoted_trim_cache_isolation) {
+  char bytes[512];
+  memset(bytes, 'a', sizeof(bytes));
+  bytes[10] = 'z';
+  shell_dep_graph_t graph;
+  /* Identical decoded bytes can denote a wildcard search or literal data.
+   * Exercise both cache insertion orders on the same immutable binding. */
+  parse_large_entry_graph("for x in \"${KEEP#*z}\" \"${KEEP#\"*z\"}\" "
+                          "\"${KEEP%\"z*\"}\" \"${KEEP%z*}\"; do :; done",
+                          bytes, sizeof(bytes), &graph);
+  const size_t lengths[] = {501, 512, 512, 10};
+  ASSERT(graph.scalar_assignment_count == 4);
+  for (size_t j = 0; j < 4; ++j)
+    ASSERT(graph.scalar_assignments[j].value_len == lengths[j]);
+  pass_count++;
+}
+
 TEST(trim_replacement_share_literal_absence) {
   static char bytes[200000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27766,6 +27783,7 @@ int main(int argc, char **argv) {
   RUN(character_census_retains_field_admission);
   RUN(locale_full_trim_proof_reuse);
   RUN(trim_nonmatch_free_star_across_modes);
+  RUN(quoted_trim_cache_isolation);
   RUN(trim_replacement_share_literal_absence);
   RUN(ordered_positive_set_runs_work);
   RUN(partial_ascii_anchor_proves_borrowed_span);

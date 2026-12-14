@@ -21033,7 +21033,7 @@ typedef struct {
   const char *name, *operand;
   size_t name_length, name_logical_length, operand_length, offset, limit;
   char op;
-  bool bounded, negative_offset, negative_limit, longest;
+  bool bounded, negative_offset, negative_limit, longest, literal_trim;
   shell_scalar_replacement_t replacement;
 } dep_loop_parameter_t;
 
@@ -21112,7 +21112,10 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
     return shell_scalar_literal_replacement(operand, bytes,
                                             &parameter->replacement);
   if (op == '#' || op == '%') {
-    if (!shell_scalar_trim_pattern(operand, bytes))
+    parameter->literal_trim = shell_scalar_quoted_data(&operand, &bytes);
+    if (parameter->literal_trim
+            ? !shell_scalar_valid_literal_utf8(operand, bytes)
+            : !shell_scalar_trim_pattern(operand, bytes))
       return false;
   } else if (!shell_scalar_selection_data(&operand, &bytes))
     return false;
@@ -22071,7 +22074,7 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
 static SHELL_NONNULL(1) bool dep_for_pattern_trims_entire_value(
     const dep_loop_parameter_t *parameter) {
   if ((parameter->op != '#' && parameter->op != '%') || !parameter->longest ||
-      !parameter->operand_length)
+      !parameter->operand_length || parameter->literal_trim)
     return false;
   bool star = false;
   size_t questions = 0;
@@ -22342,12 +22345,14 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_value_impl(
     }
   } else if (op == '#' || op == '%') {
     size_t n = parameter->operand_length;
-    const char *star = memchr(parameter->operand, '*', n);
+    const char *star =
+        parameter->literal_trim ? NULL : memchr(parameter->operand, '*', n);
     bool general =
-        memchr(parameter->operand, '?', n) ||
-        memchr(parameter->operand, '[', n) ||
-        (star &&
-         memchr(star + 1, '*', n - (size_t)(star - parameter->operand) - 1));
+        !parameter->literal_trim &&
+        (memchr(parameter->operand, '?', n) ||
+         memchr(parameter->operand, '[', n) ||
+         (star &&
+          memchr(star + 1, '*', n - (size_t)(star - parameter->operand) - 1)));
     if (!dep_for_value_is_ascii(parameter->operand, n)) {
       /* Non-ASCII literal runs must match whole characters in a strictly
        * valid subject. Character-sensitive atoms additionally require
@@ -22424,7 +22429,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
   const char *input = *value;
   size_t size = *length;
   bool retain = cache && input && size >= 256u &&
-                (p->op == '#' || p->op == '%') &&
+                (p->op == '#' || p->op == '%') && !p->literal_trim &&
                 p->operand_length <= SHELL_SCALAR_PATTERN_BYTES;
   if (retain) {
     const char *literal = p->operand;
@@ -22512,7 +22517,7 @@ typedef enum {
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
     const dep_loop_parameter_t *p, const char **value, size_t *length,
     char *decimal, dep_word_mode_t mode, dep_scalar_bounds_cache_t *cache) {
-  if (mode == DEP_WORD_INVARIANT || !*value ||
+  if (mode == DEP_WORD_INVARIANT || !*value || p->literal_trim ||
       (p->op == 'S' && p->bounded && !p->limit) ||
       dep_for_pattern_trims_entire_value(p) ||
       (p->op != 'L' && p->op != 'S' && p->op != '#' && p->op != '%') ||
@@ -23021,7 +23026,7 @@ static SHELL_NONNULL(1, 2) bool dep_word_locale_candidate(
      * In particular, do not census a huge independent input just to find
      * whether another fragment needs locale projection. */
     if ((p.op == 'S' && p.bounded && !p.limit) ||
-        (p.op == 'S' && !p.offset && !p.bounded) ||
+        (p.op == 'S' && !p.offset && !p.bounded) || p.literal_trim ||
         dep_for_pattern_trims_entire_value(&p))
       continue;
     if ((p.op == '#' || p.op == '%') &&
@@ -24065,7 +24070,8 @@ static bool dep_partial_identity_transform(const dep_loop_parameter_t *p) {
   if (p->op == '#' || p->op == '%') {
     if (!p->operand_length)
       return true;
-    if (p->longest || !shell_source_work_charge(p->operand_length))
+    if (p->literal_trim || p->longest ||
+        !shell_source_work_charge(p->operand_length))
       return false;
     for (size_t i = 0; i < p->operand_length; ++i)
       if (p->operand[i] != '*')
@@ -24237,6 +24243,12 @@ dep_partial_trim_inverse(const dep_loop_parameter_t *p) {
     return inverse;
   const char *pattern = p->operand;
   size_t length = p->operand_length;
+  if (p->literal_trim) {
+    inverse.mode =
+        p->op == '#' ? SHELL_TEST_INVERSE_PREFIX : SHELL_TEST_INVERSE_SUFFIX;
+    inverse.pattern = (shell_dep_scalar_literal_t){pattern, (uint32_t)length};
+    return inverse;
+  }
   bool high = !dep_for_value_is_ascii(pattern, length);
   /* A shortest anchored trim never needs to consume anything with stars
    * on its free end. A set ends in ], not in its literal star member.

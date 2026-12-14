@@ -591,8 +591,11 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
   if (!shell_scalar_logical_operand(word + p, end - p, storage, &operand,
                                     &bytes))
     return false;
-  if (trim)
+  if (trim) {
+    if (shell_scalar_quoted_data(&operand, &bytes))
+      return shell_scalar_valid_literal_utf8(operand, bytes);
     return shell_scalar_trim_pattern(operand, bytes);
+  }
   if (!colon && op == '/') {
     shell_scalar_replacement_t replacement;
     return shell_scalar_literal_replacement(operand, bytes, &replacement);
