@@ -18,6 +18,7 @@
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
 #include "test_allocator.h"
 #endif
+#include "../src/shell_builtin_internal.h"
 #include "../src/shell_case_pattern_internal.h"
 #include "../src/shell_conditional_internal.h"
 #include "../src/shell_depgraph_internal.h"
@@ -2696,6 +2697,124 @@ static void source_heredoc_resource_boundaries(void) {
     }
   }
 }
+
+/* Cardinality proofs must terminate on interrupted child traversal, and a
+ * work-limited lookahead must not turn a partial classification into proof. */
+static void source_builtin_cardinality_cutoffs(void) {
+  static const char *const words[] = {
+      "abc",          "$(echo x)",   "$((1+2))",    "\"$(echo x)\"",
+      "\"$((1+2))\"", "\"${name}\"", "\"$\\\n@\"",  "\\\n''",
+      "{a,b}",        "\\\nx",       "\"${@:-x}\"", "\"${na\\\nme}\""};
+  static const bool expected[] = {true,  false, false, true, true, true,
+                                  false, true,  true,  true, true, true};
+  for (size_t i = 0; i < sizeof words / sizeof *words; ++i) {
+    size_t length = strlen(words[i]);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, words[i], length);
+      shell_source_work_limit(budget);
+      bool result = shell_builtin_word_guarantees_argument(words[i], length);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(result == (finished && expected[i]));
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+}
+
+static bool source_builtin_projection_byte(unsigned char byte, void *context) {
+  (void)byte;
+  (void)context;
+  CHECK(shell_source_resource_error() == SHELL_OK);
+  return true;
+}
+
+static void source_builtin_projection_dynamic(const char *word, size_t length,
+                                              bool quoted, void *context) {
+  (void)word;
+  (void)length;
+  (void)quoted;
+  (void)context;
+  CHECK(shell_source_resource_error() == SHELL_OK);
+}
+
+static void source_builtin_projection_process(void *context) {
+  (void)context;
+  CHECK(shell_source_resource_error() == SHELL_OK);
+}
+
+static void source_builtin_projection_cutoffs(void) {
+  static const char *const words[] = {
+      "$'a'",     "<( )",          "$\\\n*",    "\"${name}\"",
+      "$'x\\n'",  "\"$\\\nname\"", "abc",       "\"$(echo x)\"",
+      "$\\\nfoo", "${\\\nfoo}",    "${foo\\\n}"};
+  for (size_t i = 0; i < sizeof words / sizeof *words; ++i) {
+    size_t length = strlen(words[i]);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, words[i], length);
+      shell_source_work_limit(budget);
+      bool result = shell_builtin_visit_word_impl(
+          words[i], length, source_builtin_projection_byte,
+          source_builtin_projection_dynamic, NULL, true,
+          source_builtin_projection_process);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(!result || finished);
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+  static const char *const parameters[] = {"$\\\n*", "${foo\\\n}"};
+  for (size_t i = 0; i < sizeof parameters / sizeof *parameters; ++i) {
+    size_t length = strlen(parameters[i]);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, parameters[i], length);
+      shell_source_work_limit(budget);
+      bool scalar = shell_builtin_parameter_is_scalar(parameters[i], length);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(scalar == finished);
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+}
+
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+static void source_builtin_cardinality_allocation_progress(void) {
+  static const char *const words[] = {"$(echo x)", "$((1+2))", "\"$(echo x)\"",
+                                      "\"$((1+2))\""};
+  for (size_t i = 0; i < sizeof words / sizeof *words; ++i) {
+    size_t length = strlen(words[i]);
+    for (unsigned sustained = 0; sustained < 2; ++sustained) {
+      if (sustained)
+        shellsplit_test_alloc_fail_from(1);
+      else
+        shellsplit_test_alloc_fail_at(1);
+      shell_source_operation_begin(words[i], length);
+      CHECK(!shell_builtin_word_guarantees_argument(words[i], length));
+      CHECK(shell_source_resource_error() == SHELL_ENOMEM);
+      CHECK(shellsplit_test_alloc_count() == 1);
+      shell_source_operation_end();
+      shellsplit_test_alloc_reset();
+      shell_source_operation_begin(words[i], length);
+      CHECK(shell_builtin_word_guarantees_argument(words[i], length) ==
+            (i >= 2));
+      CHECK(shell_source_resource_error() == SHELL_OK);
+      shell_source_operation_end();
+    }
+  }
+}
+#endif
 
 /* An exhausted scan cannot qualify a complete delimiter, a closing line, or
  * an inventory. Sweep cutoffs instead of depending on work-accounting costs. */
@@ -9912,12 +10031,15 @@ static int run_source(int argc, char **argv) {
   source_arithmetic_depth_status();
   source_heredoc_resource_boundaries();
   source_heredoc_recognition_cutoffs();
+  source_builtin_cardinality_cutoffs();
+  source_builtin_projection_cutoffs();
   source_semantic_resource_cutoffs();
   source_word_resource_boundaries();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
   source_tokenizer_resource_faults();
   source_lexical_resource_faults();
   source_heredoc_ansi_allocation_progress();
+  source_builtin_cardinality_allocation_progress();
   source_sustained_public_faults();
   source_arithmetic_projection_allocation_failures();
   source_arithmetic_resolver_allocation_failures();

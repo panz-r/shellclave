@@ -20,7 +20,7 @@ typedef void (*shell_builtin_word_process_fn)(void *context);
  * scalar cardinality without resolving its value or copying its identifier.
  * Complex operators and list selectors remain unknown; length selectors are
  * scalar even for @. Logical continuations do not change that proof. */
-static inline SHELL_NONNULL(1) bool shell_builtin_parameter_is_scalar(
+static inline SHELL_NONNULL(1) bool shell_builtin_parameter_is_scalar_body(
     const char *word, size_t length) {
   size_t position = shell_source_skip_escaped_line_endings(word, length, 1);
   size_t end = length;
@@ -55,6 +55,14 @@ static inline SHELL_NONNULL(1) bool shell_builtin_parameter_is_scalar(
     position = shell_source_skip_escaped_line_endings(word, end, position + 1);
   }
   return true;
+}
+
+/* A scalar proof requires completed logical-continuation inspection. */
+static inline SHELL_NONNULL(1) bool shell_builtin_parameter_is_scalar(
+    const char *word, size_t length) {
+  return shell_source_resource_error() == SHELL_OK &&
+         shell_builtin_parameter_is_scalar_body(word, length) &&
+         shell_source_resource_error() == SHELL_OK;
 }
 
 static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_decimal_index(
@@ -486,17 +494,33 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
   return shell_scalar_literal_selection_operand(word + p, end - p);
 }
 
+typedef struct {
+  shell_source_byte_visitor_t literal;
+  void *context;
+} shell_builtin_word_sink_t;
+
+/* ANSI-C decoding can discover exhaustion between decoded bytes. Forward
+ * only the inspected prefix, just as the ordinary word visitor does. */
+static inline SHELL_NONNULL(2) bool shell_builtin_word_ansi_byte(
+    unsigned char byte, void *context) {
+  shell_builtin_word_sink_t *sink = context;
+  return shell_source_resource_error() == SHELL_OK &&
+         sink->literal(byte, sink->context);
+}
+
 static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
     const char *word, size_t length, shell_source_byte_visitor_t literal,
     shell_builtin_word_dynamic_fn dynamic, void *context, bool allow_unquoted,
     shell_builtin_word_process_fn process, bool test_transforms) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   char quote = 0;
   bool start = true;
   shell_source_brace_scan_t braces = {0};
   shell_source_glob_scan_t glob = {0};
   for (size_t position = 0; position < length;) {
     SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted())
+    if (shell_source_resource_error() != SHELL_OK)
       return false;
     unsigned char byte = (unsigned char)word[position];
     size_t empty_after;
@@ -524,8 +548,9 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
     if (!quote && byte == '$' &&
         shell_source_logical_next_is(word, length, position, '\'', NULL)) {
       shell_source_brace_scan_literal(&braces);
-      if (!shell_source_decode_ansi_c_word(word, length, &position, literal,
-                                           context))
+      shell_builtin_word_sink_t sink = {literal, context};
+      if (!shell_source_decode_ansi_c_word(word, length, &position,
+                                           shell_builtin_word_ansi_byte, &sink))
         return false;
       start = false;
       continue;
@@ -571,6 +596,8 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
                                                    after - position))))
           return false;
       }
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
       dynamic(word + position, after - position, quote == '"', context);
       position = after;
       start = false;
@@ -583,6 +610,8 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
                                                  &open)) {
         if (!process ||
             !shell_source_find_balanced_parentheses(word, length, open, &after))
+          return false;
+        if (shell_source_resource_error() != SHELL_OK)
           return false;
         process(context);
         shell_source_brace_scan_literal(&braces);
@@ -600,11 +629,13 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
         return false;
     } else
       shell_source_glob_scan_step(&glob, byte, true);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     literal(byte, context);
     start = false;
     position++;
   }
-  return quote == 0;
+  return quote == 0 && shell_source_resource_error() == SHELL_OK;
 }
 
 static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_impl(
