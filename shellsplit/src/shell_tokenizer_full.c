@@ -8441,11 +8441,13 @@ shell_tokenize_status_t shell_tokenize_commands(const char *input,
                                                 size_t *command_count) {
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
 
-  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, input,
-                                          input_length)) {
+  shell_error_t begin =
+      SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, input, input_length);
+  if (begin != SHELL_OK) {
     *commands = NULL;
     *command_count = 0;
-    return SHELL_TOKENIZE_ENOMEM;
+    return begin == SHELL_ENOMEM ? SHELL_TOKENIZE_ENOMEM
+                                 : SHELL_TOKENIZE_EOVERFLOW;
   }
   shell_tokenize_status_t status =
       shell_tokenize_commands_impl(input, input_length, commands, command_count,
@@ -8469,11 +8471,15 @@ shell_tokenize_status_t shell_tokenize_supported_commands(
     bool *closed_group) {
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
 
-  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, input,
-                                          input_length)) {
+  shell_error_t begin =
+      SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, input, input_length);
+  if (begin != SHELL_OK) {
+    if (closed_group)
+      *closed_group = false;
     *commands = NULL;
     *command_count = 0;
-    return SHELL_TOKENIZE_ENOMEM;
+    return begin == SHELL_ENOMEM ? SHELL_TOKENIZE_ENOMEM
+                                 : SHELL_TOKENIZE_EOVERFLOW;
   }
   bool semantic_rejected;
   shell_tokenize_status_t status = shell_tokenize_commands_impl(

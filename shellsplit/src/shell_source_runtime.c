@@ -121,9 +121,9 @@ static SHELL_NONNULL(1) void source_operation_begin(const char *input,
                                                     size_t length,
                                                     unsigned char *storage,
                                                     size_t storage_size);
-static SHELL_NONNULL(1) bool source_operation_begin_owned(
-    const char *input, size_t length, unsigned char *storage,
-    size_t storage_size);
+static SHELL_NONNULL(1) shell_error_t
+    source_operation_begin_owned(const char *input, size_t length,
+                                 unsigned char *storage, size_t storage_size);
 
 bool shell_source_operation_active(void) { return source_operation.depth != 0; }
 
@@ -188,12 +188,13 @@ void shell_source_operation_prechecked(void) {
 }
 
 bool shell_source_operation_begin_owned(const char *input, size_t length) {
-  return source_operation_begin_owned(input, length, NULL, 0);
+  return source_operation_begin_owned(input, length, NULL, 0) == SHELL_OK;
 }
 
-bool shell_source_operation_begin_owned_with(const char *input, size_t length,
-                                             max_align_t *storage,
-                                             size_t storage_words) {
+shell_error_t shell_source_operation_begin_owned_with(const char *input,
+                                                      size_t length,
+                                                      max_align_t *storage,
+                                                      size_t storage_words) {
   return source_operation_begin_owned(
       input, length, (unsigned char *)storage,
       storage_words > 1 ? storage_words * sizeof(*storage) : 0);
@@ -201,12 +202,17 @@ bool shell_source_operation_begin_owned_with(const char *input, size_t length,
 
 /* The sizing scan and the workspace reservation above the private scratch
  * belong to the outermost operation. storage is NULL without frame storage. */
-static SHELL_NONNULL(1) bool source_operation_begin_owned(
-    const char *input, size_t length, unsigned char *storage,
-    size_t storage_size) {
+static SHELL_NONNULL(1) shell_error_t
+    source_operation_begin_owned(const char *input, size_t length,
+                                 unsigned char *storage, size_t storage_size) {
   source_operation_begin(input, length, storage, storage_size);
+  shell_error_t resource = shell_source_resource_error();
+  if (resource != SHELL_OK) {
+    shell_source_operation_end();
+    return resource;
+  }
   if (source_operation.depth != 1)
-    return true;
+    return SHELL_OK;
   /* One conservative sizing scan, not another syntax pass. Conditional words
    * need the source-sized value allowance alongside persistent bracket facts.
    * Flat documents otherwise retain their two-byte delimiter bound. Spilling
@@ -216,6 +222,8 @@ static SHELL_NONNULL(1) bool source_operation_begin_owned(
   size_t brackets = 0;
   for (size_t i = 0; i < length; i++) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      goto work_exhausted;
     brackets += input[i] == '[';
     conditional |= input[i] == '[' &&
                    shell_source_logical_next_is(input, length, i, '[', NULL);
@@ -224,10 +232,12 @@ static SHELL_NONNULL(1) bool source_operation_begin_owned(
     grouped |= shell_source_heredoc_fragment_open(input, length, i) ||
                shell_source_process_substitution_open(input, length, i, NULL);
   }
+  if (shell_source_work_exhausted())
+    goto work_exhausted;
   source_operation.arrays.count = brackets;
   bool array_storage = brackets > SHELL_SOURCE_INLINE_ARRAYS;
   if (!document && !array_storage && !conditional)
-    return true;
+    return SHELL_OK;
   size_t size = 0;
   bool source_sized = conditional || (document && grouped);
   bool sized = true;
@@ -251,18 +261,23 @@ static SHELL_NONNULL(1) bool source_operation_begin_owned(
   }
   if (!sized) {
     shell_source_operation_end();
-    return false;
+    return SHELL_ENOMEM;
   }
   /* A document, a conditional or array storage each size the workspace above
    * the private scratch, so the owned allocation is always needed. */
   source_operation.owned_workspace = malloc(size);
   if (!source_operation.owned_workspace) {
     shell_source_operation_end();
-    return false;
+    return SHELL_ENOMEM;
   }
   source_operation.workspace = source_operation.owned_workspace;
   source_operation.workspace_size = size;
-  return true;
+  return SHELL_OK;
+work_exhausted:
+  /* The sizing census has not completed. Never allocate using it, and
+   * leave an enclosing composite work scope active with its failure intact. */
+  shell_source_operation_end();
+  return SHELL_ETRUNC;
 }
 
 void shell_source_operation_end(void) {
@@ -461,6 +476,15 @@ bool shell_source_scratch_exhausted(void) {
 
 bool shell_source_allocation_failed(void) {
   return source_operation.depth && source_operation.allocation_failed;
+}
+
+shell_error_t shell_source_resource_error(void) {
+  if (shell_source_allocation_failed())
+    return SHELL_ENOMEM;
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+      shell_source_structural_exhausted())
+    return SHELL_ETRUNC;
+  return SHELL_OK;
 }
 
 shell_source_stack_mark_t shell_source_stack_mark(void) {

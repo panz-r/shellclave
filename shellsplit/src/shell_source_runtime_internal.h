@@ -185,15 +185,17 @@ void shell_source_operation_end(void);
 /* Allocating adapters reserve one operation-owned arena, reused by internal
  * views and released by operation_end. Persistent bracket facts and temporary
  * conditional value analysis have simultaneous capacity. False means allocation
- * failure and leaves no active operation. Allocation-free boundaries never
- * call this. */
+ * or bounded resource failure; the attempted operation has been unwound.
+ * Allocation-free boundaries never call this. */
 bool shell_source_operation_begin_owned(const char *input, size_t length)
     SHELL_NONNULL(1);
-/* As shell_source_operation_begin_with, for the allocating adapter. False
- * means allocation failure and leaves no active operation, as above. */
-bool shell_source_operation_begin_owned_with(const char *input, size_t length,
-                                             max_align_t *storage,
-                                             size_t storage_words)
+/* Typed allocating entry: SHELL_OK begins an operation; ENOMEM reports a
+ * failed reservation and ETRUNC reports shared resource exhaustion. On failure
+ * the attempted operation is unwound, preserving any enclosing scope. */
+shell_error_t shell_source_operation_begin_owned_with(const char *input,
+                                                      size_t length,
+                                                      max_align_t *storage,
+                                                      size_t storage_words)
     SHELL_NONNULL(1, 3);
 /* Internal consumers explicitly share this operation. Application callbacks
  * suspend it instead: their public calls are independent validation domains,
@@ -246,6 +248,10 @@ bool shell_source_scratch_exhausted(void);
 /* Temporary traversal storage is internal. Operations can distinguish its
  * allocation failure from workspace and structural-capacity limits. */
 bool shell_source_allocation_failed(void);
+/* Classify the current operation's resource status at result boundaries.
+ * Allocation failure takes precedence over bounded exhaustion. A successful
+ * status does not establish a grammar judgment or validate caller storage. */
+shell_error_t shell_source_resource_error(void);
 /* Traversal frames share inline storage and heap spill blocks. The caller
  * supplies positive size and power-of-two alignment at most
  * _Alignof(max_align_t). Push returns aligned storage. Rewind to a mark from

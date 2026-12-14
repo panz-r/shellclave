@@ -4,6 +4,15 @@
 #include "shell_ascii.h"
 #include "shell_processor.h"
 
+/* Map the shared source-operation resource result (OK, ENOMEM, ETRUNC)
+ * to the processor/word-decoder result domain. */
+static inline shell_process_status_t
+shell_process_resource_status(shell_error_t resource) {
+  return resource == SHELL_ENOMEM   ? SHELL_PROCESS_ENOMEM
+         : resource == SHELL_ETRUNC ? SHELL_PROCESS_EOUTPUT_LIMIT
+                                    : SHELL_PROCESS_OK;
+}
+
 /* ASCII scalar identifiers and static conditional-word spellings. */
 static inline SHELL_NONNULL(1) bool shell_word_scalar_name(const char *name,
                                                            size_t length) {
