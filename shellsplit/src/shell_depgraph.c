@@ -21028,6 +21028,8 @@ typedef struct {
   const char *replacement, *pattern;
   size_t replacement_length, pattern_length, first_match, count;
   shell_scalar_replace_mode_t mode;
+  bool wildcard;
+  size_t removed;
 } dep_loop_replacement_plan_t;
 
 typedef struct {
@@ -21043,6 +21045,7 @@ typedef struct {
    * A bounded match inventory is also usable by allocation-free validation. */
   dep_loop_replacement_plan_t replacements[DEP_LOOP_WORD_FRAGMENT_LIMIT];
   size_t match_offsets[DEP_LOOP_WORD_MATCH_LIMIT];
+  size_t match_lengths[DEP_LOOP_WORD_MATCH_LIMIT];
   size_t match_count, count, payload;
   bool case_word;
 } dep_loop_composition_t;
@@ -21163,8 +21166,8 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
   }
   if (op == '/') {
     shell_scalar_replacement_t *r = &parameter->replacement;
-    if (!shell_scalar_literal_replacement(operand, bytes, r, decoded,
-                                          replacement_bytes))
+    if (!shell_scalar_parse_replacement(operand, bytes, r, decoded,
+                                        replacement_bytes))
       return false;
     if (r->pattern == decoded) {
       char *retained =
@@ -22262,6 +22265,67 @@ static SHELL_NONNULL(1, 3, 4) bool dep_case_literal_run(
   return true;
 }
 
+/* A nonnullable pattern matches the longest span at the first viable
+ * start. Anchored suffix matching traverses the same automaton backwards.
+ * For valid non-ASCII input, replay the complete match inventory in UTF-8
+ * mode and require identical byte spans; merely comparing match counts
+ * would be insufficient. No zero-width iteration is admitted here. */
+static SHELL_NONNULL(1, 2, 4, 7) shell_dep_error_t
+    dep_for_wildcard_matches(const shell_scalar_replacement_t *r,
+                             const char *value, size_t length,
+                             dep_loop_composition_t *plan, bool utf8,
+                             bool compare, size_t *removed) {
+  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  size_t count =
+      shell_scalar_pattern_atoms(r->pattern, r->pattern_length, atoms);
+  dep_loop_replacement_plan_t *fragment = &plan->replacements[plan->count];
+  size_t cursor = 0, matched = 0;
+  bool suffix = r->mode == SHELL_SCALAR_REPLACE_SUFFIX;
+  bool anchored = suffix || r->mode == SHELL_SCALAR_REPLACE_PREFIX;
+  for (;;) {
+    const char *rest = value + cursor;
+    size_t remaining = length - cursor, before = remaining;
+    if (!shell_scalar_pattern_match(atoms, count, !suffix, true, utf8, &rest,
+                                    &remaining, NULL))
+      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                           : SHELL_DEP_EPARSE;
+    size_t width = before - remaining;
+    if (width) {
+      size_t at = suffix ? length - width : cursor;
+      if (compare) {
+        if (matched == fragment->count ||
+            plan->match_offsets[fragment->first_match + matched] != at ||
+            plan->match_lengths[fragment->first_match + matched] != width)
+          return SHELL_DEP_EPARSE;
+      } else {
+        if (plan->match_count == DEP_LOOP_WORD_MATCH_LIMIT)
+          return SHELL_DEP_EUNMODELED;
+        plan->match_offsets[plan->match_count] = at;
+        plan->match_lengths[plan->match_count++] = width;
+        ++fragment->count;
+        *removed += width;
+      }
+      ++matched;
+      if (r->mode != SHELL_SCALAR_REPLACE_ALL)
+        break;
+      cursor += width;
+    } else {
+      if (anchored || cursor == length)
+        break;
+      size_t step =
+          utf8 ? shell_scalar_utf8_width(value + cursor, length - cursor) : 1u;
+      if (!step || !shell_source_work_charge(step))
+        return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                             : SHELL_DEP_EPARSE;
+      cursor += step;
+    }
+    if (cursor == length)
+      break;
+  }
+  return compare && matched != fragment->count ? SHELL_DEP_EPARSE
+                                               : SHELL_DEP_OK;
+}
+
 /* Charge search transitions, retain disjoint matches in ascending order,
  * and bound total match storage per composed word. Measure before any
  * output allocation; emitted replacements are never rescanned as patterns. */
@@ -22274,7 +22338,7 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
    * pattern must be strictly valid UTF-8 (admission), as must its exact
    * input: a literal byte match then also matches whole characters.
    * Replacement bytes are data; the caller checks emitted field bytes. */
-  if (!dep_for_value_is_ascii(r->pattern, r->pattern_length)) {
+  if (!r->wildcard && !dep_for_value_is_ascii(r->pattern, r->pattern_length)) {
     shell_scalar_character_bounds_t bounds;
     if (!shell_scalar_character_bounds(value, length, &bounds) ||
         !bounds.utf8_valid)
@@ -22296,7 +22360,7 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
   /* Search positions depend on the input bytes and search mode, not the
    * variable's name, lexical occurrence, or replacement text. The cache
    * owns the bounded pattern spelling; only stable scalar spans are keys. */
-  bool retain = r->pattern_length && cache && length >= 256u &&
+  bool retain = !r->wildcard && r->pattern_length && cache && length >= 256u &&
                 (r->mode == SHELL_SCALAR_REPLACE_FIRST ||
                  r->mode == SHELL_SCALAR_REPLACE_ALL);
   bool reused = false;
@@ -22331,10 +22395,28 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
     if (shell_source_work_exhausted())
       return SHELL_DEP_ETRUNC;
   }
-  if (!reused && (r->pattern_length || anchored) &&
-      r->pattern_length <= length &&
-      !(retain && dep_literal_absence_proved(cache, value, length, r->pattern,
-                                             r->pattern_length))) {
+  size_t removed = 0;
+  if (r->wildcard) {
+    shell_scalar_character_bounds_t bounds;
+    if (!shell_scalar_character_bounds(value, length, &bounds) ||
+        !bounds.utf8_valid)
+      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                           : SHELL_DEP_EPARSE;
+    shell_dep_error_t status = dep_for_wildcard_matches(r, value, length, plan,
+                                                        false, false, &removed);
+    if (status != SHELL_DEP_OK)
+      return status;
+    if (bounds.lower != length) {
+      status = dep_for_wildcard_matches(r, value, length, plan, true, true,
+                                        &removed);
+      if (status != SHELL_DEP_OK)
+        return status;
+    }
+  } else if (!reused && (r->pattern_length || anchored) &&
+             r->pattern_length <= length &&
+             !(retain &&
+               dep_literal_absence_proved(cache, value, length, r->pattern,
+                                          r->pattern_length))) {
     if (r->mode == SHELL_SCALAR_REPLACE_PREFIX ||
         r->mode == SHELL_SCALAR_REPLACE_SUFFIX) {
       size_t at = r->mode == SHELL_SCALAR_REPLACE_PREFIX
@@ -22371,7 +22453,14 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
       }
     }
   }
-  size_t retained = length - fragment->count * r->pattern_length;
+  if (!r->wildcard) {
+    removed = fragment->count * r->pattern_length;
+    for (size_t j = 0; j < fragment->count; ++j)
+      plan->match_lengths[fragment->first_match + j] = r->pattern_length;
+  }
+  fragment->wildcard = r->wildcard;
+  fragment->removed = removed;
+  size_t retained = length - removed;
   if (fragment->count &&
       r->replacement_length > (SIZE_MAX - retained) / fragment->count)
     return SHELL_DEP_ETRUNC;
@@ -23065,7 +23154,7 @@ static SHELL_NONNULL(1, 2) bool dep_for_replacement_field_is_inert(
     size_t at = plan->match_offsets[r->first_match + j];
     if (!dep_for_field_bytes_are_inert(value + consumed, at - consumed))
       return false;
-    consumed = at + r->pattern_length;
+    consumed = at + plan->match_lengths[r->first_match + j];
   }
   return dep_for_field_bytes_are_inert(value + consumed, length - consumed);
 }
@@ -23141,7 +23230,21 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
           temporary |= variable == &variables->refined[i];
         if (variable->kind == SHELL_DEP_SCALAR_EXACT && !temporary)
           slot = (uint8_t)(variable - variables->values);
-        if (selection.op == 'R') {
+        if (selection.op == 'R' && selection.replacement.all_stars) {
+          shell_dep_scalar_fact_kind_t kind = dep_fact_category(variable->kind);
+          if ((kind == SHELL_DEP_SCALAR_EXACT && !selected) ||
+              (kind != SHELL_DEP_SCALAR_EXACT &&
+               kind != SHELL_DEP_SCALAR_PRESENT &&
+               kind != SHELL_DEP_SCALAR_NONEMPTY))
+            return SHELL_DEP_EPARSE;
+          selected = selection.replacement.replacement;
+          selected_length = selection.replacement.replacement_length;
+          /* This operand can borrow a temporary validator source copy. */
+          if (!case_word && !quote && default_ifs) {
+            inert_known = true;
+            inert = dep_for_field_bytes_are_inert(selected, selected_length);
+          }
+        } else if (selection.op == 'R') {
           if (variable->kind != SHELL_DEP_SCALAR_EXACT || !selected)
             return SHELL_DEP_EPARSE;
           /* Match positions depend on the input, pattern and search mode,
@@ -23153,6 +23256,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
             dep_loop_replacement_plan_t r = plan->replacements[j];
             if (!r.pattern_length || plan->identities[j] != identity ||
                 r.mode != selection.replacement.mode ||
+                r.wildcard != selection.replacement.wildcard ||
                 r.pattern_length != selection.replacement.pattern_length ||
                 !shell_test_span_equal(r.pattern, selection.replacement.pattern,
                                        r.pattern_length))
@@ -23164,11 +23268,14 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
             memcpy(plan->match_offsets + plan->match_count,
                    plan->match_offsets + r.first_match,
                    r.count * sizeof(plan->match_offsets[0]));
+            memcpy(plan->match_lengths + plan->match_count,
+                   plan->match_lengths + r.first_match,
+                   r.count * sizeof(plan->match_lengths[0]));
             r.first_match = plan->match_count;
             plan->match_count += r.count;
             r.replacement = selection.replacement.replacement;
             r.replacement_length = selection.replacement.replacement_length;
-            size_t retained = selected_length - r.count * r.pattern_length;
+            size_t retained = selected_length - r.removed;
             if (r.count &&
                 r.replacement_length > (SIZE_MAX - retained) / r.count)
               return SHELL_DEP_ETRUNC;
@@ -23372,7 +23479,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_for_emit_composed_field(
       size_t at = plan->match_offsets[r->first_match + j];
       emit(plan->values[i] + consumed, at - consumed, context);
       emit(r->replacement, r->replacement_length, context);
-      consumed = at + r->pattern_length;
+      consumed = at + plan->match_lengths[r->first_match + j];
     }
     emit(plan->values[i] + consumed, plan->lengths[i] - consumed, context);
     cursor = fragment->after;
@@ -24474,6 +24581,8 @@ static bool dep_partial_identity_transform(const dep_loop_parameter_t *p) {
   }
   if (p->op == 'R') {
     const shell_scalar_replacement_t *r = &p->replacement;
+    if (r->wildcard)
+      return false;
     if (!r->pattern_length && (r->mode == SHELL_SCALAR_REPLACE_FIRST ||
                                r->mode == SHELL_SCALAR_REPLACE_ALL))
       return true;
@@ -24785,6 +24894,8 @@ static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
   }
   if (p->op != 'R' || p->replacement.replacement_length ||
       !p->replacement.pattern_length)
+    return false;
+  if (p->replacement.wildcard)
     return false;
   out->literal = (shell_dep_scalar_literal_t){
       p->replacement.pattern, (uint32_t)p->replacement.pattern_length};
@@ -25411,8 +25522,8 @@ static bool dep_partial_trim_excluded(const dep_loop_parameter_t *p,
 }
 
 /* Only bounded, total transforms have a finite inverse in this slice.
- * The parser already excludes wildcard replacement patterns and expanded
- * replacement bytes. Fixed-width trims are anchored deletion. */
+ * Wildcard replacement inverses are excluded. Fixed-width trims are anchored
+ * deletion. */
 static shell_test_literal_inverse_t
 dep_partial_literal_inverse(const dep_loop_parameter_t *p) {
   shell_test_literal_inverse_t inverse = {0};
@@ -25428,6 +25539,8 @@ dep_partial_literal_inverse(const dep_loop_parameter_t *p) {
     }
   } else if (p->op == 'R') {
     const shell_scalar_replacement_t *r = &p->replacement;
+    if (r->wildcard)
+      return inverse;
     /* The literal grammar has already validated UTF-8 patterns. The
      * inverse retains necessary candidates for malformed subjects rather
      * than filtering them through a byte-only replay. */
@@ -25573,12 +25686,14 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
                    ? SHELL_TEST_SCALAR_NONEMPTY
                    : 0;
     } else if (parameter.op == 'R' && present) {
-      /* One deleting match can erase a nonempty value only if the entire
-       * value equals the pattern. Global deletion can erase repetitions. */
       const shell_scalar_replacement_t *r = &parameter.replacement;
-      if (!r->pattern_length && r->replacement_length &&
-          (r->mode == SHELL_SCALAR_REPLACE_PREFIX ||
-           r->mode == SHELL_SCALAR_REPLACE_SUFFIX)) {
+      if (r->all_stars)
+        return SHELL_DEP_SCALAR_EXACT;
+      if (r->wildcard) {
+        surely = r->replacement_length ? SHELL_TEST_SCALAR_NONEMPTY : 0;
+      } else if (!r->pattern_length && r->replacement_length &&
+                 (r->mode == SHELL_SCALAR_REPLACE_PREFIX ||
+                  r->mode == SHELL_SCALAR_REPLACE_SUFFIX)) {
         /* The insertion happens even on an empty present value. */
         surely = maybe = states;
       } else {

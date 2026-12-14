@@ -1663,14 +1663,14 @@ typedef struct {
  * Literal replacement admits first, all, prefix and suffix
  * matches against a known value using ASCII literal patterns or strictly
  * valid UTF-8 literal patterns on strictly valid exact UTF-8 input.
- * The nonempty pattern
- * has at most 64 bytes. Replacement text may be empty. A composed word can
+ * Nonempty literal patterns have at most 64 bytes. Bounded wildcard
+ * patterns follow the rules below. Replacement text may be empty. A word can
  * replace up to 64 disjoint matches. Literal operands may include selected
  * punctuation, spaces, tabs, linefeeds, carriage returns, vertical tabs
  * and formfeeds. Replacement text may also contain literal glob characters
  * and high bytes. A literal & is admitted in patterns and protected
- * replacement fragments. Active wildcards and unprotected replacement ampersands
- * remain excluded. Unquoted replacement requires all retained and
+ * replacement fragments. Unprotected replacement ampersands remain
+ * excluded. Unquoted replacement requires all retained and
  * emitted bytes to be inert, not the bytes removed by the replacement.
  * Substring indices are pure, checked constant arithmetic with magnitude at
  * most UINT32_MAX; parenthesized constant ternaries are admitted. A colon
@@ -1808,13 +1808,20 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * operand fragments may also use bounded nonempty ANSI-C quotes with
  * locale-invariant bytes. NUL, internal quote-marker bytes, locale-dependent
  * escapes and physical continuations inside those fragments are excluded.
- * Mixed replacement patterns must be wholly literal. Mixed ASCII trim
- * patterns may contain protected literal fragments, active stars/questions
- * and complete admitted unquoted bracket sets. Protected glob initiators
- * project to singleton sets; the proof template is bounded to 65 bytes.
- * Quotes/escapes within active bracket sets and locale-dependent ranges
- * remain unsupported. Quoted empty replacement patterns follow the existing
- * empty-pattern rules.
+ * Mixed ASCII trim and replacement patterns may contain protected literal
+ * fragments, active stars/questions and complete admitted unquoted bracket
+ * sets. Protected glob initiators project to singleton sets; the proof
+ * template is bounded to 65 bytes. Quotes/escapes within active bracket sets,
+ * locale-dependent ranges and empty quote fragments in mixed wildcard
+ * replacement patterns remain unsupported. Quoted empty literal replacement
+ * patterns follow the existing empty-pattern rules. Wildcard replacement
+ * selects the longest match at the first viable position (or the longest
+ * anchored match). Global nonnullable matches are disjoint and inserted
+ * bytes are not rescanned. An all-star pattern replaces a present scalar
+ * once, even when empty or known only to be present. Other exact wildcard
+ * matches require ASCII or strictly
+ * valid UTF-8 input and identical match byte spans in C/POSIX and UTF-8.
+ * The existing 64-match per-word limit and source-work budget apply.
  * An unprotected anchor exposed by leading empty quotes, a continuation
  * inside a single-quoted operand, and context-dependent single quotes in
  * selection operands remain unsupported. Mixed selection operands also

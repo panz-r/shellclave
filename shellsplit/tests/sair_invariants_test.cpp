@@ -1718,7 +1718,7 @@ bool transformed_entry_guards(arena &workspace) {
        {"for x in a; do cat \"${x#[a-z]}\"; done",
         "for x in a; do cat \"${x#[[:alpha:]]}\"; done",
         "for x in a; do cat \"${x/a/&}\"; done",
-        "for x in a; do cat \"${x/*/z}\"; done",
+        "for x in a; do cat \"${x/[a-z]/z}\"; done",
         "for x in a; do cat \"${x/a/$x}\"; done",
         "for x in a; do if test -v \"${x:-MODE}\"; then :; fi; done",
         "if test -n \"${MODE:-$(echo a)}\"; then :; fi",
@@ -4190,7 +4190,7 @@ bool scalar_transform_and_transfer_extensions(arena &workspace) {
       {"case \"${x::y=1}\" in *) cat p/no;; esac", &abc, nullptr},
       {"case \"${x#[a-z]}\" in *) cat p/no;; esac", &abc, nullptr},
       {"case \"${x#[[:alpha:]]}\" in *) cat p/no;; esac", &abc, nullptr},
-      {"case \"${x/a*/x}\" in *) cat p/no;; esac", &abc, nullptr},
+      {"case \"${x/a*[a-z]/x}\" in *) cat p/no;; esac", &abc, nullptr},
       {"case \"${x/a/&}\" in *) cat p/no;; esac", &abc, nullptr},
       {"for y in ${x/a/a b}; do cat \"$y\"; done", &a, nullptr},
       {"for y in ${x/ /_}; do cat \"$y\"; done", &more_spaces, nullptr},
@@ -4748,7 +4748,7 @@ bool inert_fields_and_skipped_case_patterns(arena &workspace) {
       {"for y in ${x/a/a?}; do :; done", &path, nullptr},
       {"for y in ${x/a/a[b]}; do :; done", &path, nullptr},
       {"case \"${x/a/&}\" in *) :;; esac", &a, nullptr},
-      {"case \"${x/a*/x}\" in *) :;; esac", &a, nullptr},
+      {"case \"${x/a*[a-z]/x}\" in *) :;; esac", &a, nullptr},
       {"case \"${x#[[:alpha:]]}\" in *) :;; esac", &bracket, nullptr},
       {"case \"${x#[[.a.]]}\" in *) :;; esac", &bracket, nullptr},
       {"case \"${x#[[=a=]]}\" in *) :;; esac", &bracket, nullptr},
@@ -5258,8 +5258,8 @@ bool empty_patterns_and_constant_case_patterns(arena &workspace) {
       {"case \"${x/%/p}\" in *) :;; esac", &absent, nullptr},
       {"if test -n \"${x/#/}\"; then :; else cat p/no; fi", &present, nullptr},
       {"for y in ${x///p}; do :; done", &empty, nullptr},
-      {"for y in p/${x///a*}; do :; done", &a, nullptr},
-      {"case \"${x///*}\" in *) :;; esac", &slash, nullptr},
+      {"for y in p/${x///a*[a-z]}; do :; done", &a, nullptr},
+      {"case \"${x///[a-z]}\" in *) :;; esac", &slash, nullptr},
       {"if test \"${x///z}\" = \"$x\"; then cat p/a; else cat p/b; fi",
        &present, nullptr},
       {"for y in ${x/#/p/*}; do :; done", &a, nullptr},
@@ -5748,7 +5748,7 @@ bool symbolic_insertions_and_literal_patterns(arena &workspace) {
       {R"SAIR(case "${x#é}" in *) :;; esac)SAIR", &malformed, 1, nullptr},
       {R"SAIR(case "${x/é/a}" in *) :;; esac)SAIR", &malformed, 1, nullptr},
       {R"SAIR(case "${x#é[é]}" in *) :;; esac)SAIR", &utf8, 1, nullptr},
-      {R"SAIR(case "${x/é*/a}" in *) :;; esac)SAIR", &utf8, 1, nullptr},
+      {R"SAIR(case "${x/é*[a-z]/a}" in *) :;; esac)SAIR", &utf8, 1, nullptr},
       {R"SAIR(case "${x#@(a)}" in *) :;; esac)SAIR", &a, 1, nullptr},
       {R"SAIR(case "${x/@(a)/b}" in *) :;; esac)SAIR", &a, 1, nullptr},
       {R"SAIR(case "$x" in $'a'$((y+1))) :;; *) :;; esac)SAIR", &a2, 1,
@@ -14508,7 +14508,7 @@ bool mixed_literal_operands(arena &workspace) {
       {R"SAIR(if test -n "${x#'*'}${x%'?'}"; then cat p/yes; else cat p/no; fi)SAIR",
        nullptr, &present},
       {R"SAIR(case "${x#p"*"*[a-z]}" in *) cat p/no;; esac)SAIR", "p*a"},
-      {R"SAIR(case "${x/p"*"*/b}" in *) cat p/no;; esac)SAIR", "p*a"},
+      {R"SAIR(case "${x/p"*"*[a-z]/b}" in *) cat p/no;; esac)SAIR", "p*a"},
       {R"SAIR(case "${x/a/p"&"&}" in *) cat p/no;; esac)SAIR", "a"},
       {R"SAIR(case "${x:-p"$y"q}" in *) cat p/no;; esac)SAIR", ""},
       {R"SAIR(case "${x:-'a b'}" in *) cat p/no;; esac)SAIR", ""},
@@ -14790,7 +14790,7 @@ bool escaped_literal_operands(arena &workspace) {
       {R"SAIR(case "${x:+\*}" in *) cat p/no;; esac)SAIR", "a"},
       {R"SAIR(case "${x:+"\}"}" in *) cat p/no;; esac)SAIR", "a"},
       {R"SAIR(case "${x#\**[a-z]}" in *) cat p/no;; esac)SAIR", "*a"},
-      {R"SAIR(case "${x/\**/b}" in *) cat p/no;; esac)SAIR", "*a"},
+      {R"SAIR(case "${x/\**[a-z]/b}" in *) cat p/no;; esac)SAIR", "*a"},
       {R"SAIR(case "${x/a/\\&}" in *) cat p/no;; esac)SAIR", "a"},
       {R"SAIR(case "${x/a/'`'}" in *) cat p/no;; esac)SAIR", "a"},
       {R"SAIR(for t in ${x/a/\ }; do cat "$t"; done)SAIR", "a"},
@@ -15088,7 +15088,7 @@ bool ansi_and_mixed_trim_operands(arena &workspace) {
       {R"SAIR(case "${x#"p"[a-z]}" in *) cat p/no;; esac)SAIR", "pa"},
       {R"SAIR(case "${x#"p"["a"b]}" in *) cat p/no;; esac)SAIR", "pa"},
       {R"SAIR(case "${x#"p"@(a)}" in *) cat p/no;; esac)SAIR", "pa"},
-      {R"SAIR(case "${x/\**/b}" in *) cat p/no;; esac)SAIR", "*a"},
+      {R"SAIR(case "${x/\**[a-z]/b}" in *) cat p/no;; esac)SAIR", "*a"},
       {R"SAIR(for t in ${x:-$'a b'}; do cat "$t"; done)SAIR", ""},
       {R"SAIR(for t in ${x:-$'\x2a'}; do cat "$t"; done)SAIR", ""},
       {R"SAIR(case "${x/a/$'\x5c'&}" in *) cat p/no;; esac)SAIR", "a"},
@@ -15219,11 +15219,199 @@ bool ansi_and_mixed_trim_operands(arena &workspace) {
   return true;
 }
 
+bool bounded_wildcard_replacements(arena &workspace) {
+  shell_dep_limits_t limits;
+  shell_dep_graph_t graph{};
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *fact) {
+    graph = {};
+    if (!workspace.limits(source.size() + 512, limits))
+      return SHELL_DEP_EWORKSPACE;
+    return shell_dep_graph_parse_abstract_entry_ir(
+        source.data(), source.size(), "/workspace", &limits, fact, fact ? 1 : 0,
+        &graph, nullptr);
+  };
+  auto exact = [](const char *v) {
+    return shell_dep_entry_scalar_t{
+        "x", v, 1, v ? (uint32_t)strlen(v) : 0, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  };
+  auto paths_are = [&](const shell_dep_graph_t &g,
+                       const std::string &expected) {
+    std::vector<std::string> paths;
+    return predicate_paths(g, paths) &&
+           paths == std::vector<std::string>{"/workspace/" + expected};
+  };
+  const shell_dep_entry_scalar_t present = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  const shell_dep_entry_scalar_t nonempty = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const shell_dep_entry_scalar_t nullish = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}};
+  const shell_dep_entry_scalar_t excludes_pattern = {
+      "x", "a*", 1, 2, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  shell_dep_entry_scalar_t excludes = {
+      "x", "a", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 1, {{"b", 1}}};
+  struct fixture {
+    std::string source;
+    const char *value;
+    const shell_dep_entry_scalar_t *abstract = nullptr;
+    const char *path = "p/yes";
+  };
+  const fixture positives[] = {
+      {R"SAIR(case "${x/a*b/z}${x/a*b/y}" in zcyc) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "abbc"},
+      {R"SAIR(case "${x/"a*b"/z}${x/a*b/y}" in abbcyc) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "abbc"},
+      {R"SAIR(case "${x/a*b/z}${x/"a*b"/y}" in zcabbc) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "abbc"},
+      {R"SAIR(case "${x/a*b/z}" in bzx) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "baabbx"},
+      {R"SAIR(case "${x/a*b/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "abxab"},
+      {R"SAIR(case "${x/a*b/z}" in ac) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "ac"},
+      {R"SAIR(case "${x//a?/z}" in zza) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "abaca"},
+      {R"SAIR(case "${x//[ab]/ab}" in abab) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "ab"},
+      {R"SAIR(case "${x//[ab]/}" in c) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "abca"},
+      {R"SAIR(case "${x/#a*/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "abc"},
+      {R"SAIR(case "${x/#a*/z}" in ba) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "ba"},
+      {R"SAIR(case "${x/%a*/z}" in cz) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "caaba"},
+      {R"SAIR(case "${x/%*b/z}" in aabc) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "aabc"},
+      {R"SAIR(case "${x//[!a]/z}" in azz) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "abc"},
+      {R"SAIR(case "${x/\**/b}" in b) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "*a"},
+      {R"SAIR(case "${x/p"*"*/b}" in b) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "p*a"},
+      {R"SAIR(case "${x/"p"[ab]/z}" in za) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "pba"},
+      {R"SAIR(case "${x/$'\x2a'*/b}" in b) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "*a"},
+      {R"SAIR(case "${x/é*/b}" in ab) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "aéé"},
+      {R"SAIR(case "${x/é?é/b}" in b) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "éaé"},
+      {R"SAIR(case "${x//[ab]/z}" in ézé) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "éaé"},
+      {R"SAIR(case "${x/*/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR", ""},
+      {R"SAIR(case "${x//**/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, &present},
+      {R"SAIR(case "${x/#*/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, &present},
+      {R"SAIR(case "${x/%*/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, &nonempty},
+      {R"SAIR(if test -z "${x/*/}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
+      {R"SAIR(if test -n "${x//[ab]/z}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &nonempty},
+      {R"SAIR(for t in ${x//[ ]/}; do cat "$t"; done)SAIR", "p/a b", nullptr,
+       "p/ab"},
+      {R"SAIR(for t in "${x/#p*/p/a b}"; do cat "$t"; done)SAIR", "prefix",
+       nullptr, "p/a b"},
+      {R"SAIR(for t in ${x/*/p/release}; do cat "$t"; done)SAIR", nullptr,
+       &present, "p/release"},
+  };
+  for (const auto &f : positives) {
+    auto fact = exact(f.value);
+    if (parse(f.source, f.value ? &fact : f.abstract) != SHELL_DEP_OK ||
+        !graph.sair_source || !shell_dep_graph_validate(&graph).valid ||
+        !paths_are(graph, f.path))
+      return fail("round 24 wildcard replacement", f.source);
+  }
+  const fixture negatives[] = {
+      {R"SAIR(case "${x/*/z}" in *) cat p/no;; esac)SAIR", nullptr},
+      {R"SAIR(case "${x/*/z}" in *) cat p/no;; esac)SAIR", nullptr, &nullish},
+      {R"SAIR(case "${x//?/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR", "é"},
+      {R"SAIR(case "${x/a*/z}" in *) cat p/no;; esac)SAIR", "\xff"},
+      {R"SAIR(case "${x/[a-z]/z}" in *) cat p/no;; esac)SAIR", "a"},
+      {R"SAIR(case "${x/@(a)/z}" in *) cat p/no;; esac)SAIR", "a"},
+      {R"SAIR(case "${x/""a*/z}" in *) cat p/no;; esac)SAIR", "a"},
+      {R"SAIR(case "${x/a*/&}" in *) cat p/no;; esac)SAIR", "a"},
+      {R"SAIR(if test -n "${x/a*/}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &excludes_pattern},
+      {R"SAIR(if test -n "${x//[ab]/}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &excludes},
+      {R"SAIR(if test -n "${x//[ab]/z}"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
+      {R"SAIR(if test "${x/[ab]/"[ab]"}" = "$x"; then cat p/yes; else cat p/no; fi)SAIR",
+       nullptr, &present},
+      {R"SAIR(for t in ${x/a*/p/*}; do cat "$t"; done)SAIR", "abc"},
+      {R"SAIR(for t in ${x/a*/p/a b}; do cat "$t"; done)SAIR", "abc"},
+      {R"SAIR(for t in ${x/a*/}; do cat "$t"; done)SAIR", "abc"},
+  };
+  for (const auto &f : negatives) {
+    auto fact = exact(f.value);
+    if (parse(f.source, f.value ? &fact : f.abstract) == SHELL_DEP_OK ||
+        graph.node_count || graph.edge_count || graph.sair_source ||
+        graph.sair_operations)
+      return fail("round 24 unsupported wildcard publication", f.source);
+  }
+  // Variable-width matches share the existing per-word inventory limit.
+  for (size_t count : {64u, 65u}) {
+    std::string value(count, 'a');
+    auto fact = exact(value.c_str());
+    std::string source =
+        R"SAIR(for t in "p/${x//[ab]/b}"; do cat "$t"; done)SAIR";
+    auto status = parse(source, &fact);
+    if ((count == 64 &&
+         (status != SHELL_DEP_OK || !shell_dep_graph_validate(&graph).valid ||
+          !paths_are(graph, "p/" + std::string(count, 'b')))) ||
+        (count == 65 &&
+         (status == SHELL_DEP_OK || graph.node_count || graph.sair_source)))
+      return fail("round 24 match inventory capacity", source);
+  }
+  const struct {
+    const char *source, *value, *needle;
+    size_t offset;
+    char byte;
+  } mutations[] = {
+      {R"SAIR(case "${x/a*b/z}" in bzx) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "baabbx", "a*b", 2, 'c'},
+      {R"SAIR(case "${x//[ab]/z}" in zzc) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "abc", "[ab]", 2, 'c'},
+      {R"SAIR(case "${x/#a*/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "abc", "a*", 0, 'b'},
+      {R"SAIR(case "${x/\**/b}" in b) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "*a", "\\**", 1, '?'},
+      {R"SAIR(case "${x/é?é/b}" in b) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "éaé", "?", 0, 'b'},
+  };
+  for (const auto &m : mutations) {
+    std::string source = m.source;
+    auto fact = exact(m.value);
+    if (parse(source, &fact) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("round 24 mutation setup", source);
+    source[source.find(m.needle) + m.offset] = m.byte;
+    if (shell_dep_graph_validate(&graph).valid)
+      return fail("round 24 stale wildcard proof", source);
+  }
+  // The graph validator must reject a false abstract nonemptiness proof.
+  std::string abstract_source =
+      R"SAIR(if test -n "${x//[ab]/z}"; then cat p/yes; else cat p/no; fi)SAIR";
+  if (parse(abstract_source, &nonempty) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("round 24 abstract mutation setup", abstract_source);
+  graph.entry_scalars = &present;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("round 24 weakened presence", abstract_source);
+
+  return true;
+}
+
 } // namespace
 
 int main() {
   sair_test::arena workspace;
-  if (!ansi_and_mixed_trim_operands(workspace) ||
+  if (!bounded_wildcard_replacements(workspace) ||
+      !ansi_and_mixed_trim_operands(workspace) ||
       !escaped_literal_operands(workspace) ||
       !mixed_literal_operands(workspace) ||
       !literal_operand_projections(workspace) || !reached_retest_partitions() ||
