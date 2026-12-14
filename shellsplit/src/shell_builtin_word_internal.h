@@ -395,7 +395,7 @@ static inline SHELL_NONNULL(1,
   for (size_t i = 1; i + 1 < *length; ++i) {
     unsigned char c = (unsigned char)(*text)[i];
     if (!(shell_ascii_alnum(c) || c >= 0x80 ||
-          (c && strchr("_-./:+,%@^=!*?[]#;&|<>() \t\n\r\v\f~'", c))))
+          (c && strchr("_-./:+,%@^=!*?[]{}#;&|<>() \t\n\r\v\f~'", c))))
       return false;
   }
   ++*text;
@@ -628,7 +628,7 @@ static inline SHELL_NONNULL(1, 2, 4) bool shell_scalar_mixed_data(
        * Double quotes still exclude every unescaped expansion introducer. */
       if (!(shell_ascii_alnum(c) || c >= 0x80 ||
             (quote == '\'' && (c == '$' || c == '\\')) ||
-            (c && strchr("_-./:+,%@^=!*?[]#;&|<>() \t\n\r\v\f~'\"", c))))
+            (c && strchr("_-./:+,%@^=!*?[]{}#;&|<>() \t\n\r\v\f~'\"", c))))
         return false;
     } else if (!shell_scalar_operand_unprotected(raw, i, kind)) {
       return false;

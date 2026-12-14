@@ -1622,7 +1622,8 @@ typedef struct {
  * remain outside the literal operand grammar. Bounded operands may contain
  * proved total constant arithmetic expansions; their decimal results are
  * data, with no scalar reads or mutations. Combinations with bracket or tilde
- * bytes are excluded from this projection. Error operators ? and :?
+ * bytes are excluded from this projection. Explicitly quoted braces are
+ * literal operand bytes, not brace expansion. Error operators ? and :?
  * are admitted in compositions only when their error branch is impossible.
  * Non-ASCII lengths and slices are exact only when their character counts
  * or byte boundaries are proved invariant across C/POSIX and UTF-8 locales.
