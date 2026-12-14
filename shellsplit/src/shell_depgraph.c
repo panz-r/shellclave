@@ -24921,6 +24921,34 @@ static SHELL_NONNULL(1, 3) void dep_partial_append_affix(
   }
 }
 
+/* Append an abstract contribution after a totality proof. Insertion at
+ * an empty anchored pattern preserves the underlying input between a
+ * known literal edge and the rest of the word. Keep the two disjoint
+ * anchors and count the input only when its category excludes empty. */
+static SHELL_NONNULL(1, 2) void dep_partial_append_unknown(
+    shell_test_category_affix_t *a, bool *middle, const dep_loop_parameter_t *p,
+    const shell_test_abstract_constraint_t *c, bool nonempty) {
+  bool insertion = p && c && p->op == 'R' && !p->replacement.pattern_length &&
+                   p->replacement.replacement_length &&
+                   (p->replacement.mode == SHELL_SCALAR_REPLACE_PREFIX ||
+                    p->replacement.mode == SHELL_SCALAR_REPLACE_SUFFIX);
+  if (insertion && p->replacement.mode == SHELL_SCALAR_REPLACE_PREFIX)
+    dep_partial_append_affix(a, *middle, p->replacement.replacement,
+                             p->replacement.replacement_length);
+  a->middle_nonempty |= a->suffix_length != 0;
+  a->suffix_length = 0;
+  *middle = true;
+  if (insertion)
+    nonempty = c->scalar_states == SHELL_TEST_SCALAR_NONEMPTY;
+  if (nonempty) {
+    a->middle_nonempty = true;
+    dep_partial_add_min_bytes(a, 1);
+  }
+  if (insertion && p->replacement.mode == SHELL_SCALAR_REPLACE_SUFFIX)
+    dep_partial_append_affix(a, *middle, p->replacement.replacement,
+                             p->replacement.replacement_length);
+}
+
 /* The caller has already proved totality of this composed word using the
  * base abstraction. Refine its input categories, then reuse the existing
  * exact fragment planner to obtain additional literal anchors. Failure to
@@ -24963,23 +24991,26 @@ static SHELL_NONNULL(1, 2, 3, 5) void dep_partial_category_affixes(
     } else {
       /* Do not borrow plan-local decimal buffers or category bindings. A
        * long exact contribution can safely be treated as an unknown middle. */
-      a.middle_nonempty |= a.suffix_length != 0;
-      a.suffix_length = 0;
-      middle = true;
       if (status == SHELL_DEP_OK) {
+        dep_partial_append_unknown(&a, &middle, NULL, NULL, false);
         a.middle_nonempty |= plan.payload != 0;
         dep_partial_add_min_bytes(&a, plan.payload);
       } else {
         dep_loop_parameter_t parameter;
         shell_test_abstract_constraint_t partial = {0};
-        if (dep_partial_parse_fragment(word, &fragment, &view, &parameter) &&
-            dep_partial_parameter(
-                parameter, &view,
-                (shell_dep_scalar_literal_t){token.start, token.len},
-                &partial) == SHELL_DEP_SCALAR_NONEMPTY) {
-          a.middle_nonempty = true;
-          dep_partial_add_min_bytes(&a, 1);
-        }
+        bool parsed =
+            dep_partial_parse_fragment(word, &fragment, &view, &parameter);
+        shell_dep_scalar_fact_kind_t kind =
+            parsed ? dep_partial_parameter(
+                         parameter, &view,
+                         (shell_dep_scalar_literal_t){token.start, token.len},
+                         &partial)
+                   : SHELL_DEP_SCALAR_EXACT;
+        bool total = kind == SHELL_DEP_SCALAR_PRESENT ||
+                     kind == SHELL_DEP_SCALAR_NONEMPTY;
+        dep_partial_append_unknown(&a, &middle, total ? &parameter : NULL,
+                                   total ? &partial : NULL,
+                                   kind == SHELL_DEP_SCALAR_NONEMPTY);
       }
     }
     cursor = fragment.after;
@@ -25136,10 +25167,8 @@ static SHELL_NONNULL(1, 2, 4) bool dep_partial_locale_affixes(
                                   dep_for_copy_composed_field_bytes, &write);
       dep_partial_append_affix(&a, middle, bytes, plan.payload);
     } else {
-      a.middle_nonempty |= a.suffix_length != 0;
-      a.suffix_length = 0;
-      middle = true;
       if (status == SHELL_DEP_OK) {
+        dep_partial_append_unknown(&a, &middle, NULL, NULL, false);
         a.middle_nonempty |= plan.payload != 0;
         dep_partial_add_min_bytes(&a, plan.payload);
       } else {
@@ -25155,10 +25184,8 @@ static SHELL_NONNULL(1, 2, 4) bool dep_partial_locale_affixes(
             kind != SHELL_DEP_SCALAR_NONEMPTY)
           return false;
         abstract = true;
-        if (kind == SHELL_DEP_SCALAR_NONEMPTY) {
-          a.middle_nonempty = true;
-          dep_partial_add_min_bytes(&a, 1);
-        }
+        dep_partial_append_unknown(&a, &middle, &parameter, &partial,
+                                   kind == SHELL_DEP_SCALAR_NONEMPTY);
       }
     }
     cursor = fragment.after;
@@ -25402,7 +25429,8 @@ dep_partial_operand(const dep_token_t *word,
                                           : SHELL_DEP_SCALAR_PRESENT;
     }
   }
-  if (kind != SHELL_DEP_SCALAR_EXACT && constraint->stable_word.value_len &&
+  if (kind != SHELL_DEP_SCALAR_EXACT &&
+      (constraint->stable_word.value_len || constraint->transform == 'R') &&
       projection->domain && !shell_test_category_complete(projection)) {
     dep_category_axes_t axes = {.count = projection->axis_count};
     for (unsigned i = 0; i < axes.count; ++i) {
