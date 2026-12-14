@@ -16609,12 +16609,50 @@ static bool shared_token_traits(void) {
   return true;
 }
 
+/* Failed variable probes must not consume their dollar or continuations.
+ */
+static bool variable_scans(void) {
+  static const struct {
+    const char *word;
+    shell_token_type_t type;
+    bool quoted, escaped;
+  } cases[] = {
+      {"$", SHELL_TOKEN_COMMAND, false, false},
+      {"$\\\n.", SHELL_TOKEN_COMMAND, false, true},
+      {"$\\\n-", SHELL_TOKEN_SPECIAL_VAR, false, true},
+      {"$\\\nfoo", SHELL_TOKEN_VARIABLE, false, true},
+      {"${x:-'q'}", SHELL_TOKEN_VARIABLE, true, false},
+      {"${x:-a\\ b}", SHELL_TOKEN_VARIABLE, false, true},
+      {"${x:-", SHELL_TOKEN_COMMAND, false, false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    char source[128];
+    size_t length =
+        (size_t)snprintf(source, sizeof(source), "echo %s", cases[i].word);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, length, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.position == 0 && token.length == 4);
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.position == 5 && token.start == source + 5 &&
+          token.length == strlen(cases[i].word) &&
+          token.type == cases[i].type && token.is_quoted == cases[i].quoted &&
+          token.is_escaped == cases[i].escaped);
+    CHECK(!shell_tokenizer_next(&state, &token));
+    CHECK(token.type == SHELL_TOKEN_END && token.start == NULL &&
+          token.length == 0 && state.position == length);
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
       {"shared token traits", shared_token_traits},
+      {"variable scans", variable_scans},
       {"nested arithmetic frame limit", nested_arithmetic_frame_limit},
       {"allocating parser work cutoffs", allocating_parser_work_cutoffs},
       {"queued child keeps depth-first work budget",

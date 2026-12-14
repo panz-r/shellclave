@@ -925,96 +925,77 @@ static unsigned conditional_word_metadata(const char *input,
   return flags;
 }
 
-static bool parse_variable(shell_tokenizer_state_t *state, shell_token_t *token,
-                           bool public_diagnostics) {
-  if (state->position >= state->length)
-    return false;
-
+/* Probe with a local cursor. A failed recognition leaves the lexer at the
+ * original dollar so the ordinary-word path can consume it. */
+static SHELL_NONNULL(1, 2) bool parse_variable(shell_tokenizer_state_t *state,
+                                               shell_token_t *token,
+                                               bool public_diagnostics) {
   size_t start = state->position;
-  bool is_quoted = state->in_quotes;
-
-  if (state->input[state->position] != '$') {
+  if (start >= state->length || state->input[start] != '$')
     return false;
-  }
-  state->position++;
-  state->position = shell_source_skip_escaped_line_endings(
-      state->input, state->length, state->position);
-  size_t parameter_start = state->position;
-  bool escaped = parameter_start != start + 1;
 
-  if (state->position < state->length && state->input[state->position] == '{') {
+  const char *input = state->input;
+  size_t length = state->length;
+  size_t position =
+      shell_source_skip_escaped_line_endings(input, length, start + 1);
+  size_t parameter_start = position;
+  bool is_quoted = state->in_quotes;
+  bool escaped = parameter_start != start + 1;
+  shell_token_type_t type =
+      is_quoted ? SHELL_TOKEN_VARIABLE_QUOTED : SHELL_TOKEN_VARIABLE;
+
+  if (position < length && input[position] == '{') {
     size_t after = 0;
     /* The public lexical iterator may recover a closed frame that semantic
      * admission rejects. Only an unframed prefix owns the remaining source. */
     shell_source_parameter_frame_t frame =
-        shell_source_frame_parameter_expansion(state->input, state->length,
-                                               start, &after);
+        shell_source_frame_parameter_expansion(input, length, start, &after);
     if (frame == SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE ||
         (!public_diagnostics &&
          frame == SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED))
       return false;
-    state->position = after;
-    token->type =
-        is_quoted ? SHELL_TOKEN_VARIABLE_QUOTED : SHELL_TOKEN_VARIABLE;
-    token->start = state->input + start;
-    token->length = state->position - start;
-    token->position = start;
-    token->is_quoted =
-        is_quoted ||
-        parameter_operand_has_quote(state->input, start, after, is_quoted, 0);
-    token->is_escaped = escaped || expansion_has_escape(state->input, start,
-                                                        after, is_quoted, 0);
-    return true;
-  }
-
-  if (state->position < state->length) {
-    char next = state->input[state->position];
-    // Handle: $0-$9, $#, $?, $$, $!, $@, $*, $-
-    if (shell_ascii_digit((unsigned char)next) || next == '#' || next == '?' ||
-        next == '$' || next == '!' || next == '@' || next == '*' ||
-        next == '-') {
-      state->position++;
-      token->type =
-          is_quoted ? SHELL_TOKEN_VARIABLE_QUOTED : SHELL_TOKEN_SPECIAL_VAR;
-      token->start = state->input + start;
-      token->length = state->position - start;
-      token->position = start;
-      token->is_quoted = is_quoted;
-      token->is_escaped = escaped;
-      return true;
+    position = after;
+    is_quoted = is_quoted ||
+                parameter_operand_has_quote(input, start, after, is_quoted, 0);
+    escaped = escaped ||
+              expansion_has_escape(input, start, after, state->in_quotes, 0);
+  } else if (position < length &&
+             (shell_ascii_digit((unsigned char)input[position]) ||
+              (input[position] != '\0' &&
+               strchr("#?$!@*-", input[position])))) {
+    /* Special parameters: $0-$9, $#, $?, $$, $!, $@, $*, $-. */
+    position++;
+    if (!is_quoted)
+      type = SHELL_TOKEN_SPECIAL_VAR;
+  } else {
+    while (position < length) {
+      size_t continued =
+          shell_source_skip_escaped_line_endings(input, length, position);
+      if (continued != position) {
+        escaped = true;
+        position = continued;
+        continue;
+      }
+      char c = input[position];
+      if (!shell_ascii_alnum((unsigned char)c) && c != '_')
+        break;
+      SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted())
+        break;
+      position++;
     }
+    if (position == parameter_start)
+      return false;
   }
 
-  while (state->position < state->length) {
-    size_t continued = shell_source_skip_escaped_line_endings(
-        state->input, state->length, state->position);
-    if (continued != state->position) {
-      escaped = true;
-      state->position = continued;
-      continue;
-    }
-    char c = state->input[state->position];
-    if (!shell_ascii_alnum((unsigned char)c) && c != '_') {
-      break;
-    }
-    SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted())
-      break;
-    state->position++;
-  }
-
-  if (state->position > parameter_start) {
-    token->type =
-        is_quoted ? SHELL_TOKEN_VARIABLE_QUOTED : SHELL_TOKEN_VARIABLE;
-    token->start = state->input + start;
-    token->length = state->position - start;
-    token->position = start;
-    token->is_quoted = is_quoted;
-    token->is_escaped = escaped;
-    return true;
-  }
-
-  return false;
+  *token = (shell_token_t){.type = type,
+                           .start = input + start,
+                           .length = position - start,
+                           .position = start,
+                           .is_quoted = is_quoted,
+                           .is_escaped = escaped};
+  state->position = position;
+  return true;
 }
 
 bool shell_tokenizer_token_has_variable(const shell_token_t *token) {
@@ -1559,7 +1540,6 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       if (parse_variable(state, token, public_diagnostics)) {
         return shell_token_return_current_group_context(state, token);
       }
-      state->position = start_pos;
       goto ordinary_word;
     }
     size_t arithmetic_open = 0;
@@ -1599,7 +1579,6 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       if (parse_variable(state, token, public_diagnostics)) {
         return shell_token_return_current_group_context(state, token);
       }
-      state->position = start_pos;
     }
   }
 
