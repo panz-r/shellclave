@@ -22488,6 +22488,38 @@ TEST(single_star_trim_search_work) {
   pass_count++;
 }
 
+TEST(case_pattern_and_arm_index_reuse) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_graph_t graph;
+  const char repeated[] = "for x in a b c d; do case \"$x\" in "
+                          "[ab]) cat p/yes;; *) cat p/no;; esac; done";
+  const char nested[] =
+      "for x in a b c d; do case \"$x\" in "
+      "*) cat p/yes;; never) for a in a; do for b in b; do "
+      "for c in c; do for d in d; do case \"$a\" in *) :;; esac; "
+      "done; done; done; done;; esac; done";
+  const char *sources[] = {repeated, nested};
+  for (size_t i = 0; i < 2; ++i) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[i], strlen(sources[i]), "/tmp", &limits, NULL, 0,
+               &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CASE_ARM_VISIT) ==
+           8);
+    ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CASE_ARM_INDEX) ==
+           (i ? 10 : 4));
+#endif
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(find_file_doc(&graph, "p/yes") >= 0);
+    ASSERT((find_file_doc(&graph, "p/no") >= 0) == !i);
+  }
+  pass_count++;
+}
+
 TEST(literal_list_and_composition_classification_reuse) {
   shell_dep_graph_t graph;
   const char repeated[] =
@@ -23888,6 +23920,7 @@ int main(int argc, char **argv) {
   RUN(fixed_width_trim_work);
   RUN(literal_replacement_search_work);
   RUN(single_star_trim_search_work);
+  RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);
   RUN(subgraph_snapshot_copy_work);
