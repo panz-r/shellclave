@@ -11879,11 +11879,292 @@ bool error_identity_partitions_and_utf8_patterns(arena &workspace) {
   return true;
 }
 
+bool utf8_abstract_nullness_and_skipped_patterns(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph{};
+  auto exact = [](const char *value) {
+    return shell_dep_entry_scalar_t{"x",
+                                    value,
+                                    1,
+                                    value ? static_cast<uint32_t>(strlen(value))
+                                          : 0,
+                                    SHELL_DEP_SCALAR_EXACT,
+                                    0,
+                                    {}};
+  };
+  const shell_dep_entry_scalar_t present = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  const shell_dep_entry_scalar_t nonempty = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const shell_dep_entry_scalar_t excluded = {
+      "x", "é", 1, 2, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  const auto absent = exact(nullptr), empty = exact("");
+  const auto e = exact("é"), ee = exact("éé"), a = exact("a");
+  const auto malformed = exact("\xff"), mixed = exact("é\xff"),
+             aa = exact("aa");
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *fact) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, fact, fact ? 1 : 0,
+        &graph);
+  };
+  auto path = [](const shell_dep_graph_t &g, const char *expected) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths == std::vector<std::string>{std::string("/workspace/p/") +
+                                             expected};
+  };
+  struct fixture {
+    const char *source;
+    const shell_dep_entry_scalar_t *fact;
+    const char *expected;
+  };
+  const fixture positives[] = {
+      // A literal UTF-8 trim can erase a nonempty value only if the
+      // entire input is that literal. Exact malformed matching is not needed.
+      {R"SAIR(if test -n "${x#é}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &excluded, "yes"},
+      {R"SAIR(if test -n "${x%%é}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &excluded, "yes"},
+      {R"SAIR(case "${x#é}" in *) cat p/yes;; esac)SAIR", &present, "yes"},
+      {R"SAIR(if test -n "${x#é}${x%å}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &nonempty, "yes"},
+      // Replacement preserves nonemptiness unless it can delete the input.
+      {R"SAIR(if test -n "${x//é/b}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &nonempty, "yes"},
+      {R"SAIR(if test "${x//é/é}" = "$x"; then cat p/yes; else cat p/no; fi)SAIR",
+       &present, "yes"},
+      {R"SAIR(if test -n "${x/é/}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &excluded, "yes"},
+      {R"SAIR(if test -n "${x//é/}${x//å/}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &nonempty, "yes"},
+      // Only ASCII-insensitive patterns use the byte-affix machine.
+      {R"SAIR(case "é${x-}" in a*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, "no"},
+      {R"SAIR(case "${x-}é" in *a) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, "no"},
+      {R"SAIR(case "éa${x-}" in *[ab]*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, "yes"},
+      {R"SAIR(case "é${x:0:1}" in *aa*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       &present, "no"},
+      {R"SAIR(case "é${x:0:2}" in *aaa*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       &present, "no"},
+      {R"SAIR(case "é${x-}" in a*|b*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, "no"},
+      {R"SAIR(case "${x-}aé" in *a*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, "yes"},
+      // In each of these the skipped word has no runtime value or read.
+      {R"SAIR(case ${x-} in *|~) cat p/yes;; esac)SAIR", nullptr, "yes"},
+      {R"SAIR(case ${x-} in *) ;& ~/${y:?required}) cat p/yes;; esac)SAIR",
+       nullptr, "yes"},
+      {R"SAIR(case ${x-} in *|$'\u00e9'"${y:?required}") cat p/yes;; esac)SAIR",
+       nullptr, "yes"},
+      {R"SAIR(case ${x-} in *|"$((1/0))") cat p/yes;; esac)SAIR", nullptr,
+       "yes"},
+      {R"SAIR(case ${x-} in *|"$((y+1))") cat p/yes;; esac)SAIR", nullptr,
+       "yes"},
+      {R"SAIR(case ${x-} in *) ;& "$((y+1))") cat p/yes;; esac)SAIR", nullptr,
+       "yes"},
+  };
+  for (const auto &f : positives) {
+    const std::string source = f.source;
+    if (parse(source, f.fact) != SHELL_DEP_OK || !path(graph, f.expected))
+      return fail("round 12 admitted proof", source);
+    if (source.find("${y") != std::string::npos ||
+        source.find("$((y") != std::string::npos ||
+        source.find('~') != std::string::npos)
+      for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+        const auto &op = graph.sair_operations[i];
+        if (op.kind == SHELL_SAIR_SCALAR_READ &&
+            (op.value_len != 1 || op.value[0] != 'x'))
+          return fail("round 12 skipped pattern read", source);
+      }
+  }
+  const fixture negatives[] = {
+      {positives[0].source, &nonempty, nullptr},
+      {positives[0].source, &present, nullptr},
+      {positives[0].source, nullptr, nullptr},
+      {positives[2].source, &malformed, nullptr},
+      {positives[3].source, &present, nullptr},
+      {positives[4].source, &present, nullptr},
+      {positives[5].source, nullptr, nullptr},
+      {positives[6].source, &nonempty, nullptr},
+      {positives[7].source, &present, nullptr},
+      // A single exclusion cannot rule out every positive repetition.
+      {R"SAIR(if test -n "${x//é/}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &excluded, nullptr},
+      // Do not mistake the byte length of a UTF-8 literal for its character
+      // count. With x=é, both terms can be empty in UTF-8 mode.
+      {R"SAIR(if test -n "${x#é}${x: -2}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &nonempty, nullptr},
+      {R"SAIR(if test -n "${x//é/}${x: -2}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &nonempty, nullptr},
+      {R"SAIR(case "${x#é*}" in *) cat p/yes;; esac)SAIR", &present, nullptr},
+      {R"SAIR(case "${x/é/b}" in *) cat p/yes;; esac)SAIR", &mixed, nullptr},
+      {R"SAIR(case "é${x-}" in ??) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, nullptr},
+      {R"SAIR(case "é${x-}" in *a*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, nullptr},
+      {R"SAIR(case "é${x:0:2}" in *aa*) cat p/yes;; *) cat p/no;; esac)SAIR",
+       &present, nullptr},
+      {R"SAIR(case ${x-} in ~) cat p/yes;; *) cat p/no;; esac)SAIR", nullptr,
+       nullptr},
+      {R"SAIR(case ${x-} in *) cat p/yes;;& ~/${y:?required}) cat p/no;; esac)SAIR",
+       nullptr, nullptr},
+      {R"SAIR(case ${x-} in *) cat p/yes;;& $'\u00e9'"${y:?required}") cat p/no;; esac)SAIR",
+       nullptr, nullptr},
+      {R"SAIR(case ${x-} in *) cat p/yes;;& "$((1/0))") cat p/no;; esac)SAIR",
+       nullptr, nullptr},
+      {R"SAIR(case ${x-} in *) cat p/yes;;& "$((y+1))") cat p/no;; esac)SAIR",
+       nullptr, nullptr},
+      {R"SAIR(case ${x-} in *|"$((y=1))") cat p/yes;; esac)SAIR", nullptr,
+       nullptr},
+      {R"SAIR(case ${x-} in *|"$((++y))") cat p/yes;; esac)SAIR", nullptr,
+       nullptr},
+      {R"SAIR(case ${x-} in *|"${y:=a}") cat p/yes;; esac)SAIR", nullptr,
+       nullptr},
+      {R"SAIR(case ${x-} in *|"$(cat p/no)") cat p/yes;; esac)SAIR", nullptr,
+       nullptr},
+  };
+  for (const auto &f : negatives) {
+    const std::string source = f.source;
+    if (parse(source, f.fact) == SHELL_DEP_OK || graph.node_count ||
+        graph.edge_count || graph.sair_operation_count ||
+        graph.scalar_assignment_count || graph.entry_scalar_count)
+      return fail("round 12 unsafe specialization", source);
+  }
+  // Refine wholly unknown case selectors, including malformed bytes.
+  for (size_t i : {8u, 9u, 10u, 13u, 14u, 15u, 16u, 17u, 18u, 19u, 20u}) {
+    const std::string source = positives[i].source;
+    for (const auto *fact : {&absent, &empty, &e, &ee, &a, &malformed, &mixed,
+                             &aa, &present, &nonempty})
+      if (parse(source, fact) != SHELL_DEP_OK ||
+          !path(graph, positives[i].expected))
+        return fail("round 12 unknown entry refinement", source);
+  }
+  // Mutate retained facts, pattern anchors and the ASCII substring bound.
+  std::string source = positives[0].source;
+  if (parse(source, &excluded) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("UTF-8 trim exclusion mutation setup", source);
+  graph.entry_scalars = &nonempty;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("UTF-8 trim survived removal of exclusion", source);
+  source = positives[6].source;
+  if (parse(source, &excluded) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("UTF-8 replacement exclusion mutation setup", source);
+  graph.entry_scalars = &nonempty;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("UTF-8 replacement survived removal of exclusion", source);
+  source = positives[7].source;
+  if (parse(source, &nonempty) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("UTF-8 deletion correlation mutation setup", source);
+  memcpy(&source[source.find("å")], "é", 2);
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("stale UTF-8 deletion disjointness", source);
+  source = positives[8].source;
+  if (parse(source, nullptr) != SHELL_DEP_OK || !path(graph, "no"))
+    return fail("non-ASCII affix mutation setup", source);
+  memcpy(&source[source.find("é")], "ab", 2);
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("stale non-ASCII affix proof", source);
+  source = positives[11].source;
+  if (parse(source, &present) != SHELL_DEP_OK || !path(graph, "no"))
+    return fail("non-ASCII bounded affix mutation setup", source);
+  source[source.find(":0:1") + 3] = '2';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("stale ASCII substring bound", source);
+  // Retest changes make formerly skipped patterns reachable. Replay must
+  // not reuse the original proof even though the source span is unchanged.
+  for (const char *pattern :
+       {"~", R"SAIR($'\u00e9'"${y:?required}")SAIR", R"SAIR("$((1/0))")SAIR",
+        R"SAIR("$((y+1))")SAIR"}) {
+    source = std::string("case ${x-} in *) cat p/yes;; ") + pattern +
+             ") cat p/no;; esac";
+    if (parse(source, nullptr) != SHELL_DEP_OK || !path(graph, "yes"))
+      return fail("skipped pattern mutation setup", source);
+    memcpy(&source[source.find(";; ")], ";;&", 3);
+    if (shell_dep_graph_validate(&graph).valid)
+      return fail("now-reached unsupported pattern accepted", source);
+  }
+  // A finite necessary empty-input language can discover an exhaustive
+  // entry partition without claiming an exact matcher on malformed inputs.
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  const char *partition_sources[] = {
+      R"SAIR(if test -v x; then if test -z "${x#é}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+      R"SAIR(if test -v x; then if test -z "${x/é/}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+      R"SAIR(if test -v x; then if test -z "${x#é}${x%é}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+      R"SAIR(if test -v x; then if test -z "${x#é}${x/é/}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR",
+      R"SAIR(if test -v x; then case "${x#é}" in '') cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR",
+  };
+  for (const char *raw : partition_sources) {
+    source = raw;
+    size_t count = 0;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            source.data(), source.size(), "/workspace", caps, nullptr, 0, "x",
+            1, cases.data(), &count) != SHELL_DEP_OK ||
+        count != 4 || !path(cases[0].graph, "absent") ||
+        !path(cases[1].graph, "yes") || !path(cases[2].graph, "yes") ||
+        !path(cases[3].graph, "no"))
+      return fail("round 12 exhaustive UTF-8 partition", source);
+    const auto &hint = cases[2].facts[0];
+    auto &residual = cases[3].facts[0];
+    if (hint.kind != SHELL_DEP_SCALAR_EXACT || hint.value_len != 2 ||
+        memcmp(hint.value, "é", 2) ||
+        residual.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+        residual.value_len != 2 || memcmp(residual.value, "é", 2) ||
+        residual.additional_exclusion_count)
+      return fail("round 12 UTF-8 partition inventory", source);
+    const auto saved = residual;
+    residual.kind = SHELL_DEP_SCALAR_NONEMPTY;
+    residual.value = nullptr;
+    residual.value_len = 0;
+    if (shell_dep_graph_validate(&cases[3].graph).valid)
+      return fail("round 12 UTF-8 residual survived exclusion removal", source);
+    residual = saved;
+    if (!shell_dep_graph_validate(&cases[3].graph).valid)
+      return fail("round 12 restored UTF-8 residual rejected", source);
+  }
+  source =
+      R"SAIR(if test -v x; then if test -n "${x#é}${x%å}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR";
+  size_t count = 0;
+  if (shell_dep_graph_parse_abstract_entry_auto_partition(
+          source.data(), source.size(), "/workspace", caps, nullptr, 0, "x", 1,
+          cases.data(), &count) != SHELL_DEP_OK ||
+      count != 3 || !path(cases[0].graph, "absent") ||
+      !path(cases[1].graph, "no") || !path(cases[2].graph, "yes") ||
+      cases[2].facts[0].kind != SHELL_DEP_SCALAR_NONEMPTY)
+    return fail("round 12 correlated UTF-8 partition", source);
+  // Global deletion can erase arbitrarily many repetitions; one literal
+  // exclusion is not an exhaustive partition for that predicate.
+  source =
+      R"SAIR(if test -v x; then if test -z "${x//é/}"; then cat p/yes; else cat p/no; fi; else cat p/absent; fi)SAIR";
+  count = 99;
+  if (shell_dep_graph_parse_abstract_entry_auto_partition(
+          source.data(), source.size(), "/workspace", caps, nullptr, 0, "x", 1,
+          cases.data(), &count) == SHELL_DEP_OK ||
+      count)
+    return fail("round 12 incomplete repetition partition published", source);
+  for (const auto &item : cases)
+    if (item.graph.node_count || item.graph.sair_operation_count ||
+        item.graph.entry_scalar_count)
+      return fail("round 12 failed partition retained graph", source);
+  return true;
+}
+
 } // namespace
 
 int main() {
   sair_test::arena workspace;
-  if (!error_identity_partitions_and_utf8_patterns(workspace) ||
+  if (!utf8_abstract_nullness_and_skipped_patterns(workspace) ||
+      !error_identity_partitions_and_utf8_patterns(workspace) ||
       !boundaries(workspace) || !admission(workspace) ||
       !extra_words(workspace) || !next_boundaries(workspace) ||
       !branch_boundaries(workspace) || !entry_boundaries(workspace) ||
