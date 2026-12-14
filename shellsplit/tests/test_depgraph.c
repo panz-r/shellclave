@@ -23062,6 +23062,133 @@ TEST(inert_overlapping_span_admission) {
   pass_count++;
 }
 
+TEST(mixed_census_proves_ascii_subspan) {
+  static char bytes[240000];
+  memset(bytes, 'a', sizeof(bytes));
+  bytes[230000] = (char)0xc3;
+  bytes[230001] = (char)0xa9;
+  shell_dep_graph_t graph;
+  parse_large_entry_graph(
+      "case \"${#KEEP}\" in *) :;; esac; for x in \"${KEEP:0:220000}\"; do "
+      "case \"${#x}\" in *) :;; esac;done",
+      bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 5 && graph.scalar_assignment_count == 1);
+  ASSERT(graph.scalar_assignments[0].value == bytes &&
+         graph.scalar_assignments[0].value_len == 220000);
+  size_t seen = 0;
+  for (uint32_t j = 1; j < graph.sair_operation_count; ++j) {
+    if (graph.sair_operations[j].kind != SHELL_SAIR_CASE_SELECTION)
+      continue;
+    const shell_sair_operation_t *v = &graph.sair_operations[j - 1];
+    if (!seen)
+      ASSERT(v->value_kind == SHELL_SAIR_VALUE_NONEMPTY);
+    else
+      ASSERT_STRN_EQ(v->value, v->value_len, "220000");
+    ++seen;
+  }
+  ASSERT(seen == 2);
+  /* The same proof applies to a known suffix, not to the multibyte gap. */
+  memset(bytes, 'a', sizeof(bytes));
+  bytes[10000] = (char)0xc3;
+  bytes[10001] = (char)0xa9;
+  parse_large_entry_graph(
+      "case \"${#KEEP}\" in *) :;; esac; for x in \"${KEEP: -220000}\"; do "
+      "case \"${#x}\" in *) :;; esac;done",
+      bytes, sizeof(bytes), &graph);
+  ASSERT(graph.scalar_assignments[0].value == bytes + 20000 &&
+         graph.scalar_assignments[0].value_len == 220000);
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  memset(bytes, 'a', 512);
+  bytes[300] = (char)0xc3;
+  bytes[301] = (char)0xa9;
+  shell_dep_entry_scalar_t fact = {
+      .name = "KEEP", .name_len = 4, .value = bytes, .value_len = 512};
+  const char ambiguous[] =
+      "case \"${#KEEP}\" in *) :;; esac; for x in \"${KEEP:1}\"; do case "
+      "\"${#x}\" in 510) cat p/yes;; *) cat p/no;; esac; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             ambiguous, sizeof(ambiguous) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
+TEST(locale_projection_reuses_anchored_trim_mismatch) {
+  static char bytes[200000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph("case \"${#OTHER}${KEEP##[z]?*}\" in *) :;; esac",
+                          bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 4 &&
+         (graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE));
+  parse_large_entry_graph("case \"${#OTHER}${KEEP%%*?[z]}\" in *) :;; esac",
+                          bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 4 &&
+         (graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE));
+  /* Matching flanks are not mismatches: the invariant trim erases za. */
+  bytes[0] = 'z';
+  bytes[1] = 'a';
+  parse_large_entry_graph(
+      "case \"${KEEP##[z]?*}\" in '') cat p/yes;; *) cat p/no;; esac", bytes, 2,
+      &graph);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
+TEST(locale_candidate_skips_anchored_nonzero_slice) {
+  static char bytes[200000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph("case \"${KEEP:1:1}${#OTHER}\" in *) :;; esac", bytes,
+                          sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 4 &&
+         (graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE));
+  parse_large_entry_graph(
+      "case \"${KEEP: -1:1}${#OTHER}\" in a*) cat p/yes;; *) cat p/no;; esac",
+      bytes, 512, &graph);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  /* A slice that cannot be anchored must still be considered for locale
+   * projection; selecting different branches in the two modes is unsafe. */
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_entry_scalar_t fact = {
+      .name = "KEEP", .name_len = 4, .value = "\xc3\xa9", .value_len = 2};
+  const char ambiguous[] =
+      "case \"${KEEP:1:1}\" in '') cat p/yes;; *) cat p/no;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             ambiguous, sizeof(ambiguous) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
+TEST(locale_candidate_skips_anchored_trim_mismatch) {
+  static char bytes[200000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph("case \"${KEEP##[z]?*}${#OTHER}\" in *) :;; esac",
+                          bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 4 &&
+         (graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE));
+  parse_large_entry_graph("case \"${KEEP%%*?[z]}${#OTHER}\" in *) :;; esac",
+                          bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 4 &&
+         (graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE));
+  /* A genuinely locale-sensitive transform is still considered. */
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_entry_scalar_t facts[] = {
+      {.name = "KEEP", .name_len = 4, .value = "za", .value_len = 2},
+      {.name = "OTHER", .name_len = 5, .value = "\xc3\xa9", .value_len = 2}};
+  const char ambiguous[] =
+      "case \"${KEEP##[z]?*}${#OTHER}\" in 1) cat p/yes;; *) cat p/no;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             ambiguous, sizeof(ambiguous) - 1, "/tmp", &limits, facts, 2,
+             &graph) == SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(partial_ascii_anchor_proves_borrowed_span) {
   static char bytes[240000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27204,6 +27331,10 @@ int main(int argc, char **argv) {
 
   RUN(entry_overlapping_span_admission);
   RUN(inert_overlapping_span_admission);
+  RUN(mixed_census_proves_ascii_subspan);
+  RUN(locale_projection_reuses_anchored_trim_mismatch);
+  RUN(locale_candidate_skips_anchored_nonzero_slice);
+  RUN(locale_candidate_skips_anchored_trim_mismatch);
   RUN(partial_ascii_anchor_proves_borrowed_span);
   RUN(shortest_longest_trim_share_nonmatch_proof);
   RUN(locale_candidate_skips_invariant_zero_slice);

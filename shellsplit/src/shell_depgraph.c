@@ -20727,8 +20727,10 @@ static SHELL_NONNULL(2) bool dep_for_ascii_subspan(
     if (!shell_source_work_charge(1))
       return false;
     const dep_scalar_bounds_entry_t *e = &cache->entries[j];
-    if ((e->bounds.utf8_valid && e->bounds.lower == e->length &&
-         dep_ascii_contains(e->value, e->length, value, length)) ||
+    if ((e->value && e->bounds.utf8_valid &&
+         (dep_ascii_contains(e->value, e->bounds.prefix, value, length) ||
+          dep_ascii_contains(e->value + e->length - e->bounds.suffix,
+                             e->bounds.suffix, value, length))) ||
         (cache->inert[j].inert &&
          dep_ascii_contains(cache->inert[j].value, cache->inert[j].length,
                             value, length)))
@@ -22278,6 +22280,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
     if (!dep_pattern_character_sensitive(atoms, n))
       return dep_for_resolve_parameter_from_value(p, value, length, decimal,
                                                   cache);
+    if (dep_case_pattern_anchor_disjoint(atoms, n, *value, *length,
+                                         p->op == '#'))
+      return !shell_source_work_exhausted();
   }
   const shell_scalar_character_bounds_t *known =
       p->op == 'S' ? dep_for_cached_bounds(cache, *value, *length) : NULL;
@@ -22772,6 +22777,27 @@ static SHELL_NONNULL(1, 2) bool dep_word_locale_candidate(
     const dep_loop_variable_t *v = dep_for_find_bound_parameter(
         variables, p.name, p.name_length, p.name_logical_length);
     if (v && v->kind == SHELL_DEP_SCALAR_EXACT && v->value->word.first) {
+      if ((p.op == '#' || p.op == '%') &&
+          p.operand_length <= SHELL_SCALAR_PATTERN_BYTES) {
+        shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+        size_t n =
+            shell_scalar_pattern_atoms(p.operand, p.operand_length, atoms);
+        if (dep_case_pattern_anchor_disjoint(atoms, n, v->value->word.first,
+                                             v->value->word.first_length,
+                                             p.op == '#'))
+          continue;
+        if (shell_source_work_exhausted())
+          return false;
+      }
+      if (p.op == 'S') {
+        const char *selected = v->value->word.first;
+        size_t selected_length = v->value->word.first_length;
+        if (dep_for_anchored_slice(&p, &selected, &selected_length,
+                                   variables->character_bounds))
+          continue;
+        if (shell_source_work_exhausted())
+          return false;
+      }
       shell_scalar_character_bounds_t b;
       if (!dep_for_character_bounds(variables->character_bounds,
                                     v->value->word.first,
