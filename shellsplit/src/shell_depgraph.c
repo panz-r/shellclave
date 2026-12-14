@@ -38134,11 +38134,34 @@ fail:
   return false;
 }
 
-static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
-                                         const dep_validation_index_t *index,
-                                         shell_dep_graph_validation_t *result,
-                                         uint32_t command_count,
-                                         uint32_t final_ordinal) {
+enum { DEP_VALIDATED_SCALAR_SPANS = 16 };
+typedef struct {
+  shell_dep_scalar_literal_t slots[DEP_VALIDATED_SCALAR_SPANS];
+} dep_validated_scalar_spans_t;
+
+static SHELL_NONNULL(1, 2) bool dep_validate_scalar_span(
+    dep_validated_scalar_spans_t *cache, const char *value, uint32_t length) {
+  /* Tiny values are cheaper to scan than to cache and must not evict
+   * large, repeatedly published spans. */
+  if (length < 64u) {
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SCALAR_NUL_SCAN);
+    return !memchr(value, '\0', length);
+  }
+  size_t slot = (((uintptr_t)value >> 4) ^ length) % DEP_VALIDATED_SCALAR_SPANS;
+  shell_dep_scalar_literal_t *entry = &cache->slots[slot];
+  if (entry->value == value && entry->value_len == length)
+    return true;
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SCALAR_NUL_SCAN);
+  if (memchr(value, '\0', length))
+    return false;
+  *entry = (shell_dep_scalar_literal_t){value, length};
+  return true;
+}
+
+static void dep_validate_sair_operations(
+    const shell_dep_graph_t *graph, const dep_validation_index_t *index,
+    shell_dep_graph_validation_t *result, uint32_t command_count,
+    uint32_t final_ordinal, dep_validated_scalar_spans_t *scalars) {
   bool case_graph = !!(graph->status & SHELL_DEP_STATUS_SAIR_CASE);
   bool abstract_case = !!(graph->status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE);
   bool has_lowering = command_count || case_graph ||
@@ -38183,11 +38206,12 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
       graph->sair_source, graph->sair_source_len, scratch, 64u * 1024u);
   for (uint32_t i = 0; i < graph->sair_operation_count; ++i) {
     const shell_sair_operation_t *op = &graph->sair_operations[i];
-    bool value_ok = op->value_kind == SHELL_SAIR_VALUE_NONE
-                        ? !op->value && !op->value_len
-                    : op->value_kind == SHELL_SAIR_VALUE_EXACT
-                        ? op->value && !memchr(op->value, '\0', op->value_len)
-                        : !op->value && !op->value_len;
+    bool value_ok =
+        op->value_kind == SHELL_SAIR_VALUE_NONE ? !op->value && !op->value_len
+        : op->value_kind == SHELL_SAIR_VALUE_EXACT
+            ? op->value &&
+                  dep_validate_scalar_span(scalars, op->value, op->value_len)
+            : !op->value && !op->value_len;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
         op->kind > SHELL_SAIR_LOOP_TRANSFER || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
@@ -38974,6 +38998,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       ((g->status & (SHELL_DEP_STATUS_ERROR | SHELL_DEP_STATUS_TRUNCATED)) ||
        (!g->node_count && !g->sair_source)))
     dep_validation_error(&r, "scalar assignments require a complete graph");
+  dep_validated_scalar_spans_t scalar_spans = {0};
   uint32_t previous_assignment_ordinal = 0;
   const shell_dep_scalar_assignment_t
       *assignment_by_variable[SHELL_MAX_GROUPS] = {0};
@@ -38985,7 +39010,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     if (!dep_logical_env_name_valid(assignment->name, assignment->name_len) ||
         !dep_loop_scalar_name_allowed(assignment->name, assignment->name_len) ||
         !assignment->value ||
-        memchr(assignment->value, '\0', assignment->value_len) ||
+        !dep_validate_scalar_span(&scalar_spans, assignment->value,
+                                  assignment->value_len) ||
         assignment->variable_index >= SHELL_MAX_GROUPS ||
         !assignment->before_ordinal ||
         assignment->before_ordinal < previous_assignment_ordinal ||
@@ -41563,7 +41589,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     dep_validate_static_containment(g, &index, &r);
   if (r.valid)
     dep_validate_sair_operations(g, &index, &r, lowered_command_count,
-                                 previous_command_ordinal);
+                                 previous_command_ordinal, &scalar_spans);
   if (r.valid && lowered_command_count) {
     for (uint32_t i = 0; i < g->node_count; ++i) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
