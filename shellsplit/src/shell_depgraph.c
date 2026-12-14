@@ -19798,6 +19798,7 @@ static inline bool dep_for_unquoted_byte_is_inert(unsigned char byte) {
 
 static SHELL_NONNULL(1) bool dep_for_bytes_are_inert_unquoted(const char *text,
                                                               size_t len) {
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOOP_INERT_SCAN);
   if (!shell_source_work_charge(len))
     return false;
   for (size_t i = 0; i < len; ++i) {
@@ -19812,6 +19813,7 @@ static SHELL_NONNULL(1) bool dep_for_bytes_are_inert_unquoted(const char *text,
 static SHELL_NONNULL(2, 3) shell_dep_error_t
     dep_for_allocate_word_record(size_t payload, shell_dep_word_value_t *word,
                                  char **bytes) {
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOOP_ARGV_FRAMING);
   size_t length;
   if (payload > SIZE_MAX / 4 ||
       shell_netstring_encoded_length(payload, &length) != SHELL_NETSTRING_OK ||
@@ -21746,7 +21748,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     return error;
   dep_for_emit_composed_field(word, &plan, dep_for_copy_composed_field_bytes,
                               &bytes);
-  (void)dep_for_measure_display(entry);
+  entry->loop_plain = dep_for_measure_display(entry);
   if (cached)
     cached->value = entry;
   *value = entry;
@@ -21827,15 +21829,25 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     suffix = dep_for_decode_double_quoted_literal(word->start, parameter.after,
                                                   end - 1, NULL);
   } else if (parameter.start || parameter.after != word->len || !default_ifs ||
-             !binding->word.first_length || !binding->word.loop_plain) {
+             !binding->word.first_length ||
+             (binding->word.loop_path_known && !binding->word.loop_plain)) {
     return SHELL_DEP_EPARSE;
   }
-  /* The same binding can supply many arguments and iterations. */
+  /* The same binding can supply many arguments and iterations. Planning
+   * can borrow raw entry bytes, but a reached command requires a framed
+   * value. Empty affixes share the existing binding/affix cache. */
   uintptr_t identity = (uintptr_t)binding;
   uint8_t slot = variable->kind == SHELL_DEP_SCALAR_EXACT
                      ? (uint8_t)(variable - variables->values)
                      : UINT8_MAX;
-  if (!quoted || (!prefix && !suffix)) {
+  if ((!quoted || (!prefix && !suffix)) && (binding->word.netargv || !cache)) {
+    if (!quoted &&
+        !(binding->word.loop_path_known
+              ? binding->word.loop_plain
+              : dep_for_bytes_are_inert_unquoted(binding->word.first,
+                                                 binding->word.first_length)))
+      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                           : SHELL_DEP_EPARSE;
     *value = &binding->word;
     dep_loop_remember_argument(cache, word, default_ifs, 1, &identity, &slot,
                                *value);
@@ -21848,9 +21860,9 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
                 .prefix = prefix,
                 .suffix = suffix},
         .word = word->start,
-        .prefix_end = parameter.start,
-        .suffix_start = parameter.after,
-        .suffix_end = end - 1};
+        .prefix_end = quoted ? parameter.start : 1,
+        .suffix_start = quoted ? parameter.after : 0,
+        .suffix_end = quoted ? end - 1 : 0};
     uint32_t candidate = cache->count + 1, match = 0;
     cache->root = shell_avl_insert(
         cache->index, cache->root, candidate, DEP_LOOP_WORD_CACHE_CAPACITY,
@@ -21859,6 +21871,8 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
       return SHELL_DEP_ETRUNC;
     cached = &cache->words[match - 1];
     if (match != candidate) {
+      if (!quoted && !cached->value->loop_plain)
+        return SHELL_DEP_EPARSE;
       *value = cached->value;
       dep_loop_remember_argument(cache, word, default_ifs, 1, &identity, &slot,
                                  *value);
@@ -21867,6 +21881,10 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     cached->key = lookup.key;
     cache->count++;
   }
+  if (!quoted && !binding->word.loop_path_known &&
+      !dep_for_bytes_are_inert_unquoted(binding->word.first,
+                                        binding->word.first_length))
+    return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
   if (binding->word.first_length > SIZE_MAX - prefix - suffix)
     return SHELL_DEP_ETRUNC;
   shell_dep_word_value_t *entry = shell_source_scratch_take_array(
@@ -21879,13 +21897,15 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
       dep_for_allocate_word_record(payload, entry, &bytes);
   if (error != SHELL_DEP_OK)
     return error;
-  (void)dep_for_decode_double_quoted_literal(word->start, 1, parameter.start,
-                                             bytes);
+  if (prefix)
+    (void)dep_for_decode_double_quoted_literal(word->start, 1, parameter.start,
+                                               bytes);
   memcpy(bytes + prefix, binding->word.first, binding->word.first_length);
-  (void)dep_for_decode_double_quoted_literal(
-      word->start, parameter.after, end - 1,
-      bytes + prefix + binding->word.first_length);
-  (void)dep_for_measure_display(entry);
+  if (suffix)
+    (void)dep_for_decode_double_quoted_literal(
+        word->start, parameter.after, end - 1,
+        bytes + prefix + binding->word.first_length);
+  entry->loop_plain = dep_for_measure_display(entry);
   if (cached)
     cached->value = entry;
   *value = entry;
@@ -28181,13 +28201,14 @@ static SHELL_NONNULL(1) shell_dep_error_t
     if (!shell_source_work_charge(fact->name_len))
       return SHELL_DEP_ETRUNC;
     if (fact->kind == SHELL_DEP_SCALAR_EXACT && fact->value) {
-      char *bytes;
-      shell_dep_error_t status = dep_for_allocate_word_record(
-          fact->value_len, &values[i].word, &bytes);
-      if (status != SHELL_DEP_OK)
-        return status;
-      memcpy(bytes, fact->value, fact->value_len);
-      values[i].word.loop_plain = dep_for_measure_display(&values[i].word);
+      /* Entry bytes are immutable for the graph lifetime. Planning needs
+       * only the scalar span; canonical argv framing is lazy and cached
+       * when a reached command actually consumes this binding. */
+      values[i].word = (shell_dep_word_value_t){.count = 1,
+                                                .first = fact->value,
+                                                .first_length = fact->value_len,
+                                                .resolved = true,
+                                                .dynamic = true};
     }
     script->variables[i] = (dep_loop_variable_t){
         fact->name, fact->name_len, &values[i], fact->kind,
@@ -28660,9 +28681,8 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
           dep_for_resolve_argument_field(&word, &variables, true, NULL, &value);
       if (status != SHELL_DEP_OK)
         return status;
+      /* Borrow both raw entry spans and already classified lowered values. */
       binding->word = *value;
-      binding->word.loop_plain =
-          dep_for_bytes_are_inert_unquoted(value->first, value->first_length);
     } else {
       size_t payload, written;
       char *bytes;
