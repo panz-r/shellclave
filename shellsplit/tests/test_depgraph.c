@@ -22060,6 +22060,44 @@ TEST(sair_inert_utf8_is_not_ascii) {
   pass_count++;
 }
 
+/* The decoder needs scratch for mixed quoted operands, even when the
+ * default is not selected. Repeated source visits do not retain that scratch.
+ */
+TEST(sair_validation_reclaims_operand_scratch) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  char source[4096];
+  const char prefix[] =
+      "for a in 1 2 3 4 5 6 7 8; do for y in 1 2 3 4 5 6 7 8; do case ";
+  const char suffix[] = " in *) :;; esac; done; done";
+  for (size_t fragments = 4; fragments <= 16; fragments *= 2) {
+    size_t at = sizeof(prefix) - 1;
+    memcpy(source, prefix, at);
+    for (size_t j = 0; j < fragments; ++j) {
+      memcpy(source + at, "${y:-q\"", 7);
+      at += 7;
+      memset(source + at, 'q', 200);
+      at += 200;
+      memcpy(source + at, "\"}", 2);
+      at += 2;
+    }
+    memcpy(source + at, suffix, sizeof(suffix));
+    at += sizeof(suffix) - 1;
+    shell_dep_graph_t graph;
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               source, at, "/tmp", &limits, NULL, 0, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    size_t cases = 0, commands = 0;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      cases += graph.sair_operations[i].kind == SHELL_SAIR_CASE_SELECTION;
+      commands +=
+          graph.sair_operations[i].kind == SHELL_SAIR_COMMAND_OCCURRENCE;
+    }
+    ASSERT(cases == 64 && commands == 64);
+  }
+  pass_count++;
+}
+
 TEST(case_selector_scalar_only_work) {
   size_t workspace_bytes;
   ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
@@ -28217,6 +28255,7 @@ int main(int argc, char **argv) {
   RUN(case_selector_early_inert_rejection_work);
   RUN(case_dispatch_decisive_patterns);
   RUN(sair_inert_utf8_is_not_ascii);
+  RUN(sair_validation_reclaims_operand_scratch);
   RUN(case_selector_scalar_only_work);
   RUN(case_selector_lexical_reuse);
   RUN(dynamic_iteration_snapshot_equality_work);
