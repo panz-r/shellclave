@@ -8198,7 +8198,8 @@ b]?) cat p/yes;; *) cat p/no;; esac)SAIR",
     if (parse(source) == SHELL_DEP_OK || graph.node_count || graph.edge_count ||
         graph.sair_operations || graph.entry_scalars)
       return fail("uncertain or unsupported quoted pattern", source);
-  /* Keep the 65-source-byte extended bound (including quote delimiters). */
+  /* Keep the 65-decoded-byte extended bound, independent of quote delimiters.
+   */
   auto bounded = [](size_t n) {
     return "case \"${X-}\" in '" + std::string(n, 'a') +
            "'?*) cat p/no;; *) cat p/yes;; esac";
@@ -8207,9 +8208,12 @@ b]?) cat p/yes;; *) cat p/no;; esac)SAIR",
   auto source = bounded(61);
   if (parse(source, &fact, 1) != SHELL_DEP_OK || !path(graph, "yes"))
     return fail("65-byte quote-aware pattern", source);
-  source = bounded(62);
+  source = bounded(63);
+  if (parse(source, &fact, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("65-decoded-byte quote-aware pattern", source);
+  source = bounded(64);
   if (parse(source, &fact, 1) == SHELL_DEP_OK || graph.sair_operations)
-    return fail("66-byte quote-aware pattern", source);
+    return fail("66-decoded-byte quote-aware pattern", source);
 
   /* Partition hints from decoded members must refer to immutable source,
    * and the residual domain must exclude every exact matching byte. */

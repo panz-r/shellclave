@@ -1726,9 +1726,9 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * while/until and if/elif/else compounds within the limits for loop lowering.
  * This entry-aware path admits literal case alternatives and patterns with one
  * active star after collapsing adjacent stars. Extended static patterns
- * (at most 65 source bytes) may mix active stars, question marks, explicit
- * ASCII bracket sets (including ! or ^ negation) and quoted or escaped
- * literal fragments. Bracket members are explicit non-NUL ASCII bytes;
+ * (up to 256 source bytes and 65 decoded bytes) may mix active stars, question
+ * marks, explicit ASCII bracket sets (including ! or ^ negation) and quoted or
+ * escaped literal fragments. Bracket members are explicit non-NUL ASCII bytes;
  * literal opening brackets outside nested bracket constructs, initial closing
  * brackets and protected or edge-position hyphens are supported. Evaluated
  * active ranges, classes and collating elements are not.
