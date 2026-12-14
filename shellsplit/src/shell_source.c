@@ -1789,7 +1789,8 @@ shell_source_status_t shell_source_received_child_status(const char *source,
   shell_source_status_t status = collect(&collector, &storage->root, length,
                                          depth, SHELL_SOURCE_END_OPEN_CHILD);
   shell_source_stack_rewind(mark);
-  return status;
+  return shell_source_resource_error() == SHELL_OK ? status
+                                                   : SHELL_SOURCE_TRUNCATED;
 }
 
 shell_source_status_t shell_parse_draft(const char *source, size_t length,
@@ -1856,8 +1857,7 @@ shell_source_status_t shell_parse_draft(const char *source, size_t length,
   out->tail_start = out->prefix_length;
 done:
   out->work_limit_exceeded = shell_source_work_exhausted();
-  if (out->work_limit_exceeded || shell_source_scratch_exhausted() ||
-      shell_source_structural_exhausted())
+  if (shell_source_resource_error() != SHELL_OK)
     status = SHELL_SOURCE_TRUNCATED;
   if (status != SHELL_SOURCE_INVALID)
     out->invalid_at = UINT32_MAX;

@@ -25,6 +25,8 @@
 #include "../src/shell_pipeline_internal.h"
 #include "../src/shell_processor_internal.h"
 #include "../src/shell_semantics_internal.h"
+#include "../src/shell_source_admission_internal.h"
+#include "../src/shell_source_draft_internal.h"
 #include "../src/shell_source_internal.h"
 #include "../src/shell_tokenizer_full_internal.h"
 #include "../src/shell_word_internal.h"
@@ -1966,6 +1968,85 @@ static void case_work_limit(void) {
             (SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_WORK_LIMIT) &&
         source_graph.node_count == 0 && source_graph.edge_count == 0);
   source_parse(source);
+}
+
+/* Successful source admission does not supply resources for later lexical
+ * construction or a child grammar walk. Check every possible work cutoff
+ * through the first successful result, using a fresh operation each time. */
+static void source_prevalidated_resource_boundaries(void) {
+  static const char list[] = "echo a; echo b; echo c; echo d";
+  static const char loop[] = "for i in a b; do echo x; done";
+  enum {
+    RESOURCE_CLOSED_CHILD,
+    RESOURCE_DRAFT_GRAMMAR,
+    RESOURCE_RECEIVED_CHILD,
+    RESOURCE_FOR_HEADER,
+    RESOURCE_MODE_COUNT
+  };
+  for (unsigned mode = 0; mode < RESOURCE_MODE_COUNT; ++mode) {
+    const char *source = mode == RESOURCE_FOR_HEADER ? loop : list;
+    size_t length = strlen(source);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+      CHECK(shell_source_bytes_status(source, length) == SHELL_SOURCE_COMPLETE);
+      shell_tokenizer_state_t lexer;
+      if (mode == RESOURCE_FOR_HEADER) {
+        shell_tokenizer_init_prechecked(&lexer, source, length);
+        shell_token_t token;
+        CHECK(shell_tokenizer_next_unstructured(&lexer, &token));
+        CHECK(token.position == 0 && token.length == 3);
+      }
+      shell_source_work_limit(budget);
+      switch (mode) {
+      case RESOURCE_CLOSED_CHILD: {
+        shell_error_t error =
+            shell_tokenizer_closed_process_syntax_status(source, length, 1);
+        CHECK(error ==
+              (shell_source_work_exhausted() ? SHELL_ETRUNC : SHELL_OK));
+        break;
+      }
+      case RESOURCE_DRAFT_GRAMMAR: {
+        /* This complete simple list has no unfinished lexical framing. */
+        shell_source_draft_state_t grammar = {0};
+        shell_source_status_t status = shell_source_draft_grammar(
+            source, length, SHELL_SOURCE_END_RECEIVED, &grammar);
+        CHECK(status == (shell_source_work_exhausted()
+                             ? SHELL_SOURCE_TRUNCATED
+                             : SHELL_SOURCE_COMPLETE));
+        break;
+      }
+      case RESOURCE_RECEIVED_CHILD: {
+        shell_source_status_t status =
+            shell_source_received_child_status(source, length, 1);
+        CHECK(status == (shell_source_work_exhausted()
+                             ? SHELL_SOURCE_TRUNCATED
+                             : SHELL_SOURCE_COMPLETE));
+        break;
+      }
+      case RESOURCE_FOR_HEADER: {
+        shell_loop_span_t header;
+        size_t document_start;
+        shell_source_status_t status = shell_source_draft_for_header(
+            &lexer, &header, &document_start, false);
+        if (shell_source_work_exhausted()) {
+          CHECK(status == SHELL_SOURCE_TRUNCATED);
+          CHECK(!header.body_start && !header.name_start && !header.name_end &&
+                !header.words_start && !header.words_end && !document_start);
+        } else {
+          CHECK(status == SHELL_SOURCE_COMPLETE && header.body_start == 16);
+        }
+        break;
+      }
+      }
+      finished = !shell_source_work_exhausted();
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
 }
 
 /* The final lexical probes must not publish grammar or feature decisions
@@ -8677,6 +8758,7 @@ static int run_source(int argc, char **argv) {
   limits = fixture.limits;
   case_graph_dispatch();
   case_work_limit();
+  source_prevalidated_resource_boundaries();
   source_conditional_resource_boundaries();
   source_heredoc_resource_boundaries();
   source_word_resource_boundaries();
