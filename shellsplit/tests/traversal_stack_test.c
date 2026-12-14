@@ -467,6 +467,65 @@ static void test_loop_anomaly_allocation_failures(void) {
   }
 }
 
+/* Exercise the public allocating tokenizer's own output allocations, not
+ * just the nested arithmetic traversal covered by the generic sweep below.
+ * Token-vector growth, successor records, compound tails, heredoc storage
+ * and diagnostic recovery must all fail atomically and leave the next
+ * independent tokenization usable. */
+static void test_tokenizer_output_allocation_failures(void) {
+  static const struct {
+    const char *source;
+    size_t records;
+  } cases[] = {
+      {"echo a b c d e f g h i j k l m n o p q r s t u v w x y z; echo end", 2},
+      {"{ :; } >f; echo end", 2},
+      {"echo first; case x in a) ;; esac; echo last", 2},
+      {"{ case x in esac; } >a >b; :", 1},
+      {"echo before; (echo prefix", 2},
+      {"cat <<EOF <<B\nx\nEOF\ny\nB\n", 1},
+      {"echo $(echo `echo hi`); [[ x == x ]]", 2},
+      {"for x in a b; do echo \"$x\"; done; echo end", 4},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shellsplit_test_alloc_reset();
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, length, &commands, &count);
+    size_t allocations = shellsplit_test_alloc_count();
+    bool baseline = status == SHELL_TOKENIZE_OK && commands &&
+                    count == cases[i].records && allocations != 0;
+    shell_commands_free(commands, count);
+    atomic("shell_tokenize_commands output allocation baseline", baseline);
+    if (!baseline)
+      continue;
+    for (size_t fail_at = 1; fail_at <= allocations; ++fail_at) {
+      commands = NULL;
+      count = SIZE_MAX;
+      shell_source_stack_mark_t before = shell_source_stack_mark();
+      shell_source_record_mark_t owned = shell_source_record_mark();
+      shellsplit_test_alloc_fail_at(fail_at);
+      status = shell_tokenize_commands(source, length, &commands, &count);
+      atomic("shell_tokenize_commands output allocation",
+             status == SHELL_TOKENIZE_ENOMEM && !commands && !count);
+      check("shell_tokenize_commands", source, (int)fail_at, before, owned);
+      shell_commands_free(commands, count);
+      shellsplit_test_alloc_reset();
+      commands = NULL;
+      count = 0;
+      status = shell_tokenize_commands(source, length, &commands, &count);
+      atomic("shell_tokenize_commands after failed allocation",
+             status == SHELL_TOKENIZE_OK && commands &&
+                 count == cases[i].records);
+      check("shell_tokenize_commands recovery", source, 0, before, owned);
+      shell_commands_free(commands, count);
+    }
+  }
+  shellsplit_test_alloc_reset();
+}
+
 static void test_allocation_failures_are_atomic(void) {
   const char *source = arithmetic_nesting;
   size_t length = strlen(source);
@@ -948,6 +1007,7 @@ int main(void) {
   test_transform_allocation_failures();
   test_loop_anomaly_allocation_failures();
   test_allocation_failures_are_atomic();
+  test_tokenizer_output_allocation_failures();
   if (failures) {
     fprintf(stderr, "%u traversal stack checks failed\n", failures);
     return EXIT_FAILURE;
