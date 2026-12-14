@@ -21111,11 +21111,14 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
   if (op == '/')
     return shell_scalar_literal_replacement(operand, bytes,
                                             &parameter->replacement);
+  if (op == '#' || op == '%') {
+    if (!shell_scalar_trim_pattern(operand, bytes))
+      return false;
+  } else if (!shell_scalar_selection_data(&operand, &bytes))
+    return false;
   parameter->operand = operand;
   parameter->operand_length = bytes;
-  if (op == '#' || op == '%')
-    return shell_scalar_trim_pattern(operand, bytes);
-  return shell_scalar_literal_selection_operand(operand, bytes);
+  return true;
 }
 
 /* Validate the logical name without retaining temporary storage. */

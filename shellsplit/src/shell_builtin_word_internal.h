@@ -241,6 +241,33 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
   return true;
 }
 
+/* A complete double-quoted operand is literal in either surrounding quote
+ * context. Do not remove single quotes as delimiters here: their meaning in
+ * a parameter-selection operand depends on the surrounding quote state.
+ * No dollar, backtick, nested quote, or residual escape is admitted. */
+static inline SHELL_NONNULL(1,
+                            2) bool shell_scalar_quoted_data(const char **text,
+                                                             size_t *length) {
+  if (*length < 2 || (*text)[0] != '"' || (*text)[*length - 1] != '"' ||
+      !shell_source_work_charge(*length))
+    return false;
+  for (size_t i = 1; i + 1 < *length; ++i) {
+    unsigned char c = (unsigned char)(*text)[i];
+    if (!(shell_ascii_alnum(c) || c >= 0x80 ||
+          (c && strchr("_-./:+,%@^=!*?[]#;&|<>() \t\n\r\v\f~'", c))))
+      return false;
+  }
+  ++*text;
+  *length -= 2;
+  return true;
+}
+
+static inline SHELL_NONNULL(1, 2) bool shell_scalar_selection_data(
+    const char **text, size_t *length) {
+  return shell_scalar_quoted_data(text, length) ||
+         shell_scalar_literal_selection_operand(*text, *length);
+}
+
 /* Strict UTF-8 scalar decoding at a nonempty byte span, independent of
  * the embedding locale. Do not use this interpretation of a malformed span.
  * Bash can fall back to different byte/character operations on malformed input.
@@ -558,7 +585,7 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
   }
   if (op != '+' && op != '-' && op != '?')
     return false;
-  return shell_scalar_literal_selection_operand(operand, bytes);
+  return shell_scalar_selection_data(&operand, &bytes);
 }
 
 typedef struct {
