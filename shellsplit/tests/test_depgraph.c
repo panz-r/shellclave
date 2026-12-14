@@ -21982,6 +21982,84 @@ TEST(case_dispatch_decisive_patterns) {
   pass_count++;
 }
 
+/* Field admission allows high bytes, but does not prove a locale-independent
+ * character census. A preceding unquoted expansion must not change the
+ * meaning of a later transform or make its branch falsely decisive. */
+TEST(sair_inert_utf8_is_not_ascii) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  char value[320];
+  for (size_t i = 0; i < sizeof(value); i += 2) {
+    value[i] = (char)0xc3;
+    value[i + 1] = (char)0xa9;
+  }
+  shell_dep_entry_scalar_t fact = {
+      .name = "x", .name_len = 1, .value = value, .value_len = sizeof(value)};
+  const char *rejected[] = {
+      "echo $x \"${#x}\"",
+      "echo $x \"${x:0:1}\"",
+      "echo $x \"${x: -1}\"",
+      "for y in $x; do echo \"${#y}\"; done",
+      "for y in $x; do case \"${x#?}\" in *) :;; esac; done",
+      "for y in $x; do case \"${x%?}\" in *) :;; esac; done",
+      "for y in $x; do if test \"${#x}\" -eq 320; then :; else false; fi; done",
+      "for y in $x; do case \"${#x}\" in 320) :;; *) false;; esac; done",
+      "for y in $x; do for z in \"${x:64:64}\"; do :; done; done"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(rejected) / sizeof(*rejected); ++i) {
+    shell_dep_error_t status = shell_dep_graph_parse_with_abstract_predicates(
+        rejected[i], strlen(rejected[i]), "/tmp", &limits, &fact, 1, &graph);
+    ASSERT(status == SHELL_DEP_EPARSE || status == SHELL_DEP_EUNMODELED);
+    ASSERT(!graph.node_count && !graph.sair_operation_count);
+  }
+  /* The bounded slice is nonempty in both modes but not exact. Preserve
+   * this useful abstract proof instead of rejecting its catch-all case. */
+  const char slice[] =
+      "for y in $x; do case \"${x:64:64}\" in *) :;; esac; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             slice, sizeof(slice) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  bool found = false;
+  for (uint32_t i = 1; i < graph.sair_operation_count; ++i) {
+    if (graph.sair_operations[i].kind != SHELL_SAIR_CASE_SELECTION)
+      continue;
+    ASSERT(graph.sair_operations[i - 1].value_kind ==
+           SHELL_SAIR_VALUE_NONEMPTY);
+    found = true;
+  }
+  ASSERT(found);
+  /* The same cache proof must not escape to a borrowed subspan. */
+  shell_dep_entry_scalar_t facts[] = {fact,
+                                      {.name = "z",
+                                       .name_len = 1,
+                                       .value = value + 2,
+                                       .value_len = sizeof(value) - 2}};
+  const char subspan[] =
+      "for y in $x; do case \"${#z}\" in 318) :;; *) false;; esac; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             subspan, sizeof(subspan) - 1, "/tmp", &limits, facts, 2, &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(!graph.node_count && !graph.sair_operation_count);
+  /* ASCII still supports the exact transform and its independent proof. */
+  memset(value, 'a', sizeof(value));
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             rejected[0], strlen(rejected[0]), "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  found = false;
+  for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+    const shell_sair_operation_t *op = &graph.sair_operations[i];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION && op->value_len == 3) {
+      ASSERT(op->value_kind == SHELL_SAIR_VALUE_EXACT);
+      ASSERT(!memcmp(op->value, "320", 3));
+      found = true;
+    }
+  }
+  ASSERT(found);
+  pass_count++;
+}
+
 TEST(case_selector_scalar_only_work) {
   size_t workspace_bytes;
   ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
@@ -28138,6 +28216,7 @@ int main(int argc, char **argv) {
   RUN(validation_avoids_unused_inert_scans);
   RUN(case_selector_early_inert_rejection_work);
   RUN(case_dispatch_decisive_patterns);
+  RUN(sair_inert_utf8_is_not_ascii);
   RUN(case_selector_scalar_only_work);
   RUN(case_selector_lexical_reuse);
   RUN(dynamic_iteration_snapshot_equality_work);

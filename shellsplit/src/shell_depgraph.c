@@ -19881,8 +19881,8 @@ static SHELL_NONNULL(1) bool dep_for_word_tilde_is_inert(
          !shell_source_work_exhausted() && !shell_source_structural_exhausted();
 }
 
-static SHELL_NONNULL(1) bool dep_for_field_bytes_are_inert(const char *text,
-                                                           size_t len) {
+static SHELL_NONNULL(1) bool dep_for_scan_inert_bytes(const char *text,
+                                                      size_t len, bool *ascii) {
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOOP_INERT_SCAN);
   /* Charge inspected bytes, not the unvisited suffix after rejection.
    * Bound work between charges while avoiding a call for every byte. */
@@ -19892,6 +19892,8 @@ static SHELL_NONNULL(1) bool dep_for_field_bytes_are_inert(const char *text,
     size_t end = len - at < 64 ? len : at + 64;
     while (at < end) {
       unsigned char byte = (unsigned char)text[at++];
+      if (ascii)
+        *ascii &= byte < 128;
       if (!dep_for_expanded_byte_is_inert(byte)) {
         (void)shell_source_work_charge(at - start);
         return false;
@@ -19901,6 +19903,11 @@ static SHELL_NONNULL(1) bool dep_for_field_bytes_are_inert(const char *text,
       return false;
   }
   return true;
+}
+
+static SHELL_NONNULL(1) bool dep_for_field_bytes_are_inert(const char *text,
+                                                           size_t len) {
+  return dep_for_scan_inert_bytes(text, len, NULL);
 }
 
 static SHELL_NONNULL(1) bool dep_for_bytes_are_literal_pattern(const char *text,
@@ -20706,10 +20713,11 @@ static SHELL_NONNULL(2) bool dep_for_span_is_inert(
    * form pointers outside the requested span: address differences are
    * used solely for locating overlap boundaries. A negative proof is
    * reusable only for the identical span, not an arbitrary subspan. */
-  bool inert = true;
+  bool inert = true, ascii = true;
   size_t at = 0;
   while (at < length) {
-    size_t covered = at, next = length;
+    size_t covered = at, next = length, ascii_covered = at;
+    size_t ascii_next = length;
     for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
       if (!shell_source_work_charge(1))
         return false;
@@ -20719,12 +20727,25 @@ static SHELL_NONNULL(2) bool dep_for_span_is_inert(
       if (cache->entries[j].bounds.inert)
         dep_proof_cover(cache->entries[j].value, cache->entries[j].length,
                         value, length, at, &covered, &next);
+      if (cache->inert[j].bounds.utf8_valid)
+        dep_proof_cover(cache->inert[j].value, cache->inert[j].length, value,
+                        length, at, &ascii_covered, &ascii_next);
+      if (cache->entries[j].bounds.utf8_valid) {
+        dep_proof_cover(cache->entries[j].value,
+                        cache->entries[j].bounds.prefix, value, length, at,
+                        &ascii_covered, &ascii_next);
+        dep_proof_cover(cache->entries[j].value + cache->entries[j].length -
+                            cache->entries[j].bounds.suffix,
+                        cache->entries[j].bounds.suffix, value, length, at,
+                        &ascii_covered, &ascii_next);
+      }
     }
     if (covered > at) {
+      ascii &= ascii_covered >= covered;
       at = covered;
       continue;
     }
-    if (!dep_for_field_bytes_are_inert(value + at, next - at)) {
+    if (!dep_for_scan_inert_bytes(value + at, next - at, &ascii)) {
       inert = false;
       break;
     }
@@ -20735,7 +20756,10 @@ static SHELL_NONNULL(2) bool dep_for_span_is_inert(
     cache->inert[j].value = value;
     cache->inert[j].length = length;
     cache->inert[j].inert = inert;
-    if (inert)
+    /* Field-inert non-ASCII bytes are not a one-byte character proof.
+     * Clear the old census on replacement, including a negative result. */
+    cache->inert[j].bounds = (shell_scalar_character_bounds_t){0};
+    if (inert && ascii)
       cache->inert[j].bounds =
           (shell_scalar_character_bounds_t){.lower = length,
                                             .prefix = length,
@@ -20766,9 +20790,8 @@ static SHELL_NONNULL(2) const shell_scalar_character_bounds_t
       const dep_scalar_bounds_entry_t *entry = &cache->entries[i];
       if (entry->value == value && entry->length == length)
         return &entry->bounds;
-      /* Every inert byte is ASCII. The complete successful field-admission
-       * scan therefore already established this character census. */
-      if (cache->inert[i].inert && cache->inert[i].value == value &&
+      /* Reuse a field scan only if it also established ASCII bytes. */
+      if (cache->inert[i].bounds.utf8_valid && cache->inert[i].value == value &&
           cache->inert[i].length == length)
         return &cache->inert[i].bounds;
     }
@@ -20787,7 +20810,7 @@ static SHELL_NONNULL(2) bool dep_for_ascii_subspan(
          (dep_ascii_contains(e->value, e->bounds.prefix, value, length) ||
           dep_ascii_contains(e->value + e->length - e->bounds.suffix,
                              e->bounds.suffix, value, length))) ||
-        (cache->inert[j].inert &&
+        (cache->inert[j].bounds.utf8_valid &&
          dep_ascii_contains(cache->inert[j].value, cache->inert[j].length,
                             value, length)))
       return true;
@@ -21322,7 +21345,7 @@ static SHELL_NONNULL(1, 2) size_t
         bases[1] = e->value + e->length - e->bounds.suffix;
         sizes[1] = e->bounds.suffix;
       }
-      if (cache->inert[j].inert) {
+      if (cache->inert[j].bounds.utf8_valid) {
         bases[2] = cache->inert[j].value;
         sizes[2] = cache->inert[j].length;
       }
