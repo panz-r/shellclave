@@ -125,6 +125,10 @@ static SHELL_NONNULL(1) arithmetic_value_t number(arithmetic_parser_t *p) {
   for (size_t i = literal.digits; i < literal.after;) {
     SHELL_SOURCE_WORD_SCAN(1);
     i = shell_source_skip_escaped_line_endings(p->source, literal.after, i);
+    if (shell_source_work_exhausted()) {
+      p->valid = false;
+      return (arithmetic_value_t){0};
+    }
     if (i == literal.after)
       break;
     unsigned char c = (unsigned char)p->source[i++];

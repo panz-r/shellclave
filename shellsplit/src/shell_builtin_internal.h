@@ -226,8 +226,10 @@ static inline SHELL_NONNULL(1) unsigned shell_builtin_name_properties(
     const char *name, size_t length) {
   shell_builtin_variable_scan_t scan = {.valid = true,
                                         .names = SHELL_BUILTIN_VARIABLE_MASK};
-  (void)shell_source_visit_static_argument(name, length,
-                                           shell_builtin_variable_byte, &scan);
+  if (!shell_source_visit_static_argument(name, length,
+                                          shell_builtin_variable_byte, &scan) ||
+      !scan.valid)
+    return 0;
   return shell_builtin_variable_properties(&scan);
 }
 

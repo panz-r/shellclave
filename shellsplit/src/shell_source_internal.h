@@ -803,6 +803,8 @@ static inline SHELL_NONNULL(1) bool shell_source_ansi_quote_has_encoded_syntax(
   size_t raw_double_quotes = 0;
   for (size_t i = body_start; i < value_end; i++) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     if (text[i] == '"')
       raw_double_quotes++;
   }
@@ -810,6 +812,8 @@ static inline SHELL_NONNULL(1) bool shell_source_ansi_quote_has_encoded_syntax(
     return true;
   for (size_t position = body_start; position < value_end;) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     if (text[position] != '\\') {
       position++;
       continue;
@@ -818,6 +822,8 @@ static inline SHELL_NONNULL(1) bool shell_source_ansi_quote_has_encoded_syntax(
     size_t slashes = position;
     while (slashes < value_end && text[slashes] == '\\') {
       SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted())
+        return false;
       slashes++;
     }
     /* Bash pairs backticks while parsing the ANSI-C word. Two or more
@@ -831,6 +837,8 @@ static inline SHELL_NONNULL(1) bool shell_source_ansi_quote_has_encoded_syntax(
          ((text[slashes] == '$' || text[slashes] == '<' ||
            text[slashes] == '>') &&
           shell_source_logical_next_is(text, value_end, slashes, '(', NULL)));
+    if (shell_source_work_exhausted())
+      return false;
     size_t slash_count = slashes - position;
     if (slash_count >= 2 && !before_raw_opener)
       return true;
@@ -840,9 +848,10 @@ static inline SHELL_NONNULL(1) bool shell_source_ansi_quote_has_encoded_syntax(
     if (text[position] == '\'' || text[position] == '"')
       return true;
     shell_source_ansi_syntax_byte_t decoded = {0, 0};
-    (void)shell_source_decode_ansi_escape(text, value_end, &position,
-                                          shell_source_ansi_syntax_byte,
-                                          &decoded, NULL);
+    if (!shell_source_decode_ansi_escape(text, value_end, &position,
+                                         shell_source_ansi_syntax_byte,
+                                         &decoded, NULL))
+      return false;
     bool literal_byte = decoded.byte == '$' || decoded.byte == '<' ||
                         decoded.byte == '>' || decoded.byte == '(' ||
                         decoded.byte == ')';
@@ -2736,11 +2745,15 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_scan_arithmetic_number(
   size_t start = position;
   unsigned char first = (unsigned char)input[position++];
   number->after = position;
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
 
   /* Hexadecimal has priority over the leading-zero legacy-octal spelling. */
   if (first == '0') {
     size_t prefix =
         shell_source_skip_escaped_line_endings(input, length, position);
+    if (shell_source_work_exhausted())
+      return false;
     if (prefix < length && (input[prefix] == 'x' || input[prefix] == 'X')) {
       position = prefix + 1;
       size_t digits_start = position;
@@ -2749,6 +2762,10 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_scan_arithmetic_number(
         SHELL_SOURCE_WORD_SCAN(1);
         size_t next =
             shell_source_skip_escaped_line_endings(input, length, position);
+        if (shell_source_work_exhausted()) {
+          number->after = position;
+          return false;
+        }
         if (next >= length || !shell_ascii_xdigit((unsigned char)input[next]))
           break;
         position = next + 1;
@@ -2768,6 +2785,10 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_scan_arithmetic_number(
     SHELL_SOURCE_WORD_SCAN(1);
     size_t next =
         shell_source_skip_escaped_line_endings(input, length, position);
+    if (shell_source_work_exhausted()) {
+      number->after = position;
+      return false;
+    }
     if (next >= length || !shell_ascii_digit((unsigned char)input[next]))
       break;
     unsigned char digit = (unsigned char)input[next] - (unsigned char)'0';
@@ -2784,6 +2805,8 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_scan_arithmetic_number(
 
   number->after = position;
   size_t hash = shell_source_skip_escaped_line_endings(input, length, position);
+  if (shell_source_work_exhausted())
+    return false;
   if (hash >= length || input[hash] != '#') {
     *number = (shell_source_arithmetic_number_t){position, start,
                                                  legacy_octal ? 8u : 10u};
@@ -2799,6 +2822,10 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_scan_arithmetic_number(
     SHELL_SOURCE_WORD_SCAN(1);
     size_t next =
         shell_source_skip_escaped_line_endings(input, length, position);
+    if (shell_source_work_exhausted()) {
+      number->after = position;
+      return false;
+    }
     if (next >= length)
       break;
     unsigned char byte = (unsigned char)input[next];
@@ -5902,7 +5929,7 @@ typedef struct {
   size_t position;
   shell_source_expansion_scope_t scope;
   unsigned scope_count;
-  bool exhausted; /* Bounded expansion-scope storage, not malformed syntax. */
+  bool exhausted; /* Resource refusal, not malformed syntax. */
   /* MALFORMED also covers unsupported translations and legacy expansions.
    * Distinguish invalid received parameter syntax from those lexical-only
    * cases so diagnostic admission need not discard established errors. */
@@ -5981,7 +6008,7 @@ static inline SHELL_NONNULL(2) void shell_source_report_word_code(
   const shell_source_expansion_scope_t *scope = &scan->scope;
   bool literal = scope->word_data && !scope->selector_pending;
   if (scan->code_visitor && !scope->data_domain && !literal &&
-      scan->code_start < end)
+      scan->code_start < end && shell_source_resource_error() == SHELL_OK)
     scan->code_visitor(input, scan->code_start, end, scan->code_context);
   scan->code_start = end;
 }
@@ -6113,8 +6140,9 @@ static SHELL_NONNULL(1, 4) inline void shell_source_note_parameter(
        input[selector] == '_')) {
     size_t end = selector;
     (void)shell_source_skip_parameter_base(input, length, &end);
-    scan->parameter_visitor(input + selector, end - selector,
-                            scan->parameter_context);
+    if (shell_source_resource_error() == SHELL_OK)
+      scan->parameter_visitor(input + selector, end - selector,
+                              scan->parameter_context);
   }
   scan->has_variables = true;
   scan->has_positional |=
@@ -6133,8 +6161,9 @@ static SHELL_NONNULL(1, 4) inline void shell_source_note_parameter(
  * the operand of a completed substring expansion.
  * Executable substitutions inside math precede its completion event; nested
  * arithmetic is owned by the outer math event and never emitted repeatedly.
- * MALFORMED reports invalid source syntax or nesting-limit failure;
- * INCOMPLETE reports an unfinished expansion at received EOF. UNSUPPORTED
+ * MALFORMED reports invalid source syntax or resource refusal (exhausted
+ * distinguishes the latter); INCOMPLETE reports an unfinished expansion at
+ * received EOF. UNSUPPORTED
  * reports a complete raw child whose body or extent needs translated source.
  * All reject strict consumers; draft consumers distinguish incomplete input
  * from unsupported representation. None reports invalid pointer arguments.
@@ -6156,6 +6185,10 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
         shell_source_substitution_kind_t *kind) {
   while (scan->position < source_length) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_resource_error() != SHELL_OK) {
+      scan->exhausted = true;
+      return SHELL_SOURCE_SCAN_MALFORMED;
+    }
     shell_source_expansion_scope_t *scope = &scan->scope;
     size_t position = scan->position;
     const shell_source_expansion_scope_t *ansi = shell_source_active_ansi(scan);
@@ -6884,9 +6917,14 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
     size_t limit_epoch = shell_source_scan_limit_epoch;
     scan->malformed_parameter = false;
     scan->legacy_arithmetic = false;
+    if (shell_source_resource_error() != SHELL_OK) {
+      scan->exhausted = true;
+      return SHELL_SOURCE_SCAN_MALFORMED;
+    }
     shell_source_scan_status_t status = shell_source_next_word_expansion_body(
         input, length, scan, &event_start, &event_after, &event_kind);
-    if (limit_epoch != shell_source_scan_limit_epoch) {
+    if (limit_epoch != shell_source_scan_limit_epoch ||
+        shell_source_resource_error() != SHELL_OK) {
       scan->exhausted = true;
       status = SHELL_SOURCE_SCAN_MALFORMED;
     }
@@ -6910,6 +6948,10 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
     size_t end =
         status == SHELL_SOURCE_SCAN_INCOMPLETE ? length : scan->position;
     shell_source_report_word_code(input, scan, end);
+    if (shell_source_resource_error() != SHELL_OK) {
+      scan->exhausted = true;
+      return SHELL_SOURCE_SCAN_MALFORMED;
+    }
     if (status == SHELL_SOURCE_SCAN_FOUND) {
       *start = event_start;
       *after = event_after;
@@ -8315,11 +8357,13 @@ typedef struct {
  * complete_word marks a word that is the whole of its source, so a final lone
  * backslash is the literal byte Bash reads it as; received draft input may
  * still be extended and reports it dynamic. */
-static inline shell_source_word_expansion_t shell_source_word_expansion_scan(
-    const char *input, size_t length, shell_source_word_context_t context,
-    bool literal_quoted, bool tilde_only, bool complete_word) {
+static inline shell_source_word_expansion_t
+shell_source_word_expansion_scan_body(const char *input, size_t length,
+                                      shell_source_word_context_t context,
+                                      bool literal_quoted, bool tilde_only,
+                                      bool complete_word) {
   shell_source_word_expansion_t expansion = {0};
-  if (!input || length == 0)
+  if (!input || length == 0 || shell_source_resource_error() != SHELL_OK)
     return (shell_source_word_expansion_t){.dynamic = true};
   bool in_single_quote = false;
   bool in_double_quote = false;
@@ -8348,6 +8392,8 @@ static inline shell_source_word_expansion_t shell_source_word_expansion_scan(
     member_open = member_after = 0;
   for (size_t position = 0; position < length;) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_resource_error() != SHELL_OK)
+      return (shell_source_word_expansion_t){.dynamic = true};
     char c = input[position];
     if (in_single_quote) {
       if (c == '\'')
@@ -8513,6 +8559,19 @@ static inline shell_source_word_expansion_t shell_source_word_expansion_scan(
   return expansion;
 }
 
+/* A failed classification cannot prove either static bytes or an active
+ * tilde prefix. Keep the resource status for the enclosing error boundary. */
+static inline shell_source_word_expansion_t shell_source_word_expansion_scan(
+    const char *input, size_t length, shell_source_word_context_t context,
+    bool literal_quoted, bool tilde_only, bool complete_word) {
+  shell_source_word_expansion_t expansion =
+      shell_source_word_expansion_scan_body(
+          input, length, context, literal_quoted, tilde_only, complete_word);
+  return shell_source_resource_error() == SHELL_OK
+             ? expansion
+             : (shell_source_word_expansion_t){.dynamic = true};
+}
+
 /* Ordinary classification retains its early exits. The tilde-only view
  * walks opaque expansions to finish prefix cancellation in an admitted word.
  * Its leading_tilde result denotes any active prefix, including assignments. */
@@ -8664,7 +8723,7 @@ static inline SHELL_NONNULL(2) bool shell_source_assignment_emit(
     unsigned char byte, void *context) {
   shell_source_assignment_scan_t *scan =
       (shell_source_assignment_scan_t *)context;
-  if (!scan->valid)
+  if (!scan->valid || shell_source_resource_error() != SHELL_OK)
     return false;
   if (scan->found)
     return true;
@@ -8698,12 +8757,13 @@ static inline SHELL_NONNULL(2) bool shell_source_assignment_emit(
 
 /* word is a required immutable readable span, even when empty. out is
  * required distinct writable storage, cleared before scanning. visitor may
- * be NULL for classification only; context has the visitor's own contract. */
+ * be NULL for classification only; context has the visitor's own contract.
+ * Resource failure leaves out cleared and stops further name-byte visits. */
 static inline SHELL_NONNULL(1, 5) bool shell_source_scan_decoded_assignment(
     const char *word, size_t word_length, shell_source_byte_visitor_t visitor,
     void *context, shell_source_decoded_assignment_t *out) {
   *out = (shell_source_decoded_assignment_t){0};
-  if (word_length == 0)
+  if (word_length == 0 || shell_source_resource_error() != SHELL_OK)
     return false;
   shell_source_assignment_scan_t scan = {
       .visitor = visitor,
@@ -8713,6 +8773,8 @@ static inline SHELL_NONNULL(1, 5) bool shell_source_scan_decoded_assignment(
   char quote = '\0';
   for (size_t position = 0; position < word_length; position++) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     char c = word[position];
     size_t empty_after;
     if (!quote && (c == '<' || c == '>') &&
@@ -8758,6 +8820,8 @@ static inline SHELL_NONNULL(1, 5) bool shell_source_scan_decoded_assignment(
     if (!shell_source_assignment_emit((unsigned char)c, &scan))
       return false;
     if (scan.found) {
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
       *out = scan.result;
       return true;
     }

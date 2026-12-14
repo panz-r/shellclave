@@ -3167,6 +3167,159 @@ static void source_sustained_public_faults(void) {
 
 #endif
 
+/* These visitors may observe a qualified prefix, but never a byte or event
+ * reached only after the operation has exhausted its resources. */
+static bool lexical_resource_byte(unsigned char byte, void *context) {
+  (void)byte;
+  (void)context;
+  CHECK(shell_source_resource_error() == SHELL_OK);
+  return true;
+}
+
+static bool lexical_resource_quoted_byte(unsigned char byte, bool quoted,
+                                         void *context) {
+  (void)quoted;
+  return lexical_resource_byte(byte, context);
+}
+
+static void lexical_resource_parameter(const char *name, size_t length,
+                                       void *context) {
+  (void)name;
+  (void)length;
+  (void)context;
+  CHECK(shell_source_resource_error() == SHELL_OK);
+}
+
+static void lexical_resource_code(const char *source, size_t start, size_t end,
+                                  void *context) {
+  (void)source;
+  (void)start;
+  (void)end;
+  (void)context;
+  CHECK(shell_source_resource_error() == SHELL_OK);
+}
+
+static void source_lexical_event_cutoffs(void) {
+  enum {
+    ANSI,
+    ASSIGNMENT,
+    ORDINARY_NAME,
+    SPECIAL_NAME,
+    EXPANSION,
+    NUMBER,
+    QUOTED,
+    TILDE
+  };
+  static const struct {
+    unsigned kind;
+    const char *word;
+  } cases[] = {
+      {ANSI, "$'abc'"},
+      {ANSI, "$'\\x61'"},
+      {ANSI, "$'\\U0001f600'"},
+      {ANSI, "$'\\x{123456789abcdef}'"},
+      {ANSI, "$'\\Uffffffff'"},
+      {ASSIGNMENT, "NAME=value"},
+      {ASSIGNMENT, "$'NAME='value"},
+      {ASSIGNMENT, "NA\\\nME=value"},
+      {ORDINARY_NAME, "UIDx"},
+      {ORDINARY_NAME, "RANDOMx"},
+      {SPECIAL_NAME, "UID"},
+      {SPECIAL_NAME, "RANDOM"},
+      {EXPANSION, "abc"},
+      {EXPANSION, "${name}"},
+      {EXPANSION, "$name"},
+      {EXPANSION, "$\\\nname"},
+      {EXPANSION, "$(echo x)"},
+      {EXPANSION, "$((1+2))"},
+      {EXPANSION, "`echo x`"},
+      {EXPANSION, "${x:-$(echo a)}$(echo b)"},
+      {NUMBER, "123"},
+      {NUMBER, "0xFF"},
+      {NUMBER, "64#_Z"},
+      {QUOTED, "$\\\nx"},
+      {QUOTED, "<\\\nx"},
+      {QUOTED, "$'a'"},
+      {TILDE, "~abc"},
+      {TILDE, "a=~abc"},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *word = cases[i].word;
+    size_t length = strlen(word);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, word, length);
+      shell_source_work_limit(budget);
+      bool ok = false;
+      switch (cases[i].kind) {
+      case ANSI: {
+        size_t position = 0;
+        ok = shell_source_decode_ansi_c_quote(word, length, &position,
+                                              lexical_resource_byte, NULL);
+        if (ok)
+          CHECK(position == length);
+        break;
+      }
+      case ASSIGNMENT: {
+        shell_source_decoded_assignment_t assignment;
+        ok = shell_source_scan_decoded_assignment(
+            word, length, lexical_resource_byte, NULL, &assignment);
+        CHECK(assignment.name_length == (ok ? 4u : 0u));
+        break;
+      }
+      case ORDINARY_NAME:
+      case SPECIAL_NAME:
+        ok = shell_builtin_name_properties(word, length) != 0;
+        break;
+      case EXPANSION: {
+        shell_source_substitution_scan_t scan = {
+            .parameter_visitor = lexical_resource_parameter,
+            .code_visitor = lexical_resource_code};
+        for (;;) {
+          size_t start = SIZE_MAX, after = SIZE_MAX;
+          shell_source_substitution_kind_t kind = SHELL_SOURCE_SUBST_COMMAND;
+          shell_source_scan_status_t status = shell_source_next_word_expansion(
+              word, length, &scan, &start, &after, &kind);
+          if (shell_source_resource_error() != SHELL_OK) {
+            CHECK(status == SHELL_SOURCE_SCAN_MALFORMED && scan.exhausted);
+            CHECK(start == SIZE_MAX && after == SIZE_MAX);
+            CHECK(kind == SHELL_SOURCE_SUBST_COMMAND);
+            break;
+          }
+          if (status == SHELL_SOURCE_SCAN_DONE) {
+            ok = true;
+            break;
+          }
+          CHECK(status == SHELL_SOURCE_SCAN_FOUND && start < after &&
+                after <= length);
+        }
+        break;
+      }
+      case NUMBER: {
+        shell_source_arithmetic_number_t number;
+        ok = shell_source_scan_arithmetic_number(word, length, 0, &number);
+        CHECK(number.after > 0 && number.after <= length);
+        break;
+      }
+      case QUOTED:
+        ok = shell_source_visit_quoted_word(word, length,
+                                            lexical_resource_quoted_byte, NULL);
+        break;
+      case TILDE:
+        ok = shell_source_conditional_has_tilde_expansion(word, length);
+        break;
+      }
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(ok == (finished && cases[i].kind != ORDINARY_NAME));
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+}
+
 static bool resource_projection_byte(unsigned char byte, bool quoted,
                                      void *context) {
   (void)byte;
@@ -10161,6 +10314,7 @@ static int run_source(int argc, char **argv) {
   source_backtick_scan_resource_cutoffs();
   source_semantic_resource_cutoffs();
   source_word_resource_boundaries();
+  source_lexical_event_cutoffs();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
   source_tokenizer_resource_faults();
   source_lexical_resource_faults();
