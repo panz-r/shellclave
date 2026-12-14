@@ -22389,7 +22389,19 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
 static dep_loop_recent_argument_t *
 dep_loop_recent_argument(dep_loop_word_cache_t *cache,
                          const dep_token_t *word) {
-  return &cache->recent[(uintptr_t)word->start % DEP_LOOP_RECENT_ARGUMENTS];
+  size_t home = (uintptr_t)word->start % DEP_LOOP_RECENT_ARGUMENTS;
+  for (size_t j = 0; j < DEP_LOOP_RECENT_ARGUMENTS; ++j) {
+    if (!shell_source_work_charge(1))
+      return NULL;
+    dep_loop_recent_argument_t *entry =
+        &cache->recent[(home + j) % DEP_LOOP_RECENT_ARGUMENTS];
+    if (!entry->word.start ||
+        (entry->word.start == word->start && entry->word.len == word->len))
+      return entry;
+  }
+  /* The inventory is full. Replace the home cell only when remembering a
+   * new result; a lookup by itself never evicts an established proof. */
+  return &cache->recent[home];
 }
 
 /* Only exact, immutable bindings can reuse a planned or framed value. */
@@ -22405,6 +22417,8 @@ static void dep_loop_remember_argument(dep_loop_word_cache_t *cache,
     if (slots[i] == UINT8_MAX)
       return;
   dep_loop_recent_argument_t *entry = dep_loop_recent_argument(cache, word);
+  if (!entry)
+    return; /* Sticky exhaustion is checked before publishing the graph. */
   entry->word = *word;
   entry->default_ifs = default_ifs;
   entry->count = (uint8_t)count;
@@ -22526,6 +22540,8 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   if (cache) {
     const dep_loop_recent_argument_t *entry =
         dep_loop_recent_argument(cache, word);
+    if (!entry)
+      return SHELL_DEP_ETRUNC;
     if (entry->word.start == word->start && entry->word.len == word->len &&
         entry->default_ifs == default_ifs &&
         (!require_frame || entry->value->netargv)) {

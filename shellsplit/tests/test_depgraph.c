@@ -22996,6 +22996,48 @@ TEST(validation_proof_cache_colliding_sites) {
   pass_count++;
 }
 
+TEST(recent_argument_cache_colliding_sites) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[50000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  /* The two word addresses differ by exactly 16. */
+  const char source[] = "for x in a b c d e f g h; do for y in "
+                        "\"${KEEP/z/b}\"   \"${KEEP/z/c}\"; do :; done; done";
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_LOOP_ARGUMENT_PREPARATION) == 2);
+#endif
+  ASSERT(graph.node_count == 19 && graph.scalar_assignment_count == 24 &&
+         shell_dep_graph_validate(&graph).valid);
+  for (uint32_t j = 0; j < graph.scalar_assignment_count; ++j)
+    if (graph.scalar_assignments[j].name[0] == 'y')
+      ASSERT(graph.scalar_assignments[j].value == value &&
+             graph.scalar_assignments[j].value_len == sizeof(value));
+  /* Changing the binding still invalidates either lexical site's proof. */
+  const char changing[] =
+      "for x in az bz; do for y in "
+      "\"${x/z/b}\"      \"${x/z/c}\"; do cat \"p/$y\"; done; done";
+  ASSERT(parse(changing, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_resolved_file_value(&graph, "p/ab") >= 0 &&
+         find_resolved_file_value(&graph, "p/ac") >= 0 &&
+         find_resolved_file_value(&graph, "p/bb") >= 0 &&
+         find_resolved_file_value(&graph, "p/bc") >= 0);
+  pass_count++;
+}
+
 TEST(three_atom_wildcard_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25237,6 +25279,7 @@ int main(int argc, char **argv) {
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
   RUN(validation_proof_cache_colliding_sites);
+  RUN(recent_argument_cache_colliding_sites);
   RUN(three_atom_wildcard_work);
   RUN(case_character_bounds_across_owners);
   RUN(character_bounds_aligned_cache_collision);
