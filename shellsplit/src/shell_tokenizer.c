@@ -2050,6 +2050,21 @@ static void discard_open_group_suffix(shell_parse_result_t *result) {
 /**
  * Fast shell command parser - zero-copy, bounded
  */
+/* A document can be the first retained range of a modified pipeline. */
+static SHELL_NONNULL(1) void document_range_modifiers(
+    shell_range_t *range, bool modified, shell_pipeline_prefix_state_t prefix) {
+  if (!modified)
+    return;
+  if (prefix.negation_count != 0)
+    range->modifiers |= SHELL_CMD_MOD_PIPE_NEGATED;
+  range->pipeline_negation_count = prefix.negation_count;
+  if (prefix.time_mode != SHELL_PIPE_TIME_NONE) {
+    range->modifiers |= SHELL_CMD_MOD_PIPE_TIMED;
+    range->pipeline_time_mode = (uint8_t)prefix.time_mode;
+    range->pipeline_time_direct = true;
+  }
+}
+
 static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
                                            const shell_limits_t *limits,
                                            shell_parse_result_t *result,
@@ -2158,32 +2173,43 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
                             : FAST_FEATURE_COMMAND_BODY,                       \
                         fragment_prefix, loop_body_start)
 
-  // Helper to trim outer whitespace and emit one parsed subcommand record.
+/* Every range uses the same enclosing context, including document fragments.
+ * Keep capacity checks at emission sites so a refused range is never written.
+ */
+#define INIT_RANGE(s, e, type_val, feature_val)                                \
+  do {                                                                         \
+    shell_range_t *_range = &result->cmds[subcmd_idx];                         \
+    *_range = (shell_range_t){.start = (s),                                    \
+                              .len = (e) - (s),                                \
+                              .type = (type_val),                              \
+                              .pipe_input_mode = current_pipe_input_mode,      \
+                              .features = (feature_val),                       \
+                              .group_depth = group_depth,                      \
+                              .group_kinds = group_kinds};                     \
+    CURRENT_SECTION(_range->role, _range->arm);                                \
+    if (group_kinds & SHELL_GROUP_IF)                                          \
+      _range->features |= SHELL_FEAT_IF;                                       \
+  } while (0)
+
+/* Emit an already trimmed, nonempty ordinary range. */
+#define EMIT_RANGE(s, e, type_val)                                             \
+  do {                                                                         \
+    if (subcmd_idx >= max_cmds)                                                \
+      goto truncated;                                                          \
+    INIT_RANGE((s), (e), (type_val), 0);                                       \
+    DETECT_RANGE_FEATURES((s), (e) - (s), &result->cmds[subcmd_idx].features); \
+    subcmd_idx++;                                                              \
+  } while (0)
+
+/* Trim outer whitespace and any trailing comment before emitting a range. */
 #define RECORD_SUBCMD(s, e, type_val)                                          \
   do {                                                                         \
     uint32_t _s = (s);                                                         \
     uint32_t _e = range_end_before_comment(_s, (e), comment_start);            \
     _s = fast_range_trim_start(cmd, _s, _e);                                   \
     _e = fast_range_trim_end(cmd, _s, _e);                                     \
-    if (_s < _e && subcmd_idx < max_cmds) {                                    \
-      result->cmds[subcmd_idx].start = _s;                                     \
-      result->cmds[subcmd_idx].len = _e - _s;                                  \
-      result->cmds[subcmd_idx].type = (type_val);                              \
-      result->cmds[subcmd_idx].pipe_input_mode = current_pipe_input_mode;      \
-      result->cmds[subcmd_idx].features = 0;                                   \
-      result->cmds[subcmd_idx].group_depth = group_depth;                      \
-      result->cmds[subcmd_idx].group_kinds = group_kinds;                      \
-      CURRENT_SECTION(result->cmds[subcmd_idx].role,                           \
-                      result->cmds[subcmd_idx].arm);                           \
-      DETECT_RANGE_FEATURES(_s, _e - _s, &result->cmds[subcmd_idx].features);  \
-      if (group_kinds & SHELL_GROUP_IF)                                        \
-        result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;                    \
-      subcmd_idx++;                                                            \
-    } else if (_s < _e && subcmd_idx >= max_cmds) {                            \
-      result->status = SHELL_STATUS_TRUNCATED;                                 \
-      result->count = subcmd_idx;                                              \
-      goto truncated;                                                          \
-    }                                                                          \
+    if (_s < _e)                                                               \
+      EMIT_RANGE(_s, _e, (type_val));                                          \
   } while (0)
 
 /* End the command that began at subcmd_start and stops before pos. */
@@ -2191,26 +2217,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
   do {                                                                         \
     uint32_t _s = fast_range_trim_start(cmd, subcmd_start, pos);               \
     uint32_t _e = fast_range_trim_end(cmd, _s, pos);                           \
-    if (_s < _e) {                                                             \
-      if (subcmd_idx >= max_cmds) {                                            \
-        result->status = SHELL_STATUS_TRUNCATED;                               \
-        result->count = subcmd_idx;                                            \
-        goto truncated;                                                        \
-      }                                                                        \
-      result->cmds[subcmd_idx].start = _s;                                     \
-      result->cmds[subcmd_idx].len = _e - _s;                                  \
-      result->cmds[subcmd_idx].type = current_type;                            \
-      result->cmds[subcmd_idx].pipe_input_mode = current_pipe_input_mode;      \
-      result->cmds[subcmd_idx].features = 0;                                   \
-      result->cmds[subcmd_idx].group_depth = group_depth;                      \
-      result->cmds[subcmd_idx].group_kinds = group_kinds;                      \
-      CURRENT_SECTION(result->cmds[subcmd_idx].role,                           \
-                      result->cmds[subcmd_idx].arm);                           \
-      if (group_kinds & SHELL_GROUP_IF)                                        \
-        result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;                    \
-      DETECT_RANGE_FEATURES(_s, _e - _s, &result->cmds[subcmd_idx].features);  \
-      subcmd_idx++;                                                            \
-    }                                                                          \
+    if (_s < _e)                                                               \
+      EMIT_RANGE(_s, _e, current_type);                                        \
   } while (0)
 
 #define OPEN_GROUP(kind_val, start_val, modifiers_val, negation_count_val,     \
@@ -3301,21 +3309,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
           /* A trailing compound here-string consumes no range itself, but
            * the preceding ordinary redirect still does. Do not silently
            * discard that range when the caller's table is full. */
-          if (subcmd_idx >= max_cmds)
-            goto truncated;
-          result->cmds[subcmd_idx].start = s;
-          result->cmds[subcmd_idx].len = e - s;
-          result->cmds[subcmd_idx].type = current_type;
-          result->cmds[subcmd_idx].pipe_input_mode = current_pipe_input_mode;
-          result->cmds[subcmd_idx].features = 0;
-          result->cmds[subcmd_idx].group_depth = group_depth;
-          result->cmds[subcmd_idx].group_kinds = group_kinds;
-          CURRENT_SECTION(result->cmds[subcmd_idx].role,
-                          result->cmds[subcmd_idx].arm);
-          if (group_kinds & SHELL_GROUP_IF)
-            result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-          DETECT_RANGE_FEATURES(s, e - s, &result->cmds[subcmd_idx].features);
-          subcmd_idx++;
+          EMIT_RANGE(s, e, current_type);
           /* The incoming pipe belongs to the command stage, not to each
            * subsequently emitted redirect fragment. */
           current_pipe_input_mode = SHELL_PIPE_MODE_NONE;
@@ -3342,11 +3336,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         continue;
       }
       // Record herestring subcommand: <<< + string
-      result->cmds[subcmd_idx].start = herestring_start;
-      result->cmds[subcmd_idx].len = (pos - herestring_start);
-      result->cmds[subcmd_idx].type = SHELL_TYPE_HERESTRING;
-      result->cmds[subcmd_idx].pipe_input_mode = current_pipe_input_mode;
-      result->cmds[subcmd_idx].features = SHELL_FEAT_HERESTRING;
+      INIT_RANGE(herestring_start, pos, SHELL_TYPE_HERESTRING,
+                 SHELL_FEAT_HERESTRING);
       if (redirect_prefix_start < herestring_start &&
           cmd[redirect_prefix_start] == '{')
         result->cmds[subcmd_idx].features |= SHELL_FEAT_NAMED_FD;
@@ -3354,25 +3345,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
        * command and process expansions belong to this execution stage. */
       detect_expansion_features(cmd + string_start, string_len, false, false,
                                 &result->cmds[subcmd_idx].features, false);
-      result->cmds[subcmd_idx].group_depth = group_depth;
-      result->cmds[subcmd_idx].group_kinds = group_kinds;
-      CURRENT_SECTION(result->cmds[subcmd_idx].role,
-                      result->cmds[subcmd_idx].arm);
-      if (group_kinds & SHELL_GROUP_IF)
-        result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-      result->cmds[subcmd_idx].modifiers =
-          modified_document_stage && document_prefix.negation_count != 0
-              ? SHELL_CMD_MOD_PIPE_NEGATED
-              : 0;
-      result->cmds[subcmd_idx].pipeline_negation_count =
-          modified_document_stage ? document_prefix.negation_count : 0;
-      if (modified_document_stage &&
-          document_prefix.time_mode != SHELL_PIPE_TIME_NONE) {
-        result->cmds[subcmd_idx].modifiers |= SHELL_CMD_MOD_PIPE_TIMED;
-        result->cmds[subcmd_idx].pipeline_time_mode =
-            (uint8_t)document_prefix.time_mode;
-        result->cmds[subcmd_idx].pipeline_time_direct = true;
-      }
+      document_range_modifiers(&result->cmds[subcmd_idx],
+                               modified_document_stage, document_prefix);
       subcmd_idx++;
 
       // Start next fragment of the same command.
@@ -3439,19 +3413,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         s = fast_range_trim_start(cmd, s, e);
         e = fast_range_trim_end(cmd, s, e);
         if (s < e) {
-          result->cmds[subcmd_idx].start = s;
-          result->cmds[subcmd_idx].len = e - s;
-          result->cmds[subcmd_idx].type = current_type;
-          result->cmds[subcmd_idx].pipe_input_mode = current_pipe_input_mode;
-          result->cmds[subcmd_idx].features = 0;
-          result->cmds[subcmd_idx].group_depth = group_depth;
-          result->cmds[subcmd_idx].group_kinds = group_kinds;
-          CURRENT_SECTION(result->cmds[subcmd_idx].role,
-                          result->cmds[subcmd_idx].arm);
-          if (group_kinds & SHELL_GROUP_IF)
-            result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-          DETECT_RANGE_FEATURES(s, e - s, &result->cmds[subcmd_idx].features);
-          subcmd_idx++;
+          EMIT_RANGE(s, e, current_type);
           current_pipe_input_mode = SHELL_PIPE_MODE_NONE;
         }
       }
@@ -3496,33 +3458,12 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
       } else {
         pos = (uint32_t)delimiter_position;
         // Record heredoc subcommand: include << and delimiter
-        result->cmds[subcmd_idx].start = heredoc_start;
-        result->cmds[subcmd_idx].len = (pos - heredoc_start); // << + delimiter
-        result->cmds[subcmd_idx].type = SHELL_TYPE_HEREDOC;
-        result->cmds[subcmd_idx].pipe_input_mode = current_pipe_input_mode;
-        result->cmds[subcmd_idx].features = SHELL_FEAT_HEREDOC;
+        INIT_RANGE(heredoc_start, pos, SHELL_TYPE_HEREDOC, SHELL_FEAT_HEREDOC);
         if (redirect_prefix_start < heredoc_start &&
             cmd[redirect_prefix_start] == '{')
           result->cmds[subcmd_idx].features |= SHELL_FEAT_NAMED_FD;
-        result->cmds[subcmd_idx].group_depth = group_depth;
-        result->cmds[subcmd_idx].group_kinds = group_kinds;
-        CURRENT_SECTION(result->cmds[subcmd_idx].role,
-                        result->cmds[subcmd_idx].arm);
-        if (group_kinds & SHELL_GROUP_IF)
-          result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-        result->cmds[subcmd_idx].modifiers =
-            modified_document_stage && document_prefix.negation_count != 0
-                ? SHELL_CMD_MOD_PIPE_NEGATED
-                : 0;
-        result->cmds[subcmd_idx].pipeline_negation_count =
-            modified_document_stage ? document_prefix.negation_count : 0;
-        if (modified_document_stage &&
-            document_prefix.time_mode != SHELL_PIPE_TIME_NONE) {
-          result->cmds[subcmd_idx].modifiers |= SHELL_CMD_MOD_PIPE_TIMED;
-          result->cmds[subcmd_idx].pipeline_time_mode =
-              (uint8_t)document_prefix.time_mode;
-          result->cmds[subcmd_idx].pipeline_time_direct = true;
-        }
+        document_range_modifiers(&result->cmds[subcmd_idx],
+                                 modified_document_stage, document_prefix);
         subcmd_idx++;
 
         // Start next fragment of the same command after the delimiter.
@@ -3602,33 +3543,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
 
       // Handle &&
       if (logical_and) {
-        // End current subcommand (trim whitespace)
-        if (subcmd_start < pos) {
-          uint32_t s = subcmd_start;
-          uint32_t e = range_end_before_comment(s, pos, comment_start);
-          s = fast_range_trim_start(cmd, s, e);
-          e = fast_range_trim_end(cmd, s, e);
-          if (s < e) {
-            if (subcmd_idx >= max_cmds) {
-              result->status = SHELL_STATUS_TRUNCATED;
-              result->count = subcmd_idx;
-              goto truncated;
-            }
-            result->cmds[subcmd_idx].start = s;
-            result->cmds[subcmd_idx].len = e - s;
-            result->cmds[subcmd_idx].type = current_type;
-            result->cmds[subcmd_idx].pipe_input_mode = current_pipe_input_mode;
-            result->cmds[subcmd_idx].features = 0;
-            result->cmds[subcmd_idx].group_depth = group_depth;
-            result->cmds[subcmd_idx].group_kinds = group_kinds;
-            CURRENT_SECTION(result->cmds[subcmd_idx].role,
-                            result->cmds[subcmd_idx].arm);
-            if (group_kinds & SHELL_GROUP_IF)
-              result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-            DETECT_RANGE_FEATURES(s, e - s, &result->cmds[subcmd_idx].features);
-            subcmd_idx++;
-          }
-        }
+        if (subcmd_start < pos)
+          RECORD_SUBCMD(subcmd_start, pos, current_type);
 
         // Start new subcommand with AND type
         pos = (uint32_t)operator_after;
@@ -3642,33 +3558,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
 
       // Handle ||
       if (logical_or) {
-        // End current subcommand (trim whitespace)
-        if (subcmd_start < pos) {
-          uint32_t s = subcmd_start;
-          uint32_t e = pos;
-          s = fast_range_trim_start(cmd, s, e);
-          e = fast_range_trim_end(cmd, s, e);
-          if (s < e) {
-            if (subcmd_idx >= max_cmds) {
-              result->status = SHELL_STATUS_TRUNCATED;
-              result->count = subcmd_idx;
-              goto truncated;
-            }
-            result->cmds[subcmd_idx].start = s;
-            result->cmds[subcmd_idx].len = e - s;
-            result->cmds[subcmd_idx].type = current_type;
-            result->cmds[subcmd_idx].pipe_input_mode = current_pipe_input_mode;
-            result->cmds[subcmd_idx].features = 0;
-            result->cmds[subcmd_idx].group_depth = group_depth;
-            result->cmds[subcmd_idx].group_kinds = group_kinds;
-            CURRENT_SECTION(result->cmds[subcmd_idx].role,
-                            result->cmds[subcmd_idx].arm);
-            if (group_kinds & SHELL_GROUP_IF)
-              result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-            DETECT_RANGE_FEATURES(s, e - s, &result->cmds[subcmd_idx].features);
-            subcmd_idx++;
-          }
-        }
+        if (subcmd_start < pos)
+          FLUSH_PENDING_RANGE();
 
         // Start new subcommand with OR type
         pos = (uint32_t)operator_after;
@@ -3682,33 +3573,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
 
       // Handle |
       if (c == '|') {
-        // End current subcommand (trim whitespace)
-        if (subcmd_start < pos) {
-          uint32_t s = subcmd_start;
-          uint32_t e = pos;
-          s = fast_range_trim_start(cmd, s, e);
-          e = fast_range_trim_end(cmd, s, e);
-          if (s < e) {
-            if (subcmd_idx >= max_cmds) {
-              result->status = SHELL_STATUS_TRUNCATED;
-              result->count = subcmd_idx;
-              goto truncated;
-            }
-            result->cmds[subcmd_idx].start = s;
-            result->cmds[subcmd_idx].len = e - s;
-            result->cmds[subcmd_idx].type = current_type;
-            result->cmds[subcmd_idx].pipe_input_mode = current_pipe_input_mode;
-            result->cmds[subcmd_idx].features = 0;
-            result->cmds[subcmd_idx].group_depth = group_depth;
-            result->cmds[subcmd_idx].group_kinds = group_kinds;
-            CURRENT_SECTION(result->cmds[subcmd_idx].role,
-                            result->cmds[subcmd_idx].arm);
-            if (group_kinds & SHELL_GROUP_IF)
-              result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-            DETECT_RANGE_FEATURES(s, e - s, &result->cmds[subcmd_idx].features);
-            subcmd_idx++;
-          }
-        }
+        if (subcmd_start < pos)
+          FLUSH_PENDING_RANGE();
 
         // Start new subcommand with PIPELINE type
         if (subcmd_idx > 0 && (last_closed_group_end == UINT32_MAX ||
@@ -3751,24 +3617,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
            * this grammar; retain the fast parser's connector metadata rather
            * than silently turning it into a semicolon relation. */
           if (s < e && !pending_list_continuation) {
-            if (subcmd_idx >= max_cmds) {
-              result->status = SHELL_STATUS_TRUNCATED;
-              result->count = subcmd_idx;
-              goto truncated;
-            }
-            result->cmds[subcmd_idx].start = s;
-            result->cmds[subcmd_idx].len = e - s;
-            result->cmds[subcmd_idx].type = current_type;
-            result->cmds[subcmd_idx].pipe_input_mode = current_pipe_input_mode;
-            result->cmds[subcmd_idx].features = 0;
-            result->cmds[subcmd_idx].group_depth = group_depth;
-            result->cmds[subcmd_idx].group_kinds = group_kinds;
-            CURRENT_SECTION(result->cmds[subcmd_idx].role,
-                            result->cmds[subcmd_idx].arm);
-            if (group_kinds & SHELL_GROUP_IF)
-              result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-            DETECT_RANGE_FEATURES(s, e - s, &result->cmds[subcmd_idx].features);
-            subcmd_idx++;
+            EMIT_RANGE(s, e, current_type);
           }
         }
 
@@ -3935,25 +3784,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
       end_pos = fast_range_trim_end(cmd, start_pos, end_pos);
 
     if (start_pos < end_pos) {
-      if (subcmd_idx == max_cmds) {
-        result->status = SHELL_STATUS_TRUNCATED;
-        result->count = subcmd_idx;
-        goto truncated;
-      }
-      result->cmds[subcmd_idx].start = start_pos;
-      result->cmds[subcmd_idx].len = end_pos - start_pos;
-      result->cmds[subcmd_idx].type = current_type;
-      result->cmds[subcmd_idx].pipe_input_mode = current_pipe_input_mode;
-      result->cmds[subcmd_idx].features = 0;
-      result->cmds[subcmd_idx].group_depth = group_depth;
-      result->cmds[subcmd_idx].group_kinds = group_kinds;
-      CURRENT_SECTION(result->cmds[subcmd_idx].role,
-                      result->cmds[subcmd_idx].arm);
-      if (group_kinds & SHELL_GROUP_IF)
-        result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-      DETECT_RANGE_FEATURES(start_pos, end_pos - start_pos,
-                            &result->cmds[subcmd_idx].features);
-      subcmd_idx++;
+      EMIT_RANGE(start_pos, end_pos, current_type);
     }
   }
 
@@ -4069,6 +3900,12 @@ truncated:
   result->status = SHELL_STATUS_TRUNCATED;
   return SHELL_ETRUNC;
 }
+
+#undef INIT_RANGE
+#undef EMIT_RANGE
+#undef RECORD_SUBCMD
+#undef FLUSH_PENDING_RANGE
+#undef DETECT_RANGE_FEATURES
 
 /* Neither validated grammar nor collected ranges qualify a resource-limited
  * metadata pass. Preserve the ordinary bounded range result only when no
