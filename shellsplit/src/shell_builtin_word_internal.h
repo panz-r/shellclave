@@ -751,9 +751,13 @@ typedef struct {
   const char *pattern, *replacement;
   size_t pattern_length, replacement_length;
   shell_scalar_replace_mode_t mode;
+  bool wildcard, all_stars;
 } shell_scalar_replacement_t;
 
-/* A literal pattern of at most 64 bytes and an optional literal replacement.
+/* A literal pattern of at most 64 bytes or a bounded wildcard pattern
+ * using the trim grammar, followed by an optional literal replacement.
+ * An all-star pattern matches the entire present scalar once, including
+ * empty input. Other wildcard matches consume at least one character.
  * The first unprotected separator ends the pattern. Quoted fragments and
  * supported escape pairs protect wildcard and slash bytes in patterns and
  * ampersands in replacement text. Reject nested expansions and
@@ -761,7 +765,7 @@ typedef struct {
  * empty anchored pattern inserts at that edge. Callers check field cardinality
  * on emitted bytes. Output spans borrow text or the corresponding caller-owned
  * buffer. */
-static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_literal_replacement(
+static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_parse_replacement(
     const char *text, size_t length, shell_scalar_replacement_t *out,
     char pattern_storage[SHELL_SCALAR_OPERAND_BYTES],
     char replacement_storage[SHELL_SCALAR_OPERAND_BYTES]) {
@@ -833,17 +837,48 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_literal_replacement(
   out->pattern_length = at - start;
   if (protected_pattern) {
     if (!shell_scalar_mixed_data(&out->pattern, &out->pattern_length,
-                                 SHELL_SCALAR_DATA_PATTERN, pattern_storage))
-      return false;
-  } else {
-    for (size_t i = start; i < at; ++i)
-      if (!shell_scalar_operand_unprotected(text + start, i - start,
-                                            SHELL_SCALAR_DATA_PATTERN))
+                                 SHELL_SCALAR_DATA_PATTERN, pattern_storage)) {
+      /* Substitution has additional empty-quote/anchor semantics. Keep
+       * those spellings outside the mixed wildcard subset. */
+      if (out->pattern_length > SHELL_SCALAR_OPERAND_BYTES ||
+          !shell_source_work_charge(out->pattern_length))
         return false;
+      for (size_t i = start; i + 1 < at; ++i)
+        if ((text[i] == '\'' || text[i] == '"') && text[i] == text[i + 1])
+          return false;
+      if (!shell_scalar_mixed_trim_pattern(&out->pattern, &out->pattern_length,
+                                           pattern_storage))
+        return false;
+      out->wildcard = true;
+    }
+  } else {
+    if (out->pattern_length > SHELL_SCALAR_PATTERN_BYTES ||
+        !shell_source_work_charge(out->pattern_length))
+      return false;
+    bool literal = true;
+    for (size_t i = start; i < at; ++i)
+      literal &= shell_scalar_operand_unprotected(text + start, i - start,
+                                                  SHELL_SCALAR_DATA_PATTERN);
+    if (!literal) {
+      if (!out->pattern_length ||
+          (!memchr(out->pattern, '*', out->pattern_length) &&
+           !memchr(out->pattern, '?', out->pattern_length) &&
+           !memchr(out->pattern, '[', out->pattern_length)))
+        return false;
+      if (!shell_scalar_trim_pattern(out->pattern, out->pattern_length))
+        return false;
+      out->wildcard = true;
+    }
   }
-  if (out->pattern_length > 64 ||
+  if (out->pattern_length >
+          (out->wildcard ? SHELL_SCALAR_PATTERN_BYTES : 64u) ||
       !shell_scalar_valid_literal_utf8(out->pattern, out->pattern_length))
     return false;
+  if (out->wildcard) {
+    out->all_stars = true;
+    for (size_t i = 0; i < out->pattern_length; ++i)
+      out->all_stars &= out->pattern[i] == '*';
+  }
   if (at < length)
     ++at;
   out->replacement = text + at;
@@ -949,8 +984,8 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
   }
   if (!colon && op == '/') {
     shell_scalar_replacement_t replacement;
-    return shell_scalar_literal_replacement(operand, bytes, &replacement,
-                                            decoded, replacement_bytes);
+    return shell_scalar_parse_replacement(operand, bytes, &replacement, decoded,
+                                          replacement_bytes);
   }
   if (op != '+' && op != '-' && op != '?')
     return false;
