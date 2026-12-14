@@ -5914,13 +5914,17 @@ _Static_assert(DEP_LOOP_WORD_CACHE_CAPACITY <= UINT16_MAX,
                "loop word cache must fit AVL links");
 
 typedef struct {
-  uintptr_t binding_identity;
+  uintptr_t span_identity;
   size_t prefix, suffix;
   /* Multi-parameter keys include the immutable word occurrence and every
-   * participating binding identity, in parameter order. */
+   * participating binding identity, in parameter order. Simple parameters
+   * can share framed bytes across distinct bindings of the same span. */
   const char *source_word;
   const uintptr_t *bindings;
-  size_t binding_count;
+  union {
+    size_t binding_count;
+    size_t span_length;
+  };
 } dep_loop_word_key_t;
 
 typedef struct {
@@ -20475,8 +20479,10 @@ static SHELL_NONNULL(1, 3) int dep_loop_compare_word_cache_keys(
     }
     return 0;
   }
-  if (left->binding_identity != right->binding_identity)
-    return left->binding_identity < right->binding_identity ? -1 : 1;
+  if (left->span_identity != right->span_identity)
+    return left->span_identity < right->span_identity ? -1 : 1;
+  if (left->span_length != right->span_length)
+    return left->span_length < right->span_length ? -1 : 1;
   if (left->prefix != right->prefix)
     return left->prefix < right->prefix ? -1 : 1;
   if (left->suffix != right->suffix)
@@ -22657,7 +22663,7 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
 }
 
 /* A cache belongs to one lowering operation on immutable source. A single
- * parameter is keyed by its retained binding identity and decoded affixes;
+ * parameter is keyed by its retained scalar span and decoded affixes;
  * a composed word is keyed by its occurrence and all participating identities.
  * The caller finishes a new entry before graph construction proceeds or aborts
  * lowering on failure. Standalone iteration preparation can pass NULL for the
@@ -22758,7 +22764,8 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   dep_loop_cached_word_t *cached = NULL;
   if (cache) {
     dep_loop_word_lookup_t lookup = {
-        .key = {.binding_identity = (uintptr_t)binding,
+        .key = {.span_identity = (uintptr_t)binding->word.first,
+                .span_length = binding->word.first_length,
                 .prefix = prefix,
                 .suffix = suffix},
         .word = word->start,
