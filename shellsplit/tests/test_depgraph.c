@@ -22957,6 +22957,49 @@ TEST(repeated_exact_transform_work) {
  * clock timing. All entry storage remains immutable throughout each call. */
 /* Round-17 work-limit regressions. Use immutable, caller-owned entry spans
  * and independently validate each successfully published graph. */
+/* Large immutable entry spans exercise the public work limit. Each of the
+ * following fixtures was truncated before the corresponding proof reuse. */
+static SHELL_NONNULL(1, 2,
+                     4) void parse_large_entry_graph(const char *source,
+                                                     char *bytes, size_t length,
+                                                     shell_dep_graph_t *graph) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  /* The graph borrows its entry table until the next fixture replaces it.
+   * Keep that storage alive for the caller's subsequent graph inspection. */
+  static shell_dep_entry_scalar_t facts[2];
+  facts[0] = (shell_dep_entry_scalar_t){
+      .name = "KEEP", .name_len = 4, .value = bytes, .value_len = length};
+  facts[1] = (shell_dep_entry_scalar_t){
+      .name = "OTHER", .name_len = 5, .value = "\xc3\xa9", .value_len = 2};
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, strlen(source), "/tmp", &limits, facts, 2, graph) ==
+         SHELL_DEP_OK);
+  ASSERT(!(graph->status & SHELL_DEP_STATUS_WORK_LIMIT));
+  ASSERT(shell_dep_graph_validate(graph).valid);
+}
+
+TEST(partial_ascii_anchor_proves_borrowed_span) {
+  static char bytes[240000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph("for x in \"${KEEP:0:220000}\"; do "
+                          "case \"${#x}\" in *) :;; esac; done",
+                          bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 4 && graph.scalar_assignment_count == 1);
+  ASSERT(graph.scalar_assignments[0].value == bytes &&
+         graph.scalar_assignments[0].value_len == 220000);
+  review9_case_value(&graph, "220000", 6);
+  /* A mixed containing value can still prove a bounded ASCII prefix. */
+  bytes[500] = (char)0xc3;
+  bytes[501] = (char)0xa9;
+  parse_large_entry_graph(
+      "for x in \"${KEEP:0:400}\"; do case \"${#x}\" in *) :;; esac; done",
+      bytes, 512, &graph);
+  review9_case_value(&graph, "400", 3);
+  pass_count++;
+}
+
 TEST(trim_proofs_reused_across_aliases) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26938,6 +26981,7 @@ int main(int argc, char **argv) {
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
 
+  RUN(partial_ascii_anchor_proves_borrowed_span);
   RUN(trim_proofs_reused_across_aliases);
   RUN(first_and_global_replacement_proofs);
   RUN(substring_anchor_reuses_containing_ascii_proof);
