@@ -21479,6 +21479,71 @@ TEST(env_assignment_verification_reuse) {
   pass_count++;
 }
 
+static int find_resolved_file_value(const shell_dep_graph_t *graph,
+                                    const char *value) {
+  size_t length = strlen(value);
+  for (uint32_t i = 0; i < graph->node_count; ++i) {
+    const shell_dep_node_t *node = &graph->nodes[i];
+    if (node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE &&
+        (node->doc.flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) &&
+        node->doc.value_len == length &&
+        !memcmp(node->doc.value, value, length))
+      return (int)i;
+  }
+  return -1;
+}
+
+/* An unrelated exact scalar may cost entry validation, but it does not
+ * need a field-splitting proof or canonical argv framing. */
+TEST(entry_binding_lazy_inert_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[60000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "cat p/no; cat p/other";
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_entry_scalars(source, sizeof(source) - 1,
+                                                  "/tmp", &limits, &fact, 1,
+                                                  &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_LOOP_INERT_SCAN) ==
+         0);
+#endif
+  ASSERT(graph.status == 0 && graph.node_count == 7);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "p/no") >= 0 &&
+         find_file_doc(&graph, "p/other") >= 0);
+  /* A quoted cached value is not proof of unquoted field cardinality. */
+  fact.value = "p a";
+  fact.value_len = 3;
+  const char bad[] = "cat \"$KEEP\"; cat $KEEP";
+  ASSERT(shell_dep_graph_parse_with_entry_scalars(bad, sizeof(bad) - 1, "/tmp",
+                                                  &limits, &fact, 1,
+                                                  &graph) != SHELL_DEP_OK);
+  ASSERT(graph.node_count == 0 && graph.edge_count == 0);
+  const char good[] = "cat \"$KEEP\"; cat \"${KEEP}\"";
+  ASSERT(shell_dep_graph_parse_with_entry_scalars(good, sizeof(good) - 1,
+                                                  "/tmp", &limits, &fact, 1,
+                                                  &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  /* The first use may also be an unquoted inert value. */
+  fact.value = "p/a";
+  const char bare[] = "cat $KEEP; cat \"$KEEP\"";
+  ASSERT(shell_dep_graph_parse_with_entry_scalars(bare, sizeof(bare) - 1,
+                                                  "/tmp", &limits, &fact, 1,
+                                                  &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_resolved_file_value(&graph, "p/a") >= 0);
+  pass_count++;
+}
+
 TEST(subgraph_snapshot_copy_work) {
   const char source[] = "echo \"$(cat p/a; echo \"$(cat p/b)\")\"";
   shell_dep_limits_t limits;
@@ -21528,6 +21593,109 @@ TEST(subgraph_snapshot_copy_work) {
   /* A subsequent parse must not inherit stale suspended rows or work state. */
   ASSERT(raw_dep_graph_parse(source, sizeof(source) - 1, "/tmp", &limits,
                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(entry_binding_lazy_argv) {
+  size_t workspace_bytes;
+  ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
+  size_t alignment = shell_dep_workspace_alignment();
+  workspace_bytes += 4096;
+  workspace_bytes = (workspace_bytes + alignment - 1) / alignment * alignment;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.workspace = aligned_alloc(alignment, workspace_bytes);
+  limits.workspace_size = workspace_bytes;
+  ASSERT(limits.workspace != NULL);
+  char value[20000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  shell_dep_graph_t graph;
+  const char unused[] = "cat p/no; cat p/other";
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_entry_scalars(unused, sizeof(unused) - 1,
+                                                  "/tmp", &limits, &fact, 1,
+                                                  &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_LOOP_ARGV_FRAMING) == 0);
+#endif
+  ASSERT(graph.entry_scalars == &fact && graph.node_count == 7);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "p/no") >= 0 &&
+         find_file_doc(&graph, "p/other") >= 0);
+  /* Both quoted and unquoted direct reads share canonical framing. The
+   * affixed read receives a distinct canonical record. */
+  fact.value = "p/file";
+  fact.value_len = 6;
+  const char used[] =
+      "cat \"$KEEP\"; cat $KEEP; cat \"${KEEP}\"; cat \"./$KEEP\"";
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_entry_scalars(used, sizeof(used) - 1,
+                                                  "/tmp", &limits, &fact, 1,
+                                                  &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_LOOP_ARGV_FRAMING) == 2);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned direct = 0, affixed = 0;
+  const char *shared = NULL;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_FILE)
+      continue;
+    if (node->doc.value_len == 6 && !memcmp(node->doc.value, "p/file", 6)) {
+      if (shared)
+        ASSERT(node->doc.value == shared);
+      shared = node->doc.value;
+      ++direct;
+    } else if (node->doc.value_len == 8 &&
+               !memcmp(node->doc.value, "./p/file", 8))
+      ++affixed;
+  }
+  ASSERT(direct == 3 && affixed == 1);
+  /* Raw entry data can also reach the graph through a loop assignment. */
+  const char derived[] = "for x in \"$KEEP\"; do cat $x; done";
+  ASSERT(shell_dep_graph_parse_with_entry_scalars(derived, sizeof(derived) - 1,
+                                                  "/tmp", &limits, &fact, 1,
+                                                  &graph) == SHELL_DEP_OK);
+  ASSERT(graph.scalar_assignment_count == 1 &&
+         shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignments[0].value == fact.value);
+  free(limits.workspace);
+  pass_count++;
+}
+
+TEST(lowered_scalar_metadata_reuse) {
+  shell_dep_graph_t graph;
+  const char source[] =
+      "for x in p/a p/b; do for y in \"$x\"; do cat $y; done; done";
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_LOOP_INERT_SCAN) ==
+         0);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignment_count == 4);
+  /* Affixed composed fields also retain their classification. */
+  ASSERT(parse("for x in a b; do for y in \"p/$x\"; do cat $y; done; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for x in 'a b'; do for y in \"$x\"; do cat $y; done; done",
+               &graph) != SHELL_DEP_OK);
+  ASSERT(parse("for x in 'a b'; do for y in \"$x\"; do cat \"$y\"; done; done",
+               &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
@@ -22616,7 +22784,10 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_nonadjacent_pipe_list_escape);
   RUN(loop_scalar_binding_lookup_scaling);
   RUN(loop_predicate_read_publication_scaling);
+  RUN(entry_binding_lazy_argv);
+  RUN(entry_binding_lazy_inert_work);
   RUN(subgraph_snapshot_copy_work);
+  RUN(lowered_scalar_metadata_reuse);
   RUN(entry_name_index_scaling);
   RUN(predicate_number_preparation_work);
   RUN(env_assignment_verification_reuse);
