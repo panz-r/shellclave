@@ -10689,7 +10689,7 @@ static bool draft_prefix_sair_equal(const char *source, size_t length,
 static bool
 draft_prefix_graph_equal(const char *prefix, size_t length,
                          const shell_parse_result_t &fast,
-                         shell_dep_error_t expected) {
+                         const shell_dep_error_t *expected = nullptr) {
   shell_dep_limits_t direct_limits;
   if (!fuzz_dep_limits(nullptr, length, &direct_limits))
     return false;
@@ -10715,8 +10715,16 @@ draft_prefix_graph_equal(const char *prefix, size_t length,
       validate_depgraph(prefix, length, supplied_error, supplied.get(),
                         &supplied_limits))
     return false;
-  if (direct_error != expected || supplied_error != expected)
+  if (expected && (direct_error != *expected || supplied_error != *expected))
     return false;
+  /* The supplied result skips some source work. Work or scratch exhaustion
+   * can therefore differ legitimately; still validate both outcomes above.
+   * Capacity truncation alone does not excuse a different retained graph. */
+  if (!expected &&
+      (((direct->status | supplied->status) & SHELL_DEP_STATUS_WORK_LIMIT) ||
+       direct_error == SHELL_DEP_EWORKSPACE ||
+       supplied_error == SHELL_DEP_EWORKSPACE))
+    return true;
   return direct_error == supplied_error &&
          shellsplit_test_graph_equal(direct.get(), supplied.get()) &&
          draft_prefix_sair_equal(prefix, length, *direct, *supplied);
@@ -10745,7 +10753,7 @@ static int test_draft_prefix_graph_cases() {
             SHELL_SOURCE_INCOMPLETE ||
         draft->prefix_length != length ||
         !draft_prefix_graph_equal(prefix.get(), length, draft->prefix,
-                                  fixture.graph_error)) {
+                                  &fixture.graph_error)) {
       fprintf(stderr, "fixed draft prefix graph oracle failed: %s\n",
               source.c_str());
       return 1;
@@ -10823,6 +10831,15 @@ static int test_draft_source(const char *source, size_t length) {
     if (valid)
       valid = tokenizer_group_intervals_valid(prefix.get(),
                                               draft->prefix_length, strict);
+    /* Whole-source graph replay is already covered by test_depgraph(). The
+     * additional cross-API check targets a genuinely unqualified suffix. */
+    if (valid && draft->prefix_length < length) {
+      valid = draft_prefix_graph_equal(prefix.get(), draft->prefix_length,
+                                       draft->prefix);
+      if (!valid)
+        fprintf(stderr, "draft prefix graph invariant: %u/%zu\n",
+                draft->prefix_length, length);
+    }
   }
   /* A proven grammar error must not be accepted by strict parsing. Do not
    * impose the converse: strict failure can mean unsupported syntax or a
