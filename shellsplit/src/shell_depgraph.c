@@ -20770,6 +20770,21 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
     }
   }
   if (dep_pattern_character_sensitive(atoms, count)) {
+    bool prefix = parameter->op == '#', fixed = true;
+    if (!shell_source_work_charge(count))
+      return false;
+    for (size_t j = 0; j < count; ++j)
+      fixed &= atoms[j].kind != '*';
+    if (fixed && count > *length) {
+      if (full_match)
+        *full_match = false;
+      return true;
+    }
+    if (fixed && dep_for_ascii_edge(*value, *length, count, prefix))
+      return dep_match_pattern_atoms(atoms, count, prefix, parameter->longest,
+                                     value, length, full_match);
+    if (shell_source_work_exhausted())
+      return false;
     shell_scalar_character_bounds_t bounds;
     if (!shell_scalar_character_bounds(*value, *length, &bounds))
       return false;
