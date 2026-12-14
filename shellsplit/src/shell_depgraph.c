@@ -19783,9 +19783,17 @@ static SHELL_NONNULL(1, 4) shell_dep_error_t
 }
 
 typedef struct {
+  size_t start, end;
+  const shell_dep_word_value_t *literal;
+  bool dynamic;
+} dep_for_list_word_t;
+
+typedef struct {
   const char *name;
   size_t name_length;
   const shell_dep_for_binding_t *values;
+  dep_for_list_word_t *words;
+  size_t word_count;
 } dep_for_list_t;
 
 /* A conservative one-field subset for a bare parameter with default IFS.
@@ -19908,7 +19916,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   if (shell_source_work_exhausted() || shell_source_structural_exhausted() ||
       shell_source_scratch_exhausted())
     goto failed;
-  *list = (dep_for_list_t){name, name_length, bindings};
+  *list = (dep_for_list_t){
+      .name = name, .name_length = name_length, .values = bindings};
   return SHELL_DEP_OK;
 
 failed:
@@ -28645,44 +28654,67 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
                                       const shell_loop_span_t *span,
                                       dep_for_list_t *list, size_t *count) {
   const char *source = script->source;
-  if (shell_source_prefix_identifier_end(source, span->name_end,
-                                         span->name_start) != span->name_end)
-    return SHELL_DEP_EPARSE;
-  size_t name_bytes = span->name_end - span->name_start;
   if (!list->name) {
+    if (shell_source_prefix_identifier_end(source, span->name_end,
+                                           span->name_start) != span->name_end)
+      return SHELL_DEP_EPARSE;
+    size_t name_bytes = span->name_end - span->name_start;
     char *name = shell_source_scratch_take(name_bytes);
     size_t length;
     if (!name)
       return SHELL_DEP_EWORKSPACE;
     if (shell_process_write_word_value(source + span->name_start, name_bytes,
                                        name, name_bytes,
-                                       &length) != SHELL_PROCESS_OK)
+                                       &length) != SHELL_PROCESS_OK ||
+        !dep_loop_scalar_name_allowed(name, length))
       return SHELL_DEP_EPARSE;
     list->name = name;
     list->name_length = length;
   }
-  if (!dep_loop_scalar_name_allowed(list->name, list->name_length))
-    return SHELL_DEP_EPARSE;
+  /* A lexical list's word boundaries and dynamic classification do not
+   * depend on the occurrence's incoming scalar environment. */
+  if (!list->words) {
+    dep_for_list_word_t words[DEP_FOR_ITERATION_LIMIT];
+    size_t n = 0;
+    for (size_t cursor = span->words_start; cursor < span->words_end;) {
+      size_t start, end;
+      if (!shell_tokenizer_for_list_word(source, span->words_end, cursor,
+                                         &start, &end))
+        return SHELL_DEP_EPARSE;
+      if (start == end)
+        break;
+      if (n == DEP_FOR_ITERATION_LIMIT)
+        return SHELL_DEP_EUNMODELED;
+      DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOOP_LIST_WORD_PREPARATION);
+      words[n++] = (dep_for_list_word_t){
+          .start = start,
+          .end = end,
+          .dynamic = shell_source_word_has_dynamic_syntax_in_context(
+              source + start, end - start, SHELL_SOURCE_WORD_FOR_LIST)};
+      cursor = end;
+    }
+    dep_for_list_word_t *plan = shell_source_scratch_take_array(
+        n, sizeof(*plan), _Alignof(dep_for_list_word_t));
+    if (!plan && n)
+      return SHELL_DEP_EWORKSPACE;
+    if (n)
+      memcpy(plan, words, n * sizeof(*plan));
+    list->words = plan;
+    list->word_count = n;
+  }
+  *count = list->word_count;
   shell_dep_for_binding_t *bindings = shell_source_scratch_take_array(
-      DEP_FOR_ITERATION_LIMIT, sizeof(*bindings),
-      _Alignof(shell_dep_for_binding_t));
-  if (!bindings)
+      *count, sizeof(*bindings), _Alignof(shell_dep_for_binding_t));
+  if (!bindings && *count)
     return SHELL_DEP_EWORKSPACE;
-  *count = 0;
-  for (size_t cursor = span->words_start; cursor < span->words_end;) {
-    size_t start, end;
-    if (!shell_tokenizer_for_list_word(source, span->words_end, cursor, &start,
-                                       &end))
-      return SHELL_DEP_EPARSE;
-    if (start == end)
-      break;
-    if (*count == DEP_FOR_ITERATION_LIMIT)
-      return SHELL_DEP_EUNMODELED;
-    shell_dep_for_binding_t *binding = &bindings[(*count)++];
+  for (size_t i = 0; i < *count; ++i) {
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOOP_LIST_BINDING);
+    dep_for_list_word_t *plan = &list->words[i];
+    size_t start = plan->start, end = plan->end;
+    shell_dep_for_binding_t *binding = &bindings[i];
     binding->source_start = start;
     binding->source_end = end;
-    if (shell_source_word_has_dynamic_syntax_in_context(
-            source + start, end - start, SHELL_SOURCE_WORD_FOR_LIST)) {
+    if (plan->dynamic) {
       dep_token_t word = {source + start, (uint32_t)(end - start)};
       const shell_dep_word_value_t *value;
       const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
@@ -28692,7 +28724,10 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
         return status;
       /* Borrow both raw entry spans and already classified lowered values. */
       binding->word = *value;
+    } else if (plan->literal) {
+      binding->word = *plan->literal;
     } else {
+      DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOOP_LIST_LITERAL);
       size_t payload, written;
       char *bytes;
       if (shell_process_measure_word_value(source + start, end - start,
@@ -28708,8 +28743,10 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
           written != payload)
         return SHELL_DEP_EPARSE;
       binding->word.loop_plain = dep_for_measure_display(&binding->word);
+      /* Every occurrence has its own binding identity; only the immutable
+       * literal's bytes and display/field metadata are shared. */
+      plan->literal = &binding->word;
     }
-    cursor = end;
   }
   if (shell_source_work_exhausted() || shell_source_structural_exhausted())
     return SHELL_DEP_ETRUNC;
