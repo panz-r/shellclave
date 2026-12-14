@@ -3809,6 +3809,72 @@ static void source_foreign_workspace_lifetimes(void) {
   shell_source_operation_end();
 }
 
+/* A suspension saves metadata, not copies of storage to which callers may
+ * still hold live pointers. An independent public parse may borrow that
+ * storage as its immutable source. Exercise two levels of suspension. */
+static void source_suspended_storage_lifetimes(void) {
+  const char root[] = "a[1]", child[] = "b[2]", grandchild[] = "c[3]";
+  const char text[] = "echo hello";
+  shell_source_operation_begin(root, sizeof root - 1);
+  char *source = shell_source_scratch_take(sizeof text);
+  CHECK(source);
+  memcpy(source, text, sizeof text);
+  size_t mark = shell_source_scratch_mark();
+  shell_source_array_boundary_t *fact = shell_source_array_boundary(root + 1);
+  CHECK(fact);
+  fact->after = (uintptr_t)(root + 4);
+  shell_source_suspension_t outer;
+  shell_source_operation_suspend(&outer);
+  CHECK(!memcmp(source, text, sizeof text));
+  CHECK(fact->key == (uintptr_t)(root + 1));
+  CHECK(fact->after == (uintptr_t)(root + 4));
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  shell_parse_result_t result;
+  CHECK(shell_parse_fast(source, sizeof text - 1, &limits, &result) ==
+        SHELL_OK);
+  CHECK(result.count == 1);
+  shell_source_operation_begin(child, sizeof child - 1);
+  char *inner = shell_source_scratch_take(sizeof text);
+  CHECK(inner && inner != source);
+  memset(inner, 'x', sizeof text);
+  shell_source_array_boundary_t *child_fact =
+      shell_source_array_boundary(child + 1);
+  CHECK(child_fact && child_fact != fact);
+  child_fact->after = (uintptr_t)(child + 4);
+  CHECK(!memcmp(source, text, sizeof text));
+  CHECK(fact->key == (uintptr_t)(root + 1));
+  CHECK(fact->after == (uintptr_t)(root + 4));
+  shell_source_suspension_t nested;
+  shell_source_operation_suspend(&nested);
+  CHECK(shell_parse_fast(source, sizeof text - 1, &limits, &result) ==
+        SHELL_OK);
+  shell_source_operation_begin(grandchild, sizeof grandchild - 1);
+  char *deep = shell_source_scratch_take(sizeof text);
+  CHECK(deep && deep != inner && deep != source);
+  memset(deep, 'y', sizeof text);
+  shell_source_array_boundary_t *deep_fact =
+      shell_source_array_boundary(grandchild + 1);
+  CHECK(deep_fact && deep_fact != child_fact && deep_fact != fact);
+  CHECK(fact->key == (uintptr_t)(root + 1));
+  CHECK(child_fact->key == (uintptr_t)(child + 1));
+  CHECK(child_fact->after == (uintptr_t)(child + 4));
+  CHECK(!memcmp(source, text, sizeof text));
+  for (size_t i = 0; i < sizeof text; ++i)
+    CHECK(inner[i] == 'x');
+  shell_source_operation_end();
+  shell_source_operation_restore(&nested);
+  CHECK(shell_source_array_boundary(child + 1) == child_fact);
+  CHECK(shell_source_scratch_mark() == sizeof text);
+  shell_source_operation_end();
+  shell_source_operation_restore(&outer);
+  CHECK(shell_source_array_boundary(root + 1) == fact);
+  CHECK(shell_source_scratch_mark() == mark);
+  CHECK(!memcmp(source, text, sizeof text));
+  CHECK(shell_source_resource_error() == SHELL_OK);
+  shell_source_operation_end();
+}
+
 static void source_pattern_classification_cutoffs(void) {
   enum { GLOB, PARAMETER_OPERAND, PARAMETER_WALK, BRACE, CARDINALITY };
   static const struct {
@@ -8361,9 +8427,10 @@ static void source_indexed_boundary_failed_reservation(void) {
   shell_source_limits_t before = shell_source_limits_save();
   CHECK(!shell_source_array_boundary(brackets));
   CHECK(shell_source_scratch_exhausted());
-  shell_source_operation_t suspended = shell_source_operation_suspend();
-  CHECK(!suspended.arrays.prepared);
-  shell_source_operation_restore(suspended);
+  shell_source_suspension_t suspended;
+  shell_source_operation_suspend(&suspended);
+  CHECK(!suspended.previous.arrays.prepared);
+  shell_source_operation_restore(&suspended);
   shell_source_limits_restore(before);
   CHECK(!shell_source_array_boundary(brackets));
   CHECK(shell_source_scratch_exhausted());
@@ -10913,6 +10980,7 @@ static int run_source(int argc, char **argv) {
   source_lexical_event_cutoffs();
   source_lexical_classification_cutoffs();
   source_foreign_workspace_lifetimes();
+  source_suspended_storage_lifetimes();
   source_pattern_classification_cutoffs();
   source_case_resource_boundaries();
   source_retained_feature_resource_cutoffs();

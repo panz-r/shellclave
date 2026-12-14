@@ -11,6 +11,16 @@
 #define SHELL_SOURCE_INDEX_PROBES (4u * SHELL_MAX_SUBCOMMANDS)
 typedef shell_source_index_entry_t source_index_entry_t;
 static _Thread_local shell_source_operation_t source_operation;
+static _Thread_local shell_source_local_storage_t default_local_storage;
+
+static shell_source_local_storage_t *source_local_storage(void) {
+  return source_operation.local ? source_operation.local
+                                : &default_local_storage;
+}
+
+static shell_source_array_boundary_t *source_inline_arrays(void) {
+  return source_local_storage()->arrays;
+}
 static _Thread_local shell_source_index_t default_index;
 static _Thread_local unsigned default_generation;
 static _Thread_local bool default_index_borrowed;
@@ -245,7 +255,7 @@ static SHELL_NONNULL(1) shell_error_t
   if (source_sized)
     sized = shell_source_workspace_size(length, &size);
   else {
-    size = sizeof(source_operation.scratch);
+    size = SHELL_SOURCE_INLINE_SCRATCH;
     if (document) {
       sized = length <= (SIZE_MAX - size) / 2;
       if (sized)
@@ -318,23 +328,22 @@ void shell_source_operation_end(void) {
   }
 }
 
-shell_source_operation_t shell_source_operation_suspend(void) {
-  shell_source_operation_t previous = source_operation;
-  previous.suspended_work = source_work;
+void shell_source_operation_suspend(shell_source_suspension_t *suspension) {
+  suspension->previous = source_operation;
+  suspension->previous.suspended_work = source_work;
   source_work = (shell_source_work_t){0};
-  source_operation = (shell_source_operation_t){0};
-  /* The suspended operation keeps ownership but lends the default index to
-   * the isolated operation, which otherwise runs without any index and reads
-   * as exhausted. That operation has ended by the restore below. */
-  if (previous.owns_default_index)
+  source_operation = (shell_source_operation_t){.local = &suspension->local};
+  /* The suspended operation keeps its local backing at the original address.
+   * Only the evictable default index is lent to the isolated operation. */
+  if (suspension->previous.owns_default_index)
     default_index_borrowed = false;
-  return previous;
 }
 
-void shell_source_operation_restore(shell_source_operation_t previous) {
-  source_work = previous.suspended_work;
-  source_operation = previous;
-  if (previous.owns_default_index)
+void shell_source_operation_restore(
+    const shell_source_suspension_t *suspension) {
+  source_work = suspension->previous.suspended_work;
+  source_operation = suspension->previous;
+  if (source_operation.owns_default_index)
     default_index_borrowed = true;
 }
 
@@ -379,12 +388,12 @@ source_workspace_begin(const char *source, size_t length, void *buffer,
     source_operation.arrays = (shell_source_array_index_t){0};
   }
   bool replace = buffer &&
-                 (retained || size > sizeof(source_operation.scratch)) &&
+                 (retained || size > SHELL_SOURCE_INLINE_SCRATCH) &&
                  buffer != source_operation.workspace;
   previous.share_arrays = previous.inherit && !replace;
   if (!previous.share_arrays && previous.arrays.prepared &&
       !previous.arrays.entries)
-    memcpy(previous.inline_arrays, source_operation.inline_arrays,
+    memcpy(previous.inline_arrays, source_inline_arrays(),
            sizeof(previous.inline_arrays));
   if (replace) {
     source_operation.workspace = buffer;
@@ -427,7 +436,7 @@ static void source_workspace_end(shell_source_workspace_scope_t previous,
   source_operation.arrays = previous.share_arrays ? arrays : previous.arrays;
   if (!previous.share_arrays && previous.arrays.prepared &&
       !previous.arrays.entries)
-    memcpy(source_operation.inline_arrays, previous.inline_arrays,
+    memcpy(source_inline_arrays(), previous.inline_arrays,
            sizeof(previous.inline_arrays));
   source_operation.scratch_exhausted =
       previous.exhausted || (propagate_failure && previous.inherit && failed);
@@ -446,15 +455,15 @@ size_t shell_source_scratch_mark(void) { return source_operation.scratch_used; }
 void *shell_source_scratch_take(size_t size) {
   if (!shell_source_work_charge(1))
     return NULL;
-  size_t capacity = source_operation.workspace
-                        ? source_operation.workspace_size
-                        : sizeof(source_operation.scratch);
+  size_t capacity = source_operation.workspace ? source_operation.workspace_size
+                                               : SHELL_SOURCE_INLINE_SCRATCH;
   if (size > capacity - source_operation.scratch_used) {
     source_operation.scratch_exhausted = true;
     return NULL;
   }
-  unsigned char *base = source_operation.workspace ? source_operation.workspace
-                                                   : source_operation.scratch;
+  unsigned char *base = source_operation.workspace
+                            ? source_operation.workspace
+                            : source_local_storage()->scratch;
   void *result = base + source_operation.scratch_used;
   source_operation.scratch_used += size;
   return result;
@@ -692,7 +701,7 @@ static void source_array_index_prepare(void) {
     }
   }
   index->count = count;
-  shell_source_array_boundary_t *entries = source_operation.inline_arrays;
+  shell_source_array_boundary_t *entries = source_inline_arrays();
   if (count > SHELL_SOURCE_INLINE_ARRAYS || source_operation.workspace) {
     size_t capacity = source_operation.workspace_size;
     size_t alignment = _Alignof(shell_source_array_boundary_t);
@@ -730,7 +739,7 @@ shell_source_array_boundary(const char *opening) {
     return NULL;
   shell_source_array_index_t *index = &source_operation.arrays;
   shell_source_array_boundary_t *entries =
-      index->entries ? index->entries : source_operation.inline_arrays;
+      index->entries ? index->entries : source_inline_arrays();
   uintptr_t key = (uintptr_t)opening;
   size_t low = 0, high = index->count;
   while (low < high) {
@@ -958,7 +967,7 @@ shell_source_iterator_begin(const char *source, size_t length, void **workspace,
   bool independent = source_operation.depth == 1;
   if (initialize &&
       (!independent ||
-       *workspace_size <= sizeof(source_operation.scratch) +
+       *workspace_size <= SHELL_SOURCE_INLINE_SCRATCH +
                               sizeof(source_iterator_workspace_t))) {
     *workspace = NULL;
     *workspace_size = 0;
