@@ -259,18 +259,23 @@ static SHELL_NONNULL(1) char *abstract_variable_name_copy(
   for (size_t position = 0; position < raw_length;) {
     size_t next =
         shell_source_skip_escaped_line_endings(name, raw_length, position);
+    if (shell_source_resource_error() != SHELL_OK)
+      goto fail;
     if (next != position) {
       position = next;
       continue;
     }
+    if (written == logical_length)
+      goto fail;
     copy[written++] = name[position++];
   }
-  if (shell_source_resource_error() != SHELL_OK) {
-    free(copy);
-    return NULL;
-  }
+  if (written != logical_length)
+    goto fail;
   copy[written] = '\0';
   return copy;
+fail:
+  free(copy);
+  return NULL;
 }
 
 /* Pathname classification follows the word's decoded static value, not its

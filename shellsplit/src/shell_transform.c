@@ -285,11 +285,21 @@ static SHELL_NONNULL(1, 2, 4) char *build_transformed_command(
   }
 
   char *pos = buffer;
+  size_t remaining = total_length;
   for (size_t i = 0; i < token_count; i++) {
-    if (i > 0 && !shell_lex_fragments_share_word(&command->tokens[i - 1],
-                                                 &command->tokens[i]))
-      *pos++ = ' ';
+    bool separator = i > 0 && !shell_lex_fragments_share_word(
+                                  &command->tokens[i - 1], &command->tokens[i]);
     size_t capacity = strlen(tokens[i].transformed);
+    /* The first pass measured an upper bound, not a reservation per token.
+     * Do not use a resource-limited second boundary decision for emission,
+     * and keep every write within that original allocation. */
+    if (transform_scan_exhausted() || separator > remaining ||
+        capacity > remaining - separator)
+      goto exhausted;
+    if (separator) {
+      *pos++ = ' ';
+      remaining--;
+    }
     bool unchanged = tokens[i].transformed == tokens[i].original;
     bool replace_variables =
         !unchanged && tokens[i].type == SHELL_TRANSFORM_VARIABLE &&
@@ -300,19 +310,24 @@ static SHELL_NONNULL(1, 2, 4) char *build_transformed_command(
       if (!transform_fragment_display_write(source->start, source->length,
                                             replace_variables, pos, capacity,
                                             &length)) {
-        free(buffer);
-        *status = SHELL_TRANSFORM_EOUTPUT_LIMIT;
-        return NULL;
+        goto exhausted;
       }
       pos += length;
+      remaining -= length;
     } else {
       /* A whole-token placeholder contains no shell source. */
       memcpy(pos, tokens[i].transformed, capacity);
       pos += capacity;
+      remaining -= capacity;
     }
   }
   *pos = '\0';
   return buffer;
+
+exhausted:
+  free(buffer);
+  *status = SHELL_TRANSFORM_EOUTPUT_LIMIT;
+  return NULL;
 }
 
 /* Whether an ordinary word holds an arithmetic expansion outside single
@@ -672,7 +687,7 @@ shell_transform_command_line(const char *command_line, size_t command_length,
       transform_command_line(command_line, command_length, limits,
                              transformed_cmds, transformed_count);
   bool allocation_failed = shell_source_allocation_failed();
-  if (allocation_failed || shell_source_work_exhausted()) {
+  if (allocation_failed || transform_scan_exhausted()) {
     shell_transformed_command_list_free(*transformed_cmds, *transformed_count);
     *transformed_cmds = NULL;
     *transformed_count = 0;
