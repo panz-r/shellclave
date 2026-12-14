@@ -380,6 +380,7 @@ static SHELL_NONNULL(1, 2) void arithmetic_push(arithmetic_parser_t *p,
                                                 size_t depth,
                                                 unsigned minimum) {
   if (depth > SHELL_MAX_SUBCOMMANDS) {
+    shell_source_structural_fail();
     p->valid = false;
     return;
   }

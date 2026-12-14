@@ -2407,6 +2407,59 @@ arithmetic_resource_resolver(const shell_expand_word_request_t *request,
   return SHELL_EXPAND_RESOLVED;
 }
 
+/* A fixed traversal-depth cap is a capacity refusal, not malformed callback
+ * bytes. Check the same boundary through the public processor as well. */
+static void source_arithmetic_depth_status(void) {
+  static const char source[] = "[[ $x -eq 1 ]]";
+  shellsplit_graph_fixture_t graph;
+  CHECK(shellsplit_graph_fixture_init(&graph, SHELLSPLIT_FIXTURE_RESOLVED,
+                                      sizeof source - 1, 1, false, 0));
+  for (unsigned depth = SHELL_MAX_SUBCOMMANDS - 1;
+       depth <= SHELL_MAX_SUBCOMMANDS; ++depth) {
+    char payload[2 * SHELL_MAX_SUBCOMMANDS + 16];
+    size_t at = (size_t)snprintf(payload, sizeof payload, "%u:", 2 * depth + 1);
+    memset(payload + at, '(', depth);
+    at += depth;
+    payload[at++] = '1';
+    memset(payload + at, ')', depth);
+    at += depth;
+    payload[at++] = ',';
+    arithmetic_resource_fixture_t fixture = {payload, at, 0};
+    uint8_t unresolved[SHELL_DEP_MAX_NODES];
+    bool fits = depth < SHELL_MAX_SUBCOMMANDS;
+    CHECK(shell_dep_graph_parse_resolved(
+              source, sizeof source - 1, "/", &graph.limits, graph.graph[0],
+              arithmetic_resource_resolver, &fixture,
+              unresolved) == (fits ? SHELL_DEP_OK : SHELL_DEP_ETRUNC));
+    CHECK(fixture.calls == 1);
+    if (fits)
+      CHECK(shell_dep_graph_validate(graph.graph[0]).valid);
+    else
+      CHECK(graph.graph[0]->status == SHELL_DEP_STATUS_TRUNCATED &&
+            !graph.graph[0]->node_count && !graph.graph[0]->edge_count);
+
+    char command[2 * SHELL_MAX_SUBCOMMANDS + 7];
+    memcpy(command, "(( ", 3);
+    memset(command + 3, '(', depth);
+    command[3 + depth] = '1';
+    memset(command + 4 + depth, ')', depth);
+    memcpy(command + 4 + 2 * depth, " ))", 3);
+    size_t length = 2 * depth + 7;
+    shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+    strict.strict_mode = true;
+    shell_parse_result_t parsed;
+    CHECK(shell_parse_fast(command, length, &strict, &parsed) == SHELL_OK);
+    shell_processed_commands_t processed = {0};
+    CHECK(shell_process_commands(command, length, NULL, &processed) ==
+          (fits ? SHELL_PROCESS_OK : SHELL_PROCESS_EOUTPUT_LIMIT));
+    if (!fits)
+      CHECK(!processed.commands && !processed.command_count &&
+            !processed.groups && !processed.group_count);
+    shell_processed_commands_free(&processed);
+  }
+  shellsplit_graph_fixture_destroy(&graph);
+}
+
 static void source_arithmetic_resolver_scratch_failure(void) {
   static const char source[] = "[[ $x -eq 1 ]]";
   size_t length = sizeof source - 1, size;
@@ -2557,6 +2610,7 @@ static void source_arithmetic_resolver_allocation_failures(void) {
   CHECK(fixture.calls == 1 && shell_dep_graph_validate(graph.graph[0]).valid);
   shellsplit_graph_fixture_destroy(&graph);
 }
+
 #endif
 
 static void source_heredoc_resource_boundaries(void) {
@@ -9802,6 +9856,7 @@ static int run_source(int argc, char **argv) {
   source_test_program_resource_cutoffs();
   source_conditional_arithmetic_cutoffs();
   source_arithmetic_resolver_scratch_failure();
+  source_arithmetic_depth_status();
   source_heredoc_resource_boundaries();
   source_heredoc_recognition_cutoffs();
   source_semantic_resource_cutoffs();
