@@ -20534,6 +20534,18 @@ typedef struct {
     shell_scalar_character_bounds_t bounds;
   } inert[DEP_SCALAR_BOUNDS_CACHE_SIZE];
   size_t inert_next;
+  struct {
+    const char *value;
+    size_t length, prefix, suffix;
+  } anchors[DEP_SCALAR_BOUNDS_CACHE_SIZE];
+  size_t anchor_next;
+  struct {
+    const char *value;
+    size_t length;
+    bool number;
+    intmax_t integer;
+  } numbers[DEP_SCALAR_BOUNDS_CACHE_SIZE];
+  size_t number_next;
 } dep_scalar_bounds_cache_t;
 
 /* Lexically distinct words and derived bindings can borrow the same full
@@ -20958,6 +20970,45 @@ static SHELL_NONNULL(1) bool dep_for_ascii_edge(const char *value,
     size_t end = at + chunk;
     for (; at < end; ++at)
       if ((unsigned char)value[prefix ? at : length - at - 1] >= 128)
+        return false;
+  }
+  return true;
+}
+
+/* Repeated substrings can use overlapping anchored runs without ever
+ * asking for a complete character census. Retain the proven portion. */
+static bool dep_for_ascii_edge_cached(dep_scalar_bounds_cache_t *cache,
+                                      const char *value, size_t length,
+                                      size_t count, bool prefix) {
+  if (count > length)
+    return false;
+  if (!count)
+    return true;
+  if (!cache || length < 256u)
+    return dep_for_ascii_edge(value, length, count, prefix);
+  size_t j = 0;
+  for (; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if (cache->anchors[j].value == value && cache->anchors[j].length == length)
+      break;
+  }
+  if (j == DEP_SCALAR_BOUNDS_CACHE_SIZE) {
+    j = cache->anchor_next;
+    cache->anchor_next = (j + 1u) % DEP_SCALAR_BOUNDS_CACHE_SIZE;
+    cache->anchors[j].value = value;
+    cache->anchors[j].length = length;
+    cache->anchors[j].prefix = cache->anchors[j].suffix = 0;
+  }
+  size_t *proved =
+      prefix ? &cache->anchors[j].prefix : &cache->anchors[j].suffix;
+  while (*proved < count) {
+    size_t chunk = count - *proved < 64u ? count - *proved : 64u;
+    if (!shell_source_work_charge(chunk))
+      return false;
+    size_t end = *proved + chunk;
+    for (; *proved < end; ++*proved)
+      if ((unsigned char)value[prefix ? *proved : length - *proved - 1] >= 128)
         return false;
   }
   return true;
@@ -21483,7 +21534,8 @@ static SHELL_NONNULL(1) bool dep_for_pattern_trims_entire_value(
  * byte offset is out of range in every locale, and a short ASCII run from
  * either end establishes both the needed indices and their totality. */
 static SHELL_NONNULL(1, 2, 3) bool dep_for_anchored_slice(
-    const dep_loop_parameter_t *p, const char **value, size_t *length) {
+    const dep_loop_parameter_t *p, const char **value, size_t *length,
+    dep_scalar_bounds_cache_t *cache) {
   size_t n = *length, k = p->offset, start, end;
   if (k > n || (!p->negative_offset && k == n && !p->negative_limit)) {
     *length = 0;
@@ -21492,7 +21544,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_anchored_slice(
   if (p->negative_offset) {
     if (p->negative_limit && p->limit > k)
       return false;
-    if (!dep_for_ascii_edge(*value, n, k, false))
+    if (!dep_for_ascii_edge_cached(cache, *value, n, k, false))
       return false;
     start = n - k;
     end = !p->bounded         ? n
@@ -21504,17 +21556,18 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_anchored_slice(
     if (p->negative_limit) {
       /* Disjoint one-byte runs establish at least k + limit characters,
        * and thus both totality and the two selected byte boundaries. */
-      if (p->limit > n - k || !dep_for_ascii_edge(*value, n, k, true) ||
-          !dep_for_ascii_edge(*value, n, p->limit, false))
+      if (p->limit > n - k ||
+          !dep_for_ascii_edge_cached(cache, *value, n, k, true) ||
+          !dep_for_ascii_edge_cached(cache, *value, n, p->limit, false))
         return false;
       end = n - p->limit;
     } else if (!p->bounded || p->limit >= n - k) {
-      if (!dep_for_ascii_edge(*value, n, k, true))
+      if (!dep_for_ascii_edge_cached(cache, *value, n, k, true))
         return false;
       end = n;
     } else {
       end = k + p->limit;
-      if (!dep_for_ascii_edge(*value, n, end, true))
+      if (!dep_for_ascii_edge_cached(cache, *value, n, end, true))
         return false;
     }
   }
@@ -21708,11 +21761,11 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
             dep_for_slice_mode_agreement(parameter, known, value, length))
           return true;
         return !shell_source_work_exhausted() &&
-               dep_for_anchored_slice(parameter, value, length);
+               dep_for_anchored_slice(parameter, value, length, cache);
       }
       if (shell_source_work_exhausted())
         return false;
-      if (dep_for_anchored_slice(parameter, value, length))
+      if (dep_for_anchored_slice(parameter, value, length, cache))
         return true;
     }
     if (shell_source_work_exhausted())
@@ -21775,7 +21828,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
       p->op == 'S' ? dep_for_cached_bounds(cache, *value, *length) : NULL;
   if (shell_source_work_exhausted())
     return false;
-  if (!known && p->op == 'S' && dep_for_anchored_slice(p, value, length))
+  if (!known && p->op == 'S' && dep_for_anchored_slice(p, value, length, cache))
     return true;
   if (shell_source_work_exhausted())
     return false;

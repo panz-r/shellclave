@@ -22952,6 +22952,52 @@ TEST(repeated_exact_transform_work) {
  * independent validation so a resource failure cannot masquerade as success. */
 /* Round 14: each test has a failing round-13 resource or work-count
  * reproduction, with independent public graph validation on success. */
+/* Round 15: each large fixture previously exhausted construction work. */
+TEST(overlapping_slice_anchor_proofs) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[280000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char *sources[] = {
+      "case \"${KEEP:260000}\" in *) :;; esac; case \"${KEEP:260001}\" in *) "
+      ":;; esac; case \"${KEEP:260002}\" in *) :;; esac",
+      "case \"${KEEP: -260000}\" in *) :;; esac; case \"${KEEP: -260001}\" in "
+      "*) :;; esac; case \"${KEEP: -260002}\" in *) :;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t r = 0; r < 2; ++r) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[r], strlen(sources[r]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(graph.node_count == 6 && shell_dep_graph_validate(&graph).valid);
+    size_t count = 0;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+      const shell_sair_operation_t *op = &graph.sair_operations[j];
+      if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+        continue;
+      size_t offset = r ? 20000 - count : 260000 + count;
+      ASSERT(op->value == value + offset &&
+             op->value_len == sizeof(value) - offset);
+      ++count;
+    }
+    ASSERT(count == 3);
+  }
+  /* A partial ASCII anchor does not imply the remaining bytes are ASCII. */
+  fact.value_len = 512;
+  value[300] = (char)0xc3;
+  value[301] = (char)0xa9;
+  const char uncertain[] =
+      "case \"${KEEP:299:1}\" in *) :;; esac; case \"${KEEP:301:1}\" in a) cat "
+      "p/a;; *) cat p/b;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             uncertain, sizeof(uncertain) - 1, "/tmp", &limits, &fact, 1,
+             &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(entry_name_installation_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25763,6 +25809,7 @@ int main(int argc, char **argv) {
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
 
+  RUN(overlapping_slice_anchor_proofs);
   RUN(entry_name_installation_work);
   RUN(recursive_guard_retained_operands);
   RUN(inert_scan_supplies_character_bounds);
