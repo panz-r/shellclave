@@ -1635,8 +1635,10 @@ typedef struct {
  * opening brackets (excluding nested bracket constructs), initial literal
  * closing brackets, parentheses, literal tilde set members and edge hyphens.
  * Patterns of strictly valid UTF-8 literal runs, stars and explicit positive
- * ASCII sets can also trim strictly valid exact UTF-8 values. They are not used
- * in abstract trim proofs. Active extended-glob introducers are excluded.
+ * ASCII sets can also trim strictly valid exact UTF-8 values. Non-ASCII
+ * wildcard trims remain exact-only; literal-only UTF-8 trims may also
+ * participate in abstract nullness proofs. Active extended-glob introducers
+ * are excluded.
  * Wildcard patterns are limited to 65 source bytes. Active ranges, character
  * classes, escapes and expanded patterns are excluded. ASCII literals, stars
  * and positive ASCII sets can trim known non-ASCII values. Character-sensitive
@@ -1870,7 +1872,11 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * literal replacements preserve nonemptiness; fixed-width literal or small
  * positive bracket-set trims and single-match deleting replacements do so
  * if every possible full match is excluded by a nonempty entry fact.
- * Global deletion needs a stronger proof. Total admitted trims and deleting
+ * Literal-only UTF-8 trims and literal UTF-8 replacement patterns can also
+ * use these nullness proofs: complete removal requires the literal input
+ * (or positive repetitions for global deletion). Exact matching on malformed
+ * inputs remains separately restricted. Global deletion needs a stronger
+ * proof. Total admitted trims and deleting
  * replacements retain identity even when their result's nullness is unknown. A
  * composition of total transforms of the same scalar can prove nonemptiness
  * when their necessary nonempty-input languages for empty output are disjoint:
@@ -2217,7 +2223,8 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * single-parameter affixes, either operand orientation, and admitted
  * recursive pure test templates. Unary string predicates, comparisons with
  * an empty string, and empty literal case patterns can discover the full-match
- * literal of a literal trim or single-match deleting replacement as a hint,
+ * literal of a literal trim or single-match deleting replacement as a hint
+ * (including admitted UTF-8 literals via necessary empty-input conditions),
  * or every member of a small fixed-width positive bracket-set trim,
  * including the fixed-width core of a shortest trim with free-end stars.
  * A bounded equality or finite literal case pattern can additionally
@@ -2230,6 +2237,7 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * the repetition to obtain the unique contribution, then use the same
  * input inverse. Gap-free compositions can also supply empty-output hints:
  * one finite necessary nonempty input language of a removal suffices,
+ * including literal UTF-8 necessary languages,
  * even when another contribution has an infinite wildcard, repetition
  * or bounded-character-count empty-input language. A bounded joint
  * symbolic product may also supply a complete finite ASCII inventory

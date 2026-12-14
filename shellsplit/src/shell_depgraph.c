@@ -23665,6 +23665,25 @@ static uint64_t dep_case_machine_step(const dep_case_machine_t *m,
                                        ((states & matches) << 1));
 }
 
+/* For an admitted UTF-8 literal trim, a nonempty value can disappear only
+ * if its entire byte string equals the literal pattern. This is a necessary
+ * condition, not a byte-mode matcher for arbitrary malformed input. */
+static SHELL_NONNULL(1) bool dep_partial_utf8_literal_trim(
+    const dep_loop_parameter_t *p) {
+  if ((p->op != '#' && p->op != '%') || !p->operand_length ||
+      !shell_source_work_charge(p->operand_length))
+    return false;
+  bool high = false;
+  for (size_t i = 0; i < p->operand_length; ++i) {
+    unsigned char c = (unsigned char)p->operand[i];
+    high |= c >= 128;
+    if (c < 128 && !shell_scalar_pattern_literal_byte(c) &&
+        !shell_scalar_interior_tilde(p->operand, i))
+      return false;
+  }
+  return high && shell_scalar_valid_literal_utf8(p->operand, p->operand_length);
+}
+
 /* Literal and bounded positive-set trims remove a fixed byte width in
  * both admitted locale families. A finite set is inverted as a union,
  * not as independent single-pattern trims. A longest ASCII wildcard
@@ -23759,8 +23778,13 @@ static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
     return true;
   }
   if (p->op == '#' || p->op == '%') {
-    if (!dep_for_value_is_ascii(p->operand, p->operand_length))
-      return false; /* The symbolic byte-language domain uses ASCII atoms. */
+    if (!dep_for_value_is_ascii(p->operand, p->operand_length)) {
+      if (!dep_partial_utf8_literal_trim(p))
+        return false; /* The symbolic machine still uses ASCII atoms. */
+      out->literal =
+          (shell_dep_scalar_literal_t){p->operand, (uint32_t)p->operand_length};
+      return true;
+    }
     shell_test_literal_inverse_t inverse = dep_partial_trim_inverse(p);
     if (inverse.mode == SHELL_TEST_INVERSE_PREFIX ||
         inverse.mode == SHELL_TEST_INVERSE_SUFFIX) {
@@ -23783,9 +23807,7 @@ static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
     return !shell_source_work_exhausted();
   }
   if (p->op != 'R' || p->replacement.replacement_length ||
-      !p->replacement.pattern_length ||
-      !dep_for_value_is_ascii(p->replacement.pattern,
-                              p->replacement.pattern_length))
+      !p->replacement.pattern_length)
     return false;
   out->literal = (shell_dep_scalar_literal_t){
       p->replacement.pattern, (uint32_t)p->replacement.pattern_length};
@@ -23913,8 +23935,14 @@ static SHELL_NONNULL(1) size_t
     dep_empty_input_min_ascii(const dep_empty_input_t *input) {
   if (input->length_bounded)
     return 0;
-  if (!input->pattern.value_len)
-    return input->literal.value_len;
+  if (!input->pattern.value_len) {
+    size_t minimum = 0;
+    if (!shell_source_work_charge(input->literal.value_len))
+      return 0;
+    for (size_t i = 0; i < input->literal.value_len; ++i)
+      minimum += (unsigned char)input->literal.value[i] < 128;
+    return minimum;
+  }
   shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
   size_t count = shell_scalar_pattern_atoms(input->pattern.value,
                                             input->pattern.value_len, atoms);
@@ -23947,8 +23975,8 @@ static bool dep_empty_input_contains(const dep_empty_input_t *input,
            bounds.lower <= input->max_chars;
   }
   if (input->pattern.value_len) {
-    /* Finite anchors in this domain are ASCII. For any other encoding,
-     * do not use an unproved character interpretation to discard a value. */
+    /* For non-ASCII finite candidates, do not use an unproved character
+     * interpretation to discard a value. */
     if (!dep_for_value_is_ascii(value.value, value.value_len))
       return true;
     shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
@@ -24386,6 +24414,10 @@ static bool dep_partial_trim_excluded(const dep_loop_parameter_t *p,
   if (!fact)
     return false;
   shell_test_literal_inverse_t inverse = dep_partial_trim_inverse(p);
+  if (!inverse.mode && dep_partial_utf8_literal_trim(p))
+    return dep_partial_literal_excluded(
+        (shell_dep_scalar_literal_t){p->operand, (uint32_t)p->operand_length},
+        fact);
   if (inverse.mode == SHELL_TEST_INVERSE_PREFIX ||
       inverse.mode == SHELL_TEST_INVERSE_SUFFIX)
     return dep_partial_literal_excluded(inverse.pattern, fact);
@@ -24478,13 +24510,13 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
     constraint->length_chars_lower = bounds.lower;
     constraint->length_two_modes = bounds.utf8_valid;
   }
-  /* UTF-8 literal trim/replacement is exact-only: an abstract input can
-   * include malformed sequences and does not prove character boundaries. */
-  if (((parameter.op == '#' || parameter.op == '%') &&
-       !dep_for_value_is_ascii(parameter.operand, parameter.operand_length)) ||
-      (parameter.op == 'R' &&
-       !dep_for_value_is_ascii(parameter.replacement.pattern,
-                               parameter.replacement.pattern_length)))
+  /* UTF-8 literal trim/replacement can establish totality and nullness
+   * without establishing exact matching boundaries. The non-ASCII wildcard
+   * trim and the exact malformed-input planner remain restricted. The
+   * finite inverse below still admits ASCII matching patterns only. */
+  if ((parameter.op == '#' || parameter.op == '%') &&
+      !dep_for_value_is_ascii(parameter.operand, parameter.operand_length) &&
+      !dep_partial_utf8_literal_trim(&parameter))
     return SHELL_DEP_SCALAR_EXACT;
   bool present =
       kind == SHELL_DEP_SCALAR_PRESENT || kind == SHELL_DEP_SCALAR_NONEMPTY;
@@ -33438,6 +33470,17 @@ static void dep_discover_parameter_value(const dep_loop_parameter_t *parameter,
     return;
   }
   shell_test_literal_inverse_t inverse = dep_partial_literal_inverse(parameter);
+  if (!inverse.mode && !literal.value_len) {
+    dep_empty_input_t input;
+    if (dep_partial_empty_input(parameter, &input) && input.literal.value_len &&
+        !input.repeated) {
+      /* A necessary singleton is sufficient for a hint when an exact
+       * inverse is unavailable. Use the same retained arena storage as
+       * other synthesized inverse hints. Every residual must still lower. */
+      dep_discover_add_literal(discovery, input.literal, true);
+      return;
+    }
+  }
   shell_test_preimages_t inputs;
   if (!inverse.mode || !shell_test_literal_preimages(
                            &inverse, literal.value, literal.value_len, &inputs))
@@ -33469,6 +33512,9 @@ static void dep_discover_empty_transform(const dep_token_t *word,
                                      false, discovery);
       return;
     }
+    /* The spelling filter also selects multi-fragment words containing
+     * high bytes or continued names. Try the ordinary contiguous-fragment
+     * proof rather than dropping these necessary empty-input hints. */
   }
   bool quoted = word->len >= 4 && word->start[0] == '"' &&
                 word->start[word->len - 1] == '"';
