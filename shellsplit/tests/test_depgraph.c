@@ -22952,6 +22952,30 @@ TEST(repeated_exact_transform_work) {
  * independent validation so a resource failure cannot masquerade as success. */
 /* Round 14: each test has a failing round-13 resource or work-count
  * reproduction, with independent public graph validation on success. */
+TEST(inert_scan_supplies_character_bounds) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[150000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "for x in $KEEP; do :; done; case \"${#KEEP}\" in *) :;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 5 && shell_dep_graph_validate(&graph).valid);
+  review9_case_value(&graph, "150000", 6);
+  value[0] = ' ';
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(entry_span_inventory_no_eviction) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25605,6 +25629,7 @@ int main(int argc, char **argv) {
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
 
+  RUN(inert_scan_supplies_character_bounds);
   RUN(entry_span_inventory_no_eviction);
   RUN(published_span_validation_cache_collisions);
   RUN(validation_proof_cache_colliding_sites);
