@@ -207,7 +207,7 @@ typedef enum {
   SHELL_FEAT_LOOPS = 1 << 7,            // while, for, until, select loops
   SHELL_FEAT_CONDITIONALS = 1 << 8,     // [[...]] conditional commands
   SHELL_FEAT_CASE = 1 << 9,             // case ... in ... esac statements
-  SHELL_FEAT_SUBSHELL_FILE = 1 << 10,   // $(<file) - read from file
+  SHELL_FEAT_SUBSHELL_FILE = 1 << 10,   // $(<file) or `<file` - file capture
   SHELL_FEAT_PIPELINE = 1 << 11,        // literal | or |& pipeline construct
   SHELL_FEAT_GROUP = UINT32_C(1) << 12, // Command group
   SHELL_FEAT_BACKGROUND = UINT32_C(1) << 13,   // Background execution
