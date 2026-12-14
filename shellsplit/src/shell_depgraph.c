@@ -25206,6 +25206,108 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_partial_single_decoded_parts(
          !shell_source_structural_exhausted();
 }
 
+/* A single open parameter can have resolved dynamic contributions as
+ * well as literal gaps on either side. Preserve its own exclusions and
+ * inverse instead of treating the complete middle as unconstrained.
+ * In hint discovery the requested key is the open parameter, regardless
+ * of any entry fact. Otherwise only an unresolved parameter may be open.
+ * Require complete bounded affixes: a truncated run is not an inverse. */
+static bool dep_partial_one_open_parts(
+    const dep_token_t *word, bool case_word,
+    const dep_loop_variable_view_t *view,
+    const shell_dep_entry_partition_key_t *key, dep_loop_parameter_t *parameter,
+    shell_word_fragment_view_t *open, shell_test_category_affix_t *a) {
+  *a = (shell_test_category_affix_t){0};
+  if (word->len > SHELL_TEST_REPEAT_SOURCE_BYTES ||
+      !dep_for_word_tilde_is_inert(word))
+    return false;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t f;
+  size_t cursor = 0, count = 0;
+  char quote = 0;
+  bool middle = false;
+  while (shell_source_next_word_fragment(word->start, word->len, &scan, &f)) {
+    if (++count > DEP_LOOP_WORD_FRAGMENT_LIMIT || f.start < cursor ||
+        (f.kind != SHELL_WORD_FRAGMENT_PARAMETER &&
+         f.kind != SHELL_WORD_FRAGMENT_ARITHMETIC) ||
+        (f.quote != '"' && (f.quote || !case_word)) ||
+        !dep_partial_decoded_gap(word->start, cursor, f.start, &quote, middle,
+                                 a, case_word) ||
+        quote != f.quote)
+      return false;
+    dep_loop_parameter_t p;
+    bool parsed = dep_partial_parse_fragment(word, &f, view, NULL, &p);
+    bool selected = key && parsed && p.name_length == key->name_len &&
+                    shell_source_work_charge(p.name_length) &&
+                    !memcmp(p.name, key->name, p.name_length);
+    dep_token_t token = {word->start + f.start, (uint32_t)(f.after - f.start)};
+    dep_loop_composition_t plan;
+    shell_dep_error_t status =
+        selected
+            ? SHELL_DEP_EPARSE
+            : dep_for_plan_scalar_composition(&token, view, true, true, &plan);
+    if (status == SHELL_DEP_OK) {
+      char bytes[SHELL_TEST_CATEGORY_AFFIX_BYTES], *write = bytes;
+      if (plan.payload > sizeof(bytes) ||
+          !shell_source_work_charge(plan.payload))
+        return false;
+      dep_for_emit_composed_field(&token, &plan,
+                                  dep_for_copy_composed_field_bytes, &write);
+      dep_partial_append_affix(a, middle, bytes, plan.payload);
+    } else {
+      if (middle || status != SHELL_DEP_EPARSE || !parsed || (key && !selected))
+        return false;
+      middle = true;
+      *parameter = p;
+      *open = f;
+    }
+    cursor = f.after;
+  }
+  return middle && count > 1 && scan.position == word->len &&
+         dep_partial_decoded_gap(word->start, cursor, word->len, &quote, true,
+                                 a, case_word) &&
+         !quote && !a->middle_nonempty &&
+         a->min_bytes == (unsigned)a->prefix_length + a->suffix_length &&
+         !shell_source_work_exhausted() && !shell_source_structural_exhausted();
+}
+
+static shell_dep_scalar_fact_kind_t
+dep_partial_one_open(const dep_token_t *word,
+                     const dep_loop_variable_view_t *variables,
+                     shell_test_abstract_constraint_t *constraint,
+                     shell_test_category_values_t *projection, bool case_word) {
+  dep_loop_parameter_t parameter;
+  shell_word_fragment_view_t f;
+  shell_test_category_affix_t a;
+  if (!dep_partial_one_open_parts(word, case_word, variables, NULL, &parameter,
+                                  &f, &a))
+    return SHELL_DEP_SCALAR_EXACT;
+  shell_test_abstract_constraint_t c = {0};
+  shell_dep_scalar_fact_kind_t kind = dep_partial_parameter(
+      parameter, variables,
+      (shell_dep_scalar_literal_t){word->start + f.start,
+                                   (uint32_t)(f.after - f.start)},
+      &c);
+  if (kind == SHELL_DEP_SCALAR_EXACT)
+    return kind;
+  projection->decoded = a;
+  c.prefix =
+      (shell_dep_scalar_literal_t){projection->decoded.prefix, a.prefix_length};
+  c.suffix =
+      (shell_dep_scalar_literal_t){projection->decoded.suffix, a.suffix_length};
+  c.repeat = (shell_test_repeat_t){.source = word->start,
+                                   .starts = {(uint16_t)f.start},
+                                   .ends = {(uint16_t)f.after},
+                                   .count = 1,
+                                   .direct = !parameter.op,
+                                   .input_identity =
+                                       dep_partial_input_identity(&parameter)};
+  *constraint = c;
+  return kind == SHELL_DEP_SCALAR_NONEMPTY || a.min_bytes
+             ? SHELL_DEP_SCALAR_NONEMPTY
+             : SHELL_DEP_SCALAR_PRESENT;
+}
+
 static shell_dep_scalar_fact_kind_t dep_partial_single_decoded(
     const dep_token_t *word, const dep_loop_variable_view_t *variables,
     shell_test_abstract_constraint_t *constraint,
@@ -25570,6 +25672,13 @@ dep_partial_operand(const dep_token_t *word,
       if ((projection->domain & (1u << k)) && !(projection->states & (1u << k)))
         dep_partial_category_affixes(word, variables, &axes, k,
                                      &projection->affixes[k]);
+  }
+  if (!shell_test_category_complete(projection) && !constraint->locale_values &&
+      !shell_source_work_exhausted() && !shell_source_structural_exhausted()) {
+    shell_dep_scalar_fact_kind_t open = dep_partial_one_open(
+        word, variables, constraint, projection, case_word);
+    if (open != SHELL_DEP_SCALAR_EXACT)
+      return open;
   }
   return kind;
 }
