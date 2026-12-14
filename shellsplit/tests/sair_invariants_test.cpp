@@ -7905,11 +7905,18 @@ bool symbolic_trim_intersections(arena &workspace) {
         source.data(), source.size(), "/workspace", &limits, &fact, 1, &graph);
   };
   const char *disjoint[] = {
+      "${X##a*}${X##b*}",
+      "${X%%*a}${X%%*b}",
+      "${X##[!a]*}${X##a*}",
+      "${X##[ab]*}${X%%[cd]*}",
+      "${X##a*}${X//b/}",
+      "${X%%*a}${X//ab/}",
       "${X#a*}${X#abc}",
       "${X##a*}${X#b}",
       "${X#?}${X#ab}",
       "${X#[!a]}${X#a}",
       "${X#[abcde]}${X#z}",
+      "${X#[abcde]}${X#[fghij]}",
       "${X:2}${X#abc}",
       "${X: -2}${X#abc}",
       "${X:1}${X//ab/}",
@@ -7943,10 +7950,16 @@ bool symbolic_trim_intersections(arena &workspace) {
   }
   fact.kind = SHELL_DEP_SCALAR_NONEMPTY;
   const std::string uncertain[] = {
+      "${X##a*}${X%%*b}",       // ab can satisfy both full patterns
+      "${X##a*}${X//a/}",       // a+ can satisfy both
+      "${X##[!a]*}${X##[!b]*}", // c can satisfy both
       "${X:1}${X#[ab]}",        // a can be erased by both
       "${X: -2}${X#a}",         // a can be erased by both
+      "${X#?}${X#??}",          // do not assume common character segmentation
       "${X:1}${X##?*}",         // high-byte input cannot be finitely enumerated
       "${X:5}${X//a/}",        // finite but too many distinct inputs
+      "${X##a" + std::string(32, '?') + "*}${X##a" + std::string(33, '?') +
+          "*}", // byte-lift machine capacity
   };
   for (const auto &word : uncertain) {
     const auto source = predicate(word, true);

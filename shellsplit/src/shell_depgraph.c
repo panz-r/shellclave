@@ -21837,6 +21837,9 @@ static bool dep_partial_input_identity(const dep_loop_parameter_t *p) {
          dep_partial_identity_transform(p);
 }
 
+/* Shared bounded pattern automaton. The ordinary case path operates on
+ * character classes; the optional trim-intersection proof lifts sensitive
+ * atoms to a conservative byte language. All high bytes share one class. */
 static SHELL_NONNULL(1) bool dep_case_atom_byte(
     const shell_scalar_pattern_atom_t *atom, unsigned char c) {
   return atom->kind == '?' ||
@@ -21850,18 +21853,20 @@ static SHELL_NONNULL(1) bool dep_case_atom_byte(
 #define DEP_CASE_MACHINE_ALPHABET 128u
 
 typedef struct {
-  uint64_t start, accept, stars;
+  uint64_t start, accept, stars, other_loops;
   uint64_t matches[DEP_CASE_MACHINE_ALPHABET]; /* 1..127, then OTHER */
   unsigned count;
 } dep_case_machine_t;
 
-static bool dep_case_machine_add(dep_case_machine_t *m,
-                                 const shell_scalar_pattern_atom_t *atoms,
-                                 size_t count) {
+static SHELL_NONNULL(1, 2) bool dep_case_machine_add(
+    dep_case_machine_t *m, const shell_scalar_pattern_atom_t *atoms,
+    size_t count, bool byte_language) {
   if (count + 1u > DEP_CASE_MACHINE_STATES - m->count)
     return false;
   m->start |= UINT64_C(1) << m->count;
   for (size_t j = 0; j < count; ++j) {
+    if (m->count >= DEP_CASE_MACHINE_STATES - 1u)
+      return false;
     const shell_scalar_pattern_atom_t *a = &atoms[j];
     uint64_t bit = UINT64_C(1) << m->count++;
     if (a->kind == '*') {
@@ -21876,6 +21881,15 @@ static bool dep_case_machine_add(dep_case_machine_t *m,
     for (unsigned ch = 1; ch <= DEP_CASE_MACHINE_ALPHABET; ++ch)
       if (dep_case_atom_byte(a, (unsigned char)ch))
         m->matches[ch - 1] |= bit;
+    if (byte_language && (a->kind == '?' || a->negate)) {
+      /* A character-sensitive atom may consume multiple high bytes in
+       * UTF-8. Overapproximate by allowing extra high bytes after ANY
+       * matched character. Never assume two patterns use the same
+       * malformed-input character segmentation. */
+      if (m->count + 1u >= DEP_CASE_MACHINE_STATES)
+        return false;
+      m->other_loops |= UINT64_C(1) << m->count++;
+    }
   }
   m->accept |= UINT64_C(1) << m->count++;
   return true;
@@ -21883,13 +21897,13 @@ static bool dep_case_machine_add(dep_case_machine_t *m,
 
 static uint64_t dep_case_machine_close(const dep_case_machine_t *m,
                                        uint64_t states) {
-  /* Epsilon transitions advance only across star atoms, never across an
-   * accepting state into the next alternative. Charge the bounded closure. */
+  /* Epsilon transitions advance across stars and optional high-byte
+   * continuations, never from an accepting state into another alternative. */
   uint64_t next;
   do {
     if (!shell_source_work_charge(1))
       return 0;
-    next = states | ((states & m->stars) << 1);
+    next = states | ((states & (m->stars | m->other_loops)) << 1);
     if (next == states)
       break;
     states = next;
@@ -21995,6 +22009,102 @@ static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
   return true;
 }
 
+/* The extra high-byte loop in a byte-lifted machine is distinct from a
+ * star: it cannot consume ASCII. A positive literal repetition may
+ * restart from its accepting state, but cannot accept the empty input. */
+static SHELL_NONNULL(1) uint64_t
+    dep_empty_language_step(const dep_case_machine_t *m, uint64_t states,
+                            unsigned ch, bool repeated) {
+  if (repeated && (states & m->accept))
+    states |= m->start;
+  uint64_t next = (states & m->stars) | ((states & m->matches[ch - 1]) << 1);
+  if (ch == DEP_CASE_MACHINE_ALPHABET)
+    next |= states & m->other_loops;
+  return dep_case_machine_close(m, next);
+}
+
+static SHELL_NONNULL(1, 2) bool dep_empty_language_machine(
+    const dep_empty_input_t *input, dep_case_machine_t *m) {
+  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  size_t count;
+  if (input->pattern.value_len) {
+    count = shell_scalar_pattern_atoms(input->pattern.value,
+                                       input->pattern.value_len, atoms);
+  } else {
+    count = input->literal.value_len;
+    if (!count || count > SHELL_SCALAR_PATTERN_BYTES)
+      return false;
+    for (size_t i = 0; i < count; ++i)
+      atoms[i] = (shell_scalar_pattern_atom_t){
+          .literal = (unsigned char)input->literal.value[i]};
+  }
+  return dep_case_machine_add(m, atoms, count, true);
+}
+
+/* Explore the product of two necessary byte languages. All reachable
+ * nonempty-input subsets must be checked before declaring disjointness.
+ * A full-match overapproximation is sufficient even for shortest trims;
+ * it may admit extra inputs, but cannot discard a genuine empty result. */
+static SHELL_NONNULL(1, 2) bool dep_empty_symbolic_disjoint(
+    const dep_empty_input_t *a, const dep_empty_input_t *b) {
+  dep_case_machine_t left = {0}, right = {0};
+  if (!dep_empty_language_machine(a, &left) ||
+      !dep_empty_language_machine(b, &right))
+    return false;
+  /* Collapse equal transition classes. OTHER remains separate because
+   * only that class can take the high-byte continuation loops. */
+  unsigned alphabet[DEP_CASE_MACHINE_ALPHABET];
+  size_t letters = 0;
+  for (unsigned ch = 1; ch <= DEP_CASE_MACHINE_ALPHABET; ++ch) {
+    if (!shell_source_work_charge(letters + 1u))
+      return false;
+    size_t i = 0;
+    if (ch != DEP_CASE_MACHINE_ALPHABET)
+      while (i < letters &&
+             (left.matches[ch - 1] != left.matches[alphabet[i] - 1] ||
+              right.matches[ch - 1] != right.matches[alphabet[i] - 1]))
+        ++i;
+    else
+      i = letters;
+    if (i == letters)
+      alphabet[letters++] = ch;
+  }
+  struct {
+    uint64_t left, right;
+  } queue[DEP_CASE_MACHINE_SUBSETS];
+  /* The first entry is the empty-input start. Test acceptance only after
+   * consuming a symbol, including a transition back to the start pair. */
+  queue[0].left = dep_case_machine_close(&left, left.start);
+  queue[0].right = dep_case_machine_close(&right, right.start);
+  size_t used = 1;
+  for (size_t i = 0; i < used; ++i) {
+    for (size_t j = 0; j < letters; ++j) {
+      uint64_t l = dep_empty_language_step(&left, queue[i].left, alphabet[j],
+                                           a->repeated);
+      uint64_t r = dep_empty_language_step(&right, queue[i].right, alphabet[j],
+                                           b->repeated);
+      if (shell_source_work_exhausted())
+        return false;
+      if (!l || !r)
+        continue;
+      if ((l & left.accept) && (r & right.accept))
+        return false;
+      if (!shell_source_work_charge(used + 1u))
+        return false;
+      size_t k = 0;
+      while (k < used && (queue[k].left != l || queue[k].right != r))
+        ++k;
+      if (k == used) {
+        if (used == DEP_CASE_MACHINE_SUBSETS)
+          return false;
+        queue[used].left = l;
+        queue[used++].right = r;
+      }
+    }
+  }
+  return !shell_source_work_exhausted();
+}
+
 /* Only ASCII-consuming atoms contribute a locale-invariant minimum
  * character count. Sensitive atoms might use byte-mode matching of a
  * malformed subject, so their count alone cannot bound a substring. */
@@ -22090,7 +22200,7 @@ static bool dep_partial_empty_disjoint(const dep_empty_input_t *a,
   if (b->length_bounded)
     return dep_empty_input_min_ascii(a) > b->max_chars;
   if (a->pattern.value_len || b->pattern.value_len)
-    return false;
+    return dep_empty_symbolic_disjoint(a, b);
   size_t al = a->literal.value_len, bl = b->literal.value_len;
   if (!shell_source_work_charge(al + bl))
     return false;
@@ -28082,7 +28192,7 @@ dep_case_arm_language(const char *source, const shell_loop_span_t *arm,
         atoms[count++] = (shell_scalar_pattern_atom_t){
             .literal = storage[pattern.prefix_length + j]};
     }
-    if (!dep_case_machine_add(&machine, atoms, count))
+    if (!dep_case_machine_add(&machine, atoms, count, false))
       return DEP_CASE_MAY_MATCH;
     size_t next =
         shell_source_skip_inline_continuations(source, arm->words_end, end);
