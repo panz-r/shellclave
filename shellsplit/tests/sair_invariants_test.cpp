@@ -8067,6 +8067,31 @@ bool symbolic_trim_intersections(arena &workspace) {
                          false)),
        {},
        "yes"},
+      {guarded(predicate("${X#[abcde]}${X#[cdefg]}", false)),
+       {"c", "d", "e"},
+       "yes"},
+      {guarded(predicate("${X#[abcde]}${X#[efghi]}", false)), {"e"}, "yes"},
+      {guarded(predicate("${X#[abcde]}${X#[cdefg]}${X#[abefg]}", false)),
+       {"e"},
+       "yes"},
+      {guarded(predicate("${X:4}${X//ab/}", false)), {"ab", "abab"}, "yes"},
+      {guarded(predicate("${X: -5}${X//ab/}", false)), {"ab", "abab"}, "yes"},
+      {guarded(predicate("${X:1}${X##[ab]*}${X%%*a}", false)), {"a"}, "yes"},
+      {guarded(predicate("${X:2}${X##ab*}", false)), {"ab"}, "yes"},
+      {guarded(predicate("${X:2}${X##a*}${X%%*b}", false)), {"ab"}, "yes"},
+      {guarded(predicate("${X: -3}${X##a*}${X%%*b}", false)), {"ab"}, "yes"},
+      {guarded(predicate("${X:1}${X##[abcde]*}${X##[defgh]*}", false)),
+       {"d", "e"},
+       "yes"},
+      {guarded(predicate("${X:2}${X//a/}", false)), {"a", "aa"}, "yes"},
+      {guarded(predicate("${X:4}${X//ab/}${X##a*}", false)),
+       {"ab", "abab"},
+       "yes"},
+      {guarded(predicate("${X#*a}${X:2}${X##a*}", false)), {"a"}, "yes"},
+      {guarded(
+           "case \"${X:2}${X//a/}\" in '') cat p/yes ;; *) cat p/no ;; esac"),
+       {"a", "aa"},
+       "yes"},
       {guarded(predicate("${X#?}${X#[ab][cd]}", false)), {}, "yes"},
       {guarded(predicate("${X: -2}${X#[ab][cd]}", false)), {}, "yes"},
       {guarded("case \"${X##a*}${X#[ab]}\" in '') cat p/yes ;; *) cat p/no ;; "
@@ -8133,6 +8158,22 @@ bool symbolic_trim_intersections(arena &workspace) {
       if (!shell_dep_graph_validate(&cases[count - 1].graph).valid)
         return fail("restored symbolic residual", f.source);
     }
+  }
+  for (const auto &source :
+       {guarded(predicate("${X##a*}", false)),
+        guarded(equality("${X#*a}", "z")),
+        guarded(predicate("${X##a*}${X%%*b}", false)),
+        guarded(predicate("${X:1}${X##?*}", false)),
+        guarded(predicate("${X:5}${X//a/}", false)),
+        guarded(predicate("${X##[abc]*}${X##[bcd]*}${X##[abc]*}", false)),
+        guarded(equality("${X#[ab][cd]*}", "z"))}) {
+    size_t count = 42;
+    if (partition(source, &count) == SHELL_DEP_OK || count)
+      return fail("infinite or oversized symbolic partition admitted", source);
+    for (const auto &item : cases)
+      if (item.graph.node_count || item.graph.edge_count ||
+          item.graph.sair_operation_count)
+        return fail("partial symbolic partition publication", source);
   }
   return true;
 }
