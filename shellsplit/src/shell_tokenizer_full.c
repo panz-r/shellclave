@@ -578,14 +578,18 @@ static unsigned word_region_metadata_one(
     /* As in complete-delimiter quote classification, quote syntax inside an
      * extglob does not quote the document. For a received delimiter retain
      * that ownership even when the pattern's closer has not arrived. */
-    if (heredoc && (requested & WORD_REGION_QUOTED) && !in_double &&
-        pos >= heredoc_extglob_end) {
-      if (shell_source_skip_extglob(input, end, pos, &after))
+    if (heredoc && !in_double && pos >= heredoc_extglob_end &&
+        shell_source_extglob_open(input, end, pos, NULL)) {
+      if (shell_source_skip_literal_extglob(input, end, pos, &after))
         heredoc_extglob_end = after;
-      else if (shell_source_extglob_open(input, end, pos, NULL))
+      else
         heredoc_extglob_end = end;
     }
     bool outer_quote = !heredoc || pos >= heredoc_extglob_end;
+    /* The literal delimiter grammar does not parse unquoted $(...), ${...}
+     * or <(...) inside a pattern as expansion children. Their escapes belong
+     * to the pattern itself, even if they resemble executable shell syntax. */
+    bool plain_heredoc_pattern = !outer_quote && !in_double;
     if (heredoc && c == '\\' && pos + 1 == end && !in_double)
       flags |= WORD_REGION_ESCAPED; /* Received pending escape. */
     if (c == '\\' && pos + 1 < end) {
@@ -613,7 +617,7 @@ static unsigned word_region_metadata_one(
       pos++;
       continue;
     }
-    if (heredoc && (!in_double || c == '$') &&
+    if (heredoc && !plain_heredoc_pattern && (!in_double || c == '$') &&
         shell_source_heredoc_fragment_open(input, end, pos)) {
       after = pos;
       if (shell_source_heredoc_fragment(input, end, &after) ==
@@ -663,7 +667,7 @@ static unsigned word_region_metadata_one(
       break;
     }
     bool recognized = false;
-    if (c == '$' || c == '`') {
+    if ((c == '$' && !plain_heredoc_pattern) || c == '`') {
       bool complete = shell_source_skip_double_quote_expansion(
           input, end, pos, &recognized, &after);
       if (recognized) {
@@ -679,7 +683,7 @@ static unsigned word_region_metadata_one(
       }
     }
     size_t open;
-    if (!in_double && (c == '<' || c == '>') &&
+    if (!in_double && !plain_heredoc_pattern && (c == '<' || c == '>') &&
         shell_source_process_substitution_open(input, end, pos, &open)) {
       if (open != pos + 1)
         flags |= WORD_REGION_ESCAPED;
