@@ -23469,6 +23469,38 @@ TEST(case_trim_replacement_absence_reuse) {
   pass_count++;
 }
 
+TEST(locale_projection_reuses_containment_trim) {
+  static char bytes[100000];
+  memset(bytes, 'a', sizeof(bytes));
+  bytes[sizeof(bytes) - 1] = 'z';
+  shell_dep_graph_t graph;
+  const char *sources[] = {"case \"${#OTHER}${KEEP##*[!a]*}\" in *) :;; esac",
+                           "case \"${KEEP##*[!a]*}${#OTHER}\" in *) :;; esac",
+                           "case \"${KEEP##?*z*}${#OTHER}\" in *) :;; esac"};
+  for (size_t j = 0; j < 3; ++j) {
+    parse_large_entry_graph(sources[j], bytes, sizeof(bytes), &graph);
+    ASSERT(graph.node_count == 4 &&
+           (graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE));
+  }
+  bytes[511] = 'z';
+  parse_large_entry_graph("case \"${#OTHER}${KEEP%%*[!a]*}\" in \"\") cat "
+                          "p/no;; *) cat p/yes;; esac",
+                          bytes, 512, &graph);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_entry_scalar_t facts[] = {
+      {.name = "KEEP", .name_len = 4, .value = bytes, .value_len = 512},
+      {.name = "OTHER", .name_len = 5, .value = "\xc3\xa9", .value_len = 2}};
+  const char ambiguous[] =
+      "case \"${#OTHER}${KEEP##*[!a]*}\" in 1) cat p/yes;; *) cat p/no;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             ambiguous, sizeof(ambiguous) - 1, "/tmp", &limits, facts, 2,
+             &graph) == SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(case_negated_set_containment_work) {
   static char bytes[120000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27983,6 +28015,7 @@ int main(int argc, char **argv) {
   RUN(longest_question_containment_trim);
   RUN(required_pattern_atom_absence);
   RUN(case_trim_replacement_absence_reuse);
+  RUN(locale_projection_reuses_containment_trim);
   RUN(case_negated_set_containment_work);
   RUN(longest_positive_set_trim_bounded_proof);
   RUN(longest_negated_set_trim_containment);
