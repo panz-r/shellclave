@@ -1118,6 +1118,21 @@ static SHELL_NONNULL(1, 2) void literal_walk_redirect(
     literal_walk_finish_redirect(walk, frame);
     return;
   }
+  /* The delimiter-only command printer must still enforce redirect operand
+   * token classes. A number or {name} adjacent to a real redirect is a
+   * redirector, not a WORD. Only <& and >& also accept NUMBER operands. */
+  if (word.end < parser->length &&
+      (parser->input[word.end] == '<' || parser->input[word.end] == '>')) {
+    shell_lex_redirect_t next;
+    if (shell_source_redirect_at(parser->input, word.start, parser->length,
+                                 &next) &&
+        next.operator_start == word.end &&
+        (next.named || (next.numeric && !frame->duplicate))) {
+      parser->status = SHELL_HEREDOC_WORD_INVALID;
+      literal_walk_finish_redirect(walk, frame);
+      return;
+    }
+  }
   size_t equals;
   if (frame->contextual_target &&
       shell_source_assignment_equals(parser->input + word.start,
