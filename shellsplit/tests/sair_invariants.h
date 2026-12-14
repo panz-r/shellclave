@@ -206,6 +206,41 @@ inline std::string replacement_reference(std::string value,
   return value;
 }
 
+/* Independent ASCII wildcard replacement oracle: enumerate candidate spans
+ * in shell selection order, testing each complete candidate recursively.
+ * Do not use the production streaming matcher or its match inventory. */
+inline std::string
+wildcard_replacement_reference(const std::string &value,
+                               const std::string &pattern,
+                               const std::string &replacement, char mode) {
+  if (all_stars(pattern))
+    return replacement;
+  if (mode == '%') {
+    for (size_t start = 0; start < value.size(); ++start)
+      if (trim_candidate(value.substr(start), pattern))
+        return value.substr(0, start) + replacement;
+    return value;
+  }
+  std::string result;
+  size_t cursor = 0;
+  while (cursor < value.size()) {
+    size_t width = value.size() - cursor;
+    while (width && !trim_candidate(value.substr(cursor, width), pattern))
+      --width;
+    if (width) {
+      result += replacement;
+      cursor += width;
+      if (mode != '/')
+        break;
+    } else {
+      if (mode == '#')
+        break;
+      result += value[cursor++];
+    }
+  }
+  return result + value.substr(cursor);
+}
+
 inline int scalar_word(const char *word, size_t length,
                        const shell_dep_scalar_assignment_t *const *state,
                        const shell_dep_scalar_fact_kind_t *kinds,
@@ -329,8 +364,23 @@ inline int scalar_word(const char *word, size_t length,
               if (p < end && strchr("/#%", word[p]))
                 replacement_mode = word[p++];
               operand_start = p;
-              while (p < end && word[p] != '/' && plain(word[p]))
-                ++p;
+              while (p < end && word[p] != '/') {
+                if (plain(word[p]) || word[p] == '*' || word[p] == '?')
+                  ++p;
+                else if (word[p] == '[') {
+                  ++p;
+                  if (p < end && word[p] == '!')
+                    ++p;
+                  size_t first = p;
+                  while (p < end && plain(word[p]) && word[p] != '-' &&
+                         word[p] != '/')
+                    ++p;
+                  if (p == first || p == end || word[p] != ']')
+                    return 0;
+                  ++p;
+                } else
+                  break;
+              }
               operand_length = p - operand_start;
               if (!operand_length || operand_length > 64)
                 return 0;
@@ -405,6 +455,10 @@ inline int scalar_word(const char *word, size_t length,
           if (op == '+' || (op == '-' && !condition)) {
             if ((op == '+' && condition) || op == '-')
               selected.assign(word + operand_start, operand_length);
+          } else if (set && op == 'R' &&
+                     all_stars(
+                         std::string(word + operand_start, operand_length))) {
+            selected.assign(word + replacement_start, replacement_length);
           } else if (op == '-' && !nonempty) {
             // A selected original value is known empty in this category.
           } else if ((op == 'S' && set && bounded && !slice_length) ||
@@ -473,11 +527,15 @@ inline int scalar_word(const char *word, size_t length,
           } else if (op == 'R') {
             if (selected_length > 512 || replacement_length > 512)
               return 0;
-            decimal = replacement_reference(
-                std::string(selected, selected_length),
-                std::string(word + operand_start, operand_length),
-                std::string(word + replacement_start, replacement_length),
-                replacement_mode);
+            std::string pattern(word + operand_start, operand_length);
+            std::string repl(word + replacement_start, replacement_length);
+            decimal = pattern.find_first_of("*?[") == std::string::npos
+                          ? replacement_reference(
+                                std::string(selected, selected_length), pattern,
+                                repl, replacement_mode)
+                          : wildcard_replacement_reference(
+                                std::string(selected, selected_length), pattern,
+                                repl, replacement_mode);
             selected = decimal.data();
             selected_length = decimal.size();
           } else {
@@ -1252,6 +1310,41 @@ inline example generate_pattern_replacements(uint8_t form, uint8_t values,
     ex.command({"test", "-n", guard});
     ex.command({"cat", guard.empty() ? "q/" + replaced + "-" + trimmed
                                      : "p/" + trimmed + "-" + replaced});
+  }
+  return ex;
+}
+
+/* Cover first/anchored/global matching, whole-value replacement, greediness,
+ * no-match, deletion and a replacement containing a matching byte. */
+inline example generate_wildcard_replacements(uint8_t form) {
+  static const char *const patterns[] = {"?",  "a*b", "[ab]", "[!a]",
+                                         "a?", "*",   "**",   "[ab]*[bc]"};
+  static const char *const replacements[] = {"", "z", "aa", "p/q"};
+  static const char *const values[] = {"",    "a",   "aababa", "ababc",
+                                       "a b", "a/b", "z",      "bbb"};
+  char mode = " /#%"[(form >> 3) & 3];
+  if (mode == ' ')
+    mode = 0;
+  std::string pattern = patterns[form & 7],
+              replacement = replacements[(form >> 5) & 3];
+  std::string word = std::string("${x/") + (mode ? std::string(1, mode) : "") +
+                     pattern + "/" + replacement + "}";
+  std::vector<std::string> items = {values[form % 8],
+                                    values[(form / 8 + 3) % 8],
+                                    values[(form / 32 + 5) % 8]};
+  example ex;
+  ex.source = "for x in";
+  for (const auto &v : items)
+    ex.source += " " + quote(v);
+  ex.source += "; do if test -n \"" + word + "\"; then cat \"p/" + word +
+               "\"; else cat p/empty; fi; done";
+  for (const auto &v : items) {
+    ex.assign("x", v);
+    std::string result =
+        wildcard_replacement_reference(v, pattern, replacement, mode);
+    ex.reads.emplace_back(ex.argv.size(), "x");
+    ex.command({"test", "-n", result});
+    ex.command({"cat", result.empty() ? "p/empty" : "p/" + result});
   }
   return ex;
 }

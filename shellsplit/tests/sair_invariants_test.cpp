@@ -15625,6 +15625,8 @@ int main() {
     auto dynamic = sair_test::generate_dynamic_predicates(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
+    auto wildcard_replacements =
+        sair_test::generate_wildcard_replacements(static_cast<uint8_t>(form));
     auto patterns = sair_test::generate_pattern_replacements(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
@@ -15659,6 +15661,7 @@ int main() {
                                             static_cast<uint8_t>(form),
                                             workspace) ||
         !sair_test::generated(continued_names, workspace, true) ||
+        !sair_test::generated(wildcard_replacements, workspace, true) ||
         !sair_test::generated(patterns, workspace, true) ||
         !sair_test::generated(dynamic, workspace, true) ||
         !sair_test::generated(signed_numeric, workspace, true) ||
@@ -15680,6 +15683,6 @@ int main() {
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (5632 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (5888 generated cases and fixed boundaries)");
   return 0;
 }
