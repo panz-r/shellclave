@@ -23265,6 +23265,85 @@ TEST(case_positive_set_bounded_full_match) {
   pass_count++;
 }
 
+TEST(census_overlap_field_admission) {
+  static char bytes[150000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_entry_scalar_t facts[] = {
+      {.name = "KEEP", .name_len = 4, .value = bytes, .value_len = 140000},
+      {.name = "OTHER",
+       .name_len = 5,
+       .value = bytes + 10000,
+       .value_len = 140000}};
+  const char source[] =
+      "case \"${#KEEP}\" in *) :;; esac; for x in $OTHER; do :; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 2, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         graph.scalar_assignment_count == 1 &&
+         graph.scalar_assignments[0].value == bytes + 10000 &&
+         graph.scalar_assignments[0].value_len == 140000);
+  review9_case_value(&graph, "140000", 6);
+  bytes[149999] = ' ';
+  shell_dep_error_t status = shell_dep_graph_parse_with_abstract_predicates(
+      source, sizeof(source) - 1, "/tmp", &limits, facts, 2, &graph);
+  ASSERT(status != SHELL_DEP_OK && status != SHELL_DEP_ETRUNC);
+  bytes[149999] = 'a';
+  facts[0].value = bytes + 10000;
+  facts[1].value = bytes;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 2, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         graph.scalar_assignment_count == 1 &&
+         graph.scalar_assignments[0].value == bytes);
+  pass_count++;
+}
+
+TEST(overlap_ascii_substring_edges) {
+  static char bytes[210000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_entry_scalar_t facts[] = {
+      {.name = "KEEP", .name_len = 4, .value = bytes, .value_len = 200000},
+      {.name = "OTHER",
+       .name_len = 5,
+       .value = bytes + 10000,
+       .value_len = 200000}};
+  const char prefix[] = "case \"${KEEP:199999}\" in *) :;; esac; case "
+                        "\"${OTHER:199999}\" in *) :;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             prefix, sizeof(prefix) - 1, "/tmp", &limits, facts, 2, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid && graph.node_count == 5);
+  review9_case_value(&graph, "a", 1);
+  const char suffix[] = "case \"${OTHER: -199999}\" in *) :;; esac; case "
+                        "\"${KEEP: -199999}\" in *) :;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             suffix, sizeof(suffix) - 1, "/tmp", &limits, facts, 2, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid && graph.node_count == 5);
+  review9_case_value(&graph, bytes + 10001, 199999);
+  /* A multibyte character in the uncovered suffix must not inherit ASCII. */
+  facts[0].value_len = 512;
+  facts[1].value = bytes + 256;
+  facts[1].value_len = 512;
+  bytes[767] = 'z';
+  bytes[765] = (char)0xc3;
+  bytes[766] = (char)0xa9;
+  const char ambiguous[] = "case \"${KEEP:511}\" in *) :;; esac; for x in "
+                           "\"${OTHER:510:1}\"; do :; done";
+  shell_dep_error_t status = shell_dep_graph_parse_with_abstract_predicates(
+      ambiguous, sizeof(ambiguous) - 1, "/tmp", &limits, facts, 2, &graph);
+  ASSERT(status != SHELL_DEP_OK && status != SHELL_DEP_ETRUNC);
+  pass_count++;
+}
+
 TEST(case_negated_set_containment_work) {
   static char bytes[120000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27773,6 +27852,8 @@ int main(int argc, char **argv) {
   RUN(shortest_trim_free_star_proof_reuse);
   RUN(opposite_trim_directions_share_nonmatch_proof);
   RUN(case_positive_set_bounded_full_match);
+  RUN(census_overlap_field_admission);
+  RUN(overlap_ascii_substring_edges);
   RUN(case_negated_set_containment_work);
   RUN(longest_positive_set_trim_bounded_proof);
   RUN(longest_negated_set_trim_containment);
