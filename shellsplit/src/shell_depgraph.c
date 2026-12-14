@@ -22151,6 +22151,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
     const dep_loop_parameter_t *p, const char **value, size_t *length,
     char *decimal, dep_word_mode_t mode, dep_scalar_bounds_cache_t *cache) {
   if (mode == DEP_WORD_INVARIANT || !*value ||
+      (p->op == 'S' && p->bounded && !p->limit) ||
+      dep_for_pattern_trims_entire_value(p) ||
       (p->op != 'L' && p->op != 'S' && p->op != '#' && p->op != '%') ||
       ((p->op == '#' || p->op == '%') &&
        p->operand_length > SHELL_SCALAR_PATTERN_BYTES))
@@ -22633,6 +22635,20 @@ static SHELL_NONNULL(1, 2) bool dep_word_locale_candidate(
                                            &p) ||
         (p.op != 'L' && p.op != 'S' && p.op != '#' && p.op != '%'))
       continue;
+    /* These transformations cannot introduce a locale-dependent value.
+     * In particular, do not census a huge independent input just to find
+     * whether another fragment needs locale projection. */
+    if ((p.op == 'S' && p.bounded && !p.limit) ||
+        (p.op == 'S' && !p.offset && !p.bounded) ||
+        dep_for_pattern_trims_entire_value(&p))
+      continue;
+    if ((p.op == '#' || p.op == '%') &&
+        p.operand_length <= SHELL_SCALAR_PATTERN_BYTES) {
+      shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+      size_t n = shell_scalar_pattern_atoms(p.operand, p.operand_length, atoms);
+      if (!dep_pattern_character_sensitive(atoms, n))
+        continue;
+    }
     const dep_loop_variable_t *v = dep_for_find_bound_parameter(
         variables, p.name, p.name_length, p.name_logical_length);
     if (v && v->kind == SHELL_DEP_SCALAR_EXACT && v->value->word.first) {

@@ -23022,6 +23022,64 @@ TEST(shortest_longest_trim_share_nonmatch_proof) {
   pass_count++;
 }
 
+TEST(locale_candidate_skips_invariant_zero_slice) {
+  static char bytes[180000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph("case \"${KEEP:0:0}${#OTHER}\" in *) :;; esac", bytes,
+                          sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 4 &&
+         (graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE));
+  bool abstract_nonempty = false;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_VALUE_COMPOSITION &&
+        graph.sair_operations[j].value_kind == SHELL_SAIR_VALUE_NONEMPTY)
+      abstract_nonempty = true;
+  ASSERT(abstract_nonempty);
+  pass_count++;
+}
+
+TEST(locale_projection_skips_zero_length_slice) {
+  static char bytes[250000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph("case \"${#OTHER}${KEEP:100000:0}\" in *) :;; esac",
+                          bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 4 &&
+         (graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE));
+  bool abstract_nonempty = false;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_VALUE_COMPOSITION &&
+        graph.sair_operations[j].value_kind == SHELL_SAIR_VALUE_NONEMPTY)
+      abstract_nonempty = true;
+  ASSERT(abstract_nonempty);
+  pass_count++;
+}
+
+TEST(locale_projection_skips_erasing_question_trim) {
+  static char bytes[180000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph("case \"${#OTHER}${KEEP##?*}\" in *) :;; esac", bytes,
+                          sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 4 &&
+         (graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE));
+  bool abstract_nonempty = false;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_VALUE_COMPOSITION &&
+        graph.sair_operations[j].value_kind == SHELL_SAIR_VALUE_NONEMPTY)
+      abstract_nonempty = true;
+  ASSERT(abstract_nonempty);
+  /* The invariant trim erases the entire value under both modes even
+   * when it contains multibyte characters. */
+  bytes[0] = (char)0xc3;
+  bytes[1] = (char)0xa9;
+  parse_large_entry_graph("case \"${KEEP##?*}\" in *) :;; esac", bytes, 512,
+                          &graph);
+  review9_case_value(&graph, "", 0);
+  pass_count++;
+}
+
 TEST(trim_proofs_reused_across_aliases) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -27005,6 +27063,9 @@ int main(int argc, char **argv) {
 
   RUN(partial_ascii_anchor_proves_borrowed_span);
   RUN(shortest_longest_trim_share_nonmatch_proof);
+  RUN(locale_candidate_skips_invariant_zero_slice);
+  RUN(locale_projection_skips_zero_length_slice);
+  RUN(locale_projection_skips_erasing_question_trim);
   RUN(trim_proofs_reused_across_aliases);
   RUN(first_and_global_replacement_proofs);
   RUN(substring_anchor_reuses_containing_ascii_proof);
