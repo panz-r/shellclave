@@ -21532,6 +21532,52 @@ TEST(subgraph_snapshot_copy_work) {
   pass_count++;
 }
 
+/* Equal-length distinct names exercise the entry-name index; repeated
+ * assignments must not revisit all entry facts. */
+TEST(entry_name_index_scaling) {
+  static const char source[] = "for v00 in a b c d e f g h; do :; done";
+  shell_dep_entry_scalar_t facts[SHELL_MAX_GROUPS] = {{0}};
+  char names[SHELL_MAX_GROUPS][8];
+  for (unsigned i = 0; i < SHELL_MAX_GROUPS; ++i) {
+    snprintf(names[i], sizeof(names[i]), "v%02u", i);
+    facts[i] = (shell_dep_entry_scalar_t){
+        .name = names[i], .name_len = 3, .value = "old", .value_len = 3};
+  }
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_graph_t graph;
+  for (unsigned count = 16; count <= SHELL_MAX_GROUPS; count *= 2) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(shell_dep_graph_parse_with_entry_scalars(
+               source, strlen(source), "/tmp", &limits, facts, count, &graph) ==
+           SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_ENTRY_NAME_LOOKUP) <= count * 7);
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(graph.entry_scalar_count == count);
+    ASSERT(graph.scalar_assignment_count == 8);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_ENTRY_NAME_LOOKUP) <= count * 7 + 7);
+#endif
+    shell_dep_scalar_assignment_t assignments[8];
+    memcpy(assignments, graph.scalar_assignments, sizeof(assignments));
+    graph.scalar_assignments = assignments;
+    assignments[0].variable_index = 1;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  facts[SHELL_MAX_GROUPS - 1] = facts[0];
+  ASSERT(shell_dep_graph_parse_with_entry_scalars(
+             source, strlen(source), "/tmp", &limits, facts, SHELL_MAX_GROUPS,
+             &graph) == SHELL_DEP_EINPUT);
+  pass_count++;
+}
+
 /* Distinct lexical segments also exercise the full-cache fallback. */
 TEST(loop_segment_plan_index_scaling) {
   static const char loop[] = "for x in a; do :; done; ";
@@ -22571,6 +22617,7 @@ int main(int argc, char **argv) {
   RUN(loop_scalar_binding_lookup_scaling);
   RUN(loop_predicate_read_publication_scaling);
   RUN(subgraph_snapshot_copy_work);
+  RUN(entry_name_index_scaling);
   RUN(predicate_number_preparation_work);
   RUN(env_assignment_verification_reuse);
   RUN(loop_segment_plan_index_scaling);

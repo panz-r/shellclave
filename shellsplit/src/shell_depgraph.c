@@ -20124,14 +20124,40 @@ dep_scalar_literals_valid(const shell_dep_scalar_literal_t *literals,
   return true;
 }
 
+typedef struct {
+  const shell_dep_entry_scalar_t *entries;
+  shell_avl_node_t links[SHELL_MAX_GROUPS];
+  uint32_t root;
+  bool charge;
+} dep_entry_name_index_t;
+
+static int dep_compare_entry_names(const void *context, uint32_t index,
+                                   const void *pending) {
+  const dep_entry_name_index_t *names = context;
+  const shell_dep_entry_scalar_t *a = &names->entries[index], *b = pending;
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_ENTRY_NAME_LOOKUP);
+  if (names->charge && !shell_source_work_charge(1))
+    return 0;
+  if (a->name_len != b->name_len)
+    return a->name_len < b->name_len ? -1 : 1;
+  if (names->charge && !shell_source_work_charge(b->name_len))
+    return 0;
+  return memcmp(a->name, b->name, b->name_len);
+}
+
 /* Only plain ordinary scalar names can carry entry facts. The absence of a
  * fact is not a proof of absence. Names are unique; no process ENV lookup. */
-static bool dep_entry_scalars_valid(const shell_dep_entry_scalar_t *entry,
-                                    size_t count, bool charge) {
+static bool dep_entry_scalars_index(const shell_dep_entry_scalar_t *entry,
+                                    size_t count, bool charge,
+                                    dep_entry_name_index_t *names) {
   if (count > SHELL_MAX_GROUPS || (entry != NULL) != (count != 0))
     return false;
+  names->entries = entry;
+  names->root = 0;
+  names->charge = charge;
   for (size_t i = 0; i < count; ++i) {
     const shell_dep_entry_scalar_t *fact = &entry[i];
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_ENTRY_FACT_VALIDATION);
     if (!fact->name || !fact->name_len ||
         !(shell_ascii_alpha((unsigned char)fact->name[0]) ||
           fact->name[0] == '_') ||
@@ -20173,15 +20199,20 @@ static bool dep_entry_scalars_valid(const shell_dep_entry_scalar_t *entry,
         (fact->kind == SHELL_DEP_SCALAR_EXACT && fact->value &&
          memchr(fact->value, '\0', fact->value_len)))
       return false;
-    for (size_t j = 0; j < i; ++j) {
-      if (entry[j].name_len != fact->name_len)
-        continue;
-      if ((charge && !shell_source_work_charge(fact->name_len)) ||
-          !memcmp(entry[j].name, fact->name, fact->name_len))
-        return false;
-    }
+    uint32_t match = 0;
+    names->root = shell_avl_insert(names->links, names->root, (uint32_t)i + 1,
+                                   SHELL_MAX_GROUPS, dep_compare_entry_names,
+                                   names, fact, &match);
+    if (match != i + 1 || (charge && shell_source_work_exhausted()))
+      return false;
   }
   return true;
+}
+
+static bool dep_entry_scalars_valid(const shell_dep_entry_scalar_t *entry,
+                                    size_t count, bool charge) {
+  dep_entry_name_index_t names;
+  return dep_entry_scalars_index(entry, count, charge, &names);
 }
 
 typedef struct {
@@ -37435,8 +37466,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     return r;
   }
 
-  if (!dep_entry_scalars_valid(g->entry_scalars, g->entry_scalar_count,
-                               false)) {
+  dep_entry_name_index_t entry_names;
+  if (!dep_entry_scalars_index(g->entry_scalars, g->entry_scalar_count, false,
+                               &entry_names)) {
     dep_validation_error(&r, "invalid entry scalar table");
     return r;
   }
@@ -37473,11 +37505,18 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       break;
     }
     uint32_t variable = assignment->variable_index;
-    for (uint32_t fact = 0; fact < g->entry_scalar_count; ++fact) {
-      const shell_dep_entry_scalar_t *entry = &g->entry_scalars[fact];
-      bool same = entry->name_len == assignment->name_len &&
-                  !memcmp(entry->name, assignment->name, entry->name_len);
-      if (same != (fact == variable)) {
+    /* A repeated variable has already had its entry identity checked; the
+     * direct variable-index lookup below checks that its name is unchanged. */
+    if (!assignment_by_variable[variable]) {
+      const shell_dep_entry_scalar_t key = {.name = assignment->name,
+                                            .name_len = assignment->name_len};
+      uint32_t match = 0;
+      (void)shell_avl_insert(entry_names.links, entry_names.root,
+                             SHELL_MAX_GROUPS + 1, SHELL_MAX_GROUPS,
+                             dep_compare_entry_names, &entry_names, &key,
+                             &match);
+      uint32_t expected = variable < g->entry_scalar_count ? variable + 1 : 0;
+      if (match != expected) {
         dep_validation_error(&r,
                              "scalar assignment conflicts with entry index");
         break;
