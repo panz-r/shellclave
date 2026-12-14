@@ -1272,8 +1272,9 @@ inline example generate_dynamic_predicates(uint8_t form, uint8_t values,
   std::vector<std::string> items;
   ex.source = "for x in";
   for (unsigned i = 0; i < 1u + counts % 4; ++i) {
-    items.emplace_back(
-        (op == 7 ? number_pool : pool)[(values + (repeat ? 0 : i)) % 8]);
+    const unsigned value_index = (values + (repeat ? 0u : i)) % 8u;
+    const char *const value = (op == 7 ? number_pool : pool)[value_index];
+    items.emplace_back(value);
     ex.source += " " + quote(items.back());
   }
   std::string word = "\"$x\"";
