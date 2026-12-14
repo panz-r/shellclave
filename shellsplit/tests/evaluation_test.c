@@ -2473,6 +2473,94 @@ static void conditional_check_file_comparison_continuations(void) {
     }
 }
 
+/* Ordering is total for static operands, but the analyzer has no executor
+ * collation. Only equal valid strings decide a strict comparison. Exercise
+ * both continuations and reached expansions, including resolved values. */
+static void conditional_check_ordering(void) {
+  static const char *const operators[] = {"<", ">"};
+  for (unsigned op = 0; op < 2; ++op)
+    for (unsigned negate = 0; negate < 2; ++negate)
+      for (unsigned failure = 0; failure < 2; ++failure)
+        for (unsigned unequal = 0; unequal < 2; ++unequal) {
+          char source[128];
+          snprintf(source, sizeof(source), "[[ %sx %s %s ]] %s cat <reached",
+                   negate ? "! " : "", operators[op], unequal ? "y" : "'x'",
+                   failure ? "||" : "&&");
+          conditional_parse(source);
+          const shell_dep_cmd_t *condition =
+              &graph->nodes[conditional_condition_node()].cmd;
+          CHECK(condition->conditional_predicate ==
+                (op ? SHELL_CONDITIONAL_STRING_GREATER
+                    : SHELL_CONDITIONAL_STRING_LESS));
+          CHECK(condition->conditional_truth ==
+                (unequal  ? SHELL_CONDITIONAL_UNKNOWN
+                 : negate ? SHELL_CONDITIONAL_TRUE
+                          : SHELL_CONDITIONAL_FALSE));
+          CHECK(!condition->conditional_unresolved);
+          CHECK(reads_file("reached") == (unequal || negate != failure));
+
+          snprintf(source, sizeof(source),
+                   "[[ %s$left %s \"$right\" ]] %s cat <reached",
+                   negate ? "! " : "", operators[op], failure ? "||" : "&&");
+          conditional_current = source;
+          for (unsigned unresolved = 0; unresolved < 4; ++unresolved) {
+            conditional_comparison_resolver_t resolver = {
+                .values = {"1:x,", unequal ? "1:y," : "1:x,"},
+                .unresolved = {unresolved & 1, unresolved & 2}};
+            CHECK(shell_dep_graph_parse_resolved(
+                      source, strlen(source), "/workspace", &limits, graph,
+                      resolve_comparison, &resolver, NULL) == SHELL_DEP_OK);
+            CHECK(resolver.calls == 2 && shell_dep_graph_validate(graph).valid);
+            condition = &graph->nodes[conditional_condition_node()].cmd;
+            CHECK(condition->conditional_truth ==
+                  (unresolved || unequal ? SHELL_CONDITIONAL_UNKNOWN
+                   : negate              ? SHELL_CONDITIONAL_TRUE
+                                         : SHELL_CONDITIONAL_FALSE));
+            CHECK(condition->conditional_unresolved == (unresolved != 0));
+            CHECK(reads_file("reached") ==
+                  (unresolved || unequal || negate != failure));
+            bool left_read = false, right_read = false;
+            for (unsigned e = 0; e < graph->edge_count; ++e) {
+              const shell_dep_edge_t *edge = &graph->edges[e];
+              if (edge->flags != SHELL_DEP_EDGE_FLAG_ENV_READ)
+                continue;
+              const shell_dep_doc_t *doc = &graph->nodes[edge->from].doc;
+              left_read |= shell_dep_doc_env_name_equals(doc, "left", 4);
+              right_read |= shell_dep_doc_env_name_equals(doc, "right", 5);
+            }
+            CHECK(left_read && right_read);
+          }
+        }
+
+  static const struct {
+    const char *source;
+    shell_conditional_truth_t truth;
+    bool reached;
+  } compound[] = {
+      {"[[ x < y || x || -n $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE, false},
+      {"[[ x > y && '' && -n $(cat <reached) ]]", SHELL_CONDITIONAL_FALSE,
+       false},
+      {"[[ x < y && -n $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ x > y || -n $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ x < x && -n $(cat <reached) ]]", SHELL_CONDITIONAL_FALSE, false},
+      {"[[ ! x > x || -n $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE, false},
+      {"[[ x < $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ $(cat <reached) > x ]]", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ x><(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ <(cat <reached) < x ]]", SHELL_CONDITIONAL_UNKNOWN, true},
+  };
+  for (unsigned i = 0; i < sizeof(compound) / sizeof(*compound); ++i) {
+    conditional_parse(compound[i].source);
+    CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+          compound[i].truth);
+    CHECK(reads_file("reached") == compound[i].reached);
+  }
+  conditional_parse("if [[ x < y ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && reads_file("right"));
+  conditional_parse("if [[ x < x ]]; then cat <left; else cat <right; fi");
+  CHECK(!reads_file("left") && reads_file("right"));
+}
+
 static void conditional_check_comparisons(void) {
   conditional_current = "[[ ! 'left' != \"right\" ]]";
   CHECK(shell_parse_draft(conditional_current, strlen(conditional_current),
@@ -2944,6 +3032,8 @@ static void conditional_check_patterns(void) {
     shell_conditional_predicate_t predicate;
   } forms[] = {
       {"[[ x == x ]]", SHELL_CONDITIONAL_STRING_EQUAL},
+      {"[[ x < x ]]", SHELL_CONDITIONAL_STRING_LESS},
+      {"[[ x > x ]]", SHELL_CONDITIONAL_STRING_GREATER},
       {"[[ '*' == \\* ]]", SHELL_CONDITIONAL_STRING_EQUAL},
       {"[[ x == '*' ]]", SHELL_CONDITIONAL_STRING_EQUAL},
       {"[[ x == * ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
@@ -3484,6 +3574,7 @@ static int run_conditional(int argc, char **argv) {
   conditional_check_closer_word_boundary();
   conditional_check_partial_condition_regions();
   conditional_check_comparisons();
+  conditional_check_ordering();
   conditional_check_grouped_draft_summaries();
   conditional_check_mixed_literal_comparisons();
   conditional_check_tilde_comparisons();

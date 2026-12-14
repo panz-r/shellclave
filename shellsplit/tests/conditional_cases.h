@@ -9,6 +9,19 @@ static const struct {
 } conditional_cases[] = {
     {"[[ x == x ]]", 2},
     {"[[ x == y ]]", 1},
+    {"[[ x < y ]]", 0},
+    {"[[ x > y ]]", 0},
+    {"[[ x<x ]]", 1},
+    {"[[ ! x >x ]]", 2},
+    {"[[ '' < \"\" ]]", 1},
+    {"[[ 日本 > '日本' ]]", 1},
+    {"[[ A < a ]]", 0},
+    {"[[ $'\\xff' < $'\\xff' ]]", 0},
+    {"[[ x < $value ]]", 0},
+    {"[[ $value > x ]]", 0},
+    {"[[ '*' < * ]]", 1},
+    {"[[ '?' > ? ]]", 1},
+    {"[[ '[ab]' < [ab] ]]", 1},
     {"[[ x == [ ]]", 1},
     {"[[ 'x[' == x[ ]]", 2},
     {"[[ 'x[tail' == x[* ]]", 2},
@@ -341,7 +354,6 @@ static const char *const conditional_unsupported[] = {
     "[[ x == <(printf x) ]]",
     SHELLSPLIT_TEST_UNMODELED_BINARY_CONDITION("file"),
     "[[ file " SHELLSPLIT_TEST_UNMODELED_BINARY_CONTINUED_WORD " other ]]",
-    "[[ x < y ]]",
 };
 
 #endif

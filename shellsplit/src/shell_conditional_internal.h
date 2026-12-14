@@ -77,6 +77,12 @@ shell_conditional_pattern(shell_conditional_predicate_t predicate) {
          predicate == SHELL_CONDITIONAL_PATTERN_NOT_MATCH;
 }
 
+static inline bool
+shell_conditional_order(shell_conditional_predicate_t predicate) {
+  return predicate == SHELL_CONDITIONAL_STRING_LESS ||
+         predicate == SHELL_CONDITIONAL_STRING_GREATER;
+}
+
 /* Zero denotes an invalid/no predicate. Arity is a semantic property, not an
  * ordering relationship between public enum values. */
 static inline unsigned
@@ -93,6 +99,8 @@ shell_conditional_arity(shell_conditional_predicate_t predicate) {
     return 1;
   case SHELL_CONDITIONAL_STRING_EQUAL:
   case SHELL_CONDITIONAL_STRING_NOT_EQUAL:
+  case SHELL_CONDITIONAL_STRING_LESS:
+  case SHELL_CONDITIONAL_STRING_GREATER:
   case SHELL_CONDITIONAL_PATTERN_MATCH:
   case SHELL_CONDITIONAL_PATTERN_NOT_MATCH:
   case SHELL_CONDITIONAL_FILE_NEWER:

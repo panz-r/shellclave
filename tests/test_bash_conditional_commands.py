@@ -805,7 +805,7 @@ class ConditionalCommands(unittest.TestCase):
                 completed = prefix + "(printf x) == x ]]" if "!" not in prefix else prefix + "(printf x) ]]"
                 self.assertEqual(self.bash_result(completed, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(completed, "--status"), 0)
-        for source in ("[[ x == ? ]]", "[[ x =~ y ]]", "[[ x < y ]]"):
+        for source in ("[[ x == ? ]]", "[[ x =~ y ]]", "[[ -R name ]]"):
             with self.subTest(source=source):
                 self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(source, "--status"), 4)
@@ -859,7 +859,7 @@ class ConditionalCommands(unittest.TestCase):
                 with self.subTest(source=wrapped):
                     self.assertTrue(self.bash_result(wrapped, syntax=True).stderr)
                     self.assertEqual(self.probe_result(wrapped, "--status"), 2)
-        for source in ("[[ x =~ y ]]", "[[ x < y ]]", "[[ x > y ]]"):
+        for source in ("[[ x =~ y ]]", "[[ -R name ]]", "[[ -o nounset ]]"):
             with self.subTest(unsupported=source):
                 reference = self.bash_result(source, syntax=True)
                 self.assertEqual(reference.returncode, 0)

@@ -37608,10 +37608,10 @@ static SHELL_NONNULL(1, 2) bool dep_reparse_retained_conditional(
   return !limited;
 }
 
-/* A literal primary with unknown filesystem, variable-presence or terminal
- * state still has a Boolean outcome. Unknown arithmetic or an active word
- * expansion can instead fail before the right subtree is reached. Only the
- * former may justify a proof from a decisive right operand. */
+/* A literal primary with unknown filesystem, variable-presence, terminal
+ * state or collation still has a Boolean outcome. Unknown arithmetic or an
+ * active word expansion can instead fail before the right subtree is reached.
+ * Only the former may justify a proof from a decisive right operand. */
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_compound_literal_primary(
     const shell_dep_cmd_t *cmd, const shell_condition_node_t *node, bool *truth,
     bool *total) {
@@ -37634,6 +37634,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_compound_literal_primary(
            (primary.predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
             primary.predicate <= SHELL_CONDITIONAL_FILE_SAME) ||
            primary.predicate == SHELL_CONDITIONAL_TERMINAL ||
+           shell_conditional_order(primary.predicate) ||
            primary.predicate == SHELL_CONDITIONAL_VARIABLE_SET;
   return known;
 }
@@ -39250,11 +39251,20 @@ static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd) {
       shell_process_measure_word_value(source, left, &decoded) ==
           SHELL_PROCESS_OK &&
       !shell_source_scratch_exhausted();
+  /* A static ordering outside the proof domain must not become definite.
+   * Resolved dynamic operands are not retained, and an exhausted verification
+   * budget is not evidence that the builder lacked a proof. */
+  bool runtime_order = !known &&
+                       shell_conditional_order(cmd->conditional_predicate) &&
+                       !shell_conditional_word_dynamic(source, left) &&
+                       !shell_conditional_word_dynamic(source + left, right) &&
+                       shell_source_resource_error() == SHELL_OK;
   shell_source_operation_end();
   shell_source_operation_restore(&previous);
-  return !runtime_terminal && (!known || cmd->conditional_truth ==
-                                             (truth ? SHELL_CONDITIONAL_TRUE
-                                                    : SHELL_CONDITIONAL_FALSE));
+  return !runtime_terminal && !runtime_order &&
+         (!known ||
+          cmd->conditional_truth ==
+              (truth ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE));
 }
 
 static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
@@ -42738,6 +42748,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             n->cmd.conditional_predicate <=
                 SHELL_CONDITIONAL_PATTERN_NOT_MATCH) ||
            n->cmd.conditional_predicate == SHELL_CONDITIONAL_TERMINAL ||
+           shell_conditional_order(n->cmd.conditional_predicate) ||
            shell_conditional_file(n->cmd.conditional_predicate) ||
            shell_conditional_numeric(n->cmd.conditional_predicate)) &&
           n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
@@ -42863,6 +42874,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         if (n->cmd.conditional_operand_count == 2 &&
             (predicate == SHELL_CONDITIONAL_STRING_EQUAL ||
              predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL ||
+             shell_conditional_order(predicate) ||
              shell_conditional_pattern(predicate)) &&
             !dep_static_conditional_truth_valid(&n->cmd))
           dep_validation_error(
