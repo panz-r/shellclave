@@ -23190,6 +23190,51 @@ TEST(character_bounds_across_lexical_sites) {
   pass_count++;
 }
 
+TEST(shared_scalar_span_nul_validation) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[50000], bad[50000];
+  memset(value, 'a', sizeof(value));
+  memcpy(bad, value, sizeof(value));
+  bad[sizeof(bad) - 1] = '\0';
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "for x in a b c d e f g h; do for y in \"$KEEP\"; do :; done; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t scans =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_SCALAR_NUL_SCAN);
+  ASSERT(scans == 17);
+#endif
+  shell_sair_operation_t copy[SHELL_SAIR_MAX_OPERATIONS];
+  const shell_sair_operation_t *original = graph.sair_operations;
+  memcpy(copy, original, graph.sair_operation_count * sizeof(*copy));
+  bool changed = false;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (copy[j].kind == SHELL_SAIR_VALUE_COMPOSITION &&
+        copy[j].value_len == sizeof(bad)) {
+      copy[j].value = bad;
+      changed = true;
+      break;
+    }
+  ASSERT(changed);
+  graph.sair_operations = copy;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.sair_operations = original;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(case_character_bounds_once) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -24832,6 +24877,7 @@ int main(int argc, char **argv) {
   RUN(exclusion_early_difference_work);
   RUN(long_entry_identifier_work);
   RUN(character_bounds_across_lexical_sites);
+  RUN(shared_scalar_span_nul_validation);
   RUN(case_character_bounds_once);
   RUN(case_exact_selector_memo_and_validation);
   RUN(case_pattern_and_arm_index_reuse);
