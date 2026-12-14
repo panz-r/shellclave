@@ -13216,11 +13216,186 @@ bool peer_conditioned_partitions_and_decoded_equations() {
   return true;
 }
 
+// Loop-derived discovery facts are optional inversion hints, not assumed
+// effects. Compare ordered reached cat occurrences and exhaustive sampled
+// coverage; the journal must still replay the real iteration bindings.
+bool loop_conditioned_partitions() {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t limits[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, limits[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  const shell_dep_entry_scalar_t ya = {"y", "a", 1, 1, SHELL_DEP_SCALAR_EXACT,
+                                       0,   {}};
+  const shell_dep_entry_scalar_t yp = {"y", "p", 1, 1, SHELL_DEP_SCALAR_EXACT,
+                                       0,   {}};
+  auto guard = [](const char *condition) {
+    return std::string("if ") + condition +
+           "; then cat p/yes; else cat p/no; fi";
+  };
+  const std::string equal = guard(R"SAIR(test "${x-}" = "$y")SAIR");
+  struct fixture {
+    std::string source;
+    std::vector<std::string> hints;
+    // One row per reached comparison; each row gives its matching inputs.
+    std::vector<std::vector<std::string>> matching;
+    const shell_dep_entry_scalar_t *entry = nullptr;
+    bool presence = false;
+  };
+  const fixture fixtures[] = {
+      {"for y in a; do " + equal + "; done", {"a"}, {{"a"}}},
+      {"for y in a b; do " + equal + "; done", {"a", "b"}, {{"a"}, {"b"}}},
+      {"for y in $'\\x61'; do " + equal + "; done", {"a"}, {{"a"}}},
+      {"for y in \"$((1+1))\"; do " + equal + "; done", {"2"}, {{"2"}}},
+      {"for y in a; do :; done; " + equal, {"a"}, {{"a"}}},
+      {"for y in a b; do break; done; " + equal, {"a", "b"}, {{"a"}}},
+      {"for y in a; do for z in b; do " +
+           guard(R"SAIR(test "${x-}" = "$y$z")SAIR") + "; done; done",
+       {"ab"},
+       {{"ab"}}},
+      {"for y in a; do for z in \"p/$y\"; do " +
+           guard(R"SAIR(test "${x-}" = "$z")SAIR") + "; done; done",
+       {"p/a"},
+       {{"p/a"}}},
+      {"for z in \"$y\"; do " + guard(R"SAIR(test "${x-}" = "$z")SAIR") +
+           "; done",
+       {"a"},
+       {{"a"}},
+       &ya},
+      {R"SAIR(for y in a; do case "${x-}$y" in ba) cat p/yes;; *) cat p/no;; esac; done)SAIR",
+       {"b"},
+       {{"b"}}},
+      {"for y in p; do " + guard(R"SAIR(test "${x-}$y${x-}" = apa)SAIR") +
+           "; done",
+       {"a"},
+       {{"a"}}},
+      {"for y in a; do " + guard(R"SAIR(test "${x-}$y" = "${x-}${x-}")SAIR") +
+           "; done",
+       {"a"},
+       {{"a"}}},
+      {"for y in a; do if test -v x; then " +
+           guard(R"SAIR(test "${x#p}" = "$y")SAIR") +
+           "; else cat p/absent; fi; done",
+       {"a", "pa"},
+       {{"a", "pa"}},
+       nullptr,
+       true},
+      {"for y\\\ny in a; do " + guard(R"SAIR(test "${x-}" = "$yy")SAIR") +
+           "; done",
+       {"a"},
+       {{"a"}}},
+      // Earlier negative boundaries: an entry value may be rebound. Keep
+      // the old hint as an extra split, but only the new binding selects yes.
+      {"for y in b; do " + equal + "; done", {"a", "b"}, {{"b"}}, &ya},
+      {"for y in a; do " + guard(R"SAIR(test "${x-}$y${x-}" = aaa)SAIR") +
+           "; done",
+       {"a"},
+       {{"a"}},
+       &yp},
+  };
+  auto contains = [](const shell_dep_entry_scalar_t &f, const char *value) {
+    if (f.kind == SHELL_DEP_SCALAR_EXACT)
+      return value ? f.value &&
+                         std::string(value) == std::string(f.value, f.value_len)
+                   : !f.value;
+    if (!value || !*value || f.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES)
+      return false;
+    if (std::string(value) == std::string(f.value, f.value_len))
+      return false;
+    for (size_t i = 0; i < f.additional_exclusion_count; ++i) {
+      const auto &e = f.additional_exclusions[i];
+      if (std::string(value) == std::string(e.value, e.value_len))
+        return false;
+    }
+    return true;
+  };
+  auto trace = [](const shell_dep_graph_t &g, std::vector<std::string> &out) {
+    if (!shell_dep_graph_validate(&g).valid)
+      return false;
+    for (size_t i = 0; i < g.sair_operation_count; ++i) {
+      const auto &op = g.sair_operations[i];
+      if (op.kind != SHELL_SAIR_COMMAND_OCCURRENCE)
+        continue;
+      const auto &cmd = g.nodes[op.index].cmd;
+      if (cmd.token_count == 2 &&
+          std::string(cmd.tokens[0], cmd.token_lens[0]) == "cat")
+        out.emplace_back(cmd.tokens[1], cmd.token_lens[1]);
+    }
+    return true;
+  };
+  size_t count = 0;
+  auto partition = [&](const std::string &source,
+                       const shell_dep_entry_scalar_t *entry) {
+    count = 99;
+    return shell_dep_graph_parse_abstract_entry_auto_partition(
+        source.data(), source.size(), "/workspace", limits, entry,
+        entry ? 1 : 0, "x", 1, cases.data(), &count);
+  };
+  const char *samples[] = {nullptr, "",  "a", "b",    "ab", "p/a", "pa",
+                           "p",     "2", "é", "\xff", "\r", "a b"};
+  for (const auto &f : fixtures) {
+    size_t slot = f.entry ? 1 : 0;
+    if (partition(f.source, f.entry) != SHELL_DEP_OK ||
+        count != f.hints.size() + 3)
+      return fail("round 17 loop-conditioned partition", f.source);
+    std::vector<std::string> hints;
+    for (size_t i = 0; i < count; ++i) {
+      const auto &item = cases[i];
+      if (item.graph.entry_scalars != item.facts ||
+          item.graph.entry_scalar_count != slot + 1 ||
+          !shell_dep_graph_validate(&item.graph).valid)
+        return fail("round 17 loop-conditioned validation", f.source);
+      const auto &fact = item.facts[slot];
+      if (i >= 2 && i + 1 < count)
+        hints.emplace_back(fact.value, fact.value_len);
+    }
+    std::sort(hints.begin(), hints.end());
+    auto expected_hints = f.hints;
+    std::sort(expected_hints.begin(), expected_hints.end());
+    if (hints != expected_hints)
+      return fail("round 17 loop-conditioned hint inventory", f.source);
+    for (const char *value : samples) {
+      std::vector<std::string> expected;
+      if (!value && f.presence)
+        expected = {"p/absent"};
+      else
+        for (const auto &row : f.matching) {
+          std::string v = value ? value : "";
+          expected.emplace_back(
+              std::find(row.begin(), row.end(), v) != row.end() ? "p/yes"
+                                                                : "p/no");
+        }
+      size_t matches = 0;
+      for (size_t i = 0; i < count; ++i) {
+        if (!contains(cases[i].facts[slot], value))
+          continue;
+        ++matches;
+        std::vector<std::string> actual;
+        if (!trace(cases[i].graph, actual) || actual != expected)
+          return fail("round 17 ordered branch trace", f.source);
+      }
+      if (matches != 1)
+        return fail("round 17 partition coverage", f.source);
+    }
+    auto &residual = cases[count - 1].facts[slot];
+    const auto saved = residual;
+    residual = {"x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+    bool stale = shell_dep_graph_validate(&cases[count - 1].graph).valid;
+    residual = saved;
+    if (stale || !shell_dep_graph_validate(&cases[count - 1].graph).valid)
+      return fail("round 17 stale exclusion", f.source);
+  }
+  return true;
+}
+
 } // namespace
 
 int main() {
   sair_test::arena workspace;
-  if (!peer_conditioned_partitions_and_decoded_equations() ||
+  if (!loop_conditioned_partitions() ||
+      !peer_conditioned_partitions_and_decoded_equations() ||
       !resolved_repetitions_and_character_patterns(workspace) ||
       !entry_aware_partition_discovery(workspace) ||
       !utf8_finite_inverses_and_unknown_continued_names(workspace) ||
