@@ -2789,6 +2789,129 @@ static void source_builtin_projection_cutoffs(void) {
   }
 }
 
+/* Quote facts and literal extglob endpoints borrow no scratch. A nested
+ * heredoc still needs temporary records during either inspection. */
+static void source_heredoc_lookup_scratch_lifetimes(void) {
+  static const char *const words[] = {
+      "\"$(cat <<'E'\nx\nE\n)\"", "$(cat <<'E'\nx\nE\n)", "$(cat <<E\nx\nE\n)",
+      "@($(cat <<'E'\nx\nE\n)|x)"};
+  for (size_t i = 0; i < sizeof words / sizeof *words; ++i) {
+    size_t length = strlen(words[i]), position = 0;
+    shell_source_pending_heredoc_t pending;
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    CHECK(SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, words[i], length) ==
+          SHELL_OK);
+    CHECK(shell_source_parse_heredoc_delimiter(words[i], length, &position,
+                                               &pending));
+    CHECK(position == length);
+    shell_source_operation_end();
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      CHECK(SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, words[i], length) ==
+            SHELL_OK);
+      size_t mark = shell_source_scratch_mark();
+      shell_source_work_limit(budget);
+      size_t after = SIZE_MAX;
+      bool result = i == 3 ? shell_source_skip_literal_extglob(words[i], length,
+                                                               0, &after)
+                           : shell_source_literal_heredoc_quoted(&pending);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(shell_source_scratch_mark() == mark);
+      if (finished) {
+        CHECK(result == (i == 0 || i == 3));
+        if (i == 3)
+          CHECK(after == length);
+      }
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+}
+
+static bool source_heredoc_body_visit_resource_check(const char *input,
+                                                     size_t start,
+                                                     size_t length, bool quoted,
+                                                     void *context) {
+  (void)input;
+  (void)start;
+  (void)quoted;
+  CHECK(shell_source_resource_error() == SHELL_OK);
+  CHECK(length == 2);
+  ++*(unsigned *)context;
+  return true;
+}
+
+static void source_heredoc_visit_resource_cutoffs(void) {
+  static const char *const documents[] = {"'E'\nx\nE\n", "\"E\"\nx\nE\n",
+                                          "E\nx\nE\n", "E\nx\n", "'E'\nx\n"};
+  for (size_t i = 0; i < sizeof documents / sizeof *documents; ++i) {
+    size_t length = strlen(documents[i]), position = 0;
+    shell_source_pending_heredoc_t pending;
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    CHECK(SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, documents[i], length) ==
+          SHELL_OK);
+    CHECK(shell_source_parse_heredoc_delimiter(documents[i], length, &position,
+                                               &pending));
+    shell_source_operation_end();
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      CHECK(SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, documents[i], length) ==
+            SHELL_OK);
+      shell_source_work_limit(budget);
+      size_t after = SIZE_MAX;
+      unsigned calls = 0;
+      bool result = shell_source_visit_pending_heredoc_bodies(
+          documents[i], length, position + 1, &pending, 1,
+          source_heredoc_body_visit_resource_check, &calls, true, &after);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(result == (finished && i < 3));
+      CHECK(after == length);
+      if (finished)
+        CHECK(calls == 1);
+      else
+        CHECK(calls == 0);
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+}
+
+static void source_backtick_scan_resource_cutoffs(void) {
+  static const char *const words[] = {"`echo x`", "`echo x\\`y`"};
+  for (size_t i = 0; i < sizeof words / sizeof *words; ++i) {
+    size_t length = strlen(words[i]);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, words[i], length);
+      shell_source_work_limit(budget);
+      size_t after = SIZE_MAX;
+      bool sensitive = true;
+      bool result = shell_source_scan_backtick(words[i], length, 0, false,
+                                               &after, &sensitive);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(result == finished);
+      if (finished) {
+        CHECK(after == length && sensitive == (i == 1));
+      } else {
+        CHECK(after == SIZE_MAX && sensitive);
+        size_t boundary, flags;
+        CHECK(!shell_source_index_get(words[i], length, 0,
+                                      SHELL_SOURCE_INDEX_BACKTICK, &boundary,
+                                      &flags));
+      }
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+}
+
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
 static void source_builtin_cardinality_allocation_progress(void) {
   static const char *const words[] = {"$(echo x)", "$((1+2))", "\"$(echo x)\"",
@@ -10033,6 +10156,9 @@ static int run_source(int argc, char **argv) {
   source_heredoc_recognition_cutoffs();
   source_builtin_cardinality_cutoffs();
   source_builtin_projection_cutoffs();
+  source_heredoc_lookup_scratch_lifetimes();
+  source_heredoc_visit_resource_cutoffs();
+  source_backtick_scan_resource_cutoffs();
   source_semantic_resource_cutoffs();
   source_word_resource_boundaries();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR

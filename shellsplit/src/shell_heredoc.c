@@ -1738,7 +1738,12 @@ bool shell_source_literal_heredoc_quoted(
   literal_parser_t parser = {.input = pending->word,
                              .length = pending->word_length,
                              .status = SHELL_HEREDOC_WORD_COMPLETE};
-  return literal_walk_root_word(&parser).quoted;
+  size_t mark = shell_source_scratch_mark();
+  bool quoted = literal_walk_root_word(&parser).quoted;
+  /* Nested documents reserve transient records even in validation mode.
+   * A Boolean result borrows none of those records. */
+  shell_source_scratch_release(mark);
+  return quoted;
 }
 
 bool shell_source_skip_literal_extglob(const char *input, size_t length,
@@ -1747,6 +1752,7 @@ bool shell_source_skip_literal_extglob(const char *input, size_t length,
   if (!shell_source_extglob_open(input, length, position, &open))
     return false;
   shell_source_stack_mark_t mark = shell_source_stack_mark();
+  size_t scratch = shell_source_scratch_mark();
   literal_parser_t parser = {.input = input,
                              .length = length,
                              .position = open + 1,
@@ -1757,10 +1763,13 @@ bool shell_source_skip_literal_extglob(const char *input, size_t length,
   (void)literal_walk_push_word(&walk, &parser, ')', false, false, false);
   literal_walk_run(&walk);
   bool complete = parser.status == SHELL_HEREDOC_WORD_COMPLETE &&
+                  shell_source_resource_error() == SHELL_OK &&
                   parser.position < length && input[parser.position] == ')';
   if (complete)
     *after = parser.position + 1;
   shell_source_stack_rewind(mark);
+  /* Only the boundary survives, not the nested document queue. */
+  shell_source_scratch_release(scratch);
   return complete;
 }
 
