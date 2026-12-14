@@ -20283,11 +20283,27 @@ static bool dep_scalar_literal_equal(shell_dep_scalar_literal_t a,
                        !memcmp(a.value, b.value, a.value_len));
 }
 
-enum { DEP_ENTRY_SPAN_CACHE_SIZE = 8 };
+enum {
+  DEP_ENTRY_SPAN_CACHE_SIZE = SHELL_MAX_GROUPS * SHELL_DEP_SCALAR_MAX_EXCLUSIONS
+};
 typedef struct {
   shell_dep_scalar_literal_t spans[DEP_ENTRY_SPAN_CACHE_SIZE];
-  size_t next;
+  shell_avl_node_t links[DEP_ENTRY_SPAN_CACHE_SIZE];
+  uint32_t root, count;
+  bool charge;
 } dep_entry_span_cache_t;
+
+static int dep_compare_entry_spans(const void *context, uint32_t index,
+                                   const void *pending) {
+  const dep_entry_span_cache_t *cache = context;
+  const shell_dep_scalar_literal_t *a = &cache->spans[index], *b = pending;
+  if (cache->charge && !shell_source_work_charge(1))
+    return 0;
+  uintptr_t left = (uintptr_t)a->value, right = (uintptr_t)b->value;
+  if (left != right)
+    return left < right ? -1 : 1;
+  return a->value_len < b->value_len ? -1 : a->value_len != b->value_len;
+}
 
 /* Distinct named facts may borrow identical immutable bytes. NUL admission
  * is a property of the span, not the name or the fact's abstract kind. */
@@ -20296,20 +20312,25 @@ static bool dep_entry_span_valid(dep_entry_span_cache_t *cache,
                                  bool charge) {
   if (!length)
     return true;
-  if (cache && length >= 64u)
-    for (size_t i = 0; i < DEP_ENTRY_SPAN_CACHE_SIZE; ++i) {
-      if (charge && !shell_source_work_charge(1))
-        return false;
-      if (cache->spans[i].value == value && cache->spans[i].value_len == length)
-        return true;
-    }
+  bool retain = cache && length >= 64u;
+  shell_dep_scalar_literal_t key = {value, length};
+  if (retain) {
+    uint32_t candidate = cache->count + 1, match = 0;
+    cache->charge = charge;
+    cache->root = shell_avl_insert(
+        cache->links, cache->root, candidate, DEP_ENTRY_SPAN_CACHE_SIZE,
+        dep_compare_entry_spans, cache, &key, &match);
+    if (charge && shell_source_work_exhausted())
+      return false;
+    if (match && match != candidate)
+      return true;
+    retain = match != 0;
+  }
   if ((charge && !shell_source_work_charge(length)) ||
       memchr(value, '\0', length))
     return false;
-  if (cache && length >= 64u) {
-    cache->spans[cache->next] = (shell_dep_scalar_literal_t){value, length};
-    cache->next = (cache->next + 1u) % DEP_ENTRY_SPAN_CACHE_SIZE;
-  }
+  if (retain)
+    cache->spans[cache->count++] = key;
   return true;
 }
 

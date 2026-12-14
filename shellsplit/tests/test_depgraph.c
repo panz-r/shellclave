@@ -22950,6 +22950,38 @@ TEST(repeated_exact_transform_work) {
 
 /* Cache-layout and scalar-only work regressions. Use public construction and
  * independent validation so a resource failure cannot masquerade as success. */
+/* Round 14: each test has a failing round-13 resource or work-count
+ * reproduction, with independent public graph validation on success. */
+TEST(entry_span_inventory_no_eviction) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char values[9][10000];
+  shell_dep_entry_scalar_t facts[18] = {0};
+  char names[18][4];
+  for (size_t j = 0; j < 9; ++j)
+    memset(values[j], 'a' + (char)j, sizeof(values[j]));
+  for (size_t j = 0; j < 18; ++j) {
+    ASSERT(snprintf(names[j], sizeof(names[j]), "E%02u", (unsigned)j) == 3);
+    facts[j] = (shell_dep_entry_scalar_t){.name = names[j],
+                                          .name_len = 3,
+                                          .value = values[j % 9],
+                                          .value_len = sizeof(values[0])};
+  }
+  const char source[] = "cat p/no; cat p/other";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 18, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 7 && shell_dep_graph_validate(&graph).valid);
+  /* A longer span at the same address must receive its own admission. */
+  facts[8].value_len = sizeof(values[0]) - 1;
+  values[8][sizeof(values[0]) - 1] = 0;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, facts, 18, &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(validation_proof_cache_colliding_sites) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25522,6 +25554,8 @@ int main(int argc, char **argv) {
   RUN(bounded_positive_pattern_proof_work);
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
+
+  RUN(entry_span_inventory_no_eviction);
   RUN(validation_proof_cache_colliding_sites);
   RUN(recent_argument_cache_colliding_sites);
   RUN(materialized_iteration_snapshots_defer_framing);
