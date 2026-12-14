@@ -7547,7 +7547,8 @@ static inline bool shell_source_named_fd_operator(const char *input, size_t end,
                                                   size_t after) {
   size_t open;
   return after < end && (input[after] == '<' || input[after] == '>') &&
-         !shell_source_process_substitution_open(input, end, after, &open);
+         !shell_source_process_substitution_open(input, end, after, &open) &&
+         shell_source_resource_error() == SHELL_OK;
 }
 
 /* Bash also recognizes {name[subscript]} as REDIR_WORD. Unlike scalar
@@ -7588,7 +7589,8 @@ static SHELL_NONNULL(1) inline bool shell_source_array_fd_after_subscript(
     return false;
   after = shell_source_skip_escaped_line_endings(input, word_end, after);
   return after < word_end && input[after] == '}' &&
-         shell_source_logical_following(input, word_end, after) == word_end;
+         shell_source_logical_following(input, word_end, after) == word_end &&
+         shell_source_resource_error() == SHELL_OK;
 }
 
 static SHELL_NONNULL(1) inline bool shell_source_array_fd_word(
@@ -7724,6 +7726,8 @@ static inline bool shell_source_parse_named_fd_parameter(const char *input,
   bool first = true;
   while (position < end) {
     size_t next = shell_source_skip_escaped_line_endings(input, end, position);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (next != position) {
       position = next;
       continue;
@@ -9424,9 +9428,13 @@ static SHELL_NONNULL(1, 4) inline bool shell_source_redirect_at(
                                                NULL))
       return false;
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   redirect.operator_start = operator_start;
   redirect.type = shell_source_redirect_operator(
       input, end, operator_start, &redirect.operator_end, &redirect.duplicate);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   *out = redirect;
   return true;
 }
@@ -9496,7 +9504,8 @@ static inline bool shell_source_redirection_consumes_word(const char *input,
   shell_lex_redirect_t redirect;
   return shell_source_redirect_at(input, 0, length, &redirect) &&
          shell_source_skip_escaped_line_endings(
-             input, length, redirect.operator_end) == length;
+             input, length, redirect.operator_end) == length &&
+         shell_source_resource_error() == SHELL_OK;
 }
 
 /* An unprefixed or explicit fd-1 >& operator may select a combined pathname.
@@ -9508,7 +9517,8 @@ static SHELL_NONNULL(1) inline bool shell_source_redirect_legacy_output(
          redirect.type == SHELL_TOKEN_REDIRECT_ERR && redirect.duplicate &&
          !redirect.named && (!redirect.numeric || redirect.descriptor == 1) &&
          shell_source_skip_escaped_line_endings(
-             input, length, redirect.operator_end) == length;
+             input, length, redirect.operator_end) == length &&
+         shell_source_resource_error() == SHELL_OK;
 }
 
 /* Skip the operand of an established redirect. Draft callers can receive an

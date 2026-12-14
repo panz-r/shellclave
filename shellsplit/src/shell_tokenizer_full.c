@@ -1303,6 +1303,8 @@ static SHELL_NONNULL(1, 2) bool full_redirect_token(
   bool duplicate;
   shell_token_type_t type = shell_source_redirect_operator(
       state->input, state->length, operator_position, &after, &duplicate);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (type == SHELL_TOKEN_HEREDOC) {
     parse_heredoc(state, token, start, after);
     return shell_token_return_current_group_context(state, token);
