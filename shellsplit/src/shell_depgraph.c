@@ -19794,6 +19794,7 @@ typedef struct {
   const shell_dep_for_binding_t *values;
   dep_for_list_word_t *words;
   size_t word_count;
+  bool literal_validated;
 } dep_for_list_t;
 
 /* A conservative one-field subset for a bare parameter with default IFS.
@@ -19930,6 +19931,7 @@ failed:
 static SHELL_NONNULL(1, 2) shell_dep_error_t
     dep_for_validate_literal_iteration_list(const char *source,
                                             const shell_loop_span_t *span) {
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LITERAL_LIST_VALIDATION);
   if (!span->literal ||
       shell_source_prefix_identifier_end(source, span->name_end,
                                          span->name_start) != span->name_end)
@@ -21176,6 +21178,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     const char *selected;
     size_t selected_length, emitted_length = 0;
     bool replacement = false;
+    bool inert_known = false, inert = false;
     uintptr_t identity;
     uint8_t slot = UINT8_MAX;
     char *decimal = plan->decimal[plan->count];
@@ -21235,6 +21238,14 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
             return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                                  : SHELL_DEP_EPARSE;
         }
+        /* Classification describes the original full exact span only. */
+        if (variable->kind == SHELL_DEP_SCALAR_EXACT &&
+            selected == binding->word.first &&
+            selected_length == binding->word.first_length &&
+            binding->word.loop_path_known) {
+          inert_known = true;
+          inert = binding->word.loop_plain;
+        }
       }
     } else if (parameter.kind == SHELL_WORD_FRAGMENT_ARITHMETIC) {
       size_t start, length, after;
@@ -21266,8 +21277,9 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
       return SHELL_DEP_EPARSE;
     }
     if (!case_word && !quote &&
-        (!default_ifs ||
-         !dep_for_bytes_are_inert_unquoted(selected, selected_length)))
+        (!default_ifs || !(inert_known ? inert
+                                       : dep_for_bytes_are_inert_unquoted(
+                                             selected, selected_length))))
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EPARSE;
     if (!replacement)
@@ -30028,16 +30040,19 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           dep_for_list_t *list = &script->lists[owner];
           size_t count = span->literal_word_count;
           if (span->literal) {
-            status =
-                dep_for_validate_literal_iteration_list(script->source, span);
-            if (status != SHELL_DEP_OK)
-              goto fail;
+            if (!list->literal_validated) {
+              status =
+                  dep_for_validate_literal_iteration_list(script->source, span);
+              if (status != SHELL_DEP_OK)
+                goto fail;
+            }
             if (count && !list->name) {
               status = dep_for_decode_literal_iteration_list(script->source,
                                                              span, list);
               if (status != SHELL_DEP_OK)
                 goto fail;
             }
+            list->literal_validated = true;
           } else {
             status =
                 dep_loop_resolve_iteration_values(script, span, list, &count);
