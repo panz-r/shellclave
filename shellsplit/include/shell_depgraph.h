@@ -2279,7 +2279,10 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * complete decoded affixes (at most 32 bytes per end) for inverse equality,
  * case-selection, nullness, and word-equation hints. The abstract proof
  * retains that parameter's own input constraints and re-resolves the affixes
- * against current bindings. Entry-derived hints are not assumed stable
+ * against current bindings. Complete decoded ANSI-C literal slots and
+ * mixed quoted single-contribution words may also enter the bounded word
+ * equation proof, using the same invariant decoding and totality checks.
+ * Entry-derived hints are not assumed stable
  * across assignments: each resulting graph must prove its current guards.
  * Only complete preimage inventories of at most
  * four distinct nonempty inputs of at most 65 bytes each are used as hints;

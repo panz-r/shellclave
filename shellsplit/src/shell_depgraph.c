@@ -25401,8 +25401,10 @@ static SHELL_NONNULL(1, 3, 5, 6, 7) bool dep_partial_one_open_parts(
   while (shell_source_next_word_fragment(word->start, word->len, &scan, &f)) {
     if (++count > DEP_LOOP_WORD_FRAGMENT_LIMIT || f.start < cursor ||
         (f.kind != SHELL_WORD_FRAGMENT_PARAMETER &&
-         f.kind != SHELL_WORD_FRAGMENT_ARITHMETIC) ||
-        (f.quote != '"' && (f.quote || !case_word)) ||
+         f.kind != SHELL_WORD_FRAGMENT_ARITHMETIC &&
+         f.kind != SHELL_WORD_FRAGMENT_ANSI_C) ||
+        (f.kind != SHELL_WORD_FRAGMENT_ANSI_C && f.quote != '"' &&
+         (f.quote || !case_word)) ||
         !dep_partial_decoded_gap(word->start, cursor, f.start, &quote, middle,
                                  a, case_word) ||
         quote != f.quote)
@@ -25425,6 +25427,12 @@ static SHELL_NONNULL(1, 3, 5, 6, 7) bool dep_partial_one_open_parts(
         return false;
       dep_for_emit_composed_field(&token, &plan,
                                   dep_for_copy_composed_field_bytes, &write);
+      /* Preserve the predicate's existing protected-data boundary. An
+       * ANSI-C slot spelling a test operator is not admitted by this
+       * new single-open path, even if a particular argv count is safe. */
+      if (!case_word && f.kind == SHELL_WORD_FRAGMENT_ANSI_C &&
+          shell_test_static_roles(bytes, plan.payload))
+        return false;
       dep_partial_append_affix(a, middle, bytes, plan.payload);
     } else {
       if (middle || status != SHELL_DEP_EPARSE || !parsed || (key && !selected))
@@ -25695,6 +25703,13 @@ static shell_dep_scalar_fact_kind_t dep_partial_single_decoded(
       (shell_dep_scalar_literal_t){projection->decoded.prefix, a.prefix_length};
   c.suffix =
       (shell_dep_scalar_literal_t){projection->decoded.suffix, a.suffix_length};
+  c.repeat = (shell_test_repeat_t){.source = word->start,
+                                   .starts = {(uint16_t)fragment.start},
+                                   .ends = {(uint16_t)fragment.after},
+                                   .count = 1,
+                                   .direct = !parameter.op,
+                                   .input_identity =
+                                       dep_partial_input_identity(&parameter)};
   *constraint = c;
   return kind == SHELL_DEP_SCALAR_NONEMPTY || a.prefix_length || a.suffix_length
              ? SHELL_DEP_SCALAR_NONEMPTY
@@ -26014,6 +26029,13 @@ dep_partial_operand(const dep_token_t *word,
           word, variables, constraint, projection, case_word);
       if (single != SHELL_DEP_SCALAR_EXACT)
         return single;
+      /* Prefer the complete single-open constraint to a category grid
+       * containing only truncated affixes. In particular a decoded ANSI-C
+       * prefix can preserve the input's finite exclusions. */
+      shell_dep_scalar_fact_kind_t open = dep_partial_one_open(
+          word, variables, constraint, projection, case_word);
+      if (open != SHELL_DEP_SCALAR_EXACT)
+        return open;
     }
     unsigned first;
     if ((locale || extended) && dep_for_category_axes(word, variables, &axes) &&
@@ -34421,7 +34443,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) bool dep_discover_equation_word(
     shell_test_repeat_t *repeat, dep_loop_parameter_t *p,
     shell_test_category_affix_t *a, shell_dep_scalar_literal_t *prefix,
     shell_dep_scalar_literal_t *suffix) {
-  if (dep_partial_repeat_template(word, true, NULL, discovery->key, repeat,
+  if (word->len >= 2 && word->start[0] == '"' &&
+      word->start[word->len - 1] == '"' &&
+      dep_partial_repeat_template(word, true, NULL, discovery->key, repeat,
                                   p)) {
     size_t end = repeat->ends[repeat->count - 1];
     *prefix =
@@ -34436,8 +34460,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) bool dep_discover_equation_word(
     return true;
   shell_word_fragment_view_t f;
   if (!discovery->entry_view ||
-      !dep_partial_one_open_parts(word, false, discovery->entry_view,
-                                  discovery->key, p, &f, a))
+      (!dep_partial_one_open_parts(word, false, discovery->entry_view,
+                                   discovery->key, p, &f, a) &&
+       !dep_partial_single_decoded_parts(word, false, discovery->entry_view,
+                                         discovery->key, p, &f, a)))
     return false;
   *repeat =
       (shell_test_repeat_t){.source = word->start,
@@ -34460,9 +34486,7 @@ static void dep_discover_word_equation(const shell_test_value_t *a,
   if (a->known || b->known || discovery->full ||
       shell_source_work_exhausted() ||
       a->length > SHELL_TEST_REPEAT_SOURCE_BYTES ||
-      b->length > SHELL_TEST_REPEAT_SOURCE_BYTES || a->length < 4 ||
-      b->length < 4 || a->source[0] != '"' || a->source[a->length - 1] != '"' ||
-      b->source[0] != '"' || b->source[b->length - 1] != '"')
+      b->length > SHELL_TEST_REPEAT_SOURCE_BYTES)
     return;
   dep_token_t at = {a->source, (uint32_t)a->length};
   dep_token_t bt = {b->source, (uint32_t)b->length};

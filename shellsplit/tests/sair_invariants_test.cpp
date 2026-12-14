@@ -12946,11 +12946,118 @@ bool resolved_repetitions_and_character_patterns(arena &workspace) {
   return true;
 }
 
+bool decoded_equations() {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t limits[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, limits[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  auto guard = [](const char *condition) {
+    return std::string("if ") + condition +
+           "; then cat p/yes; else cat p/no; fi";
+  };
+  auto path = [](const shell_dep_graph_t &g, const char *branch) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + branch};
+  };
+  auto contains = [](const shell_dep_entry_scalar_t &f, const char *value) {
+    if (f.kind == SHELL_DEP_SCALAR_EXACT)
+      return value ? f.value &&
+                         std::string(value) == std::string(f.value, f.value_len)
+                   : !f.value;
+    if (!value)
+      return f.kind == SHELL_DEP_SCALAR_NULLISH;
+    if (f.kind == SHELL_DEP_SCALAR_NULLISH)
+      return !*value;
+    if (!*value && (f.kind == SHELL_DEP_SCALAR_NONEMPTY ||
+                    f.kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES))
+      return false;
+    if (f.kind == SHELL_DEP_SCALAR_EXCLUDES ||
+        f.kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES) {
+      std::string v(value);
+      if (v == std::string(f.value, f.value_len))
+        return false;
+      for (size_t j = 0; j < f.additional_exclusion_count; ++j) {
+        const auto &e = f.additional_exclusions[j];
+        if (v == std::string(e.value, e.value_len))
+          return false;
+      }
+    }
+    return true;
+  };
+  const char *values[] = {nullptr, "",  "a",  "p", "pa",
+                          "p/a",   "b", "ab", "é", "\xff"};
+  size_t count = 0;
+  auto cleared = [](const shell_dep_entry_partition_t &item) {
+    const auto &g = item.graph;
+    return !g.node_count && !g.edge_count && !g.sair_operations &&
+           !g.sair_source && !g.scalar_assignments && !g.entry_scalars &&
+           !item.facts[0].name;
+  };
+  // A single unknown contribution separated from decoded literal slots
+  // must retain the same inverse and equation relation as a quoted word.
+  const std::string singles[] = {
+      guard(R"SAIR(test $'p'"${x-}" = pa)SAIR"),
+      guard(R"SAIR(test "${x-}"$'p' = ap)SAIR"),
+      guard(R"SAIR(test "${x-}"'p' = "${x-}${x-}")SAIR"),
+      guard(R"SAIR(test $'p'"${x-}" = "${x-}${x-}")SAIR"),
+      guard(R"SAIR(test "${x-}"$'p' = "${x-}${x-}")SAIR"),
+      R"SAIR(case $'p'"${x-}" in pa) cat p/yes;; *) cat p/no;; esac)SAIR"};
+  for (size_t k = 0; k < sizeof(singles) / sizeof(*singles); ++k) {
+    const auto &source = singles[k];
+    const char *wanted = k >= 2 && k <= 4 ? "p" : "a";
+    count = 99;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            source.data(), source.size(), "/workspace", limits, nullptr, 0, "x",
+            1, cases.data(), &count) != SHELL_DEP_OK ||
+        count != 4)
+      return fail("round 16 decoded single contribution partition", source);
+    for (const char *value : values) {
+      size_t matches = 0;
+      for (size_t i = 0; i < count; ++i)
+        if (contains(cases[i].facts[0], value)) {
+          ++matches;
+          if (!path(cases[i].graph,
+                    value && !strcmp(value, wanted) ? "yes" : "no"))
+            return fail("round 16 decoded equation branch", source);
+        }
+      if (matches != 1)
+        return fail("round 16 decoded partition coverage", source);
+    }
+    auto saved = cases[count - 1].facts[0];
+    cases[count - 1].facts[0] = {"x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY,
+                                 0,   {}};
+    bool stale = shell_dep_graph_validate(&cases[count - 1].graph).valid;
+    cases[count - 1].facts[0] = saved;
+    if (stale || !shell_dep_graph_validate(&cases[count - 1].graph).valid)
+      return fail("round 16 stale decoded equation", source);
+  }
+  for (const auto &source :
+       std::vector<std::string>{guard(R"SAIR(test $'\u00e9'"${x-}" = éa)SAIR"),
+                                guard(R"SAIR(test $'p'${x-} = pa)SAIR")}) {
+    count = 99;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            source.data(), source.size(), "/workspace", limits, nullptr, 0, "x",
+            1, cases.data(), &count) == SHELL_DEP_OK ||
+        count)
+      return fail("round 16 unsafe decoded contribution", source);
+    for (size_t i = 0; i < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++i)
+      if (!cleared(cases[i]))
+        return fail("round 16 decoded partial publication", source);
+  }
+  return true;
+}
+
 } // namespace
 
 int main() {
   sair_test::arena workspace;
-  if (!resolved_repetitions_and_character_patterns(workspace) ||
+  if (!decoded_equations() ||
+      !resolved_repetitions_and_character_patterns(workspace) ||
       !entry_aware_partition_discovery(workspace) ||
       !utf8_finite_inverses_and_unknown_continued_names(workspace) ||
       !utf8_abstract_nullness_and_skipped_patterns(workspace) ||
