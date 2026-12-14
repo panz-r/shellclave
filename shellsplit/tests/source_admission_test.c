@@ -2310,6 +2310,43 @@ static void source_conditional_truth_resource_cutoffs(void) {
   }
 }
 
+/* Resolved callback bytes are not bounded by the spelling of an operand.
+ * Their comparison and descriptor classification must charge the enclosing
+ * operation, just like scanning an ordinary literal. */
+static void source_resolved_conditional_cutoffs(void) {
+  char left[4096], right[4096];
+  memset(left, '0', sizeof left);
+  memset(right, '0', sizeof right);
+  const char *const inputs[] = {"[[ \"$x\" == \"$y\" ]]",
+                                "[[ \"$x\" != \"$y\" ]]", "[[ -t \"$x\" ]]"};
+  for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+    const char *source = inputs[i];
+    size_t length = strlen(source);
+    left[sizeof left - 1] = i == 2 ? 'x' : '0';
+    shell_conditional_value_t values[2] = {{left, sizeof left, true},
+                                           {right, sizeof right, true}};
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+    shell_conditional_t condition = shell_conditional_parse(source, length, 0);
+    CHECK(condition.frame == SHELL_CONDITIONAL_COMPLETE &&
+          condition.count == 1);
+    size_t mark = shell_source_scratch_mark();
+    shell_source_limits_t saved = shell_source_limits_save();
+    shell_source_work_limit(4);
+    bool truth = i != 0;
+    CHECK(!shell_conditional_evaluate(
+        source, &condition.nodes[condition.root].primary, values, &truth));
+    CHECK(truth == (i != 0) && shell_source_work_exhausted());
+    CHECK(shell_source_scratch_mark() == mark);
+    shell_source_limits_restore(saved);
+    CHECK(shell_conditional_evaluate(
+        source, &condition.nodes[condition.root].primary, values, &truth));
+    CHECK(truth == (i == 0) && shell_source_resource_error() == SHELL_OK);
+    CHECK(shell_source_scratch_mark() == mark);
+    shell_source_operation_end();
+  }
+}
+
 /* An unresolved runtime operand is not a successful resource-limited decode.
  * Restore the saved allowance and retry with exactly the same scratch after
  * every failed pass; in particular, a failed write must not retain its buffer.
@@ -11866,6 +11903,7 @@ static int run_source(int argc, char **argv) {
   source_conditional_resource_boundaries();
   source_redirect_resource_cutoffs();
   source_conditional_truth_resource_cutoffs();
+  source_resolved_conditional_cutoffs();
   source_test_value_resource_cutoffs();
   source_test_program_resource_cutoffs();
   source_conditional_arithmetic_cutoffs();
