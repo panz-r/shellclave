@@ -28108,6 +28108,11 @@ typedef struct {
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   uint32_t variable_root, variable_count;
   dep_for_list_t lists[SHELL_MAX_GROUPS];
+  struct {
+    const char *literal;
+    size_t length;
+    bool prepared, dynamic;
+  } case_selectors[SHELL_MAX_GROUPS];
   uint32_t visits[SHELL_MAX_GROUPS];
   shell_dep_scalar_assignment_t *assignments;
   const shell_dep_for_binding_t **assignment_values;
@@ -28926,15 +28931,30 @@ static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
   dep_token_t word = {script->source + span->words_start,
                       (uint32_t)(span->words_end - span->words_start)};
   *selector = (dep_sair_selector_t){.kind = SHELL_SAIR_VALUE_EXACT};
-  if (!shell_source_word_has_dynamic_syntax_in_context(
-          word.start, word.len, SHELL_SOURCE_WORD_CASE)) {
-    char *storage = shell_source_scratch_take(word.len);
-    if (!storage)
-      return SHELL_DEP_EWORKSPACE;
-    if (shell_process_write_word_value(word.start, word.len, storage, word.len,
-                                       &selector->length) != SHELL_PROCESS_OK)
-      return SHELL_DEP_EUNMODELED;
-    selector->value = storage;
+  size_t owner = (size_t)(span - script->spans);
+  if (!script->case_selectors[owner].prepared) {
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_SELECTOR_PREPARATION);
+    bool dynamic = shell_source_word_has_dynamic_syntax_in_context(
+        word.start, word.len, SHELL_SOURCE_WORD_CASE);
+    if (shell_source_work_exhausted())
+      return SHELL_DEP_ETRUNC;
+    script->case_selectors[owner].dynamic = dynamic;
+    if (!dynamic) {
+      char *storage = shell_source_scratch_take(word.len);
+      if (!storage)
+        return SHELL_DEP_EWORKSPACE;
+      if (shell_process_write_word_value(word.start, word.len, storage,
+                                         word.len,
+                                         &selector->length) != SHELL_PROCESS_OK)
+        return SHELL_DEP_EUNMODELED;
+      script->case_selectors[owner].literal = storage;
+      script->case_selectors[owner].length = selector->length;
+    }
+    script->case_selectors[owner].prepared = true;
+  }
+  if (!script->case_selectors[owner].dynamic) {
+    selector->value = script->case_selectors[owner].literal;
+    selector->length = script->case_selectors[owner].length;
     return SHELL_DEP_OK;
   }
 

@@ -21997,6 +21997,47 @@ TEST(case_selector_scalar_only_work) {
   pass_count++;
 }
 
+TEST(case_selector_lexical_reuse) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const char *sources[] = {
+      "for x in a b c d; do case 'static' in *) cat p/yes;; esac; done",
+      "for x in a b c d; do case \"$x\" in *) cat p/yes;; esac; done"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[i], strlen(sources[i]), "/tmp", &limits, NULL, 0,
+               &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_CASE_SELECTOR_PREPARATION) == 1);
+#endif
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    const char *literal = NULL;
+    size_t seen = 0;
+    for (uint32_t j = 1; j < graph.sair_operation_count; ++j) {
+      if (graph.sair_operations[j].kind != SHELL_SAIR_CASE_SELECTION)
+        continue;
+      const shell_sair_operation_t *op = &graph.sair_operations[j - 1];
+      ASSERT(op->kind == SHELL_SAIR_VALUE_COMPOSITION);
+      ASSERT(op->value_kind == SHELL_SAIR_VALUE_EXACT);
+      if (!i) {
+        ASSERT_STRN_EQ(op->value, op->value_len, "static");
+        ASSERT(!literal || literal == op->value);
+        literal = op->value;
+      } else {
+        ASSERT(op->value_len == 1 && op->value[0] == 'a' + (char)seen);
+      }
+      ++seen;
+    }
+    ASSERT(seen == 4);
+  }
+  pass_count++;
+}
+
 /* Successful construction and independent validation must agree even when
  * iteration snapshots borrow large immutable entry values. */
 TEST(dynamic_iteration_snapshot_equality_work) {
@@ -23533,6 +23574,7 @@ int main(int argc, char **argv) {
   RUN(validation_avoids_unused_inert_scans);
   RUN(case_selector_early_inert_rejection_work);
   RUN(case_selector_scalar_only_work);
+  RUN(case_selector_lexical_reuse);
   RUN(dynamic_iteration_snapshot_equality_work);
   RUN(planning_and_publication_share_invariant_arguments);
   RUN(large_exact_guard_operands);
