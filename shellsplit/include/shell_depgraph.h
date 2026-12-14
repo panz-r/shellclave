@@ -2293,6 +2293,20 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * facts still define the partition domain; every graph independently proves
  * its reached scalar history. Unknown list values are never replaced with
  * representative strings.
+ * If those optional lexical hints do not suffice, restart from the original
+ * category domains and collect hints at an unresolved reached predicate or
+ * initial case selection, using its current scalar bindings. For a case,
+ * inspect that owner's patterns; nested guards are not visited by this hint
+ * pass. A still-open entry axis may be refined, but an overwritten exact
+ * binding cannot request an entry refinement for itself. Every retry must
+ * add a distinct nonempty hint within the existing exclusion bound; all
+ * attempts share the source-work budget. Hints are copied or source-backed
+ * before the failed construction's arena is reused. Discarding earlier
+ * optional hints does not remove any original caller constraint. The
+ * original domain is rebuilt and every alternative must lower from scratch.
+ * This is not a general path-sensitive analysis or a proof of an unresolved
+ * guard. Unsupported syntax, reached unresolved retests, expansion errors
+ * and resource failures remain failures when no complete proof is possible.
  * Only complete preimage inventories of at most
  * four distinct nonempty inputs of at most 65 bytes each are used as hints;
  * the empty category is already separate. Discovered input values may be
@@ -2329,13 +2343,16 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_auto_partition(
  * If the initial Cartesian lowering is unmodeled, up to two bounded discovery
  * retries can use the other axis's exact hints and then its feasible categories
  * as temporary facts. If those do not suffice, the bounded explicit for-list
- * hint pass described above may also be tried. All returned graphs still refine
- * the original entry domain; no temporary fact is assumed to hold in another
- * partition. Resource failures are not retried. Return the exhaustive Cartesian
- * product (first key is the major axis), subject to the same per-axis exclusion
- * bound and a total of 16 alternatives. A larger product is unmodeled, never
- * truncated to a subset. Same shared work, workspace, source lifetime, and
- * atomic publication contract. */
+ * hint pass described above may also be tried. An unsuccessful lexical
+ * inventory (including one exceeding capacity) may be replaced by the
+ * reached-decision refinement pass described above. All returned graphs
+ * still refine the original entry domain; no temporary fact is assumed to
+ * hold in another partition. Resource failures are not retried. Return the
+ * exhaustive Cartesian product (first key is the major axis), subject to
+ * the same per-axis exclusion bound and a total of 16 alternatives.
+ * A larger necessary product is unmodeled, never truncated to a subset. The
+ * same work, workspace, source lifetime, and atomic publication contract apply.
+ */
 #define SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS 16u
 shell_dep_error_t shell_dep_graph_parse_abstract_entry_auto_partition_pair(
     const char *cmd, size_t cmd_len, const char *initial_cwd,

@@ -13150,11 +13150,7 @@ bool peer_conditioned_partitions_and_decoded_equations() {
   for (const auto &source : std::vector<std::string>{
            guard(R"SAIR(test "${x-}${y:?required}${x-}" = apa)SAIR"),
            guard(R"SAIR(test "${x-}" = "${y-}")SAIR"),
-           guard(R"SAIR(test "${y+p}${y:+q}${x-}" = pqa)SAIR"),
-           "for y in b; do " + fixtures[6].source + "; done; " +
-               guard(R"SAIR(test "${x-}" = "$y")SAIR")}) {
-    // The last script changes a peer's binding and has an unresolved
-    // comparison outside the guard that supplied the original hint.
+           guard(R"SAIR(test "${y+p}${y:+q}${x-}" = pqa)SAIR")}) {
     if (pair(source) == SHELL_DEP_OK || count)
       return fail("round 16 unresolved peer domain", source);
     for (const auto &item : cases)
@@ -13463,11 +13459,329 @@ bool loop_conditioned_partitions() {
   return true;
 }
 
+// A failed reached decision can request another partition hint from its
+// current scalar bindings. Lexical discovery cannot in general reconstruct
+// that state, and irrelevant lexical hints can consume the whole budget.
+bool reached_refinement_partitions() {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t limits[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, limits[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  const shell_dep_entry_partition_key_t keys[] = {{"x", 1}, {"y", 1}};
+  auto guard = [](const char *condition) {
+    return std::string("if ") + condition +
+           "; then cat p/yes; else cat p/no; fi";
+  };
+  auto noise = [&](const char *name) {
+    std::string out = "if false; then ";
+    for (char c : std::string("abcd")) {
+      std::string condition = std::string("test \"${") + name + "-}\" = " + c;
+      out += guard(condition.c_str()) + "; ";
+    }
+    return out + "fi; ";
+  };
+  const std::string seq = "for y in a; do :; done; for z in b; do :; done; ";
+  const std::string equal = guard(R"SAIR(test "${x-}" = "$y$z")SAIR");
+  struct fixture {
+    std::string source;
+    std::vector<std::string> hints;
+    // Each row is the full set of entry values selecting that comparison.
+    std::vector<std::vector<std::string>> matching;
+    bool presence = false;
+    bool loop_guard = false;
+  };
+  const fixture fixtures[] = {
+      {noise("x") + guard(R"SAIR(test "${x-}" = e)SAIR"), {"e"}, {{"e"}}},
+      {noise("x") +
+           R"SAIR(case "${x-}" in e) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"e"},
+       {{"e"}}},
+      {noise("x") +
+           R"SAIR(case "${x-}" in [ef]) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"e", "f"},
+       {{"e", "f"}}},
+      {"for y in a; do for z in b; do for w in c; do " +
+           guard(R"SAIR(test "${x-}" = "$y$z$w")SAIR") + "; done; done; done",
+       {"abc"},
+       {{"abc"}}},
+      {seq + equal, {"ab"}, {{"ab"}}},
+      {"for y in a; do :; done; for z in \"p/$y\"; do :; done; " +
+           guard(R"SAIR(test "${x-}" = "$z")SAIR"),
+       {"p/a"},
+       {{"p/a"}}},
+      {seq + "if test -v x; then " +
+           guard(R"SAIR(test "${x#p}" = "$y$z")SAIR") +
+           "; else cat p/absent; fi",
+       {"ab", "pab"},
+       {{"ab", "pab"}},
+       true},
+      {seq + guard(R"SAIR(test "${x-}$y$z" = "${x-}${x-}")SAIR"),
+       {"ab"},
+       {{"ab"}}},
+      {seq +
+           R"SAIR(case "${x-}$y$z" in cab) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"c"},
+       {{"c"}}},
+      {seq + guard(R"SAIR(test "${x-}$y$z${x-}" = cabc)SAIR"), {"c"}, {{"c"}}},
+      {noise("x") + guard(R"SAIR(test "${x-}" = e)SAIR") + "; " +
+           guard(R"SAIR(test "${x-}" = f)SAIR"),
+       {"e", "f"},
+       {{"e"}, {"f"}}},
+      {noise("x") +
+           R"SAIR(while test "${x-}" = e; do cat p/yes; break; done; cat p/after)SAIR",
+       {"e"},
+       {{"e"}},
+       false,
+       true},
+      {noise("x") +
+           R"SAIR(until test "${x-}" != e; do cat p/yes; break; done; cat p/after)SAIR",
+       {"e"},
+       {{"e"}},
+       false,
+       true},
+      {noise("x") +
+           R"SAIR(if false; then cat p/other; elif test "${x-}" = e; then cat p/yes; else cat p/no; fi)SAIR",
+       {"e"},
+       {{"e"}}},
+  };
+  auto contains = [](const shell_dep_entry_scalar_t &f, const char *value) {
+    if (f.kind == SHELL_DEP_SCALAR_EXACT)
+      return value ? f.value &&
+                         std::string(value) == std::string(f.value, f.value_len)
+                   : !f.value;
+    if (!value || !*value)
+      return false;
+    if (f.kind == SHELL_DEP_SCALAR_NONEMPTY)
+      return true;
+    if (f.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+        std::string(value) == std::string(f.value, f.value_len))
+      return false;
+    for (size_t j = 0; j < f.additional_exclusion_count; ++j) {
+      const auto &e = f.additional_exclusions[j];
+      if (std::string(value) == std::string(e.value, e.value_len))
+        return false;
+    }
+    return true;
+  };
+  auto trace = [](const shell_dep_graph_t &g) {
+    std::vector<std::string> out;
+    for (size_t i = 0; i < g.sair_operation_count; ++i) {
+      const auto &op = g.sair_operations[i];
+      if (op.kind != SHELL_SAIR_COMMAND_OCCURRENCE)
+        continue;
+      const auto &cmd = g.nodes[op.index].cmd;
+      if (cmd.token_count == 2 &&
+          std::string(cmd.tokens[0], cmd.token_lens[0]) == "cat")
+        out.emplace_back(cmd.tokens[1], cmd.token_lens[1]);
+    }
+    return out;
+  };
+  size_t count = 0;
+  auto partition = [&](const std::string &source, bool pair = false,
+                       const shell_dep_entry_scalar_t *entry = nullptr) {
+    count = 99;
+    return pair ? shell_dep_graph_parse_abstract_entry_auto_partition_pair(
+                      source.data(), source.size(), "/workspace", limits, entry,
+                      entry ? 1 : 0, keys, cases.data(), &count)
+                : shell_dep_graph_parse_abstract_entry_auto_partition(
+                      source.data(), source.size(), "/workspace", limits, entry,
+                      entry ? 1 : 0, "x", 1, cases.data(), &count);
+  };
+  auto validate = [&](const std::string &source, size_t axes) {
+    for (size_t i = 0; i < count; ++i) {
+      const auto &item = cases[i];
+      if (item.graph.entry_scalars != item.facts ||
+          item.graph.entry_scalar_count != axes ||
+          !shell_dep_graph_validate(&item.graph).valid)
+        return fail("round 18 reached-refinement validation", source);
+      // Hints may come from a live loop binding or decoded composition in
+      // a failed attempt. They must survive reuse of that attempt's arena.
+      auto owns = [&](const char *p, size_t length) {
+        auto inside = [&](const void *base, size_t size) {
+          auto start = reinterpret_cast<uintptr_t>(base);
+          auto addr = reinterpret_cast<uintptr_t>(p);
+          return addr >= start && addr - start <= size &&
+                 length <= size - (addr - start);
+        };
+        return !length || inside(source.data(), source.size()) ||
+               inside(limits[i].workspace, limits[i].workspace_size);
+      };
+      for (size_t j = 0; j < axes; ++j) {
+        const auto &f = item.facts[j];
+        if (!owns(f.value, f.value_len))
+          return fail("round 18 reached hint lifetime", source);
+        for (size_t k = 0; k < f.additional_exclusion_count; ++k) {
+          const auto &e = f.additional_exclusions[k];
+          if (!owns(e.value, e.value_len))
+            return fail("round 18 reached exclusion lifetime", source);
+        }
+      }
+    }
+    return true;
+  };
+  auto weaken = [&](size_t i) {
+    auto &fact = cases[i].facts[0];
+    if (fact.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES)
+      return false;
+    auto saved = fact;
+    fact = {"x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+    bool stale = shell_dep_graph_validate(&cases[i].graph).valid;
+    fact = saved;
+    return !stale && shell_dep_graph_validate(&cases[i].graph).valid;
+  };
+  const char *samples[] = {nullptr, "",     "a",  "b",   "c",   "d",
+                           "e",     "f",    "ab", "abc", "p/a", "pab",
+                           "é",     "\xff", "\r", "a b"};
+  for (const auto &f : fixtures) {
+    if (partition(f.source) != SHELL_DEP_OK || count != f.hints.size() + 3 ||
+        !validate(f.source, 1))
+      return fail("round 18 reached single partition", f.source);
+    std::vector<std::string> hints;
+    for (size_t i = 2; i + 1 < count; ++i)
+      hints.emplace_back(cases[i].facts[0].value, cases[i].facts[0].value_len);
+    auto expected_hints = f.hints;
+    std::sort(hints.begin(), hints.end());
+    std::sort(expected_hints.begin(), expected_hints.end());
+    if (hints != expected_hints)
+      return fail("round 18 reached hint inventory", f.source);
+    for (const char *value : samples) {
+      std::vector<std::string> expected;
+      if (!value && f.presence)
+        expected = {"p/absent"};
+      else
+        for (const auto &row : f.matching) {
+          bool match = std::find(row.begin(), row.end(), value ? value : "") !=
+                       row.end();
+          if (match || !f.loop_guard)
+            expected.emplace_back(match ? "p/yes" : "p/no");
+        }
+      if (f.loop_guard)
+        expected.emplace_back("p/after");
+      size_t matches = 0;
+      for (size_t i = 0; i < count; ++i)
+        if (contains(cases[i].facts[0], value)) {
+          ++matches;
+          if (trace(cases[i].graph) != expected)
+            return fail("round 18 reached ordered trace", f.source);
+        }
+      if (matches != 1)
+        return fail("round 18 reached single coverage", f.source);
+    }
+    if (!weaken(count - 1))
+      return fail("round 18 reached stale exclusion", f.source);
+  }
+  struct pair_fixture {
+    std::string source;
+    size_t count;
+    unsigned mode;
+  };
+  const pair_fixture pairs[] = {
+      {"for z in p; do " + guard(R"SAIR(test "$z${y:+a}${x-}" = pab)SAIR") +
+           "; done",
+       15, 0},
+      {noise("y") + guard(R"SAIR(test "${x-}" = a)SAIR"), 12, 1},
+      // Former round 16 rejection: a rebound peer invalidates the original
+      // lexical hints, but the reached comparison supplies the actual value.
+      {"for y in b; do if test \"${y-}\" = a; then " +
+           guard(R"SAIR(test "${x-}" = "p/$y")SAIR") +
+           "; else cat p/other; fi; done; " +
+           guard(R"SAIR(test "${x-}" = "$y")SAIR"),
+       12, 2},
+  };
+  for (const auto &f : pairs) {
+    if (partition(f.source, true) != SHELL_DEP_OK || count != f.count ||
+        !validate(f.source, 2))
+      return fail("round 18 reached pair partition", f.source);
+    for (const char *x : samples)
+      for (const char *y : samples) {
+        std::vector<std::string> expected;
+        std::string a = x ? x : "";
+        bool match = f.mode == 0   ? a == (y && *y ? "b" : "ab")
+                     : f.mode == 1 ? a == "a"
+                                   : a == "b";
+        if (f.mode == 2)
+          expected.emplace_back("p/other");
+        expected.emplace_back(match ? "p/yes" : "p/no");
+        size_t matches = 0;
+        for (size_t i = 0; i < count; ++i)
+          if (contains(cases[i].facts[0], x) &&
+              contains(cases[i].facts[1], y)) {
+            ++matches;
+            if (trace(cases[i].graph) != expected)
+              return fail("round 18 reached pair trace", f.source);
+          }
+        if (matches != 1)
+          return fail("round 18 reached pair coverage", f.source);
+      }
+    if (!weaken(count - 1))
+      return fail("round 18 reached pair stale exclusion", f.source);
+  }
+  // Resetting optional hints must NOT reset an application's exclusion.
+  const shell_dep_entry_scalar_t excluded = {
+      "x", "a", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  const std::string constrained = fixtures[0].source;
+  if (partition(constrained, false, &excluded) != SHELL_DEP_OK || count != 2 ||
+      !shell_dep_graph_validate(&cases[0].graph).valid ||
+      !shell_dep_graph_validate(&cases[1].graph).valid ||
+      !contains(cases[0].facts[0], "e") || contains(cases[1].facts[0], "a") ||
+      contains(cases[1].facts[0], "e") || !contains(cases[1].facts[0], "f") ||
+      trace(cases[0].graph) != std::vector<std::string>{"p/yes"} ||
+      trace(cases[1].graph) != std::vector<std::string>{"p/no"} || !weaken(1))
+    return fail("round 18 original exclusion preservation", constrained);
+  // Reached discovery can repeat only with a new literal. A genuinely
+  // unrepresentable inventory, unknown comparator or unsafe expansion must
+  // never turn into a partial success.
+  auto cleared = [&](size_t n) {
+    if (count)
+      return false;
+    for (size_t i = 0; i < n; ++i) {
+      const auto &item = cases[i];
+      if (item.graph.node_count || item.graph.edge_count ||
+          item.graph.sair_source || item.graph.sair_operations ||
+          item.graph.scalar_assignments || item.graph.entry_scalars ||
+          item.facts[0].name)
+        return false;
+    }
+    return true;
+  };
+  std::string too_many;
+  for (char c : std::string("efghi")) {
+    std::string condition = std::string("test \"${x-}\" = ") + c;
+    too_many += guard(condition.c_str()) + "; ";
+  }
+  for (const auto &source : std::vector<std::string>{
+           noise("x") + too_many,
+           noise("x") + guard(R"SAIR(test "${x-}" = "$z")SAIR"),
+           noise("x") + guard(R"SAIR(test "${x:?required}" = e)SAIR"),
+           noise("x") + guard(R"SAIR(test "${x-}" = e)SAIR") + "; cat \"$z\""})
+    if (partition(source) == SHELL_DEP_OK ||
+        !cleared(SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS))
+      return fail("round 18 reached incomplete publication", source);
+  const std::string pair_large = noise("x") +
+                                 guard(R"SAIR(test "${x-}" = e)SAIR") + "; " +
+                                 guard(R"SAIR(test "${y-}" = a)SAIR") + "; " +
+                                 guard(R"SAIR(test "${y-}" = b)SAIR");
+  if (partition(pair_large, true) == SHELL_DEP_OK || !cleared(capacity))
+    return fail("round 18 reached pair capacity", pair_large);
+  // Work exhaustion is a resource failure, not another refinement request.
+  shell_source_operation_begin(constrained.data(), constrained.size());
+  shell_source_work_limit(0);
+  auto limited = partition(constrained);
+  shell_source_operation_end();
+  if (limited != SHELL_DEP_ETRUNC ||
+      !cleared(SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS))
+    return fail("round 18 reached shared work budget", constrained);
+  return true;
+}
+
 } // namespace
 
 int main() {
   sair_test::arena workspace;
-  if (!loop_conditioned_partitions() ||
+  if (!reached_refinement_partitions() || !loop_conditioned_partitions() ||
       !peer_conditioned_partitions_and_decoded_equations() ||
       !resolved_repetitions_and_character_patterns(workspace) ||
       !entry_aware_partition_discovery(workspace) ||
