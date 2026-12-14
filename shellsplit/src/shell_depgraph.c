@@ -5933,6 +5933,7 @@ typedef struct {
 } dep_loop_cached_word_t;
 
 enum { DEP_LOOP_WORD_FRAGMENT_LIMIT = 16, DEP_LOOP_RECENT_ARGUMENTS = 16 };
+enum { DEP_LOOP_WORD_MATCH_LIMIT = 64 };
 _Static_assert(SHELL_MAX_GROUPS <= UINT8_MAX,
                "loop variable slots fit byte indices");
 typedef struct {
@@ -20554,6 +20555,16 @@ typedef struct {
   size_t equality_next;
 } dep_scalar_bounds_cache_t;
 
+/* An ASCII run established for a containing immutable span is also a
+ * proof about every contained subspan. Use integer address differences,
+ * without forming out-of-bounds pointers or adding potentially overflowing
+ * addresses. A malformed one-byte census is not an ASCII proof. */
+static bool dep_ascii_contains(const char *base, size_t size, const char *value,
+                               size_t length) {
+  uintptr_t a = (uintptr_t)base, b = (uintptr_t)value;
+  return base && b >= a && b - a <= size && length <= size - (b - a);
+}
+
 /* Lexically distinct words and derived bindings can borrow the same full
  * immutable value. The field-admission proof belongs to its bytes. */
 static SHELL_NONNULL(2) bool dep_for_span_is_inert(
@@ -20565,6 +20576,10 @@ static SHELL_NONNULL(2) bool dep_for_span_is_inert(
         return false;
       if (cache->inert[j].value == value && cache->inert[j].length == length)
         return cache->inert[j].inert;
+      if (cache->inert[j].inert &&
+          dep_ascii_contains(cache->inert[j].value, cache->inert[j].length,
+                             value, length))
+        return true;
     }
   bool inert = dep_for_field_bytes_are_inert(value, length);
   if (retain && !shell_source_work_exhausted()) {
@@ -20609,16 +20624,6 @@ static SHELL_NONNULL(2) const shell_scalar_character_bounds_t
         return &cache->inert[i].bounds;
     }
   return NULL;
-}
-
-/* An ASCII run established for a containing immutable span is also a
- * proof about every contained subspan. Use integer address differences,
- * without forming out-of-bounds pointers or adding potentially overflowing
- * addresses. A malformed one-byte census is not an ASCII proof. */
-static bool dep_ascii_contains(const char *base, size_t size, const char *value,
-                               size_t length) {
-  uintptr_t a = (uintptr_t)base, b = (uintptr_t)value;
-  return base && b >= a && b - a <= size && length <= size - (b - a);
 }
 
 static bool dep_for_ascii_subspan(dep_scalar_bounds_cache_t *cache,
@@ -20855,7 +20860,6 @@ static SHELL_NONNULL(1, 2) const dep_loop_variable_t
  * are interpreted as source. Only proved constant arithmetic is allowed.
  * ANSI-C fragments must decode independently of locale. Locale-translated
  * quotes remain outside this subset. */
-enum { DEP_LOOP_WORD_MATCH_LIMIT = 64 };
 
 typedef struct {
   const char *replacement, *pattern;
@@ -21082,8 +21086,16 @@ static bool dep_for_ascii_edge_cached(dep_scalar_bounds_cache_t *cache,
   }
   size_t *proved =
       prefix ? &cache->anchors[j].prefix : &cache->anchors[j].suffix;
+  size_t other = prefix ? cache->anchors[j].suffix : cache->anchors[j].prefix;
+  size_t unknown_end = length - other;
   while (*proved < count) {
-    size_t chunk = count - *proved < 64u ? count - *proved : 64u;
+    if (*proved >= unknown_end) {
+      /* Together the two proved runs cover the entire value. */
+      cache->anchors[j].prefix = cache->anchors[j].suffix = length;
+      return true;
+    }
+    size_t stop = count < unknown_end ? count : unknown_end;
+    size_t chunk = stop - *proved < 64u ? stop - *proved : 64u;
     if (!shell_source_work_charge(chunk))
       return false;
     size_t end = *proved + chunk;

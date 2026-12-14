@@ -23002,6 +23002,84 @@ TEST(recursive_guard_equal_span_reuse) {
   pass_count++;
 }
 
+TEST(inert_containing_span_admission) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[160000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "for x in $KEEP; do :; done; for y in ${KEEP:1}; do :; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.scalar_assignment_count == 2 && graph.node_count == 5 &&
+         graph.scalar_assignments[0].value == value &&
+         graph.scalar_assignments[1].value == value + 1 &&
+         graph.scalar_assignments[1].value_len == sizeof(value) - 1 &&
+         shell_dep_graph_validate(&graph).valid);
+  /* A proof of a contained short span cannot prove the containing span. */
+  value[299] = ' ';
+  fact.value_len = 299;
+  shell_dep_entry_scalar_t facts[] = {
+      fact, {.name = "OTHER", .name_len = 5, .value = value, .value_len = 300}};
+  const char invalid[] =
+      "for x in $KEEP; do :; done; for y in ${OTHER:1}; do :; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             invalid, sizeof(invalid) - 1, "/tmp", &limits, facts, 2, &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
+TEST(opposite_ascii_anchors_share_overlap) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[210000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "case \"${KEEP:200000}\" in *) :;; esac; "
+                        "case \"${KEEP: -200000}\" in *) :;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 5 && shell_dep_graph_validate(&graph).valid);
+  size_t seen = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+      continue;
+    if (!seen)
+      ASSERT(op->value == value + 200000 && op->value_len == 10000);
+    else
+      ASSERT(op->value == value + 10000 && op->value_len == 200000);
+    ++seen;
+  }
+  ASSERT(seen == 2);
+  /* Disjoint ASCII runs do not prove that the intervening bytes are ASCII. */
+  fact.value_len = 512;
+  value[250] = (char)0xc3;
+  value[251] = (char)0xa9;
+  const char mixed[] =
+      "case \"${KEEP:200}\" in *) :;; esac; "
+      "case \"${KEEP: -200}\" in *) :;; esac; "
+      "case \"${#KEEP}\" in 511|512) cat p/yes;; *) cat p/no;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             mixed, sizeof(mixed) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
 TEST(equal_distinct_guard_spans_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26414,6 +26492,8 @@ int main(int argc, char **argv) {
   RUN(repeated_exact_transform_work);
 
   RUN(recursive_guard_equal_span_reuse);
+  RUN(inert_containing_span_admission);
+  RUN(opposite_ascii_anchors_share_overlap);
   RUN(equal_distinct_guard_spans_reuse);
   RUN(planned_argument_upgrades_without_transform_replay);
   RUN(character_census_reuses_partial_ascii_anchors);
