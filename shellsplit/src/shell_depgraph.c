@@ -21092,18 +21092,30 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
     }
   } else if (!colon && op == '/') {
     parameter->op = 'R';
-    return shell_scalar_literal_replacement(text + at, end - at,
-                                            &parameter->replacement);
   } else {
     return false;
   }
-  parameter->operand = text + at;
-  parameter->operand_length = end - at;
+  char storage[SHELL_SCALAR_OPERAND_BYTES];
+  const char *operand;
+  size_t bytes;
+  if (!shell_scalar_logical_operand(text + at, end - at, storage, &operand,
+                                    &bytes))
+    return false;
+  if (operand == storage) {
+    char *retained = shell_source_scratch_take(bytes ? bytes : 1);
+    if (!retained)
+      return false;
+    memcpy(retained, operand, bytes);
+    operand = retained;
+  }
+  if (op == '/')
+    return shell_scalar_literal_replacement(operand, bytes,
+                                            &parameter->replacement);
+  parameter->operand = operand;
+  parameter->operand_length = bytes;
   if (op == '#' || op == '%')
-    return shell_scalar_trim_pattern(parameter->operand,
-                                     parameter->operand_length);
-  return shell_scalar_literal_selection_operand(parameter->operand,
-                                                parameter->operand_length);
+    return shell_scalar_trim_pattern(operand, bytes);
+  return shell_scalar_literal_selection_operand(operand, bytes);
 }
 
 /* Validate the logical name without retaining temporary storage. */
@@ -22666,8 +22678,9 @@ static SHELL_NONNULL(1, 2) bool dep_for_replacement_field_is_inert(
   return dep_for_field_bytes_are_inert(value + consumed, length - consumed);
 }
 
-/* A plan is allocation-free: it can also use the published scalar assignments
- * at the graph validation boundary without trusting cached argument bytes. */
+/* A plan uses only bounded scratch storage (for decoded continuations), and
+ * can use the published scalar assignments at the graph validation boundary
+ * without trusting cached argument bytes. */
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     dep_for_plan_scalar_composition_mode(
         const dep_token_t *word, const dep_loop_variable_view_t *variables,
@@ -25359,7 +25372,7 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
                       (uint32_t)(fragment.after - fragment.start)},
                   &part);
     if (kind == SHELL_DEP_SCALAR_EXACT) {
-      /* The exact planner is also allocation-free. Use it for deterministic
+      /* The exact planner uses bounded scratch. Use it for deterministic
        * selections, concrete transforms and constant-length slices. */
       dep_token_t token = {word->start + fragment.start,
                            (uint32_t)(fragment.after - fragment.start)};
@@ -34709,8 +34722,12 @@ static void dep_discover_empty_transform(const dep_token_t *word,
       dep_empty_symbolic_inventory(inputs, count, &symbolic))
     finite = &symbolic;
   if (fixed.value_len) {
-    if (dep_empty_input_common(inputs, count, fixed))
-      dep_discover_add_literal(discovery, fixed, false);
+    if (dep_empty_input_common(inputs, count, fixed)) {
+      uintptr_t start = (uintptr_t)word->start, ptr = (uintptr_t)fixed.value;
+      bool backed = ptr >= start && ptr - start <= word->len &&
+                    fixed.value_len <= word->len - (ptr - start);
+      dep_discover_add_literal(discovery, fixed, !backed);
+    }
   } else if (finite)
     for (size_t i = 0; i < finite->count; ++i) {
       shell_dep_scalar_literal_t value = {finite->bytes[i], finite->lengths[i]};

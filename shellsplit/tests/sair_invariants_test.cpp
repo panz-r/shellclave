@@ -4467,7 +4467,7 @@ bool guarded_retests_and_entry_word_extensions(arena &workspace) {
        nullptr},
       {"case \"${\\\nx:=a}\" in *) cat p/no;; esac", &absent, nullptr},
       {"case \"${x:\\\n?required}\" in *) cat p/no;; esac", &absent, nullptr},
-      {"case \"${x:-a\\\nb}\" in *) cat p/no;; esac", &absent, nullptr},
+      {"case \"${x:-a\\\n$y}\" in *) cat p/no;; esac", &absent, nullptr},
       {"case \"${x:(1?2/0:0):2}\" in *) cat p/no;; esac", &abc, nullptr},
       {"case \"${x:(1?y:0):2}\" in *) cat p/no;; esac", &abc, nullptr},
       {"case \"${x:(0?y=1:2):2}\" in *) cat p/no;; esac", &abc, nullptr},
@@ -14166,12 +14166,184 @@ bool reached_retest_partitions() {
   return true;
 }
 
+bool literal_operand_projections(arena &workspace) {
+  shell_dep_limits_t limits;
+  shell_dep_graph_t graph{};
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *fact) {
+    graph = {};
+    if (!workspace.limits(source.size() + 512, limits))
+      return SHELL_DEP_EWORKSPACE;
+    return shell_dep_graph_parse_abstract_entry_ir(
+        source.data(), source.size(), "/workspace", &limits, fact, fact ? 1 : 0,
+        &graph, nullptr);
+  };
+  const shell_dep_entry_scalar_t nonempty = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  std::string prefix, decoded(24, 'a');
+  for (size_t i = 0; i < 24; ++i)
+    prefix += "'a'";
+  const std::string long_pattern =
+      "case \"$x\" in " + prefix + "?) cat p/yes;; *) cat p/no;; esac";
+  struct fixture {
+    std::string source;
+    const char *exact;
+    const shell_dep_entry_scalar_t *abstract = nullptr;
+  };
+  const fixture positives[] = {
+      {"case ${x:+a\\\nb} in ''|ab) cat p/yes;; esac", nullptr},
+      {"case \"${x:-a\\\nb}\" in ab) cat p/yes;; *) cat p/no;; esac", ""},
+      {"case \"${x#p\\\nq}\" in a) cat p/yes;; *) cat p/no;; esac", "pqa"},
+      {"case \"${x%p\\\nq}\" in a) cat p/yes;; *) cat p/no;; esac", "apq"},
+      {"case \"${x/a\\\nb/z}\" in z) cat p/yes;; *) cat p/no;; esac", "ab"},
+      {"case \"${x/a/b\\\nc}\" in bc) cat p/yes;; *) cat p/no;; esac", "a"},
+      {long_pattern, "aaaaaaaaaaaaaaaaaaaaaaaaa"},
+  };
+  auto fact_for = [](const char *v) {
+    return shell_dep_entry_scalar_t{
+        "x", v, 1, v ? (uint32_t)strlen(v) : 0, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  };
+  auto paths_are = [&](const shell_dep_graph_t &g, const char *expected) {
+    std::vector<std::string> paths;
+    return predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/") + expected};
+  };
+  for (const auto &f : positives) {
+    auto fact = fact_for(f.exact);
+    if (parse(f.source, f.exact ? &fact : f.abstract) != SHELL_DEP_OK ||
+        !graph.sair_source || !shell_dep_graph_validate(&graph).valid ||
+        !paths_are(graph, "p/yes"))
+      return fail("literal operand admission", f.source);
+  }
+  const fixture negatives[] = {
+      {"for t in ${x:-a\\\n b}; do cat \"$t\"; done", ""},
+      {"for t in ${x/a/*}; do cat \"$t\"; done", "a"},
+      {"case \"$x\" in " + std::string(257, 'a') + "?) cat p/yes;; esac", "a"},
+  };
+  for (const auto &f : negatives) {
+    auto fact = fact_for(f.exact);
+    if (parse(f.source, f.exact ? &fact : f.abstract) == SHELL_DEP_OK ||
+        graph.node_count || graph.edge_count || graph.sair_source ||
+        graph.sair_operations)
+      return fail("unsupported operand publication", f.source);
+  }
+  // Source mutations must invalidate the decoded proof, not just its raw
+  // spelling.
+  struct mutation {
+    std::string source;
+    const char *value;
+    std::string needle;
+    size_t offset;
+    char byte;
+  };
+  const mutation mutations[] = {
+      {"case \"${x:-a\\\nb}\" in ab) cat p/yes;; *) cat p/no;; esac", "",
+       "a\\\nb", 3, 'c'},
+  };
+  for (const auto &m : mutations) {
+    std::string source = m.source;
+    auto fact = fact_for(m.value);
+    if (parse(source, &fact) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("mutation setup", source);
+    source[source.find(m.needle) + m.offset] = m.byte;
+    if (shell_dep_graph_validate(&graph).valid)
+      return fail("stale decoded operand", source);
+  }
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t partition_limits[capacity];
+  shell_dep_entry_partition_t parts[capacity]{};
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, partition_limits[i]))
+      return false;
+  struct partition_fixture {
+    std::string source;
+    std::vector<std::string> hints;
+    bool empty_yes;
+    bool absent_yes;
+    bool has_absent;
+  };
+  const partition_fixture fixtures[] = {
+      {"if test -v x; then if test -z \"${x%pq}${x#p\\\nq}\"; then cat p/yes; "
+       "else cat p/no; fi; else cat p/absent; fi",
+       {"pq"},
+       true,
+       false,
+       true},
+      {"case ${x-} in " + prefix + "[bc]) cat p/yes;; *) cat p/no;; esac",
+       {decoded + "b", decoded + "c"},
+       false,
+       false,
+       false},
+  };
+  for (const auto &f : fixtures) {
+    size_t count = 0;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            f.source.data(), f.source.size(), "/workspace", partition_limits,
+            nullptr, 0, "x", 1, parts, &count) != SHELL_DEP_OK ||
+        count != f.hints.size() + 3)
+      return fail("automatic partition", f.source);
+    std::vector<std::string> hints;
+    for (size_t i = 0; i < count; ++i) {
+      auto &item = parts[i];
+      auto &fact = item.facts[0];
+      auto owns = [&](const char *p, size_t n) {
+        auto inside = [&](const void *base, size_t size) {
+          auto start = reinterpret_cast<uintptr_t>(base),
+               addr = reinterpret_cast<uintptr_t>(p);
+          return addr >= start && addr - start <= size &&
+                 n <= size - (addr - start);
+        };
+        return !n || inside(f.source.data(), f.source.size()) ||
+               inside(partition_limits[i].workspace,
+                      partition_limits[i].workspace_size);
+      };
+      if (!owns(fact.value, fact.value_len) ||
+          !shell_dep_graph_validate(&item.graph).valid)
+        return fail("partition lifetime/validation", f.source);
+      for (size_t j = 0; j < fact.additional_exclusion_count; ++j)
+        if (!owns(fact.additional_exclusions[j].value,
+                  fact.additional_exclusions[j].value_len))
+          return fail("exclusion lifetime", f.source);
+      if (fact.kind == SHELL_DEP_SCALAR_EXACT) {
+        const char *expected =
+            !fact.value && f.has_absent ? "p/absent"
+            : (fact.value_len || (fact.value ? f.empty_yes : f.absent_yes))
+                ? "p/yes"
+                : "p/no";
+        if (!paths_are(item.graph, expected))
+          return fail("exact partition branch", f.source);
+        if (fact.value_len)
+          hints.emplace_back(fact.value, fact.value_len);
+      } else {
+        if (fact.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+            !paths_are(item.graph, "p/no"))
+          return fail("residual partition branch", f.source);
+        auto saved = fact;
+        fact = nonempty;
+        bool stale = shell_dep_graph_validate(&item.graph).valid;
+        fact = saved;
+        if (stale || !shell_dep_graph_validate(&item.graph).valid)
+          return fail("residual exclusion mutation", f.source);
+      }
+    }
+    auto wanted = f.hints;
+    std::sort(wanted.begin(), wanted.end());
+    std::sort(hints.begin(), hints.end());
+    if (hints != wanted)
+      return fail("literal inverse inventory", f.source);
+  }
+  return true;
+}
+
 } // namespace
 
 int main() {
   sair_test::arena workspace;
-  if (!reached_retest_partitions() || !reached_refinement_partitions() ||
-      !loop_conditioned_partitions() ||
+  if (!literal_operand_projections(workspace) || !reached_retest_partitions() ||
+      !reached_refinement_partitions() || !loop_conditioned_partitions() ||
       !peer_conditioned_partitions_and_decoded_equations() ||
       !resolved_repetitions_and_character_patterns(workspace) ||
       !entry_aware_partition_discovery(workspace) ||

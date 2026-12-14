@@ -209,6 +209,38 @@ static inline SHELL_NONNULL(1) bool shell_scalar_literal_selection_operand(
   return true;
 }
 
+/* A physical continuation is removed before operand grammar is applied.
+ * This small projection only admits backslash-newline, not arbitrary
+ * escape processing. Unchanged operands keep their original source span.
+ * The caller supplies storage for changed operands and retains it as long
+ * as the decoded bytes are needed. */
+#define SHELL_SCALAR_OPERAND_BYTES 256u
+static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
+    const char *text, size_t length, char storage[SHELL_SCALAR_OPERAND_BYTES],
+    const char **bytes, size_t *size) {
+  *bytes = text;
+  *size = length;
+  if (!shell_source_work_charge(length))
+    return false;
+  if (!memchr(text, '\\', length))
+    return true;
+  size_t used = 0;
+  for (size_t i = 0; i < length;) {
+    if (text[i] == '\\') {
+      if (i + 1 == length || text[i + 1] != '\n')
+        return false;
+      i += 2;
+      continue;
+    }
+    if (used == SHELL_SCALAR_OPERAND_BYTES)
+      return false;
+    storage[used++] = text[i++];
+  }
+  *bytes = storage;
+  *size = used;
+  return true;
+}
+
 /* Strict UTF-8 scalar decoding at a nonempty byte span, independent of
  * the embedding locale. Do not use this interpretation of a malformed span.
  * Bash can fall back to different byte/character operations on malformed input.
@@ -512,15 +544,21 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
   SHELL_SOURCE_WORD_SCAN(length);
   if (shell_source_work_exhausted())
     return false;
+  char storage[SHELL_SCALAR_OPERAND_BYTES];
+  const char *operand;
+  size_t bytes;
+  if (!shell_scalar_logical_operand(word + p, end - p, storage, &operand,
+                                    &bytes))
+    return false;
   if (trim)
-    return shell_scalar_trim_pattern(word + p, end - p);
+    return shell_scalar_trim_pattern(operand, bytes);
   if (!colon && op == '/') {
     shell_scalar_replacement_t replacement;
-    return shell_scalar_literal_replacement(word + p, end - p, &replacement);
+    return shell_scalar_literal_replacement(operand, bytes, &replacement);
   }
   if (op != '+' && op != '-' && op != '?')
     return false;
-  return shell_scalar_literal_selection_operand(word + p, end - p);
+  return shell_scalar_literal_selection_operand(operand, bytes);
 }
 
 typedef struct {
