@@ -22948,6 +22948,54 @@ TEST(repeated_exact_transform_work) {
   pass_count++;
 }
 
+/* Cache-layout and scalar-only work regressions. Use public construction and
+ * independent validation so a resource failure cannot masquerade as success. */
+TEST(validation_proof_cache_colliding_sites) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[70000], bad[70000];
+  memset(value, 'a', sizeof(value));
+  memcpy(bad, value, sizeof(value));
+  bad[0] = 'b';
+  const shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                         .name_len = 4,
+                                         .value = value,
+                                         .value_len = sizeof(value)};
+  /* Offsets 34 and 85 collide under (offset ^ (offset >> 4)) % 16. */
+  const char source[] =
+      "for x in a b c d e f g h; do case \"${KEEP/z/b}\" in *) :;; esac; "
+      "                case \"${KEEP/z/c}\" in *) :;; esac; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 19);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_SAIR_COMPOSITION_PROOF) == 2);
+#endif
+  review9_case_value(&graph, value, sizeof(value));
+  shell_sair_operation_t copy[SHELL_SAIR_MAX_OPERATIONS];
+  const shell_sair_operation_t *original = graph.sair_operations;
+  memcpy(copy, original, graph.sair_operation_count * sizeof(*copy));
+  size_t seen = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (copy[j].kind == SHELL_SAIR_VALUE_COMPOSITION && ++seen == 3) {
+      copy[j].value = bad;
+      break;
+    }
+  ASSERT(seen == 3);
+  graph.sair_operations = copy;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.sair_operations = original;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(three_atom_wildcard_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25188,6 +25236,7 @@ int main(int argc, char **argv) {
   RUN(bounded_positive_pattern_proof_work);
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
+  RUN(validation_proof_cache_colliding_sites);
   RUN(three_atom_wildcard_work);
   RUN(case_character_bounds_across_owners);
   RUN(character_bounds_aligned_cache_collision);
