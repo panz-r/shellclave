@@ -5497,7 +5497,7 @@ bool symbolic_insertions_and_literal_patterns(arena &workspace) {
       {R"SAIR(case "${x/é/a}" in *) :;; esac)SAIR", present, 1, nullptr},
       {R"SAIR(case "${x#é}" in *) :;; esac)SAIR", &malformed, 1, nullptr},
       {R"SAIR(case "${x/é/a}" in *) :;; esac)SAIR", &malformed, 1, nullptr},
-      {R"SAIR(case "${x#é*}" in *) :;; esac)SAIR", &utf8, 1, nullptr},
+      {R"SAIR(case "${x#é?}" in *) :;; esac)SAIR", &utf8, 1, nullptr},
       {R"SAIR(case "${x/é*/a}" in *) :;; esac)SAIR", &utf8, 1, nullptr},
       {R"SAIR(case "${x#@(a)}" in *) :;; esac)SAIR", &a, 1, nullptr},
       {R"SAIR(case "${x/@(a)/b}" in *) :;; esac)SAIR", &a, 1, nullptr},

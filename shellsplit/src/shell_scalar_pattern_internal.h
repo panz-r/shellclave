@@ -105,8 +105,10 @@ static inline SHELL_NONNULL(1, 3) size_t shell_scalar_pattern_finite_literals(
   return alternatives;
 }
 
-/* All admitted atoms use ASCII literal/set members. A non-ASCII unit
- * cannot equal a positive member, but matches '?' or a negated set. */
+/* ASCII character-mode atoms use ASCII literal/set members. A non-ASCII
+ * unit cannot equal a positive member, but matches '?' or a negated set.
+ * Exact literal/star UTF-8 patterns may also use high literal bytes; their
+ * callers establish byte-boundary agreement and use byte mode only. */
 static inline SHELL_NONNULL(1) bool shell_scalar_pattern_atom_matches(
     const shell_scalar_pattern_atom_t *a, unsigned char c) {
   return a->kind == '?' ||

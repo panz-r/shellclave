@@ -202,7 +202,7 @@ static inline SHELL_NONNULL(1) bool shell_scalar_literal_selection_operand(
   for (size_t i = 0; i < length; ++i) {
     unsigned char c = (unsigned char)text[i];
     if (!(shell_ascii_alnum(c) || c >= 0x80 ||
-          (c && strchr("_-./:+,%@^=!*?[]#;&|<>() \t\n", c)) ||
+          (c && strchr("_-./:+,%@^=!*?[]#;&|<>() \t\n\r\v\f", c)) ||
           shell_scalar_interior_tilde(text, i)))
       return false;
   }
@@ -309,18 +309,19 @@ static inline bool shell_scalar_inert_byte(unsigned char c) {
  * text, where patsub_replacement can give it a special meaning. */
 static inline bool shell_scalar_pattern_literal_byte(unsigned char c) {
   return shell_scalar_inert_byte(c) ||
-         (c && strchr(":=,+%@!^#;&|<>]() \t\n", c));
+         (c && strchr(":=,+%@!^#;&|<>]() \t\n\r\v\f", c));
 }
 
 static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
                                                               size_t length) {
-  bool wildcard = false, nonascii = false;
+  bool wildcard = false, sensitive_or_set = false, nonascii = false;
   for (size_t i = 0; i < length; ++i) {
     unsigned char c = (unsigned char)text[i];
     if (c == '*' || c == '?') {
       wildcard = true;
+      sensitive_or_set |= c == '?';
     } else if (c == '[') {
-      wildcard = true;
+      wildcard = sensitive_or_set = true;
       ++i;
       if (i < length && (text[i] == '!' || text[i] == '^'))
         ++i;
@@ -356,7 +357,9 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
     }
   }
   if (nonascii)
-    return !wildcard && shell_scalar_valid_literal_utf8(text, length);
+    return !sensitive_or_set &&
+           (!wildcard || length <= SHELL_SCALAR_PATTERN_BYTES) &&
+           shell_scalar_valid_literal_utf8(text, length);
   return !wildcard || length <= SHELL_SCALAR_PATTERN_BYTES;
 }
 
