@@ -20230,14 +20230,44 @@ static bool dep_scalar_literal_equal(shell_dep_scalar_literal_t a,
                        !memcmp(a.value, b.value, a.value_len));
 }
 
+enum { DEP_ENTRY_SPAN_CACHE_SIZE = 8 };
+typedef struct {
+  shell_dep_scalar_literal_t spans[DEP_ENTRY_SPAN_CACHE_SIZE];
+  size_t next;
+} dep_entry_span_cache_t;
+
+/* Distinct named facts may borrow identical immutable bytes. NUL admission
+ * is a property of the span, not the name or the fact's abstract kind. */
+static bool dep_entry_span_valid(dep_entry_span_cache_t *cache,
+                                 const char *value, size_t length,
+                                 bool charge) {
+  if (!length)
+    return true;
+  if (cache && length >= 64u)
+    for (size_t i = 0; i < DEP_ENTRY_SPAN_CACHE_SIZE; ++i) {
+      if (charge && !shell_source_work_charge(1))
+        return false;
+      if (cache->spans[i].value == value && cache->spans[i].value_len == length)
+        return true;
+    }
+  if ((charge && !shell_source_work_charge(length)) ||
+      memchr(value, '\0', length))
+    return false;
+  if (cache && length >= 64u) {
+    cache->spans[cache->next] = (shell_dep_scalar_literal_t){value, length};
+    cache->next = (cache->next + 1u) % DEP_ENTRY_SPAN_CACHE_SIZE;
+  }
+  return true;
+}
+
 static bool
-dep_scalar_literals_valid(const shell_dep_scalar_literal_t *literals,
-                          size_t count, bool charge) {
+dep_scalar_literals_valid_cached(const shell_dep_scalar_literal_t *literals,
+                                 size_t count, bool charge,
+                                 dep_entry_span_cache_t *cache) {
   for (size_t i = 0; i < count; ++i) {
     const shell_dep_scalar_literal_t literal = literals[i];
     if (!literal.value || !literal.value_len ||
-        (charge && !shell_source_work_charge(literal.value_len)) ||
-        memchr(literal.value, '\0', literal.value_len))
+        !dep_entry_span_valid(cache, literal.value, literal.value_len, charge))
       return false;
     for (size_t j = 0; j < i; ++j)
       if (dep_scalar_literal_equal(literal, literals[j], charge))
@@ -20246,6 +20276,12 @@ dep_scalar_literals_valid(const shell_dep_scalar_literal_t *literals,
       return false;
   }
   return true;
+}
+
+static bool
+dep_scalar_literals_valid(const shell_dep_scalar_literal_t *literals,
+                          size_t count, bool charge) {
+  return dep_scalar_literals_valid_cached(literals, count, charge, NULL);
 }
 
 typedef struct {
@@ -20280,6 +20316,7 @@ static SHELL_NONNULL(4) bool dep_entry_scalars_index(
   names->entries = entry;
   names->root = 0;
   names->charge = charge;
+  dep_entry_span_cache_t spans = {0};
   for (size_t i = 0; i < count; ++i) {
     const shell_dep_entry_scalar_t *fact = &entry[i];
     DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_ENTRY_FACT_VALIDATION);
@@ -20299,7 +20336,7 @@ static SHELL_NONNULL(4) bool dep_entry_scalars_index(
       size_t n = dep_fact_exclusion_count(fact);
       for (size_t j = 0; j < n; ++j)
         exclusions[j] = dep_fact_exclusion(fact, j);
-      if (!dep_scalar_literals_valid(exclusions, n, charge))
+      if (!dep_scalar_literals_valid_cached(exclusions, n, charge, &spans))
         return false;
       break;
     }
@@ -20312,17 +20349,15 @@ static SHELL_NONNULL(4) bool dep_entry_scalars_index(
     default:
       return false;
     }
-    if (charge && (!shell_source_work_charge(fact->name_len) ||
-                   (!dep_fact_excludes(fact->kind) &&
-                    !shell_source_work_charge(fact->value_len))))
+    if (charge && !shell_source_work_charge(fact->name_len))
       return false;
     for (size_t j = 1; j < fact->name_len; ++j)
       if (!(shell_ascii_alnum((unsigned char)fact->name[j]) ||
             fact->name[j] == '_'))
         return false;
     if (!dep_loop_plain_scalar_name_allowed(fact->name, fact->name_len) ||
-        (fact->kind == SHELL_DEP_SCALAR_EXACT && fact->value &&
-         memchr(fact->value, '\0', fact->value_len)))
+        (fact->kind == SHELL_DEP_SCALAR_EXACT &&
+         !dep_entry_span_valid(&spans, fact->value, fact->value_len, charge)))
       return false;
     uint32_t match = 0;
     names->root = shell_avl_insert(names->links, names->root, (uint32_t)i + 1,
