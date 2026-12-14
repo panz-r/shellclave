@@ -19914,6 +19914,32 @@ static SHELL_NONNULL(2, 3) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
+/* Iteration snapshots are scalar spans rather than canonical argv records.
+ * Reserve the small framing overhead, but do not write it or classify the
+ * payload yet. A later reached command can frame this same storage without
+ * copying the already retained scalar bytes. */
+static SHELL_NONNULL(2, 3) shell_dep_error_t
+    dep_for_allocate_raw_word(size_t payload, shell_dep_word_value_t *word,
+                              char **bytes) {
+  size_t length;
+  if (payload > SIZE_MAX / 4 ||
+      shell_netstring_encoded_length(payload, &length) != SHELL_NETSTRING_OK ||
+      !shell_source_work_charge(payload))
+    return SHELL_DEP_ETRUNC;
+  char *storage = shell_source_scratch_take(length);
+  if (!storage)
+    return SHELL_DEP_EWORKSPACE;
+  *bytes = storage + length - payload - 1u;
+  *word = (shell_dep_word_value_t){.count = 1,
+                                   .length = length,
+                                   .first = *bytes,
+                                   .first_length = payload,
+                                   .resolved = true,
+                                   .dynamic = true,
+                                   .loop_frame_reserved = true};
+  return SHELL_DEP_OK;
+}
+
 static SHELL_NONNULL(1) bool dep_for_measure_display(
     shell_dep_word_value_t *word) {
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_ARGUMENT_PATH_CLASSIFICATION);
@@ -19928,6 +19954,29 @@ static SHELL_NONNULL(1) bool dep_for_measure_display(
   word->loop_path_known = true;
   word->loop_path = path && nul_free;
   return inert;
+}
+
+/* Only dep_for_allocate_raw_word creates reserved framing storage. The
+ * scalar payload is already immutable; only its prefix and terminator are
+ * written here, into space owned by this lowering operation. */
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    dep_for_frame_raw_word(const shell_dep_word_value_t *raw,
+                           shell_dep_word_value_t *word) {
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOOP_ARGV_FRAMING);
+  size_t overhead = raw->length - raw->first_length;
+  if (!shell_source_work_charge(overhead) ||
+      !shell_source_work_charge(raw->first_length))
+    return SHELL_DEP_ETRUNC;
+  char *record = (char *)raw->first - (overhead - 1u);
+  size_t framing;
+  (void)shell_netstring_write_prefix(record, raw->length, raw->first_length,
+                                     &framing);
+  record[raw->length - 1u] = ',';
+  *word = *raw;
+  word->netargv = record;
+  word->loop_frame_reserved = false;
+  word->loop_plain = dep_for_measure_display(word);
+  return SHELL_DEP_OK;
 }
 
 static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
@@ -22558,33 +22607,47 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     if (match) {
       cached = &cache->words[match - 1];
       if (match != candidate) {
-        *value = cached->value;
-        dep_loop_remember_argument(cache, word, default_ifs, plan.count,
-                                   plan.identities, plan.slots, *value);
-        return SHELL_DEP_OK;
+        if (!require_frame || cached->value->netargv) {
+          *value = cached->value;
+          dep_loop_remember_argument(cache, word, default_ifs, plan.count,
+                                     plan.identities, plan.slots, *value);
+          return SHELL_DEP_OK;
+        }
+      } else {
+        uintptr_t *stored = shell_source_scratch_take_array(
+            plan.count, sizeof(*stored), _Alignof(uintptr_t));
+        if (!stored)
+          return SHELL_DEP_EWORKSPACE;
+        memcpy(stored, plan.identities, plan.count * sizeof(*stored));
+        cached->key = lookup.key;
+        cached->key.bindings = stored;
+        cached->value = NULL;
+        cache->count++;
       }
-      uintptr_t *stored = shell_source_scratch_take_array(
-          plan.count, sizeof(*stored), _Alignof(uintptr_t));
-      if (!stored)
-        return SHELL_DEP_EWORKSPACE;
-      memcpy(stored, plan.identities, plan.count * sizeof(*stored));
-      cached->key = lookup.key;
-      cached->key.bindings = stored;
-      cache->count++;
     }
   }
   shell_dep_word_value_t *entry = shell_source_scratch_take_array(
       1, sizeof(*entry), _Alignof(shell_dep_word_value_t));
   if (!entry)
     return SHELL_DEP_EWORKSPACE;
-  char *bytes;
-  shell_dep_error_t error =
-      dep_for_allocate_word_record(plan.payload, entry, &bytes);
-  if (error != SHELL_DEP_OK)
-    return error;
-  dep_for_emit_composed_field(word, &plan, dep_for_copy_composed_field_bytes,
-                              &bytes);
-  entry->loop_plain = dep_for_measure_display(entry);
+  shell_dep_error_t error;
+  if (require_frame && cached && cached->value &&
+      cached->value->loop_frame_reserved) {
+    error = dep_for_frame_raw_word(cached->value, entry);
+    if (error != SHELL_DEP_OK)
+      return error;
+  } else {
+    char *bytes;
+    error = require_frame
+                ? dep_for_allocate_word_record(plan.payload, entry, &bytes)
+                : dep_for_allocate_raw_word(plan.payload, entry, &bytes);
+    if (error != SHELL_DEP_OK)
+      return error;
+    dep_for_emit_composed_field(word, &plan, dep_for_copy_composed_field_bytes,
+                                &bytes);
+    if (require_frame)
+      entry->loop_plain = dep_for_measure_display(entry);
+  }
   if (cached)
     cached->value = entry;
   *value = entry;
@@ -22711,20 +22774,27 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     if (match) {
       cached = &cache->words[match - 1];
       if (match != candidate) {
-        if (!quoted && !cached->value->loop_plain)
-          return SHELL_DEP_EPARSE;
-        *value = cached->value;
-        dep_loop_remember_argument(cache, word, default_ifs, 1, &identity,
-                                   &slot, *value);
-        return SHELL_DEP_OK;
+        if (!require_frame || cached->value->netargv) {
+          if (!quoted && !(cached->value->loop_path_known
+                               ? cached->value->loop_plain
+                               : dep_for_binding_is_inert(
+                                     variables->character_bounds, binding)))
+            return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                                 : SHELL_DEP_EPARSE;
+          *value = cached->value;
+          dep_loop_remember_argument(cache, word, default_ifs, 1, &identity,
+                                     &slot, *value);
+          return SHELL_DEP_OK;
+        }
+      } else {
+        cached->key = lookup.key;
+        cached->value = NULL;
+        cache->count++;
       }
-      cached->key = lookup.key;
-      cache->count++;
     }
   }
-  if (!quoted && !binding->word.loop_path_known &&
-      !dep_for_field_bytes_are_inert(binding->word.first,
-                                     binding->word.first_length))
+  if (!quoted &&
+      !dep_for_binding_is_inert(variables->character_bounds, binding))
     return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
   if (binding->word.first_length > SIZE_MAX - prefix - suffix)
     return SHELL_DEP_ETRUNC;
@@ -22733,20 +22803,33 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   if (!entry)
     return SHELL_DEP_EWORKSPACE;
   size_t payload = prefix + binding->word.first_length + suffix;
-  char *bytes;
-  shell_dep_error_t error =
-      dep_for_allocate_word_record(payload, entry, &bytes);
-  if (error != SHELL_DEP_OK)
-    return error;
-  if (prefix)
-    (void)dep_for_decode_double_quoted_literal(word->start, 1, parameter.start,
-                                               bytes);
-  memcpy(bytes + prefix, binding->word.first, binding->word.first_length);
-  if (suffix)
-    (void)dep_for_decode_double_quoted_literal(
-        word->start, parameter.after, end - 1,
-        bytes + prefix + binding->word.first_length);
-  entry->loop_plain = dep_for_measure_display(entry);
+  /* A cached composition, or a derived binding with no new affixes, may
+   * already own the complete payload with reserved framing space. */
+  const shell_dep_word_value_t *raw = cached && cached->value ? cached->value
+                                      : !prefix && !suffix    ? &binding->word
+                                                              : NULL;
+  shell_dep_error_t error;
+  if (require_frame && raw && raw->loop_frame_reserved) {
+    error = dep_for_frame_raw_word(raw, entry);
+    if (error != SHELL_DEP_OK)
+      return error;
+  } else {
+    char *bytes;
+    error = require_frame ? dep_for_allocate_word_record(payload, entry, &bytes)
+                          : dep_for_allocate_raw_word(payload, entry, &bytes);
+    if (error != SHELL_DEP_OK)
+      return error;
+    if (prefix)
+      (void)dep_for_decode_double_quoted_literal(word->start, 1,
+                                                 parameter.start, bytes);
+    memcpy(bytes + prefix, binding->word.first, binding->word.first_length);
+    if (suffix)
+      (void)dep_for_decode_double_quoted_literal(
+          word->start, parameter.after, end - 1,
+          bytes + prefix + binding->word.first_length);
+    if (require_frame)
+      entry->loop_plain = dep_for_measure_display(entry);
+  }
   if (cached)
     cached->value = entry;
   *value = entry;

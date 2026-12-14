@@ -59,6 +59,9 @@ typedef struct {
   /* A lowered single-field value is classified during display measurement. */
   bool loop_path_known : 1;
   bool loop_path : 1;
+  /* Owned scalar snapshot with reserved, not yet published argv framing.
+   * The payload is immutable; only the unused frame bytes may be written. */
+  bool loop_frame_reserved : 1;
   /* Private SAIR one-field abstract value. Zero for all concrete/resolver
    * values. If nonzero, resolved is false and byte spans are NULL/zero. */
   shell_dep_scalar_fact_kind_t abstract_kind;

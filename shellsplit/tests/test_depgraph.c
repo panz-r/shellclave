@@ -22154,7 +22154,7 @@ TEST(planning_and_publication_share_invariant_arguments) {
                &graph) == SHELL_DEP_OK);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
     ASSERT(shellsplit_test_metadata_work(
-               SHELLSPLIT_TEST_WORK_LOOP_ARGV_FRAMING) == 5);
+               SHELLSPLIT_TEST_WORK_LOOP_ARGV_FRAMING) == (j ? 5 : 4));
 #endif
     ASSERT(graph.node_count == (j ? 15 : 7));
     ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -23035,6 +23035,58 @@ TEST(recent_argument_cache_colliding_sites) {
          find_resolved_file_value(&graph, "p/ac") >= 0 &&
          find_resolved_file_value(&graph, "p/bb") >= 0 &&
          find_resolved_file_value(&graph, "p/bc") >= 0);
+  pass_count++;
+}
+
+TEST(materialized_iteration_snapshots_defer_framing) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[90000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {
+      .name = "KEEP", .name_len = 4, .value = value, .value_len = 70000};
+  const char *sources[] = {"for x in \"p$KEEP\"; do :; done",
+                           "for x in \"p${KEEP:1}q\"; do :; done"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < 2; ++j) {
+    fact.value_len = j ? sizeof(value) : 70000;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_LOOP_ARGV_FRAMING) == 0);
+#endif
+    ASSERT(graph.node_count == 4 && graph.scalar_assignment_count == 1 &&
+           shell_dep_graph_validate(&graph).valid);
+    const shell_dep_scalar_assignment_t *a = &graph.scalar_assignments[0];
+    ASSERT(a->value_len == fact.value_len + 1 && a->value[0] == 'p' &&
+           !memcmp(a->value + 1, value, fact.value_len - j));
+    if (j)
+      ASSERT(a->value[a->value_len - 1] == 'q');
+  }
+  /* Framing promotion must preserve the already retained payload and the
+   * FILE/ARG dependency when the snapshot is consumed by a command. */
+  fact.value = "a/file";
+  fact.value_len = 6;
+  const char consumed[] = "for x in \"p${KEEP:1}q\"; do cat \"$x\"; done";
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             consumed, sizeof(consumed) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_LOOP_ARGV_FRAMING) == 1);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_resolved_file_value(&graph, "p/fileq");
+  ASSERT(file >= 0 &&
+         graph.nodes[file].doc.value == graph.scalar_assignments[0].value);
   pass_count++;
 }
 
@@ -25366,6 +25418,7 @@ int main(int argc, char **argv) {
   RUN(repeated_exact_transform_work);
   RUN(validation_proof_cache_colliding_sites);
   RUN(recent_argument_cache_colliding_sites);
+  RUN(materialized_iteration_snapshots_defer_framing);
   RUN(inert_scalar_proof_across_lexical_sites);
   RUN(substring_reuses_complete_character_census);
   RUN(three_atom_wildcard_work);
