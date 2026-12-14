@@ -1407,10 +1407,16 @@ static SHELL_NONNULL(1, 2) void literal_walk_list(literal_walk_t *walk,
       if (parser->status != SHELL_HEREDOC_WORD_COMPLETE)
         break;
       literal_rope_t stage = walk->rope;
+      /* Bash 5.3's nullcmd_terminator also admits a background connector.
+       * A literal empty timed pipeline must use the same grammar here as in
+       * the ordinary tokenizer. */
       if (!stage.any && frame->prefix_time &&
           parser->position < parser->length &&
           (parser->input[parser->position] == ';' ||
-           parser->input[parser->position] == '\n'))
+           parser->input[parser->position] == '\n' ||
+           (parser->input[parser->position] == '&' &&
+            !shell_source_logical_next_is(parser->input, parser->length,
+                                          parser->position, '&', NULL))))
         stage.any = true;
       if (!stage.any) {
         bool pending = parser->position == parser->length;
