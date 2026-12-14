@@ -21259,6 +21259,23 @@ TEST(validation_rejects_missing_nested_containment) {
   pass_count++;
 }
 
+TEST(validation_accepts_nested_group_process_redirects) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {
+      "( { cat; } < <(cat) )",
+      "{ { cat; } < <(cat); }",
+      "( (cat) < <(cat) )",
+      "( { exec; } < <(cat) )",
+      "( { cat; } > >(cat) )",
+      "( { exec; } > >(cat) )",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(validation_preserves_ambient_source_work) {
   shell_dep_graph_t graph;
   ASSERT(parse("for x in /a; do cat $x; done", &graph) == SHELL_DEP_OK);
@@ -22326,6 +22343,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_entry_observation);
   RUN(validation_rejects_impossible_timed_test_route);
   RUN(validation_rejects_missing_nested_containment);
+  RUN(validation_accepts_nested_group_process_redirects);
   RUN(validation_preserves_ambient_source_work);
   RUN(file_identity_preserves_ambient_source_work);
   RUN(validation_rejects_nonadjacent_pipe_list_escape);
