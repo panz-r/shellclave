@@ -23501,6 +23501,32 @@ TEST(character_census_retains_field_admission) {
   pass_count++;
 }
 
+TEST(locale_full_trim_proof_reuse) {
+  static char bytes[200000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph("case \"${#OTHER}${KEEP##a*?*a}\" in *) :;; esac",
+                          bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 4 &&
+         (graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE));
+  parse_large_entry_graph("case \"${KEEP##a*?*a}${#OTHER}\" in *) :;; esac",
+                          bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 4 &&
+         (graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE));
+  parse_large_entry_graph(
+      "case \"${#OTHER}${KEEP%%a*?*a}\" in *) cat p/yes;; esac", bytes, 4096,
+      &graph);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  bytes[0] = 'z';
+  parse_large_entry_graph(
+      "case \"${KEEP##a*?*a}${#OTHER}\" in 1|2) cat p/no;; *) cat p/yes;; esac",
+      bytes, 4096, &graph);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
 TEST(ordered_positive_set_runs_work) {
   static char bytes[140000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27690,6 +27716,7 @@ int main(int argc, char **argv) {
   RUN(case_multiple_question_containment_work);
   RUN(adjacent_positive_set_runs_work);
   RUN(character_census_retains_field_admission);
+  RUN(locale_full_trim_proof_reuse);
   RUN(ordered_positive_set_runs_work);
   RUN(partial_ascii_anchor_proves_borrowed_span);
   RUN(shortest_longest_trim_share_nonmatch_proof);
