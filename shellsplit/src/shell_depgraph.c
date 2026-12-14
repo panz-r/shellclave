@@ -35650,7 +35650,7 @@ static bool dep_validate_lowered_command_target(const shell_dep_cmd_t *cmd) {
   if (cmd->token_count == 1)
     return true;
   dep_token_t level = {cmd->tokens[1], cmd->token_lens[1]};
-  return cmd->token_count == 2 &&
+  return cmd->token_count == 2 && level.start && level.len &&
          shell_source_word_loop_level_one(level.start, level.len);
 }
 
