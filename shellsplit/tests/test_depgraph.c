@@ -22098,6 +22098,163 @@ TEST(sair_validation_reclaims_operand_scratch) {
   pass_count++;
 }
 
+/* Each role is a separate admission contract: selection, matching and
+ * replacement do not share quoting or wildcard semantics. The projection
+ * must retain original source provenance and independently validate. */
+TEST(sair_constant_arithmetic_parameter_operands) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static const struct {
+    const char *expression, *input, *result;
+  } cases[] = {
+      {"${x:-$((2+3))}", NULL, "5"},
+      {"${x:-$((2+3))}", "", "5"},
+      {"${x-$((2+3))}", "", ""},
+      {"${x-$((2+3))}", NULL, "5"},
+      {"${x:-$((2+3))}", "56", "56"},
+      {"${x:+$((2+3))}", "56", "5"},
+      {"${x:+$((2+3))}", "", ""},
+      {"${x+$((2+3))}", "", "5"},
+      {"${x+$((2+3))}", NULL, ""},
+      {"${x:?$((2+3))}", "56", "56"},
+      {"${x?$((2+3))}", "", ""},
+      {"${x#$((2+3))}", "56", "6"},
+      {"${x%$((2+4))}", "56", "5"},
+      {"${x##$((2+3))*}", "56", ""},
+      {"${x%%*$((2+4))}", "56", ""},
+      {"${x#\"$((2+3))\"*}", "56", "6"},
+      {"${x/$((2+3))/q}", "56", "q6"},
+      {"${x//$((2+3))/q}", "55", "qq"},
+      {"${x/#$((2+3))/q}", "56", "q6"},
+      {"${x/%$((2+3))/q}", "65", "6q"},
+      {"${x/5/$((2+4))}", "56", "66"},
+      {"${x/5/q\"$((2+4))\"}", "56", "q66"},
+      {"${x:-$((2+3))$((4+5))}", NULL, "59"},
+      {"${x:-$((1<<60))}", NULL, "1152921504606846976"},
+      {"${x:-$((-9223372036854775807-1))}", NULL, "-9223372036854775808"},
+      {"${x:-$((1 ? 2 : 3))}", NULL, "2"},
+      {"${x:-$((1+$((2+3))))}", NULL, "6"},
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_dep_entry_scalar_t fact = {
+        .name = "x",
+        .name_len = 1,
+        .value = cases[i].input,
+        .value_len = cases[i].input ? strlen(cases[i].input) : 0};
+    char source[512];
+    snprintf(source, sizeof(source),
+             "case \"%s\" in '%s') cat p/yes;; *) cat p/no;; esac",
+             cases[i].expression, cases[i].result);
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               source, strlen(source), "/tmp", &limits, &fact, 1, &graph) ==
+           SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(find_file_doc(&graph, "p/yes") >= 0);
+    ASSERT(find_file_doc(&graph, "p/no") < 0);
+    bool composed = false;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+      const shell_sair_operation_t *op = &graph.sair_operations[j];
+      if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+        continue;
+      ASSERT(op->value_kind == SHELL_SAIR_VALUE_EXACT);
+      ASSERT(op->value_len == strlen(cases[i].result));
+      ASSERT(!op->value_len ||
+             !memcmp(op->value, cases[i].result, op->value_len));
+      composed = true;
+    }
+    ASSERT(composed);
+  }
+  pass_count++;
+}
+
+/* Omission means UNKNOWN, not absent. Test useful invariant outcomes and
+ * atomic rejection of unresolved decisions and nontotal expressions. */
+TEST(sair_constant_arithmetic_unknown_entry) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_graph_t graph;
+  const char *total[] = {
+      "if test -n \"${x:-$((2+3))}\"; then cat p/yes; else cat p/no; fi",
+      "case \"${x:-$((2+3))}\" in ?*) cat p/yes;; *) cat p/no;; esac"};
+  for (size_t i = 0; i < sizeof(total) / sizeof(*total); ++i) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               total[i], strlen(total[i]), "/tmp", &limits, NULL, 0, &graph) ==
+           SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(find_file_doc(&graph, "p/yes") >= 0);
+    ASSERT(find_file_doc(&graph, "p/no") < 0);
+    bool abstract = false;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+      if (graph.sair_operations[j].kind == SHELL_SAIR_VALUE_COMPOSITION)
+        abstract |=
+            graph.sair_operations[j].value_kind == SHELL_SAIR_VALUE_NONEMPTY;
+    ASSERT(abstract);
+  }
+  const char *unmodeled[] = {
+      "if test \"${x:-$((2+3))}\" = 5; then :; else false; fi",
+      "if test -z \"${x-$((2+3))}\"; then :; else false; fi",
+      "if test -n \"${x:+$((2+3))}\"; then :; else false; fi",
+      "case \"${x:?$((2+3))}\" in *) :;; esac",
+      "case \"${x:-$((y+1))}\" in *) :;; esac",
+      "case \"${x:-$((y++))}\" in *) :;; esac",
+      "case \"${x:-$((1/0))}\" in *) :;; esac",
+      "case \"${x:-$((9223372036854775807+1))}\" in *) :;; esac",
+      "case \"${x:-$(echo 5)}\" in *) :;; esac"};
+  for (size_t i = 0; i < sizeof(unmodeled) / sizeof(*unmodeled); ++i) {
+    shell_dep_error_t status = shell_dep_graph_parse_with_abstract_predicates(
+        unmodeled[i], strlen(unmodeled[i]), "/tmp", &limits, NULL, 0, &graph);
+    ASSERT(status == SHELL_DEP_EUNMODELED || status == SHELL_DEP_EPARSE);
+    ASSERT(!graph.node_count && !graph.sair_operation_count);
+  }
+  pass_count++;
+}
+
+/* The numeric fallback is an equality-discovery hint, not a branch proof.
+ * Validate the residual domain as well as the absent/empty/exact domains. */
+TEST(sair_constant_arithmetic_entry_partition) {
+  shell_dep_limits_t limits[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS];
+  shell_dep_entry_partition_t *cases =
+      calloc(SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS, sizeof(*cases));
+  ASSERT(cases != NULL);
+  size_t workspace_bytes, source_bytes;
+  ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
+  ASSERT(shell_source_workspace_size(4096, &source_bytes));
+  workspace_bytes += 2 * source_bytes;
+  size_t alignment = shell_dep_workspace_alignment();
+  workspace_bytes = (workspace_bytes + alignment - 1) / alignment * alignment;
+  for (size_t i = 0; i < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++i) {
+    limits[i] = SHELL_DEP_LIMITS_DEFAULT;
+    limits[i].workspace = aligned_alloc(alignment, workspace_bytes);
+    limits[i].workspace_size = workspace_bytes;
+    ASSERT(limits[i].workspace != NULL);
+  }
+  const char source[] = "if test \"${x:-$((2+3))}\" = 5; then cat p/yes; "
+                        "else cat p/no; fi";
+  size_t count = 0;
+  ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+             source, sizeof(source) - 1, "/tmp", limits, NULL, 0, "x", 1, cases,
+             &count) == SHELL_DEP_OK);
+  ASSERT(count == 4);
+  ASSERT(cases[0].facts[0].kind == SHELL_DEP_SCALAR_EXACT &&
+         !cases[0].facts[0].value);
+  ASSERT(cases[1].facts[0].kind == SHELL_DEP_SCALAR_EXACT &&
+         cases[1].facts[0].value && !cases[1].facts[0].value_len);
+  ASSERT(cases[2].facts[0].kind == SHELL_DEP_SCALAR_EXACT &&
+         cases[2].facts[0].value_len == 1 && cases[2].facts[0].value[0] == '5');
+  ASSERT(cases[3].facts[0].kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES &&
+         cases[3].facts[0].value_len == 1 && cases[3].facts[0].value[0] == '5');
+  for (size_t i = 0; i < count; ++i) {
+    ASSERT(shell_dep_graph_validate(&cases[i].graph).valid);
+    ASSERT(find_file_doc(&cases[i].graph, i == 3 ? "p/no" : "p/yes") >= 0);
+    ASSERT(find_file_doc(&cases[i].graph, i == 3 ? "p/yes" : "p/no") < 0);
+  }
+  for (size_t i = 0; i < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++i)
+    free(limits[i].workspace);
+  free(cases);
+  pass_count++;
+}
+
 TEST(case_selector_scalar_only_work) {
   size_t workspace_bytes;
   ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
@@ -28256,6 +28413,9 @@ int main(int argc, char **argv) {
   RUN(case_dispatch_decisive_patterns);
   RUN(sair_inert_utf8_is_not_ascii);
   RUN(sair_validation_reclaims_operand_scratch);
+  RUN(sair_constant_arithmetic_parameter_operands);
+  RUN(sair_constant_arithmetic_unknown_entry);
+  RUN(sair_constant_arithmetic_entry_partition);
   RUN(case_selector_scalar_only_work);
   RUN(case_selector_lexical_reuse);
   RUN(dynamic_iteration_snapshot_equality_work);
