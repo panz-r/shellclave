@@ -544,7 +544,9 @@ typedef enum {
 } shell_source_heredoc_word_status_t;
 
 /* Delimiter-only fragments are balanced and normalized lexically, never
- * evaluated as expansions. position points to a recognized opener. */
+ * evaluated as expansions. position points to a recognized opener. A shared
+ * resource failure never qualifies a COMPLETE result; inspect the operation's
+ * resource status to distinguish a stopped scan from incomplete syntax. */
 shell_source_heredoc_word_status_t
 shell_source_heredoc_fragment(const char *input, size_t length,
                               size_t *position) SHELL_NONNULL(1, 3);
@@ -569,6 +571,10 @@ static inline SHELL_NONNULL(1, 3) size_t
   char quote = '\0';
   while (*position < length) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted()) {
+      *position = length;
+      return length;
+    }
     size_t cursor = *position;
     char c = word[cursor];
     if (quote != '\'' &&
@@ -576,7 +582,14 @@ static inline SHELL_NONNULL(1, 3) size_t
       continue;
     if (quote != '\'' && (!quote || c == '$') &&
         shell_source_heredoc_fragment_open(word, length, cursor)) {
-      (void)shell_source_heredoc_fragment(word, length, position);
+      /* A failed fragment may leave the cursor at its opener (in particular
+       * when the first traversal frame could not be allocated). Retrying it
+       * here can loop forever under sustained allocation failure. */
+      if (shell_source_heredoc_fragment(word, length, position) !=
+          SHELL_HEREDOC_WORD_COMPLETE) {
+        *position = length;
+        return length;
+      }
       continue;
     }
     if (quote != '\'' && c == '`') {
@@ -1000,7 +1013,7 @@ shell_source_probe_heredoc_delimiter_prefix(
   }
   /* A shell word is required, but quote removal may legitimately produce an
    * empty delimiter: `<<''` and `<<""` terminate on a blank physical line. */
-  if (quote != '\0')
+  if (quote != '\0' || shell_source_resource_error() != SHELL_OK)
     return SHELL_HEREDOC_WORD_INCOMPLETE;
   if (cursor == start)
     return SHELL_HEREDOC_WORD_MISSING;
@@ -1248,7 +1261,8 @@ static inline SHELL_NONNULL(1, 2) bool shell_source_heredoc_needs_printer(
       break;
     }
   }
-  return true;
+  /* Recognizing a logical opener can itself consume the last work units. */
+  return !shell_source_work_exhausted();
 }
 
 /* The admitted delimiter needs no command-fragment printing. */
@@ -1317,6 +1331,12 @@ static inline SHELL_NONNULL(1, 4, 5, 6) bool shell_source_match_prepared_heredoc
   *prefix = false;
   while (position < length) {
     SHELL_SOURCE_LINE_SCAN(1);
+    if (shell_source_work_exhausted()) {
+      /* Do not claim a match or a partial delimiter from a stopped line.
+       * The end sentinel also terminates callers' forward line walks. */
+      *after = length;
+      return false;
+    }
     unsigned char byte = (unsigned char)input[position];
     if (byte == '\n')
       break;
@@ -1343,6 +1363,10 @@ static inline SHELL_NONNULL(1, 4, 5, 6) bool shell_source_match_prepared_heredoc
     else if (!mismatch)
       matched++;
     position++;
+  }
+  if (shell_source_work_exhausted()) {
+    *after = length;
+    return false;
   }
   *after = position < length ? position + 1 : position;
   *prefix = !mismatch && matched < delimiter->length && position == length;
@@ -1424,6 +1448,11 @@ static inline SHELL_NONNULL(1, 4) shell_source_heredoc_frame_t
       shell_source_heredoc_index_put(input, length, body_start, pending->word,
                                      pending->word_length, pending->strip_tabs,
                                      line, after - line);
+      break;
+    }
+    if (shell_source_work_exhausted()) {
+      /* Only earlier, fully inspected lines have been confirmed as body. */
+      frame.confirmed_end = line;
       break;
     }
     if (prefix) {

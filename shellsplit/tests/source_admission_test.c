@@ -2166,6 +2166,119 @@ static void source_heredoc_resource_boundaries(void) {
   }
 }
 
+/* An exhausted scan cannot qualify a complete delimiter, a closing line, or
+ * an inventory. Sweep cutoffs instead of depending on work-accounting costs. */
+static void source_heredoc_recognition_cutoffs(void) {
+  static const char *const words[] = {"$(echo x)", "$'x'", "$\\\n{a}"};
+  for (unsigned mode = 0; mode < 3; ++mode) {
+    const char *word = words[mode];
+    size_t length = strlen(word), pos = 0;
+    shell_source_pending_heredoc_t pending;
+    shell_source_operation_begin(word, length);
+    CHECK(shell_source_parse_heredoc_delimiter(word, length, &pos, &pending));
+    CHECK(pos == length);
+    shell_source_operation_end();
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, word, length);
+      shell_source_work_limit(budget);
+      pos = 0;
+      bool grouped = false, ok;
+      shell_source_pending_heredoc_t scanned;
+      if (mode == 0)
+        ok = shell_source_heredoc_fragment(word, length, &pos) ==
+             SHELL_HEREDOC_WORD_COMPLETE;
+      else if (mode == 1)
+        ok = shell_source_probe_heredoc_delimiter(
+                 word, length, &pos, &scanned) == SHELL_HEREDOC_WORD_COMPLETE;
+      else
+        ok = shell_source_heredoc_needs_printer(&pending, &grouped);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(ok == finished);
+      if (finished)
+        CHECK(mode == 2 ? grouped : pos == length);
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+
+  static const char document[] = "E\nbody\nE\n";
+  size_t length = sizeof document - 1;
+  shell_source_pending_heredoc_t pending;
+  size_t pos = 0;
+  shell_source_operation_begin(document, length);
+  CHECK(shell_source_parse_heredoc_delimiter(document, length, &pos, &pending));
+  CHECK(pos == 1);
+  shell_source_operation_end();
+  for (unsigned mode = 0; mode < 2; ++mode) {
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, document, length);
+      if (mode == 0) {
+        shell_source_heredoc_delimiter_t delimiter;
+        CHECK(shell_source_prepare_heredoc(&pending, &delimiter));
+        shell_source_work_limit(budget);
+        size_t after;
+        bool prefix;
+        bool ok = shell_source_match_prepared_heredoc(
+            document, length, 7, &delimiter, &after, &prefix, false);
+        finished = shell_source_resource_error() == SHELL_OK;
+        CHECK(ok == finished && !prefix && after == length);
+      } else {
+        shell_source_work_limit(budget);
+        shell_source_heredoc_frame_t frame =
+            shell_source_frame_heredoc(document, length, 2, &pending);
+        finished = shell_source_resource_error() == SHELL_OK;
+        CHECK(frame.complete == finished && !frame.delimiter_prefix);
+        CHECK(frame.confirmed_end == 2 || frame.confirmed_end == 7);
+        if (finished)
+          CHECK(frame.body_end == 7 && frame.after == length);
+      }
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+}
+
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+static void source_heredoc_ansi_allocation_progress(void) {
+  static const char word[] = "$(echo x)";
+  size_t length = sizeof word - 1, pos = 0;
+  shell_source_pending_heredoc_t pending;
+  shell_source_operation_begin(word, length);
+  CHECK(shell_source_parse_heredoc_delimiter(word, length, &pos, &pending));
+  CHECK(pos == length);
+  shell_source_operation_end();
+  /* Start a fresh operation without inline frames. Its first allocation
+   * must fail without retrying the same fragment, even if OOM persists. */
+  for (unsigned sustained = 0; sustained < 2; ++sustained) {
+    if (sustained)
+      shellsplit_test_alloc_fail_from(1);
+    else
+      shellsplit_test_alloc_fail_at(1);
+    shell_source_operation_begin(word, length);
+    CHECK(!shell_source_heredoc_word_has_unsupported_ansi_c(
+        pending.word, pending.word_length));
+    CHECK(shell_source_resource_error() == SHELL_ENOMEM);
+    CHECK(shellsplit_test_alloc_count() == 1);
+    shell_source_operation_end();
+    shellsplit_test_alloc_reset();
+  }
+  shell_source_operation_begin(word, length);
+  CHECK(!shell_source_heredoc_word_has_unsupported_ansi_c(pending.word,
+                                                          pending.word_length));
+  CHECK(shell_source_resource_error() == SHELL_OK);
+  shell_source_operation_end();
+}
+
+#endif
+
 static bool resource_projection_byte(unsigned char byte, bool quoted,
                                      void *context) {
   (void)byte;
@@ -9145,10 +9258,12 @@ static int run_source(int argc, char **argv) {
   source_prevalidated_resource_boundaries();
   source_conditional_resource_boundaries();
   source_heredoc_resource_boundaries();
+  source_heredoc_recognition_cutoffs();
   source_word_resource_boundaries();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
   source_tokenizer_resource_faults();
   source_lexical_resource_faults();
+  source_heredoc_ansi_allocation_progress();
 #endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   size_t case_work = case_matching_work(512, 64);
