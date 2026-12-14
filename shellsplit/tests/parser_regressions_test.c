@@ -3166,6 +3166,95 @@ static bool truncated_compound_background_projection(void) {
   return true;
 }
 
+/* A caller's output bound must not hide an empty final pipeline member
+ * from the metadata pass. It can also omit the document fragment through
+ * which the retained simple command reaches that member. */
+static bool truncated_empty_compound_pipeline_projection(void) {
+  static const struct {
+    const char *source;
+    bool background;
+  } cases[] = {
+      {"a <<<x | case x in esac &", true},
+      {"a <<<x |& case x in esac &", true},
+      {"a <<<x | case x in esac | case y in esac &", true},
+      {"a <<<x | { case x in esac; } &", true},
+      {"a <<<x | (case x in esac) &", true},
+      {"a <<<x | if case x in esac; then case y in esac; fi &", true},
+      {"a <<<x | case x in a) ;; esac &", true},
+      {"a <<<x | case x in esac >file &", true},
+      {"a <<<x | case x in esac & b", true},
+      {"a <<Q | case x in esac &\nbody\nQ\n", true},
+      {"! time -p a <<<x | case x in esac &", true},
+      {"a <<<x | case x in esac ; case y in esac &", false},
+      {"a <<<x | case x in esac\ncase y in esac &", false},
+      {"a <<<x; case x in esac &", false},
+      {"a <<<x | { case x in esac & }", false},
+      {"a <<<x | case x in esac | b &", false},
+      {"a <<<x | case x in esac", false},
+  };
+  for (size_t j = 0; j < sizeof(cases) / sizeof(*cases); ++j) {
+    const char *source = cases[j].source;
+    size_t length = strlen(source);
+    for (unsigned strict = 0; strict <= 1; ++strict) {
+      shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+      limits.strict_mode = strict;
+      shell_parse_result_t complete, prefix;
+      CHECK(shell_parse_fast(source, length, &limits, &complete) == SHELL_OK);
+      CHECK(complete.count >= 2);
+      CHECK(((complete.cmds[0].features & SHELL_FEAT_BACKGROUND) != 0) ==
+            cases[j].background);
+      for (uint32_t cap = 0; cap < complete.count; ++cap) {
+        limits.max_subcommands = cap;
+        CHECK(shell_parse_fast(source, length, &limits, &prefix) ==
+              SHELL_ETRUNC);
+        CHECK(prefix.count == cap &&
+              prefix.group_count <= complete.group_count &&
+              prefix.case_clause_count <= complete.case_clause_count);
+        for (uint32_t k = 0; k < cap; ++k) {
+          const shell_range_t *a = &complete.cmds[k], *b = &prefix.cmds[k];
+          CHECK(a->start == b->start && a->len == b->len &&
+                a->type == b->type && a->kind == b->kind &&
+                a->features == b->features && a->modifiers == b->modifiers &&
+                a->pipeline_negation_count == b->pipeline_negation_count &&
+                a->pipeline_time_mode == b->pipeline_time_mode &&
+                a->pipeline_time_direct == b->pipeline_time_direct &&
+                a->pipe_input_mode == b->pipe_input_mode &&
+                a->group_depth == b->group_depth &&
+                a->group_kinds == b->group_kinds && a->role == b->role &&
+                a->arm == b->arm);
+        }
+        /* At most one range was retained before the first omitted document.
+         * Later compounds are private normalization input, not output. */
+        if (cap <= 1)
+          CHECK(prefix.group_count == 0 && prefix.case_clause_count == 0);
+      }
+    }
+  }
+  return true;
+}
+
+/* A later incomplete diagnostic construct must not silently change the
+ * pre-existing bounded-prefix status, even though normalization can now
+ * inspect additional ranges for complete input. Strict syntax still wins. */
+static bool truncated_diagnostic_projection_precedence(void) {
+  static const char *const sources[] = {
+      "a; b; $(", "a; b; if", "a; done", "a <<<x ${", "a <<<x | (",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_parse_result_t result;
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.max_subcommands = 1;
+    CHECK(shell_parse_fast(sources[i], strlen(sources[i]), &limits, &result) ==
+          SHELL_ETRUNC);
+    CHECK(result.count == 1 && result.status == SHELL_STATUS_TRUNCATED);
+    limits.strict_mode = true;
+    CHECK(shell_parse_fast(sources[i], strlen(sources[i]), &limits, &result) ==
+          SHELL_EPARSE);
+    CHECK(!result.count && result.status == SHELL_STATUS_ERROR);
+  }
+  return true;
+}
+
 static bool truncated_complete_groups_only(void) {
   static const char *const sources[] = {"echo a; { :; :; }", "{ { :; }; :; }",
                                         "{ :; }; { :; :; }"};
@@ -17846,6 +17935,10 @@ int main(void) {
        truncated_stage_resumed_background},
       {"truncated compound background projection",
        truncated_compound_background_projection},
+      {"truncated empty compound pipeline projection",
+       truncated_empty_compound_pipeline_projection},
+      {"truncated diagnostic projection precedence",
+       truncated_diagnostic_projection_precedence},
       {"truncated complete groups only", truncated_complete_groups_only},
       {"truncated complete case clauses only",
        truncated_complete_case_clauses_only},

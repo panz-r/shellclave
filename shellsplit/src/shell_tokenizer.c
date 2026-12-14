@@ -2034,17 +2034,67 @@ static uint32_t range_end_before_comment(uint32_t start, uint32_t end,
  * all following descriptors, even when some descendants have closed. Keep
  * only the complete prefix, including its case clauses. Ranges remain useful
  * diagnostic records without requiring a complete enclosing group. */
-static void discard_open_group_suffix(shell_parse_result_t *result) {
-  for (uint32_t g = 0; g < result->group_count; ++g) {
-    if (result->groups[g].end != 0)
+static void complete_group_prefix(const shell_parse_result_t *result,
+                                  uint32_t *groups, uint16_t *clauses) {
+  *groups = result->group_count;
+  *clauses = result->case_clause_count;
+  for (uint32_t g = 0; g < *groups; ++g) {
+    if (result->groups[g].end)
       continue;
+    *groups = g;
     uint32_t start = result->groups[g].start;
-    result->group_count = g;
-    while (result->case_clause_count &&
-           result->case_clauses[result->case_clause_count - 1].start >= start)
-      result->case_clause_count--;
+    while (*clauses && result->case_clauses[*clauses - 1].start >= start)
+      --*clauses;
     break;
   }
+}
+
+static void discard_open_group_suffix(shell_parse_result_t *result) {
+  complete_group_prefix(result, &result->group_count,
+                        &result->case_clause_count);
+}
+
+/* max_subcommands bounds returned ranges, not the fixed private collection
+ * needed to establish their metadata. Remember the completed descriptor
+ * prefix at the first omitted emission, then finish the bounded walk. */
+typedef struct {
+  uint32_t limit, groups;
+  uint16_t clauses;
+  bool reached;
+} fast_output_prefix_t;
+
+static void fast_output_prefix_note(fast_output_prefix_t *prefix,
+                                    const shell_parse_result_t *result) {
+  prefix->reached = true;
+  complete_group_prefix(result, &prefix->groups, &prefix->clauses);
+}
+
+static shell_error_t
+fast_output_prefix_project(const fast_output_prefix_t *prefix,
+                           shell_parse_result_t *result, shell_error_t error) {
+  if (!prefix->reached)
+    return error;
+  if (result->count > prefix->limit) {
+    memset(result->cmds + prefix->limit, 0,
+           (result->count - prefix->limit) * sizeof(*result->cmds));
+    result->count = prefix->limit;
+  }
+  if (result->group_count > prefix->groups) {
+    memset(result->groups + prefix->groups, 0,
+           (result->group_count - prefix->groups) * sizeof(*result->groups));
+    result->group_count = prefix->groups;
+  }
+  if (result->case_clause_count > prefix->clauses) {
+    memset(result->case_clauses + prefix->clauses, 0,
+           (result->case_clause_count - prefix->clauses) *
+               sizeof(*result->case_clauses));
+    result->case_clause_count = prefix->clauses;
+  }
+  if (error == SHELL_OK) {
+    result->status = SHELL_STATUS_TRUNCATED;
+    return SHELL_ETRUNC;
+  }
+  return error;
 }
 
 /**
@@ -2065,10 +2115,12 @@ static SHELL_NONNULL(1) void document_range_modifiers(
   }
 }
 
-static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
-                                           const shell_limits_t *limits,
-                                           shell_parse_result_t *result,
-                                           bool prevalidated) {
+static shell_error_t shell_parse_fast_collect(const char *cmd, size_t cmd_len,
+                                              const shell_limits_t *limits,
+                                              shell_parse_result_t *result,
+                                              bool prevalidated,
+                                              uint32_t max_cmds,
+                                              fast_output_prefix_t *prefix) {
   // Initialize result, so every return leaves it readable.
   memset(result, 0, sizeof(shell_parse_result_t));
 
@@ -2111,11 +2163,6 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
       !prevalidated && shell_tokenizer_has_unsupported_control(cmd, cmd_len);
   bool collect_case = prevalidated || limits->strict_mode;
   bool case_structure_checked = collect_case;
-
-  uint32_t max_cmds = limits->max_subcommands;
-  if (max_cmds > SHELL_MAX_SUBCOMMANDS) {
-    max_cmds = SHELL_MAX_SUBCOMMANDS;
-  }
 
   shell_heredoc_body_span_t heredoc_bodies[SHELL_MAX_SUBCOMMANDS];
   uint32_t heredoc_body_count = 0;
@@ -2178,6 +2225,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
  */
 #define INIT_RANGE(s, e, type_val, feature_val)                                \
   do {                                                                         \
+    if (prefix && !prefix->reached && subcmd_idx == prefix->limit)             \
+      fast_output_prefix_note(prefix, result);                                 \
     shell_range_t *_range = &result->cmds[subcmd_idx];                         \
     *_range = (shell_range_t){.start = (s),                                    \
                               .len = (e) - (s),                                \
@@ -3906,6 +3955,32 @@ truncated:
 #undef RECORD_SUBCMD
 #undef FLUSH_PENDING_RANGE
 #undef DETECT_RANGE_FEATURES
+
+static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
+                                           const shell_limits_t *limits,
+                                           shell_parse_result_t *result,
+                                           bool prevalidated) {
+  fast_output_prefix_t prefix = {.limit = limits ? limits->max_subcommands
+                                                 : SHELL_MAX_SUBCOMMANDS};
+  /* With no returned ranges, there is no range metadata to normalize from
+   * omitted stages. Preserve the existing early cutoff for this case. */
+  if (!prefix.limit)
+    return shell_parse_fast_collect(cmd, cmd_len, limits, result, prevalidated,
+                                    0, NULL);
+  shell_error_t error =
+      shell_parse_fast_collect(cmd, cmd_len, limits, result, prevalidated,
+                               SHELL_MAX_SUBCOMMANDS, &prefix);
+  /* Diagnostic collection historically stops at its requested range bound,
+   * even when a later incomplete construct cannot be retained. Do not change
+   * that error precedence merely because we attempted to enrich the prefix.
+   * Shared resource refusal is sticky and must never trigger another scan. */
+  if (prefix.reached && error == SHELL_EPARSE && !prevalidated &&
+      (!limits || !limits->strict_mode) &&
+      shell_source_resource_error() == SHELL_OK)
+    return shell_parse_fast_collect(cmd, cmd_len, limits, result, false,
+                                    prefix.limit, NULL);
+  return fast_output_prefix_project(&prefix, result, error);
+}
 
 /* Neither validated grammar nor collected ranges qualify a resource-limited
  * metadata pass. Preserve the ordinary bounded range result only when no

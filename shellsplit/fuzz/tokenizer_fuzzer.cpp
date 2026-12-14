@@ -772,6 +772,36 @@ static int test_fast_parser(const char *input, size_t length) {
     if (i < 2) {
       baseline[mode] = result;
       baseline_status[mode] = err;
+    } else if (err == SHELL_ETRUNC && baseline_status[mode] == SHELL_OK &&
+               !(result.status & SHELL_STATUS_WORK_LIMIT) &&
+               result.count == limits[i].max_subcommands) {
+      // Capacity truncation may omit descriptors, but must not change the
+      // meaningful fields of any retained record from a complete parse.
+      const shell_parse_result_t &complete = baseline[mode];
+      if (result.count > complete.count ||
+          result.group_count > complete.group_count ||
+          result.case_clause_count > complete.case_clause_count)
+        return 1;
+      for (uint32_t j = 0; j < result.count; ++j) {
+        const char *field = shellsplit_test_range_difference(complete.cmds + j,
+                                                             result.cmds + j);
+        if (field) {
+          fprintf(stderr,
+                  "fast parser prefix changed range %u %s (strict=%zu)\n", j,
+                  field, mode);
+          return 1;
+        }
+      }
+      for (uint32_t j = 0; j < result.group_count; ++j) {
+        if (shellsplit_test_group_difference(complete.groups + j,
+                                             result.groups + j))
+          return 1;
+      }
+      for (uint16_t j = 0; j < result.case_clause_count; ++j) {
+        if (shellsplit_test_case_clause_difference(complete.case_clauses + j,
+                                                   result.case_clauses + j))
+          return 1;
+      }
     } else if (err == SHELL_OK && baseline_status[mode] == SHELL_OK) {
       // Capacity must not change any meaningful metadata when both parses
       // complete. Do not compare unfinished group descriptors on truncation.
