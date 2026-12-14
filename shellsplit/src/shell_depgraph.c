@@ -20531,6 +20531,7 @@ typedef struct {
     const char *value;
     size_t length;
     bool inert;
+    shell_scalar_character_bounds_t bounds;
   } inert[DEP_SCALAR_BOUNDS_CACHE_SIZE];
   size_t inert_next;
 } dep_scalar_bounds_cache_t;
@@ -20557,6 +20558,12 @@ static SHELL_NONNULL(2) bool dep_for_binding_is_inert(
     cache->inert[j].value = word->first;
     cache->inert[j].length = word->first_length;
     cache->inert[j].inert = inert;
+    if (inert)
+      cache->inert[j].bounds =
+          (shell_scalar_character_bounds_t){.lower = word->first_length,
+                                            .prefix = word->first_length,
+                                            .suffix = word->first_length,
+                                            .utf8_valid = true};
     cache->inert_next = (j + 1u) % DEP_SCALAR_BOUNDS_CACHE_SIZE;
   }
   return inert;
@@ -20573,6 +20580,11 @@ static SHELL_NONNULL(2) const shell_scalar_character_bounds_t
       const dep_scalar_bounds_entry_t *entry = &cache->entries[i];
       if (entry->value == value && entry->length == length)
         return &entry->bounds;
+      /* Every inert byte is ASCII. The complete successful field-admission
+       * scan therefore already established this character census. */
+      if (cache->inert[i].inert && cache->inert[i].value == value &&
+          cache->inert[i].length == length)
+        return &cache->inert[i].bounds;
     }
   return NULL;
 }
