@@ -6580,8 +6580,8 @@ bool literal_transform_preimages() {
       guard(R"SAIR(test "${X#[ab][cd]}" = z)SAIR"),
       guard(R"SAIR(test "${X#[abcde]}" = '')SAIR"),
       guard(R"SAIR(test "${X#[!a]}" = z)SAIR"),
-      guard(R"SAIR(test "${X#[ab]*}" = z)SAIR"),
-      guard(R"SAIR(test "${X#a*}" = b)SAIR"),
+      guard(R"SAIR(test "${X#*[ab]}" = z)SAIR"),
+      guard(R"SAIR(test "${X#*a}" = b)SAIR"),
       R"SAIR(if test "${X/a/b}" = b; then cat p/yes; else cat p/no; fi)SAIR",
   };
   for (const auto &script : rejected) {

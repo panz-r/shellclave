@@ -21845,23 +21845,40 @@ dep_partial_trim_inverse(const dep_loop_parameter_t *p) {
   shell_test_literal_inverse_t inverse = {0};
   if ((p->op != '#' && p->op != '%') || !p->operand_length)
     return inverse;
-  if (dep_for_bytes_are_inert_unquoted(p->operand, p->operand_length))
+  const char *pattern = p->operand;
+  size_t length = p->operand_length;
+  /* A shortest anchored trim never needs to consume anything with stars
+   * on its free end. In the admitted grammar stars cannot be set members.
+   * For a literal/positive-set remainder this gives an exact fixed-width
+   * inverse; longest trims must NOT discard these stars. */
+  if (!p->longest) {
+    if (p->op == '#') {
+      while (length && pattern[length - 1] == '*')
+        --length;
+    } else {
+      while (length && *pattern == '*') {
+        ++pattern;
+        --length;
+      }
+    }
+  }
+  if (!length || !shell_source_work_charge(p->operand_length))
+    return inverse;
+  if (dep_for_bytes_are_inert_unquoted(pattern, length))
     inverse.mode =
         p->op == '#' ? SHELL_TEST_INVERSE_PREFIX : SHELL_TEST_INVERSE_SUFFIX;
-  else if (p->operand_length <= SHELL_SCALAR_PATTERN_BYTES &&
-           memchr(p->operand, '[', p->operand_length))
+  else if (length <= SHELL_SCALAR_PATTERN_BYTES && memchr(pattern, '[', length))
     inverse.mode = p->op == '#' ? SHELL_TEST_INVERSE_SET_PREFIX
                                 : SHELL_TEST_INVERSE_SET_SUFFIX;
   if (inverse.mode)
-    inverse.pattern =
-        (shell_dep_scalar_literal_t){p->operand, (uint32_t)p->operand_length};
+    inverse.pattern = (shell_dep_scalar_literal_t){pattern, (uint32_t)length};
   return inverse;
 }
 
-/* A fixed-width trim or deleting replacement can erase a nonempty scalar
- * only if its entire input matches the removed literal or finite set, or
- * is a positive repetition of the removed literal (global deletion).
- * These are necessary languages for zero output, independent of input bytes. */
+/* Necessary input languages for a nonempty scalar to produce empty output.
+ * A symbolic trim must match the entire input; for finite candidates we
+ * can additionally check actual shortest/longest selection. A bounded
+ * nonzero-width slice can only be empty at an out-of-range start. */
 typedef struct {
   shell_dep_scalar_literal_t literal;
   bool repeated;
@@ -22015,11 +22032,10 @@ static bool dep_partial_trim_excluded(const dep_loop_parameter_t *p,
                                       const shell_dep_entry_scalar_t *fact) {
   if (!fact)
     return false;
-  if (dep_for_bytes_are_inert_unquoted(p->operand, p->operand_length))
-    return dep_partial_literal_excluded(
-        (shell_dep_scalar_literal_t){p->operand, (uint32_t)p->operand_length},
-        fact);
   shell_test_literal_inverse_t inverse = dep_partial_trim_inverse(p);
+  if (inverse.mode == SHELL_TEST_INVERSE_PREFIX ||
+      inverse.mode == SHELL_TEST_INVERSE_SUFFIX)
+    return dep_partial_literal_excluded(inverse.pattern, fact);
   shell_test_preimages_t inputs;
   if (!inverse.mode ||
       !shell_test_literal_preimages(&inverse, "", 0, &inputs) || !inputs.count)

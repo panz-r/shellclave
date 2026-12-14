@@ -1805,9 +1805,9 @@ replacements retain identity even when their result's
  * established grammar rather than redispatching unknown data as operators.
  * These proofs do not materialize unknown bytes or assume presence when
  * the fact is missing. Finite selectors compare all feasible pairs, correlating
- * choices
- * for the same scalar. A default fallback is included in exclusion proofs.
- * For a single literal or small fixed-width positive bracket-set trim,
+ * choices for the same scalar. A default fallback is included in exclusion
+ * proofs. For a single literal or small fixed-width positive bracket-set trim
+ * (including shortest trims with free-end stars removed),
  * first or anchored literal replacement (including deletion), or a
  * nondeleting global literal replacement, bounded output
  * preimages (including non-ASCII bytes) can be excluded using the input
@@ -2031,7 +2031,8 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * recursive pure test templates. Unary string predicates, comparisons with
  * an empty string, and empty literal case patterns can discover the full-match
  * literal of a literal trim or single-match deleting replacement as a hint,
- * or every member of a small fixed-width positive bracket-set trim.
+ * or every member of a small fixed-width positive bracket-set trim,
+ * including the fixed-width core of a shortest trim with free-end stars.
  * A bounded equality or finite literal case pattern can additionally
  * discover the preimages of an admitted literal or finite positive-set trim,
  * single-match literal replacement (including anchored and deleting forms),
