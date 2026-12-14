@@ -23136,6 +23136,56 @@ TEST(utf8_slice_boundary_work) {
   pass_count++;
 }
 
+TEST(raw_iteration_borrows_contiguous_slice) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[100000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "for x in \"${KEEP:1}\"; do :; done";
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_LOOP_ARGV_FRAMING) == 0);
+#endif
+  ASSERT(graph.scalar_assignment_count == 1 &&
+         shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignments[0].value == value + 1 &&
+         graph.scalar_assignments[0].value_len == sizeof(value) - 1);
+  /* Reached commands must still frame a borrowed value, and decimals must
+   * never borrow a stack-local plan. */
+  fact.value = "p/abc";
+  fact.value_len = 5;
+  const char consumed[] = "for x in \"${KEEP:0:3}\"; do cat \"$x\"; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             consumed, sizeof(consumed) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "\"$x\"");
+  ASSERT(file >= 0 &&
+         graph.nodes[file].doc.flags == SHELL_DEP_DOC_FLAG_RESOLVED_PATH &&
+         graph.nodes[file].doc.value_len == 3 &&
+         !memcmp(graph.nodes[file].doc.value, "p/a", 3));
+  const char decimal[] = "for x in \"${#KEEP}\"; do :; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             decimal, sizeof(decimal) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         graph.scalar_assignment_count == 1 &&
+         graph.scalar_assignments[0].value_len == 1 &&
+         graph.scalar_assignments[0].value[0] == '5');
+  pass_count++;
+}
+
 TEST(repeated_replacement_search_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25142,6 +25192,7 @@ int main(int argc, char **argv) {
   RUN(case_character_bounds_across_owners);
   RUN(character_bounds_aligned_cache_collision);
   RUN(utf8_slice_boundary_work);
+  RUN(raw_iteration_borrows_contiguous_slice);
   RUN(repeated_replacement_search_work);
   RUN(entry_shared_scalar_span_work);
   RUN(shortest_wildcard_ascii_anchor_work);
