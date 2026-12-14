@@ -210,8 +210,8 @@ static inline SHELL_NONNULL(1) bool shell_scalar_literal_selection_operand(
 }
 
 /* A physical continuation is removed before operand grammar is applied.
- * This small projection only admits backslash-newline, not arbitrary
- * escape processing. Unchanged operands keep their original source span.
+ * Other escape pairs are kept intact for the role-specific literal decoder.
+ * Unchanged operands keep their original source span.
  * The caller supplies storage for changed operands and retains it as long
  * as the decoded bytes are needed. */
 #define SHELL_SCALAR_OPERAND_BYTES 256u
@@ -228,10 +228,24 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
   char quote = 0;
   for (size_t i = 0; i < length;) {
     if (text[i] == '\\') {
-      if (quote == '\'' || i + 1 == length || text[i + 1] != '\n')
-        return false;
-      i += 2;
-      continue;
+      if (quote == '\'') {
+        /* Single quotes protect physical newlines; this projection does
+         * not admit their continued spelling. */
+        if (i + 1 < length && text[i + 1] == '\n')
+          return false;
+      } else {
+        if (i + 1 == length)
+          return false;
+        if (text[i + 1] == '\n') {
+          i += 2;
+          continue;
+        }
+        if (used > SHELL_SCALAR_OPERAND_BYTES - 2)
+          return false;
+        storage[used++] = text[i++];
+        storage[used++] = text[i++];
+        continue;
+      }
     }
     if (used == SHELL_SCALAR_OPERAND_BYTES)
       return false;
@@ -242,8 +256,10 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
       quote = c;
     storage[used++] = c;
   }
-  *bytes = storage;
-  *size = used;
+  if (used != length) {
+    *bytes = storage;
+    *size = used;
+  }
   return true;
 }
 
@@ -382,7 +398,8 @@ static inline bool shell_scalar_pattern_literal_byte(unsigned char c) {
  *
  * A protected matching pattern is admitted only if EVERY atom is literal:
  * unprotected wildcard introducers cannot be flattened into literal data.
- * Likewise an unprotected replacement ampersand is never flattened. */
+ * Likewise an unprotected replacement ampersand is never flattened. A
+ * supported escape pair is one protected byte, not an ordinary literal run. */
 typedef enum {
   SHELL_SCALAR_DATA_SELECTION,
   SHELL_SCALAR_DATA_PATTERN,
@@ -406,6 +423,26 @@ static inline SHELL_NONNULL(1) bool shell_scalar_operand_unprotected(
          shell_scalar_interior_tilde(text, i);
 }
 
+/* Parameter-selection words can inherit an outer double quote: only
+ * escapes with the same interpretation in either context are admitted.
+ * Matching patterns have their own quote domain. Replacement data must
+ * also be invariant under patsub_replacement. In particular do not admit
+ * an escaped backslash followed by an unprotected ampersand. */
+static inline bool shell_scalar_operand_escape(unsigned char c, char quote,
+                                               shell_scalar_data_kind_t kind) {
+  if (c == '$' || c == '`' || c == '"' || c == '\\')
+    return true;
+  if (quote)
+    return false;
+  if (c == '}')
+    return true;
+  if (kind == SHELL_SCALAR_DATA_SELECTION)
+    return false;
+  if (kind == SHELL_SCALAR_DATA_PATTERN)
+    return c && strchr("*?[]/#%'~& ()", c);
+  return c && strchr("&*?[]/'~ ()", c);
+}
+
 static inline SHELL_NONNULL(1, 2, 4) bool shell_scalar_mixed_data(
     const char **text, size_t *length, shell_scalar_data_kind_t kind,
     char storage[SHELL_SCALAR_OPERAND_BYTES]) {
@@ -417,20 +454,31 @@ static inline SHELL_NONNULL(1, 2, 4) bool shell_scalar_mixed_data(
     return true;
   if (!shell_source_work_charge(n))
     return false;
-  if (!memchr(raw, '"', n) &&
+  if (!memchr(raw, '"', n) && !memchr(raw, '\\', n) &&
       (kind == SHELL_SCALAR_DATA_SELECTION || !memchr(raw, '\'', n)))
     return false;
   char quote = 0;
   bool protected_fragment = false;
-  size_t used = 0;
+  size_t used = 0, quote_start = 0;
   for (size_t i = 0; i < n; ++i) {
     unsigned char c = (unsigned char)raw[i];
+    if (c == '\\' && quote != '\'') {
+      if (i + 1 == n ||
+          !shell_scalar_operand_escape((unsigned char)raw[i + 1], quote, kind))
+        return false;
+      c = (unsigned char)raw[++i];
+      protected_fragment = true;
+      if (used == SHELL_SCALAR_OPERAND_BYTES)
+        return false;
+      storage[used++] = (char)c;
+      continue;
+    }
     if (quote && quote == c) {
       /* Bash can preserve a quoted-null marker inside an otherwise
        * unquoted case selector (${x:+""a}). Complete quoted-empty
        * operands use the fast path; mixed empty selection fragments
        * need a surrounding-context proof that we do not have here. */
-      if (kind == SHELL_SCALAR_DATA_SELECTION && i && raw[i - 1] == quote)
+      if (kind == SHELL_SCALAR_DATA_SELECTION && used == quote_start)
         return false;
       quote = 0;
       continue;
@@ -438,13 +486,16 @@ static inline SHELL_NONNULL(1, 2, 4) bool shell_scalar_mixed_data(
     if (!quote &&
         (c == '"' || (kind != SHELL_SCALAR_DATA_SELECTION && c == '\''))) {
       quote = (char)c;
+      quote_start = used;
       protected_fragment = true;
       continue;
     }
     if (quote) {
-      /* Do not admit nested expansion or escapes even in single quotes.
-       * Quoted data is restricted to the existing protected alphabet. */
+      /* Single-quoted matching/replacement operands protect dollar bytes
+       * and backslashes. Backticks remain excluded (POSIX quote behavior).
+       * Double quotes still exclude every unescaped expansion introducer. */
       if (!(shell_ascii_alnum(c) || c >= 0x80 ||
+            (quote == '\'' && (c == '$' || c == '\\')) ||
             (c && strchr("_-./:+,%@^=!*?[]#;&|<>() \t\n\r\v\f~'\"", c))))
         return false;
     } else if (!shell_scalar_operand_unprotected(raw, i, kind)) {
@@ -533,12 +584,13 @@ typedef struct {
 } shell_scalar_replacement_t;
 
 /* A literal pattern of at most 64 bytes and an optional literal replacement.
- * The first unprotected separator ends the pattern. Quoted fragments
- * protect wildcard and slash bytes in patterns and ampersands in replacement
- * text. Reject nested expansions and other quote or escape processing.
- * An empty unanchored pattern is an identity. An empty anchored pattern
- * inserts at that edge. Callers check field cardinality on emitted bytes.
- * Output spans borrow text or the corresponding caller-owned buffer. */
+ * The first unprotected separator ends the pattern. Quoted fragments and
+ * supported escape pairs protect wildcard and slash bytes in patterns and
+ * ampersands in replacement text. Reject nested expansions and
+ * context-dependent escapes. An empty unanchored pattern is an identity. An
+ * empty anchored pattern inserts at that edge. Callers check field cardinality
+ * on emitted bytes. Output spans borrow text or the corresponding caller-owned
+ * buffer. */
 static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_literal_replacement(
     const char *text, size_t length, shell_scalar_replacement_t *out,
     char pattern_storage[SHELL_SCALAR_OPERAND_BYTES],
@@ -584,7 +636,12 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_literal_replacement(
     if (!shell_source_work_charge(1))
       return false;
     char c = text[at];
-    if (quote && quote == c)
+    if (c == '\\' && quote != '\'') {
+      if (at + 1 == length)
+        return false;
+      protected_pattern = true;
+      ++at;
+    } else if (quote && quote == c)
       quote = 0;
     else if (!quote && (c == '"' || c == '\'')) {
       quote = c;
@@ -612,10 +669,11 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_literal_replacement(
     ++at;
   out->replacement = text + at;
   out->replacement_length = length - at;
-  /* Explicitly quoted ampersands are literal independently of the
-   * patsub_replacement option. Unquoted ampersands remain unsupported. */
+  /* Explicitly protected ampersands are literal independently of the
+   * patsub_replacement option. Unprotected ampersands remain unsupported. */
   if (memchr(out->replacement, '"', out->replacement_length) ||
-      memchr(out->replacement, '\'', out->replacement_length))
+      memchr(out->replacement, '\'', out->replacement_length) ||
+      memchr(out->replacement, '\\', out->replacement_length))
     return shell_scalar_mixed_data(&out->replacement, &out->replacement_length,
                                    SHELL_SCALAR_DATA_REPLACEMENT,
                                    replacement_storage);
