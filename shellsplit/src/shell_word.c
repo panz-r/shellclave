@@ -62,9 +62,10 @@ typedef struct {
 static bool visit_application_byte(unsigned char byte, size_t offset,
                                    void *context) {
   public_word_visitor_t *visit = context;
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   bool next = visit->visitor(byte, offset, visit->context);
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
   return next;
 }
 

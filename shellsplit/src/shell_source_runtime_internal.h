@@ -62,6 +62,7 @@ typedef struct shell_source_array_boundary {
   struct shell_source_array_boundary *parent;
 } shell_source_array_boundary_t;
 #define SHELL_SOURCE_INLINE_ARRAYS 8u
+#define SHELL_SOURCE_INLINE_SCRATCH 256u
 /* Temporary value storage per source byte, including one bounded ambiguous
  * test grammar chart in addition to retained decoded arguments and nodes. */
 enum { SHELL_SOURCE_VALUE_SCRATCH_FACTOR = 192 };
@@ -104,7 +105,7 @@ typedef struct {
   unsigned depth, generation;
   bool bytes_prechecked, owns_default_index;
   shell_source_index_t *index;
-  unsigned char scratch[256];
+  struct shell_source_local_storage *local;
   void *workspace;
   uintptr_t workspace_begin, workspace_end;
   size_t workspace_size, scratch_used;
@@ -135,9 +136,19 @@ typedef struct {
   unsigned record_walks;
   struct word_region_metadata_task *free_metadata_tasks;
   shell_source_array_index_t arrays;
-  shell_source_array_boundary_t inline_arrays[SHELL_SOURCE_INLINE_ARRAYS];
   shell_source_work_t suspended_work;
 } shell_source_operation_t;
+
+/* The mutable backing of a source operation must remain address-stable even
+ * while its metadata is suspended for an independent parser. */
+typedef struct shell_source_local_storage {
+  unsigned char scratch[SHELL_SOURCE_INLINE_SCRATCH];
+  shell_source_array_boundary_t arrays[SHELL_SOURCE_INLINE_ARRAYS];
+} shell_source_local_storage_t;
+typedef struct {
+  shell_source_operation_t previous;
+  shell_source_local_storage_t local;
+} shell_source_suspension_t;
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -202,9 +213,14 @@ shell_error_t shell_source_operation_begin_owned_with(const char *input,
     SHELL_NONNULL(1, 3);
 /* Internal consumers explicitly share this operation. Application callbacks
  * suspend it instead: their public calls are independent validation domains,
- * even when their input overlaps the enclosing source. No cache is copied. */
-shell_source_operation_t shell_source_operation_suspend(void);
-void shell_source_operation_restore(shell_source_operation_t previous);
+ * even when their input overlaps the enclosing source. The suspended
+ * operation's private scratch and array facts stay live and unchanged. The
+ * caller-owned suspension object must stay at the same address until restore,
+ * and all independent operations must have ended before restore. */
+void shell_source_operation_suspend(shell_source_suspension_t *suspension)
+    SHELL_NONNULL(1);
+void shell_source_operation_restore(const shell_source_suspension_t *suspension)
+    SHELL_NONNULL(1);
 /* Bind initialized operation-local backing before any source traversal. The
  * required index is writable, aligned, and lives through the operation. */
 void shell_source_operation_index(shell_source_index_t *index) SHELL_NONNULL(1);

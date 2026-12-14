@@ -788,10 +788,11 @@ bool shell_dep_doc_file_identity_write(const shell_dep_graph_t *graph,
                                        char *destination,
                                        size_t destination_size,
                                        shell_dep_file_identity_t *identity) {
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   bool ok = dep_doc_file_identity_write(graph, doc, destination,
                                         destination_size, identity);
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
   return ok;
 }
 
@@ -36088,7 +36089,8 @@ dep_prepare_test_observations(const shell_dep_graph_t *graph,
   }
   _Alignas(max_align_t) unsigned char scratch[16384];
   shell_test_value_t words[SHELL_DEP_MAX_TOKENS];
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   shell_source_operation_begin(source, length);
   shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
       source, length, scratch, sizeof(scratch));
@@ -36114,7 +36116,7 @@ dep_prepare_test_observations(const shell_dep_graph_t *graph,
                         !shell_source_work_exhausted();
   shell_source_workspace_end(scope);
   shell_source_operation_end();
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
 }
 
 static bool dep_static_test_observation_valid(
@@ -36450,13 +36452,14 @@ static SHELL_NONNULL(1, 2) bool dep_reparse_retained_conditional(
   memcpy(source, "[[ ", 3);
   memcpy(source + 3, cmd->conditional_expression, length);
   memcpy(source + 3 + length, " ]]", 3);
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   shell_source_operation_begin(source, length + 6);
   *condition = shell_conditional_parse(source, length + 6, 0);
   bool limited = shell_source_scratch_exhausted() ||
                  condition->frame == SHELL_CONDITIONAL_LIMIT;
   shell_source_operation_end();
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
   return !limited;
 }
 
@@ -36560,7 +36563,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_mark_potentially_reached_condition_nodes(
     const shell_dep_cmd_t *cmd, const shell_conditional_t *condition,
     bool *reachable) {
   memset(reachable, 0, condition->count * sizeof(*reachable));
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   shell_source_operation_begin(cmd->conditional_expression,
                                cmd->conditional_expression_length);
   bool truth = false, total = false;
@@ -36570,7 +36574,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_mark_potentially_reached_condition_nodes(
     for (unsigned i = 0; i < condition->count; ++i)
       reachable[i] = true;
   shell_source_operation_end();
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
 }
 
 /* Coverage flags describe unresolved operands that may actually be reached.
@@ -36590,7 +36594,8 @@ static SHELL_NONNULL(1, 3) bool dep_compound_coverage_valid(
   dep_mark_potentially_reached_condition_nodes(cmd, condition, reachable);
   bool expansion = false, arithmetic = false, nonnumeric_expansion = false;
   bool limited = false;
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   for (unsigned i = 0; i < condition->count; ++i) {
     const shell_condition_node_t *node = &condition->nodes[i];
     if (!reachable[i] || node->operation != SHELL_CONDITION_PRIMARY ||
@@ -36602,7 +36607,7 @@ static SHELL_NONNULL(1, 3) bool dep_compound_coverage_valid(
       size_t length = primary->operand_lengths[side];
       if (offset < 3 || offset - 3 > cmd->conditional_expression_length ||
           length > cmd->conditional_expression_length - (offset - 3)) {
-        shell_source_operation_restore(previous);
+        shell_source_operation_restore(&previous);
         return false;
       }
       const char *word = cmd->conditional_expression + (offset - 3);
@@ -36623,7 +36628,7 @@ static SHELL_NONNULL(1, 3) bool dep_compound_coverage_valid(
       shell_source_operation_end();
     }
   }
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
   /* When every possible unresolved expansion belongs to a numeric
    * primary, the producer also records an arithmetic coverage barrier.
    * A nonnumeric expansion can explain the same aggregate expansion flag
@@ -36643,7 +36648,8 @@ static SHELL_NONNULL(1, 2) bool dep_compound_truth_valid(
   if (condition->frame != SHELL_CONDITIONAL_COMPLETE ||
       condition->after != cmd->conditional_expression_length + 6)
     return false;
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   shell_source_operation_begin(cmd->conditional_expression,
                                cmd->conditional_expression_length);
   bool truth = false, total = false;
@@ -36651,7 +36657,7 @@ static SHELL_NONNULL(1, 2) bool dep_compound_truth_valid(
       cmd, condition, condition->root, NULL, &truth, &total);
   known &= !shell_source_scratch_exhausted();
   shell_source_operation_end();
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
   return !known || cmd->conditional_truth == (truth ? SHELL_CONDITIONAL_TRUE
                                                     : SHELL_CONDITIONAL_FALSE);
 }
@@ -36683,7 +36689,8 @@ static bool dep_visit_compound_reads(const shell_dep_cmd_t *cmd,
   bool reachable[SHELL_CONDITIONAL_MAX_NODES];
   dep_mark_potentially_reached_condition_nodes(cmd, &condition, reachable);
   bool proved = true;
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   for (unsigned i = 0; i < condition.count; ++i) {
     const shell_condition_node_t *node = &condition.nodes[i];
     if (!reachable[i] || node->operation != SHELL_CONDITION_PRIMARY)
@@ -36696,7 +36703,7 @@ static bool dep_visit_compound_reads(const shell_dep_cmd_t *cmd,
           primary->operands[side] - 3 > cmd->conditional_expression_length ||
           primary->operand_lengths[side] > cmd->conditional_expression_length -
                                                (primary->operands[side] - 3)) {
-        shell_source_operation_restore(previous);
+        shell_source_operation_restore(&previous);
         return false;
       }
       const char *word =
@@ -36719,7 +36726,7 @@ static bool dep_visit_compound_reads(const shell_dep_cmd_t *cmd,
       shell_source_operation_end();
     }
   }
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
   return proved;
 }
 
@@ -36911,7 +36918,8 @@ static bool dep_compound_static_files_complete(const shell_dep_cmd_t *cmd,
   }
   bool reachable[SHELL_CONDITIONAL_MAX_NODES] = {false};
   bool truth = false, total = false;
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   shell_source_operation_begin(cmd->conditional_expression,
                                cmd->conditional_expression_length);
   (void)dep_walk_conditional_reachability(cmd, &condition, condition.root,
@@ -36919,7 +36927,7 @@ static bool dep_compound_static_files_complete(const shell_dep_cmd_t *cmd,
   bool proved =
       !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
   shell_source_operation_end();
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
   if (!proved || (other_primary && !total))
     return true;
   for (unsigned i = 0; i < condition.count; ++i)
@@ -36988,7 +36996,8 @@ static SHELL_NONNULL(1) bool dep_group_delimiters_valid(
      * scratch, not the ambient source operation (which may belong to a caller
      * or have no workspace). Keep structural checks even on exhaustion. */
     _Alignas(max_align_t) unsigned char scratch[16384];
-    shell_source_operation_t previous = shell_source_operation_suspend();
+    shell_source_suspension_t previous;
+    shell_source_operation_suspend(&previous);
     shell_source_operation_begin(group->start, group->length);
     shell_source_workspace_scope_t scope =
         shell_source_workspace_begin_retained(group->start, group->length,
@@ -37000,7 +37009,7 @@ static SHELL_NONNULL(1) bool dep_group_delimiters_valid(
         shell_source_scratch_exhausted() || shell_source_work_exhausted();
     shell_source_workspace_end(scope);
     shell_source_operation_end();
-    shell_source_operation_restore(previous);
+    shell_source_operation_restore(&previous);
     return group->case_selector == group->start + header.selector_start &&
            (limited || (status == SHELL_SOURCE_CASE_COMPLETE &&
                         header.selector_end < position &&
@@ -37823,7 +37832,8 @@ static SHELL_NONNULL(1) bool dep_word_has_command_capture(const char *word,
 static SHELL_NONNULL(1, 3) bool dep_validation_word_may_match(
     const char *word, size_t length, bool (*matches)(const char *, size_t)) {
   _Alignas(max_align_t) unsigned char scratch[16384];
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   shell_source_operation_begin(word, length);
   shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
       word, length, scratch, sizeof(scratch));
@@ -37832,7 +37842,7 @@ static SHELL_NONNULL(1, 3) bool dep_validation_word_may_match(
       shell_source_scratch_exhausted() || shell_source_work_exhausted();
   shell_source_workspace_end(scope);
   shell_source_operation_end();
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
   return matched || limited;
 }
 
@@ -37943,7 +37953,8 @@ static SHELL_NONNULL(1) bool dep_source_word_span_valid_context(
     if ((byte < 0x20 && !shell_ascii_space(byte)) || byte == 0x7f)
       return false;
   }
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   shell_source_operation_begin(word, length);
   size_t first = shell_source_skip_escaped_line_endings(word, length, 0);
   /* A leading comment or a span made solely of erased continuations is
@@ -37964,7 +37975,7 @@ static SHELL_NONNULL(1) bool dep_source_word_span_valid_context(
   }
   bool limited = shell_source_scratch_exhausted();
   shell_source_operation_end();
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
   return has_word && survives && (limited || (complete && after == length));
 }
 
@@ -38061,7 +38072,8 @@ static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd) {
       .negated = cmd->conditional_negated};
   shell_conditional_value_t values[2] = {{0}, {0}};
   bool truth = false;
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   shell_source_operation_begin(source, left + right);
   bool known = shell_conditional_evaluate(source, &primary, values, &truth);
   /* A decoded literal terminal descriptor can be unknown only because its
@@ -38076,7 +38088,7 @@ static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd) {
           SHELL_PROCESS_OK &&
       !shell_source_scratch_exhausted();
   shell_source_operation_end();
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
   return !runtime_terminal && (!known || cmd->conditional_truth ==
                                              (truth ? SHELL_CONDITIONAL_TRUE
                                                     : SHELL_CONDITIONAL_FALSE));
@@ -38509,7 +38521,8 @@ static SHELL_NONNULL(1, 2) char dep_direct_argv_substitution_kind(
         !dep_producer_may_be_within_span(node, word.start, word.len))
       continue;
     _Alignas(max_align_t) unsigned char scratch[16384];
-    shell_source_operation_t previous = shell_source_operation_suspend();
+    shell_source_suspension_t previous;
+    shell_source_operation_suspend(&previous);
     shell_source_operation_begin(word.start, word.len);
     shell_source_workspace_scope_t scope =
         shell_source_workspace_begin_retained(word.start, word.len, scratch,
@@ -38528,7 +38541,7 @@ static SHELL_NONNULL(1, 2) char dep_direct_argv_substitution_kind(
       kind = 0;
     shell_source_workspace_end(scope);
     shell_source_operation_end();
-    shell_source_operation_restore(previous);
+    shell_source_operation_restore(&previous);
     return kind;
   }
   return 0;
@@ -38576,7 +38589,8 @@ static SHELL_NONNULL(1, 3) bool dep_validation_file_capture_scan(
     dep_file_capture_inventory_t *inventory) {
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_FILE_CAPTURE_SCAN);
   _Alignas(max_align_t) unsigned char scratch[16384];
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   shell_source_operation_begin(word, length);
   shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
       word, length, scratch, sizeof(scratch));
@@ -38615,7 +38629,7 @@ static SHELL_NONNULL(1, 3) bool dep_validation_file_capture_scan(
       shell_source_scratch_exhausted() || shell_source_work_exhausted();
   shell_source_workspace_end(scope);
   shell_source_operation_end();
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
   if (inventory)
     inventory->limited = limited;
   return matched || limited;
@@ -38849,7 +38863,8 @@ static bool dep_validation_test_program(const dep_token_t *tokens,
     source[length++] = ' ';
   }
   _Alignas(max_align_t) unsigned char scratch[DEP_STATIC_TEST_SCRATCH];
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   shell_source_operation_begin(source, length);
   shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
       source, length, scratch, sizeof(scratch));
@@ -38866,7 +38881,7 @@ static bool dep_validation_test_program(const dep_token_t *tokens,
   }
   shell_source_workspace_end(scope);
   shell_source_operation_end();
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
   return proved;
 }
 
@@ -39070,7 +39085,8 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
                                : 1;
     dep_parameter_read_replay_t replay = {graph,    names, remaining,
                                           roots[i], 0,     0};
-    shell_source_operation_t previous = shell_source_operation_suspend();
+    shell_source_suspension_t previous;
+    shell_source_operation_suspend(&previous);
     bool proved = true;
     bool selector_reads_complete = reached_case;
     bool argument_reads_complete =
@@ -39196,7 +39212,7 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
         presence_known = proved && replay.expected != expected;
       }
     }
-    shell_source_operation_restore(previous);
+    shell_source_operation_restore(&previous);
     if (proved && replay.matched != index->parameter_env_reads[i])
       dep_validation_error(
           result, "%s node %u: parameter reads exceed matching references",
@@ -39410,14 +39426,15 @@ static bool dep_validate_partial_test(const dep_token_list_t *argv,
     source[length++] = ' ';
   }
   _Alignas(max_align_t) unsigned char scratch[DEP_STATIC_TEST_SCRATCH];
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   shell_source_operation_begin(source, length);
   shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
       source, length, scratch, sizeof(scratch));
   bool valid = dep_prove_partial_test(&copy, variables, proof) == SHELL_DEP_OK;
   shell_source_workspace_end(scope);
   shell_source_operation_end();
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
   return valid;
 }
 
@@ -39440,7 +39457,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
     next_arg_edge[e] = first_arg_edge[owner];
     first_arg_edge[owner] = e + 1;
   }
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   dep_loop_variable_t variables[SHELL_MAX_GROUPS] = {{0}};
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   dep_scalar_bounds_cache_t character_bounds = {0};
@@ -39574,7 +39592,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
       }
     }
   }
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
 }
 
 /* Reconstruct the retained operation sequence without consulting lowering
@@ -40445,7 +40463,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
     dep_validation_error(result, "command-free SAIR retains command resources");
     return;
   }
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   shell_source_operation_begin(graph->sair_source, graph->sair_source_len);
   /* Validation may interrupt an analysis that owns the shared default index.
    * Bind independent backing so its result does not depend on that caller. */
@@ -41021,7 +41040,7 @@ no_scratch:
    * still holds would be released by nobody. */
   shell_source_stack_rewind(scratch_mark);
   shell_source_operation_end();
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
 }
 
 typedef struct {
@@ -41611,7 +41630,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         /* Reuse the checked scalar analyzer, without borrowing or changing
          * any active parse's scratch state. A proof that exceeds the bounded
          * private scratch space remains unknown here. */
-        shell_source_operation_t previous = shell_source_operation_suspend();
+        shell_source_suspension_t previous;
+        shell_source_operation_suspend(&previous);
         shell_arithmetic_scalar_result_t operands[2];
         bool proved = true;
         for (unsigned side = 0; side < 2; side++) {
@@ -41623,7 +41643,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           proved &= !shell_source_scratch_exhausted();
           shell_source_operation_end();
         }
-        shell_source_operation_restore(previous);
+        shell_source_operation_restore(&previous);
         /* A supported literal operand outside the checked proof domain
          * cannot establish a definite comparison, even if the other operand
          * is resolved. Leave reference- or expansion-dependent operands
@@ -44393,9 +44413,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
  * not borrow or consume that caller's work allowance, caches or scratch. */
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) {
-  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
   shell_dep_graph_validation_t result = dep_validate_graph(g);
-  shell_source_operation_restore(previous);
+  shell_source_operation_restore(&previous);
   return result;
 }
 
