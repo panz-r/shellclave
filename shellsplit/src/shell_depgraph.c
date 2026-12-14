@@ -30026,19 +30026,6 @@ dep_case_arm_language(dep_case_dispatch_cache_t *cache, const char *source,
   return dep_case_machine_match(&machine, constraint);
 }
 
-/* Only direct sibling arms participate in unconditional fallthrough. Nested
- * case arms are part of the current arm's body, not its successors. */
-static size_t dep_sair_case_next_arm(const shell_loop_span_t *spans,
-                                     size_t count, size_t owner, size_t arm) {
-  if (!spans[arm].case_fallthrough)
-    return SIZE_MAX;
-  for (size_t i = arm + 1; i < count && spans[i].start < spans[owner].end; ++i)
-    if (spans[i].kind == SHELL_LOOP_CASE_ARM &&
-        spans[i].case_parent == owner + 1)
-      return i;
-  return SIZE_MAX;
-}
-
 typedef enum {
   DEP_CASE_MATCH_INVARIANT,
   DEP_CASE_MATCH_BYTES,
@@ -30684,7 +30671,9 @@ dep_sair_case_path(dep_case_dispatch_cache_t *cache, const char *source,
       if (status != SHELL_DEP_OK)
         return status;
     } else {
-      arm = dep_sair_case_next_arm(spans, count, owner, arm);
+      /* The dispatch index links direct siblings, skipping nested cases. */
+      size_t next = cache->next_arm[arm];
+      arm = spans[arm].case_fallthrough && next ? next - 1 : SIZE_MAX;
     }
   }
   return SHELL_DEP_OK;
