@@ -333,7 +333,8 @@ shell_tokenize_status_t shell_tokenize_supported_commands(
  * list (or nested executable body) within the current source operation. The
  * caller already validated its byte domain and selected complete/diagnostic
  * grammar policy. This performs lexical construction, not recursive source
- * validation. Outputs are required storage; allocation failures clear them. */
+ * validation. Outputs are required storage; allocation or shared resource
+ * failures clear them and return ENOMEM or EOVERFLOW, respectively. */
 typedef struct {
   size_t group_start, start, end;
 } shell_tokenized_case_selector_t;
