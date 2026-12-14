@@ -37161,11 +37161,31 @@ static void dep_sair_validate_fragment(const char *bytes, size_t length,
   check->position += length;
 }
 
+/* The validation replay has mutable binding records, unlike lowering's
+ * immutable binding identities. Invalidate successful exact proofs whenever
+ * any of their participating slots is assigned. Unknown/refined bindings
+ * cannot be cached. A hit still checks the retained output bytes. */
+enum { DEP_SAIR_VALIDATION_CACHE_SIZE = 16 };
+typedef struct {
+  const shell_sair_operation_t *op;
+  uint64_t dependencies;
+  bool case_word;
+} dep_sair_value_proof_t;
+
+static void dep_sair_invalidate_proofs(dep_sair_value_proof_t *cache,
+                                       uint32_t variable) {
+  uint64_t bit = UINT64_C(1) << variable;
+  for (size_t j = 0; j < DEP_SAIR_VALIDATION_CACHE_SIZE; ++j)
+    if (cache[j].dependencies & bit)
+      cache[j].op = NULL;
+}
+
 static bool dep_sair_validate_value(const char *source,
                                     const shell_sair_operation_t *op,
                                     const dep_loop_variable_view_t *variables,
                                     shell_source_word_context_t context,
-                                    dep_sair_selector_t *selector) {
+                                    dep_sair_selector_t *selector,
+                                    dep_sair_value_proof_t *cache) {
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SAIR_VALUE_VALIDATION);
   bool case_word = context == SHELL_SOURCE_WORD_CASE;
   dep_token_t word = {source + op->source_offset, op->source_length};
@@ -37192,12 +37212,31 @@ static bool dep_sair_validate_value(const char *source,
                                           &decoded) == SHELL_PROCESS_OK &&
            check.matches && decoded == op->value_len;
   }
+  dep_sair_value_proof_t *proof =
+      &cache[(op->source_offset ^ (op->source_offset >> 4)) %
+             DEP_SAIR_VALIDATION_CACHE_SIZE];
+  if (proof->op && proof->op->source_offset == op->source_offset &&
+      proof->op->source_length == op->source_length &&
+      proof->case_word == case_word)
+    return proof->op->value_len == op->value_len &&
+           shell_test_span_equal(proof->op->value, op->value, op->value_len);
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SAIR_COMPOSITION_PROOF);
   dep_loop_composition_t plan;
   if (dep_for_plan_scalar_composition(&word, variables, true, case_word,
                                       &plan) != SHELL_DEP_OK)
     return false;
   dep_for_emit_composed_field(&word, &plan, dep_sair_validate_fragment, &check);
-  return check.matches && check.position == op->value_len;
+  if (!check.matches || check.position != op->value_len ||
+      shell_source_work_exhausted())
+    return false;
+  uint64_t dependencies = 0;
+  for (size_t j = 0; j < plan.count; ++j) {
+    if (plan.slots[j] == UINT8_MAX)
+      return true;
+    dependencies |= UINT64_C(1) << plan.slots[j];
+  }
+  *proof = (dep_sair_value_proof_t){op, dependencies, case_word};
+  return true;
 }
 
 static bool dep_sair_validate_word_reads(const shell_dep_graph_t *graph,
@@ -38006,6 +38045,7 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
   }
 
   dep_case_dispatch_cache_t case_cache = {0};
+  dep_sair_value_proof_t value_cache[DEP_SAIR_VALIDATION_CACHE_SIZE] = {0};
   uint32_t commands = 0, assignment = 0, node = 0, last = UINT32_MAX;
   uint32_t last_command_op = UINT32_MAX;
   bool seen_case = false, seen_abstract_case = false;
@@ -38131,7 +38171,7 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
             op->value_kind != SHELL_SAIR_VALUE_NONE &&
             (context == SHELL_SOURCE_WORD_CASE ||
              dep_sair_validate_value(graph->sair_source, op, &variable_view,
-                                     context, &selector));
+                                     context, &selector, value_cache));
       break;
     }
     case SHELL_SAIR_SCALAR_ASSIGNMENT: {
@@ -38216,6 +38256,7 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
         break;
       }
       uint32_t variable = event->variable_index;
+      dep_sair_invalidate_proofs(value_cache, variable);
       bindings[variable].word.first = event->value;
       bindings[variable].word.first_length = event->value_len;
       bool new_variable = !variables[variable].value;
@@ -38338,7 +38379,8 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
             dep_sair_validate_word_reads(graph, i - 1, &first) &&
             dep_sair_claim_observations(claimed, first, i) &&
             dep_sair_validate_value(graph->sair_source, value, &variable_view,
-                                    SHELL_SOURCE_WORD_CASE, &selector) &&
+                                    SHELL_SOURCE_WORD_CASE, &selector,
+                                    value_cache) &&
             dep_sair_case_path(&case_cache, graph->sair_source, spans,
                                span_count, owner, &selector, &chosen,
                                &case_paths[i]) == SHELL_DEP_OK &&
