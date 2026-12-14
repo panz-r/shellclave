@@ -217,7 +217,7 @@ static inline SHELL_NONNULL(1) bool shell_scalar_literal_selection_operand(
 #define SHELL_SCALAR_OPERAND_BYTES 256u
 static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
     const char *text, size_t length, char storage[SHELL_SCALAR_OPERAND_BYTES],
-    const char **bytes, size_t *size) {
+    const char **bytes, size_t *size, bool single_quotes) {
   *bytes = text;
   *size = length;
   if (!shell_source_work_charge(length))
@@ -225,16 +225,22 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
   if (!memchr(text, '\\', length))
     return true;
   size_t used = 0;
+  char quote = 0;
   for (size_t i = 0; i < length;) {
     if (text[i] == '\\') {
-      if (i + 1 == length || text[i + 1] != '\n')
+      if (quote == '\'' || i + 1 == length || text[i + 1] != '\n')
         return false;
       i += 2;
       continue;
     }
     if (used == SHELL_SCALAR_OPERAND_BYTES)
       return false;
-    storage[used++] = text[i++];
+    char c = text[i++];
+    if (quote && quote == c)
+      quote = 0;
+    else if (!quote && (c == '"' || (single_quotes && c == '\'')))
+      quote = c;
+    storage[used++] = c;
   }
   *bytes = storage;
   *size = used;
@@ -260,12 +266,6 @@ static inline SHELL_NONNULL(1,
   ++*text;
   *length -= 2;
   return true;
-}
-
-static inline SHELL_NONNULL(1, 2) bool shell_scalar_selection_data(
-    const char **text, size_t *length) {
-  return shell_scalar_quoted_data(text, length) ||
-         shell_scalar_literal_selection_operand(*text, *length);
 }
 
 /* Strict UTF-8 scalar decoding at a nonempty byte span, independent of
@@ -372,6 +372,96 @@ static inline SHELL_NONNULL(1) bool shell_scalar_valid_literal_utf8(
 static inline bool shell_scalar_pattern_literal_byte(unsigned char c) {
   return shell_scalar_inert_byte(c) ||
          (c && strchr(":=,+%@!^#;&|<>]() \t\n\r\v\f", c));
+}
+
+/* Literal projections of a concatenation of protected and unprotected
+ * operand fragments. Only the trim grammar has invariant
+ * single-quote delimiters inside an outer double-quoted expansion. For
+ * selection operands, a single quote outside an explicit double-quoted
+ * fragment has context-dependent meaning and remains unsupported.
+ *
+ * A protected matching pattern is admitted only if EVERY atom is literal:
+ * unprotected wildcard introducers cannot be flattened into literal data. */
+typedef enum {
+  SHELL_SCALAR_DATA_SELECTION,
+  SHELL_SCALAR_DATA_PATTERN,
+} shell_scalar_data_kind_t;
+
+static inline SHELL_NONNULL(1) bool shell_scalar_operand_unprotected(
+    const char *text, size_t i, shell_scalar_data_kind_t kind) {
+  unsigned char c = (unsigned char)text[i];
+  if (kind == SHELL_SCALAR_DATA_SELECTION)
+    return shell_ascii_alnum(c) || c >= 0x80 ||
+           (c && strchr("_-./:+,%@^=!*?[]#;&|<>() \t\n\r\v\f", c)) ||
+           shell_scalar_interior_tilde(text, i);
+  if (kind == SHELL_SCALAR_DATA_PATTERN && c == '(' && i &&
+      strchr("@+!?*", text[i - 1]))
+    return false;
+  return c >= 0x80 || shell_scalar_pattern_literal_byte(c) ||
+         shell_scalar_interior_tilde(text, i);
+}
+
+static inline SHELL_NONNULL(1, 2, 4) bool shell_scalar_mixed_data(
+    const char **text, size_t *length, shell_scalar_data_kind_t kind,
+    char storage[SHELL_SCALAR_OPERAND_BYTES]) {
+  const char *raw = *text;
+  size_t n = *length;
+  /* Keep the established contiguous double-quoted fast path and its
+   * source-backed ownership. A successful mixed projection is bounded. */
+  if (shell_scalar_quoted_data(text, length))
+    return true;
+  if (!shell_source_work_charge(n))
+    return false;
+  if (!memchr(raw, '"', n) &&
+      (kind == SHELL_SCALAR_DATA_SELECTION || !memchr(raw, '\'', n)))
+    return false;
+  char quote = 0;
+  bool protected_fragment = false;
+  size_t used = 0;
+  for (size_t i = 0; i < n; ++i) {
+    unsigned char c = (unsigned char)raw[i];
+    if (quote && quote == c) {
+      /* Bash can preserve a quoted-null marker inside an otherwise
+       * unquoted case selector (${x:+""a}). Complete quoted-empty
+       * operands use the fast path; mixed empty selection fragments
+       * need a surrounding-context proof that we do not have here. */
+      if (kind == SHELL_SCALAR_DATA_SELECTION && i && raw[i - 1] == quote)
+        return false;
+      quote = 0;
+      continue;
+    }
+    if (!quote &&
+        (c == '"' || (kind != SHELL_SCALAR_DATA_SELECTION && c == '\''))) {
+      quote = (char)c;
+      protected_fragment = true;
+      continue;
+    }
+    if (quote) {
+      /* Do not admit nested expansion or escapes even in single quotes.
+       * Quoted data is restricted to the existing protected alphabet. */
+      if (!(shell_ascii_alnum(c) || c >= 0x80 ||
+            (c && strchr("_-./:+,%@^=!*?[]#;&|<>() \t\n\r\v\f~'\"", c))))
+        return false;
+    } else if (!shell_scalar_operand_unprotected(raw, i, kind)) {
+      return false;
+    }
+    if (used == SHELL_SCALAR_OPERAND_BYTES)
+      return false;
+    storage[used++] = (char)c;
+  }
+  if (quote || !protected_fragment)
+    return false;
+  *text = storage;
+  *length = used;
+  return true;
+}
+
+static inline SHELL_NONNULL(1, 2, 3) bool shell_scalar_selection_data(
+    const char **text, size_t *length,
+    char storage[SHELL_SCALAR_OPERAND_BYTES]) {
+  return shell_scalar_literal_selection_operand(*text, *length) ||
+         shell_scalar_mixed_data(text, length, SHELL_SCALAR_DATA_SELECTION,
+                                 storage);
 }
 
 static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
@@ -585,14 +675,15 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
   SHELL_SOURCE_WORD_SCAN(length);
   if (shell_source_work_exhausted())
     return false;
-  char storage[SHELL_SCALAR_OPERAND_BYTES];
+  char storage[SHELL_SCALAR_OPERAND_BYTES], decoded[SHELL_SCALAR_OPERAND_BYTES];
   const char *operand;
   size_t bytes;
   if (!shell_scalar_logical_operand(word + p, end - p, storage, &operand,
-                                    &bytes))
+                                    &bytes, trim))
     return false;
   if (trim) {
-    if (shell_scalar_quoted_data(&operand, &bytes))
+    if (shell_scalar_mixed_data(&operand, &bytes, SHELL_SCALAR_DATA_PATTERN,
+                                decoded))
       return shell_scalar_valid_literal_utf8(operand, bytes);
     return shell_scalar_trim_pattern(operand, bytes);
   }
@@ -602,7 +693,7 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
   }
   if (op != '+' && op != '-' && op != '?')
     return false;
-  return shell_scalar_selection_data(&operand, &bytes);
+  return shell_scalar_selection_data(&operand, &bytes, decoded);
 }
 
 typedef struct {
