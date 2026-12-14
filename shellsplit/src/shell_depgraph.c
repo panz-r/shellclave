@@ -21662,19 +21662,26 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
       if (!shell_source_work_charge(1))
         return SHELL_DEP_ETRUNC;
       const dep_replacement_proof_t *proof = &cache->replacements[i];
+      /* A complete global inventory also establishes the first match.
+       * A failed first search proves the global inventory empty. A successful
+       * first search alone says nothing about subsequent matches. */
       if (proof->value != value || proof->length != length ||
-          proof->mode != r->mode ||
+          (proof->mode != r->mode &&
+           !(proof->mode == SHELL_SCALAR_REPLACE_ALL || !proof->count)) ||
           proof->pattern_length != r->pattern_length ||
           !shell_test_span_equal(proof->pattern, r->pattern, r->pattern_length))
         continue;
-      if (proof->count > DEP_LOOP_WORD_MATCH_LIMIT - plan->match_count)
+      size_t count = r->mode == SHELL_SCALAR_REPLACE_FIRST && proof->count
+                         ? 1u
+                         : proof->count;
+      if (count > DEP_LOOP_WORD_MATCH_LIMIT - plan->match_count)
         return SHELL_DEP_EUNMODELED;
-      if (!shell_source_work_charge(proof->count))
+      if (!shell_source_work_charge(count))
         return SHELL_DEP_ETRUNC;
       memcpy(plan->match_offsets + plan->match_count, proof->offsets,
-             proof->count * sizeof(proof->offsets[0]));
-      plan->match_count += proof->count;
-      fragment->count = proof->count;
+             count * sizeof(proof->offsets[0]));
+      plan->match_count += count;
+      fragment->count = count;
       reused = true;
       break;
     }
