@@ -21983,9 +21983,11 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
         (star &&
          memchr(star + 1, '*', n - (size_t)(star - parameter->operand) - 1));
     if (!dep_for_value_is_ascii(parameter->operand, n)) {
-      /* The operand grammar admits non-ASCII only in strictly valid UTF-8
-       * literal patterns, not in wildcard patterns. A byte match in a
-       * valid subject has identical character boundaries in both locales. */
+      /* Non-ASCII operands contain only strictly valid UTF-8 literal runs
+       * and optional stars. Each literal run matches at whole-character
+       * boundaries in a valid subject; stars absorb intervening runs.
+       * The shortest/longest byte boundaries therefore agree in both
+       * locale families. */
       shell_scalar_character_bounds_t bounds;
       if (!shell_scalar_character_bounds(*value, *length, &bounds) ||
           !bounds.utf8_valid)
@@ -31390,26 +31392,35 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
          * of other bytes. Question marks and negated sets can consume a
          * non-ASCII character, so require proved one-byte units or a
          * separate invariant match/nonmatch proof. */
-        bool full = false;
-        bool proved =
-            dep_case_pattern_width_disjoint(atoms, atom_count, selector->value,
-                                            selector->length) ||
-            dep_case_pattern_anchor_disjoint(atoms, atom_count, selector->value,
-                                             selector->length, true) ||
-            dep_case_pattern_anchor_disjoint(atoms, atom_count, selector->value,
-                                             selector->length, false);
+        bool full = false, utf8_literals = false;
+        for (size_t j = 0; j < atom_count; ++j)
+          utf8_literals |= !atoms[j].kind && atoms[j].literal >= 128;
+        bool sensitive = dep_pattern_character_sensitive(atoms, atom_count);
+        bool proved = false;
+        if (utf8_literals) {
+          if (!dep_case_character_info(selector, info))
+            return SHELL_DEP_ETRUNC;
+          if (!info->bounds.utf8_valid)
+            return SHELL_DEP_EUNMODELED;
+
+        } else
+          proved =
+              dep_case_pattern_width_disjoint(
+                  atoms, atom_count, selector->value, selector->length) ||
+              dep_case_pattern_anchor_disjoint(
+                  atoms, atom_count, selector->value, selector->length, true) ||
+              dep_case_pattern_anchor_disjoint(
+                  atoms, atom_count, selector->value, selector->length, false);
         if (shell_source_work_exhausted())
           return SHELL_DEP_ETRUNC;
-        if (!proved && mode == DEP_CASE_MATCH_INVARIANT &&
-            dep_pattern_character_sensitive(atoms, atom_count) &&
+        if (!proved && mode == DEP_CASE_MATCH_INVARIANT && sensitive &&
             dep_pattern_bounded_full_match(atoms, atom_count, selector->value,
                                            selector->length)) {
           full = proved = true;
         }
         if (shell_source_work_exhausted())
           return SHELL_DEP_ETRUNC;
-        if (!proved && mode == DEP_CASE_MATCH_INVARIANT &&
-            dep_pattern_character_sensitive(atoms, atom_count)) {
+        if (!proved && mode == DEP_CASE_MATCH_INVARIANT && sensitive) {
           if (!dep_case_character_info(selector, info))
             return SHELL_DEP_ETRUNC;
           shell_scalar_character_bounds_t bounds = info->bounds;
@@ -31468,8 +31479,9 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
             const char *value = selector->value;
             size_t length = selector->length;
             if (!shell_scalar_pattern_match(atoms, atom_count, true, true,
-                                            mode == DEP_CASE_MATCH_UTF8, &value,
-                                            &length, &full))
+                                            mode == DEP_CASE_MATCH_UTF8 &&
+                                                !utf8_literals,
+                                            &value, &length, &full))
               return SHELL_DEP_ETRUNC;
             if (retain) {
               size_t j = cache->match_next;

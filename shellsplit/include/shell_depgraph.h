@@ -1611,9 +1611,9 @@ typedef struct {
  * including locale-invariant ANSI-C fragments. Known scalars support literal
  * default and alternate operands, length and substring operations, and
  * shortest or longest prefix and suffix removal. Literal selection operands
- * may include =, !, *, ?, [, ], #, ;, &, |, < and >, literal linefeeds and
- * high bytes; these bytes are data inside the operand, subject to the
- * field-cardinality proof. Escaped line
+ * may include =, !, *, ?, [, ], #, ;, &, |, < and >, literal linefeeds,
+ * carriage returns, vertical tabs, formfeeds and high bytes; these bytes are
+ * data inside the operand, subject to the field-cardinality proof. Escaped line
  * endings may precede the braced name and separate the admitted operator
  * bytes; embedded operand continuations
  * remain outside the literal operand grammar. Error operators ? and :?
@@ -1629,13 +1629,14 @@ typedef struct {
  * and yield identical bytes. Malformed spans keep the invariant-boundary
  * rules.
  * Trim patterns use admitted ASCII literals (including spaces, tabs,
- * linefeeds and selected punctuation), stars, question marks and explicit
+ * linefeeds, carriage returns, vertical tabs, formfeeds and selected
+ * punctuation), stars, question marks and explicit
  * bracket sets, including ! or ^ negation, literal * and ? members, literal
  * opening brackets (excluding nested bracket constructs), initial literal
  * closing brackets, parentheses, literal tilde set members and edge hyphens.
- * Strictly valid UTF-8 literal patterns without wildcard atoms can also
- * trim strictly valid exact UTF-8 values, but are not used in abstract
- * trim proofs. Active extended-glob introducers are excluded.
+ * Strictly valid UTF-8 patterns made only of literal runs and stars can
+ * also trim strictly valid exact UTF-8 values. They are not used in
+ * abstract trim proofs. Active extended-glob introducers are excluded.
  * Wildcard patterns are limited to 65 source bytes. Active ranges, character
  * classes, escapes and expanded patterns are excluded. ASCII literals, stars
  * and positive ASCII sets can trim known non-ASCII values. Character-sensitive
@@ -1659,7 +1660,8 @@ typedef struct {
  * The nonempty pattern
  * has at most 64 bytes. Replacement text may be empty. A composed word can
  * replace up to 64 disjoint matches. Literal operands may include selected
- * punctuation, spaces, tabs and linefeeds; replacement text may also
+ * punctuation, spaces, tabs, linefeeds, carriage returns, vertical tabs
+ * and formfeeds; replacement text may also
  * contain literal glob characters and high bytes. Literal & is admitted in
  * the matching pattern only. Wildcard matching patterns and & replacement
  * syntax remain excluded. Unquoted replacement requires all retained and
@@ -1730,7 +1732,9 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * non-ASCII subjects under the C/POSIX or UTF-8 executor contract. A single
  * active star with non-ASCII literal anchors also admits an exact subject
  * when both anchors and the subject are strictly valid UTF-8 (the literal
- * byte boundaries then agree in both locale modes). For
+ * byte boundaries then agree in both locale modes). The bounded raw
+ * literal/star pattern grammar also admits multiple stars between strictly
+ * valid UTF-8 literal runs, with the same exact-subject restriction. For
  * question marks and negated sets, exact matching requires proved one-byte
  * character units, or a minimum pattern width exceeding the subject bytes.
  * Abstract matching uses the bounded symbolic character model.
