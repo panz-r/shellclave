@@ -3743,6 +3743,72 @@ static void source_lexical_classification_cutoffs(void) {
   }
 }
 
+/* A new source domain must not imply a new physical arena. Keep parent
+ * reservations live through foreign views, including external detours. */
+static void source_foreign_workspace_lifetimes(void) {
+  const char root[] = "root", foreign[] = "other", third[] = "third";
+  unsigned char external[1024];
+  shell_source_operation_begin(root, sizeof root - 1);
+  char *keep = shell_source_scratch_take(sizeof root);
+  CHECK(keep);
+  memcpy(keep, root, sizeof root);
+  size_t mark = shell_source_scratch_mark();
+  shell_source_workspace_scope_t child =
+      shell_source_workspace_begin(keep, sizeof root - 1, NULL, 0);
+  char *temporary = shell_source_scratch_take(sizeof foreign);
+  CHECK(temporary && temporary != keep);
+  memcpy(temporary, foreign, sizeof foreign);
+  CHECK(!memcmp(keep, root, sizeof root));
+  shell_source_workspace_end(child);
+  CHECK(shell_source_scratch_mark() == mark);
+
+  child = shell_source_workspace_begin_retained(foreign, sizeof foreign - 1,
+                                                external, sizeof external);
+  char *external_keep = shell_source_scratch_take(sizeof foreign);
+  CHECK(external_keep);
+  memcpy(external_keep, foreign, sizeof foreign);
+  size_t external_mark = shell_source_scratch_mark();
+  shell_source_workspace_scope_t inner =
+      shell_source_workspace_begin(third, sizeof third - 1, NULL, 0);
+  temporary = shell_source_scratch_take(sizeof third);
+  CHECK(temporary && temporary != keep);
+  memcpy(temporary, third, sizeof third);
+  CHECK(!memcmp(keep, root, sizeof root));
+  shell_source_workspace_end(inner);
+  CHECK(shell_source_scratch_mark() == external_mark);
+  inner = shell_source_workspace_begin_retained(third, sizeof third - 1,
+                                                external, sizeof external);
+  temporary = shell_source_scratch_take(sizeof third);
+  CHECK(temporary && temporary != external_keep);
+  memcpy(temporary, third, sizeof third);
+  CHECK(!memcmp(external_keep, foreign, sizeof foreign));
+  shell_source_workspace_end(inner);
+  CHECK(shell_source_scratch_mark() == external_mark);
+  shell_source_workspace_end(child);
+  /* A reused external arena must also preserve the parent's tail index. */
+  const char brackets[] = "a[1]";
+  const char nested_brackets[] = "b[2]";
+  child = shell_source_workspace_begin_retained(brackets, sizeof brackets - 1,
+                                                external, sizeof external);
+  shell_source_array_boundary_t *fact =
+      shell_source_array_boundary(brackets + 1);
+  CHECK(fact && fact->key == (uintptr_t)(brackets + 1));
+  inner = shell_source_workspace_begin_retained(
+      nested_brackets, sizeof nested_brackets - 1, external, sizeof external);
+  shell_source_array_boundary_t *nested =
+      shell_source_array_boundary(nested_brackets + 1);
+  CHECK(nested && nested != fact);
+  CHECK(nested->key == (uintptr_t)(nested_brackets + 1));
+  CHECK(fact->key == (uintptr_t)(brackets + 1));
+  shell_source_workspace_end(inner);
+  CHECK(shell_source_array_boundary(brackets + 1) == fact);
+  shell_source_workspace_end(child);
+  CHECK(shell_source_scratch_mark() == mark);
+  CHECK(!memcmp(keep, root, sizeof root));
+  CHECK(shell_source_resource_error() == SHELL_OK);
+  shell_source_operation_end();
+}
+
 static void source_retained_feature_resource_cutoffs(void) {
   static const char *const inputs[] = {"echo plain", "echo \"$(echo x)\"",
                                        "echo $((1+2))"};
@@ -10748,6 +10814,7 @@ static int run_source(int argc, char **argv) {
   source_word_resource_boundaries();
   source_lexical_event_cutoffs();
   source_lexical_classification_cutoffs();
+  source_foreign_workspace_lifetimes();
   source_retained_feature_resource_cutoffs();
   source_test_chart_resource_cutoffs();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
