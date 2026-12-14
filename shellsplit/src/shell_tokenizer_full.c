@@ -3825,7 +3825,8 @@ shell_tokenizer_closed_process_syntax_status(const char *input, size_t length,
   shell_error_t error = shell_tokenizer_list_syntax_status_impl(
       input, length, SHELL_LIST_END_PARENTHESIZED, nesting_depth, true, NULL,
       NULL);
-  return shell_source_allocation_failed() ? SHELL_ENOMEM : error;
+  shell_error_t resource = shell_source_resource_error();
+  return resource == SHELL_OK ? error : resource;
 }
 
 static shell_error_t
@@ -3838,13 +3839,9 @@ shell_tokenizer_received_child_fallback_one(const char *body, size_t length,
   if (error == SHELL_OK &&
       !full_redirect_operands_have_inline_boundaries(body, length, true))
     error = SHELL_EPARSE;
-  if (shell_source_allocation_failed())
-    error = SHELL_ENOMEM;
-  else if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
-           shell_source_structural_exhausted())
-    error = SHELL_ETRUNC;
+  shell_error_t resource = shell_source_resource_error();
   shell_source_scope_end(previous);
-  return error;
+  return resource == SHELL_OK ? error : resource;
 }
 
 shell_error_t shell_tokenizer_received_child_fallback(const char *body,
@@ -3860,9 +3857,9 @@ static SHELL_NONNULL(1) shell_error_t
                                        size_t nesting_depth) {
   shell_source_status_t child =
       shell_source_received_child_status(body, length, nesting_depth + 1);
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
-      shell_source_structural_exhausted())
-    return SHELL_ETRUNC;
+  shell_error_t resource = shell_source_resource_error();
+  if (resource != SHELL_OK)
+    return resource;
   if (child == SHELL_SOURCE_TRUNCATED)
     return SHELL_ETRUNC;
   if (child == SHELL_SOURCE_INVALID)
@@ -4223,10 +4220,9 @@ static SHELL_NONNULL(1, 3) bool list_for_header_step(
   return false;
 }
 
-shell_source_status_t
-shell_source_draft_for_header(shell_tokenizer_state_t *lexer,
-                              shell_loop_span_t *header, size_t *document_start,
-                              bool case_open) {
+static SHELL_NONNULL(1, 2) shell_source_status_t
+    draft_for_header(shell_tokenizer_state_t *lexer, shell_loop_span_t *header,
+                     size_t *document_start, bool case_open) {
   *header = (shell_loop_span_t){0};
   if (document_start)
     *document_start = 0;
@@ -4330,6 +4326,21 @@ shell_source_draft_for_header(shell_tokenizer_state_t *lexer,
     word_end = list_for_word(token.type) ? end : 0;
   }
   return SHELL_SOURCE_INCOMPLETE;
+}
+
+shell_source_status_t
+shell_source_draft_for_header(shell_tokenizer_state_t *lexer,
+                              shell_loop_span_t *header, size_t *document_start,
+                              bool case_open) {
+  shell_source_status_t status =
+      draft_for_header(lexer, header, document_start, case_open);
+  if (shell_source_resource_error() != SHELL_OK) {
+    *header = (shell_loop_span_t){0};
+    if (document_start)
+      *document_start = 0;
+    return SHELL_SOURCE_TRUNCATED;
+  }
+  return status;
 }
 
 /* Loop markers must remain in the lexical group that opened their loop.
@@ -6723,7 +6734,8 @@ shell_source_draft_grammar(const char *source, size_t length,
                                                  : SHELL_LIST_END_PARENTHESIZED,
       0, false, result, NULL, NULL);
   shell_source_scope_end(previous);
-  if (error == SHELL_ETRUNC)
+  if (error == SHELL_ETRUNC || error == SHELL_ENOMEM ||
+      shell_source_resource_error() != SHELL_OK)
     return SHELL_SOURCE_TRUNCATED;
   if (error != SHELL_OK)
     return result->failure == SHELL_SOURCE_COMPLETE ? SHELL_SOURCE_INVALID
@@ -6754,13 +6766,9 @@ static shell_error_t tokenizer_syntax_status(const char *input,
           input, input_length, SHELL_LIST_END_TOP_LEVEL, 0, require_complete,
           parsed_case, loops);
   }
-  if (shell_source_allocation_failed())
-    error = SHELL_ENOMEM;
-  else if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
-           shell_source_structural_exhausted())
-    error = SHELL_ETRUNC;
+  shell_error_t resource = shell_source_resource_error();
   shell_source_operation_end();
-  return error;
+  return resource == SHELL_OK ? error : resource;
 }
 
 shell_error_t shell_tokenizer_syntax_status(const char *input,

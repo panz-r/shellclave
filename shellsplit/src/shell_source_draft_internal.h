@@ -33,7 +33,8 @@ typedef enum {
  * unclassified. Report the explicit list's received word span for collection.
  * Optional document_start records the first heredoc body skipped by the
  * iterator. case_open indicates an enclosing case in this list grammar.
- * All writable objects are distinct. */
+ * All writable objects are distinct. Resource exhaustion returns TRUNCATED
+ * and clears the header and optional document_start. */
 shell_source_status_t
 shell_source_draft_for_header(shell_tokenizer_state_t *lexer,
                               shell_loop_span_t *header, size_t *document_start,
@@ -55,6 +56,8 @@ shell_source_draft_for_header(shell_tokenizer_state_t *lexer,
  * The caller performs strict validation once on the resulting prefix. Only
  * received EOF can extend a compound-tail descriptor prefix into a redirect;
  * local source in an already-closed child must reject that unfinished prefix.
+ * A resource stop returns TRUNCATED, not a syntax judgment; any partial
+ * framing state remains diagnostic only.
  */
 shell_source_status_t shell_source_draft_grammar(
     const char *source, size_t length, shell_source_draft_end_t end_context,
