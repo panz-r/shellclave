@@ -1987,9 +1987,9 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * Input exclusions, transform inverses, and the contribution's nullness,
  * finite-output, decimal and character-count constraints apply to that
  * contribution, not to the entire repeated composition. Different admitted
- * identity/default spellings may share a repeated contribution on the
- * nonempty input category ONLY; absent and empty states are independently
- * accounted for.
+ * identity/default/error-operator spellings may share a repeated contribution
+ * on the nonempty input category ONLY; absent and empty states are
+ * independently accounted for and every reached expansion must be total.
  * Two total words sharing one stable contribution can also be compared
  * by their literal slots and a byte-length equation. Equal occurrence
  * counts with aligned slots can prove identity or contradiction; unequal
@@ -2200,8 +2200,10 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
 
 /* Discover comparison hints for one caller-selected ordinary scalar from
  * the final test/[ command in qualified if/elif/while/until guards. Supports
- * direct quoted references, identity transforms and literal default operators
- * with context-admitted affixes, including bounded complete decoded
+ * direct quoted references, identity transforms, literal default operators and
+ * error operators (identity on the nonempty axis only; each partition must
+ * independently prove totality) with context-admitted affixes, including
+ * bounded complete decoded
  * single-parameter affixes, either operand orientation, and admitted
  * recursive pure test templates. Unary string predicates, comparisons with
  * an empty string, and empty literal case patterns can discover the full-match
@@ -2224,7 +2226,9 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * even when no individual language supplies one. Only common members
  * of the retained necessary languages are needed.
  * Disjoint necessary languages on the same axis need no nonempty hint. Mixed
- * identity/default repetitions are inverted only for nonempty inputs.
+ * identity/default/error-operator repetitions are inverted only for nonempty
+ * inputs. A continued parameter name can match the caller's logical key
+ * without a pre-existing scalar binding; that match supplies no value fact.
  * An equality or inequality between two admitted repeated/single scalar
  * words can also discover a unique necessary contribution by a bounded
  * word equation. On the nonempty input category, equivalent identity
