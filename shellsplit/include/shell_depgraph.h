@@ -533,8 +533,10 @@ typedef struct {
    * nodes. Empty unary paths are false; binary empty operands follow their
    * operator's rules. Other filesystem truth remains unknown. Predicate truth
    * includes lexical negation. EQUAL and
-   * NOT_EQUAL compare literal strings; PATTERN_MATCH and PATTERN_NOT_MATCH use
-   * static RHS patterns with active stars. VARIABLE_SET queries scalar presence
+   * NOT_EQUAL compare literal strings; STRING_LESS and STRING_GREATER use
+   * executor collation, with false proved only for equal valid text before
+   * negation. PATTERN_MATCH and PATTERN_NOT_MATCH use static RHS patterns
+   * with active stars. VARIABLE_SET queries scalar presence
    * from execution state, independently of string length or descriptor access;
    * a static name needs no expansion callback. nocasematch must be disabled. */
   const char *conditional_expression;
@@ -549,7 +551,8 @@ typedef struct {
   shell_conditional_predicate_t conditional_predicate;
   bool conditional_negated; /* Single-primary ! parity; false for compounds. */
   shell_conditional_truth_t conditional_truth;
-  /* A reached expanded operand remains unknown. A single static -v primary
+  /* A reached expanded operand remains unknown. Unknown collation of known
+   * operands does not set this expansion flag. A single static -v primary
    * does not expand its name. */
   bool conditional_unresolved;
   /* Arithmetic interpretation lacks a dependency-resolved pure value.

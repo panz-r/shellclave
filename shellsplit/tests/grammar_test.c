@@ -18651,7 +18651,7 @@ TEST(unsupported_conditional_lexical_identity) {
       "[[ x =~ y && while ]]",
       "[[ x == ? || if ]]",
       "[[ -v \"$name\" || case ]]",
-      "[[ x < y || case ]]",
+      "[[ -R name || case ]]",
       "[[ x =\\\n~ y || case ]]",
   };
   for (size_t i = 0; i < ARRAY_COUNT(cases); ++i) {

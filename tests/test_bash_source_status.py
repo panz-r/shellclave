@@ -486,10 +486,14 @@ class SourceStatusContract(unittest.TestCase):
                     timeout=10)
                 self.assertTrue(reference.stderr)
                 self.assertEqual(self.classify(source), 2)
-        for source in (b"[[ x =~ y ]]", b"[[ x < y ]]", b"[[ x > y ]]"):
+        for source in (b"[[ x =~ y ]]", b"[[ -R name ]]", b"[[ -o nounset ]]"):
             with self.subTest(unsupported=source):
                 self.assertEqual(self.syntax(source), 0)
                 self.assertEqual(self.classify(source), 4)
+        for source in (b"[[ x < y ]]", b"[[ x > y ]]", b"[[ x<y ]]"):
+            with self.subTest(supported=source):
+                self.assertEqual(self.syntax(source), 0)
+                self.assertEqual(self.classify(source), 0)
         for received, suffix in ((b"[[ x !", b"= y ]]"),
                                  (b"[[ x !\\\n", b"= y ]]"),
                                  (b"[[ x -nt y &", b"& -n z ]]")):

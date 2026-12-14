@@ -1,3 +1,4 @@
+#include "shell_builtin_word_internal.h"
 #include "shell_case_pattern_internal.h"
 #include "shell_conditional_internal.h"
 #include "shell_source_internal.h"
@@ -136,9 +137,9 @@ static const char *const binary_operators[] = {
     "=", "==",
     "!=" SHELL_FILE_COMPARISONS(COMPARISON_SPELLING)
 #define NUMERIC_SPELLING(kind, spelling) , spelling
-        SHELL_NUMERIC_COMPARISONS(NUMERIC_SPELLING)
+        SHELL_NUMERIC_COMPARISONS(NUMERIC_SPELLING),
 #undef NUMERIC_SPELLING
-};
+    "<", ">"};
 #undef COMPARISON_SPELLING
 
 /* This error boundary follows a primary with no legal supported operator here.
@@ -147,7 +148,8 @@ static const char *const binary_operators[] = {
  * grammar remains unsupported without a Bash-validity judgment. */
 static SHELL_NONNULL(1) bool misplaced_supported_operator(const char *s,
                                                           size_t n, size_t p) {
-  if (s[p] == '(')
+  if (s[p] == '(' || ((s[p] == '<' || s[p] == '>') &&
+                      !shell_source_process_substitution_open(s, n, p, NULL)))
     return true;
   size_t end;
   if (!shell_source_skip_pattern_context_word(s, n, p, &end))
@@ -335,12 +337,10 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
     return r;
   }
   if (!unary && s[p] != '\n' && s[p] != '#' && !condition_delimiter(s, n, p)) {
-    /* These predicates remain semantically unsupported. Recognizing their
-     * spelling and ordinary operand boundaries allows a complete conditional
-     * envelope to retain its lexical identity instead of exposing ||, case,
-     * or other operand bytes as outer shell syntax. Complex regex word
-     * framing is deliberately not inferred from ordinary word punctuation. */
-    static const char *const unmodeled[] = {"=~", "<", ">"};
+    /* Regex remains semantically unsupported. Its ordinary operand boundaries
+     * retain the conditional's lexical identity, but complex regex word
+     * framing is not inferred from ordinary word punctuation. */
+    static const char *const unmodeled[] = {"=~"};
     const unsigned supported_count =
         sizeof(binary_operators) / sizeof(binary_operators[0]);
     for (unsigned op = 0;
@@ -403,6 +403,9 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
       if (unmodeled_operator) {
         r.unsupported = true;
         r.predicate = SHELL_CONDITIONAL_PREDICATE_NONE;
+      } else if (angle) {
+        r.predicate = *spelling == '<' ? SHELL_CONDITIONAL_STRING_LESS
+                                       : SHELL_CONDITIONAL_STRING_GREATER;
       } else {
         shell_numeric_comparison_t numeric =
             shell_numeric_comparison(spelling, strlen(spelling));
@@ -1082,6 +1085,18 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
       return false;
     }
     equal = comparison.equal && comparison.position == value.length;
+  }
+  if (shell_conditional_order(condition->predicate)) {
+    /* Bash uses the executor's collation, not the analyzer's byte order.
+     * Identical valid text has neither strict order in C/POSIX or UTF-8.
+     * Invalid UTF-8 is preserved but cannot establish a collation proof. */
+    bool proved = equal && (!value.length || shell_scalar_valid_literal_utf8(
+                                                 value.data, value.length));
+    shell_source_scratch_release(mark);
+    if (!proved)
+      return false;
+    *truth = condition->negated;
+    return true;
   }
   shell_source_scratch_release(mark);
   *truth =

@@ -10884,9 +10884,9 @@ static bool unsupported_predicate_preserves_grammar_error(void) {
   static const char *const invalid[] = {
       "[[ a == $x && ]] ", "[[ a < b && ]] ", "[[ -v \"$x\" && ]] ",
       "[[ a < b || c ) ]]", "[[ a == $x && b && ]] "};
-  static const char *const unsupported[] = {"[[ a == $x && b ]]",
-                                            "[[ a < b && c ]]", "[[ a < b && c",
-                                            "[[ a < b && x =~ a(b) ]]"};
+  static const char *const unsupported[] = {
+      "[[ a == $x && b ]]", "[[ -R name && c ]]", "[[ -R name && c",
+      "[[ a < b && x =~ a(b) ]]"};
   shell_source_result_t draft;
   bool ok = true;
   for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
@@ -11056,13 +11056,14 @@ static bool conditional_redirector_not_operand(void) {
 }
 
 /* Single angle comparisons are punctuation, not word-form predicates.
- * Their semantics remain unsupported; only the lexical envelope is framed. */
+ * Admitting their string semantics must not admit redirection operators. */
 static bool conditional_angle_punctuation_boundary(void) {
   static const char *const valid[] = {"[[ x<y ]]", "[[ x >y ]]",
                                       "[[ x <\\\ny ]]", "[[ x<y && z ]]",
                                       "[[ ( x>y ) ]]"};
-  static const char *const invalid[] = {"[[ x << y ]]", "[[ x <> y ]]",
-                                        "[[ x <& y ]]", "[[ x >| y ]]"};
+  static const char *const invalid[] = {"[[ x << y ]]",   "[[ x <> y ]]",
+                                        "[[ x <& y ]]",   "[[ x >| y ]]",
+                                        "[[ -n x < y ]]", "[[ x > y > z ]]"};
   shell_limits_t limits = SHELL_LIMITS_DEFAULT;
   limits.strict_mode = true;
   shell_parse_result_t result;
@@ -11076,7 +11077,7 @@ static bool conditional_angle_punctuation_boundary(void) {
     shell_tokenize_status_t diagnostic =
         shell_tokenize_commands(valid[i], n, &commands, &count);
     shell_commands_free(commands, count);
-    if (status != SHELL_SOURCE_UNSUPPORTED || strict != SHELL_OK ||
+    if (status != SHELL_SOURCE_COMPLETE || strict != SHELL_OK ||
         diagnostic != SHELL_TOKENIZE_OK) {
       fprintf(stderr, "conditional angle comparison rejected: %s (%d %d %d)\n",
               valid[i], status, strict, diagnostic);
@@ -11086,9 +11087,9 @@ static bool conditional_angle_punctuation_boundary(void) {
     count = 0;
     shell_tokenize_status_t supported = shell_tokenize_supported_commands(
         valid[i], n, true, true, &commands, &count, NULL);
-    bool cleared = !commands && !count;
+    bool one = commands && count == 1 && commands[0].has_conditionals;
     shell_commands_free(commands, count);
-    CHECK(supported == SHELL_TOKENIZE_EPARSE && cleared);
+    CHECK(supported == SHELL_TOKENIZE_OK && one);
   }
   for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
     CHECK(shell_parse_draft(invalid[i], strlen(invalid[i]), NULL, &draft) ==
@@ -11110,7 +11111,7 @@ static bool unsupported_conditional_closing_state(void) {
       {"[[ x ]]", false, false, true, true},
       {"[[ -o foo", true, false, false, false},
       {"[[ -o foo ]]", false, false, true, true},
-      {"[[ x > y", true, false, false, false},
+      {"[[ x > y", true, false, false, true},
       {"[[ x > y ]]", false, false, true, true},
       {"[[ -v $x", true, false, false, false},
       {"[[ -v $x ]]", false, false, true, true},
@@ -12097,7 +12098,7 @@ static bool conditional_angle_process_operand(void) {
                                         "[[ a><(|) ]]"};
   for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
     CHECK(shell_parse_draft(valid[i], strlen(valid[i]), NULL, &draft) ==
-          SHELL_SOURCE_UNSUPPORTED);
+          SHELL_SOURCE_COMPLETE);
     CHECK(strict_tokenizer_status(valid[i], SHELL_OK));
     shell_command_t *commands = NULL;
     size_t count = 0;

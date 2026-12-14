@@ -112,6 +112,10 @@ typedef enum {
   SHELL_CONDITIONAL_NUMERIC_GREATER,
   SHELL_CONDITIONAL_NUMERIC_GREATER_EQUAL,
   SHELL_CONDITIONAL_TERMINAL,
+  /* Strict locale-collated string ordering. Equal, valid text operands can
+   * prove false; other orders depend on the executor's locale. */
+  SHELL_CONDITIONAL_STRING_LESS,
+  SHELL_CONDITIONAL_STRING_GREATER,
 } shell_conditional_predicate_t;
 
 /**
