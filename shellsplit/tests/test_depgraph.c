@@ -23377,6 +23377,70 @@ TEST(case_adjacent_question_containment_work) {
   pass_count++;
 }
 
+TEST(adjacent_question_trim_work) {
+  static char bytes[90000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph("case \"${KEEP#*z?}\" in *) :;; esac", bytes,
+                          sizeof(bytes), &graph);
+  review9_case_value(&graph, bytes, sizeof(bytes));
+  parse_large_entry_graph("case \"${KEEP#*?z}\" in *) :;; esac", bytes,
+                          sizeof(bytes), &graph);
+  review9_case_value(&graph, bytes, sizeof(bytes));
+  bytes[10] = bytes[400] = 'z';
+  parse_large_entry_graph(
+      "for x in \"${KEEP#*z?}\" \"${KEEP##*z?}\" \"${KEEP%?z*}\" "
+      "\"${KEEP%%?z*}\" \"${KEEP#*?z}\" \"${KEEP##*z?*}\"; do :; done",
+      bytes, 4096, &graph);
+  const size_t lengths[] = {4084, 3694, 399, 9, 4085, 0};
+  ASSERT(graph.scalar_assignment_count == sizeof(lengths) / sizeof(lengths[0]));
+  for (size_t j = 0; j < sizeof(lengths) / sizeof(lengths[0]); ++j)
+    ASSERT(graph.scalar_assignments[j].value_len == lengths[j]);
+  /* A question mark adjacent to the literal cannot consume only the
+   * first byte of a multibyte character in an exact iteration snapshot. */
+  bytes[11] = (char)0xc3;
+  bytes[12] = (char)0xa9;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_entry_scalar_t fact = {
+      .name = "KEEP", .name_len = 4, .value = bytes, .value_len = 4096};
+  const char ambiguous[] = "for x in \"${KEEP#*z?}\"; do :; done";
+  shell_dep_error_t status = shell_dep_graph_parse_with_abstract_predicates(
+      ambiguous, sizeof(ambiguous) - 1, "/tmp", &limits, &fact, 1, &graph);
+  ASSERT(status != SHELL_DEP_OK && status != SHELL_DEP_ETRUNC);
+  pass_count++;
+}
+
+TEST(case_multiple_question_containment_work) {
+  static char bytes[105000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  parse_large_entry_graph("case \"$KEEP\" in ??*z*) :;; *) :;; esac", bytes,
+                          sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 4);
+  const char source[] =
+      "case \"$KEEP\" in ??*z*) cat p/yes;; *) cat p/no;; esac";
+  memcpy(bytes,
+         "\xc3\xa9"
+         "az",
+         4);
+  parse_large_entry_graph(source, bytes, 4, &graph);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  parse_large_entry_graph(source, bytes + 2, 2, &graph);
+  ASSERT(find_file_doc(&graph, "p/no") >= 0 &&
+         find_file_doc(&graph, "p/yes") < 0);
+  memcpy(bytes, "\xc3\xa9z", 3);
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_entry_scalar_t fact = {
+      .name = "KEEP", .name_len = 4, .value = bytes, .value_len = 3};
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(ordered_positive_set_runs_work) {
   static char bytes[140000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27562,6 +27626,8 @@ int main(int argc, char **argv) {
   RUN(longest_positive_set_trim_bounded_proof);
   RUN(longest_negated_set_trim_containment);
   RUN(case_adjacent_question_containment_work);
+  RUN(adjacent_question_trim_work);
+  RUN(case_multiple_question_containment_work);
   RUN(ordered_positive_set_runs_work);
   RUN(partial_ascii_anchor_proves_borrowed_span);
   RUN(shortest_longest_trim_share_nonmatch_proof);
