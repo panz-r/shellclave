@@ -485,6 +485,7 @@ constexpr int kCwdStrategiesN =
  * across inputs instead of relying on hidden allocation. The graph's fixed
  * prefix and source-sized tail are both part of its documented workspace. */
 static std::vector<std::max_align_t> g_depgraph_workspace;
+static std::vector<std::max_align_t> g_depgraph_replay_workspace;
 static std::vector<std::max_align_t> g_source_workspace;
 
 static bool fuzz_source_limits(size_t source_length,
@@ -5748,6 +5749,12 @@ static int test_generated_resolved_depgraph(uint8_t selector, bool truncate) {
                                 selector / 8, truncate);
 }
 
+/* Keep all borrowed graph payloads live while comparing independent parses.
+ * In particular SAIR values and operation tables borrow graph workspaces. */
+static bool graph_sair_equal(const char *source, size_t length,
+                             const shell_dep_graph_t &a,
+                             const shell_dep_graph_t &b);
+
 static int test_depgraph(const char *input, size_t length, const char *cwd) {
   static const shell_dep_limits_t limits[] = {
       SHELL_DEP_LIMITS_DEFAULT,
@@ -5774,44 +5781,18 @@ static int test_depgraph(const char *input, size_t length, const char *cwd) {
     if (validate_depgraph(input, length, error, &graph, &limits[i]))
       return 1;
     if (fast_error == SHELL_OK || fast_error == SHELL_ETRUNC) {
-      /* Retain workspace-backed payloads and assignments before constructing
-       * the comparison graph in the same arena. */
-      std::vector<std::string> retained_payloads(graph.node_count);
-      for (uint32_t node = 0; node < graph.node_count; ++node) {
-        shell_dep_node_t &item = graph.nodes[node];
-        if (item.type == SHELL_NODE_DOC && item.doc.kind == SHELL_DOC_ENVVAR &&
-            item.doc.value == nullptr) {
-          retained_payloads[node].assign(item.doc.name, item.doc.name_len);
-          item.doc.name = retained_payloads[node].data();
-        } else if (item.type == SHELL_NODE_DOC &&
-                   (item.doc.flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) {
-          retained_payloads[node].assign(item.doc.value, item.doc.value_len);
-          item.doc.value = retained_payloads[node].data();
-        }
-      }
-      std::vector<shell_dep_scalar_assignment_t> assignments;
-      std::vector<std::string> assignment_bytes(2 *
-                                                graph.scalar_assignment_count);
-      if (graph.scalar_assignment_count) {
-        assignments.assign(graph.scalar_assignments,
-                           graph.scalar_assignments +
-                               graph.scalar_assignment_count);
-        for (size_t j = 0; j < assignments.size(); ++j) {
-          auto &item = assignments[j];
-          assignment_bytes[2 * j].assign(item.name, item.name_len);
-          assignment_bytes[2 * j + 1].assign(item.value, item.value_len);
-          item.name = assignment_bytes[2 * j].data();
-          item.value = assignment_bytes[2 * j + 1].data();
-        }
-        graph.scalar_assignments = assignments.data();
-      }
+      /* A second workspace preserves every borrowed payload of the direct
+       * graph, including SAIR. Copying just document and assignment bytes
+       * leaves other retained workspace views outside their lifetime. */
+      g_depgraph_replay_workspace.resize(g_depgraph_workspace.size());
+      shell_dep_limits_t effective = limits[i];
+      effective.workspace = g_depgraph_replay_workspace.data();
+      effective.workspace_size =
+          g_depgraph_replay_workspace.size() * sizeof(std::max_align_t);
       shell_parse_result_t unchanged;
       /* A memcpy snapshot preserves even padding for this immutability
        * check; independently constructed metadata uses field comparison. */
       memcpy(&unchanged, &fast, sizeof(unchanged));
-      shell_dep_limits_t effective;
-      if (!fuzz_dep_limits(&limits[i], length, &effective))
-        return 1;
       shell_dep_graph_t supplied = {};
       shell_dep_error_t supplied_error = shell_dep_graph_parse_with_fast(
           input, length, cwd, &effective, &fast, &supplied);
@@ -5823,7 +5804,8 @@ static int test_depgraph(const char *input, size_t length, const char *cwd) {
           supplied.status != graph.status ||
           supplied.cwd_buf.len != graph.cwd_buf.len ||
           memcmp(&fast, &unchanged, sizeof(fast)) != 0 ||
-          !shellsplit_test_graph_equal(&supplied, &graph))
+          !shellsplit_test_graph_equal(&supplied, &graph) ||
+          !graph_sair_equal(input, length, graph, supplied))
         return 1;
     }
   }
@@ -10668,9 +10650,9 @@ tokenizer_group_intervals_valid(const char *source, size_t length,
 /* The general graph comparator compares source-borrowing pointers directly.
  * Keep both workspace lifetimes live for this comparison, including the SAIR
  * operation values, instead of copying just selected workspace payloads. */
-static bool draft_prefix_sair_equal(const char *source, size_t length,
-                                    const shell_dep_graph_t &a,
-                                    const shell_dep_graph_t &b) {
+static bool graph_sair_equal(const char *source, size_t length,
+                             const shell_dep_graph_t &a,
+                             const shell_dep_graph_t &b) {
   if (a.sair_source != b.sair_source ||
       a.sair_source_len != b.sair_source_len ||
       a.sair_operation_count != b.sair_operation_count ||
@@ -10689,8 +10671,10 @@ static bool draft_prefix_sair_equal(const char *source, size_t length,
         x.detail != y.detail || x.value_kind != y.value_kind ||
         x.value_len != y.value_len ||
         (x.value == nullptr) != (y.value == nullptr) ||
-        (x.value_len && (!x.value || memcmp(x.value, y.value, x.value_len))))
+        (x.value_len && (!x.value || memcmp(x.value, y.value, x.value_len)))) {
+      fprintf(stderr, "graph SAIR operation %u differs\n", i);
       return false;
+    }
   }
   return true;
 }
@@ -10706,10 +10690,9 @@ draft_prefix_graph_equal(const char *prefix, size_t length,
   shell_dep_limits_t direct_limits;
   if (!fuzz_dep_limits(nullptr, length, &direct_limits))
     return false;
-  static std::vector<std::max_align_t> supplied_workspace;
-  supplied_workspace.resize(g_depgraph_workspace.size());
+  g_depgraph_replay_workspace.resize(g_depgraph_workspace.size());
   shell_dep_limits_t supplied_limits = direct_limits;
-  supplied_limits.workspace = supplied_workspace.data();
+  supplied_limits.workspace = g_depgraph_replay_workspace.data();
   auto direct = std::make_unique<shell_dep_graph_t>();
   auto supplied = std::make_unique<shell_dep_graph_t>();
   auto unchanged = std::make_unique<shell_parse_result_t>();
@@ -10740,7 +10723,7 @@ draft_prefix_graph_equal(const char *prefix, size_t length,
     return true;
   return direct_error == supplied_error &&
          shellsplit_test_graph_equal(direct.get(), supplied.get()) &&
-         draft_prefix_sair_equal(prefix, length, *direct, *supplied);
+         graph_sair_equal(prefix, length, *direct, *supplied);
 }
 
 static int test_draft_prefix_graph_cases() {
