@@ -116,6 +116,15 @@ bool shell_source_work_exhausted(void) {
   return source_work.depth && source_work.exhausted;
 }
 
+size_t shell_source_work_probe_limit(size_t length) {
+  if (!source_work.depth)
+    return length;
+  if (source_work.exhausted)
+    return 0;
+  /* remaining + 1 cannot overflow in this branch. */
+  return length > source_work.remaining ? source_work.remaining + 1 : length;
+}
+
 void shell_source_work_fail(void) {
   if (source_work.depth) {
     source_work.remaining = 0;

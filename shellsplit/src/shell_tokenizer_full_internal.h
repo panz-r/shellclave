@@ -402,7 +402,8 @@ static inline SHELL_NONNULL(1) bool shell_tokenizer_token_continues_word(
     return false;
   size_t gap = token->position - end;
   const char *text = token->start - gap;
-  return shell_source_skip_escaped_line_endings(text, gap, 0) == gap;
+  return shell_source_skip_escaped_line_endings(text, gap, 0) == gap &&
+         !shell_source_work_exhausted();
 }
 
 static inline bool

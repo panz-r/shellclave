@@ -160,6 +160,10 @@ void shell_source_work_begin(size_t length);
 void shell_source_work_end(void);
 bool shell_source_work_charge(size_t units);
 bool shell_source_work_exhausted(void);
+/* Limit a bulk lexical probe to the available work plus its first unpayable
+ * byte. The caller charges the actual inspected prefix, so an early match
+ * keeps the unused budget. Zero means no work after an earlier refusal. */
+size_t shell_source_work_probe_limit(size_t length);
 /* Mark an active analysis exhausted at an input-size boundary. */
 void shell_source_work_fail(void);
 /* Reduce an active scope's remaining allowance. */
