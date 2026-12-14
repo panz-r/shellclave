@@ -4119,6 +4119,18 @@ bool empty_patterns_and_constant_case_patterns(arena &workspace) {
       "x", "p/z/z", 1, 5, SHELL_DEP_SCALAR_EXACT, 0, {}};
   const shell_dep_entry_scalar_t tilde = {
       "x", "a~b", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t utf8 = {"x",
+                                         "\xc3\xa9"
+                                         "a\xc3\xa5",
+                                         1,
+                                         5,
+                                         SHELL_DEP_SCALAR_EXACT,
+                                         0,
+                                         {}};
+  const shell_dep_entry_scalar_t utf8_short = {
+      "x", "\xc3\xa9", 1, 2, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t malformed = {
+      "x", "\xc3\xa9\xff", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
   const shell_dep_entry_scalar_t present = {
       "x", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
   const shell_dep_entry_scalar_t nullish = {
@@ -4182,6 +4194,19 @@ bool empty_patterns_and_constant_case_patterns(arena &workspace) {
       {"case ${x:+a(b)} in ''|'a(b)') cat p/yes;; esac", nullptr, "p/yes"},
       {"case \"${x/a/a(b)}\" in 'a(b)') cat p/yes;; esac", &a, "p/yes"},
       {"for y in ${x:-p/a(b)}; do cat \"$y\"; done", &empty, "p/a(b)"},
+      // Valid UTF-8 literal anchors have invariant byte boundaries. An
+      // overlapping prefix and suffix still cannot match one short subject.
+      {"case \"$x\" in \xc3\xa9*) cat p/yes;; *) cat p/no;; esac", &utf8,
+       "p/yes"},
+      {"case \"$x\" in *\xc3\xa5) cat p/yes;; *) cat p/no;; esac", &utf8,
+       "p/yes"},
+      {"case \"$x\" in \xc3\xa9*\xc3\xa5) cat p/yes;; *) cat p/no;; esac",
+       &utf8, "p/yes"},
+      {"case \"$x\" in \xc3\xa9*\xc3\xa9) cat p/no;; *) cat p/yes;; esac",
+       &utf8_short, "p/yes"},
+      {"case \"$x\" in \xc3\xa9*) cat p/no;; *) cat p/yes;; esac", &a, "p/yes"},
+      {"case ${x:+\xc3\xa9} in ''|\xc3\xa9*) cat p/yes;; esac", nullptr,
+       "p/yes"},
   };
   for (const auto &f : positives) {
     const std::string source = f.source;
@@ -4227,6 +4252,8 @@ bool empty_patterns_and_constant_case_patterns(arena &workspace) {
       {"case \"${x/a:~/z}\" in *) :;; esac", &a, nullptr},
       {"case \"${x/a/$(cat p/no)}\" in *) :;; esac", &a, nullptr},
       {"case \"${x#@(a)}\" in *) :;; esac", &a, nullptr},
+      {"case \"$x\" in \xc3\xa9*) :;; *) :;; esac", &malformed, nullptr},
+      {"case \"$x\" in \xff*) :;; *) :;; esac", &utf8, nullptr},
   };
   for (const auto &f : negatives) {
     const std::string source = f.source;
@@ -4250,6 +4277,13 @@ bool empty_patterns_and_constant_case_patterns(arena &workspace) {
   graph.entry_scalars = &nullish;
   if (shell_dep_graph_validate(&graph).valid)
     return fail("insertion accepted with possibly absent input", mutation);
+  mutation = "case \"$x\" in \xc3\xa9*) cat p/yes;; *) cat p/no;; esac";
+  if (parse(mutation, &utf8) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("UTF-8 pattern mutation fixture", mutation);
+  mutation[mutation.find("\xc3\xa9") + 1] = '\xb6';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("stale UTF-8 pattern selection accepted", mutation);
   mutation = "case ${x\\\n:+a} in ''|a) cat p/yes;; esac";
   if (parse(mutation) != SHELL_DEP_OK ||
       !shell_dep_graph_validate(&graph).valid)

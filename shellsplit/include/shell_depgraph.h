@@ -1719,7 +1719,10 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * literal initial closing brackets and protected or edge-position hyphens
  * are supported, but active ranges, classes and collating elements are not.
  * Exact matching with ASCII literals, stars and positive ASCII sets supports
- * non-ASCII subjects under the C/POSIX or UTF-8 executor contract. For
+ * non-ASCII subjects under the C/POSIX or UTF-8 executor contract. A single
+ * active star with non-ASCII literal anchors also admits an exact subject
+ * when both anchors and the subject are strictly valid UTF-8 (the literal
+ * byte boundaries then agree in both locale modes). For
  * question marks and negated sets, exact matching requires proved one-byte
  * character units, or a minimum pattern width exceeding the subject bytes.
  * Abstract matching uses the bounded symbolic character model.

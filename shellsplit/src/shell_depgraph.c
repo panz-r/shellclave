@@ -30082,13 +30082,24 @@ dep_sair_case_choose_mode(dep_case_dispatch_cache_t *cache, const char *source,
             !dep_for_value_is_ascii((const char *)storage,
                                     pattern.prefix_length +
                                         pattern.suffix_length)) {
-          if (shell_source_work_exhausted())
+          /* In a valid UTF-8 subject, valid literal prefix/suffix runs
+           * have the same matching byte boundaries in both locale modes.
+           * The one star absorbs the intervening complete characters.
+           * Do not apply this reasoning to malformed multibyte spans. */
+          shell_scalar_character_bounds_t prefix, suffix;
+          if (!shell_scalar_character_bounds((const char *)storage,
+                                             pattern.prefix_length, &prefix) ||
+              !shell_scalar_character_bounds((const char *)storage +
+                                                 pattern.prefix_length,
+                                             pattern.suffix_length, &suffix) ||
+              !dep_case_character_info(selector, info))
             return SHELL_DEP_ETRUNC;
-          possible = true;
-        } else {
-          matches |= shell_case_pattern_matches(&pattern, selector->value,
-                                                selector->length);
+          if (!prefix.utf8_valid || !suffix.utf8_valid ||
+              !info->bounds.utf8_valid)
+            return SHELL_DEP_EUNMODELED;
         }
+        matches |= shell_case_pattern_matches(&pattern, selector->value,
+                                              selector->length);
       } else {
         if (extended || pattern.has_star) {
           if (!extended) {
