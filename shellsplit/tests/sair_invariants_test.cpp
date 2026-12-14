@@ -4341,6 +4341,20 @@ bool guarded_retests_and_entry_word_extensions(arena &workspace) {
     const char *path;
   };
   const fixture positives[] = {
+      // A nested, proved transfer can cut off an ambiguous retest. An inner
+      // loop's own break must not cut off the enclosing case (below).
+      {"for y in a; do case ${x:+b} in *) if true; then break; fi ;;& b) cat "
+       "p/no;; esac; done; cat p/yes",
+       nullptr, "p/yes"},
+      {"for y in a b; do case ${x:+b} in *) if false; then :; else continue; "
+       "fi ;;& b) cat p/no;; esac; cat p/dead; done; cat p/yes",
+       &present, "p/yes"},
+      {"for y in a; do case ${x:+b} in *) case a in a) break;; esac ;;& b) cat "
+       "p/no;; esac; done; cat p/yes",
+       nullptr, "p/yes"},
+      {"for y in a; do case ${x:+b} in *) ;& b) if true; then break; fi ;;& b) "
+       "cat p/no;; esac; done; cat p/yes",
+       nullptr, "p/yes"},
       // Syntactic one-field admission is not proof of total expansion.
       {"if test \"${x?required}\" = a; then cat p/yes; else cat p/no; fi", &a,
        "p/yes"},
@@ -4429,6 +4443,14 @@ bool guarded_retests_and_entry_word_extensions(arena &workspace) {
     }
   }
   const fixture negatives[] = {
+      {"for y in a; do case ${x:+b} in *) if false; then break; fi ;;& b) cat "
+       "p/no;; esac; done",
+       nullptr, nullptr},
+      {"for y in a; do case ${x:+b} in *) for z in a; do break; done ;;& b) "
+       "cat p/no;; esac; done",
+       nullptr, nullptr},
+      {"case ${x:+b} in *) if true; then :; fi ;;& b) cat p/no;; esac", nullptr,
+       nullptr},
       {"if test -n \"${x:?required}\"; then cat p/no; fi", nullptr, nullptr},
       {"if test -n \"${x:?required}\"; then cat p/no; fi", &present, nullptr},
       {"if test -n \"${x:?required}\"; then cat p/no; fi", &empty, nullptr},
@@ -4467,6 +4489,26 @@ bool guarded_retests_and_entry_word_extensions(arena &workspace) {
         graph.entry_scalar_count || graph.scalar_assignment_count)
       return fail("round five unsafe specialization", source);
   }
+  // Every refinement of the missing input must reach the same tail after
+  // the nested transfer, and retain exactly one transfer occurrence.
+  const std::string nested =
+      "for y in a; do case ${x:+b} in *) if true; then break; fi ;;& "
+      "b) cat p/no;; esac; done; cat p/yes";
+  for (const auto *fact :
+       {static_cast<const shell_dep_entry_scalar_t *>(nullptr), &absent, &empty,
+        &a, &present, &nonempty, &nullish}) {
+    std::vector<std::string> paths;
+    if (parse(nested, fact) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, paths) ||
+        paths != std::vector<std::string>{"/workspace/p/yes"})
+      return fail("nested retest entry refinement", nested);
+    unsigned transfers = 0;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i)
+      transfers += graph.sair_operations[i].kind == SHELL_SAIR_LOOP_TRANSFER;
+    if (transfers != 1)
+      return fail("nested retest transfer census", nested);
+  }
   // A definite predicate outcome does not prove that expansion succeeds.
   // A source-only fallback must be labeled as such or fail atomically.
   const std::string unresolved =
@@ -4487,6 +4529,22 @@ bool guarded_retests_and_entry_word_extensions(arena &workspace) {
              graph.edge_count || graph.sair_operation_count ||
              graph.entry_scalar_count)
     return fail("unknown error-operator partial publication", unresolved);
+  // A source mutation with an unresolved, reached retest cannot validate
+  // merely because the prefix is still internally consistent. Conversely,
+  // a transfer out of the case really does make that retest unreachable.
+  for (bool transfer : {false, true}) {
+    std::string mutation =
+        std::string("for y in a; do case ${x:+b} in *) if true; then ") +
+        (transfer ? "break" : ":") +
+        "; fi ;;  b) cat p/no;; esac; done; cat p/yes";
+    if (parse(mutation) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("retest prefix mutation fixture", mutation);
+    mutation[mutation.find(";;  b") + 2] = '&';
+    if (shell_dep_graph_validate(&graph).valid != transfer)
+      return fail("retest prefix validation requires escaping transfer",
+                  mutation);
+  }
   // Keep the original claimed selector bytes and spans, but turn a
   // canceled tilde prefix into an active HOME expansion.
   std::string mutation =

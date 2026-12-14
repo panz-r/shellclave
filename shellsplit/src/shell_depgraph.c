@@ -30568,10 +30568,13 @@ dep_sair_case_choose(dep_case_dispatch_cache_t *cache, const char *source,
 /* An arm path is a bounded set in lexical order. The selector is evaluated
  * once, before any arm body; ;;& tests the retained selector, not the current
  * scalar table. All possible selector states must agree at each retest.
- * Stop at a direct admitted loop transfer. */
+ * Stop at a direct admitted loop transfer. If a later retest is unresolved,
+ * retain the proved prefix and require traversal to leave the case via a
+ * loop transfer before that retest. Never treat uncertainty as no match. */
 _Static_assert(SHELL_MAX_GROUPS <= 64, "case path mask must cover all spans");
 typedef struct {
   uint64_t arms;
+  bool unresolved_tail;
 } dep_sair_case_path_t;
 
 static shell_dep_error_t
@@ -30598,6 +30601,10 @@ dep_sair_case_path(dep_case_dispatch_cache_t *cache, const char *source,
         return SHELL_DEP_ETRUNC;
       if (shell_source_scratch_exhausted() || shell_source_allocation_failed())
         return SHELL_DEP_EWORKSPACE;
+      if (status == SHELL_DEP_EUNMODELED) {
+        path->unresolved_tail = true;
+        break;
+      }
       if (status != SHELL_DEP_OK)
         return status;
     } else {
@@ -30970,6 +30977,11 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
                                 top->as.compound.body_index, script->span_count)
                           : SIZE_MAX;
         if (next == SIZE_MAX) {
+          if (top->transfer == DEP_LOOP_TRANSFER_NONE &&
+              top->as.compound.case_path.unresolved_tail) {
+            status = SHELL_DEP_EUNMODELED;
+            goto fail;
+          }
           dep_loop_skip_compound_spans(script, span->end);
           complete = true;
           break;
@@ -37695,6 +37707,9 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
                                 top->as.compound.body_index, r->span_count)
                           : SIZE_MAX;
         if (next == SIZE_MAX) {
+          if (top->transfer == DEP_LOOP_TRANSFER_NONE &&
+              top->as.compound.case_path.unresolved_tail)
+            goto fail;
           dep_sair_journal_skip(r, span->end);
           complete = true;
           break;
