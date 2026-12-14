@@ -12681,11 +12681,277 @@ bool entry_aware_partition_discovery(arena &workspace) {
   return true;
 }
 
+bool resolved_repetitions_and_character_patterns(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  auto exact = [](const char *name, const char *value) {
+    return shell_dep_entry_scalar_t{name,
+                                    value,
+                                    (uint32_t)strlen(name),
+                                    value ? (uint32_t)strlen(value) : 0u,
+                                    SHELL_DEP_SCALAR_EXACT,
+                                    0,
+                                    {}};
+  };
+  const auto yp = exact("y", "p"), ya = exact("y", "a"), ye = exact("y", ""),
+             yq = exact("y", "q"), xa = exact("x", "éaé"),
+             xx = exact("x", "éé"), malformed = exact("x", "é\xff"),
+             three = exact("x", "€a€"), four = exact("x", "😀a😀");
+  const shell_dep_entry_scalar_t nonempty = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const shell_dep_entry_scalar_t present = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  auto path = [](const shell_dep_graph_t &g, const char *branch) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + branch};
+  };
+  auto guard = [](const char *condition) {
+    return std::string("if ") + condition +
+           "; then cat p/yes; else cat p/no; fi";
+  };
+  shell_dep_graph_t graph{};
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *facts, size_t count) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, facts, count,
+        &graph);
+  };
+  auto cleared = [](const shell_dep_graph_t &g) {
+    return !g.node_count && !g.edge_count && !g.sair_operations &&
+           !g.sair_source && !g.scalar_assignments && !g.entry_scalars;
+  };
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  size_t count = 0;
+  auto partition = [&](const std::string &source,
+                       const shell_dep_entry_scalar_t *fact) {
+    count = 99;
+    memset(cases.data(), 0xa5, cases.size() * sizeof(cases[0]));
+    return shell_dep_graph_parse_abstract_entry_auto_partition(
+        source.data(), source.size(), "/workspace", caps, fact, fact ? 1 : 0,
+        "x", 1, cases.data(), &count);
+  };
+  struct partition_fixture {
+    const char *condition;
+    const shell_dep_entry_scalar_t *fact;
+    std::vector<std::string> values;
+    const char *empty_branch;
+  };
+  const partition_fixture fixtures[] = {
+      {R"SAIR(test "$y${x-}${x-}" = paa)SAIR", &yp, {"a"}, "no"},
+      {R"SAIR(test "${x-}${x-}$y" = aap)SAIR", &yp, {"a"}, "no"},
+      {R"SAIR(test "${x-}$y${x-}" = apa)SAIR", &yp, {"a"}, "no"},
+      {R"SAIR(test "${x-}$((1+1))${x-}" = a2a)SAIR", nullptr, {"a"}, "no"},
+      {R"SAIR(test $'p'"${x-}${x-}" = paa)SAIR", nullptr, {"a"}, "no"},
+      {R"SAIR(test "${x-}"'p'"${x-}" = apa)SAIR", nullptr, {"a"}, "no"},
+      {R"SAIR(test "${x-}"$'\x70'"${x-}" = apa)SAIR", nullptr, {"a"}, "no"},
+      {R"SAIR(test "${x#p}$y${x#p}" = apa)SAIR", &yp, {"a", "pa"}, "no"},
+      {R"SAIR(test "${x#p}${y-}${x#p}" = aa)SAIR", &ye, {"a", "pa"}, "no"},
+      {R"SAIR(test "${x-}$y${x-}" = "${x-}${x-}${x-}")SAIR", &ya, {"a"}, "no"},
+      {R"SAIR(test "${x#p}$y${x#p}" = "${x#p}${x#p}${x#p}")SAIR",
+       &ya,
+       {"a", "pa"},
+       "no"},
+      {R"SAIR(test -z "${x#p}"''"${x#p}")SAIR", nullptr, {"p"}, "yes"},
+  };
+  auto check = [&](const std::string &source, const partition_fixture &f) {
+    size_t slot = f.fact ? 1u : 0u;
+    if (partition(source, f.fact) != SHELL_DEP_OK ||
+        count != f.values.size() + 3 || !path(cases[0].graph, "absent") ||
+        !path(cases[1].graph, f.empty_branch) ||
+        !path(cases[count - 1].graph, "no"))
+      return false;
+    std::vector<std::string> actual;
+    for (size_t i = 2; i + 1 < count; ++i) {
+      const auto &fact = cases[i].facts[slot];
+      if (fact.kind != SHELL_DEP_SCALAR_EXACT || !fact.value_len ||
+          cases[i].graph.entry_scalars != cases[i].facts ||
+          !path(cases[i].graph, "yes"))
+        return false;
+      actual.emplace_back(fact.value, fact.value_len);
+    }
+    auto hints = f.values;
+    std::sort(actual.begin(), actual.end());
+    std::sort(hints.begin(), hints.end());
+    if (hints != actual)
+      return false;
+    auto &residual = cases[count - 1].facts[slot];
+    if (residual.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES)
+      return false;
+    actual = {std::string(residual.value, residual.value_len)};
+    for (size_t j = 0; j < residual.additional_exclusion_count; ++j) {
+      const auto &e = residual.additional_exclusions[j];
+      actual.emplace_back(e.value, e.value_len);
+    }
+    std::sort(actual.begin(), actual.end());
+    if (hints != actual)
+      return false;
+    auto saved = residual;
+    residual = nonempty;
+    bool stale = shell_dep_graph_validate(&cases[count - 1].graph).valid;
+    residual = saved;
+    return !stale && path(cases[count - 1].graph, "no");
+  };
+  for (const auto &f : fixtures) {
+    std::string source =
+        "if test -v x; then " + guard(f.condition) + "; else cat p/absent; fi";
+    if (!check(source, f))
+      return fail("round 15 repeated input partition", source);
+  }
+  std::string source =
+      R"SAIR(if test -v x; then case "${x-}$y${x-}" in apa) cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR";
+  if (!check(source, {nullptr, &yp, {"a"}, "no"}))
+    return fail("round 15 repeated case selector", source);
+  cases[2].facts[0] = yq;
+  if (shell_dep_graph_validate(&cases[2].graph).valid)
+    return fail("round 15 stale resolved slot", source);
+  cases[2].facts[0] = yp;
+  if (!path(cases[2].graph, "yes"))
+    return fail("round 15 restored slot", source);
+  source =
+      R"SAIR(if test -v x; then case ${x-}'p'${x-} in apa) cat p/yes;; *) cat p/no;; esac; else cat p/absent; fi)SAIR";
+  if (!check(source, {nullptr, nullptr, {"a"}, "no"}))
+    return fail("round 15 decoded case selector", source);
+
+  // A fixed comparison can be impossible for every scalar, not merely
+  // for the residual nonempty category. Refine the unknown input without
+  // substituting a representative value into the abstract proof.
+  const char *unknown_cases[] = {
+      R"SAIR(test "${x-}"'p'"${x-}" = aqb)SAIR",
+      R"SAIR(test "${x-}"$'\x70'"${x-}" = aqb)SAIR",
+      R"SAIR(test "${x-}$((1+1))${x-}" = a2b)SAIR",
+      R"SAIR(test $'p'"${x-}${x-}" = pabc)SAIR",
+  };
+  for (const char *condition : unknown_cases) {
+    source = guard(condition);
+    if (parse(source, nullptr, 0) != SHELL_DEP_OK || !path(graph, "no"))
+      return fail("round 15 unknown repeated input proof", source);
+    for (const char *value : {static_cast<const char *>(nullptr), "", "a", "b",
+                              "ab", "é", "\xff"}) {
+      auto fact = exact("x", value);
+      if (parse(source, &fact, 1) != SHELL_DEP_OK || !path(graph, "no"))
+        return fail("round 15 repeated input refinement", source);
+    }
+  }
+  // Repeated direct reads and error operators share a value only on a
+  // domain where each occurrence is total.
+  source = guard(R"SAIR(test "${x:?required}"'p'"$x" = apb)SAIR");
+  if (parse(source, &nonempty, 1) != SHELL_DEP_OK || !path(graph, "no"))
+    return fail("round 15 mixed repeated identities", source);
+  if (parse(source, &present, 1) == SHELL_DEP_OK || !cleared(graph))
+    return fail("round 15 possible error expansion", source);
+  for (const auto &f :
+       std::vector<std::pair<std::string, const shell_dep_entry_scalar_t *>>{
+           {guard(R"SAIR(test "${x-}$y${x-}" = apa)SAIR"), nullptr},
+           {guard(R"SAIR(test "${x-}$((1/0))${x-}" = a2a)SAIR"), nullptr},
+           {guard(R"SAIR(test "${x-}"$'\u00e9'"${x-}" = aéa)SAIR"), nullptr},
+           {guard(R"SAIR(test "${x-}${x-}$y" = "${x-}${y}${x-}")SAIR"), &ya},
+           {"for y in a; do " + guard(R"SAIR(test "${x-}$y${x-}" = aaa)SAIR") +
+                "; done",
+            &yp}}) {
+    if (partition(f.first, f.second) == SHELL_DEP_OK || count)
+      return fail("round 15 unresolved partition", f.first);
+    for (const auto &item : cases)
+      if (!cleared(item.graph) || item.facts[0].name)
+        return fail("round 15 partial partition publication", f.first);
+  }
+
+  struct pattern_fixture {
+    const char *source;
+    const shell_dep_entry_scalar_t *fact;
+    const char *branch;
+  };
+  const pattern_fixture patterns[] = {
+      {R"SAIR(case "$x" in é?é) cat p/yes;; *) cat p/no;; esac)SAIR", &xa,
+       "yes"},
+      {R"SAIR(case "$x" in €?€) cat p/yes;; *) cat p/no;; esac)SAIR", &three,
+       "yes"},
+      {R"SAIR(case "$x" in 😀?😀) cat p/yes;; *) cat p/no;; esac)SAIR", &four,
+       "yes"},
+      {R"SAIR(case "$x" in é[!b]é) cat p/yes;; *) cat p/no;; esac)SAIR", &xa,
+       "yes"},
+      {R"SAIR(case "$x" in é[!a]*é) cat p/yes;; *) cat p/no;; esac)SAIR", &xa,
+       "no"},
+      {R"SAIR(case "$x" in é?|é??) cat p/yes;; *) cat p/no;; esac)SAIR", &xx,
+       "yes"},
+      {R"SAIR(case "$x" in "é"?*"é") cat p/yes;; *) cat p/no;; esac)SAIR", &xa,
+       "yes"},
+      {R"SAIR(case ${x:+éaé} in ''|é?é) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, "yes"},
+      {R"SAIR(case ${x:+éé} in ''|é?|é??) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, "yes"},
+      {R"SAIR(case "${x#é?}" in é) cat p/yes;; *) cat p/no;; esac)SAIR", &xa,
+       "yes"},
+      {R"SAIR(case "${x%?é}" in é) cat p/yes;; *) cat p/no;; esac)SAIR", &xa,
+       "yes"},
+      {R"SAIR(case "${x##é[!b]*}" in '') cat p/yes;; *) cat p/no;; esac)SAIR",
+       &xa, "yes"},
+      {R"SAIR(case "${x%%*[!b]é}" in '') cat p/yes;; *) cat p/no;; esac)SAIR",
+       &xa, "yes"},
+      {R"SAIR(case "${x#é?}" in é) cat p/yes;; *) cat p/no;; esac)SAIR", &xx,
+       "no"},
+      {R"SAIR(if test "${x#é?}" = "${x#é[!a]}"; then cat p/yes; else cat p/no; fi)SAIR",
+       &xx, "yes"},
+      {R"SAIR(case "$x" in é?) cat p/yes;; *) cat p/no;; esac)SAIR", &xx,
+       nullptr},
+      {R"SAIR(case "$x" in é[!a]) cat p/yes;; *) cat p/no;; esac)SAIR", &xx,
+       nullptr},
+      {R"SAIR(case "$x" in é?) cat p/yes;; *) cat p/no;; esac)SAIR", &malformed,
+       nullptr},
+      {R"SAIR(case ${x:+éé} in ''|é?) cat p/yes;; *) cat p/no;; esac)SAIR",
+       nullptr, nullptr},
+      {R"SAIR(case "${x#é?}" in '') cat p/yes;; *) cat p/no;; esac)SAIR", &xx,
+       nullptr},
+      {R"SAIR(case "${x#é?}" in '') cat p/yes;; *) cat p/no;; esac)SAIR",
+       &malformed, nullptr},
+      {R"SAIR(case "$x" in é[é]*) cat p/yes;; *) cat p/no;; esac)SAIR", &xa,
+       nullptr},
+  };
+  for (const auto &f : patterns) {
+    source = f.source;
+    auto status = parse(source, f.fact, f.fact ? 1 : 0);
+    if (f.branch ? status != SHELL_DEP_OK || !path(graph, f.branch)
+                 : status == SHELL_DEP_OK || !cleared(graph))
+      return fail("round 15 character-sensitive literal pattern", source);
+  }
+  // Mutate the retained source in place, preserving offsets. The validator
+  // must recompute both mode-specific matches and the selected trim boundary.
+  source = patterns[0].source;
+  if (parse(source, &xa, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("round 15 pattern mutation setup", source);
+  source[source.find('?')] = 'b';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("round 15 stale literal pattern", source);
+  source = patterns[5].source;
+  if (parse(source, &xx, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("round 15 mode mutation setup", source);
+  size_t pos = source.find("??");
+  source[pos] = source[pos + 1] = 'b';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("round 15 lost byte-mode alternative", source);
+  source = patterns[9].source;
+  if (parse(source, &xa, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("round 15 trim mutation setup", source);
+  source[source.find('#')] = '%';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("round 15 stale trim boundary", source);
+  return true;
+}
+
 } // namespace
 
 int main() {
   sair_test::arena workspace;
-  if (!entry_aware_partition_discovery(workspace) ||
+  if (!resolved_repetitions_and_character_patterns(workspace) ||
+      !entry_aware_partition_discovery(workspace) ||
       !utf8_finite_inverses_and_unknown_continued_names(workspace) ||
       !utf8_abstract_nullness_and_skipped_patterns(workspace) ||
       !error_identity_partitions_and_utf8_patterns(workspace) ||
