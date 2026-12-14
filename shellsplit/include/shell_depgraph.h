@@ -1825,10 +1825,11 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * once, even when empty or known only to be present. Stars with exactly
  * one question mark replace the entire nonempty scalar once and leave an
  * empty scalar unchanged. A present scalar thus has at most two outputs,
- * which coincide for deletion. Other exact wildcard
- * matches require ASCII or strictly
- * valid UTF-8 input and identical match byte spans in C/POSIX and UTF-8.
- * The existing 64-match per-word limit and source-work budget apply.
+ * which coincide for deletion. Other exact wildcard matches require ASCII
+ * or strictly valid UTF-8 input. The fast path requires identical match
+ * spans in C/POSIX and UTF-8. Paired plans may instead prove an identical
+ * emitted word or a common predicate or case decision without publishing
+ * locale-specific values. The 64-match limit and source-work budget apply.
  * An unprotected anchor exposed by leading empty quotes, a continuation
  * inside a single-quoted operand, and context-dependent single quotes in
  * selection operands remain unsupported. Mixed selection operands also

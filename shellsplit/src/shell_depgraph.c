@@ -22268,9 +22268,10 @@ static SHELL_NONNULL(1, 3, 4) bool dep_case_literal_run(
 
 /* A nonnullable pattern matches the longest span at the first viable
  * start. Anchored suffix matching traverses the same automaton backwards.
- * For valid non-ASCII input, replay the complete match inventory in UTF-8
- * mode and require identical byte spans; merely comparing match counts
- * would be insufficient. No zero-width iteration is admitted here. */
+ * For the invariant fast path, compare the complete match inventory in
+ * both modes, not merely match counts. A private paired-locale proof may
+ * instead retain one mode's inventory and compare the complete emitted
+ * word or the final decision. No zero-width iteration is admitted here. */
 static SHELL_NONNULL(1, 2, 4, 7) shell_dep_error_t
     dep_for_wildcard_matches(const shell_scalar_replacement_t *r,
                              const char *value, size_t length,
@@ -22327,6 +22328,15 @@ static SHELL_NONNULL(1, 2, 4, 7) shell_dep_error_t
                                                : SHELL_DEP_OK;
 }
 
+/* A selected mode is private to a proof. Never publish exact argv or
+ * assignment bytes from one mode alone. Malformed input keeps the
+ * existing invariant-only path. */
+typedef enum {
+  DEP_WORD_INVARIANT,
+  DEP_WORD_BYTES,
+  DEP_WORD_UTF8
+} dep_word_mode_t;
+
 /* Charge search transitions, retain disjoint matches in ascending order,
  * and bound total match storage per composed word. Measure before any
  * output allocation; emitted replacements are never rescanned as patterns. */
@@ -22334,6 +22344,7 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
     dep_for_replacement_plan(const shell_scalar_replacement_t *r,
                              const char *value, size_t length,
                              dep_loop_composition_t *plan, size_t *payload,
+                             dep_word_mode_t mode,
                              dep_scalar_bounds_cache_t *cache) {
   /* ASCII literal patterns match at ASCII boundaries. A non-ASCII
    * pattern must be strictly valid UTF-8 (admission), as must its exact
@@ -22403,11 +22414,11 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
         !bounds.utf8_valid)
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EPARSE;
-    shell_dep_error_t status = dep_for_wildcard_matches(r, value, length, plan,
-                                                        false, false, &removed);
+    shell_dep_error_t status = dep_for_wildcard_matches(
+        r, value, length, plan, mode == DEP_WORD_UTF8, false, &removed);
     if (status != SHELL_DEP_OK)
       return status;
-    if (bounds.lower != length) {
+    if (mode == DEP_WORD_INVARIANT && bounds.lower != length) {
       status = dep_for_wildcard_matches(r, value, length, plan, true, true,
                                         &removed);
       if (status != SHELL_DEP_OK)
@@ -22974,15 +22985,6 @@ static SHELL_NONNULL(1, 2) bool dep_longest_containment_shape(
   return positive == 1u && before && after && left <= 1u && right <= 1u;
 }
 
-/* A selected mode is private to a proof. Never publish exact argv or
- * assignment bytes from one mode alone. Malformed input keeps the
- * existing invariant-only path. */
-typedef enum {
-  DEP_WORD_INVARIANT,
-  DEP_WORD_BYTES,
-  DEP_WORD_UTF8
-} dep_word_mode_t;
-
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
     const dep_loop_parameter_t *p, const char **value, size_t *length,
     char *decimal, dep_word_mode_t mode, dep_scalar_bounds_cache_t *cache) {
@@ -23300,7 +23302,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
           if (!reused) {
             shell_dep_error_t status = dep_for_replacement_plan(
                 &selection.replacement, selected, selected_length, plan,
-                &emitted_length,
+                &emitted_length, mode,
                 slot != UINT8_MAX ? variables->character_bounds : NULL);
             if (status != SHELL_DEP_OK)
               return status;
@@ -23522,7 +23524,8 @@ static SHELL_NONNULL(1, 2) bool dep_word_locale_candidate(
         !dep_for_parse_parameter_expansion(word->start + fragment.start,
                                            fragment.after - fragment.start,
                                            &p) ||
-        (p.op != 'L' && p.op != 'S' && p.op != '#' && p.op != '%'))
+        (p.op != 'L' && p.op != 'S' && p.op != '#' && p.op != '%' &&
+         !(p.op == 'R' && p.replacement.wildcard)))
       continue;
     /* These transformations cannot introduce a locale-dependent value.
      * In particular, do not census a huge independent input just to find

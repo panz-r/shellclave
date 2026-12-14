@@ -15366,6 +15366,20 @@ bool bounded_wildcard_replacements(arena &workspace) {
        nullptr, &present},
       {R"SAIR(if test "${x/%[a]/a}" = a; then cat p/no; else cat p/yes; fi)SAIR",
        nullptr, &excludes_a},
+      {R"SAIR(if test "${x//?/z}" = "${x//?/z}"; then cat p/yes; else cat p/no; fi)SAIR",
+       "é"},
+      {R"SAIR(if test "${x//?/z}" != q; then cat p/yes; else cat p/no; fi)SAIR",
+       "é"},
+      {R"SAIR(if test "${x/?/}" = "${x#?}"; then cat p/yes; else cat p/no; fi)SAIR",
+       "éa"},
+      {R"SAIR(case "${x//?/z}" in z|zz) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "é"},
+      {R"SAIR(case "${x/?/z}" in z?|z) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "é"},
+      {R"SAIR(for t in "p/${x//?/}"; do cat "$t"; done)SAIR", "é", nullptr,
+       "p"},
+      {R"SAIR(for t in "p/${x//?/}"; do cat "$t"; done)SAIR", "ééa", nullptr,
+       "p"},
   };
   for (const auto &f : positives) {
     auto fact = exact(f.value);
@@ -15407,6 +15421,11 @@ bool bounded_wildcard_replacements(arena &workspace) {
        &nonempty},
       {R"SAIR(if test "${x//[ab]/a}" = "$x"; then cat p/yes; else cat p/no; fi)SAIR",
        nullptr, &present},
+      {R"SAIR(if test "${x//?/z}" = z; then cat p/yes; else cat p/no; fi)SAIR",
+       "é"},
+      {R"SAIR(case "${x//?/z}" in z) cat p/yes;; zz) cat p/no;; esac)SAIR",
+       "é"},
+      {R"SAIR(for t in "p/${x//?/z}"; do cat "$t"; done)SAIR", "é"},
   };
   for (const auto &f : negatives) {
     auto fact = exact(f.value);
@@ -15446,6 +15465,10 @@ bool bounded_wildcard_replacements(arena &workspace) {
        "éaé", "?", 0, 'b'},
       {R"SAIR(case "${x/"é"*/z}" in z) cat p/yes;; *) cat p/no;; esac)SAIR",
        "éa", "*/z", 2, 'q'},
+      {R"SAIR(case "${x//?/z}" in z|zz) cat p/yes;; *) cat p/no;; esac)SAIR",
+       "é", "z|zz", 3, 'q'},
+      {R"SAIR(if test "${x/?/}" = "${x#?}"; then cat p/yes; else cat p/no; fi)SAIR",
+       "éa", "#?", 1, 'a'},
   };
   for (const auto &m : mutations) {
     std::string source = m.source;
