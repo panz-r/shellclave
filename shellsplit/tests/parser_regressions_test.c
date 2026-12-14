@@ -2371,6 +2371,25 @@ static bool literal_heredoc_tab_after_escape(void) {
   return true;
 }
 
+/* Bash 5.3 permits an empty timed pipeline before '&', not before '&&'. */
+static bool literal_empty_timed_background(void) {
+  static const struct {
+    const char *word, *delimiter;
+  } cases[] = {
+      {"$(time &)", "$(time  &)"},       {"$(time -p & :)", "$(time -p  & :)"},
+      {"$(time -- &)", "$(time -p  &)"}, {"$(time ! &)", "$(time !  &)"},
+      {"$(time &>f)", "$(time &> f)"},   {"$(time; :)", "$(time ; :)"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    CHECK(literal_delimiter_equals(cases[i].word, cases[i].delimiter, false));
+    CHECK(literal_delimiter_admission(cases[i].word, cases[i].delimiter, true));
+  }
+  CHECK(literal_delimiter_rejected("$(time && :)"));
+  CHECK(literal_delimiter_rejected("$(time | :)"));
+  CHECK(literal_delimiter_rejected("$(time)"));
+  return true;
+}
+
 static bool literal_group_pending_heredoc_queue(void) {
   CHECK(literal_delimiter_equals("$({ a <<Q; }\npayload\nQ\n)",
                                  "$({ a <<Q\npayload\nQ\n })", false));
@@ -17259,6 +17278,7 @@ int main(void) {
       {"heredoc cache full declaration key",
        heredoc_cache_full_declaration_key},
       {"literal heredoc tab after escape", literal_heredoc_tab_after_escape},
+      {"literal empty timed background", literal_empty_timed_background},
       {"literal group pending heredoc queue",
        literal_group_pending_heredoc_queue},
       {"array cache negative depth", array_cache_negative_depth},
