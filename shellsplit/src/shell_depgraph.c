@@ -22889,12 +22889,73 @@ typedef struct {
 
 typedef struct {
   dep_empty_product_state_t states[DEP_CASE_MACHINE_SUBSETS];
+  shell_avl_node_t links[DEP_CASE_MACHINE_SUBSETS];
+  uint32_t root;
+  size_t axes;
+  uint64_t predecessors[DEP_CASE_MACHINE_SUBSETS]
+                       [(DEP_CASE_MACHINE_SUBSETS + 63u) / 64u];
   unsigned char edges[DEP_CASE_MACHINE_SUBSETS][DEP_CASE_MACHINE_ALPHABET];
   unsigned char classes[DEP_CASE_MACHINE_ALPHABET];
   bool live[DEP_CASE_MACHINE_SUBSETS];
   bool visiting[DEP_CASE_MACHINE_SUBSETS];
   size_t used, letters;
 } dep_empty_product_t;
+
+/* State zero represents the empty-input start and is never interned with
+ * nonempty-input states. Acceptance is determined by the key. */
+static int dep_empty_product_compare(const void *context, uint32_t index,
+                                     const void *pending) {
+  const dep_empty_product_t *product = context;
+  const dep_empty_product_state_t *a = &product->states[index], *b = pending;
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_STATE_COMPARE);
+  if (!shell_source_work_charge(3u + product->axes * 2u))
+    return 0;
+  if (a->lower != b->lower)
+    return a->lower < b->lower ? -1 : 1;
+  if (a->other != b->other)
+    return a->other ? 1 : -1;
+  if (a->ascii_prefix != b->ascii_prefix)
+    return a->ascii_prefix ? 1 : -1;
+  int order = memcmp(a->subset, b->subset, product->axes * sizeof(uint64_t));
+  return order ? order
+               : memcmp(a->proper_suffix, b->proper_suffix,
+                        product->axes * sizeof(uint64_t));
+}
+
+/* Reverse reachability visits each live state and its incoming distinct
+ * predecessors once, instead of repeatedly scanning all forward edges. */
+static bool dep_empty_product_mark_live(dep_empty_product_t *product) {
+  unsigned char queue[DEP_CASE_MACHINE_SUBSETS];
+  size_t used = 0;
+  for (size_t i = 1; i < product->used; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if (product->states[i].accept) {
+      product->live[i] = true;
+      queue[used++] = (unsigned char)i;
+    }
+  }
+  for (size_t i = 0; i < used; ++i) {
+    size_t state = queue[i];
+    for (size_t w = 0; w < (DEP_CASE_MACHINE_SUBSETS + 63u) / 64u; ++w) {
+      if (!shell_source_work_charge(1))
+        return false;
+      uint64_t bits = product->predecessors[state][w];
+      while (bits) {
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CASE_LIVE_EDGE);
+        if (shell_source_work_exhausted())
+          return false;
+        size_t prior = w * 64u + (unsigned)__builtin_ctzll(bits);
+        bits &= bits - 1;
+        if (!product->live[prior]) {
+          product->live[prior] = true;
+          queue[used++] = (unsigned char)prior;
+        }
+      }
+    }
+  }
+  return true;
+}
 
 /* Visit only paths that reach acceptance. A cycle, high-byte class,
  * overlong value or excess inventory makes the enumeration inconclusive.
@@ -22964,7 +23025,7 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
   if (!axes || (!symbolic && cap == SIZE_MAX))
     return false;
 
-  dep_empty_product_t product = {0};
+  dep_empty_product_t product = {.axes = axes};
   unsigned alphabet[DEP_CASE_MACHINE_ALPHABET];
   /* Equal transition classes may share a product edge, but enumeration
    * later visits every concrete ASCII member. OTHER is always separate. */
@@ -23039,24 +23100,20 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
         return false;
       if (a != axes)
         continue;
-      if (!shell_source_work_charge((product.used + 1u) * axes * 2u))
+      uint32_t candidate = (uint32_t)product.used + 1, match = 0;
+      if (!shell_source_work_charge(1))
         return false;
-      size_t k = 1;
-      for (; k < product.used; ++k) {
-        const dep_empty_product_state_t *old = &product.states[k];
-        if (old->lower == next.lower && old->other == next.other &&
-            old->ascii_prefix == next.ascii_prefix &&
-            !memcmp(old->subset, next.subset, axes * sizeof(uint64_t)) &&
-            !memcmp(old->proper_suffix, next.proper_suffix,
-                    axes * sizeof(uint64_t)))
-          break;
-      }
-      if (k == product.used) {
-        if (product.used == DEP_CASE_MACHINE_SUBSETS)
-          return false;
+      product.root = shell_avl_insert(
+          product.links, product.root, candidate, DEP_CASE_MACHINE_SUBSETS,
+          dep_empty_product_compare, &product, &next, &match);
+      if (!match || shell_source_work_exhausted())
+        return false;
+      if (match == candidate)
         product.states[product.used++] = next;
-      }
-      product.edges[i][j] = (unsigned char)(k + 1u);
+      product.edges[i][j] = (unsigned char)match;
+      if (!shell_source_work_charge(1))
+        return false;
+      product.predecessors[match - 1][i / 64u] |= UINT64_C(1) << (i % 64u);
       accepted |= next.accept;
     }
   }
@@ -23064,25 +23121,8 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
     return !shell_source_work_exhausted();
   /* Mark every state with an accepting continuation, so dead cycles and
    * dead OTHER transitions cannot prevent a finite proof. */
-  for (size_t i = 1; i < product.used; ++i)
-    product.live[i] = product.states[i].accept;
-  bool changed;
-  do {
-    changed = false;
-    for (size_t i = 0; i < product.used; ++i) {
-      if (product.live[i])
-        continue;
-      if (!shell_source_work_charge(product.letters + 1u))
-        return false;
-      for (size_t j = 0; j < product.letters; ++j) {
-        unsigned edge = product.edges[i][j];
-        if (edge && product.live[edge - 1]) {
-          product.live[i] = changed = true;
-          break;
-        }
-      }
-    }
-  } while (changed);
+  if (!dep_empty_product_mark_live(&product))
+    return false;
   char bytes[SHELL_TEST_INVERSE_BYTES];
   return dep_empty_product_collect(&product, 0, 0, bytes, out) &&
          !shell_source_work_exhausted();

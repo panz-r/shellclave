@@ -22542,6 +22542,37 @@ TEST(symbolic_state_index_and_reverse_reachability) {
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
          find_file_doc(&graph, "p/no") < 0);
+  /* Only two nonempty inputs can make both transformations empty. The
+   * product's live path is twenty edges long, not a series of full scans. */
+  const char finite[] = "if test -n \"${X:20}${X//abcdefghij/}\"; "
+                        "then cat p/yes; else cat p/no; fi";
+  fact.kind = SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
+  fact.value = "abcdefghij";
+  fact.value_len = 10;
+  fact.additional_exclusion_count = 1;
+  fact.additional_exclusions[0] =
+      (shell_dep_scalar_literal_t){"abcdefghijabcdefghij", 20};
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             finite, sizeof(finite) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_CASE_STATE_COMPARE) <= 100);
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CASE_LIVE_EDGE) ==
+         20);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  fact.additional_exclusion_count = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             finite, sizeof(finite) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(!graph.node_count && !graph.sair_operation_count);
   pass_count++;
 }
 
