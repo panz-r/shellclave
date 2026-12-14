@@ -20624,9 +20624,12 @@ static SHELL_NONNULL(2) bool dep_for_span_is_inert(
       return false;
     if (cache->inert[j].value == value && cache->inert[j].length == length)
       return cache->inert[j].inert;
-    if (cache->inert[j].inert &&
-        dep_ascii_contains(cache->inert[j].value, cache->inert[j].length, value,
-                           length))
+    if ((cache->inert[j].inert &&
+         dep_ascii_contains(cache->inert[j].value, cache->inert[j].length,
+                            value, length)) ||
+        (cache->entries[j].bounds.inert &&
+         dep_ascii_contains(cache->entries[j].value, cache->entries[j].length,
+                            value, length)))
       return true;
   }
   /* Only inspect gaps in previously admitted immutable spans. Do not
@@ -20685,7 +20688,8 @@ static SHELL_NONNULL(2) bool dep_for_span_is_inert(
           (shell_scalar_character_bounds_t){.lower = length,
                                             .prefix = length,
                                             .suffix = length,
-                                            .utf8_valid = true};
+                                            .utf8_valid = true,
+                                            .inert = true};
     cache->inert_next = (j + 1u) % DEP_SCALAR_BOUNDS_CACHE_SIZE;
   }
   return inert;
@@ -20771,6 +20775,8 @@ static SHELL_NONNULL(2, 4) bool dep_for_census_with_anchors(
   if (!shell_scalar_character_bounds(value + prefix, middle, out))
     return false;
   out->lower += prefix + suffix;
+  /* Skipping ASCII anchors does not prove that they are field-inert. */
+  out->inert &= prefix == 0 && suffix == 0;
   out->prefix = out->prefix == middle ? length : prefix + out->prefix;
   out->suffix = out->suffix == middle ? length : suffix + out->suffix;
   /* A complete census can establish one-byte units in malformed input,

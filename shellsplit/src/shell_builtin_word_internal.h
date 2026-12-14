@@ -234,24 +234,30 @@ static inline SHELL_NONNULL(1) size_t
   return width;
 }
 
+static inline bool shell_scalar_inert_byte(unsigned char c) {
+  return shell_ascii_alnum(c) || c == '_' || c == '-' || c == '.' || c == '/';
+}
+
 /* C/POSIX counts bytes. UTF-8 cannot merge an ASCII byte with other
  * bytes. Every maximal non-ASCII run contributes at least one character,
  * even on malformed input. For a strictly valid UTF-8 span its character
  * count is also a lower bound across the admitted locale families. */
 typedef struct {
   size_t lower, prefix, suffix;
-  bool utf8_valid;
+  bool utf8_valid, inert;
 } shell_scalar_character_bounds_t;
 
 static inline SHELL_NONNULL(1, 3) bool shell_scalar_character_bounds(
     const char *value, size_t length, shell_scalar_character_bounds_t *bounds) {
   if (!shell_source_work_charge(length))
     return false;
-  *bounds = (shell_scalar_character_bounds_t){.utf8_valid = true};
+  *bounds =
+      (shell_scalar_character_bounds_t){.utf8_valid = true, .inert = true};
   bool nonascii_run = false;
   size_t utf8_end = 0, utf8_count = 0;
   for (size_t i = 0; i < length; ++i) {
     bool nonascii = (unsigned char)value[i] >= 128;
+    bounds->inert &= shell_scalar_inert_byte((unsigned char)value[i]);
     if (!nonascii || !nonascii_run)
       ++bounds->lower;
     nonascii_run = nonascii;
@@ -300,9 +306,6 @@ static inline SHELL_NONNULL(1) bool shell_scalar_valid_literal_utf8(
  * proved; ASCII literals, stars and positive sets also admit non-ASCII
  * subjects in the C/POSIX or UTF-8 executor contract. */
 #define SHELL_SCALAR_PATTERN_BYTES 65u
-static inline bool shell_scalar_inert_byte(unsigned char c) {
-  return shell_ascii_alnum(c) || c == '_' || c == '-' || c == '.' || c == '/';
-}
 
 /* ASCII pattern literals, excluding active wildcard and nested bracket
  * introducers. A literal ampersand is allowed in patterns, not replacement

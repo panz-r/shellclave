@@ -23472,6 +23472,35 @@ TEST(adjacent_positive_set_runs_work) {
   pass_count++;
 }
 
+TEST(character_census_retains_field_admission) {
+  static char bytes[130000];
+  memset(bytes, 'a', sizeof(bytes));
+  shell_dep_graph_t graph;
+  const char source[] =
+      "case \"${#KEEP}\" in *) :;; esac; for x in ${KEEP:1}; do :; done";
+  parse_large_entry_graph(source, bytes, sizeof(bytes), &graph);
+  ASSERT(graph.node_count == 5 && graph.scalar_assignment_count == 1 &&
+         graph.scalar_assignments[0].value == bytes + 1 &&
+         graph.scalar_assignments[0].value_len == sizeof(bytes) - 1);
+  review9_case_value(&graph, "130000", 6);
+  /* ASCII alone is not sufficient for unquoted field admission. */
+  bytes[20] = ' ';
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_entry_scalar_t fact = {
+      .name = "KEEP", .name_len = 4, .value = bytes, .value_len = 512};
+  shell_dep_error_t status = shell_dep_graph_parse_with_abstract_predicates(
+      source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph);
+  ASSERT(status != SHELL_DEP_OK && status != SHELL_DEP_ETRUNC);
+  const char anchors[] =
+      "case \"${KEEP:0:100}\" in *) :;; esac; case \"${#KEEP}\" in *) :;; "
+      "esac; for x in ${KEEP:1}; do :; done";
+  status = shell_dep_graph_parse_with_abstract_predicates(
+      anchors, sizeof(anchors) - 1, "/tmp", &limits, &fact, 1, &graph);
+  ASSERT(status != SHELL_DEP_OK && status != SHELL_DEP_ETRUNC);
+  pass_count++;
+}
+
 TEST(ordered_positive_set_runs_work) {
   static char bytes[140000];
   memset(bytes, 'a', sizeof(bytes));
@@ -27660,6 +27689,7 @@ int main(int argc, char **argv) {
   RUN(adjacent_question_trim_work);
   RUN(case_multiple_question_containment_work);
   RUN(adjacent_positive_set_runs_work);
+  RUN(character_census_retains_field_admission);
   RUN(ordered_positive_set_runs_work);
   RUN(partial_ascii_anchor_proves_borrowed_span);
   RUN(shortest_longest_trim_share_nonmatch_proof);
