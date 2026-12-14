@@ -1754,7 +1754,8 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * a proved match, subsequent patterns that are not evaluated may include
  * bounded static ranges/classes, admitted ordinary scalar transformations
  * and checked constant arithmetic, including quote-protected parentheses
- * surrounding skipped expansions. No entry value or scalar read is needed
+ * in static or dynamic patterns and invariant ANSI-C literal fragments
+ * alongside skipped expansions. No entry value or scalar read is needed
  * for a skipped pattern. The full syntax pass is still required; skipped
  * command/process substitutions, nonconstant arithmetic and unsupported
  * extended-glob syntax remain outside this subset.
