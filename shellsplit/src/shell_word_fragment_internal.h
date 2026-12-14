@@ -46,7 +46,8 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_complete_ansi_c_quote(
  * by canonical argv rendering and heredoc delimiter matching so both paths
  * retain identical escape semantics. A false visitor result aborts decoding;
  * callers that need to distinguish output failure from malformed source keep
- * that detail in their visitor context. */
+ * that detail in their visitor context. Resource exhaustion also stops
+ * decoding; no further bytes are emitted and completion is not qualified. */
 typedef bool (*shell_source_byte_visitor_t)(unsigned char byte, void *context);
 
 static inline int shell_source_ansi_hex_value(char value) {
@@ -61,7 +62,8 @@ static inline int shell_source_ansi_hex_value(char value) {
 
 static inline bool shell_source_ansi_emit(shell_source_byte_visitor_t visitor,
                                           void *context, unsigned char byte) {
-  return !visitor || visitor(byte, context);
+  return shell_source_resource_error() == SHELL_OK &&
+         (!visitor || visitor(byte, context));
 }
 
 static inline bool
@@ -69,6 +71,8 @@ shell_source_ansi_emit_codepoint(shell_source_byte_visitor_t visitor,
                                  void *context, uint32_t value) {
   /* Bash retains its historical UTF-8 byte forms for ANSI-C code points.
    * Values above INT32_MAX expand to no bytes. */
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (value > INT32_MAX)
     return true;
   if (value <= 0x7f)
@@ -110,6 +114,8 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_decode_ansi_escape(
     shell_source_byte_visitor_t visitor, void *context,
     bool *locale_dependent) {
   SHELL_SOURCE_WORD_SCAN(1);
+  if (shell_source_work_exhausted())
+    return false;
   char escape = text[(*position)++];
   unsigned char decoded = 0;
   switch (escape) {
@@ -151,6 +157,8 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_decode_ansi_escape(
       decoded = 'c';
     } else {
       SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted())
+        return false;
       unsigned char operand = (unsigned char)text[(*position)++];
       decoded = operand == '?' ? 0x7f : (unsigned char)(operand & 0x1f);
       /* Bash consumes a doubled backslash as one control operand. A quote
@@ -160,6 +168,8 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_decode_ansi_escape(
       if (operand == '\\' && *position < length &&
           (text[*position] == '\\' || text[*position] == '\'')) {
         SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted())
+          return false;
         unsigned char protected_byte = (unsigned char)text[(*position)++];
         if (protected_byte == '\'') {
           if (!shell_source_ansi_emit(visitor, context, decoded))
@@ -175,12 +185,16 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_decode_ansi_escape(
     bool braced = *position < length && text[*position] == '{';
     if (braced) {
       SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted())
+        return false;
       (*position)++;
     }
     unsigned value = 0;
     size_t consumed = 0;
     while ((braced || consumed < 2) && *position < length) {
       SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted())
+        return false;
       int digit = shell_source_ansi_hex_value(text[*position]);
       if (digit < 0)
         break;
@@ -191,6 +205,8 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_decode_ansi_escape(
     if (braced) {
       if (*position < length && text[*position] == '}') {
         SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted())
+          return false;
         (*position)++;
       }
       decoded = (unsigned char)value;
@@ -212,6 +228,8 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_decode_ansi_escape(
     size_t consumed = 0;
     while (consumed < digits && *position < length) {
       SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted())
+        return false;
       int digit = shell_source_ansi_hex_value(text[*position]);
       if (digit < 0)
         break;
@@ -235,6 +253,8 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_decode_ansi_escape(
       unsigned value = (unsigned)(escape - '0');
       for (size_t i = 0; i < 2 && *position < length; i++) {
         SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted())
+          return false;
         if (text[*position] < '0' || text[*position] > '7')
           break;
         value = (value << 3) | (unsigned)(text[(*position)++] - '0');
@@ -276,7 +296,8 @@ typedef struct {
 static inline SHELL_NONNULL(2) bool shell_source_ansi_value_byte(
     unsigned char byte, void *context) {
   shell_source_ansi_sink_t *sink = (shell_source_ansi_sink_t *)context;
-  if (sink->reject_locale_dependent && sink->facts->locale_dependent)
+  if (shell_source_resource_error() != SHELL_OK ||
+      (sink->reject_locale_dependent && sink->facts->locale_dependent))
     return false;
   if (!byte && !sink->facts->has_nul) {
     sink->facts->has_nul = true;
@@ -296,10 +317,12 @@ static inline SHELL_NONNULL(2) bool shell_source_ansi_value_byte(
  * A NULL visitor requests validation without emitting bytes.
  * Optional facts receives fragment-local facts, including on incomplete input.
  * WORD suppresses the first decoded NUL and the rest of that fragment's value,
- * but still consumes its complete lexical spelling. BYTES preserves every byte.
- * Non-ASCII Unicode escapes need Bash's execution locale; the internal byte
- * decoder retains UTF-8 for lexical delimiter recognition only. In WORD mode,
- * escapes in the discarded tail do not contribute locale requirements. */
+ * but still consumes its complete lexical spelling on success. A resource
+ * failure may interrupt framing and leaves only partial facts. BYTES preserves
+ * every byte. Non-ASCII Unicode escapes need Bash's execution locale; the
+ * internal byte decoder retains UTF-8 for lexical delimiter recognition only.
+ * In WORD mode, escapes in the discarded tail do not contribute locale
+ * requirements. */
 static inline SHELL_NONNULL(3) bool shell_source_decode_ansi_c_quote_policy(
     const char *text, size_t length, size_t *position,
     shell_source_byte_visitor_t visitor, void *context,
@@ -310,14 +333,17 @@ static inline SHELL_NONNULL(3) bool shell_source_decode_ansi_c_quote_policy(
                                    0,       mode,    reject_locale_dependent};
   bool complete = false;
   size_t quote = 0;
-  if (*position >= length || text[*position] != '$')
+  if (shell_source_resource_error() != SHELL_OK || *position >= length ||
+      text[*position] != '$')
     goto done;
   quote = shell_source_logical_following(text, length, *position);
-  if (quote >= length || text[quote] != '\'')
+  if (shell_source_work_exhausted() || quote >= length || text[quote] != '\'')
     goto done;
   *position = quote + 1;
   while (*position < length) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      break;
     sink.source_position = *position;
     unsigned char value = (unsigned char)text[(*position)++];
     if (value == '\'') {
@@ -344,7 +370,7 @@ static inline SHELL_NONNULL(3) bool shell_source_decode_ansi_c_quote_policy(
 done:
   if (facts)
     *facts = local;
-  return complete;
+  return complete && shell_source_resource_error() == SHELL_OK;
 }
 
 /* Lexical consumers still need the complete source extent and facts even
@@ -508,7 +534,7 @@ static inline SHELL_NONNULL(2) bool shell_source_visit_ansi_quoted_byte(
 static inline SHELL_NONNULL(1, 3) bool shell_source_visit_quoted_word(
     const char *word, size_t word_length,
     shell_source_quoted_byte_visitor_t visitor, void *context) {
-  if (word_length == 0)
+  if (word_length == 0 || shell_source_resource_error() != SHELL_OK)
     return false;
 
   char quote = '\0';
@@ -528,6 +554,7 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_visit_quoted_word(
         shell_source_skip_pid_parameter(word, word_length, position, &after)) {
       if (shell_source_resource_error() != SHELL_OK ||
           !visitor('$', quote != 0, context) ||
+          shell_source_resource_error() != SHELL_OK ||
           !visitor('$', quote != 0, context))
         return false;
       position = after;
@@ -544,6 +571,9 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_visit_quoted_word(
       position = ansi_after;
       continue;
     }
+    /* A failed logical lookahead must not fall through to a literal byte. */
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     unsigned char byte;
     bool protected_byte;
     if (shell_word_literal_step(word, word_length, &position, &quote, &byte,
