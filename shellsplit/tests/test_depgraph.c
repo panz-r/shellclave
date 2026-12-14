@@ -23136,6 +23136,48 @@ TEST(utf8_slice_boundary_work) {
   pass_count++;
 }
 
+TEST(repeated_replacement_search_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[60000], expected[180000];
+  memset(value, 'a', sizeof(value));
+  memset(expected, 'a', sizeof(expected));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "case \"${KEEP/z/b}${KEEP/z/b}${KEEP/z/b}\" in *) :;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 4 && shell_dep_graph_validate(&graph).valid);
+  review9_case_value(&graph, expected, sizeof(expected));
+  fact.value = "aaaaa";
+  fact.value_len = 5;
+  const char *sources[] = {
+      "case \"${KEEP//aa/b}${KEEP//aa/b}\" in *) :;; esac",
+      "case \"${KEEP/aa/b}${KEEP/aa/b}\" in *) :;; esac",
+      "case \"${KEEP/#aa/b}${KEEP/%aa/b}${KEEP/#aa/b}\" in *) :;; esac"};
+  const char *values[] = {"bbabba", "baaabaaa", "baaaaaabbaaa"};
+  for (size_t j = 0; j < 3; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    review9_case_value(&graph, values[j], strlen(values[j]));
+  }
+  /* Reuse does not relax the total per-word match-inventory ceiling. */
+  fact.value = value;
+  fact.value_len = 33;
+  const char limit[] = "case \"${KEEP//a/b}${KEEP//a/b}\" in *) :;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             limit, sizeof(limit) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(entry_shared_scalar_span_work) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25100,6 +25142,7 @@ int main(int argc, char **argv) {
   RUN(case_character_bounds_across_owners);
   RUN(character_bounds_aligned_cache_collision);
   RUN(utf8_slice_boundary_work);
+  RUN(repeated_replacement_search_work);
   RUN(entry_shared_scalar_span_work);
   RUN(shortest_wildcard_ascii_anchor_work);
   RUN(long_wildcard_automaton_work);
