@@ -23149,6 +23149,47 @@ TEST(case_arm_catchall_precedes_expensive_matching) {
   pass_count++;
 }
 
+TEST(replacement_search_proofs_across_words) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[140000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "for x in \"${KEEP/z/b}\" \"${KEEP/z/c}\" \"${KEEP/z/d}\"; do :; done";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.scalar_assignment_count == 3 &&
+         shell_dep_graph_validate(&graph).valid);
+  for (size_t j = 0; j < 3; ++j)
+    ASSERT(graph.scalar_assignments[j].value == value &&
+           graph.scalar_assignments[j].value_len == sizeof(value));
+  /* Cached positions are independent of replacement text, but first and
+   * global search are different modes. Preserve every occurrence's output. */
+  fact.value_len = 512;
+  value[10] = value[300] = 'z';
+  const char matches[] =
+      "for x in \"${KEEP/z/b}\" \"${KEEP/z/c}\" \"${KEEP//z/d}\"; do :; done";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             matches, sizeof(matches) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.scalar_assignment_count == 3 &&
+         shell_dep_graph_validate(&graph).valid);
+  for (size_t j = 0; j < 3; ++j) {
+    const shell_dep_scalar_assignment_t *assignment =
+        &graph.scalar_assignments[j];
+    ASSERT(assignment->value_len == 512 &&
+           assignment->value[10] == (char)('b' + j) &&
+           assignment->value[300] == (j == 2 ? 'd' : 'z'));
+  }
+  pass_count++;
+}
+
 TEST(equal_distinct_guard_spans_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26565,6 +26606,7 @@ int main(int argc, char **argv) {
   RUN(opposite_ascii_anchors_share_overlap);
   RUN(case_bounded_noncontiguous_character_lower_bound);
   RUN(case_arm_catchall_precedes_expensive_matching);
+  RUN(replacement_search_proofs_across_words);
   RUN(equal_distinct_guard_spans_reuse);
   RUN(planned_argument_upgrades_without_transform_replay);
   RUN(character_census_reuses_partial_ascii_anchors);
