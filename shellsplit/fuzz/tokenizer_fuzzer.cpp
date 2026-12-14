@@ -6340,6 +6340,33 @@ static int test_iterator_workspace_isolation(const char *input, size_t length) {
                                            token.position);
     }
   }
+  /* Private scratch may legitimately exhaust before the sufficient workspace.
+   * Compare complete streams and their diagnostic state when both finish.
+   * Do not interpret scratch exhaustion as a lexical or syntax result. */
+  for (unsigned i = 0; i < 2; ++i) {
+    if (!expected[i].initialized || expected[i].exhausted)
+      continue;
+    shell_tokenizer_state_t state = {};
+    if (!shell_tokenizer_init(&state, sources[i], lengths[i], nullptr))
+      continue;
+    size_t index = 0;
+    bool matches = true;
+    shell_token_t token = {};
+    while (shell_tokenizer_next(&state, &token)) {
+      if (index >= lengths[i])
+        return tokenizer_invariant_failure("private iterator progress");
+      if (index >= expected[i].tokens.size() ||
+          !tokenizer_same_token(token, expected[i].tokens[index]))
+        matches = false;
+      ++index;
+    }
+    if (!tokenizer_end_cleared(token))
+      return tokenizer_invariant_failure("private iterator end token");
+    if (!state.heredoc_error &&
+        (!matches || index != expected[i].tokens.size() ||
+         !tokenizer_same_diagnostics(state, expected[i].state)))
+      return tokenizer_invariant_failure("private iterator workspace mismatch");
+  }
   for (const iteration &it : interleaved)
     if (it.storage[0] != 0xA5)
       return tokenizer_invariant_failure("iterator workspace underrun");
