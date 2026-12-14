@@ -30856,30 +30856,15 @@ typedef struct {
   size_t exclusion_count, match_count;
 } dep_partition_axis_t;
 
-static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
-    dep_partition_axis(const shell_dep_entry_partition_key_t *key,
-                       const shell_dep_entry_scalar_t *entry,
+static SHELL_NONNULL(4, 5) shell_dep_error_t
+    dep_partition_axis(size_t slot, const shell_dep_entry_scalar_t *entry,
                        size_t entry_count, size_t *count,
                        dep_partition_axis_t *axis,
                        const shell_dep_scalar_literal_t *literals,
                        size_t literal_count) {
-  *axis = (dep_partition_axis_t){.slot = entry_count,
+  *axis = (dep_partition_axis_t){.slot = slot,
                                  .mask = DEP_PART_ABSENT | DEP_PART_EMPTY |
                                          DEP_PART_NONEMPTY};
-  if (!shell_source_work_charge(key->name_len) ||
-      !dep_logical_env_name_valid(key->name, key->name_len) ||
-      !dep_loop_scalar_name_allowed(key->name, key->name_len))
-    return SHELL_DEP_EINPUT;
-  for (size_t i = 0; i < entry_count; ++i) {
-    if (entry[i].name_len != key->name_len)
-      continue;
-    if (!shell_source_work_charge(key->name_len))
-      return SHELL_DEP_ETRUNC;
-    if (!memcmp(entry[i].name, key->name, key->name_len)) {
-      axis->slot = i;
-      break;
-    }
-  }
   if (axis->slot == entry_count) {
     if (*count == SHELL_MAX_GROUPS)
       return SHELL_DEP_EINPUT;
@@ -31398,13 +31383,57 @@ static void dep_discover_comparison(const shell_test_value_t *a,
   dep_discover_word_equation(a, b, context);
 }
 
-static shell_dep_error_t
-dep_discover_values(const char *cmd, size_t length,
-                    const shell_dep_limits_t *limits,
-                    dep_discovered_values_t *discovery) {
-  const shell_dep_entry_scalar_t *fact = discovery->fact;
-  if (fact && (fact->kind == SHELL_DEP_SCALAR_EXACT ||
-               fact->kind == SHELL_DEP_SCALAR_NULLISH))
+typedef struct {
+  dep_discovered_values_t *axes;
+  size_t count;
+} dep_discovery_batch_t;
+
+static bool dep_discovery_pending(const dep_discovery_batch_t *batch) {
+  for (size_t i = 0; i < batch->count; ++i)
+    if (!batch->axes[i].full)
+      return true;
+  return false;
+}
+
+static void dep_discover_batch_comparison(const shell_test_value_t *a,
+                                          const shell_test_value_t *b,
+                                          void *context) {
+  dep_discovery_batch_t *batch = context;
+  for (size_t i = 0; i < batch->count; ++i)
+    if (!batch->axes[i].full)
+      dep_discover_comparison(a, b, &batch->axes[i]);
+}
+
+static void dep_discover_batch_nullness(const shell_test_value_t *word,
+                                        void *context) {
+  dep_discovery_batch_t *batch = context;
+  for (size_t i = 0; i < batch->count; ++i)
+    if (!batch->axes[i].full)
+      dep_discover_nullness(word, &batch->axes[i]);
+}
+
+static void dep_discover_batch_equality_bytes(
+    const shell_test_value_t *selector, const char *source, size_t source_len,
+    const char *value, size_t value_len, dep_discovery_batch_t *batch) {
+  for (size_t i = 0; i < batch->count; ++i)
+    if (!batch->axes[i].full)
+      dep_discover_equality_bytes(selector, source, source_len, value,
+                                  value_len, &batch->axes[i], true);
+}
+
+static shell_dep_error_t dep_discover_values(const char *cmd, size_t length,
+                                             const shell_dep_limits_t *limits,
+                                             dep_discovery_batch_t *batch) {
+  /* A complete axis has no optional hint work, including lexical setup. */
+  for (size_t i = 0; i < batch->count; ++i) {
+    dep_discovered_values_t *axis = &batch->axes[i];
+    const shell_dep_entry_scalar_t *fact = axis->fact;
+    axis->full = fact && (fact->kind == SHELL_DEP_SCALAR_EXACT ||
+                          fact->kind == SHELL_DEP_SCALAR_NULLISH ||
+                          dep_fact_exclusion_count(fact) ==
+                              SHELL_DEP_SCALAR_MAX_EXCLUSIONS);
+  }
+  if (!dep_discovery_pending(batch))
     return SHELL_DEP_OK;
   shell_dep_limits_t prepared = dep_prepare_limits(limits);
   if (!prepared.workspace)
@@ -31414,6 +31443,7 @@ dep_discover_values(const char *cmd, size_t length,
   shell_loop_span_t spans[SHELL_MAX_GROUPS];
   size_t count;
   bool heredoc;
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_DISCOVERY_SPANS);
   shell_error_t parsed = shell_tokenizer_analysis_spans(
       cmd, length, spans, SHELL_MAX_GROUPS, &count, &heredoc, true);
   shell_dep_error_t status = parsed == SHELL_OK       ? SHELL_DEP_OK
@@ -31422,7 +31452,8 @@ dep_discover_values(const char *cmd, size_t length,
   if (status == SHELL_DEP_OK && heredoc)
     status = SHELL_DEP_EUNMODELED;
   uint8_t selector_kind[SHELL_MAX_GROUPS] = {0};
-  for (size_t i = 0; status == SHELL_DEP_OK && i < count && !discovery->full;
+  for (size_t i = 0;
+       status == SHELL_DEP_OK && i < count && dep_discovery_pending(batch);
        ++i) {
     if (spans[i].kind == SHELL_LOOP_FOR_LIST ||
         spans[i].kind == SHELL_LOOP_CASE)
@@ -31447,7 +31478,7 @@ dep_discover_values(const char *cmd, size_t length,
       size_t mark = shell_source_scratch_mark();
       if (*kind == 2) {
         for (size_t cursor = arm->words_start;
-             cursor < arm->words_end && !discovery->full;) {
+             cursor < arm->words_end && dep_discovery_pending(batch);) {
           size_t end;
           if (!shell_source_skip_shell_word(cmd, arm->words_end, cursor,
                                             &end) ||
@@ -31462,9 +31493,9 @@ dep_discover_values(const char *cmd, size_t length,
                                     &catchall, &extended, atoms,
                                     &n) == SHELL_DEP_OK) {
             if (!extended && !pattern.has_star) {
-              dep_discover_equality_bytes(
+              dep_discover_batch_equality_bytes(
                   &selector, cmd + cursor, end - cursor, (const char *)storage,
-                  pattern.prefix_length, discovery, true);
+                  pattern.prefix_length, batch);
             } else if (extended) {
               /* Use the same complete finite language as exclusion proofs.
                * Members are decoded data, not standalone shell words. */
@@ -31473,9 +31504,8 @@ dep_discover_values(const char *cmd, size_t length,
               size_t members =
                   shell_scalar_pattern_finite_literals(atoms, n, values);
               for (size_t j = 0; j < members; ++j)
-                dep_discover_equality_bytes(&selector, cmd + cursor,
-                                            end - cursor, values[j], n,
-                                            discovery, true);
+                dep_discover_batch_equality_bytes(
+                    &selector, cmd + cursor, end - cursor, values[j], n, batch);
             }
           }
           size_t next =
@@ -31509,18 +31539,21 @@ dep_discover_values(const char *cmd, size_t length,
                                      tokens.tokens[left].len, &a) &&
             shell_test_prepare_value(tokens.tokens[right].start,
                                      tokens.tokens[right].len, &b))
-          dep_discover_comparison(&a, &b, discovery);
+          dep_discover_batch_comparison(&a, &b, batch);
       } else if (form == DEP_LOOP_TEST_NONEMPTY ||
                  form == DEP_LOOP_TEST_EMPTY) {
-        dep_discover_empty_transform(&tokens.tokens[left], discovery, false);
+        for (size_t j = 0; j < batch->count; ++j)
+          if (!batch->axes[j].full)
+            dep_discover_empty_transform(&tokens.tokens[left], &batch->axes[j],
+                                         false);
       } else if (form == DEP_LOOP_TEST_INVALID) {
         shell_test_program_t program;
         if (dep_loop_template_test_program(tokens.tokens, tokens.count,
                                            &program)) {
           shell_test_observe_string_equalities(
-              &program, dep_discover_comparison, discovery);
-          shell_test_observe_string_nullness(&program, dep_discover_nullness,
-                                             discovery);
+              &program, dep_discover_batch_comparison, batch);
+          shell_test_observe_string_nullness(
+              &program, dep_discover_batch_nullness, batch);
         }
       }
     } else if (qualified == SHELL_DEP_ETRUNC ||
@@ -31599,7 +31632,8 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
     return SHELL_DEP_EINPUT;
   shell_source_operation_begin(cmd, cmd_len);
   shell_dep_error_t status = SHELL_DEP_EINPUT;
-  if (!dep_entry_scalars_valid(entry, entry_count, true))
+  dep_entry_name_index_t names;
+  if (!dep_entry_scalars_index(entry, entry_count, true, &names))
     goto finish;
   if ((literals == NULL) != (literal_count == 0) ||
       literal_count > SHELL_DEP_SCALAR_MAX_EXCLUSIONS ||
@@ -31612,35 +31646,47 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
     goto finish;
   dep_discovered_values_t discovered[2] = {0};
   dep_partition_axis_t axes[2];
-  size_t count = entry_count, needed = 1;
+  size_t slots[2], count = entry_count, needed = 1, missing = 0;
   for (size_t i = 0; i < key_count; ++i) {
     const shell_dep_entry_partition_key_t *key = &keys[i];
-    const shell_dep_scalar_literal_t *axis_literals = literals;
-    size_t axis_count = literal_count;
-    if (discover) {
-      status = SHELL_DEP_EINPUT;
-      if (!shell_source_work_charge(key->name_len) ||
-          !dep_logical_env_name_valid(key->name, key->name_len) ||
-          !dep_loop_scalar_name_allowed(key->name, key->name_len))
+    if (!shell_source_work_charge(key->name_len) ||
+        !dep_logical_env_name_valid(key->name, key->name_len) ||
+        !dep_loop_scalar_name_allowed(key->name, key->name_len))
+      goto finish;
+    const shell_dep_entry_scalar_t lookup = {.name = key->name,
+                                             .name_len = key->name_len};
+    uint32_t match = 0;
+    (void)shell_avl_insert(names.links, names.root, SHELL_MAX_GROUPS + 1,
+                           SHELL_MAX_GROUPS, dep_compare_entry_names, &names,
+                           &lookup, &match);
+    if (shell_source_work_exhausted())
+      goto finish;
+    slots[i] = match ? match - 1 : entry_count;
+    missing += !match;
+    discovered[i].key = key;
+    discovered[i].fact = match ? &entry[match - 1] : NULL;
+  }
+  if (missing > SHELL_MAX_GROUPS - entry_count)
+    goto finish;
+  if (discover) {
+    dep_discovery_batch_t batch = {discovered, key_count};
+    status = dep_discover_values(cmd, cmd_len, limits, &batch);
+    if (status != SHELL_DEP_OK)
+      goto finish;
+    /* Synthesized hints become entry facts. Validate the generated byte
+     * spans once before they can be retained in any alternative. */
+    for (size_t i = 0; i < key_count; ++i)
+      if (!dep_scalar_literals_valid(discovered[i].literals,
+                                     discovered[i].count, true)) {
+        status = SHELL_DEP_EINPUT;
         goto finish;
-      discovered[i].key = key;
-      for (size_t j = 0; j < entry_count; ++j) {
-        if (entry[j].name_len != key->name_len)
-          continue;
-        if (!shell_source_work_charge(key->name_len))
-          goto finish;
-        if (!memcmp(entry[j].name, key->name, key->name_len)) {
-          discovered[i].fact = &entry[j];
-          break;
-        }
       }
-      status = dep_discover_values(cmd, cmd_len, limits, &discovered[i]);
-      if (status != SHELL_DEP_OK)
-        goto finish;
-      axis_literals = discovered[i].literals;
-      axis_count = discovered[i].count;
-    }
-    status = dep_partition_axis(key, entry, entry_count, &count, &axes[i],
+  }
+  for (size_t i = 0; i < key_count; ++i) {
+    const shell_dep_scalar_literal_t *axis_literals =
+        discover ? discovered[i].literals : literals;
+    size_t axis_count = discover ? discovered[i].count : literal_count;
+    status = dep_partition_axis(slots[i], entry, entry_count, &count, &axes[i],
                                 axis_literals, axis_count);
     if (status != SHELL_DEP_OK)
       goto finish;

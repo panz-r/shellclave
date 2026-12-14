@@ -21615,6 +21615,106 @@ TEST(env_assignment_verification_reuse) {
   pass_count++;
 }
 
+/* Partition refinement is lexical work shared by all alternatives; only
+ * semantic lowering is specific to the refined entry environment. */
+TEST(partition_shared_preparation) {
+  shell_dep_limits_t limits[SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS];
+  shell_dep_entry_partition_t *cases =
+      calloc(SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS, sizeof(*cases));
+  ASSERT(cases != NULL);
+  size_t workspace_bytes, source_bytes;
+  ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
+  ASSERT(shell_source_workspace_size(1024, &source_bytes));
+  size_t alignment = shell_dep_workspace_alignment();
+  workspace_bytes += source_bytes;
+  workspace_bytes = (workspace_bytes + alignment - 1) / alignment * alignment;
+  for (size_t i = 0; i < SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS; ++i) {
+    limits[i] = SHELL_DEP_LIMITS_DEFAULT;
+    limits[i].workspace = aligned_alloc(alignment, workspace_bytes);
+    limits[i].workspace_size = workspace_bytes;
+    ASSERT(limits[i].workspace != NULL);
+  }
+  char names[32][4];
+  shell_dep_entry_scalar_t facts[32];
+  for (size_t i = 0; i < 32; ++i) {
+    snprintf(names[i], sizeof(names[i]), "v%02u", (unsigned)i);
+    facts[i] = (shell_dep_entry_scalar_t){
+        .name = names[i], .name_len = 3, .value = "old", .value_len = 3};
+  }
+  for (size_t i = 30; i < 32; ++i) {
+    facts[i].kind = SHELL_DEP_SCALAR_PRESENT;
+    facts[i].value = NULL;
+    facts[i].value_len = 0;
+  }
+  const shell_dep_entry_partition_key_t keys[2] = {{"v30", 3}, {"v31", 3}};
+  const char source[] =
+      "if test \"${v30-}\" = a; then cat p/a; else cat p/b; fi; "
+      "case \"${v31-}\" in x) cat p/x;; *) cat p/y;; esac";
+  size_t count;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition_pair(
+             source, sizeof(source) - 1, "/tmp", limits, facts, 32, keys, cases,
+             &count) == SHELL_DEP_OK);
+  ASSERT(count == 9);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_DISCOVERY_SPANS) ==
+         1);
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_DISCOVERY_GUARD) ==
+         3);
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_DISCOVERY_SELECTOR) == 1);
+#endif
+  for (size_t i = 0; i < count; ++i) {
+    ASSERT(shell_dep_graph_validate(&cases[i].graph).valid);
+    ASSERT(cases[i].graph.entry_scalars == cases[i].facts);
+    ASSERT(cases[i].facts[0].value == facts[0].value);
+    ASSERT(find_file_doc(&cases[i].graph, i / 3 == 1 ? "p/a" : "p/b") >= 0);
+    ASSERT(find_file_doc(&cases[i].graph, i % 3 == 1 ? "p/x" : "p/y") >= 0);
+  }
+  /* A complete exclusion inventory needs neither span discovery nor guard
+   * qualification. The residual still independently lowers. */
+  shell_dep_entry_scalar_t full = {
+      .name = "MODE",
+      .name_len = 4,
+      .kind = SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES,
+      .value = "a",
+      .value_len = 1,
+      .additional_exclusion_count = 3,
+      .additional_exclusions = {{"b", 1}, {"c", 1}, {"d", 1}}};
+  const char saturated[] =
+      "if test \"${MODE-}\" = a; then cat p/yes; else cat p/no; fi";
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+             saturated, sizeof(saturated) - 1, "/tmp", limits, &full, 1, "MODE",
+             4, cases, &count) == SHELL_DEP_OK);
+  ASSERT(count == 1);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_DISCOVERY_SPANS) ==
+         0);
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_DISCOVERY_GUARD) ==
+         0);
+#endif
+  ASSERT(shell_dep_graph_validate(&cases[0].graph).valid);
+  ASSERT(find_file_doc(&cases[0].graph, "p/no") >= 0);
+  ASSERT(find_file_doc(&cases[0].graph, "p/yes") < 0);
+  /* Invalid input facts must still be rejected before publication. */
+  facts[31] = facts[0];
+  ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition_pair(
+             source, sizeof(source) - 1, "/tmp", limits, facts, 32, keys, cases,
+             &count) == SHELL_DEP_EINPUT);
+  ASSERT(count == 0);
+  for (size_t i = 0; i < SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS; ++i) {
+    ASSERT(cases[i].graph.node_count == 0 && cases[i].graph.edge_count == 0);
+    free(limits[i].workspace);
+  }
+  free(cases);
+  pass_count++;
+}
+
 static int find_resolved_file_value(const shell_dep_graph_t *graph,
                                     const char *value) {
   size_t length = strlen(value);
@@ -23089,6 +23189,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_nonadjacent_pipe_list_escape);
   RUN(loop_scalar_binding_lookup_scaling);
   RUN(loop_predicate_read_publication_scaling);
+  RUN(partition_shared_preparation);
   RUN(entry_binding_lazy_argv);
   RUN(entry_binding_lazy_inert_work);
   RUN(dynamic_iteration_list_workspace);
