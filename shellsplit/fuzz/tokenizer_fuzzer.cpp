@@ -553,6 +553,7 @@ static shell_dep_error_t fuzz_dep_graph_parse(const char *cmd, size_t cmd_len,
 
 static void run_fixed_oracles();
 static int test_draft_closed_children(uint8_t selector, uint8_t value);
+static int test_draft_prefix_graph_cases();
 static int test_draft_redirect_operand(uint8_t selector, uint8_t value);
 static int test_draft_redirector_prefix(uint8_t selector, uint8_t value);
 static int test_draft_nested_redirect(uint8_t selector, uint8_t value);
@@ -8604,6 +8605,9 @@ static void run_fixed_oracles() {
   for (uint8_t selector = 0; selector < 18; selector++)
     if (test_draft_closed_children(selector, selector))
       abort();
+  fixed_oracle_phase("draft prefix graph");
+  if (test_draft_prefix_graph_cases())
+    abort();
   fixed_oracle_phase("read outcomes");
   /* These sequential sweeps never need two retained graphs simultaneously.
    * Reuse one heap-owned result so adding a fixture family cannot enlarge
@@ -10658,6 +10662,108 @@ tokenizer_group_intervals_valid(const char *source, size_t length,
   /* Iteration has its own resource budget. The main iterator invariant
    * checks termination and source coverage separately. */
   return true;
+}
+
+/* The general graph comparator compares source-borrowing pointers directly.
+ * Keep both workspace lifetimes live for this comparison, including the SAIR
+ * operation values, instead of copying just selected workspace payloads. */
+static bool draft_prefix_sair_equal(const char *source, size_t length,
+                                    const shell_dep_graph_t &a,
+                                    const shell_dep_graph_t &b) {
+  if (a.sair_source != b.sair_source ||
+      a.sair_source_len != b.sair_source_len ||
+      a.sair_operation_count != b.sair_operation_count ||
+      a.sair_operation_count > SHELL_SAIR_MAX_OPERATIONS ||
+      (a.sair_operations == nullptr) != (b.sair_operations == nullptr) ||
+      (a.sair_operation_count && !a.sair_operations) ||
+      (a.sair_source &&
+       (a.sair_source != source || a.sair_source_len != length)))
+    return false;
+  for (uint32_t i = 0; i < a.sair_operation_count; ++i) {
+    const auto &x = a.sair_operations[i];
+    const auto &y = b.sair_operations[i];
+    if (x.kind != y.kind || x.before_ordinal != y.before_ordinal ||
+        x.source_offset != y.source_offset ||
+        x.source_length != y.source_length || x.index != y.index ||
+        x.detail != y.detail || x.value_kind != y.value_kind ||
+        x.value_len != y.value_len ||
+        (x.value == nullptr) != (y.value == nullptr) ||
+        (x.value_len && (!x.value || memcmp(x.value, y.value, x.value_len))))
+      return false;
+  }
+  return true;
+}
+
+/* A qualified draft prefix is a documented input to the supplied-fast graph
+ * API even when the remaining source is incomplete. Compare that handoff
+ * against independent parsing of exactly the same bytes, with no tail or NUL
+ * terminator accessible to either constructor. */
+static bool
+draft_prefix_graph_equal(const char *prefix, size_t length,
+                         const shell_parse_result_t &fast,
+                         shell_dep_error_t expected) {
+  shell_dep_limits_t direct_limits;
+  if (!fuzz_dep_limits(nullptr, length, &direct_limits))
+    return false;
+  static std::vector<std::max_align_t> supplied_workspace;
+  supplied_workspace.resize(g_depgraph_workspace.size());
+  shell_dep_limits_t supplied_limits = direct_limits;
+  supplied_limits.workspace = supplied_workspace.data();
+  auto direct = std::make_unique<shell_dep_graph_t>();
+  auto supplied = std::make_unique<shell_dep_graph_t>();
+  auto unchanged = std::make_unique<shell_parse_result_t>();
+  memcpy(unchanged.get(), &fast, sizeof(fast));
+  const std::string source_bytes(prefix, length);
+  shell_dep_error_t direct_error = shell_dep_graph_parse(
+      prefix, length, "/workspace", &direct_limits, direct.get());
+  if (memcmp(prefix, source_bytes.data(), length) ||
+      validate_depgraph(prefix, length, direct_error, direct.get(),
+                        &direct_limits))
+    return false;
+  shell_dep_error_t supplied_error = shell_dep_graph_parse_with_fast(
+      prefix, length, "/workspace", &supplied_limits, &fast, supplied.get());
+  if (memcmp(prefix, source_bytes.data(), length) ||
+      memcmp(unchanged.get(), &fast, sizeof(fast)) ||
+      validate_depgraph(prefix, length, supplied_error, supplied.get(),
+                        &supplied_limits))
+    return false;
+  if (direct_error != expected || supplied_error != expected)
+    return false;
+  return direct_error == supplied_error &&
+         shellsplit_test_graph_equal(direct.get(), supplied.get()) &&
+         draft_prefix_sair_equal(prefix, length, *direct, *supplied);
+}
+
+static int test_draft_prefix_graph_cases() {
+  static const struct {
+    const char *prefix, *tail;
+    shell_dep_error_t graph_error;
+  } cases[] = {
+      {"cd /tmp; cat <in >out;", " echo \"", SHELL_DEP_OK},
+      {"echo $(cat <in);", " (cat <", SHELL_DEP_OK},
+      {"cat <<EOF\nbody\nEOF\n", "echo \"", SHELL_DEP_OK},
+      {"echo \"$name\";", " cat <<END", SHELL_DEP_OK},
+      {"for x in a b; do cat \"./$x\"; done;", " echo \"", SHELL_DEP_OK},
+      /* Syntax qualification does not promise supported graph semantics. */
+      {"echo $((x));", " echo \"", SHELL_DEP_EPARSE},
+  };
+  auto draft = std::make_unique<shell_source_result_t>();
+  for (const auto &fixture : cases) {
+    const std::string source = std::string(fixture.prefix) + fixture.tail;
+    const size_t length = strlen(fixture.prefix);
+    auto prefix = std::make_unique<char[]>(length);
+    memcpy(prefix.get(), fixture.prefix, length);
+    if (shell_parse_draft(source.data(), source.size(), nullptr, draft.get()) !=
+            SHELL_SOURCE_INCOMPLETE ||
+        draft->prefix_length != length ||
+        !draft_prefix_graph_equal(prefix.get(), length, draft->prefix,
+                                  fixture.graph_error)) {
+      fprintf(stderr, "fixed draft prefix graph oracle failed: %s\n",
+              source.c_str());
+      return 1;
+    }
+  }
+  return 0;
 }
 
 static int test_draft_source(const char *source, size_t length) {
