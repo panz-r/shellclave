@@ -22953,6 +22953,99 @@ TEST(repeated_exact_transform_work) {
 /* Round 14: each test has a failing round-13 resource or work-count
  * reproduction, with independent public graph validation on success. */
 /* Round 15: each large fixture previously exhausted construction work. */
+TEST(case_selector_spelling_reuse) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[180000];
+  memset(value, 'a', sizeof(value));
+  const shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                         .name_len = 4,
+                                         .value = value,
+                                         .value_len = sizeof(value)};
+  const char source[] =
+      "case \"p$KEEP\" in *) :;; esac; case \"p$KEEP\" in *) :;; esac; "
+      "case \"p$KEEP\" in *) :;; esac; case \"p$KEEP\" in *) :;; esac";
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_CASE_SELECTOR_MATERIALIZATION) == 1);
+#endif
+  ASSERT(graph.node_count == 7 && shell_dep_graph_validate(&graph).valid);
+  const char *shared = NULL;
+  size_t count = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+      continue;
+    ASSERT(op->value_len == sizeof(value) + 1 && op->value[0] == 'p' &&
+           !memcmp(op->value + 1, value, sizeof(value)));
+    if (!shared)
+      shared = op->value;
+    ASSERT(op->value == shared);
+    ++count;
+  }
+  ASSERT(count == 4);
+  const char changing[] = "for x in a; do :; done; case \"p$x\" in pa) cat "
+                          "p/a;; *) cat p/no;; esac; "
+                          "for x in b; do :; done; case \"p$x\" in pb) cat "
+                          "p/b;; *) cat p/no;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             changing, sizeof(changing) - 1, "/tmp", &limits, NULL, 0,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/a") >= 0 &&
+         find_file_doc(&graph, "p/b") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
+TEST(case_match_proofs_across_owners) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[120000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "case \"$KEEP\" in ?*z*) :;; *) :;; esac; "
+                        "case \"$KEEP\" in ?*z*) :;; *) :;; esac; case "
+                        "\"$KEEP\" in ?*z*) :;; *) :;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 6 && shell_dep_graph_validate(&graph).valid);
+  /* A retained negative result must not apply to a different pattern or
+   * value, and a cached match cannot select another case owner's arm. */
+  fact.value_len = 512;
+  const char changing[] =
+      "case \"$KEEP\" in ?*z*) cat p/no;; *) cat p/a;; esac; "
+      "case \"$KEEP\" in ?*a*) cat p/b;; *) cat p/no;; esac; "
+      "case \"$KEEP\" in ?*z*) cat p/no;; *) cat p/c;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             changing, sizeof(changing) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(
+      shell_dep_graph_validate(&graph).valid &&
+      find_file_doc(&graph, "p/a") >= 0 && find_file_doc(&graph, "p/b") >= 0 &&
+      find_file_doc(&graph, "p/c") >= 0 && find_file_doc(&graph, "p/no") < 0);
+  value[511] = 'z';
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             changing, sizeof(changing) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         find_file_doc(&graph, "p/no") >= 0 &&
+         find_file_doc(&graph, "p/a") < 0 && find_file_doc(&graph, "p/c") < 0);
+  pass_count++;
+}
+
 TEST(overlapping_slice_anchor_proofs) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -25841,6 +25934,8 @@ int main(int argc, char **argv) {
   RUN(terminal_star_longest_pattern_work);
   RUN(repeated_exact_transform_work);
 
+  RUN(case_selector_spelling_reuse);
+  RUN(case_match_proofs_across_owners);
   RUN(overlapping_slice_anchor_proofs);
   RUN(replacement_inventory_ignores_emission_text);
   RUN(entry_name_installation_work);
