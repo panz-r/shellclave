@@ -1778,7 +1778,12 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * character-count bound for empty output (offset for a forward start,
  * offset minus one for a negative start). A product can impose such a
  * bound up to 65, counting ASCII bytes and starts of non-ASCII runs as a
- * locale-invariant lower bound. A same-scalar subgroup can prove
+ * locale-invariant lower bound. If a necessary language or the joint
+ * product has a complete finite ASCII inventory of up to four nonempty
+ * values of at most 65 bytes each, all its members can be checked against
+ * actual trim selection, the other necessary languages and input exclusions.
+ * An accepting cycle, live non-ASCII class or exceeded resource bound
+ * cannot establish a finite inventory. A same-scalar subgroup can prove
  * the whole word nonempty even when other fragments read unrelated scalars,
  * provided that subgroup's original input is proved nonempty. A bounded
  * category-wise analysis correlates absence,
@@ -2056,8 +2061,11 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * the repetition to obtain the unique contribution, then use the same
  * input inverse. Gap-free compositions can also supply empty-output hints:
  * one finite necessary nonempty input language of a removal suffices,
- * even when another contribution has an infinite empty-input language.
- * Only common members of the retained necessary languages are needed.
+ * even when another contribution has an infinite wildcard, repetition
+ * or bounded-character-count empty-input language. A bounded joint
+ * symbolic product may also supply a complete finite ASCII inventory
+ * even when no individual language supplies one. Only common members
+ * of the retained necessary languages are needed.
  * Disjoint necessary languages on the same axis need no nonempty hint. Mixed
  * identity/default repetitions are inverted only for nonempty inputs.
  * An equality or inequality between two admitted repeated/single scalar

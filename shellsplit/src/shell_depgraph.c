@@ -22255,8 +22255,43 @@ typedef struct {
 
 typedef struct {
   dep_empty_product_state_t states[DEP_CASE_MACHINE_SUBSETS];
+  unsigned char edges[DEP_CASE_MACHINE_SUBSETS][DEP_CASE_MACHINE_ALPHABET];
+  unsigned char classes[DEP_CASE_MACHINE_ALPHABET];
+  bool live[DEP_CASE_MACHINE_SUBSETS];
+  bool visiting[DEP_CASE_MACHINE_SUBSETS];
   size_t used, letters;
 } dep_empty_product_t;
+
+/* Visit only paths that reach acceptance. A cycle, high-byte class,
+ * overlong value or excess inventory makes the enumeration inconclusive.
+ * A successful enumeration includes every possible nonempty input of
+ * the product (not just some witnesses). */
+static SHELL_NONNULL(1, 4, 5) bool dep_empty_product_collect(
+    dep_empty_product_t *product, size_t state, size_t length, char *bytes,
+    shell_test_preimages_t *out) {
+  if (!shell_source_work_charge(DEP_CASE_MACHINE_ALPHABET + length + 1u) ||
+      product->visiting[state])
+    return false;
+  if (product->states[state].accept) {
+    if (out->count == SHELL_DEP_SCALAR_MAX_EXCLUSIONS)
+      return false;
+    out->lengths[out->count] = (uint32_t)length;
+    memcpy(out->bytes[out->count++], bytes, length);
+  }
+  product->visiting[state] = true;
+  for (unsigned ch = 1; ch <= DEP_CASE_MACHINE_ALPHABET; ++ch) {
+    unsigned edge = product->edges[state][product->classes[ch - 1]];
+    if (!edge || !product->live[edge - 1])
+      continue;
+    if (ch == DEP_CASE_MACHINE_ALPHABET || length == SHELL_TEST_INVERSE_BYTES)
+      return false;
+    bytes[length] = (char)ch;
+    if (!dep_empty_product_collect(product, edge - 1, length + 1, bytes, out))
+      return false;
+  }
+  product->visiting[state] = false;
+  return true;
+}
 
 static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
     const dep_empty_input_t *inputs, size_t count,
@@ -22291,6 +22326,8 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
 
   dep_empty_product_t product = {0};
   unsigned alphabet[DEP_CASE_MACHINE_ALPHABET];
+  /* Equal transition classes may share a product edge, but enumeration
+   * later visits every concrete ASCII member. OTHER is always separate. */
   for (unsigned ch = 1; ch <= DEP_CASE_MACHINE_ALPHABET; ++ch) {
     if (!shell_source_work_charge((product.letters + 1u) * axes))
       return false;
@@ -22307,6 +22344,7 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
       k = product.letters;
     if (k == product.letters)
       alphabet[product.letters++] = ch;
+    product.classes[ch - 1] = (unsigned char)k;
   }
   for (size_t a = 0; a < axes; ++a)
     product.states[0].subset[a] =
@@ -22352,10 +22390,36 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
           return false;
         product.states[product.used++] = next;
       }
+      product.edges[i][j] = (unsigned char)(k + 1u);
       accepted |= next.accept;
     }
   }
-  return !accepted && !shell_source_work_exhausted();
+  if (!accepted)
+    return !shell_source_work_exhausted();
+  /* Mark every state with an accepting continuation, so dead cycles and
+   * dead OTHER transitions cannot prevent a finite proof. */
+  for (size_t i = 1; i < product.used; ++i)
+    product.live[i] = product.states[i].accept;
+  bool changed;
+  do {
+    changed = false;
+    for (size_t i = 0; i < product.used; ++i) {
+      if (product.live[i])
+        continue;
+      if (!shell_source_work_charge(product.letters + 1u))
+        return false;
+      for (size_t j = 0; j < product.letters; ++j) {
+        unsigned edge = product.edges[i][j];
+        if (edge && product.live[edge - 1]) {
+          product.live[i] = changed = true;
+          break;
+        }
+      }
+    }
+  } while (changed);
+  char bytes[SHELL_TEST_INVERSE_BYTES];
+  return dep_empty_product_collect(&product, 0, 0, bytes, out) &&
+         !shell_source_work_exhausted();
 }
 
 static bool
@@ -30009,6 +30073,10 @@ static void dep_discover_empty_transform(const dep_token_t *word,
   }
   if (cursor != end || scan.position != word->len)
     return;
+  shell_test_preimages_t symbolic;
+  if (!fixed.value_len && !finite &&
+      dep_empty_symbolic_inventory(inputs, count, &symbolic))
+    finite = &symbolic;
   if (fixed.value_len) {
     if (dep_empty_input_common(inputs, count, fixed))
       dep_discover_add_literal(discovery, fixed, false);
