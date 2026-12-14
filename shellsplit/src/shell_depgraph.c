@@ -27697,6 +27697,17 @@ typedef struct dep_saved_rows {
   unsigned char data[];
 } dep_saved_rows_t;
 
+/* Suspension copies are bounded table prefixes, not source bytes. Charge
+ * one unit per at most 64 bytes, on both save and restore. Restoration must
+ * finish even if the operation budget was exhausted by the child. */
+static SHELL_NONNULL(1, 2) void dep_copy_saved_rows(void *destination,
+                                                    const void *source,
+                                                    size_t bytes) {
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SUBGRAPH_SNAPSHOT_COPY);
+  (void)shell_source_work_charge(bytes / 64 + (bytes % 64 != 0));
+  memcpy(destination, source, bytes);
+}
+
 static SHELL_NONNULL(1, 2) bool dep_save_rows(dep_saved_rows_t **head,
                                               void *table, size_t bytes) {
   if (!bytes)
@@ -27709,7 +27720,7 @@ static SHELL_NONNULL(1, 2) bool dep_save_rows(dep_saved_rows_t **head,
   copy->next = *head;
   copy->table = table;
   copy->bytes = bytes;
-  memcpy(copy->data, table, bytes);
+  dep_copy_saved_rows(copy->data, table, bytes);
   *head = copy;
   return true;
 }
@@ -27920,7 +27931,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     dep_graph_task_t *parent = frame->parent;
     dep_substitution_child_t *request = frame->request;
     for (dep_saved_rows_t *row = frame->saved; row; row = row->next)
-      memcpy(row->table, row->data, row->bytes);
+      dep_copy_saved_rows(row->table, row->data, row->bytes);
     dep_graph_checkpoint_restore(limits->workspace, &frame->checkpoint);
     if (status == SHELL_DEP_OK)
       dep_import_child_coverage(request->parent_graph, &request->result->graph,
