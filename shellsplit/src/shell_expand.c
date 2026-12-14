@@ -105,6 +105,19 @@ static SHELL_NONNULL(1) bool shell_expand_validate(
   return status == SHELL_NETSTRING_DONE;
 }
 
+/* Resource errors belong to the parser, not the application callback.
+ * Match public graph precedence: allocation failure first, then work limit,
+ * scratch reservation, and structural limit. */
+static shell_dep_error_t expand_resource_error(void) {
+  if (shell_source_allocation_failed())
+    return SHELL_DEP_EWORKSPACE;
+  if (shell_source_work_exhausted())
+    return SHELL_DEP_ETRUNC;
+  if (shell_source_scratch_exhausted())
+    return SHELL_DEP_EWORKSPACE;
+  return shell_source_structural_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_OK;
+}
+
 /* request supplies unchanged parser spans within context's original source.
  * context is the initialized evaluation cache; both are required storage. */
 const shell_dep_word_value_t *
@@ -137,8 +150,9 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
                                      request->word, request->word_length)
                                : shell_source_argument_has_dynamic_syntax(
                                      request->word, request->word_length);
-  if (shell_source_work_exhausted()) {
-    cache->error = SHELL_DEP_ETRUNC;
+  shell_dep_error_t resource = expand_resource_error();
+  if (resource != SHELL_DEP_OK) {
+    cache->error = resource;
     goto refused;
   }
   if (!entry->value.dynamic || !request->eligible || !cache->expand)
@@ -204,10 +218,10 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
   return &entry->value;
 
 rejected:
-  /* Arithmetic payload validation shares the parser's work budget. A valid
-   * callback result may be refused because that budget was exhausted. */
-  cache->error =
-      shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EEXPAND;
+  /* Arithmetic payload validation shares the parser's work and traversal
+   * resources. Preserve their failure rather than blaming valid payloads. */
+  resource = expand_resource_error();
+  cache->error = resource != SHELL_DEP_OK ? resource : SHELL_DEP_EEXPAND;
 refused:
   /* A refused callback result leaves no entry behind a handle. */
   cache->offsets[offset] = 0;

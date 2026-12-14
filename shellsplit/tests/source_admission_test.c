@@ -2281,6 +2281,70 @@ static void source_conditional_arithmetic_cutoffs(void) {
   }
 }
 
+typedef struct {
+  const char *payload;
+  size_t length, calls;
+} arithmetic_resource_fixture_t;
+
+static shell_expand_status_t
+arithmetic_resource_resolver(const shell_expand_word_request_t *request,
+                             const char **netargv, size_t *length,
+                             void *context) {
+  arithmetic_resource_fixture_t *fixture = context;
+  CHECK(request->purpose == SHELL_EXPAND_WORD_CONDITIONAL_ARITHMETIC);
+  CHECK(request->word_offset == 3 && request->word_length == 2);
+  ++fixture->calls;
+  *netargv = fixture->payload;
+  *length = fixture->length;
+  return SHELL_EXPAND_RESOLVED;
+}
+
+static void source_arithmetic_resolver_scratch_failure(void) {
+  static const char source[] = "[[ $x -eq 1 ]]";
+  size_t length = sizeof source - 1, size;
+  CHECK(shell_expand_cache_size(length, &size));
+  size += shell_dep_workspace_alignment();
+  void *workspace = malloc(size);
+  CHECK(workspace);
+  arithmetic_resource_fixture_t fixture = {"1:1,", 4, 0};
+  shell_expand_cache_t cache;
+  void *remainder;
+  size_t remainder_size;
+  CHECK(shell_expand_cache_init(arithmetic_resource_resolver, &fixture, source,
+                                length, false, workspace, size, &cache,
+                                &remainder, &remainder_size));
+  shell_dep_expand_request_t request = {
+      .word = source + 10,
+      .word_length = 1,
+      .owner = source,
+      .owner_length = length,
+      .purpose = SHELL_EXPAND_WORD_CONDITIONAL_ARITHMETIC,
+      .eligible = true};
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+  unsigned char small[1];
+  shell_source_workspace_scope_t ws = shell_source_workspace_begin_retained(
+      source, length, small, sizeof small);
+  CHECK(!shell_expand_resolve(&request, &cache));
+  CHECK(shell_source_scratch_exhausted() &&
+        cache.error == SHELL_DEP_EWORKSPACE);
+  CHECK(!cache.count && !shell_expand_lookup(&cache, request.word) &&
+        !fixture.calls);
+  shell_source_workspace_end(ws);
+  shell_source_operation_end();
+  /* A new operation with sufficient scratch can classify the same literal. */
+  CHECK(shell_expand_cache_init(arithmetic_resource_resolver, &fixture, source,
+                                length, false, workspace, size, &cache,
+                                &remainder, &remainder_size));
+  SHELL_SOURCE_INLINE_STORAGE(retry_storage);
+  SHELL_SOURCE_OPERATION_BEGIN(retry_storage, source, length);
+  const shell_dep_word_value_t *value = shell_expand_resolve(&request, &cache);
+  CHECK(value && !value->dynamic && !value->resolved && !fixture.calls &&
+        cache.count == 1 && cache.error == SHELL_DEP_OK);
+  shell_source_operation_end();
+  free(workspace);
+}
+
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
 /* The quoted source projection is small to frame, but its final decoded
  * arithmetic expression requires multiple traversal blocks. A failed parse
@@ -2326,6 +2390,65 @@ static void source_arithmetic_projection_allocation_failures(void) {
   }
 }
 
+/* A valid canonical callback result must not become EEXPAND merely because
+ * arithmetic validation of its value could not allocate traversal frames. */
+static void source_arithmetic_resolver_allocation_failures(void) {
+  static const char source[] = "[[ $x -eq 1 ]]";
+  size_t length = sizeof source - 1;
+  enum { depth = 50 };
+  char payload[2 * depth + 16];
+  size_t at = (size_t)snprintf(payload, sizeof payload, "%u:", 2u * depth + 1);
+  memset(payload + at, '(', depth);
+  at += depth;
+  payload[at++] = '1';
+  memset(payload + at, ')', depth);
+  at += depth;
+  payload[at++] = ',';
+  shellsplit_graph_fixture_t graph;
+  CHECK(shellsplit_graph_fixture_init(&graph, SHELLSPLIT_FIXTURE_RESOLVED,
+                                      length, 1, false, 0));
+  arithmetic_resource_fixture_t fixture = {payload, at, 0};
+  size_t allocations = 0;
+  unsigned callback_failures = 0;
+  uint8_t unresolved[SHELL_DEP_MAX_NODES];
+  for (unsigned persistent = 0; persistent < 2; ++persistent) {
+    for (size_t failure = 0; failure <= allocations; ++failure) {
+      fixture.calls = 0;
+      memset(unresolved, 0xff, sizeof unresolved);
+      if (persistent)
+        shellsplit_test_alloc_fail_from(failure);
+      else
+        shellsplit_test_alloc_fail_at(failure);
+      shell_dep_error_t error = shell_dep_graph_parse_resolved(
+          source, length, "/", &graph.limits, graph.graph[0],
+          arithmetic_resource_resolver, &fixture, unresolved);
+      if (!failure)
+        allocations = shellsplit_test_alloc_count();
+      shellsplit_test_alloc_reset();
+      if (!failure) {
+        CHECK(error == SHELL_DEP_OK && allocations && fixture.calls == 1);
+        CHECK(shell_dep_graph_validate(graph.graph[0]).valid);
+      } else {
+        CHECK(error == SHELL_DEP_EWORKSPACE);
+        CHECK(graph.graph[0]->status == SHELL_DEP_STATUS_ERROR &&
+              !graph.graph[0]->node_count && !graph.graph[0]->edge_count &&
+              !graph.graph[0]->scalar_assignments &&
+              !graph.graph[0]->sair_operations && !graph.graph[0]->cwd_buf.len);
+        for (size_t j = 0; j < sizeof unresolved; ++j)
+          CHECK(!unresolved[j]);
+        callback_failures += fixture.calls != 0;
+      }
+    }
+  }
+  CHECK(callback_failures);
+  fixture.calls = 0;
+  CHECK(shell_dep_graph_parse_resolved(source, length, "/", &graph.limits,
+                                       graph.graph[0],
+                                       arithmetic_resource_resolver, &fixture,
+                                       unresolved) == SHELL_DEP_OK);
+  CHECK(fixture.calls == 1 && shell_dep_graph_validate(graph.graph[0]).valid);
+  shellsplit_graph_fixture_destroy(&graph);
+}
 #endif
 
 static void source_heredoc_resource_boundaries(void) {
@@ -9568,6 +9691,7 @@ static int run_source(int argc, char **argv) {
   source_test_value_resource_cutoffs();
   source_test_program_resource_cutoffs();
   source_conditional_arithmetic_cutoffs();
+  source_arithmetic_resolver_scratch_failure();
   source_heredoc_resource_boundaries();
   source_heredoc_recognition_cutoffs();
   source_semantic_resource_cutoffs();
@@ -9578,6 +9702,7 @@ static int run_source(int argc, char **argv) {
   source_heredoc_ansi_allocation_progress();
   source_sustained_public_faults();
   source_arithmetic_projection_allocation_failures();
+  source_arithmetic_resolver_allocation_failures();
 #endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   size_t case_work = case_matching_work(512, 64);
