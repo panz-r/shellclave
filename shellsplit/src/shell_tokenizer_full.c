@@ -54,9 +54,11 @@ bool shell_tokenizer_init(shell_tokenizer_state_t *state, const char *input,
   }
   if (!input && input_length != 0)
     return false;
+  SHELL_SOURCE_INLINE_STORAGE(storage);
   shell_source_iterator_scope_t previous;
   shell_source_iterator_begin(&previous, state->input, input_length,
-                              &state->workspace, &state->workspace_size, true);
+                              &state->workspace, &state->workspace_size, true,
+                              storage, sizeof storage / sizeof *storage);
   bool valid = shell_source_bytes_valid(state->input, input_length) &&
                !shell_source_work_exhausted() &&
                !shell_source_scratch_exhausted() &&
@@ -2622,9 +2624,11 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
 
 static bool shell_tokenizer_next_impl(shell_tokenizer_state_t *state,
                                       shell_token_t *token, bool frame_cases) {
+  SHELL_SOURCE_INLINE_STORAGE(storage);
   shell_source_iterator_scope_t previous;
   shell_source_iterator_begin(&previous, state->input, state->length,
-                              &state->workspace, &state->workspace_size, false);
+                              &state->workspace, &state->workspace_size, false,
+                              storage, sizeof storage / sizeof *storage);
   int case_depth_before = state->case_depth;
   bool found = !shell_source_work_exhausted() &&
                shell_tokenizer_next_body(state, token, frame_cases);

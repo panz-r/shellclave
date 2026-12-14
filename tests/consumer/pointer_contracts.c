@@ -559,15 +559,21 @@ void pointer_contracts(sg_gate_t *gate, st_policy_t *policy) {
   (void)shell_source_keyword(NULL, 0, 0, NULL);
 #elif TEST_BAD == 193
   void *workspace = NULL;
+  SHELL_SOURCE_INLINE_STORAGE(frames);
   shell_source_iterator_scope_t scope;
-  shell_source_iterator_begin(&scope, NULL, 0, &workspace, &start, true);
+  shell_source_iterator_begin(&scope, NULL, 0, &workspace, &start, true, frames,
+                              sizeof frames / sizeof *frames);
 #elif TEST_BAD == 194
+  SHELL_SOURCE_INLINE_STORAGE(frames);
   shell_source_iterator_scope_t scope;
-  shell_source_iterator_begin(&scope, "", 0, NULL, &start, true);
+  shell_source_iterator_begin(&scope, "", 0, NULL, &start, true, frames,
+                              sizeof frames / sizeof *frames);
 #elif TEST_BAD == 195
   void *workspace = NULL;
+  SHELL_SOURCE_INLINE_STORAGE(frames);
   shell_source_iterator_scope_t scope;
-  shell_source_iterator_begin(&scope, "", 0, &workspace, NULL, true);
+  shell_source_iterator_begin(&scope, "", 0, &workspace, NULL, true, frames,
+                              sizeof frames / sizeof *frames);
 #elif TEST_BAD == 196
   (void)shell_source_operation_bytes_admitted(NULL, 0);
 #elif TEST_BAD == 197
@@ -659,6 +665,10 @@ void pointer_contracts(sg_gate_t *gate, st_policy_t *policy) {
   char quote = 0;
   unsigned char byte;
   shell_word_literal_step("x", 1, &start, &quote, &byte, NULL);
+#elif TEST_BAD == 224
+  void *workspace = NULL;
+  shell_source_iterator_scope_t scope;
+  shell_source_iterator_begin(&scope, "", 0, &workspace, &start, true, NULL, 0);
 #else
   /* These NULL values have API meanings and must stay accepted. */
   (void)shell_netstring_iter_init(&iter, NULL, 0);
@@ -681,9 +691,11 @@ void pointer_contracts(sg_gate_t *gate, st_policy_t *policy) {
   (void)shell_source_keyword("", 0, 0, NULL);
   void *source_workspace = NULL;
   size_t source_workspace_size = 0;
+  SHELL_SOURCE_INLINE_STORAGE(frames);
   shell_source_iterator_scope_t source_scope;
   shell_source_iterator_begin(&source_scope, "", 0, &source_workspace,
-                              &source_workspace_size, true);
+                              &source_workspace_size, true, frames,
+                              sizeof frames / sizeof *frames);
   shell_source_iterator_end(&source_scope, source_workspace,
                             source_workspace_size);
   shell_source_decoded_assignment_t assignment;

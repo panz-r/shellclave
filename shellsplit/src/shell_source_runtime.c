@@ -961,8 +961,9 @@ void shell_source_operation_note_admitted(const char *source, size_t length) {
 void shell_source_iterator_begin(shell_source_iterator_scope_t *previous,
                                  const char *source, size_t length,
                                  void **workspace, size_t *workspace_size,
-                                 bool initialize) {
-  shell_source_operation_begin(source, length);
+                                 bool initialize, max_align_t *storage,
+                                 size_t storage_words) {
+  shell_source_operation_begin_with(source, length, storage, storage_words);
   bool independent = source_operation.depth == 1;
   if (initialize &&
       (!independent ||

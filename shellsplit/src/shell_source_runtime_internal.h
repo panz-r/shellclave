@@ -379,7 +379,8 @@ void shell_source_operation_note_admitted(const char *source, size_t length)
  * A non-NULL buffer supplies workspace_size exclusively borrowed bytes and
  * stays live through the scope. Advancement requires its initialized facts.
  * The returned scope must be ended once, after the iterator's work, with the
- * same workspace fields. Required field pointers reference distinct storage. */
+ * same workspace fields. Required field pointers reference distinct storage.
+ * The caller lends storage_words aligned frame slots until iterator_end. */
 typedef struct {
   shell_source_workspace_scope_t workspace;
   bool persistent;
@@ -387,7 +388,9 @@ typedef struct {
 void shell_source_iterator_begin(shell_source_iterator_scope_t *previous,
                                  const char *source, size_t length,
                                  void **workspace, size_t *workspace_size,
-                                 bool initialize) SHELL_NONNULL(1, 2, 4, 5);
+                                 bool initialize, max_align_t *storage,
+                                 size_t storage_words)
+    SHELL_NONNULL(1, 2, 4, 5, 7);
 void shell_source_iterator_end(const shell_source_iterator_scope_t *previous,
                                void *workspace, size_t workspace_size)
     SHELL_NONNULL(1);

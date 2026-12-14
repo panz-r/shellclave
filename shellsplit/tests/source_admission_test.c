@@ -4172,9 +4172,41 @@ static void source_tokenizer_resource_faults(void) {
   }
   CHECK(finished && attempted);
 }
+
+/* Independent lexical calls use the same local frame buffer as other source
+ * operations. Small words and shallow child frames need no heap blocks. */
+static void source_tokenizer_inline_frames(void) {
+  static const struct {
+    const char *source;
+    size_t tokens;
+  } cases[] = {{"echo plain words", 3},
+               {"echo $(echo a) $(echo b) $(echo c)", 4},
+               {"a=(a b c d e f g h)", 1},
+               {"echo ${x:-${y:-\\z}}", 2},
+               {"cat <<EOF\nx\nEOF\n", 3},
+               {"case x in x) echo a;; *) echo b;; esac", 14},
+               {"[[ x == @(a|b) ]]", 1},
+               {"echo \"$(a)\"", 2},
+               {"echo $((1+2))", 2}};
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    shellsplit_test_alloc_fail_from(1);
+    CHECK(shell_tokenizer_init(&state, cases[i].source, strlen(cases[i].source),
+                               NULL));
+    size_t count = 0;
+    while (shell_tokenizer_next(&state, &token))
+      ++count;
+    CHECK(!state.heredoc_error && count == cases[i].tokens);
+    CHECK(!shellsplit_test_alloc_count());
+    CHECK(!shell_source_operation_active());
+    shellsplit_test_alloc_reset();
+  }
+}
 #endif
 
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+
 static size_t case_matching_work(size_t length, size_t alternatives) {
   char source[8192];
   char *cursor = source;
@@ -11033,6 +11065,7 @@ static int run_source(int argc, char **argv) {
   source_test_chart_resource_cutoffs();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
   source_tokenizer_resource_faults();
+  source_tokenizer_inline_frames();
   source_lexical_resource_faults();
   source_heredoc_ansi_allocation_progress();
   source_builtin_cardinality_allocation_progress();
