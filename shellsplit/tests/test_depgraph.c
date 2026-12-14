@@ -22686,6 +22686,98 @@ TEST(case_character_bounds_once) {
   pass_count++;
 }
 
+TEST(case_exact_selector_memo_and_validation) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[70000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "for x in a b c d; do case \"p$KEEP\" in *) :;; esac; done";
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_entry_scalars(source, sizeof(source) - 1,
+                                                  "/tmp", &limits, &fact, 1,
+                                                  &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_CASE_SELECTOR_MATERIALIZATION) == 1);
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_CASE_PATTERN_PREPARATION) == 1);
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_SAIR_VALUE_VALIDATION) == 4);
+#endif
+  const char *shared = NULL;
+  uint32_t first = UINT32_MAX;
+  size_t seen = 0;
+  for (uint32_t j = 1; j < graph.sair_operation_count; ++j) {
+    if (graph.sair_operations[j].kind != SHELL_SAIR_CASE_SELECTION)
+      continue;
+    const shell_sair_operation_t *op = &graph.sair_operations[j - 1];
+    ASSERT(op->kind == SHELL_SAIR_VALUE_COMPOSITION);
+    ASSERT(op->value_kind == SHELL_SAIR_VALUE_EXACT);
+    ASSERT(op->value_len == sizeof(value) + 1 && op->value[0] == 'p');
+    ASSERT(!memcmp(op->value + 1, value, sizeof(value)));
+    ASSERT(!shared || shared == op->value);
+    if (!shared)
+      first = j - 1;
+    shared = op->value;
+    ++seen;
+  }
+  ASSERT(seen == 4 && first != UINT32_MAX);
+  /* The validator cannot trust a selector memo or a published value. */
+  shell_sair_operation_t copy[SHELL_SAIR_MAX_OPERATIONS];
+  memcpy(copy, graph.sair_operations,
+         graph.sair_operation_count * sizeof(*copy));
+  const shell_sair_operation_t *original = graph.sair_operations;
+  graph.sair_operations = copy;
+  copy[first].value = "wrong";
+  copy[first].value_len = 5;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.sair_operations = original;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  /* Changing a participating identity must invalidate the selector memo.
+   * Two distinct parameter slots, including reassignment to the same name. */
+  const char changing[] =
+      "for x in a b; do for y in c d; do "
+      "case \"p$x$y\" in pac|pad|pbc|pbd) cat p/yes;; *) cat p/no;; esac; "
+      "done; done";
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse_with_entry_scalars(
+             changing, sizeof(changing) - 1, "/tmp", &limits, NULL, 0,
+             &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_CASE_SELECTOR_MATERIALIZATION) == 4);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  seen = 0;
+  for (uint32_t j = 1; j < graph.sair_operation_count; ++j) {
+    if (graph.sair_operations[j].kind != SHELL_SAIR_CASE_SELECTION)
+      continue;
+    const shell_sair_operation_t *op = &graph.sair_operations[j - 1];
+    ASSERT(op->value_len == 3 && op->value[0] == 'p' &&
+           op->value[1] == 'a' + (char)(seen / 2) &&
+           op->value[2] == 'c' + (char)(seen % 2));
+    ++seen;
+  }
+  ASSERT(seen == 4 && find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -24156,6 +24248,7 @@ int main(int argc, char **argv) {
   RUN(literal_replacement_search_work);
   RUN(single_star_trim_search_work);
   RUN(case_character_bounds_once);
+  RUN(case_exact_selector_memo_and_validation);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);
