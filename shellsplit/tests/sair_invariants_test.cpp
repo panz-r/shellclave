@@ -4553,6 +4553,8 @@ bool empty_patterns_and_constant_case_patterns(arena &workspace) {
                                       0,   {}};
   const shell_dep_entry_scalar_t slash = {
       "x", "p/z/z", 1, 5, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t two = {"x", "2", 1, 1, SHELL_DEP_SCALAR_EXACT,
+                                        0,   {}};
   const shell_dep_entry_scalar_t tilde = {
       "x", "a~b", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
   const shell_dep_entry_scalar_t utf8 = {"x",
@@ -4569,6 +4571,8 @@ bool empty_patterns_and_constant_case_patterns(arena &workspace) {
       "x", "\xc3\xa9\xff", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
   const shell_dep_entry_scalar_t present = {
       "x", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  const shell_dep_entry_scalar_t nonempty = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
   const shell_dep_entry_scalar_t nullish = {
       "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}};
   auto parse = [&](const std::string &source,
@@ -4614,6 +4618,18 @@ bool empty_patterns_and_constant_case_patterns(arena &workspace) {
       {"for y in ${x/#/p/}; do cat \"$y\"; done", &a, "p/a"},
       {"if test \"${x/#/}\" = \"$x\"; then cat p/yes; else cat p/no; fi",
        &present, "p/yes"},
+      // Pure arithmetic patterns do not depend on the current scalar state.
+      {"case \"$x\" in \"$((1+1))\") cat p/yes;; *) cat p/no;; esac", &two,
+       "p/yes"},
+      {"case \"$x\" in $((1+1))) cat p/yes;; *) cat p/no;; esac", &two,
+       "p/yes"},
+      {"case \"$x\" in $((1))*) cat p/no;; $((1+1))*) cat p/yes;; esac", &two,
+       "p/yes"},
+      {"case ${x:+2} in ''|$((1+1))) cat p/yes;; esac", nullptr, "p/yes"},
+      {"case ${x-} in \"$((1+2))\"|*) cat p/yes;; esac", nullptr, "p/yes"},
+      {"case \"$x\" in *) for x in a; do :; done ;;& $((1+1))) cat p/yes;; *) "
+       "cat p/no;; esac",
+       &two, "p/yes"},
       // A trailing continuation does not require a copied logical name or
       // an existing binding when the ordinary unknown domain is sufficient.
       {"case ${x\\\n:+a} in ''|a) cat p/yes;; esac", nullptr, "p/yes"},
@@ -4681,6 +4697,12 @@ bool empty_patterns_and_constant_case_patterns(arena &workspace) {
        &present, nullptr},
       {"for y in ${x/#/p/*}; do :; done", &a, nullptr},
       {"for y in ${x/%/a b}; do :; done", &a, nullptr},
+      {"case \"$x\" in $((y+1))) :;; *) :;; esac", &two, nullptr},
+      {"case \"$x\" in $((1/0))) :;; *) :;; esac", &two, nullptr},
+      {"case \"$x\" in $((y=1))) :;; *) :;; esac", &two, nullptr},
+      {"case \"$x\" in $((9223372036854775807+1))) :;; *) :;; esac", &two,
+       nullptr},
+      {"case ${x-} in $((1+1))) cat p/a;; *) cat p/b;; esac", nullptr, nullptr},
       {"case ${x\\\n:+a} in a) cat p/a;; *) cat p/b;; esac", nullptr, nullptr},
       {"for y in ${x:-~}; do :; done", &empty, nullptr},
       {"case \"${x#a:~}\" in *) :;; esac", &tilde, nullptr},
@@ -4698,8 +4720,32 @@ bool empty_patterns_and_constant_case_patterns(arena &workspace) {
         graph.scalar_assignment_count || graph.entry_scalar_count)
       return fail("round eight unsafe specialization", source);
   }
+  // Refining an omitted entry fact cannot change a proven branch.
+  for (const char *invariant :
+       {"case ${x:+2} in ''|$((1+1))) cat p/yes;; esac",
+        "case ${x\\\n:+a} in ''|a) cat p/yes;; esac",
+        "case ${x:+a(b)} in ''|'a(b)') cat p/yes;; esac"}) {
+    for (const auto *fact :
+         {static_cast<const shell_dep_entry_scalar_t *>(nullptr), &absent,
+          &empty, &a, &present, &nonempty, &nullish}) {
+      std::vector<std::string> paths;
+      if (parse(invariant, fact) != SHELL_DEP_OK ||
+          !shell_dep_graph_validate(&graph).valid ||
+          !predicate_paths(graph, paths) ||
+          paths != std::vector<std::string>{"/workspace/p/yes"})
+        return fail("round eight entry refinement", invariant);
+    }
+  }
+  // The graph validator must rederive changed pattern and insertion semantics.
   std::string mutation =
-      "case \"${x///z}\" in p) cat p/yes;; *) cat p/no;; esac";
+      "case \"$x\" in $((1+1))) cat p/yes;; *) cat p/no;; esac";
+  if (parse(mutation, &two) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("arithmetic pattern mutation fixture", mutation);
+  mutation[mutation.find("1+1") + 2] = '2';
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("stale constant arithmetic pattern accepted", mutation);
+  mutation = "case \"${x///z}\" in p) cat p/yes;; *) cat p/no;; esac";
   if (parse(mutation, &slash) != SHELL_DEP_OK ||
       !shell_dep_graph_validate(&graph).valid)
     return fail("slash replacement mutation fixture", mutation);
