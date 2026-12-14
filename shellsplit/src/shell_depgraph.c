@@ -22133,6 +22133,16 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
        p->operand_length > SHELL_SCALAR_PATTERN_BYTES))
     return dep_for_resolve_parameter_from_value(p, value, length, decimal,
                                                 cache);
+  /* ASCII literal/star/positive-set trims do not depend on the character
+   * partition. A different fragment requiring locale projection must not
+   * force a full census of this independent value. */
+  if (p->op == '#' || p->op == '%') {
+    shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+    size_t n = shell_scalar_pattern_atoms(p->operand, p->operand_length, atoms);
+    if (!dep_pattern_character_sensitive(atoms, n))
+      return dep_for_resolve_parameter_from_value(p, value, length, decimal,
+                                                  cache);
+  }
   const shell_scalar_character_bounds_t *known =
       p->op == 'S' ? dep_for_cached_bounds(cache, *value, *length) : NULL;
   if (shell_source_work_exhausted())
