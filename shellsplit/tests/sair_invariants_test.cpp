@@ -4596,6 +4596,207 @@ bool guarded_retests_and_entry_word_extensions(arena &workspace) {
   return true;
 }
 
+/* Round six: distinguish source syntax, emitted bytes and unreachable
+ * pattern evaluations. Every admitted graph must validate independently. */
+bool inert_fields_and_skipped_case_patterns(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  const shell_dep_entry_scalar_t a = {"x", "a", 1, 1, SHELL_DEP_SCALAR_EXACT,
+                                      0,   {}};
+  const shell_dep_entry_scalar_t absent = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t empty = {"x", "", 1, 0, SHELL_DEP_SCALAR_EXACT,
+                                          0,   {}};
+  const shell_dep_entry_scalar_t nonempty = {
+      "x", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const shell_dep_entry_scalar_t path = {
+      "x", "p/a", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t bracket = {
+      "x", "[a", 1, 2, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t open = {"x", "[", 1, 1, SHELL_DEP_SCALAR_EXACT,
+                                         0,   {}};
+  const shell_dep_entry_scalar_t excluded = {
+      "x", "[", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  const shell_dep_entry_scalar_t controls = {
+      "x", "p/a\r\v\f\x01\x7f", 1, 8, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t slash = {
+      "x", "p/a\\b]", 1, 6, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t glob = {
+      "x", "p/a\\*", 1, 5, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const shell_dep_entry_scalar_t split = {
+      "x", "p/a\t", 1, 4, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *entry = nullptr) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, entry,
+        entry ? 1 : 0, &graph);
+  };
+  struct fixture {
+    const char *source;
+    const shell_dep_entry_scalar_t *entry;
+    const char *path;
+  };
+  const fixture positives[] = {
+      // Literal operand punctuation is data inside the expansion, not a
+      // command connector, redirect, or comment in the surrounding list.
+      {"case \"${x:-#a}\" in '#a') cat p/yes;; *) cat p/no;; esac", &absent,
+       "p/yes"},
+      {"case \"${x:-a;&|<>}\" in 'a;&|<>') cat p/yes;; *) cat p/no;; esac",
+       &empty, "p/yes"},
+      {"case ${x:+a;&|<>} in ''|'a;&|<>') cat p/yes;; *) cat p/no;; esac",
+       nullptr, "p/yes"},
+      {"if test \"${x:-a;&|<>}\" = 'a;&|<>'; then cat p/yes; else cat p/no; fi",
+       &absent, "p/yes"},
+      {"for y in ${x:-p/a#b}; do cat \"$y\"; done", &empty, "p/a#b"},
+      // Wildcards in literal replacement text do not participate in the
+      // matching pattern; only emitted unquoted output must be field-inert.
+      {"case \"${x/a/*?[]#}\" in '*?[]#') cat p/yes;; *) cat p/no;; esac", &a,
+       "p/yes"},
+      {"if test \"${x/a/*?[]#}\" = '*?[]#'; then cat p/yes; else cat p/no; fi",
+       &a, "p/yes"},
+      {"for y in ${x/z/*}; do cat \"$y\"; done", &path, "p/a"},
+      {"for y in ${x/a/a]}; do cat \"$y\"; done", &path, "p/a]"},
+      {"if test -n \"${x/a/*}\"; then cat p/yes; else cat p/no; fi", &nonempty,
+       "p/yes"},
+      // An opening bracket is a literal member, not the start of a
+      // nested bracket construct unless followed by :, . or =.
+      {"case \"${x#[[]}\" in a) cat p/yes;; *) cat p/no;; esac", &bracket,
+       "p/yes"},
+      {"case \"${x#[[]*}\" in a) cat p/yes;; *) cat p/no;; esac", &bracket,
+       "p/yes"},
+      {"case \"$x\" in [[]) cat p/yes;; *) cat p/no;; esac", &open, "p/yes"},
+      {"case ${x:+[} in ''|[[]) cat p/yes;; *) cat p/no;; esac", nullptr,
+       "p/yes"},
+      {"if test -n \"${x#[[]}\"; then cat p/yes; else cat p/no; fi", &excluded,
+       "p/yes"},
+      // A raw tilde is only admitted if the complete word cancels or
+      // never starts its expansion. Source glob and brace syntax remain out.
+      {"for y in p~/$x; do cat \"$y\"; done", &a, "p~/a"},
+      {"for y in p/${x}~; do cat \"$y\"; done", &a, "p/a~"},
+      {"for y in a; do cat p~/$x; done", &a, "p~/a"},
+      // A closing bracket cannot initiate a glob. An interior # is not
+      // a comment, and a high source byte contributes its original byte.
+      {"for y in p/#$x; do cat \"$y\"; done", &a, "p/#a"},
+      {"for y in p/]$x; do cat \"$y\"; done", &a, "p/]a"},
+      {"case ${x-}# in *'#') cat p/yes;; *) cat p/no;; esac", nullptr, "p/yes"},
+      {"for y in p/\xc3\xa9$x; do cat \"$y\"; done", &a,
+       "p/\xc3\xa9"
+       "a"},
+      {"for y in p/\xff$x; do cat \"$y\"; done", &a,
+       "p/\xff"
+       "a"},
+      // Expansion-produced controls, backslashes and ] are data, not
+      // source escapes; only the default IFS bytes and glob syntax matter.
+      {"for y in $x; do cat \"$y\"; done", &controls, "p/a\r\v\f\x01\x7f"},
+      {"for y in $x; do cat \"$y\"; done", &slash, "p/a\\b]"},
+      {"for y in a; do cat $x; done", &slash, "p/a\\b]"},
+      // Logical unknown name: empty alternate is constant on all states.
+      {"case \"${MO\\\nDE:+}\" in '') cat p/yes;; *) cat p/no;; esac", nullptr,
+       "p/yes"},
+      {"case \"${MO\\\nDE+}\" in '') cat p/yes;; *) cat p/no;; esac", nullptr,
+       "p/yes"},
+  };
+  for (const auto &f : positives) {
+    const std::string source = f.source;
+    std::vector<std::string> paths;
+    if (parse(source, f.entry) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, paths) ||
+        paths != std::vector<std::string>{std::string("/workspace/") + f.path})
+      return fail("round six positive SAIR extension", source);
+    unsigned mode_reads = 0;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind != SHELL_SAIR_SCALAR_READ)
+        continue;
+      const std::string name(op.value, op.value_len);
+      if (name == "MODE") {
+        ++mode_reads;
+        if (source.substr(op.source_offset, op.source_length).find("\\\n") ==
+            std::string::npos)
+          return fail("continued alternate physical source span", source);
+      }
+      if ((source.find("\"$y\")") != std::string::npos && name == "y") ||
+          (source.find("\"$z\")") != std::string::npos && name == "z"))
+        return fail("skipped pattern reported as a scalar read", source);
+    }
+    if (source.find("MO\\\nDE") != std::string::npos && mode_reads != 1)
+      return fail("continued alternate logical read census", source);
+  }
+  const fixture negatives[] = {
+      {"case \"${x:-$(cat p/no)}\" in *) :;; esac", &absent, nullptr},
+      {"case \"${x:-a:~}\" in *) :;; esac", &absent, nullptr},
+      {"for y in ${x/a/*}; do :; done", &path, nullptr},
+      {"for y in ${x/a/a?}; do :; done", &path, nullptr},
+      {"for y in ${x/a/a[b]}; do :; done", &path, nullptr},
+      {"case \"${x/a/&}\" in *) :;; esac", &a, nullptr},
+      {"case \"${x/a*/x}\" in *) :;; esac", &a, nullptr},
+      {"case \"${x#[[:alpha:]]}\" in *) :;; esac", &bracket, nullptr},
+      {"case \"${x#[[.a.]]}\" in *) :;; esac", &bracket, nullptr},
+      {"case \"${x#[[=a=]]}\" in *) :;; esac", &bracket, nullptr},
+      {"case \"${x#[a-z]}\" in *) :;; esac", &bracket, nullptr},
+      {"for y in ~/$x; do :; done", &a, nullptr},
+      {"for y in p=~/$x; do :; done", &a, nullptr},
+      {"for y in p=a:~/$x; do :; done", &a, nullptr},
+      {"for y in p~/$x*; do :; done", &a, nullptr},
+      {"for y in p/[$x]; do :; done", &a, nullptr},
+      {"for y in p/\xc3\xa9$x*; do :; done", &a, nullptr},
+      {"for y in $x; do :; done", &glob, nullptr},
+      {"for y in $x; do :; done", &split, nullptr},
+      {"case \"${I\\\nFS:+}\" in '') :;; esac", nullptr, nullptr},
+      {"case \"${MO\\\nDE:+a}\" in a) :;; *) cat p/no;; esac", nullptr,
+       nullptr},
+  };
+  for (const auto &f : negatives) {
+    const std::string source = f.source;
+    if (parse(source, f.entry) == SHELL_DEP_OK || graph.node_count ||
+        graph.edge_count || graph.sair_operation_count ||
+        graph.scalar_assignment_count || graph.entry_scalar_count)
+      return fail("round six unsafe specialization", source);
+  }
+  // A canceled tilde prefix must not become an active one while keeping
+  // its previously claimed literal iteration value.
+  std::string mutation = "for y in ~\"\"/$x; do :; done";
+  if (parse(mutation, &a) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("argument tilde mutation fixture", mutation);
+  memcpy(&mutation[mutation.find("~\"\"/")], "~/\"\"", 4);
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("active argument tilde retained as literal", mutation);
+  // A new replacement wildcard is safe only when not emitted, or quoted.
+  // Mutate both assignment and composition to keep them locally consistent.
+  mutation = "for y in ${x/a/a}; do :; done";
+  if (parse(mutation, &path) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid ||
+      graph.scalar_assignment_count != 1)
+    return fail("replacement wildcard mutation fixture", mutation);
+  std::vector<shell_sair_operation_t> ops(graph.sair_operations,
+                                          graph.sair_operations +
+                                              graph.sair_operation_count);
+  std::vector<shell_dep_scalar_assignment_t> assignments(
+      graph.scalar_assignments,
+      graph.scalar_assignments + graph.scalar_assignment_count);
+  mutation[mutation.find("/a}") + 1] = '*';
+  unsigned replaced = 0;
+  for (auto &op : ops) {
+    if (op.kind == SHELL_SAIR_VALUE_COMPOSITION ||
+        op.kind == SHELL_SAIR_SCALAR_ASSIGNMENT) {
+      op.value = "p/*";
+      op.value_len = 3;
+      ++replaced;
+    }
+  }
+  assignments[0].value = "p/*";
+  assignments[0].value_len = 3;
+  graph.sair_operations = ops.data();
+  graph.scalar_assignments = assignments.data();
+  if (replaced != 2 || shell_dep_graph_validate(&graph).valid)
+    return fail("emitted wildcard accepted as an exact field", mutation);
+  return true;
+}
+
 /* Round eight: prove newly admitted patterns and transformations without
  * consulting the host environment or pretending an omitted fact is unset. */
 bool empty_patterns_and_constant_case_patterns(arena &workspace) {
@@ -10649,6 +10850,7 @@ int main() {
       !deterministic_retests_and_scalar_extensions(workspace) ||
       !scalar_transform_and_transfer_extensions(workspace) ||
       !guarded_retests_and_entry_word_extensions(workspace) ||
+      !inert_fields_and_skipped_case_patterns(workspace) ||
       !empty_patterns_and_constant_case_patterns(workspace) ||
       !snapshot_expansion_context(workspace) ||
       !unknown_compositions_and_repeated_guards(workspace) ||
