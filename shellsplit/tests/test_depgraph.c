@@ -23175,6 +23175,46 @@ TEST(transformed_scalar_span_inert_reuse) {
   pass_count++;
 }
 
+TEST(two_atom_positive_set_trim_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[100000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] = "case \"${KEEP##*[z]}\" in *) :;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 4 && shell_dep_graph_validate(&graph).valid);
+  fact.value_len = 512;
+  value[10] = value[500] = 'z';
+  value[200] = (char)0xc3;
+  value[201] = (char)0xa9;
+  const char trim[] = "case \"${KEEP#*[z]}\" in *) :;; esac; case "
+                      "\"${KEEP##*[z]}\" in *) :;; esac; "
+                      "case \"${KEEP%[z]*}\" in *) :;; esac; case "
+                      "\"${KEEP%%[z]*}\" in *) :;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             trim, sizeof(trim) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  const size_t lengths[] = {501, 11, 500, 10};
+  size_t seen = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+      continue;
+    ASSERT(seen < 4 && op->value_len == lengths[seen]);
+    ++seen;
+  }
+  ASSERT(seen == 4);
+  pass_count++;
+}
+
 TEST(case_selector_spelling_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -26277,6 +26317,7 @@ int main(int argc, char **argv) {
   RUN(character_census_reuses_partial_ascii_anchors);
   RUN(character_census_reuses_contained_ascii_span);
   RUN(transformed_scalar_span_inert_reuse);
+  RUN(two_atom_positive_set_trim_work);
   RUN(case_selector_spelling_reuse);
   RUN(case_match_proofs_across_owners);
   RUN(guard_numeric_span_reuse);

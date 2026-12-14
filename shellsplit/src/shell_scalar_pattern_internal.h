@@ -238,6 +238,44 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
     const shell_scalar_pattern_atom_t *atoms, size_t count, bool prefix,
     bool longest, bool utf8, const char **value, size_t *length,
     bool *full_match) {
+  /* A star next to a positive ASCII set needs only a boundary match
+   * or a search for a member. For a trailing set, longest removal finds
+   * the last member, whereas shortest removal finds the first. */
+  if (count == 2u && *length >= 256u) {
+    const shell_scalar_pattern_atom_t *first = &atoms[prefix ? 0 : 1];
+    const shell_scalar_pattern_atom_t *last = &atoms[prefix ? 1 : 0];
+    const shell_scalar_pattern_atom_t *set = first->kind == '*' ? last : first;
+    if ((first->kind == '*' || last->kind == '*') && set->kind == '[' &&
+        !set->negate) {
+      bool members[128] = {0};
+      if (!shell_source_work_charge(128u + set->set_length))
+        return false;
+      for (size_t j = 0; j < set->set_length; ++j)
+        members[(unsigned char)set->set[j]] = true;
+      size_t matched = 0;
+      bool anchored = first->kind != '*';
+      size_t extent = anchored ? 1u : *length;
+      for (size_t n = 0; n < extent; ++n) {
+        if (!shell_source_work_charge(1))
+          return false;
+        size_t pos = longest && !anchored ? *length - n - 1u : n;
+        unsigned char c =
+            (unsigned char)(*value)[prefix ? pos : *length - pos - 1u];
+        if (c < 128u && members[c]) {
+          matched = anchored && longest ? *length : pos + 1u;
+          break;
+        }
+      }
+      if (full_match)
+        *full_match = matched == *length;
+      if (matched) {
+        if (prefix)
+          *value += matched;
+        *length -= matched;
+      }
+      return true;
+    }
+  }
   /* *literal* needs only an occurrence of that ASCII byte. In both
    * character interpretations an ASCII occurrence is a complete character.
    * For shortest removal choose the first occurrence in the scan direction;
