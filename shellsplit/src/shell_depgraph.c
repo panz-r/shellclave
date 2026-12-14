@@ -29400,6 +29400,8 @@ typedef struct {
   } matches[DEP_CASE_PATTERN_CACHE_SIZE];
   size_t match_next;
   uint8_t first_arm[SHELL_MAX_GROUPS], next_arm[SHELL_MAX_GROUPS];
+  uint8_t
+      arm_admission[SHELL_MAX_GROUPS]; /* 0 unknown, 1 admitted, 2 catch-all */
   bool arms_ready;
   struct {
     const char *value;
@@ -31088,6 +31090,38 @@ static bool dep_sair_skipped_case_pattern(const char *source, size_t start,
          !shell_source_structural_exhausted();
 }
 
+/* An admitted catch-all anywhere in an arm makes every other alternative
+ * irrelevant to that arm's truth. Admit the entire lexical inventory before
+ * attempting a potentially expensive match. Cache admission by arm, not by
+ * the selector, and never skip an unsupported later pattern. */
+static shell_dep_error_t dep_case_admit_arm(dep_case_dispatch_cache_t *cache,
+                                            const char *source,
+                                            const shell_loop_span_t *arm,
+                                            size_t index) {
+  if (cache->arm_admission[index])
+    return SHELL_DEP_OK;
+  bool catchall = false;
+  for (size_t cursor = arm->words_start;;) {
+    const dep_case_cached_pattern_t *p;
+    shell_dep_error_t status = dep_case_cached_pattern(
+        cache, source, cursor, arm->words_end, false, &p);
+    if (status != SHELL_DEP_OK)
+      return status;
+    catchall |= p->catchall;
+    size_t next = p->next;
+    if (next == arm->words_end)
+      break;
+    if (source[next] != '|')
+      return SHELL_DEP_EUNMODELED;
+    cursor = shell_source_skip_inline_continuations(source, arm->words_end,
+                                                    next + 1);
+    if (cursor == arm->words_end)
+      return SHELL_DEP_EUNMODELED;
+  }
+  cache->arm_admission[index] = catchall ? 2 : 1;
+  return SHELL_DEP_OK;
+}
+
 /* An earlier possible match prevents a unique choice of a later arm.
  * The two concrete interpretations are used only for a proved-exact,
  * strictly valid UTF-8 selector and must agree on the complete dispatch. */
@@ -31113,6 +31147,15 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
       return SHELL_DEP_ETRUNC;
     if (!arm->case_terminated && !arm->case_fallthrough && !arm->case_retest)
       return SHELL_DEP_EUNMODELED;
+    shell_dep_error_t admission = dep_case_admit_arm(cache, source, arm, i);
+    if (admission != SHELL_DEP_OK && admission != SHELL_DEP_EUNMODELED)
+      return admission;
+    if (admission == SHELL_DEP_OK && *chosen != SIZE_MAX)
+      continue;
+    if (cache->arm_admission[i] == 2) {
+      *chosen = i;
+      continue;
+    }
     bool matches = false;
     bool possible = false;
     for (size_t cursor = arm->words_start;;) {
