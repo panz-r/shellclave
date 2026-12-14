@@ -702,6 +702,8 @@ static unsigned word_region_metadata(const char *input, size_t start,
                                      bool parameter_word, bool heredoc,
                                      unsigned depth, unsigned requested,
                                      bool array_body) {
+  if (start >= end || requested == 0)
+    return 0;
   word_region_metadata_work_t *active = word_metadata_work;
   if (active) {
     word_region_metadata_task_t *task = word_metadata_take_task(active);
@@ -754,11 +756,12 @@ static unsigned word_region_metadata(const char *input, size_t start,
     pending = task.next;
     word_metadata_recycle_task(&work, record, &root);
     work.discovered_head = work.discovered_tail = NULL;
-    flags |= word_region_metadata_one(
-        task.input, task.start, task.end, task.inherited_double,
-        task.parameter_word, task.heredoc, task.depth,
-        task.requested & ~flags & required, task.array_body, task.elements,
-        task.previous);
+    unsigned remaining = task.requested & ~flags & required;
+    if (remaining)
+      flags |= word_region_metadata_one(
+          task.input, task.start, task.end, task.inherited_double,
+          task.parameter_word, task.heredoc, task.depth, remaining,
+          task.array_body, task.elements, task.previous);
     if (work.discovered_tail) {
       work.discovered_tail->next = pending;
       pending = work.discovered_head;

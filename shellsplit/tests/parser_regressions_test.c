@@ -16706,6 +16706,32 @@ static bool shared_heredoc_operator_boundary(void) {
   return true;
 }
 
+/* Finding a quote in an early array element must not drop an escape in a
+ * later nested operand (nor turn child-list escapes into outer metadata). */
+static bool remaining_array_word_metadata(void) {
+  static const struct {
+    const char *source;
+    bool escaped;
+  } cases[] = {
+      {"a=(\"quoted\" ${x:-\"q\"} ${x:-a\\ b})", true},
+      {"a=(\"quoted\" ${x:-\"q\"} ${x:-$(echo \\x)})", false},
+      {"a=(\"quoted\" ${x:-\"q\"} # \\ignored\n x)", false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, length, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.type == SHELL_TOKEN_ARRAY_ASSIGNMENT && token.is_quoted &&
+          token.is_escaped == cases[i].escaped && token.start == source &&
+          token.length == length);
+    CHECK(!shell_tokenizer_next(&state, &token));
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -16714,6 +16740,7 @@ int main(void) {
       {"shared token traits", shared_token_traits},
       {"shared quote and variable scans", shared_quote_and_variable_scans},
       {"shared heredoc operator boundary", shared_heredoc_operator_boundary},
+      {"remaining array word metadata", remaining_array_word_metadata},
       {"nested arithmetic frame limit", nested_arithmetic_frame_limit},
       {"allocating parser work cutoffs", allocating_parser_work_cutoffs},
       {"queued child keeps depth-first work budget",
