@@ -1350,8 +1350,9 @@ bool shell_processed_command_has_pipe_output(const shell_command_t *command) {
   return false;
 }
 
-static bool process_single_command_internal(shell_command_t *basic_cmd,
-                                            shell_command_info_t *info);
+static SHELL_NONNULL(1, 2) shell_process_status_t
+    process_single_command_internal(shell_command_t *basic_cmd,
+                                    shell_command_info_t *info);
 
 static SHELL_NONNULL(1, 2) void record_expression_metadata(
     const shell_command_t *basic_cmd, shell_command_info_t *info);
@@ -1365,27 +1366,32 @@ static void clear_command_info(shell_command_info_t *info) {
 
 /* Parser-produced tokens refer to original_line and lie in the command's
  * [start_pos, end_pos) span. info is fresh required output storage. */
-static SHELL_NONNULL(1, 2, 3) bool process_single_command(
-    shell_command_t *basic_cmd, const char *original_line,
-    shell_command_info_t *info) {
+static SHELL_NONNULL(1, 2, 3) shell_process_status_t
+    process_single_command(shell_command_t *basic_cmd,
+                           const char *original_line,
+                           shell_command_info_t *info) {
   memset(info, 0, sizeof(shell_command_info_t));
 
   size_t orig_length = basic_cmd->end_pos - basic_cmd->start_pos;
   info->original_command =
       strndup(original_line + basic_cmd->start_pos, orig_length);
   if (!info->original_command)
-    return false;
+    return SHELL_PROCESS_ENOMEM;
 
-  bool success = process_single_command_internal(basic_cmd, info);
-  if (success)
+  shell_process_status_t status =
+      process_single_command_internal(basic_cmd, info);
+  if (status == SHELL_PROCESS_OK) {
     record_expression_metadata(basic_cmd, info);
-  if (!success)
+    status = process_complete_status(status);
+  }
+  if (status != SHELL_PROCESS_OK)
     clear_command_info(info);
-  return success;
+  return status;
 }
 
-static bool process_single_command_internal(shell_command_t *basic_cmd,
-                                            shell_command_info_t *info) {
+static SHELL_NONNULL(1, 2) shell_process_status_t
+    process_single_command_internal(shell_command_t *basic_cmd,
+                                    shell_command_info_t *info) {
   size_t shell_count = 0;
   size_t command_count = 0;
   shell_pipe_mode_t pipe_output_mode = SHELL_PIPE_MODE_NONE;
@@ -1448,56 +1454,70 @@ static bool process_single_command_internal(shell_command_t *basic_cmd,
       command_count++;
       assignment_prefix_count += view.role == SHELL_LEX_ROLE_ASSIGNMENT;
     }
+    shell_process_status_t status = process_complete_status(SHELL_PROCESS_OK);
+    if (status != SHELL_PROCESS_OK)
+      return status;
   }
 
+  shell_process_status_t status = process_complete_status(SHELL_PROCESS_OK);
+  if (status != SHELL_PROCESS_OK)
+    return status;
   shell_token_t *shell_tokens = NULL;
   shell_token_t *command_tokens = NULL;
   if (shell_count > 0) {
-    if (shell_count > SIZE_MAX / sizeof(shell_token_t)) {
-      return false;
-    }
+    if (shell_count > SIZE_MAX / sizeof(shell_token_t))
+      return SHELL_PROCESS_EOVERFLOW;
     shell_tokens = malloc(shell_count * sizeof(shell_token_t));
     if (!shell_tokens)
-      return false;
+      return SHELL_PROCESS_ENOMEM;
   }
 
   if (command_count > 0) {
     if (command_count > SIZE_MAX / sizeof(shell_token_t)) {
       free(shell_tokens);
-      return false;
+      return SHELL_PROCESS_EOVERFLOW;
     }
     command_tokens = malloc(command_count * sizeof(shell_token_t));
     if (!command_tokens) {
       free(shell_tokens);
-      return false;
+      return SHELL_PROCESS_ENOMEM;
     }
   }
 
+  /* Transfer ownership before the fill pass; the caller clears both arrays
+   * on failure, including a failed resource-dependent classification. */
+  info->shell_tokens = shell_tokens;
+  info->command_tokens = command_tokens;
   size_t shell_index = 0;
   size_t command_index = 0;
   shell_lex_word_iterator_init(&iterator, basic_cmd);
   while (shell_lex_word_next(&iterator, &view)) {
-    /* The preceding count pass used the same immutable stage view. */
+    shell_process_status_t status = process_complete_status(SHELL_PROCESS_OK);
+    if (status != SHELL_PROCESS_OK)
+      return status;
+    /* Both passes use the same immutable stage view. Still enforce the
+     * actual allocation bounds at this count/fill boundary. */
     shell_token_t owned = view.span;
     owned.position -= basic_cmd->start_pos;
     owned.start = info->original_command + owned.position;
     if (view.role == SHELL_LEX_ROLE_SYNTAX) {
-#ifdef __clang_analyzer__
-      __attribute__((suppress))
-#endif
+      if (shell_index == shell_count)
+        return SHELL_PROCESS_EPARSE;
       shell_tokens[shell_index++] = owned;
     } else if (view.role != SHELL_LEX_ROLE_REDIRECT_OPERAND) {
-#ifdef __clang_analyzer__
-      __attribute__((suppress))
-#endif
+      if (command_index == command_count)
+        return SHELL_PROCESS_EPARSE;
       command_tokens[command_index++] = owned;
     }
   }
 
+  status = process_complete_status(SHELL_PROCESS_OK);
+  if (status != SHELL_PROCESS_OK)
+    return status;
+  if (shell_index != shell_count || command_index != command_count)
+    return SHELL_PROCESS_EPARSE;
   info->kind = basic_cmd->kind;
-  info->shell_tokens = shell_tokens;
   info->shell_token_count = shell_index;
-  info->command_tokens = command_tokens;
   info->command_token_count = command_index;
   info->assignment_prefix_count = assignment_prefix_count;
   info->pipe_output_mode = pipe_output_mode;
@@ -1507,7 +1527,7 @@ static bool process_single_command_internal(shell_command_t *basic_cmd,
   info->pipeline_time_mode = pipeline_time_mode;
   info->has_redirections = has_redirections;
   info->has_error_redirection = has_error_redirection;
-  return true;
+  return SHELL_PROCESS_OK;
 }
 
 static SHELL_NONNULL(1, 2) void record_expression_metadata(
@@ -1597,6 +1617,11 @@ static SHELL_NONNULL(1, 5, 6) shell_process_status_t
   *command_infos = NULL;
   *command_count = 0;
 
+  shell_process_status_t resource = process_complete_status(SHELL_PROCESS_OK);
+  if (resource != SHELL_PROCESS_OK) {
+    shell_commands_free(basic_commands, basic_count);
+    return resource;
+  }
   if (basic_count == 0) {
     shell_commands_free(basic_commands, basic_count);
     return SHELL_PROCESS_BLANK;
@@ -1615,10 +1640,12 @@ static SHELL_NONNULL(1, 5, 6) shell_process_status_t
   }
 
   for (size_t i = 0; i < basic_count; i++) {
-    if (!process_single_command(&basic_commands[i], command_line, &infos[i])) {
+    shell_process_status_t status =
+        process_single_command(&basic_commands[i], command_line, &infos[i]);
+    if (status != SHELL_PROCESS_OK) {
       shell_command_infos_free(infos, i);
       shell_commands_free(basic_commands, basic_count);
-      return SHELL_PROCESS_ENOMEM;
+      return status;
     }
     if (i > 0 && infos[i - 1].has_pipe_output) {
       infos[i].has_pipe_input = true;
