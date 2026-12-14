@@ -20694,23 +20694,34 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_trim_single_star_pattern(
   size_t high = prefix ? n - right : n - right - left;
   bool forward = prefix != parameter->longest;
   size_t pos = forward ? low : high;
-  for (;;) {
-    if (!shell_source_work_charge(moving + 1))
+  if (moving) {
+    dep_literal_search_t search;
+    if (!dep_literal_search_init(&search, literal, moving, !forward))
       return false;
-    if (!memcmp(*value + pos, literal, moving)) {
-      if (prefix) {
-        size_t removed = pos + right;
-        *value += removed;
-        *length -= removed;
-      } else {
-        *length = pos;
+    size_t extent = high - low + moving;
+    bool found = false;
+    for (size_t i = 0; i < extent; ++i) {
+      size_t at = forward ? low + i : high + moving - i - 1;
+      if (!dep_literal_search_advance(&search, (unsigned char)(*value)[at],
+                                      &search.matched))
+        return false;
+      if (search.matched == moving) {
+        pos = forward ? at + 1 - moving : at;
+        found = true;
+        break;
       }
-      return true;
     }
-    if (forward ? pos == high : pos == low)
+    if (!found)
       return true;
-    pos = forward ? pos + 1 : pos - 1;
   }
+  if (prefix) {
+    size_t removed = pos + right;
+    *value += removed;
+    *length -= removed;
+  } else {
+    *length = pos;
+  }
+  return true;
 }
 
 /* ASCII literals, positive ASCII bracket sets and stars do not need
