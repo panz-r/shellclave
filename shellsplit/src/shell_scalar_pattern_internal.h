@@ -397,39 +397,58 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
       return true;
     }
   }
-  /* With a free star at both ends and only literal runs between stars,
-   * the earliest occurrence of each successive run leaves the greatest
-   * possible suffix for the next run. Thus ordered containment suffices;
-   * the shortest match ends at the earliest final occurrence. For a
-   * reverse shortest trim use the reversed pattern and subject. ASCII
-   * literals always match at character boundaries in both locales. */
-  if (count >= 5u && *length >= 256u && atoms[0].kind == '*' &&
-      atoms[count - 1u].kind == '*') {
-    bool literal_runs = true;
-    for (size_t j = 0; j < count; ++j)
+  /* Ordered ASCII literal runs separated by stars can be searched
+   * directly. The first run is anchored unless preceded by a star. The
+   * earliest intermediate occurrences leave the largest possible suffix.
+   * If there is no terminal star, longest removal must find the last
+   * occurrence of the final run, including overlapping candidates. */
+  if (count >= 3u && *length >= 256u) {
+    bool literal_runs = true, star = false;
+    for (size_t j = 0; j < count; ++j) {
+      star |= atoms[j].kind == '*';
       literal_runs &=
           atoms[j].kind == '*' || (!atoms[j].kind && atoms[j].literal < 128u);
-    if (literal_runs) {
+    }
+    if (literal_runs && star) {
       if (!shell_source_work_charge(count))
         return false;
-      bool forward = prefix || longest;
+      bool terminal = atoms[prefix ? count - 1u : 0].kind == '*';
       size_t pos = 0, at = 0;
       bool found = true;
       while (pos < count) {
-        if (atoms[forward ? pos : count - pos - 1u].kind == '*') {
+        if (atoms[prefix ? pos : count - pos - 1u].kind == '*') {
           ++pos;
           continue;
         }
+        bool anchored = pos == 0;
         unsigned char needle[SHELL_SCALAR_PATTERN_BYTES];
         uint8_t failure[SHELL_SCALAR_PATTERN_BYTES] = {0};
         size_t width = 0;
         while (pos < count) {
           const shell_scalar_pattern_atom_t *a =
-              &atoms[forward ? pos : count - pos - 1u];
+              &atoms[prefix ? pos : count - pos - 1u];
           if (a->kind == '*')
             break;
           needle[width++] = a->literal;
           ++pos;
+        }
+        if (anchored) {
+          if (width > *length || !shell_source_work_charge(width)) {
+            if (shell_source_work_exhausted())
+              return false;
+            found = false;
+            break;
+          }
+          for (size_t j = 0; j < width; ++j)
+            if ((unsigned char)(*value)[prefix ? j : *length - j - 1u] !=
+                needle[j]) {
+              found = false;
+              break;
+            }
+          if (!found)
+            break;
+          at = width;
+          continue;
         }
         size_t k = 0;
         for (size_t j = 1; j < width; ++j) {
@@ -446,10 +465,12 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
           }
           failure[j] = (uint8_t)k;
         }
+        bool last_run = longest && pos == count;
+        size_t match = 0;
         k = 0;
-        while (at < *length && k < width) {
+        while (at < *length) {
           unsigned char c =
-              (unsigned char)(*value)[forward ? at : *length - at - 1u];
+              (unsigned char)(*value)[prefix ? at : *length - at - 1u];
           ++at;
           for (;;) {
             if (!shell_source_work_charge(1))
@@ -462,13 +483,20 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
               break;
             k = failure[k - 1u];
           }
+          if (k == width) {
+            match = at;
+            if (!last_run)
+              break;
+            k = failure[k - 1u];
+          }
         }
-        if (k != width) {
+        if (!match) {
           found = false;
           break;
         }
+        at = match;
       }
-      size_t matched = found ? (longest ? *length : at) : 0;
+      size_t matched = found ? (longest && terminal ? *length : at) : 0;
       if (full_match)
         *full_match = found && matched == *length;
       if (found) {
