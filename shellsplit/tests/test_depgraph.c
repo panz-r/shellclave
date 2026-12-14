@@ -22373,6 +22373,41 @@ TEST(fixed_width_trim_work) {
   pass_count++;
 }
 
+TEST(literal_replacement_search_work) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static char value[40000];
+  memset(value, 'a', sizeof(value));
+  shell_dep_entry_scalar_t fact = {.name = "KEEP",
+                                   .name_len = 4,
+                                   .value = value,
+                                   .value_len = sizeof(value)};
+  const char source[] =
+      "case \"${KEEP//aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz/b}\" in *) :;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, sizeof(source) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.node_count == 4 && shell_dep_graph_validate(&graph).valid);
+  review9_case_value(&graph, value, sizeof(value));
+  fact.value = "aaaaa";
+  fact.value_len = 5;
+  const char *sources[] = {
+      "case \"${KEEP//aa/b}\" in bba) cat p/yes;; *) cat p/no;; esac",
+      "case \"${KEEP/aa/b}\" in baaa) cat p/yes;; *) cat p/no;; esac",
+      "case \"${KEEP/#aa/b}\" in baaa) cat p/yes;; *) cat p/no;; esac",
+      "case \"${KEEP/%aa/b}\" in aaab) cat p/yes;; *) cat p/no;; esac"};
+  for (size_t j = 0; j < 4; ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               sources[j], strlen(sources[j]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid &&
+           find_file_doc(&graph, "p/yes") >= 0 &&
+           find_file_doc(&graph, "p/no") < 0);
+  }
+  pass_count++;
+}
+
 TEST(literal_list_and_composition_classification_reuse) {
   shell_dep_graph_t graph;
   const char repeated[] =
@@ -23688,6 +23723,7 @@ int main(int argc, char **argv) {
   RUN(dynamic_iteration_snapshot_reads_validated_once);
   RUN(anchored_substring_work);
   RUN(fixed_width_trim_work);
+  RUN(literal_replacement_search_work);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(subgraph_snapshot_copy_work);
   RUN(lowered_scalar_metadata_reuse);
