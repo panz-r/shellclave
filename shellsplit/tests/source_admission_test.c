@@ -3809,6 +3809,70 @@ static void source_foreign_workspace_lifetimes(void) {
   shell_source_operation_end();
 }
 
+static void source_pattern_classification_cutoffs(void) {
+  enum { GLOB, PARAMETER_OPERAND, PARAMETER_WALK, BRACE, CARDINALITY };
+  static const struct {
+    const char *source;
+    unsigned mode;
+  } cases[] = {{"a*bcdef", GLOB},
+               {"@(a|b)", GLOB},
+               {"${x:-*abc}", PARAMETER_OPERAND},
+               {"${x:-a*${y:-b*}}", PARAMETER_WALK},
+               {"${x:-a*${y:-@(a|b)}}", PARAMETER_WALK},
+               {"{a,b}", BRACE},
+               {"{a,$(echo *)}", BRACE},
+               {"${@:-x}", CARDINALITY},
+               {"${!prefix*}", CARDINALITY}};
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      shell_source_operation_begin(source, length);
+      shell_source_work_limit(budget);
+      shell_source_stack_mark_t mark = shell_source_stack_mark();
+      bool ok = false;
+      switch (cases[i].mode) {
+      case GLOB:
+        ok = shell_source_word_glob_kinds(source, length) != 0;
+        break;
+      case PARAMETER_OPERAND: {
+        const char *operand = source;
+        size_t operand_length = SIZE_MAX;
+        unsigned kinds = 0;
+        ok = shell_source_parameter_value_glob_operand(
+            source, length, 0, &operand, &operand_length, &kinds);
+        if (!ok)
+          CHECK(operand == source && operand_length == SIZE_MAX && !kinds);
+        else
+          CHECK(operand_length == 4 && kinds == SHELL_SOURCE_GLOB_PLAIN);
+        break;
+      }
+      case PARAMETER_WALK:
+        ok = shell_source_word_parameter_value_glob_kinds(source, length) != 0;
+        break;
+      case BRACE: {
+        shell_source_brace_fragment_t fragment =
+            shell_source_scan_brace_fragment(source, length, 0);
+        ok = fragment.valid && fragment.complete;
+        break;
+      }
+      case CARDINALITY:
+        ok = shell_builtin_parameter_guarantees_argument(source, length);
+        break;
+      }
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(ok == finished);
+      shell_source_stack_mark_t after = shell_source_stack_mark();
+      CHECK(after.block == mark.block && after.used == mark.used);
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+}
+
 static void source_retained_feature_resource_cutoffs(void) {
   static const char *const inputs[] = {"echo plain", "echo \"$(echo x)\"",
                                        "echo $((1+2))"};
@@ -10815,6 +10879,7 @@ static int run_source(int argc, char **argv) {
   source_lexical_event_cutoffs();
   source_lexical_classification_cutoffs();
   source_foreign_workspace_lifetimes();
+  source_pattern_classification_cutoffs();
   source_retained_feature_resource_cutoffs();
   source_test_chart_resource_cutoffs();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
