@@ -30374,14 +30374,13 @@ typedef struct {
   dep_partial_test_t partial;
 } dep_loop_segment_span_t;
 
-/* Optional, private observation of an unresolved reached guard. It may
- * collect partition hints while the current bindings are still alive, but
+/* Optional, private observation of an unresolved reached guard or case arm.
+ * It may collect partition hints while the decision's bindings are alive, but
  * cannot change the lowering result or the bindings. No observer is used by
  * ordinary construction or independent validation. */
 typedef struct {
   shell_dep_error_t (*observe)(void *context, const char *source,
-                               const shell_loop_span_t *spans, size_t count,
-                               size_t owner,
+                               const shell_loop_span_t *spans, size_t owner,
                                const dep_loop_variable_view_t *variables);
   void *context;
 } dep_refinement_observer_t;
@@ -31088,20 +31087,28 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) shell_dep_error_t
 /* Report only an unresolved reached decision, not a resource or syntax
  * failure in the surrounding script. The observer never proves the decision;
  * even successful hint collection returns the original failure. */
-static SHELL_NONNULL(1, 2) shell_dep_error_t
-    dep_loop_request_refinement(dep_loop_lowering_t *script,
-                                const shell_loop_span_t *span,
-                                shell_dep_error_t status) {
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    dep_loop_request_refinement_at(const dep_loop_lowering_t *script,
+                                   const shell_loop_span_t *span,
+                                   const dep_loop_variable_view_t *variables,
+                                   shell_dep_error_t status) {
   if (!script->refinement ||
       (status != SHELL_DEP_EUNMODELED && status != SHELL_DEP_EPARSE) ||
       shell_source_work_exhausted() || shell_source_structural_exhausted() ||
       shell_source_scratch_exhausted() || shell_source_allocation_failed())
     return status;
-  const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
   shell_dep_error_t observed = script->refinement->observe(
       script->refinement->context, script->source, script->spans,
-      script->span_count, (size_t)(span - script->spans), &variables);
+      (size_t)(span - script->spans), variables);
   return observed == SHELL_DEP_OK ? status : observed;
+}
+
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    dep_loop_request_refinement(dep_loop_lowering_t *script,
+                                const shell_loop_span_t *span,
+                                shell_dep_error_t status) {
+  const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
+  return dep_loop_request_refinement_at(script, span, &variables, status);
 }
 
 /* A sequential guard list has the status of its final command, possibly
@@ -31587,9 +31594,26 @@ typedef struct {
   shell_test_category_values_t projection;
 } dep_sair_selector_t;
 
-static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
-                                                const shell_loop_span_t *span,
-                                                dep_sair_selector_t *selector) {
+/* A retest that needs refinement had an abstract selector at entry.
+ * Reconstruct only that projection, without consulting the exact selector
+ * cache, whose slots may have changed during the preceding arm. */
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    dep_sair_case_projection(const dep_token_t *word,
+                             const dep_loop_variable_view_t *variables,
+                             dep_sair_selector_t *selector) {
+  shell_dep_scalar_fact_kind_t kind = dep_partial_operand(
+      word, variables, &selector->constraint, &selector->projection, true);
+  if (kind != SHELL_DEP_SCALAR_PRESENT && kind != SHELL_DEP_SCALAR_NONEMPTY)
+    return SHELL_DEP_EUNMODELED;
+  selector->kind = dep_sair_value_kind(kind);
+  return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    dep_sair_case_selector(dep_loop_lowering_t *script,
+                           const shell_loop_span_t *span,
+                           dep_sair_selector_t *selector,
+                           dep_loop_variable_view_t variables) {
   dep_token_t word = {script->source + span->words_start,
                       (uint32_t)(span->words_end - span->words_start)};
   *selector = (dep_sair_selector_t){.kind = SHELL_SAIR_VALUE_EXACT};
@@ -31620,7 +31644,6 @@ static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
     return SHELL_DEP_OK;
   }
 
-  const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
   if (script->case_selectors[owner].exact_cached) {
     /* Exact retained binding identities remain stable until reassignment. */
     size_t i = 0;
@@ -31710,12 +31733,7 @@ static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
   if (!script->allow_abstract ||
       (status != SHELL_DEP_EUNMODELED && status != SHELL_DEP_EPARSE))
     return status;
-  shell_dep_scalar_fact_kind_t kind = dep_partial_operand(
-      &word, &variables, &selector->constraint, &selector->projection, true);
-  if (kind != SHELL_DEP_SCALAR_PRESENT && kind != SHELL_DEP_SCALAR_NONEMPTY)
-    return SHELL_DEP_EUNMODELED;
-  selector->kind = dep_sair_value_kind(kind);
-  return SHELL_DEP_OK;
+  return dep_sair_case_projection(&word, &variables, selector);
 }
 
 /* Match a selector with known ASCII affixes and an unknown middle. Under
@@ -32302,9 +32320,10 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
   bool uncertain = false;
   if (!dep_case_index_arms(cache, spans, count))
     return SHELL_DEP_ETRUNC;
+  /* Reached-arm discovery may ask for a prefix of the indexed arms. */
   for (size_t link = (first_arm == owner + 1 ? cache->first_arm[owner]
                                              : cache->next_arm[first_arm - 1]);
-       link; link = cache->next_arm[link - 1]) {
+       link && link <= count; link = cache->next_arm[link - 1]) {
     size_t i = link - 1;
     const shell_loop_span_t *arm = &spans[i];
     DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_ARM_VISIT);
@@ -32457,13 +32476,13 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
           }
         }
         if (!proved) {
-            const char *value = selector->value;
-            size_t length = selector->length;
-            if (!shell_scalar_pattern_match(atoms, atom_count, true, true,
-                                            mode == DEP_CASE_MATCH_UTF8 &&
-                                                (!utf8_literals || sensitive),
-                                            &value, &length, &full))
-              return SHELL_DEP_ETRUNC;
+          const char *value = selector->value;
+          size_t length = selector->length;
+          if (!shell_scalar_pattern_match(atoms, atom_count, true, true,
+                                          mode == DEP_CASE_MATCH_UTF8 &&
+                                              (!utf8_literals || sensitive),
+                                          &value, &length, &full))
+            return SHELL_DEP_ETRUNC;
         }
         if (retain && !found && !inconclusive) {
           size_t j = cache->match_next;
@@ -32951,6 +32970,68 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
+/* The full dispatch has already failed. Find the earliest arm whose
+ * inclusion prevents a unique choice. Restrict only optional discovery,
+ * never the constructor's complete-source admission or journal replay.
+ * In particular, do not collect hints from arms beyond a catchall or
+ * from arms preceding a reached ;;& search. All proof work is charged
+ * to the same source operation. */
+static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
+    dep_loop_request_case_refinement(dep_loop_lowering_t *script, size_t owner,
+                                     size_t first_arm,
+                                     const dep_sair_selector_t *selector,
+                                     const dep_loop_variable_view_t *variables,
+                                     shell_dep_error_t status) {
+  if (!script->refinement || status != SHELL_DEP_EUNMODELED ||
+      selector->kind == SHELL_SAIR_VALUE_EXACT ||
+      shell_source_work_exhausted() || shell_source_structural_exhausted() ||
+      shell_source_scratch_exhausted() || shell_source_allocation_failed())
+    return status;
+  dep_case_dispatch_cache_t *cache = &script->case_cache;
+  if (!dep_case_index_arms(cache, script->spans, script->span_count))
+    return SHELL_DEP_ETRUNC;
+  for (size_t link = first_arm == owner + 1 ? cache->first_arm[owner]
+                                            : cache->next_arm[first_arm - 1];
+       link; link = cache->next_arm[link - 1]) {
+    const shell_loop_span_t *arm = &script->spans[link - 1];
+    size_t chosen;
+    shell_dep_error_t prefix = dep_sair_case_choose(
+        cache, script->source, script->spans, link, owner, first_arm, selector,
+        &chosen, &script->character_bounds);
+    if (prefix == SHELL_DEP_EUNMODELED)
+      return dep_loop_request_refinement_at(script, arm, variables, status);
+    if (prefix != SHELL_DEP_OK)
+      return prefix;
+  }
+  return status;
+}
+
+/* A case selector is evaluated before any body. Only unresolved retest
+ * discovery needs a snapshot, and only while this compound frame lives.
+ * Bindings themselves are immutable for the lowering lifetime; copy the
+ * mutable index and current records, not the retained scalar bytes. */
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    dep_loop_case_snapshot(const dep_loop_lowering_t *script,
+                           dep_loop_variable_view_t *view) {
+  size_t count = script->variable_count;
+  *view = (dep_loop_variable_view_t){0};
+  if (!count)
+    return SHELL_DEP_OK;
+  if (!shell_source_work_charge(count))
+    return SHELL_DEP_ETRUNC;
+  dep_loop_variable_t *values = shell_source_stack_push(
+      count * sizeof(*values), _Alignof(dep_loop_variable_t));
+  shell_avl_node_t *links = shell_source_stack_push(count * sizeof(*links),
+                                                    _Alignof(shell_avl_node_t));
+  if (!values || !links)
+    return SHELL_DEP_EWORKSPACE;
+  memcpy(values, script->variables, count * sizeof(*values));
+  memcpy(links, script->variable_links, count * sizeof(*links));
+  *view = (dep_loop_variable_view_t){
+      .values = values, .links = links, .root = script->variable_root};
+  return SHELL_DEP_OK;
+}
+
 static size_t dep_sair_case_path_next(uint64_t path, size_t arm, size_t count) {
   for (size_t i = arm + 1; i < count; ++i)
     if (path & (UINT64_C(1) << i))
@@ -32990,6 +33071,8 @@ typedef struct dep_loop_lower_frame {
     struct {
       size_t owner, body_index, iteration, count, assignments_before;
       dep_sair_case_path_t case_path;
+      dep_loop_variable_view_t case_variables; /* Retest discovery only. */
+      bool case_snapshot;
       uint32_t variable, parent_loop_target;
     } compound;
   } as;
@@ -33166,7 +33249,9 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
             goto fail;
           }
           dep_sair_selector_t selector;
-          status = dep_sair_case_selector(script, span, &selector);
+          const dep_loop_variable_view_t variables =
+              dep_loop_variable_view(script);
+          status = dep_sair_case_selector(script, span, &selector, variables);
           if (status != SHELL_DEP_OK)
             goto fail;
           size_t chosen;
@@ -33175,8 +33260,18 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
               script->span_count, owner, &selector, &chosen,
               &top->as.compound.case_path, &script->character_bounds);
           if (status != SHELL_DEP_OK) {
-            status = dep_loop_request_refinement(script, span, status);
+            status = dep_loop_request_case_refinement(
+                script, owner, owner + 1, &selector, &variables, status);
             goto fail;
+          }
+          if (script->refinement &&
+              top->as.compound.case_path.unresolved_tail &&
+              selector.kind != SHELL_SAIR_VALUE_EXACT) {
+            status = dep_loop_case_snapshot(script,
+                                            &top->as.compound.case_variables);
+            if (status != SHELL_DEP_OK)
+              goto fail;
+            top->as.compound.case_snapshot = true;
           }
           status = dep_sair_plan_value(script, span->words_start,
                                        span->words_end, selector.value,
@@ -33319,6 +33414,19 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           if (top->transfer == DEP_LOOP_TRANSFER_NONE &&
               top->as.compound.case_path.unresolved_tail) {
             status = SHELL_DEP_EUNMODELED;
+            if (top->as.compound.case_snapshot) {
+              const dep_loop_variable_view_t *variables =
+                  &top->as.compound.case_variables;
+              dep_sair_selector_t selector = {0};
+              dep_token_t word = {
+                  script->source + span->words_start,
+                  (uint32_t)(span->words_end - span->words_start)};
+              status = dep_sair_case_projection(&word, variables, &selector);
+              if (status == SHELL_DEP_OK)
+                status = dep_loop_request_case_refinement(
+                    script, owner, top->as.compound.body_index + 1, &selector,
+                    variables, SHELL_DEP_EUNMODELED);
+            }
             goto fail;
           }
           dep_loop_skip_compound_spans(script, span->end);
@@ -35232,17 +35340,17 @@ static SHELL_NONNULL(1, 3, 6, 7) shell_dep_error_t dep_discover_peer_values(
 /* Observe a failed reached proof under its actual current scalar table.
  * Only hints for still-open entry axes are useful. A loop-overwritten exact
  * binding must not be used to refine the original entry value of that axis.
- * For a case, inspect its own patterns, not nested guards or nested cases.
- * The temporary view is never retained past this call. */
+ * For a case, the constructor identifies the unresolved arm using the
+ * original selector; inspect only that arm. The temporary view is never
+ * retained past this call. */
 typedef struct {
   dep_discovered_values_t *axes;
   size_t count;
 } dep_reached_discovery_t;
 
-static SHELL_NONNULL(1, 2, 3, 6) shell_dep_error_t
+static SHELL_NONNULL(1, 2, 3, 5) shell_dep_error_t
     dep_discover_reached(void *context, const char *source,
-                         const shell_loop_span_t *spans, size_t count,
-                         size_t owner,
+                         const shell_loop_span_t *spans, size_t owner,
                          const dep_loop_variable_view_t *variables) {
   dep_reached_discovery_t *reached = context;
   for (size_t j = 0; j < reached->count; ++j) {
@@ -35255,20 +35363,8 @@ static SHELL_NONNULL(1, 2, 3, 6) shell_dep_error_t
     if (!v || v->kind == SHELL_DEP_SCALAR_EXACT)
       continue;
     d->entry_view = variables;
-    shell_dep_error_t status = SHELL_DEP_OK;
-    if (spans[owner].kind == SHELL_LOOP_CASE) {
-      for (size_t i = owner + 1;
-           i < count && spans[i].start < spans[owner].end &&
-           status == SHELL_DEP_OK && !d->full;
-           ++i)
-        if (spans[i].kind == SHELL_LOOP_CASE_ARM &&
-            spans[i].case_parent == owner + 1)
-          status = dep_discover_spans(source, spans, i, i + 1,
-                                      &(dep_discovery_batch_t){d, 1});
-    } else {
-      status = dep_discover_spans(source, spans, owner, owner + 1,
-                                  &(dep_discovery_batch_t){d, 1});
-    }
+    shell_dep_error_t status = dep_discover_spans(
+        source, spans, owner, owner + 1, &(dep_discovery_batch_t){d, 1});
     d->entry_view = NULL;
     if (status != SHELL_DEP_OK)
       return status;

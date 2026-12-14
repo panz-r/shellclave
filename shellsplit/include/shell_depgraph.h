@@ -2294,18 +2294,24 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * its reached scalar history. Unknown list values are never replaced with
  * representative strings.
  * If those optional lexical hints do not suffice, restart from the original
- * category domains and collect hints at an unresolved reached predicate or
- * initial case selection, using its current scalar bindings. For a case,
- * inspect that owner's patterns; nested guards are not visited by this hint
- * pass. A still-open entry axis may be refined, but an overwritten exact
- * binding cannot request an entry refinement for itself. Every retry must
+ * category domains and collect hints at an unresolved reached predicate,
+ * initial case selection or reached ;;& retest. For case matching, find the
+ * first arm that prevents a unique choice within the current search suffix;
+ * inspect only that arm's patterns. This optional prefix proof shares the
+ * work budget and does not replace full-source admission. Retest hints use
+ * the scalar bindings at the original selector evaluation, preserved in a
+ * private compound-frame snapshot, even if an arm rebinds those names.
+ * A loop transfer that leaves the case before the unresolved retest does not
+ * request a hint for it. A still-open entry axis at the relevant evaluation
+ * may be refined, but an overwritten exact binding cannot request an entry
+ * refinement for itself. Every retry must
  * add a distinct nonempty hint within the existing exclusion bound; all
  * attempts share the source-work budget. Hints are copied or source-backed
  * before the failed construction's arena is reused. Discarding earlier
  * optional hints does not remove any original caller constraint. The
  * original domain is rebuilt and every alternative must lower from scratch.
  * This is not a general path-sensitive analysis or a proof of an unresolved
- * guard. Unsupported syntax, reached unresolved retests, expansion errors
+ * guard or retest. Unsupported syntax, expansion errors, unresolved choices
  * and resource failures remain failures when no complete proof is possible.
  * Only complete preimage inventories of at most
  * four distinct nonempty inputs of at most 65 bytes each are used as hints;
