@@ -2031,6 +2031,53 @@ static bool literal_redirect_operand_token_class(void) {
   return true;
 }
 
+/* Array descriptor names are lexical REDIR_WORDs even in a literal
+ * substitution, where they are printed but never allocated or evaluated. */
+static bool literal_array_named_fd_classification(void) {
+  static const struct {
+    const char *word, *delimiter;
+  } cases[] = {
+      {"$(echo {a[0]}>x)", "$(echo {a[0]}> x)"},
+      {"$(echo {a[0]}>>x z)", "$(echo z {a[0]}>> x)"},
+      {"$(echo {a[$(echo x;)]}>x)", "$(echo {a[$(echo x)]}> x)"},
+      {"$(echo {a['x']}>x)", "$(echo {a['x']}> x)"},
+      {"$(echo {a[\\]]}>x)", "$(echo {a[\\]]}> x)"},
+      {"$(echo {a\\\n[0]}\\\n>x)", "$(echo {a[0]}> x)"},
+      {"$( { :; } {a[0]}>x )", "$({ :; } {a[0]}> x)"},
+      {"$(echo {a[0]} >x)", "$(echo {a[0]} > x)"},
+      {"$(echo '{a[0]}'>x)", "$(echo '{a[0]}' > x)"},
+      {"$(echo {a[]}>x)", "$(echo {a[]} > x)"},
+      {"$(echo {a[0][1]}>x)", "$(echo {a[0][1]} > x)"},
+      {"$(echo {a[0]}>(cat))", "$(echo {a[0]}>(cat))"},
+      {"$(echo {a[0]}&>x)", "$(echo {a[0]} &> x)"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    CHECK(literal_delimiter_equals(cases[i].word, cases[i].delimiter, false));
+    CHECK(literal_delimiter_admission(cases[i].word, cases[i].delimiter, true));
+  }
+  CHECK(literal_delimiter_rejected("$(echo >{a[0]}>x)"));
+  CHECK(literal_delimiter_rejected("$(echo >&{a[0]}>x)"));
+  CHECK(literal_delimiter_rejected("$(echo <<{a[0]}>x\nbody\n{a[0]}\n)"));
+  CHECK(literal_delimiter_admission("{a[0]}>x", "{a[0]}", false));
+  CHECK(literal_delimiter_admission("{a[0]} >x", "{a[0]}", true));
+  CHECK(literal_delimiter_admission("'{a[0]}'>x", "{a[0]}", true));
+  static const char source[] =
+      "echo $(cat <<$(echo {a[0]}>x)\nbody\n$(echo {a[0]}> x)\n)";
+  size_t size;
+  CHECK(shell_source_workspace_size(sizeof(source) - 1, &size));
+  void *workspace = malloc(size);
+  CHECK(workspace);
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.workspace = workspace;
+  limits.workspace_size = size;
+  shell_source_status_t status =
+      shell_parse_draft(source, sizeof(source) - 1, &limits, &draft);
+  free(workspace);
+  CHECK(status == SHELL_SOURCE_COMPLETE && draft.heredoc_count == 1 &&
+        draft.heredocs[0].complete);
+  return true;
+}
+
 static bool literal_redirect_comment_operand(void) {
   static const char *const rejected[] = {
       "$(echo >#comment)",        "$(echo > #comment\n:)",
@@ -17457,6 +17504,8 @@ int main(void) {
       {"literal extglob escape ownership", literal_extglob_escape_ownership},
       {"literal redirect operand token class",
        literal_redirect_operand_token_class},
+      {"literal array named fd classification",
+       literal_array_named_fd_classification},
       {"literal redirect comment operand", literal_redirect_comment_operand},
       {"literal group brace word roles", literal_group_brace_word_roles},
       {"literal pid parameter spelling", literal_pid_parameter_spelling},
