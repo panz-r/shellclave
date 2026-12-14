@@ -1994,6 +1994,43 @@ static bool literal_extglob_escape_ownership(void) {
   return true;
 }
 
+/* Unlike ordinary redirect operands, duplication permits NUMBER before a
+ * subsequent redirect. REDIR_WORD is not an operand of either form. */
+static bool literal_redirect_operand_token_class(void) {
+  static const char *const rejected[] = {
+      "$(echo >2>out)",        "$(echo <2>out)",
+      "$(echo >>2>out)",       "$(echo >{fd}>out)",
+      "$(echo >&{fd}>out)",    "$(echo <<<2>out)",
+      "$(echo &>2>out)",       "$(echo 2>3>out)",
+      "$(echo >2<>out)",       "$(echo >2\\\n>out)",
+      "$(echo >{fd}\\\n>out)", "$(echo <<2>out\nbody\n2\n)",
+  };
+  for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); ++i)
+    CHECK(literal_delimiter_rejected(rejected[i]));
+  CHECK(literal_delimiter_admission("$(echo >2>out)", "$(echo > 2 > out)",
+                                    false));
+  static const struct {
+    const char *word, *delimiter;
+  } cases[] = {
+      {"$(echo >&2>out)", "$(echo 1>&2 > out)"},
+      {"$(echo <&2>out)", "$(echo 0<&2 > out)"},
+      {"$(echo >2>(:))", "$(echo > 2>(:))"},
+      {"$(echo >2 >out)", "$(echo > 2 > out)"},
+      {"$(echo >\"2\">out)", "$(echo > \"2\" > out)"},
+      {"$(echo >\\2>out)", "$(echo > \\2 > out)"},
+      {"$(echo >2147483648>out)", "$(echo > 2147483648 > out)"},
+      {"$(echo >&2\\\n>out)", "$(echo 1>&2 > out)"},
+      {"$(echo >&{fd}>(:))", "$(echo >&{fd}>(:))"},
+      {"$(echo >-2>out)", "$(echo > -2 > out)"},
+      {"$(echo >&2->out)", "$(echo 1>&2- > out)"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    CHECK(literal_delimiter_equals(cases[i].word, cases[i].delimiter, false));
+    CHECK(literal_delimiter_admission(cases[i].word, cases[i].delimiter, true));
+  }
+  return true;
+}
+
 static bool literal_redirect_comment_operand(void) {
   static const char *const rejected[] = {
       "$(echo >#comment)",        "$(echo > #comment\n:)",
@@ -17353,6 +17390,8 @@ int main(void) {
       {"literal arithmetic matched pair context",
        literal_arithmetic_matched_pair_context},
       {"literal extglob escape ownership", literal_extglob_escape_ownership},
+      {"literal redirect operand token class",
+       literal_redirect_operand_token_class},
       {"literal redirect comment operand", literal_redirect_comment_operand},
       {"literal group brace word roles", literal_group_brace_word_roles},
       {"literal pid parameter spelling", literal_pid_parameter_spelling},
