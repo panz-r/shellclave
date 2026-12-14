@@ -24707,9 +24707,9 @@ TEST(case_character_bounds_across_owners) {
                                    .name_len = 4,
                                    .value = value,
                                    .value_len = sizeof(value)};
-  const char source[] = "case \"$KEEP\" in ?*z*) :;; *) :;; esac; "
-                        "case \"$KEEP\" in ?*z*) :;; *) :;; esac; "
-                        "case \"$KEEP\" in ?*z*) :;; *) :;; esac";
+  const char source[] = "case \"$KEEP\" in ?*zz*) :;; *) :;; esac; "
+                        "case \"$KEEP\" in ?*zz*) :;; *) :;; esac; "
+                        "case \"$KEEP\" in ?*zz*) :;; *) :;; esac";
   shell_dep_graph_t graph;
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   shellsplit_test_source_scan_reset();

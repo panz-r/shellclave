@@ -31946,12 +31946,33 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
          * of other bytes. Question marks and negated sets can consume a
          * non-ASCII character, so require proved one-byte units or a
          * separate invariant match/nonmatch proof. */
-        bool full = false, utf8_literals = false;
+        bool full = false, inconclusive = false;
+        bool found = false;
+        bool retain = info->retained && selector->length >= 256u;
+        if (retain)
+          for (size_t j = 0; j < DEP_CASE_PATTERN_CACHE_SIZE; ++j) {
+            if (!shell_source_work_charge(1))
+              return SHELL_DEP_ETRUNC;
+            if (cache->matches[j].ready &&
+                cache->matches[j].value == selector->value &&
+                cache->matches[j].length == selector->length &&
+                cache->matches[j].mode == (unsigned)mode &&
+                cache->matches[j].pattern_length == p->spelling_length &&
+                shell_test_span_equal(source + cache->matches[j].pattern_start,
+                                      source + p->start, p->spelling_length)) {
+              full = cache->matches[j].full;
+              found = true;
+              break;
+            }
+          }
+        if (shell_source_work_exhausted())
+          return SHELL_DEP_ETRUNC;
+        bool utf8_literals = false;
         for (size_t j = 0; j < atom_count; ++j)
           utf8_literals |= !atoms[j].kind && atoms[j].literal >= 128;
         bool sensitive = dep_pattern_character_sensitive(atoms, atom_count);
-        bool proved = false;
-        if (utf8_literals) {
+        bool proved = found;
+        if (!found && utf8_literals) {
           if (!dep_case_character_info(selector, info))
             return SHELL_DEP_ETRUNC;
           if (!info->bounds.utf8_valid)
@@ -31972,7 +31993,7 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
               return SHELL_DEP_EUNMODELED; /* Try complete per-mode dispatch. */
             proved = true;
           }
-        } else
+        } else if (!found)
           proved =
               dep_case_pattern_width_disjoint(
                   atoms, atom_count, selector->value, selector->length) ||
@@ -32018,33 +32039,12 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
               return SHELL_DEP_ETRUNC;
             /* An inconclusive alternative does not preclude a proof from
              * another pattern in this same arm. */
-            possible |= !disjoint && !full;
+            inconclusive = !disjoint && !full;
+            possible |= inconclusive;
             proved = true;
           }
         }
         if (!proved) {
-          bool found = false;
-          bool retain = info->retained && selector->length >= 256u;
-          if (retain)
-            for (size_t j = 0; j < DEP_CASE_PATTERN_CACHE_SIZE; ++j) {
-              if (!shell_source_work_charge(1))
-                return SHELL_DEP_ETRUNC;
-              if (cache->matches[j].ready &&
-                  cache->matches[j].value == selector->value &&
-                  cache->matches[j].length == selector->length &&
-                  cache->matches[j].mode == (unsigned)mode &&
-                  cache->matches[j].pattern_length == p->spelling_length &&
-                  shell_test_span_equal(
-                      source + cache->matches[j].pattern_start,
-                      source + p->start, p->spelling_length)) {
-                full = cache->matches[j].full;
-                found = true;
-                break;
-              }
-            }
-          if (shell_source_work_exhausted())
-            return SHELL_DEP_ETRUNC;
-          if (!found) {
             const char *value = selector->value;
             size_t length = selector->length;
             if (!shell_scalar_pattern_match(atoms, atom_count, true, true,
@@ -32052,18 +32052,17 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 10) shell_dep_error_t
                                                 (!utf8_literals || sensitive),
                                             &value, &length, &full))
               return SHELL_DEP_ETRUNC;
-            if (retain) {
-              size_t j = cache->match_next;
-              cache->matches[j].value = selector->value;
-              cache->matches[j].length = selector->length;
-              cache->matches[j].pattern_start = p->start;
-              cache->matches[j].pattern_length = p->spelling_length;
-              cache->matches[j].mode = (unsigned)mode;
-              cache->matches[j].full = full;
-              cache->matches[j].ready = true;
-              cache->match_next = (j + 1u) % DEP_CASE_PATTERN_CACHE_SIZE;
-            }
-          }
+        }
+        if (retain && !found && !inconclusive) {
+          size_t j = cache->match_next;
+          cache->matches[j].value = selector->value;
+          cache->matches[j].length = selector->length;
+          cache->matches[j].pattern_start = p->start;
+          cache->matches[j].pattern_length = p->spelling_length;
+          cache->matches[j].mode = (unsigned)mode;
+          cache->matches[j].full = full;
+          cache->matches[j].ready = true;
+          cache->match_next = (j + 1u) % DEP_CASE_PATTERN_CACHE_SIZE;
         }
         matches |= full;
       } else if (selector->kind == SHELL_SAIR_VALUE_EXACT) {
