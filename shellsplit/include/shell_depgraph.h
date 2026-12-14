@@ -1605,19 +1605,21 @@ typedef struct {
  * control to their nearest loop with
  * `break` or `continue`, optionally with a static decimal level equal to one.
  * Reached commands must preserve parent shell state. A word may concatenate
- * literal text and up to 16 expansion fragments under ordinary quoting. Known
- * scalars support literal default and alternate operands, length and
- * substring operations, and shortest or longest prefix and suffix removal.
- * Literal selection operands may include =, !, *, ?, [, ], #, ;, &, |, < and >,
- * literal linefeeds and high bytes; these bytes are data inside the operand,
- * subject to the field-cardinality proof. Escaped line endings may precede the
- * braced name and separate the admitted operator bytes; embedded operand
- * continuations remain outside the literal operand grammar. Error operators ?
- * and :? are admitted in compositions only when their error branch is
- * impossible. Non-ASCII lengths and slices are exact only when their character
- * counts or byte boundaries are proved invariant across C/POSIX and UTF-8
- * locales. ASCII anchors and conservative character-count bounds suffice for
- * some such proofs, even on malformed byte sequences. A strictly valid UTF-8
+ * literal text and up to 16 expansion fragments under ordinary quoting,
+ * including locale-invariant ANSI-C fragments. Known scalars support literal
+ * default and alternate operands, length and substring operations, and
+ * shortest or longest prefix and suffix removal. Literal selection operands
+ * may include =, !, *, ?, [, ], #, ;, &, |, < and >, literal linefeeds and
+ * high bytes; these bytes are data inside the operand, subject to the
+ * field-cardinality proof. Escaped line
+ * endings may precede the braced name and separate the admitted operator
+ * bytes; embedded operand continuations
+ * remain outside the literal operand grammar. Error operators ? and :?
+ * are admitted in compositions only when their error branch is impossible.
+ * Non-ASCII lengths and slices are exact only when their character counts
+ * or byte boundaries are proved invariant across C/POSIX and UTF-8 locales.
+ * ASCII anchors and conservative character-count bounds suffice for some
+ * such proofs, even on malformed byte sequences. A strictly valid UTF-8
  * span also gives its exact UTF-8 character count as a locale-independent
  * lower bound, with the byte count as the upper bound. Substrings of
  * strictly valid UTF-8 may also compare the complete byte-mode and UTF-8
@@ -1793,7 +1795,11 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * fragment must be safe over all represented states, or exactly resolved
  * (including constant, pure arithmetic). Ordinary literal gaps may use
  * mixed single/double quoting, escapes and erased continuations, including
- * protected non-ASCII bytes. The bounded single-parameter decoded proof
+ * protected non-ASCII bytes. A projected category proof also admits
+ * locale-invariant ANSI-C literal fragments beside quoted scalar references.
+ * Continued scalar identifiers can borrow an existing binding's logical name
+ * for abstract proofs; an omitted fact is not assumed absent.
+ * The bounded single-parameter decoded proof
  * retains complete affixes of at most 32 bytes each; a projected category
  * proof can instead retain bounded anchors and a minimum byte length.
  * Unknown command-argument contributions in the decoded proof must be

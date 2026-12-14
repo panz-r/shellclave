@@ -495,7 +495,7 @@ bool next_boundaries(arena &workspace) {
       "while true; do if true; then continue; fi; break; done",
       "for x in a; do if true $(echo x); then :; fi; done",
       "for x in a; do if true >out; then :; fi; done",
-      "for x in a; do cat $'p/'$x; done",
+      "for x in a; do cat $'\\u00e9/'$x; done",
   };
   for (const char *source : rejected) {
     shell_dep_graph_t graph;
@@ -3796,6 +3796,8 @@ bool deterministic_retests_and_scalar_extensions(arena &workspace) {
   shell_dep_graph_t graph;
   const shell_dep_entry_scalar_t a = {"x", "a", 1, 1, SHELL_DEP_SCALAR_EXACT,
                                       0,   {}};
+  const shell_dep_entry_scalar_t b = {"x", "b", 1, 1, SHELL_DEP_SCALAR_EXACT,
+                                      0,   {}};
   const shell_dep_entry_scalar_t empty = {"x", "", 1, 0, SHELL_DEP_SCALAR_EXACT,
                                           0,   {}};
   const shell_dep_entry_scalar_t absent = {
@@ -3875,6 +3877,14 @@ bool deterministic_retests_and_scalar_extensions(arena &workspace) {
       {"case \"${x: -(1+1)}\" in ef) cat p/yes;; esac",
        &abc,
        {"/workspace/p/yes"}},
+      // ANSI-C fragments use the same locale-independent decoding as literal
+      // words.
+      {"case $'a\\x3a'\"$x\" in a:b) cat p/yes;; esac",
+       &b,
+       {"/workspace/p/yes"}},
+      {"for y in $'p/'\"$x\"$'\\x3aend'; do cat \"$y\"; done",
+       &a,
+       {"/workspace/p/a:end"}},
   };
   for (const auto &f : positives) {
     const std::string script = f.source;
@@ -3898,6 +3908,7 @@ bool deterministic_retests_and_scalar_extensions(arena &workspace) {
       {"case \"${x:1/0}\" in *) cat p/no;; esac", &abc, {}},
       {"case \"${x:y=1}\" in *) cat p/no;; esac", &abc, {}},
       {"case \"${x:0:1?2:3}\" in *) cat p/no;; esac", &abc, {}},
+      {"case $'\\u00e9'\"$x\" in *) cat p/no;; esac", &a, {}},
   };
   for (const auto &f : negatives) {
     const std::string script = f.source;
