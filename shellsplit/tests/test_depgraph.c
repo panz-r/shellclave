@@ -28057,6 +28057,29 @@ TEST(failure_join_skips_unreached_process_slots) {
   pass_count++;
 }
 
+/* A global undo key may exist without a registration in this execution
+ * version. Publishing it must still restore the unobserved temporary route. */
+TEST(publication_restores_unregistered_numeric_undo) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("exec 10>b; x 2>&10; : <>a 10>q; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(graph.status == 0 && shell_dep_graph_validate(&graph).valid);
+  int tail = find_cmd_tokens(&graph, "cat", NULL);
+  int temporary = find_file_doc(&graph, "q");
+  int input = find_file_doc(&graph, "a");
+  int owner = find_nth_cmd(&graph, 2);
+  ASSERT(tail >= 0 && temporary >= 0 && input >= 0 && owner >= 0);
+  ASSERT(
+      has_edge(&graph, SHELL_EDGE_WRITE, (uint32_t)owner, (uint32_t)temporary));
+  ASSERT(
+      !has_edge(&graph, SHELL_EDGE_WRITE, (uint32_t)tail, (uint32_t)temporary));
+  ASSERT(!has_edge(&graph, SHELL_EDGE_READ, (uint32_t)input, (uint32_t)tail));
+  uint32_t stdin_fd = round10_fd(&graph, 0);
+  ASSERT(stdin_fd != UINT32_MAX);
+  ASSERT(has_edge_fds(&graph, SHELL_EDGE_READ, stdin_fd, (uint32_t)tail,
+                      SHELL_DEP_FD_NONE, 0));
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -28067,6 +28090,7 @@ int main(int argc, char **argv) {
   RUN(temporary_redirect_preserves_sparse_standard_streams);
   RUN(correlated_failure_restores_unobserved_numeric_redirects);
   RUN(descriptor_assumption_preserves_symbolic_save);
+  RUN(publication_restores_unregistered_numeric_undo);
   RUN(failure_join_skips_unreached_process_slots);
   RUN(validation_rejects_missing_lowered_list_command);
   RUN(validation_compound_initial_file_independent);
