@@ -21532,6 +21532,48 @@ TEST(subgraph_snapshot_copy_work) {
   pass_count++;
 }
 
+/* Several predicates in one lowered segment must replay only their own
+ * incoming scalar reads, retaining repeated observations in edge order. */
+TEST(loop_predicate_read_publication_scaling) {
+  static const char prefix[] = "for x in a; do for y in b; do ";
+  static const char predicate[] = "test \"$x\" != \"$y\"; ";
+  static const char suffix[] = "done; done";
+  for (unsigned count = 8; count <= 32; count *= 2) {
+    char source[1024];
+    size_t used = sizeof(prefix) - 1;
+    memcpy(source, prefix, used);
+    for (unsigned i = 0; i < count; ++i) {
+      memcpy(source + used, predicate, sizeof(predicate) - 1);
+      used += sizeof(predicate) - 1;
+    }
+    memcpy(source + used, suffix, sizeof(suffix));
+    shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_LOOP_PREDICATE_READ) == 2 * count);
+#endif
+    unsigned reads = 0, commands = 0;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const shell_sair_operation_t *op = &graph.sair_operations[i];
+      if (op->kind == SHELL_SAIR_SCALAR_READ) {
+        ASSERT(op->before_ordinal == 1);
+        ASSERT(op->value_len == 1 && op->value[0] == (reads % 2 ? 'y' : 'x'));
+        ++reads;
+      } else if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
+        ++commands;
+        ASSERT(reads == 2 * commands);
+      }
+    }
+    ASSERT(reads == 2 * count && commands == count);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 /* Different scalar bindings must still produce distinct per-visit graph
  * occurrences, without rebuilding the same immutable lexical plan. */
 TEST(loop_reuses_immutable_segment_plans) {
@@ -22495,6 +22537,7 @@ int main(int argc, char **argv) {
   RUN(file_identity_preserves_ambient_source_work);
   RUN(validation_rejects_nonadjacent_pipe_list_escape);
   RUN(loop_scalar_binding_lookup_scaling);
+  RUN(loop_predicate_read_publication_scaling);
   RUN(subgraph_snapshot_copy_work);
   RUN(predicate_number_preparation_work);
   RUN(env_assignment_verification_reuse);
