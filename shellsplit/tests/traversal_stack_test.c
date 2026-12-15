@@ -1914,6 +1914,233 @@ static void test_transform_original_budget_preflight(void) {
   shell_commands_free(commands, count);
 }
 
+/* Resource refusal is neither a complete lexical extent nor a diagnostic
+ * recovery element. Repeated probes use independent operations so a cached
+ * success cannot hide the exact work boundary under test. */
+static void test_interrupted_word_and_array_probes(void) {
+  static const char *const words[] = {
+      "<\\\n(x)",  ">\\\n(x)",  "<\\\nfoo", ">\\\nfoo",
+      "a<\\\n(x)", "x>\\\n(x)", "$\\\n[1]",
+  };
+  for (size_t j = 0; j < sizeof(words) / sizeof(words[0]); ++j) {
+    const char *s = words[j];
+    size_t n = strlen(s);
+    for (size_t budget = 0; budget < 100; ++budget) {
+      shell_source_operation_begin(s, n);
+      shell_source_work_limit(budget);
+      size_t after = SIZE_MAX;
+      bool complete = shell_source_skip_shell_word(s, n, 0, &after);
+      if (shell_source_resource_error() != SHELL_OK)
+        atomic("interrupted word extent not published",
+               !complete && after == SIZE_MAX);
+      else if (complete)
+        atomic("complete word extent contained", after <= n);
+      shell_source_operation_end();
+    }
+  }
+  static const char *const arrays[] = {
+      "[a b]=foo [c]=x", "[a]=\\\nx",  "[a]=foo", "foo\\\nbar", "abc ",
+      "[a]\\\n=x",       "[a]+\\\n=x",
+  };
+  for (size_t j = 0; j < sizeof(arrays) / sizeof(arrays[0]); ++j) {
+    const char *s = arrays[j];
+    size_t n = strlen(s);
+    for (size_t budget = 0; budget < 200; ++budget) {
+      shell_source_operation_begin(s, n);
+      shell_source_work_limit(budget);
+      shell_source_array_elements_t it = {0};
+      shell_source_array_element_t element = {SIZE_MAX, SIZE_MAX, SIZE_MAX,
+                                              false};
+      bool complete = shell_source_next_array_element(s, n, &it, &element);
+      if (shell_source_resource_error() != SHELL_OK)
+        atomic("interrupted array element is transactional",
+               !complete && it.position == 0 && element.start == SIZE_MAX &&
+                   element.value == SIZE_MAX && element.end == SIZE_MAX &&
+                   !element.word);
+      else if (complete)
+        atomic("complete array element extent contained",
+               element.start <= element.value && element.value <= element.end &&
+                   element.end <= n && it.position == element.end &&
+                   it.position > 0);
+      shell_source_operation_end();
+    }
+  }
+  static const char *const assignments[] = {
+      "a[1]=\\\n(x)", "a[1]=\\\nx", "a[1]\\\n=x",
+      "a[1]+\\\n=x",  "a=\\\nx",    "a=\\\n(x)",
+  };
+  for (size_t j = 0; j < sizeof(assignments) / sizeof(assignments[0]); ++j) {
+    const char *s = assignments[j];
+    size_t n = strlen(s);
+    for (size_t budget = 0; budget < 200; ++budget) {
+      shell_source_operation_begin(s, n);
+      shell_source_work_limit(budget);
+      size_t end = SIZE_MAX;
+      array_word_t array =
+          shell_tokenizer_array_assignment_probe(s, n, 0, true, &end);
+      if (shell_source_resource_error() != SHELL_OK)
+        atomic("interrupted array assignment not classified",
+               array == ARRAY_WORD_NONE && end == SIZE_MAX);
+      shell_source_operation_end();
+      shell_source_operation_begin(s, n);
+      shell_source_work_limit(budget);
+      bool assignment = false;
+      end = SIZE_MAX;
+      shell_source_prefix_word_status_t status =
+          shell_source_frame_prefix_word(s, n, 0, &end, &assignment);
+      if (shell_source_resource_error() != SHELL_OK)
+        atomic("interrupted prefix word not published",
+               status != SHELL_SOURCE_PREFIX_WORD_COMPLETE && !assignment &&
+                   end == SIZE_MAX);
+      shell_source_operation_end();
+    }
+  }
+  static const char *const selectors[] = {
+      "#?\\\n}", "#?}", "!\\\nx}", "x\\\n}", "\\\nx}", "#\\\n}",
+  };
+  for (size_t j = 0; j < sizeof(selectors) / sizeof(selectors[0]); ++j) {
+    const char *s = selectors[j];
+    size_t n = strlen(s);
+    for (size_t budget = 0; budget < 50; ++budget) {
+      shell_source_operation_begin(s, n);
+      shell_source_work_limit(budget);
+      size_t after = 0;
+      bool indirect, length_operator;
+      shell_source_parameter_status_t status = shell_source_skip_parameter_head(
+          s, n, 0, &after, &indirect, &length_operator);
+      atomic("parameter head extent contained", after <= n);
+      if (shell_source_resource_error() != SHELL_OK)
+        atomic("interrupted parameter head is a refusal",
+               status == SHELL_SOURCE_PARAMETER_MALFORMED);
+      shell_source_operation_end();
+    }
+  }
+  static const char *const files[] = {
+      "<x\\\n;",
+      "<file # comment",
+      "<file; # comment",
+      "0<file\\\n",
+  };
+  for (size_t j = 0; j < sizeof(files) / sizeof(files[0]); ++j) {
+    const char *s = files[j];
+    size_t n = strlen(s);
+    for (size_t budget = 0; budget < 100; ++budget) {
+      shell_source_operation_begin(s, n);
+      shell_source_work_limit(budget);
+      size_t start = SIZE_MAX, end = SIZE_MAX;
+      bool file = shell_source_file_substitution(s, n, &start, &end);
+      if (shell_source_resource_error() != SHELL_OK)
+        atomic("interrupted file substitution not classified",
+               !file && start == SIZE_MAX && end == SIZE_MAX);
+      shell_source_operation_end();
+    }
+  }
+
+  /* A complete-source final backslash can be recovered, but not after the
+   * initial scan was interrupted. In particular its empty clipped prefix
+   * costs no work and must not hide a refusal. */
+  static const char lone_backslash[] = "\\";
+  for (size_t budget = 0; budget < 10; ++budget) {
+    shell_source_operation_begin(lone_backslash, 1);
+    shell_source_work_limit(budget);
+    size_t after = SIZE_MAX;
+    bool complete =
+        shell_source_skip_complete_shell_word(lone_backslash, 1, 0, &after);
+    if (shell_source_work_exhausted())
+      atomic("interrupted final backslash recovery not published",
+             !complete && after == SIZE_MAX);
+    else
+      atomic("complete-source backslash recovery retained",
+             complete && after == 1);
+    shell_source_operation_end();
+  }
+
+  /* Successful results and genuine malformed-element recovery must survive. */
+  const char *s = assignments[0];
+  shell_source_operation_begin(s, strlen(s));
+  size_t end = 0;
+  atomic("ordinary indexed compound assignment",
+         shell_tokenizer_array_assignment_probe(s, strlen(s), 0, true, &end) ==
+                 ARRAY_WORD_COMPOUND &&
+             end == 7);
+  shell_source_operation_end();
+  s = assignments[4];
+  shell_source_operation_begin(s, strlen(s));
+  bool assignment = false;
+  atomic("ordinary prefix assignment",
+         shell_source_frame_prefix_word(s, strlen(s), 0, &end, &assignment) ==
+                 SHELL_SOURCE_PREFIX_WORD_COMPLETE &&
+             assignment && end == strlen(s));
+  shell_source_operation_end();
+  s = arrays[0];
+  shell_source_operation_begin(s, strlen(s));
+  shell_source_array_elements_t it = {0};
+  shell_source_array_element_t element;
+  atomic("ordinary indexed array element",
+         shell_source_next_array_element(s, strlen(s), &it, &element) &&
+             element.word && element.value == 6 && element.end == 9);
+  atomic("next indexed array element",
+         shell_source_next_array_element(s, strlen(s), &it, &element) &&
+             element.word && element.end == strlen(s));
+  shell_source_operation_end();
+  s = "[unfinished";
+  shell_source_operation_begin(s, strlen(s));
+  it.position = 0;
+  atomic("genuine array recovery element retained",
+         shell_source_next_array_element(s, strlen(s), &it, &element) &&
+             !element.word && element.end == strlen(s) &&
+             shell_source_resource_error() == SHELL_OK);
+  shell_source_operation_end();
+  s = selectors[0];
+  shell_source_operation_begin(s, strlen(s));
+  bool indirect, length_operator;
+  atomic("special parameter length selector retained",
+         shell_source_skip_parameter_head(s, strlen(s), 0, &end, &indirect,
+                                          &length_operator) ==
+                 SHELL_SOURCE_PARAMETER_COMPLETE &&
+             length_operator && !indirect);
+  shell_source_operation_end();
+  s = files[0];
+  shell_source_operation_begin(s, strlen(s));
+  size_t start = 0;
+  atomic("ordinary file substitution retained",
+         shell_source_file_substitution(s, strlen(s), &start, &end) &&
+             start == 1 && end == 4);
+  shell_source_operation_end();
+}
+
+/* The scheduler receives a concrete child opener, not a cursor obtained by
+ * replaying recognition after the source work budget has expired. */
+static void test_legacy_arithmetic_child_opener(void) {
+  static const char *const sources[] = {"$\\\n[1]", "$(($\\\n[1]))"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(sources[0]); ++j) {
+    const char *s = sources[j];
+    size_t n = strlen(s);
+    bool reached = false;
+    for (size_t budget = 0; budget < 100; ++budget) {
+      shell_source_operation_begin(s, n);
+      shell_source_work_limit(budget);
+      shell_source_scan_frame_t frame = {.kind = j ? SHELL_SCAN_ARITHMETIC
+                                                   : SHELL_SCAN_WORD,
+                                         .cursor = j ? 3 : 0,
+                                         .depth = 1,
+                                         .child_start = SIZE_MAX};
+      size_t after = 0;
+      shell_source_scan_step_t step =
+          j ? shell_source_scan_arithmetic_frame(s, n, &frame, &after)
+            : shell_source_scan_word_frame(s, n, &frame, false, &after);
+      if (step == SHELL_SCAN_ARRAY) {
+        atomic("legacy arithmetic child starts at recognized bracket",
+               frame.child_start < n && s[frame.child_start] == '[' &&
+                   !shell_source_work_exhausted());
+        reached |= frame.child_start < n && s[frame.child_start] == '[';
+      }
+      shell_source_operation_end();
+    }
+    atomic("legacy arithmetic framing remains reachable", reached);
+  }
+}
+
 int main(void) {
   build_arithmetic_nesting();
   build_conditional_nesting();
@@ -1947,6 +2174,8 @@ int main(void) {
   test_interrupted_redirect_and_process_probes();
   test_expansion_cache_refusal_and_layout();
   test_transform_original_budget_preflight();
+  test_interrupted_word_and_array_probes();
+  test_legacy_arithmetic_child_opener();
   test_storage_work_refusal();
   test_anomaly_stage_vector_growth();
   test_group_io_allocation_budget();

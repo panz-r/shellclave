@@ -2016,6 +2016,7 @@ static inline SHELL_NONNULL(1, 3, 4) shell_source_scan_step_t
     if (shell_source_work_exhausted())
       return SHELL_SCAN_INCOMPLETE;
     char c = input[position];
+    size_t array_open;
     if (c == '\\' && position + 1 < length) {
       size_t continued =
           shell_source_skip_escaped_line_endings(input, length, position);
@@ -2045,11 +2046,10 @@ static inline SHELL_NONNULL(1, 3, 4) shell_source_scan_step_t
         return SHELL_SCAN_INCOMPLETE;
       position = quoted - 1;
     } else if (c == '$' && shell_source_logical_next_is(input, length, position,
-                                                        '[', NULL)) {
+                                                        '[', &array_open)) {
       frame->depth = depth;
-      return shell_source_scan_suspend(
-          frame, SHELL_SCAN_ARRAY, position,
-          shell_source_logical_following(input, length, position));
+      return shell_source_scan_suspend(frame, SHELL_SCAN_ARRAY, position,
+                                       array_open);
     } else if (c == '$' && shell_source_dollar_arithmetic_open(
                                input, length, position, NULL)) {
       frame->cursor = position;
@@ -2416,6 +2416,10 @@ static inline SHELL_NONNULL(1, 3, 5) shell_source_scan_step_t
                                    shell_source_scan_frame_t *frame, bool fresh,
                                    size_t *after) {
   size_t position = frame->cursor;
+  /* A previous depth refusal does not prevent an independent shallower
+   * scan. An exhausted work budget, in contrast, cannot complete replay. */
+  if (shell_source_work_exhausted())
+    return SHELL_SCAN_INCOMPLETE;
   if (!fresh && frame->pending == SHELL_SCAN_WORD) {
     *after = position;
     return frame->prefix_assignment ? SHELL_SCAN_ASSIGNMENT
@@ -2426,6 +2430,8 @@ static inline SHELL_NONNULL(1, 3, 5) shell_source_scan_step_t
                                      position);
   if (fresh) {
     position = shell_source_prefix_identifier_end(input, length, position);
+    if (shell_source_work_exhausted())
+      return SHELL_SCAN_INCOMPLETE;
     if (position == frame->start)
       return SHELL_SCAN_NO_PREFIX;
     if (position < length && input[position] == '[')
@@ -2436,11 +2442,15 @@ static inline SHELL_NONNULL(1, 3, 5) shell_source_scan_step_t
   position = shell_source_skip_escaped_line_endings(input, length, position);
   if (position < length && input[position] == '+')
     position = shell_source_logical_following(input, length, position);
+  if (shell_source_work_exhausted())
+    return SHELL_SCAN_INCOMPLETE;
   frame->prefix_assignment = position < length && input[position] == '=';
   if (!frame->prefix_assignment && fresh)
     return SHELL_SCAN_NO_PREFIX;
   if (frame->prefix_assignment) {
     tail = shell_source_logical_following(input, length, position);
+    if (shell_source_work_exhausted())
+      return SHELL_SCAN_INCOMPLETE;
     if (tail < length && input[tail] == '(')
       return shell_source_scan_suspend(frame, SHELL_SCAN_PARENS, tail, tail);
   }
@@ -2606,10 +2616,8 @@ static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
       continue;
     }
     if (c == '$' &&
-        shell_source_logical_next_is(input, length, position, '[', NULL)) {
-      return shell_source_scan_suspend(
-          frame, SHELL_SCAN_ARRAY, position,
-          shell_source_logical_following(input, length, position));
+        shell_source_logical_next_is(input, length, position, '[', &next)) {
+      return shell_source_scan_suspend(frame, SHELL_SCAN_ARRAY, position, next);
     }
     if (c == '$' &&
         shell_source_dollar_arithmetic_open(input, length, position, NULL)) {
@@ -4222,10 +4230,8 @@ static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
       size_t line_end = shell_source_line_end(input, length, position);
       position = line_end == length ? length - 1 : line_end - 1;
     } else if (c == '$' && shell_source_logical_next_is(input, length, position,
-                                                        '[', NULL)) {
-      return shell_source_scan_suspend(
-          frame, SHELL_SCAN_ARRAY, position,
-          shell_source_logical_following(input, length, position));
+                                                        '[', &open)) {
+      return shell_source_scan_suspend(frame, SHELL_SCAN_ARRAY, position, open);
     } else if (c == '$' && shell_source_dollar_arithmetic_open(
                                input, length, position, NULL)) {
       return shell_source_scan_suspend(frame, SHELL_SCAN_FRAMED_ARITHMETIC,
@@ -4713,20 +4719,6 @@ static inline bool shell_source_parameter_indirect_target(unsigned char c) {
          c == '?' || c == '@' || c == '*';
 }
 
-/* next is the logical byte after an initial '#' and precedes EOF.
- * A named or positional target is a length form. A special target is a
- * length form only immediately before the closer, as in `${#?}`. */
-static inline SHELL_NONNULL(1) bool shell_source_parameter_hash_is_length(
-    const char *input, size_t length, size_t next) {
-  unsigned char c = (unsigned char)input[next];
-  if (shell_ascii_alpha(c) || shell_ascii_digit(c) || c == '_')
-    return true;
-  if (!shell_source_parameter_is_special(c))
-    return false;
-  size_t following = shell_source_logical_following(input, length, next);
-  return following < length && input[following] == '}';
-}
-
 /* Recognize the scalar selector after `${` and report any length or
  * indirection prefix. The word walker consumes subscripts separately.
  * Input and outputs are distinct, position <= length, and after retains
@@ -4739,11 +4731,15 @@ static SHELL_NONNULL(1, 4, 5, 6) inline shell_source_parameter_status_t
   *length_operator = false;
   position = shell_source_skip_escaped_line_endings(input, length, position);
   *after = position;
+  if (shell_source_work_exhausted())
+    return SHELL_SOURCE_PARAMETER_MALFORMED;
   if (shell_source_parameter_at_eof(input, length, position))
     return SHELL_SOURCE_PARAMETER_INCOMPLETE;
   if (input[position] == '#') {
     size_t next = shell_source_logical_following(input, length, position);
     *after = next;
+    if (shell_source_work_exhausted())
+      return SHELL_SOURCE_PARAMETER_MALFORMED;
     if (shell_source_parameter_at_eof(input, length, next))
       return SHELL_SOURCE_PARAMETER_INCOMPLETE;
     if (input[next] == '}') {
@@ -4753,20 +4749,28 @@ static SHELL_NONNULL(1, 4, 5, 6) inline shell_source_parameter_status_t
     /* A special length target has not committed to an operator on $#
      * until a non-closer byte arrives. Preserve the appendable ${#X} form
      * even when X cannot be an operator. */
-    if (shell_source_parameter_is_special((unsigned char)input[next])) {
+    unsigned char target = (unsigned char)input[next];
+    bool is_length =
+        shell_ascii_alpha(target) || shell_ascii_digit(target) || target == '_';
+    if (shell_source_parameter_is_special(target)) {
       size_t following = shell_source_logical_following(input, length, next);
+      if (shell_source_work_exhausted())
+        return SHELL_SOURCE_PARAMETER_MALFORMED;
       if (shell_source_parameter_at_eof(input, length, following)) {
         *after = following;
         return SHELL_SOURCE_PARAMETER_INCOMPLETE;
       }
+      is_length = input[following] == '}';
     }
-    if (shell_source_parameter_hash_is_length(input, length, next)) {
+    if (is_length) {
       position = next;
       *length_operator = true;
     }
   } else if (input[position] == '!') {
     size_t next = shell_source_logical_following(input, length, position);
     *after = next;
+    if (shell_source_work_exhausted())
+      return SHELL_SOURCE_PARAMETER_MALFORMED;
     if (shell_source_parameter_at_eof(input, length, next))
       return SHELL_SOURCE_PARAMETER_INCOMPLETE;
     if (input[next] == '}') {
@@ -7296,11 +7300,11 @@ static inline SHELL_NONNULL(1, 3, 5) shell_source_scan_step_t
       position = quoted;
       continue;
     }
-    if (c == '$' &&
-        shell_source_logical_next_is(input, length, position, '[', NULL)) {
-      return shell_source_scan_suspend(
-          frame, SHELL_SCAN_ARRAY, position,
-          shell_source_logical_following(input, length, position));
+    size_t array_open;
+    if (c == '$' && shell_source_logical_next_is(input, length, position, '[',
+                                                 &array_open)) {
+      return shell_source_scan_suspend(frame, SHELL_SCAN_ARRAY, position,
+                                       array_open);
     }
     if (c == '$' &&
         shell_source_dollar_arithmetic_open(input, length, position, NULL)) {
@@ -7322,6 +7326,8 @@ static inline SHELL_NONNULL(1, 3, 5) shell_source_scan_step_t
       break;
     position++;
   }
+  if (shell_source_work_exhausted())
+    return SHELL_SCAN_INCOMPLETE;
   *after = position;
   return SHELL_SCAN_COMPLETE;
 }
@@ -7366,9 +7372,9 @@ static SHELL_NONNULL(1, 4) inline bool shell_source_skip_complete_shell_word(
   if (shell_source_skip_shell_word(input, length, position, after))
     return true;
   size_t body = 0;
-  if (input[length - 1] != '\\' ||
+  if (shell_source_work_exhausted() || input[length - 1] != '\\' ||
       !shell_source_skip_shell_word(input, length - 1, position, &body) ||
-      body != length - 1)
+      body != length - 1 || shell_source_work_exhausted())
     return false;
   *after = length;
   return true;
@@ -7391,7 +7397,7 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_source_next_array_element(
     shell_source_array_element_t *element) {
   size_t start =
       shell_source_skip_list_trivia(input, length, elements->position);
-  if (start >= length || shell_source_work_exhausted())
+  if (start >= length || shell_source_resource_error() != SHELL_OK)
     return false;
   shell_source_array_element_t candidate = {
       .start = start, .value = start, .word = true};
@@ -7406,6 +7412,8 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_source_next_array_element(
                                               &candidate.value))
       tail = candidate.value;
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (tail == length) {
     after = length;
   } else if (!shell_source_skip_complete_shell_word(input, length, tail,
@@ -7419,7 +7427,7 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_source_next_array_element(
     candidate.word = false;
   }
 publish:
-  if (shell_source_work_exhausted())
+  if (shell_source_resource_error() != SHELL_OK)
     return false;
   candidate.end = after;
   *element = candidate;
