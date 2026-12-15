@@ -21340,6 +21340,31 @@ TEST(file_identity_preserves_ambient_source_work) {
   pass_count++;
 }
 
+TEST(env_name_preserves_ambient_source_work) {
+  shell_dep_graph_t graph;
+  static const char source[] = "abcdef=value";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  int env = find_doc(&graph, SHELL_DOC_ENVVAR);
+  ASSERT(env >= 0);
+  const shell_dep_doc_t *doc = &graph.nodes[env].doc;
+  for (size_t budget = 0; budget < 16; ++budget) {
+    char destination[8];
+    memset(destination, 'Z', sizeof(destination));
+    size_t written = 0, length = 0;
+    shell_source_operation_begin(source, sizeof(source) - 1);
+    shell_source_work_limit(budget);
+    bool ok = shell_dep_doc_write_env_name(doc, destination,
+                                           sizeof(destination), &written);
+    bool measured = shell_dep_doc_env_name_length(doc, &length);
+    bool equals = shell_dep_doc_env_name_equals(doc, "abcdef", 6);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    ASSERT(measured && equals && ok && !exhausted && length == 6 &&
+           written == 6 && !memcmp(destination, "abcdefZZ", 8));
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_nonadjacent_pipe_list_escape) {
   shell_dep_graph_t graph;
   ASSERT(parse("cat | cat; cat; cat >a", &graph) == SHELL_DEP_OK);
@@ -28405,6 +28430,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_lowered_transfer_operand);
   RUN(validation_preserves_ambient_source_work);
   RUN(file_identity_preserves_ambient_source_work);
+  RUN(env_name_preserves_ambient_source_work);
   RUN(validation_rejects_nonadjacent_pipe_list_escape);
   RUN(loop_scalar_binding_lookup_scaling);
   RUN(loop_predicate_read_publication_scaling);
