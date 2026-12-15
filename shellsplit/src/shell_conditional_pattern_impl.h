@@ -48,7 +48,7 @@ typedef struct {
   size_t first_star, last_star;
   shell_source_glob_scan_t brackets;
   size_t stars;
-  bool has_question, previous_star;
+  bool has_question, previous_star, complete_bracket;
 } pattern_builder_t;
 
 static SHELL_NONNULL(3) bool pattern_byte(unsigned char byte, bool quoted,
@@ -87,8 +87,8 @@ static SHELL_NONNULL(3) bool pattern_byte(unsigned char byte, bool quoted,
 
 /* A bare '[' is literal unless it starts a complete bracket expression.
  * Apply the same quote-aware subset to static conditional and case patterns.
- * Complete bracket expressions and extglob syntax remain unsupported.
- * Each caller separately selects its admitted wildcard combinations. */
+ * The fast literal/star/question paths exclude complete brackets and
+ * extglob syntax. Each caller separately selects its admitted patterns. */
 static SHELL_NONNULL(1) bool static_pattern_byte_supported(
     shell_source_glob_scan_t *brackets, unsigned char byte, bool quoted) {
   if (!quoted && (byte == '(' || byte == ')'))
@@ -100,8 +100,75 @@ static SHELL_NONNULL(1) bool static_pattern_byte_supported(
 static SHELL_NONNULL(3) bool admit_pattern_byte(unsigned char byte, bool quoted,
                                                 void *context) {
   pattern_builder_t *builder = context;
-  return static_pattern_byte_supported(&builder->brackets, byte, quoted) &&
-         pattern_byte(byte, quoted, context);
+  if (!static_pattern_byte_supported(&builder->brackets, byte, quoted)) {
+    builder->complete_bracket = !quoted && byte == ']';
+    return false;
+  }
+  return pattern_byte(byte, quoted, context);
+}
+
+/* The existing bounded scalar matcher also supports explicit ASCII sets.
+ * Keep the unbounded literal/star/question fast paths independent of this
+ * subset. Projection owns both quote provenance and the storage borrowed by
+ * the set atoms; no pointers escape admission or evaluation. */
+typedef struct {
+  unsigned char bytes[SHELL_SCALAR_PATTERN_BYTES];
+  bool quoted[SHELL_SCALAR_PATTERN_BYTES];
+  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  size_t length, count;
+} conditional_set_pattern_t;
+
+static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
+                                                  bool quoted, void *context) {
+  conditional_set_pattern_t *p = context;
+  if (!byte || byte >= 128 || p->length == SHELL_SCALAR_PATTERN_BYTES ||
+      !shell_source_work_charge(1))
+    return false;
+  p->bytes[p->length] = byte;
+  p->quoted[p->length++] = quoted;
+  return true;
+}
+
+/* Admit a positive, nonempty list of ASCII letters, digits or underscores,
+ * not ranges, negation, nested bracket constructs or locale classes. Quoted
+ * members in that alphabet have the same meaning. The entire decoded RHS
+ * is ASCII and bounded by the existing scalar-pattern limit. Unmatched
+ * active '[' alongside a supported set remains outside this subset; the
+ * preexisting no-set path still accepts standalone literal open brackets.
+ * Static only: comparison_rhs has already excluded dynamic syntax. */
+static SHELL_NONNULL(1, 3) bool conditional_set_compile(
+    const char *word, size_t length, conditional_set_pattern_t *p) {
+  *p = (conditional_set_pattern_t){0};
+  if (!shell_source_visit_quoted_word_policy(word, length, conditional_set_byte,
+                                             p, true) ||
+      !shell_source_work_charge(p->length))
+    return false;
+  bool has_set = false;
+  for (size_t i = 0; i < p->length; ++i) {
+    unsigned char c = p->bytes[i];
+    shell_scalar_pattern_atom_t atom = {.literal = c};
+    if (!p->quoted[i]) {
+      if (c == '*' || c == '?') {
+        atom.kind = c;
+        if (c == '*' && p->count && p->atoms[p->count - 1].kind == '*')
+          continue;
+      } else if (c == '[') {
+        size_t first = ++i;
+        while (i < p->length &&
+               (shell_ascii_alnum(p->bytes[i]) || p->bytes[i] == '_'))
+          ++i;
+        if (i == first || i == p->length || p->quoted[i] || p->bytes[i] != ']')
+          return false;
+        atom.kind = '[';
+        atom.set = (const char *)p->bytes + first;
+        atom.set_length = i - first;
+        has_set = true;
+      } else if (c == '(' || c == ')')
+        return false;
+    }
+    p->atoms[p->count++] = atom;
+  }
+  return has_set;
 }
 
 typedef struct {
@@ -331,9 +398,13 @@ static SHELL_NONNULL(1, 5) bool comparison_rhs(
     return literal_dynamic_rhs(s + p, end - p);
   pattern_builder_t builder = {0};
   if (!shell_source_visit_quoted_word(s + p, end - p, admit_pattern_byte,
-                                      &builder))
-    return false;
-  if (builder.stars || builder.has_question)
+                                      &builder)) {
+    conditional_set_pattern_t sets;
+    if (!builder.complete_bracket ||
+        !conditional_set_compile(s + p, end - p, &sets))
+      return false;
+  }
+  if (builder.stars || builder.has_question || builder.complete_bracket)
     *predicate = *predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL
                      ? SHELL_CONDITIONAL_PATTERN_NOT_MATCH
                      : SHELL_CONDITIONAL_PATTERN_MATCH;
@@ -558,6 +629,32 @@ static SHELL_NONNULL(1,
   return true;
 }
 
+/* Compare the complete subject, not a removable prefix. The shared scalar
+ * matcher reports whether the longest matching prefix consumes all input.
+ * It owns the bounded matching work in both character modes. As for '?',
+ * malformed UTF-8 or differing answers do not establish a proof. */
+static SHELL_NONNULL(1, 2, 3) bool evaluate_sets(
+    const conditional_set_pattern_t *sets,
+    const shell_conditional_value_t *subject, bool *matched) {
+  if (subject->length &&
+      !shell_scalar_valid_literal_utf8(subject->data, subject->length))
+    return false;
+  const char *data = subject->length ? subject->data : "";
+  size_t length = subject->length;
+  bool bytes, characters;
+  if (!shell_scalar_pattern_match(sets->atoms, sets->count, true, true, false,
+                                  &data, &length, &bytes))
+    return false;
+  data = subject->length ? subject->data : "";
+  length = subject->length;
+  if (!shell_scalar_pattern_match(sets->atoms, sets->count, true, true, true,
+                                  &data, &length, &characters) ||
+      shell_source_resource_error() != SHELL_OK || bytes != characters)
+    return false;
+  *matched = bytes;
+  return true;
+}
+
 /* condition supplies an admitted static wildcard pattern. The enclosing
  * operation releases all temporary storage at its saved mark, including on
  * failure. */
@@ -567,9 +664,18 @@ static SHELL_NONNULL(1, 2, 3, 4) bool evaluate_pattern(
   const char *word = source + condition->operands[1];
   size_t length = condition->operand_lengths[1];
   pattern_builder_t measure = {0};
-  if (!shell_source_visit_quoted_word_policy(word, length, pattern_byte,
-                                             &measure, true))
-    return false;
+  if (!shell_source_visit_quoted_word_policy(word, length, admit_pattern_byte,
+                                             &measure, true)) {
+    conditional_set_pattern_t sets;
+    shell_conditional_value_t subject = *left;
+    if (!measure.complete_bracket ||
+        !conditional_set_compile(word, length, &sets) ||
+        (!subject.known &&
+         !project_static_value(source + condition->operands[0],
+                               condition->operand_lengths[0], &subject)))
+      return false;
+    return evaluate_sets(&sets, &subject, matched);
+  }
   /* Reserve the measured units before emission. Only the star matcher
    * needs a prefix table, sized from the completed pattern below. */
   pattern_unit_t *units = shell_source_scratch_take_array(

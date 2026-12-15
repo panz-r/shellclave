@@ -572,7 +572,7 @@ class ConditionalCommands(unittest.TestCase):
                 self.assertNotEqual(self.bash_result(source, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(source, "--status"), 2)
         for source in ('[[ x == $value ]]', '[[ x == "${value}"* ]]',
-                       '[[ x == [xy] ]]',
+                       '[[ x == [x-y] ]]',
                        '[[ x == @(x|y) ]]', '[[ x == *(x) ]]',
                        '[[ x == ~/* ]]'):
             with self.subTest(source=source):
@@ -903,6 +903,62 @@ class ConditionalCommands(unittest.TestCase):
             self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
             self.assertEqual(self.probe_result(source, '--status'), 4)
 
+    def test_explicit_bracket_sets(self):
+        available = subprocess.run(['locale', '-a'], capture_output=True,
+                                   text=True, check=True, timeout=10).stdout.splitlines()
+        utf8 = next((name for name in available
+                     if 'utf8' in name.lower().replace('-', '')), None)
+        self.assertIsNotNone(utf8, 'install a UTF-8 locale for Bash conformance')
+        cases = (
+            ('a', '[ab]', True, True), ('c', '[ab]', False, False),
+            ('a', '[a]', True, True), ('_', '[a0_]', True, True),
+            ("''", '[ab]', False, False), ('ab', '[ab]', False, False),
+            ('aa', '[ab][ab]', True, True), ('b', '[a"b"]', True, True),
+            ('a', r'[\ab]', True, True), ('b', '[a\\\nb]', True, True),
+            ('a', "[$'a'b]", True, True),
+            ("'[a]b'", "'[a]'[bc]", True, True),
+            ("'[a]b'", r'\[a\][bc]', True, True),
+            ("'a*b'", "[ab]'*'[bc]", True, True),
+            ('file1.txt', '*file[12]*.txt', True, True),
+            ('file3.txt', '*file[12]*.txt', False, False),
+            ('abXcd', '[ab]?*?[cd]', True, True),
+            ('abc', '[ab]?*?[cd]', False, False),
+            ('aXbYc', '*[ab]*[bc]?*[cd]', True, True),
+            ('ba', "*[ab]*''*[ab]", True, True),
+            ('é', '[ab]', False, False), ('éa', '*[ab]', True, True),
+            ('éa', '?[ab]', False, True), ('éa', '??[ab]', True, False),
+            ('éa', '?*?[ab]', True, False), ('éa', '???[ab]', False, False),
+            ('a' * 400 + 'c', '*[ab]?*[cd]', True, True),
+            ('a' * 400, '*[ab]?*[cd]', False, False),
+            ('é' * 200 + 'a', '*[ab]', True, True),
+            ('é' * 200 + 'a', '*[ab]?*[cd]', False, False),
+            ('a', '[' + 'a' * 63 + ']', True, True),
+        )
+        for left, right, byte, character in cases:
+            for operator in ('=', '==', '!='):
+                for negate in ('', '! '):
+                    source = f'[[ {negate}{left} {operator} {right} ]]'
+                    with self.subTest(source=source):
+                        self.assertEqual(self.probe_result(source, '--status'), 0)
+                        truths = [(match != (operator == '!=')) != bool(negate)
+                                  for match in (byte, character)]
+                        expected = (2 if truths[0] else 1) if byte == character else 0
+                        self.assertEqual(self.probe_result(source), expected)
+                        for locale, truth in zip(('C', utf8), truths):
+                            result = self.bash_result(source, locale=locale)
+                            self.assertEqual(result.returncode, 0 if truth else 1)
+                            self.assertFalse(result.stderr)
+        source = "[[ $'\\xff' == [ab] ]]"
+        self.assertEqual(self.probe_result(source, '--status'), 0)
+        self.assertEqual(self.probe_result(source), 0)
+        for pattern in ('[a-z]', '[!ab]', '[^ab]', '[[:alpha:]]', '[[.a.]]',
+                        '[[=a=]]', '[x?]', '[éa]', 'é[ab]', '[ab][',
+                        '"$prefix"[ab]', '@(a|b)[ab]', '[' + 'a' * 64 + ']'):
+            source = f'[[ a == {pattern} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(source, '--status'), 4)
+
     def test_literal_open_brackets(self):
         for source, truth in (
                 ("[[ 'x[' == x[ ]]", True),
@@ -917,7 +973,7 @@ class ConditionalCommands(unittest.TestCase):
                 self.assertEqual(self.probe_result(source, '--status'), 0)
                 self.assertEqual(self.probe_result(source), 2 if truth else 1)
 
-        for source in ("[[ a == [ab] ]]", "[[ a == [[:alpha:]] ]]"):
+        for source in ("[[ a == [a-z] ]]", "[[ a == [[:alpha:]] ]]"):
             with self.subTest(source=source):
                 self.assertEqual(self.bash_result(source).returncode, 0)
                 self.assertEqual(self.probe_result(source, '--status'), 4)

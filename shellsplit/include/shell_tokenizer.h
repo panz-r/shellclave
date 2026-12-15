@@ -60,8 +60,9 @@ typedef enum {
 } shell_command_kind_t;
 
 /* Normalized conditional predicate. Bare words use STRING_NONEMPTY; = and ==
- * share STRING_EQUAL for literal RHSs. Active static stars and question marks
- * use PATTERN_MATCH or PATTERN_NOT_MATCH. VARIABLE_SET queries a statically
+ * share STRING_EQUAL for literal RHSs. Active static stars, question marks
+ * and admitted positive ASCII bracket sets use PATTERN_MATCH or
+ * PATTERN_NOT_MATCH. VARIABLE_SET queries a statically
  * named scalar; an empty assigned value is set. Lexical ! parity is
  * represented separately.
  * Compound-expression summaries use PREDICATE_NONE and retain the complete

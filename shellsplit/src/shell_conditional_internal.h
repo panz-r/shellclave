@@ -241,8 +241,10 @@ typedef struct {
  * KMP prefix table with linear matching work. Patterns containing questions
  * compare anchored runs and search for the earliest interior runs in byte
  * and UTF-8 character modes. Zero/one-star work is linear; interior searches
- * may be quadratic and are charged to the source work allowance. Never
- * executes expansion or allocates a heap. */
+ * may be quadratic and are charged to the source work allowance. Bounded
+ * explicit ASCII bracket patterns use the shared scalar matcher, comparing
+ * full matches in both character modes. Never executes expansion or
+ * allocates a heap. */
 bool shell_conditional_evaluate(const char *source,
                                 const shell_conditional_primary_t *condition,
                                 const shell_conditional_value_t values[2],
