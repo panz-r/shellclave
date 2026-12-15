@@ -714,18 +714,19 @@ static SHELL_NONNULL(1, 2) bool semantic_finish_test(
     semantic_inventory_truncated = true;
     return false;
   }
+  size_t mark = shell_source_scratch_mark();
   shell_test_value_t *words = shell_source_scratch_take_array(
       state->test_word_count, sizeof(*words), _Alignof(shell_test_value_t));
   if (!words)
-    return false;
+    goto failed;
   for (uint32_t i = 0; i < state->test_word_count; ++i)
     if (!shell_test_prepare_value(input + state->test_words[i].start,
                                   state->test_words[i].length, words + i))
-      return false;
+      goto failed;
   shell_test_program_t program;
   if (!shell_test_compile(words, state->test_word_count, state->test.bracket,
                           &program))
-    return false;
+    goto failed;
   if (state->test.count > 4 && state->test.phase == SHELL_TEST_ERROR &&
       !state->test.alternatives.active)
     shell_test_prove_error(&program);
@@ -735,6 +736,11 @@ static SHELL_NONNULL(1, 2) bool semantic_finish_test(
   if (semantic_variable_observer)
     shell_test_observe_presence(&program, semantic_variable_observer,
                                 semantic_token_context);
+  return false;
+
+failed:
+  /* No observer has borrowed the prepared words yet. */
+  shell_source_scratch_release(mark);
   return false;
 }
 

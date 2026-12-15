@@ -34,16 +34,17 @@ typedef struct {
 /* Install one decoded or validated callback value and prepare decimal integer
  * validity and value once, before route-state evaluation visits the program
  * repeatedly. A known malformed integer is a builtin argument error, distinct
- * from an unresolved value's possible success, false and error outcomes. */
-static inline SHELL_NONNULL(1, 2) void shell_test_set_value(
+ * from an unresolved value's possible success, false and error outcomes.
+ * Resource failure leaves the previous value and numeric metadata intact. */
+static inline SHELL_NONNULL(1, 2) bool shell_test_set_value(
     shell_test_value_t *value, const char *data, size_t length) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   shell_test_number_t number = {0};
   for (size_t i = 0; i < length && !number.invalid; ++i) {
     SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted()) {
-      number.invalid = true;
-      break;
-    }
+    if (shell_source_work_exhausted())
+      return false;
     shell_test_number_byte(&number, (unsigned char)data[i]);
   }
   value->value = data;
@@ -55,6 +56,7 @@ static inline SHELL_NONNULL(1, 2) void shell_test_set_value(
                    : number.magnitude == (uintmax_t)INTMAX_MAX + 1u
                        ? INTMAX_MIN
                        : -(intmax_t)number.magnitude;
+  return true;
 }
 /* Either span may be NULL only for zero length. Identical immutable spans
  * require no byte comparison. For different spans
@@ -86,6 +88,7 @@ typedef struct shell_test_program {
   uint8_t *file_comparisons; /* Possible kinds at each binary operator word. */
   uint16_t count, root, word_count;
   bool active, proven_error, uncertain, bracket;
+  bool admission_error; /* Source-wide proof, retained across refreshes. */
   /* Optional SAIR-only comparator for operands backed by retained immutable
    * storage. Temporary decoded literals and abstract projections are not
    * included in immutable_words. Ordinary compiled programs leave it NULL. */

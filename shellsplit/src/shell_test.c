@@ -108,8 +108,7 @@ bool shell_test_prepare_value(const char *source, size_t length,
     return shell_source_resource_error() == SHELL_OK;
   }
   data[bytes] = 0;
-  shell_test_set_value(value, data, bytes);
-  if (shell_source_resource_error() != SHELL_OK) {
+  if (!shell_test_set_value(value, data, bytes)) {
     shell_source_scratch_release(mark);
     *value = (shell_test_value_t){.source = source, .length = length};
     return false;
@@ -412,11 +411,13 @@ static SHELL_NONNULL(1, 2) uint16_t
 #include "shell_test_projection_impl.h"
 
 bool shell_test_refresh(shell_test_program_t *program) {
-  if (shell_source_resource_error() != SHELL_OK)
+  if (shell_source_resource_error() != SHELL_OK ||
+      !shell_source_work_charge((size_t)program->word_count + 1u))
     return false;
   shell_test_value_t *words = program->words;
   size_t count = program->word_count;
   program->count = 0;
+  program->proven_error = program->admission_error;
   program->uncertain = false;
   if (count)
     memset(program->operand_roles, 0, count * sizeof(*program->operand_roles));
@@ -429,7 +430,7 @@ bool shell_test_refresh(shell_test_program_t *program) {
                            count && !words[count - 1].known ? TEST_OPAQUE_ERROR
                                                             : TEST_ERROR,
                            0, 0);
-      return true;
+      return shell_source_resource_error() == SHELL_OK;
     }
     --count;
   }
@@ -478,7 +479,8 @@ bool shell_test_refresh(shell_test_program_t *program) {
   if (parser.uncertain)
     program->root = node(program, TEST_OPAQUE_ERROR, 0, 0);
   program->uncertain = parser.uncertain;
-  return !program->uncertain || project_program(program, count);
+  return (!program->uncertain || project_program(program, count)) &&
+         shell_source_resource_error() == SHELL_OK;
 }
 
 /* Nothing in a failed initial compilation borrows the reserved scratch.
@@ -570,6 +572,7 @@ bool shell_test_compile_conditional(const char *source,
 }
 
 void shell_test_prove_error(shell_test_program_t *program) {
+  program->admission_error = true;
   program->proven_error = true;
 }
 
@@ -1974,8 +1977,7 @@ bool shell_test_abstract_integer(const shell_test_abstract_constraint_t *c) {
     shell_test_value_t value = {0};
     if (!shell_source_work_charge(length))
       return false;
-    shell_test_set_value(&value, bytes, length);
-    if (!value.number)
+    if (!shell_test_set_value(&value, bytes, length) || !value.number)
       return false;
   }
   return true;
@@ -2918,8 +2920,9 @@ static unsigned test_evaluate_correlated_states(
               return SHELL_TEST_ERROR_RESULT;
             /* Exact output for this shared tuple and mode, not a witness input.
              */
-            shell_test_set_value(&words[w], v->bytes[output],
-                                 v->lengths[output]);
+            if (!shell_test_set_value(&words[w], v->bytes[output],
+                                      v->lengths[output]))
+              return SHELL_TEST_ERROR_RESULT;
           }
         }
       }
@@ -2994,7 +2997,8 @@ unsigned shell_test_evaluate_abstract(
                                  &length)) {
         if (!shell_source_work_charge(length))
           return SHELL_TEST_ERROR_RESULT;
-        shell_test_set_value(&words[w], bytes[w], length);
+        if (!shell_test_set_value(&words[w], bytes[w], length))
+          return SHELL_TEST_ERROR_RESULT;
       }
     }
     outcomes |= test_evaluate_correlated_states(&selected, nonempty,

@@ -24804,33 +24804,46 @@ static SHELL_NONNULL(1, 3) bool dep_compile_test_program(
     return false;
   if (!dep_loop_test_source_bounded(tokens, count))
     return false;
+  size_t mark = shell_source_scratch_mark();
   shell_test_value_t *words = shell_source_scratch_take_array(
       count - 1, sizeof(*words), _Alignof(shell_test_value_t));
-  if (!words && count > 1)
-    return false;
+  if (!words)
+    goto failed;
   for (uint32_t i = 1; i < count; ++i) {
     if (!shell_test_prepare_value(tokens[i].start, tokens[i].len,
                                   &words[i - 1]))
-      return false;
+      goto failed;
     if (use_template && !words[i - 1].known) {
       if (!shell_source_argument_has_dynamic_syntax(tokens[i].start,
                                                     tokens[i].len))
-        return false;
-      shell_test_set_value(&words[i - 1], ".", 1);
+        goto failed;
+      if (!shell_test_set_value(&words[i - 1], ".", 1))
+        goto failed;
     }
   }
-  return shell_test_compile(words, count - 1,
-                            dep_token_static_equals(tokens, "["), program);
+  if (shell_test_compile(words, count - 1, dep_token_static_equals(tokens, "["),
+                         program))
+    return true;
+failed:
+  shell_source_scratch_release(mark);
+  *program = (shell_test_program_t){0};
+  return false;
 }
 
 static SHELL_NONNULL(1, 3) bool dep_loop_template_test_program(
     const dep_token_t *tokens, uint32_t count, shell_test_program_t *program) {
+  size_t mark = shell_source_scratch_mark();
   if (!dep_compile_test_program(tokens, count, program, true) ||
       !shell_test_is_pure_scalar(program))
-    return false;
+    goto failed;
   bool admitted = true;
   shell_test_observe_presence(program, dep_loop_check_presence, &admitted);
-  return admitted;
+  if (admitted && shell_source_resource_error() == SHELL_OK)
+    return true;
+failed:
+  shell_source_scratch_release(mark);
+  *program = (shell_test_program_t){0};
+  return false;
 }
 
 /* The counted subset is unchanged. For recursive forms prepare a grammar
@@ -27565,7 +27578,10 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_dep_error_t
           status = SHELL_DEP_EUNMODELED;
           break;
         }
-        shell_test_set_value(&program.words[t - 1], data, plan.payload);
+        if (!shell_test_set_value(&program.words[t - 1], data, plan.payload)) {
+          status = SHELL_DEP_ETRUNC;
+          break;
+        }
       }
     }
     if (status == SHELL_DEP_OK) {
@@ -29871,7 +29887,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         shell_test_value_t *word = &assignment_source->test->words[i];
         const shell_dep_word_value_t *value = argument_values[word->token];
         if (!word->known && value && value->resolved && value->count == 1) {
-          shell_test_set_value(word, value->first, value->first_length);
+          if (!shell_test_set_value(word, value->first, value->first_length))
+            return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
           changed = true;
         }
       }
@@ -29887,10 +29904,14 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         shell_test_program_t *program = assignment_source->test;
         shell_test_value_t actual[SHELL_DEP_MAX_TOKENS];
         memcpy(actual, program->words, program->word_count * sizeof(*actual));
+        bool compiled = true;
         for (uint32_t i = 0; i < program->word_count; ++i)
-          if (!program->words[i].known)
-            shell_test_set_value(&program->words[i], ".", 1);
-        bool compiled = shell_test_refresh(program);
+          if (!program->words[i].known &&
+              !shell_test_set_value(&program->words[i], ".", 1)) {
+            compiled = false;
+            break;
+          }
+        compiled = compiled && shell_test_refresh(program);
         bool pure = compiled && shell_test_is_pure_scalar(program);
         memcpy(program->words, actual, program->word_count * sizeof(*actual));
         if (!compiled)
@@ -32034,6 +32055,8 @@ static SHELL_NONNULL(2,
                                               shell_test_value_t *out,
                                               const char *bytes,
                                               size_t length) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return;
   bool retain = cache && length >= 64u;
   if (retain)
     for (size_t j = 0; j < DEP_SCALAR_BOUNDS_CACHE_SIZE; ++j) {
@@ -32049,8 +32072,9 @@ static SHELL_NONNULL(2,
         return;
       }
     }
-  shell_test_set_value(out, bytes, length);
-  if (retain && !shell_source_work_exhausted()) {
+  if (!shell_test_set_value(out, bytes, length))
+    return;
+  if (retain) {
     size_t j = cache->number_next;
     cache->numbers[j].value = bytes;
     cache->numbers[j].length = length;
@@ -32059,6 +32083,80 @@ static SHELL_NONNULL(2,
     cache->number_next = (j + 1u) % DEP_SCALAR_BOUNDS_CACHE_SIZE;
   }
 }
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+bool shellsplit_test_guard_program_transactions(void) {
+  static const char source[] = "test -v name -a -n value";
+  const dep_token_t argv[] = {{source, 4},      {source + 5, 2},
+                              {source + 8, 4},  {source + 13, 2},
+                              {source + 16, 2}, {source + 19, 5}};
+  for (unsigned mode = 0; mode < 2; ++mode) {
+    bool complete = false, failed = false;
+    for (size_t budget = 0; budget < 4096; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      if (SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, source,
+                                             sizeof source - 1) != SHELL_OK)
+        return false;
+      _Alignas(max_align_t) unsigned char scratch[8192];
+      shell_source_workspace_scope_t ws;
+      shell_source_workspace_begin_retained(&ws, source, sizeof source - 1,
+                                            scratch, sizeof scratch);
+      size_t mark = shell_source_scratch_mark();
+      shell_source_limits_t saved = shell_source_limits_save();
+      shell_source_work_limit(budget);
+      shell_test_program_t program = {0};
+      bool ok = mode ? dep_loop_template_test_program(argv, 6, &program)
+                     : dep_compile_test_program(argv, 6, &program, false);
+      complete = shell_source_resource_error() == SHELL_OK;
+      bool valid = ok == complete;
+      if (!complete) {
+        failed = true;
+        valid = valid && !program.active && !program.words && !program.nodes &&
+                shell_source_scratch_mark() == mark;
+        shell_source_limits_restore(saved);
+        ok = mode ? dep_loop_template_test_program(argv, 6, &program)
+                  : dep_compile_test_program(argv, 6, &program, false);
+      }
+      valid = valid && ok && program.active && program.word_count == 5;
+      shell_source_workspace_end(&ws);
+      shell_source_operation_end();
+      if (!valid)
+        return false;
+      if (complete)
+        break;
+    }
+    if (!failed || !complete)
+      return false;
+  }
+  /* A terminal failure must block both insertion and reuse of a numeric
+   * projection. Restore limits only to exercise the local cache contract. */
+  static const char digits[] =
+      "00000000000000000000000000000000000000000000000000000000000000001234";
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  if (SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, digits, sizeof digits - 1) !=
+      SHELL_OK)
+    return false;
+  dep_scalar_bounds_cache_t cache = {0};
+  shell_test_value_t value = {0};
+  shell_source_limits_t saved = shell_source_limits_save();
+  shell_source_structural_fail();
+  dep_guard_number(&cache, &value, digits, sizeof digits - 1);
+  bool ok = !value.known && !cache.numbers[0].value;
+  shell_source_limits_restore(saved);
+  dep_guard_number(&cache, &value, digits, sizeof digits - 1);
+  ok = ok && value.known && value.number && value.integer == 1234 &&
+       cache.numbers[0].value == digits;
+  value = (shell_test_value_t){0};
+  shell_source_structural_fail();
+  dep_guard_number(&cache, &value, digits, sizeof digits - 1);
+  ok = ok && !value.known;
+  shell_source_limits_restore(saved);
+  dep_guard_number(&cache, &value, digits, sizeof digits - 1);
+  ok = ok && value.known && value.number && value.integer == 1234;
+  shell_source_operation_end();
+  return ok;
+}
+#endif
 
 /* Exact operands supplied by retained compositions or by the lowering
  * cache are immutable. Repeated comparisons of distinct long buffers can
@@ -40657,13 +40755,14 @@ static bool dep_validation_test_program(const dep_token_t *tokens,
   bool proved = lowered
                     ? dep_loop_template_test_program(copy, count, &program)
                     : dep_compile_test_program(copy, count, &program, false);
-  proved &= !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
+  proved = proved && shell_source_resource_error() == SHELL_OK;
   if (proved && !admission) {
     if (program.uncertain)
       proved = false;
     else
       shell_test_observe_presence(&program, observer, context);
   }
+  proved = proved && shell_source_resource_error() == SHELL_OK;
   shell_source_workspace_end(&scope);
   shell_source_operation_end();
   shell_source_operation_restore(&previous);
