@@ -2094,6 +2094,8 @@ shell_abstract_command_parse(const char *command, size_t command_length,
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
 
   *out = NULL;
+  if (!command_length || command_length > UINT32_MAX)
+    return SHELL_ABSTRACT_EINPUT;
   shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
       inline_storage, command, command_length);
   if (begin != SHELL_OK)
