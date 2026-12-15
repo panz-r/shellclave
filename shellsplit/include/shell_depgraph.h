@@ -539,23 +539,24 @@ typedef struct {
    * negation. PATTERN_MATCH and PATTERN_NOT_MATCH use static RHS patterns
    * with active stars and question marks, or explicit non-NUL ASCII bracket
    * sets in an ASCII RHS of at most 65 decoded bytes. A set may contain
-   * ranges with ASCII-byte-ascending non-NUL endpoints and an unprotected
-   * range hyphen. Control and structural endpoints (including '[', ']', '-'
-   * and '\') and shell word delimiters must be protected. Ranges may occur
-   * alongside literal members, unprotected named character classes and
-   * equivalence classes, in optionally negated sets. Collating symbols and
+   * ranges with non-NUL ASCII endpoints in either byte order and an
+   * unprotected range hyphen. Control and structural endpoints (including
+   * '[', ']', '-' and '\') and shell word delimiters must be protected. Ranges
+   * may occur alongside literal members, unprotected named character classes
+   * and equivalence classes, in optionally negated sets. Collating symbols and
    * equivalence classes admit unprotected single ASCII alphanumeric
    * characters and the fixed Bash portable character names and aliases
    * mapping to non-NUL ASCII (e.g. space, tab, hyphen-minus, DEL).
    * A supported collating symbol is a literal character member or a range
-   * endpoint. Endpoint ordering uses the projected ASCII bytes only for
-   * admission, not membership. Equivalence classes retain locale-dependent
-   * membership and cannot be range endpoints. NUL symbols are unsupported.
+   * endpoint. Endpoint order and membership depend on effective executor
+   * collation; Bash ignores a range reversed in that order. Equivalence
+   * classes retain locale-dependent membership and cannot be range endpoints.
+   * NUL symbols are unsupported.
    * Supported class names
    * are alnum, alpha, ascii, blank, cntrl, digit, graph, lower, print, punct,
    * space, upper, word and xdigit.
-   * Chained ranges sharing an endpoint, byte-descending ranges, ranges with
-   * unprotected structural or control endpoints, unknown class names,
+   * Chained ranges sharing an endpoint, ranges with unprotected structural or
+   * control endpoints, unknown class names,
    * character classes or equivalence classes as range endpoints, and other
    * collating/equivalence symbol spellings are unsupported.
    * Patterns with locale-dependent sets can prove non-match only if

@@ -135,8 +135,7 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
 
 /* The decoded projection contains only non-NUL ASCII bytes. Controls,
  * structural bytes and shell delimiters must be protected, even when the
- * range consumes them as its right endpoint. Byte order selects syntax,
- * not truth: executor collation can change membership. */
+ * range consumes them as its right endpoint. */
 static bool conditional_range_endpoint(unsigned char byte, bool quoted) {
   return quoted || (byte > ' ' && byte <= '~' && !strchr("[]-\\|&;<>()", byte));
 }
@@ -321,25 +320,26 @@ static SHELL_NONNULL(1, 4) size_t
  * are members even when unquoted; only the outer pattern uses them as
  * wildcards. A hyphen is literal when protected or at either edge of the member
  * list (after any negation marker). An active interior hyphen can introduce a
- * locale-dependent range. Admit nonoverlapping ranges with
- * ASCII-byte-ascending non-NUL endpoints, interspersed with ordinary
- * members. The range hyphen itself must be unprotected; control and structural
- * endpoints ('[', ']', '-', and '\') must be protected, as must shell word
- * delimiters.
- * A range consumes both endpoints; a chained interior hyphen without a new
- * left endpoint is unsupported. Project the entire
- * locale-dependent set (including any negation) to one unconstrained
- * character for a may-match proof. A closing bracket is a member when
- * protected or first in the member list (after any negation); every later
- * unprotected closing bracket terminates the set. An opening
- * bracket inside the member list is literal unless followed by an active
+ * locale-dependent range. Bash checks endpoint order in the effective
+ * executor collation; a range reversed in that order is ignored without
+ * discarding other members. Admit nonoverlapping ranges with non-NUL ASCII
+ * endpoints in either byte order, interspersed with ordinary members. The range
+ * hyphen itself must be unprotected; control and structural endpoints ('[',
+ * ']', '-', and '\') must be protected, as must shell word delimiters. A range
+ * consumes both endpoints; a chained interior hyphen without a new left
+ * endpoint is unsupported. Project the entire locale-dependent set (including
+ * any negation) to one unconstrained character for a may-match proof. A closing
+ * bracket is a member when protected or first in the member list (after any
+ * negation); every later unprotected closing bracket terminates the set. An
+ * opening bracket inside the member list is literal unless followed by an
+ * active
  * ':', '.' or '=' (with both bytes unprotected), which can start a nested
  * POSIX character class, collating symbol or equivalence class. Accept
  * complete named classes and ASCII alphanumeric or supported named ASCII
  * equivalence classes and collating symbols alongside ordinary members and
  * ranges. A collating symbol may also be a range endpoint; its projected
- * byte determines ascending order but not locale membership. Other spellings
- * and incomplete nested openers remain unsupported. Those punctuation bytes
+ * byte does not determine locale membership. Other spellings and incomplete
+ * nested openers remain unsupported. Those punctuation bytes
  * are otherwise literal members.
  * Shell word delimiters and syntax characters must be protected by the
  * existing word grammar; control members (including DEL) must be protected.
@@ -433,8 +433,6 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
               if (!after_right)
                 return false;
             } else if (!conditional_range_endpoint(endpoint, p->quoted[right]))
-              return false;
-            if (member > endpoint)
               return false;
             locale_dependent = true;
             i = after_right;

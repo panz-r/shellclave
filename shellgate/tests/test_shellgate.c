@@ -2791,7 +2791,9 @@ TEST(conditional_question_pattern_contract) {
          !result.unresolved_expansion_flags &&
          !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
   ASSERT(eval_cmd(gate, "[[ x == ?(x) ]]", &result) == SG_ERR_PARSE);
-  ASSERT(eval_cmd(gate, "[[ x == [z-a?] ]]", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ x == [z-a?] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
   ASSERT(eval_cmd(gate, "[[ x == \"$prefix\"? ]]", &result) == SG_ERR_PARSE);
   sg_gate_free(gate);
 }
@@ -2888,7 +2890,9 @@ TEST(conditional_multi_star_question_pattern_contract) {
   ASSERT(result.verdict == SG_VERDICT_ALLOW);
   ASSERT_SG_OK(eval_cmd(gate, "[[ x == ?*x* ]]", &result));
   ASSERT(result.verdict == SG_VERDICT_ALLOW);
-  ASSERT(eval_cmd(gate, "[[ x == *[z-a?]* ]]", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ x == *[z-a?]* ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
   ASSERT(eval_cmd(gate, "[[ x == \"$prefix\"?* ]]", &result) == SG_ERR_PARSE);
   sg_gate_free(gate);
 }
@@ -2935,8 +2939,12 @@ TEST(conditional_bracket_pattern_contract) {
          !result.has_dynamic_substitution_io &&
          !result.unresolved_expansion_flags &&
          !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
-  ASSERT(eval_cmd(gate, "[[ a == [z-a] ]]", &result) == SG_ERR_PARSE);
-  ASSERT(eval_cmd(gate, "[[ a == [!c-b] ]]", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [z-a] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [!c-b] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
   ASSERT(eval_cmd(gate, "[[ a == \"$prefix\"[ab] ]]", &result) == SG_ERR_PARSE);
   sg_gate_free(gate);
 }
@@ -2984,8 +2992,12 @@ TEST(conditional_negated_bracket_pattern_contract) {
          !result.has_dynamic_substitution_io &&
          !result.unresolved_expansion_flags &&
          !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
-  ASSERT(eval_cmd(gate, "[[ a == [!a-z9-0] ]]", &result) == SG_ERR_PARSE);
-  ASSERT(eval_cmd(gate, "[[ a == ['!'z-a] ]]", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [!a-z9-0] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == ['!'z-a] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
   ASSERT(eval_cmd(gate, "[[ a == [^[:unknown:]] ]]", &result) == SG_ERR_PARSE);
   ASSERT(eval_cmd(gate, "[[ a == \"$prefix\"[!ab] ]]", &result) ==
          SG_ERR_PARSE);
@@ -3036,7 +3048,9 @@ TEST(conditional_hyphen_bracket_pattern_contract) {
          !result.unresolved_expansion_flags &&
          !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
   ASSERT(eval_cmd(gate, "[[ a == [a-b-c] ]]", &result) == SG_ERR_PARSE);
-  ASSERT(eval_cmd(gate, "[[ a == [!a-'-'] ]]", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [!a-'-'] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
   sg_gate_free(gate);
 }
 
@@ -3083,7 +3097,9 @@ TEST(conditional_literal_wildcard_set_contract) {
          !result.has_dynamic_substitution_io &&
          !result.unresolved_expansion_flags &&
          !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
-  ASSERT(eval_cmd(gate, "[[ a == [z-a?] ]]", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [z-a?] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
   ASSERT(eval_cmd(gate, "[[ a == \"$prefix\"[*?] ]]", &result) == SG_ERR_PARSE);
   sg_gate_free(gate);
 }
@@ -3131,7 +3147,9 @@ TEST(conditional_literal_marker_set_contract) {
          !result.has_dynamic_substitution_io &&
          !result.unresolved_expansion_flags &&
          !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
-  ASSERT(eval_cmd(gate, "[[ a == [!a-^] ]]", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [!a-^] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
   ASSERT(eval_cmd(gate, "[[ a == \"$prefix\"[a!] ]]", &result) == SG_ERR_PARSE);
   sg_gate_free(gate);
 }
@@ -3279,7 +3297,9 @@ TEST(conditional_literal_class_punctuation_contract) {
   ASSERT(eval_cmd(gate, "[[ a == [a[:unknown:]] ]]", &result) == SG_ERR_PARSE);
   ASSERT(eval_cmd(gate, "[[ a == [a[.ab.]] ]]", &result) == SG_ERR_PARSE);
   ASSERT(eval_cmd(gate, "[[ a == [a[=ab=]] ]]", &result) == SG_ERR_PARSE);
-  ASSERT(eval_cmd(gate, "[[ a == [:-.] ]]", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [:-.] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
   ASSERT(eval_cmd(gate, "[[ a == \"$prefix\"[.:=] ]]", &result) ==
          SG_ERR_PARSE);
   sg_gate_free(gate);
@@ -3346,7 +3366,9 @@ TEST(conditional_printable_set_contract) {
          !result.has_dynamic_substitution_io &&
          !result.unresolved_expansion_flags &&
          !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
-  ASSERT(eval_cmd(gate, "[[ a == [a-\\/] ]]", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [a-\\/] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
   ASSERT(eval_cmd(gate, "[[ a == [@(x|y)] ]]", &result) == SG_ERR_PARSE);
   ASSERT(eval_cmd(gate, "[[ a == [\"$value\"/] ]]", &result) == SG_ERR_PARSE);
   sg_gate_free(gate);
@@ -3405,7 +3427,9 @@ TEST(conditional_control_set_contract) {
          !result.unresolved_expansion_flags &&
          !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
   ASSERT(eval_cmd(gate, "[[ a == [$'\\xff'] ]]", &result) == SG_ERR_PARSE);
-  ASSERT(eval_cmd(gate, "[[ a == [$'\\r'-$'\\t'] ]]", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [$'\\r'-$'\\t'] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
   ASSERT(eval_cmd(gate, "[[ a == ['\001'] ]]", &result) == SG_ERR_PARSE);
   sg_gate_free(gate);
 }
@@ -3417,6 +3441,12 @@ TEST(conditional_simple_range_contract) {
   sg_result_t result;
   ASSERT_SG_OK(sg_gate_set_reject_mask(gate, SHELL_FEAT_GLOBS));
   ASSERT_SG_OK(eval_cmd(gate, "[[ a == [a-zA-Z0-9_] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_STR(result.deny_reason, "glob pattern not allowed");
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [z-a] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_STR(result.deny_reason, "glob pattern not allowed");
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [[.z.]-[.a.]] ]]", &result));
   ASSERT(result.verdict == SG_VERDICT_REJECT);
   ASSERT_STR(result.deny_reason, "glob pattern not allowed");
   ASSERT_SG_OK(eval_cmd(gate, "[[ a == [a-z] ]]", &result));
@@ -3550,6 +3580,20 @@ TEST(conditional_simple_range_contract) {
   ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1 &&
          result.has_dynamic_substitution_io &&
          (result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [z-a] ]] && blocked", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [z-a] ]] || blocked", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
+  ASSERT_SG_OK(
+      eval_cmd(gate, "[[ a == [[.z.]-[.a.]] && -n $(blocked) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1 &&
+         result.has_dynamic_substitution_io);
+  ASSERT_SG_OK(
+      eval_cmd(gate, "[[ aa == [z-a] && -n $(printf skipped) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.has_dynamic_substitution_io &&
+         !result.unresolved_expansion_flags &&
+         !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
   ASSERT_SG_OK(eval_cmd(gate, "[[ _ == [A-z] ]] && blocked", &result));
   ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
   ASSERT_SG_OK(eval_cmd(gate, "[[ _ == [A-z] ]] || blocked", &result));
@@ -3571,6 +3615,12 @@ TEST(conditional_simple_range_contract) {
          !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
   ASSERT_SG_OK(
       sg_gate_set_expand_word_netargv(gate, conditional_value, "2:aa,"));
+  ASSERT_SG_OK(eval_cmd(
+      gate, "[[ $value == [[.z.]-[.a.]] && -n $(printf skipped) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.has_dynamic_substitution_io &&
+         !result.unresolved_expansion_flags &&
+         !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
   ASSERT_SG_OK(eval_cmd(
       gate, "[[ $value == [a-zA-Z0-9_] && -n $(printf skipped) ]]", &result));
   ASSERT(result.verdict == SG_VERDICT_ALLOW &&
@@ -3609,15 +3659,27 @@ TEST(conditional_simple_range_contract) {
          !result.unresolved_expansion_flags &&
          !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
   ASSERT_SG_OK(sg_gate_set_expand_word_netargv(gate, NULL, NULL));
-  ASSERT(eval_cmd(gate, "[[ a == [a-zZ-A] ]]", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [a-zZ-A] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
   ASSERT(eval_cmd(gate, "[[ a == [a-b-c] ]]", &result) == SG_ERR_PARSE);
-  ASSERT(eval_cmd(gate, "[[ a == ['z'-a] ]]", &result) == SG_ERR_PARSE);
-  ASSERT(eval_cmd(gate, "[[ a == [a-'Z'] ]]", &result) == SG_ERR_PARSE);
-  ASSERT(eval_cmd(gate, "[[ a == [Z-0] ]]", &result) == SG_ERR_PARSE);
-  ASSERT(eval_cmd(gate, "[[ a == [:-.] ]]", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == ['z'-a] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [a-'Z'] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [Z-0] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [:-.] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
   ASSERT(eval_cmd(gate, "[[ a == [A-[] ]]", &result) == SG_ERR_PARSE);
   ASSERT(eval_cmd(gate, "[[ a == []-z] ]]", &result) == SG_ERR_PARSE);
-  ASSERT(eval_cmd(gate, "[[ a == [']'-'['] ]]", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [']'-'['] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
   ASSERT(eval_cmd(gate, "[[ a == [.-:-@] ]]", &result) == SG_ERR_PARSE);
   ASSERT(eval_cmd(gate, "[[ a == [0-A-z] ]]", &result) == SG_ERR_PARSE);
   ASSERT(eval_cmd(gate, "[[ a == \"$prefix\"[a-zA-Z0-9_] ]]", &result) ==
@@ -3802,7 +3864,9 @@ TEST(conditional_collating_symbol_contract) {
   ASSERT_SG_OK(sg_gate_set_expand_word_netargv(gate, NULL, NULL));
   ASSERT(eval_cmd(gate, "[[ a == [[.ab.]] ]]", &result) == SG_ERR_PARSE);
   ASSERT(eval_cmd(gate, "[[ a == [[.'a'.]] ]]", &result) == SG_ERR_PARSE);
-  ASSERT(eval_cmd(gate, "[[ a == [[.z.]-a] ]]", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [[.z.]-a] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
   ASSERT(eval_cmd(gate, "[[ a == \"$prefix\"[[.a.]] ]]", &result) ==
          SG_ERR_PARSE);
   sg_gate_free(gate);
@@ -3864,8 +3928,9 @@ TEST(conditional_named_collating_symbol_contract) {
   ASSERT_SG_OK(sg_gate_set_expand_word_netargv(gate, NULL, NULL));
   ASSERT(eval_cmd(gate, "[[ a == [[.NUL.]] ]]", &result) == SG_ERR_PARSE);
   ASSERT(eval_cmd(gate, "[[ a == [[.sp'ace'.]] ]]", &result) == SG_ERR_PARSE);
-  ASSERT(eval_cmd(gate, "[[ a == [[.space.]-[.tab.]] ]]", &result) ==
-         SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ a == [[.space.]-[.tab.]] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
   ASSERT(eval_cmd(gate, "[[ a == [[=unknown=]] ]]", &result) == SG_ERR_PARSE);
   ASSERT(eval_cmd(gate, "[[ a == \"$prefix\"[[.space.]] ]]", &result) ==
          SG_ERR_PARSE);
