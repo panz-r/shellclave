@@ -1706,11 +1706,11 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
 
   if (!state->in_quotes) {
     size_t after = 0;
-    if (shell_source_extglob_unfinished(state->input, state->length,
-                                        state->position))
+    shell_source_extglob_frame_t pattern = shell_source_frame_extglob(
+        state->input, state->length, state->position, &after);
+    if (pattern == SHELL_EXTGLOB_UNFINISHED)
       goto ordinary_word;
-    if (shell_source_skip_extglob(state->input, state->length, state->position,
-                                  &after)) {
+    if (pattern == SHELL_EXTGLOB_COMPLETE) {
       token->type = SHELL_TOKEN_EXTGLOB;
       token->start = state->input + state->position;
       token->length = after - state->position;
@@ -2064,8 +2064,9 @@ ordinary_word:
         }
       }
       size_t extglob_after = 0;
-      if (shell_source_skip_extglob(state->input, state->length,
-                                    state->position, &extglob_after)) {
+      shell_source_extglob_frame_t pattern = shell_source_frame_extglob(
+          state->input, state->length, state->position, &extglob_after);
+      if (pattern == SHELL_EXTGLOB_COMPLETE) {
         unsigned metadata = word_region_metadata(
             state->input, state->position, extglob_after, false, false, false,
             0, WORD_REGION_ESCAPED | WORD_REGION_QUOTED, false);
@@ -2076,8 +2077,7 @@ ordinary_word:
       }
       /* The pattern's closing parenthesis has not arrived: the rest of the
        * received input is its unfinished word. */
-      if (shell_source_extglob_unfinished(state->input, state->length,
-                                          state->position)) {
+      if (pattern == SHELL_EXTGLOB_UNFINISHED) {
         unsigned metadata = word_region_metadata(
             state->input, state->position, state->length, false, false, false,
             0, WORD_REGION_ESCAPED | WORD_REGION_QUOTED, false);

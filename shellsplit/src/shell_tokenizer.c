@@ -1377,7 +1377,9 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     if (!in_double_quotes &&
         (c == '?' || c == '*' || c == '+' || c == '@' || c == '!')) {
       size_t extglob_after = 0;
-      if (shell_source_skip_extglob(p, len, i, &extglob_after)) {
+      shell_source_extglob_frame_t pattern =
+          shell_source_frame_extglob(p, len, i, &extglob_after);
+      if (pattern == SHELL_EXTGLOB_COMPLETE) {
         /* Scalar assignment values suppress pathname expansion, but
          * substitutions within them still have their own command context. */
         if (context != FAST_FEATURE_CASE_SELECTOR &&
@@ -1392,7 +1394,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       }
       /* A diagnostic unfinished pattern owns its remaining source. Its
        * internal punctuation is not a command group or pipeline. */
-      if (shell_source_extglob_unfinished(p, len, i)) {
+      if (pattern == SHELL_EXTGLOB_UNFINISHED) {
         if (context != FAST_FEATURE_CASE_SELECTOR &&
             i >= pathname_suppressed_until &&
             (!suppress_word_patterns ||
@@ -2566,12 +2568,13 @@ static SHELL_NONNULL(1, 4) shell_error_t
     }
     if (!in_quotes && arith_depth == 0 && substitution_paren_depth == 0) {
       size_t after = 0;
-      if (shell_source_skip_extglob(cmd, cmd_len, pos, &after) &&
-          after <= UINT32_MAX) {
+      shell_source_extglob_frame_t pattern =
+          shell_source_frame_extglob(cmd, cmd_len, pos, &after);
+      if (pattern == SHELL_EXTGLOB_COMPLETE && after <= UINT32_MAX) {
         pos = (uint32_t)after;
         continue;
       }
-      if (shell_source_extglob_unfinished(cmd, cmd_len, pos)) {
+      if (pattern == SHELL_EXTGLOB_UNFINISHED) {
         if (limits->strict_mode) {
           result->status = SHELL_STATUS_ERROR;
           result->count = subcmd_idx;

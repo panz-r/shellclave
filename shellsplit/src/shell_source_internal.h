@@ -5777,6 +5777,35 @@ static inline bool shell_source_extglob_unfinished(const char *input,
          shell_source_resource_error() == SHELL_OK;
 }
 
+typedef enum {
+  SHELL_EXTGLOB_ABSENT,
+  SHELL_EXTGLOB_COMPLETE,
+  SHELL_EXTGLOB_UNFINISHED,
+} shell_source_extglob_frame_t;
+
+/* Tokenizers need all three outcomes at the same source position. Probe the
+ * opener and its frame once; a special parameter's tail only excludes the
+ * unfinished outcome. Publish the end offset only for a complete match. */
+static inline SHELL_NONNULL(4) shell_source_extglob_frame_t
+    shell_source_frame_extglob(const char *input, size_t length,
+                               size_t position, size_t *after) {
+  size_t open, end;
+  if (!shell_source_extglob_open(input, length, position, &open) ||
+      shell_source_resource_error() != SHELL_OK)
+    return SHELL_EXTGLOB_ABSENT;
+  if (shell_source_find_parentheses_cached(input, length, open, &end, true)) {
+    if (shell_source_resource_error() != SHELL_OK)
+      return SHELL_EXTGLOB_ABSENT;
+    *after = end;
+    return SHELL_EXTGLOB_COMPLETE;
+  }
+  if (shell_source_resource_error() != SHELL_OK ||
+      shell_source_extglob_is_parameter_tail(input, position) ||
+      shell_source_resource_error() != SHELL_OK)
+    return SHELL_EXTGLOB_ABSENT;
+  return SHELL_EXTGLOB_UNFINISHED;
+}
+
 /* A dollar byte is literal unless it begins syntax whose result depends on
  * execution.  Keep the legacy `$[...]` arithmetic spelling conservative: it
  * is deprecated Bash syntax, but accepting it as a static pathname would be

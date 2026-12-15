@@ -6940,6 +6940,51 @@ static void source_heredoc_sequence_refusal(void) {
   }
 }
 
+/* Exercise complete, unfinished and absent pattern outcomes at sufficient
+ * budgets, and check publication on each interrupted boundary. */
+static void source_extglob_frame_contract(void) {
+  static const struct {
+    const char *word;
+    size_t position, end;
+    shell_source_extglob_frame_t expected;
+  } cases[] = {
+      {"x", 0, 0, SHELL_EXTGLOB_ABSENT},
+      {"@", 0, 0, SHELL_EXTGLOB_ABSENT},
+      {"@(a|b)", 0, 6, SHELL_EXTGLOB_COMPLETE},
+      {"x*(a|b)", 1, 7, SHELL_EXTGLOB_COMPLETE},
+      {"@\\\n(a|b)", 0, 8, SHELL_EXTGLOB_COMPLETE},
+      {"@(a|+(b)", 0, 0, SHELL_EXTGLOB_UNFINISHED},
+      {"$@(", 1, 0, SHELL_EXTGLOB_ABSENT},
+      {"$$@(", 2, 0, SHELL_EXTGLOB_UNFINISHED},
+      {"\\$@(", 2, 0, SHELL_EXTGLOB_UNFINISHED},
+      {"$+(", 1, 0, SHELL_EXTGLOB_UNFINISHED},
+      {"$@(a)", 1, 5, SHELL_EXTGLOB_COMPLETE},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *word = cases[i].word;
+    size_t length = strlen(word);
+    bool completed = false;
+    for (size_t budget = 0; budget < 128; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, word, length);
+      shell_source_work_limit(budget);
+      size_t after = SIZE_MAX;
+      shell_source_extglob_frame_t frame =
+          shell_source_frame_extglob(word, length, cases[i].position, &after);
+      if (shell_source_resource_error() != SHELL_OK)
+        CHECK(frame == SHELL_EXTGLOB_ABSENT && after == SIZE_MAX);
+      else {
+        CHECK(frame == cases[i].expected);
+        CHECK(after ==
+              (frame == SHELL_EXTGLOB_COMPLETE ? cases[i].end : SIZE_MAX));
+        completed = true;
+      }
+      shell_source_operation_end();
+    }
+    CHECK(completed);
+  }
+}
+
 /* The replacement separator is outside the pattern's literal/nested
  * fragments. This tests framing only, not admission of encoded pattern
  * syntax as a supported parameter operation. */
@@ -14258,6 +14303,7 @@ static int run_source(int argc, char **argv) {
   source_executable_event_publication();
   source_executable_process_classification();
   source_heredoc_sequence_refusal();
+  source_extglob_frame_contract();
   source_replacement_quote_ownership();
   source_late_boundary_refusals();
   source_sizing_probe_reuse();
