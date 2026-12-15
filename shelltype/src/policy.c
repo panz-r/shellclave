@@ -3351,11 +3351,8 @@ static void dfs_save(st_policy_t *policy, uint32_t idx,
     ctx->pattern_count++;
   }
 
-  for (uint16_t i = 0; i < total; i++) {
-    child_entry_t *c = &children[i];
-    if (c)
-      dfs_save(policy, c->target, ctx);
-  }
+  for (uint16_t i = 0; i < total; i++)
+    dfs_save(policy, children[i].target, ctx);
 }
 
 st_error_t st_policy_save(const st_policy_t *policy, const char *path) {
