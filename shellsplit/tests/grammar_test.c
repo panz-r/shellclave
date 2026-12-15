@@ -12265,6 +12265,16 @@ static void parser_test_strict_mode(void) {
   parser_test("Permissive parser retains received-final conditional opener",
               shell_parse_fast("[[", 2, &limits, &reserved) == SHELL_OK);
 
+  static const char nested[] = "( :; ((1)) )";
+  static const char misplaced[] = "( echo ((1)) )";
+  parser_test("Diagnostic arithmetic preserves the enclosing subshell",
+              shell_parse_fast(nested, sizeof(nested) - 1, &limits,
+                               &reserved) == SHELL_OK &&
+                  reserved.group_count == 1 && reserved.count == 2);
+  parser_test("Diagnostic parsing rejects misplaced subshell arithmetic",
+              shell_parse_fast(misplaced, sizeof(misplaced) - 1, &limits,
+                               &reserved) == SHELL_EPARSE);
+
   shell_parse_result_t arithmetic_after_separator = {0};
   limits.strict_mode = true;
   parser_test("strict accepts arithmetic command after separator",
