@@ -20250,7 +20250,7 @@ static SHELL_NONNULL(1, 3) bool dep_partial_stage_complete(
   if (source[next] == '|' ||
       shell_source_match_logical_punctuation(source, length, next, "&&", NULL))
     return false;
-  return strchr(";\n&#", source[next]) != NULL;
+  return shell_ascii_in(";\n&#", source[next]);
 }
 
 static SHELL_NONNULL(1) uint32_t
