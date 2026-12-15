@@ -675,4 +675,13 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_visit_decoded_word(
       word, word_length, shell_source_visit_without_quote, &visit);
 }
 
+/* Semantic proofs cannot assume a UTF-8 executor for Unicode escapes. */
+static inline SHELL_NONNULL(1, 3) bool shell_source_visit_semantic_decoded_word(
+    const char *word, size_t word_length, shell_source_byte_visitor_t visitor,
+    void *context) {
+  shell_source_unquoted_visitor_t visit = {visitor, context};
+  return shell_source_visit_quoted_word_policy(
+      word, word_length, shell_source_visit_without_quote, &visit, true);
+}
+
 #endif

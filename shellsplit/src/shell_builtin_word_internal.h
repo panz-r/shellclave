@@ -487,26 +487,27 @@ typedef struct {
 
 static inline SHELL_NONNULL(1, 3) bool shell_scalar_character_bounds(
     const char *value, size_t length, shell_scalar_character_bounds_t *bounds) {
-  if (!shell_source_work_charge(length))
+  if (shell_source_resource_error() != SHELL_OK ||
+      !shell_source_work_charge(length))
     return false;
-  *bounds =
+  shell_scalar_character_bounds_t result =
       (shell_scalar_character_bounds_t){.utf8_valid = true, .inert = true};
   bool nonascii_run = false;
   size_t utf8_end = 0, utf8_count = 0;
   for (size_t i = 0; i < length; ++i) {
     bool nonascii = (unsigned char)value[i] >= 128;
-    bounds->inert &= shell_scalar_inert_byte((unsigned char)value[i]);
+    result.inert &= shell_scalar_inert_byte((unsigned char)value[i]);
     if (!nonascii || !nonascii_run)
-      ++bounds->lower;
+      ++result.lower;
     nonascii_run = nonascii;
     if (nonascii)
-      bounds->suffix = 0;
+      result.suffix = 0;
     else {
-      if (bounds->prefix == i)
-        ++bounds->prefix;
-      ++bounds->suffix;
+      if (result.prefix == i)
+        ++result.prefix;
+      ++result.suffix;
     }
-    if (bounds->utf8_valid && i == utf8_end) {
+    if (result.utf8_valid && i == utf8_end) {
       size_t remaining = length - i;
       if (nonascii &&
           !shell_source_work_charge(remaining < 4u ? remaining : 4u))
@@ -514,17 +515,18 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_character_bounds(
       size_t width =
           nonascii ? shell_scalar_utf8_width(value + i, remaining) : 1u;
       if (!width)
-        bounds->utf8_valid = false;
+        result.utf8_valid = false;
       else {
         utf8_end += width;
         ++utf8_count;
       }
     }
   }
-  if (bounds->utf8_valid)
-    bounds->lower = utf8_count;
-  if (bounds->lower == length)
-    bounds->prefix = bounds->suffix = length;
+  if (result.utf8_valid)
+    result.lower = utf8_count;
+  if (result.lower == length)
+    result.prefix = result.suffix = length;
+  *bounds = result;
   return true;
 }
 

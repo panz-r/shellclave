@@ -883,9 +883,15 @@ bool shell_conditional_word_dynamic(const char *word, size_t length) {
 
 bool shell_conditional_static_empty(const char *word, size_t length,
                                     bool *empty) {
-  *empty = true;
-  return !shell_conditional_word_dynamic(word, length) &&
-         shell_source_visit_decoded_word(word, length, count_byte, empty);
+  bool result = true;
+  if (shell_source_resource_error() != SHELL_OK ||
+      shell_conditional_word_dynamic(word, length) ||
+      !shell_source_visit_semantic_decoded_word(word, length, count_byte,
+                                                &result) ||
+      shell_source_resource_error() != SHELL_OK)
+    return false;
+  *empty = result;
+  return true;
 }
 
 static SHELL_NONNULL(2) bool project_byte(unsigned char byte, void *context) {
@@ -898,14 +904,16 @@ static SHELL_NONNULL(2) bool project_byte(unsigned char byte, void *context) {
 static SHELL_NONNULL(1, 3) bool project_static_value(
     const char *word, size_t length, shell_conditional_value_t *value) {
   decoded_word_sink_t measure = {0};
-  if (!shell_source_visit_decoded_word(word, length, project_byte, &measure))
+  if (!shell_source_visit_semantic_decoded_word(word, length, project_byte,
+                                                &measure))
     return false;
   char *bytes = shell_source_scratch_take(measure.output_length);
   if (!bytes)
     return false;
   decoded_word_sink_t output = {.destination = bytes,
                                 .destination_size = measure.output_length};
-  if (!shell_source_visit_decoded_word(word, length, project_byte, &output) ||
+  if (!shell_source_visit_semantic_decoded_word(word, length, project_byte,
+                                                &output) ||
       output.output_length != measure.output_length)
     return false;
   *value = (shell_conditional_value_t){bytes, output.output_length, true};
@@ -1091,9 +1099,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
             shell_test_span_equal(value.data, values[other].data, value.length);
   else {
     comparison_t comparison = {value.data, value.length, 0, true};
-    if (!shell_source_visit_decoded_word(source + condition->operands[other],
-                                         condition->operand_lengths[other],
-                                         compare_byte, &comparison)) {
+    if (!shell_source_visit_semantic_decoded_word(
+            source + condition->operands[other],
+            condition->operand_lengths[other], compare_byte, &comparison)) {
       shell_source_scratch_release(mark);
       return false;
     }

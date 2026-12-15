@@ -410,7 +410,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool evaluate_pattern(
   const char *word = source + condition->operands[1];
   size_t length = condition->operand_lengths[1];
   pattern_builder_t measure = {0};
-  if (!shell_source_visit_quoted_word(word, length, pattern_byte, &measure))
+  if (!shell_source_visit_quoted_word_policy(word, length, pattern_byte,
+                                             &measure, true))
     return false;
   /* Check each array reservation before emitting measured units. Callers may
    * supply less scratch than the source workspace's sufficient size bound. */
@@ -423,7 +424,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool evaluate_pattern(
   if (!prefix)
     return false;
   pattern_builder_t build = {.units = units, .capacity = measure.length};
-  if (!shell_source_visit_quoted_word(word, length, pattern_byte, &build) ||
+  if (!shell_source_visit_quoted_word_policy(word, length, pattern_byte, &build,
+                                             true) ||
       build.length != measure.length || build.max_run != measure.max_run ||
       !build.has_star)
     return false;
