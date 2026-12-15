@@ -9,7 +9,8 @@
  * With it true, unquoted scalar cardinality remains the caller's concern.
  * List selectors are not projected; callbacks may have seen a prefix before
  * failure. The source boundary separately checks nested expansion semantics.
- * Visitors consume every fragment; context may be NULL if they allow it. */
+ * A false literal-visitor result rejects the projection, including ordinary
+ * and escaped bytes. Context may be NULL if the visitors allow it. */
 typedef void (*shell_builtin_word_dynamic_fn)(const char *word, size_t length,
                                               bool quoted, void *context);
 /* NULL rejects nonempty process fragments. A visitor receives their guaranteed
@@ -22,23 +23,33 @@ typedef void (*shell_builtin_word_process_fn)(void *context);
  * scalar even for @. Logical continuations do not change that proof. */
 static inline SHELL_NONNULL(1) bool shell_builtin_parameter_is_scalar_body(
     const char *word, size_t length) {
-  size_t position = shell_source_skip_escaped_line_endings(word, length, 1);
+  size_t position =
+      shell_source_skip_escaped_line_endings_cancellable(word, length, 1);
   size_t end = length;
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (word[position] == '{') {
     position++;
     end--;
   }
-  position = shell_source_skip_escaped_line_endings(word, end, position);
-  if (position == end)
+  position =
+      shell_source_skip_escaped_line_endings_cancellable(word, end, position);
+  if (shell_source_resource_error() != SHELL_OK || position == end)
     return false;
   unsigned char first = (unsigned char)word[position];
-  size_t next = shell_source_skip_escaped_line_endings(word, end, position + 1);
+  size_t next = shell_source_skip_escaped_line_endings_cancellable(
+      word, end, position + 1);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   bool length_selector = first == '#' && next < end;
   if (length_selector) {
     position = next;
     first = (unsigned char)word[position];
-    next = shell_source_skip_escaped_line_endings(word, end, position + 1);
+    next = shell_source_skip_escaped_line_endings_cancellable(word, end,
+                                                              position + 1);
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (strchr("#?$!-*@", first))
     return next == end && (first != '@' || length_selector);
   bool positional = shell_ascii_digit(first) != 0;
@@ -46,13 +57,14 @@ static inline SHELL_NONNULL(1) bool shell_builtin_parameter_is_scalar_body(
     return false;
   for (position = next; position < end;) {
     SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted())
+    if (shell_source_resource_error() != SHELL_OK)
       return false;
     unsigned char byte = (unsigned char)word[position];
     if (positional ? !shell_ascii_digit(byte)
                    : !(shell_ascii_alnum(byte) || byte == '_'))
       return false;
-    position = shell_source_skip_escaped_line_endings(word, end, position + 1);
+    position = shell_source_skip_escaped_line_endings_cancellable(word, end,
+                                                                  position + 1);
   }
   return true;
 }
@@ -1316,12 +1328,14 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
     unsigned char byte = (unsigned char)word[position];
     size_t empty_after;
     if (!quote && (byte == '<' || byte == '>') &&
-        shell_source_empty_process_fragment(word, length, position,
-                                            &empty_after)) {
+        shell_source_probe_empty_process_fragment(word, length, position,
+                                                  &empty_after)) {
       position = empty_after;
       start = false;
       continue;
     }
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (byte == '\\' && quote != '\'' && position + 1 < length) {
       unsigned char next = (unsigned char)word[position + 1];
       if (!quote || next == '$' || next == '`' || next == '"' || next == '\\' ||
@@ -1330,14 +1344,16 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
         if (next != '\n') {
           shell_source_brace_scan_literal(&braces);
           shell_source_glob_scan_step(&glob, next, true);
-          literal(next, context);
+          if (!literal(next, context))
+            return false;
           start = false;
         }
         continue;
       }
     }
     if (!quote && byte == '$' &&
-        shell_source_logical_next_is(word, length, position, '\'', NULL)) {
+        shell_source_logical_next_is_cancellable(word, length, position, '\'',
+                                                 NULL)) {
       shell_source_brace_scan_literal(&braces);
       shell_builtin_word_sink_t sink = {literal, context};
       if (!shell_source_decode_ansi_c_word(word, length, &position,
@@ -1346,6 +1362,8 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
       start = false;
       continue;
     }
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (!quote && (byte == '\'' || byte == '"')) {
       shell_source_brace_scan_literal(&braces);
       quote = (char)byte;
@@ -1422,7 +1440,8 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
       shell_source_glob_scan_step(&glob, byte, true);
     if (shell_source_resource_error() != SHELL_OK)
       return false;
-    literal(byte, context);
+    if (!literal(byte, context))
+      return false;
     start = false;
     position++;
   }

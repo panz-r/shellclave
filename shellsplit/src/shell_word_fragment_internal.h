@@ -19,7 +19,8 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_complete_ansi_c_quote(
     const char *input, size_t length, size_t position, size_t *after) {
   size_t quote = 0;
   if (position >= length || input[position] != '$' ||
-      !shell_source_logical_next_is(input, length, position, '\'', &quote))
+      !shell_source_logical_next_is_cancellable(input, length, position, '\'',
+                                                &quote))
     return false;
   position = quote + 1;
   while (position < length) {
@@ -27,8 +28,10 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_complete_ansi_c_quote(
     if (shell_source_work_exhausted())
       return false;
     if (input[position] == '\\' && position + 1 < length) {
-      size_t continued =
-          shell_source_skip_escaped_line_endings(input, length, position);
+      size_t continued = shell_source_skip_escaped_line_endings_cancellable(
+          input, length, position);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
       if (continued != position) {
         position = continued;
         continue;
@@ -336,8 +339,10 @@ static inline SHELL_NONNULL(3) bool shell_source_decode_ansi_c_quote_policy(
   if (shell_source_resource_error() != SHELL_OK || *position >= length ||
       text[*position] != '$')
     goto done;
-  quote = shell_source_logical_following(text, length, *position);
-  if (shell_source_work_exhausted() || quote >= length || text[quote] != '\'')
+  quote = shell_source_skip_escaped_line_endings_cancellable(text, length,
+                                                             *position + 1);
+  if (shell_source_resource_error() != SHELL_OK || quote >= length ||
+      text[quote] != '\'')
     goto done;
   *position = quote + 1;
   while (*position < length) {
@@ -507,7 +512,8 @@ static inline SHELL_NONNULL(1) bool shell_source_word_is_elided(
     const char *word, size_t length) {
   size_t position = 0;
   while (position < length) {
-    position = shell_source_skip_escaped_line_endings(word, length, position);
+    position = shell_source_skip_escaped_line_endings_cancellable(word, length,
+                                                                  position);
     if (shell_source_resource_error() != SHELL_OK)
       return false;
     if (position == length)

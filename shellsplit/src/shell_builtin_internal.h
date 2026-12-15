@@ -965,8 +965,10 @@ static inline SHELL_NONNULL(1) bool shell_builtin_word_guarantees_argument_body(
       continue;
     }
     if (byte == '\\' && quote != '\'') {
-      size_t after =
-          shell_source_skip_escaped_line_endings(word, length, position);
+      size_t after = shell_source_skip_escaped_line_endings_cancellable(
+          word, length, position);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
       if (after != position) {
         position = after;
         continue;
@@ -974,8 +976,11 @@ static inline SHELL_NONNULL(1) bool shell_builtin_word_guarantees_argument_body(
       return true; /* Escaped byte, or a literal backslash in double quotes. */
     }
     if (!quote && byte == '$' &&
-        shell_source_logical_next_is(word, length, position, '\'', NULL))
+        shell_source_logical_next_is_cancellable(word, length, position, '\'',
+                                                 NULL))
       return true; /* Even $'' and an ANSI-C NUL preserve one empty argument. */
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (!quote && byte == '\'')
       return true;
     if (byte == '"') {
@@ -992,10 +997,13 @@ static inline SHELL_NONNULL(1) bool shell_builtin_word_guarantees_argument_body(
     }
     size_t after = 0, open = 0;
     if (!quote && (byte == '<' || byte == '>') &&
-        shell_source_empty_process_fragment(word, length, position, &after)) {
+        shell_source_probe_empty_process_fragment(word, length, position,
+                                                  &after)) {
       position = after;
       continue;
     }
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     bool dynamic = false, preserves_argument = false;
     if (byte == '`') {
       dynamic = preserves_argument = true;
