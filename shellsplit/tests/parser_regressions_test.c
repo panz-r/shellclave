@@ -12831,7 +12831,9 @@ static bool round7_conditional_bracket_pattern(void) {
       "[[ a == [[:alpha:]] ]]",    "[[ a != [![:alpha:][:digit:]] ]]",
       "[[ a == [a-z[:alpha:]] ]]", "[[ a == [[:alpha:]0-9_] ]]",
       "[[ a == [[:al''pha:]] ]]",  "[[ a == [[:alpha:\\\n]] ]]",
-      "[[ a == [a['':alpha:]] ]]"};
+      "[[ a == [a['':alpha:]] ]]", "[[ a == [[=a=]] ]]",
+      "[[ a != [![=A=]] ]]",       "[[ a == [a-z[:alpha:][=1=]_] ]]",
+      "[[ a == [[=a''=]] ]]",      "[[ a == [[=a\\\n=]] ]]"};
   for (size_t i = 0; i < sizeof(class_members) / sizeof(*class_members); ++i) {
     source = class_members[i];
     CHECK(check_case_lexical_features(
@@ -12846,6 +12848,16 @@ static bool round7_conditional_bracket_pattern(void) {
                                     SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS |
                                         SHELL_FEAT_SUBSHELL,
                                     SHELL_FEAT_EXTGLOB, 1, 0));
+  CHECK(check_case_lexical_features("echo $([[ a == [[=a=]] ]])",
+                                    SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS |
+                                        SHELL_FEAT_SUBSHELL,
+                                    SHELL_FEAT_EXTGLOB, 1, 0));
+  source = "[[ a == [[=a=]] ";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
+  source = "case x in [[=a=]]) :;; esac";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
   source = "[[ a == [[:alpha:]] ";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
         SHELL_SOURCE_INCOMPLETE);
@@ -12877,7 +12889,7 @@ static bool round7_conditional_bracket_pattern(void) {
   CHECK(round7_unmodeled_rhs("[[ x == [a[\\\n.a.]] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
-  CHECK(round7_unmodeled_rhs("[[ x == [a[=a=]] ]]",
+  CHECK(round7_unmodeled_rhs("[[ x == [a[=ab=]] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
   source = "case x in [.:=]) :;; esac";

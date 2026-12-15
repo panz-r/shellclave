@@ -542,16 +542,17 @@ typedef struct {
    * ranges with ASCII-byte-ascending non-NUL endpoints, an unprotected
    * range hyphen. Control and structural endpoints (including '[', ']', '-'
    * and '\') and shell word delimiters must be protected. Ranges may occur
-   * alongside literal members and unprotected named character classes, in
-   * optionally negated sets. Supported class names are alnum, alpha, ascii,
-   * blank, cntrl, digit, graph, lower, print, punct, space, upper, word and
-   * xdigit. Chained ranges sharing an endpoint, byte-descending ranges, ranges
-   * with unprotected structural or control endpoints, unknown class names,
-   * collating symbols and equivalence classes are unsupported. Range- or
-   * class-bearing patterns can prove non-match only if replacing each such
-   * set with one unconstrained character cannot match in either executor
-   * character mode; locale membership, collation and globasciiranges are
-   * not assumed.
+   * alongside literal members, unprotected named character classes and
+   * unprotected single ASCII alphanumeric equivalence classes, in optionally
+   * negated sets. Supported class names are alnum, alpha, ascii, blank, cntrl,
+   * digit, graph, lower, print, punct, space, upper, word and xdigit.
+   * Chained ranges sharing an endpoint, byte-descending ranges, ranges with
+   * unprotected structural or control endpoints, unknown class names,
+   * collating symbols and other equivalence class spellings are unsupported.
+   * Patterns with locale-dependent sets can prove non-match only if
+   * replacing each such set with one unconstrained character cannot match
+   * in either executor character mode; locale membership, collation and
+   * globasciiranges are not assumed.
    * Control members (including DEL) must be quoted or escaped.
    * Source-byte admission is unchanged.
    * Word delimiters and syntax characters must be protected as required by
@@ -564,8 +565,8 @@ typedef struct {
    * negation; later unprotected closing brackets terminate the set. Opening
    * brackets, ':', '.' and '=' inside sets are literal members, except that
    * an unprotected inner '[' followed by an unprotected ':', '.' or '='
-   * introduces a nested construct; only complete supported character
-   * classes with unprotected decoded spelling are admitted.
+   * introduces a nested construct; only complete supported character and
+   * equivalence classes with unprotected decoded spelling are admitted.
    * Question marks outside sets and sets themselves consume one executor
    * character; truth is unknown when byte and UTF-8 matching disagree or a
    * decoded span is malformed UTF-8 on those character-sensitive paths.
