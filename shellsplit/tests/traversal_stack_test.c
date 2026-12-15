@@ -655,6 +655,70 @@ static void test_descriptor_inventory_work_stop(void) {
   shellsplit_test_alloc_reset();
 }
 
+/* Tighten work at every possible byte of the continued opener, not just at
+ * the outer operation entry. An executable child must never receive a bogus
+ * source interval. The paired adapter must still publish nothing on refusal. */
+static void test_continued_substitution_work_stops(void) {
+  static const char *const cases[] = {
+      "echo $\\\n(echo hi)",     "echo $((1+ $\\\n(echo hi)))",
+      "echo $(\\\n(1+2))",       "cat <\\\n(echo hi)",
+      "echo \"$\\\n(echo hi)\"", "cat <<EOF\n$\\\n(echo hi)\nEOF\n",
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    size_t length = strlen(cases[i]);
+    char *source = malloc(length); /* Deliberately no terminating NUL. */
+    if (!source) {
+      atomic("continued substitution fixture allocation", false);
+      return;
+    }
+    memcpy(source, cases[i], length);
+    shell_source_stack_mark_t mark = shell_source_stack_mark();
+    shell_source_record_mark_t records = shell_source_record_mark();
+    /* Derive the endpoint from this renderer so changes in work accounting
+     * cannot turn a refusal fixture into a successful request. */
+    shell_netstring_buffer_t expected_raw = {0}, expected_typed = {0};
+    size_t expected_count = 0;
+    shell_source_work_begin(length);
+    size_t initial = shell_source_limits_save().work_remaining;
+    shell_process_status_t result = shell_build_anomaly_netseqs_buffer(
+        source, length, NULL, &expected_raw, &expected_typed, &expected_count);
+    size_t work = initial - shell_source_limits_save().work_remaining;
+    shell_source_work_end();
+    if (i == 1) {
+      /* A command substitution in arithmetic reaches the unsupported
+       * expression boundary once enough work is available. */
+      atomic("arithmetic substitution baseline",
+             result == SHELL_PROCESS_EPARSE && work && !expected_count &&
+                 !expected_raw.data && !expected_typed.data);
+    } else {
+      atomic("continued substitution baseline",
+             result == SHELL_PROCESS_OK && work && expected_count);
+    }
+    shell_netstring_buffer_free(&expected_raw);
+    shell_netstring_buffer_free(&expected_typed);
+    for (size_t budget = 0; budget < work; ++budget) {
+      shell_netstring_buffer_t raw = {0}, typed = {0};
+      size_t count = 0;
+      shellsplit_test_alloc_reset();
+      shell_source_work_begin(length);
+      shell_source_work_limit(budget);
+      shell_process_status_t status = shell_build_anomaly_netseqs_buffer(
+          source, length, NULL, &raw, &typed, &count);
+      atomic("continued substitution work refusal is atomic",
+             shell_source_work_exhausted() &&
+                 status == SHELL_PROCESS_EOUTPUT_LIMIT && !raw.data &&
+                 !typed.data && !count &&
+                 !shellsplit_test_alloc_after_resource_failure());
+      shell_source_work_end();
+      shell_netstring_buffer_free(&raw);
+      shell_netstring_buffer_free(&typed);
+      check("continued substitution", cases[i], 0, mark, records);
+    }
+    free(source);
+  }
+  shellsplit_test_alloc_reset();
+}
+
 static void test_group_io_allocation_budget(void) {
   enum { REDIRECTS = 64 };
   char source[sizeof("{ :; }") + REDIRECTS * 3] = "{ :; }";
@@ -1265,6 +1329,7 @@ int main(void) {
   test_tokenizer_work_stops_before_successor_allocation();
   test_graph_work_stop_precedence();
   test_descriptor_inventory_work_stop();
+  test_continued_substitution_work_stops();
   test_group_io_allocation_budget();
   if (failures) {
     fprintf(stderr, "%u traversal stack checks failed\n", failures);

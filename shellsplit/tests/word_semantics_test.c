@@ -60,6 +60,55 @@ static bool semantics_capture_decoded_byte(unsigned char byte, size_t offset,
     }                                                                          \
   } while (0)
 
+/* A scan that already framed an executable event does not guarantee that a
+ * subsequent physical-opener replay has enough work left. In particular its
+ * end-of-span stop sentinel is not an opening parenthesis. */
+static void semantics_test_checked_executable_body_spans(void) {
+  static const struct {
+    const char *text;
+    shell_source_substitution_kind_t kind;
+    size_t body, length;
+  } cases[] = {
+      {"$\\\n(echo hi)", SHELL_SOURCE_SUBST_COMMAND, 4, 7},
+      {"<\\\n(echo hi)", SHELL_SOURCE_SUBST_PROCESS_INPUT, 4, 7},
+      {">\\\n(echo hi)", SHELL_SOURCE_SUBST_PROCESS_OUTPUT, 4, 7},
+      {"`echo hi`", SHELL_SOURCE_SUBST_BACKTICK, 1, 7},
+      {"$()", SHELL_SOURCE_SUBST_COMMAND, 2, 0},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const char *text = cases[i].text;
+    size_t length = strlen(text), body, body_length;
+    shell_source_operation_begin(text, length);
+    CHECK(shell_source_executable_body_span(
+        text, length, 0, length, cases[i].kind, &body, &body_length));
+    CHECK(body == cases[i].body && body_length == cases[i].length);
+    CHECK(!shell_source_executable_body_span(
+        text, length, length, length, cases[i].kind, &body, &body_length));
+    CHECK(!body && !body_length);
+    CHECK(!shell_source_executable_body_span(
+        text, length, 0, length + 1, cases[i].kind, &body, &body_length));
+    CHECK(!body && !body_length);
+    shell_source_operation_end();
+  }
+  /* Frame the real event, then refuse just its two-byte continuation replay. */
+  const char source[] = "$\\\n(echo hi)";
+  const size_t length = sizeof(source) - 1;
+  for (size_t budget = 0; budget < 2; ++budget) {
+    shell_source_operation_begin(source, length);
+    shell_source_substitution_scan_t scan = {0};
+    size_t start, after, body = SIZE_MAX, body_length = SIZE_MAX;
+    shell_source_substitution_kind_t kind;
+    CHECK(shell_source_next_executable_substitution(source, length, &scan,
+                                                    &start, &after, &kind) ==
+          SHELL_SOURCE_SCAN_FOUND);
+    shell_source_work_limit(budget);
+    CHECK(!shell_source_executable_body_span(source, length, start, after, kind,
+                                             &body, &body_length));
+    CHECK(shell_source_work_exhausted() && !body && !body_length);
+    shell_source_operation_end();
+  }
+}
+
 static void semantics_test_source_scratch_array_reservations(void) {
   static const struct {
     size_t count, element_size, alignment;
@@ -6836,6 +6885,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_assignment_expansion_projections();
   semantics_test_transform_nested_display();
   semantics_test_source_scratch_array_reservations();
+  semantics_test_checked_executable_body_spans();
   semantics_test_owned_conditional_workspace();
   semantics_test_owned_conditional_subscripts();
   semantics_test_array_boundary_exact_key();

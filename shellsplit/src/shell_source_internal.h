@@ -7108,6 +7108,33 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
   }
 }
 
+/* A completed executable event owns its closing delimiter. Replaying a
+ * physical opener can still exhaust work (notably across backslash-LF).
+ * Check its sentinel before forming a pointer or subtracting a body length.
+ * Only a successful result establishes a borrowed, possibly empty span. */
+static inline SHELL_NONNULL(1, 6, 7) bool shell_source_executable_body_span(
+    const char *input, size_t length, size_t start, size_t after,
+    shell_source_substitution_kind_t kind, size_t *body_start,
+    size_t *body_length) {
+  *body_start = *body_length = 0;
+  if (shell_source_resource_error() != SHELL_OK || start >= after ||
+      after > length || after - start < 2)
+    return false;
+  size_t open = start;
+  if (kind != SHELL_SOURCE_SUBST_BACKTICK) {
+    if (kind != SHELL_SOURCE_SUBST_COMMAND &&
+        kind != SHELL_SOURCE_SUBST_PROCESS_INPUT &&
+        kind != SHELL_SOURCE_SUBST_PROCESS_OUTPUT)
+      return false;
+    open = shell_source_logical_following(input, after, start);
+  }
+  if (shell_source_resource_error() != SHELL_OK || open >= after - 1)
+    return false;
+  *body_start = open + 1;
+  *body_length = after - *body_start - 1;
+  return true;
+}
+
 /* Classification of a lexically validated word, not a syntax boundary. The
  * first executable span suffices; callers needing rejection of untrusted raw
  * syntax consume the iterator through DONE instead. */

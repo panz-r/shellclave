@@ -53,11 +53,11 @@ bool shell_tokenizer_arithmetic_has_array_semantics(const char *input,
   while (shell_source_next_executable_substitution(input, length, &scan, &start,
                                                    &after, &kind) ==
          SHELL_SOURCE_SCAN_FOUND) {
-    size_t content_start = start + 1;
-    if (kind != SHELL_SOURCE_SUBST_BACKTICK)
-      content_start = shell_source_logical_following(input, length, start) + 1;
-    if (unsupported_semantics_scan(input + content_start,
-                                   after - content_start - 1,
+    size_t content_start, content_length;
+    if (!shell_source_executable_body_span(input, length, start, after, kind,
+                                           &content_start, &content_length))
+      return true;
+    if (unsupported_semantics_scan(input + content_start, content_length,
                                    kind != SHELL_SOURCE_SUBST_BACKTICK))
       return true;
   }
@@ -1028,8 +1028,13 @@ semantic_expansion_step(semantic_expansion_task_t *expansion,
     size_t content_start = start + 1;
     if (kind == SHELL_SOURCE_EXPANSION_ARITHMETIC) {
       size_t open = 0;
-      (void)shell_source_dollar_arithmetic_open(
-          expansion->input, expansion->length, start, &open);
+      if (!shell_source_dollar_arithmetic_open(
+              expansion->input, expansion->length, start, &open) ||
+          shell_source_resource_error() != SHELL_OK ||
+          after > expansion->length || after < 3 || open >= after - 2) {
+        expansion->task.unsupported = true;
+        return SEMANTIC_TASK_DONE;
+      }
       content_start = open + 1;
       /* The outer arithmetic scope owns nested math. The literal grammar
        * parses nested expansions once on its own forward cursor. */
@@ -1043,15 +1048,18 @@ semantic_expansion_step(semantic_expansion_task_t *expansion,
       }
       continue;
     }
-    if (kind != SHELL_SOURCE_SUBST_BACKTICK)
-      content_start = shell_source_logical_following(expansion->input,
-                                                     expansion->length, start) +
-                      1;
+    size_t content_length;
+    if (!shell_source_executable_body_span(expansion->input, expansion->length,
+                                           start, after, kind, &content_start,
+                                           &content_length)) {
+      expansion->task.unsupported = true;
+      return SEMANTIC_TASK_DONE;
+    }
     expansion->task.child_unsupported = false;
-    if (!semantic_push_command(
-            current, &expansion->task, expansion->input + content_start,
-            after - content_start - 1, kind != SHELL_SOURCE_SUBST_BACKTICK,
-            expansion->task.depth + 1)) {
+    if (!semantic_push_command(current, &expansion->task,
+                               expansion->input + content_start, content_length,
+                               kind != SHELL_SOURCE_SUBST_BACKTICK,
+                               expansion->task.depth + 1)) {
       /* The nesting limit reports through child_unsupported and a failed
        * frame allocation proves nothing. Neither leaves the child supported. */
       expansion->task.unsupported = true;

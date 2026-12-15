@@ -820,22 +820,6 @@ static SHELL_NONNULL(1, 2) bool anomaly_append_stage(
   return true;
 }
 
-/* The expansion iterator supplies a complete delimited substitution in this
- * validated span. Extract its borrowed body; no source correspondence or
- * delimiter validation is repeated here. Backticks have a one-byte opener;
- * other kinds may contain physical continuations before the opening `(`. */
-static SHELL_NONNULL(1, 6, 7) void anomaly_substitution_content(
-    const char *source, size_t source_length, size_t start, size_t after,
-    shell_source_substitution_kind_t kind, const char **content,
-    size_t *content_length) {
-  size_t body_start =
-      kind == SHELL_SOURCE_SUBST_BACKTICK
-          ? start + 1
-          : shell_source_logical_following(source, source_length, start) + 1;
-  *content = source + body_start;
-  *content_length = after - body_start - 1;
-}
-
 /* The containing construct supplies root expansion rules. Executable children
  * schedule fresh command-body tasks on the shared traversal stack. */
 static SHELL_NONNULL(1, 5) bool anomaly_collect_expansions(
@@ -852,11 +836,14 @@ static SHELL_NONNULL(1, 5) bool anomaly_collect_expansions(
   while ((scan_status = shell_source_next_executable_substitution(
               source, source_length, &scan, &start, &after, &kind)) ==
          SHELL_SOURCE_SCAN_FOUND) {
-    const char *content = NULL;
-    size_t content_length = 0;
-    anomaly_substitution_content(source, source_length, start, after, kind,
-                                 &content, &content_length);
-    if (!anomaly_schedule_source(content, content_length, collect))
+    size_t body_start, content_length;
+    if (!shell_source_executable_body_span(source, source_length, start, after,
+                                           kind, &body_start,
+                                           &content_length)) {
+      collect->status = process_complete_status(SHELL_PROCESS_EPARSE);
+      return false;
+    }
+    if (!anomaly_schedule_source(source + body_start, content_length, collect))
       return false;
   }
   collect->status = process_complete_status(
