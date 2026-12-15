@@ -18465,6 +18465,16 @@ static SHELL_NONNULL(1) shell_dep_error_t
   return error;
 }
 
+/* Discard a partial public graph without losing the reason for truncation. */
+static SHELL_NONNULL(1) shell_dep_error_t
+    dep_discard_truncated_graph(shell_dep_graph_t *out) {
+  uint32_t work = out->status & SHELL_DEP_STATUS_WORK_LIMIT;
+  shell_dep_error_t status = dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
+  if (status == SHELL_DEP_ETRUNC)
+    out->status |= work;
+  return status;
+}
+
 /* Normalize resource stops at construction phase boundaries and before
  * exposing graph data, using the same precedence as word resolution. */
 static SHELL_NONNULL(1) shell_dep_error_t
@@ -36323,7 +36333,7 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
   status = dep_finish_public_graph(out, status, &streams, limits);
   if (loop && status != SHELL_DEP_OK) {
     if (status == SHELL_DEP_ETRUNC && (out->node_count || out->sair_source))
-      status = dep_stop_graph_construction(out, status);
+      status = dep_discard_truncated_graph(out);
     if (ir)
       *ir = (shell_analysis_ir_t){0};
   }
@@ -36406,12 +36416,8 @@ static SHELL_NONNULL(1, 7, 8) shell_dep_error_t dep_entry_or_source(
     status = shell_dep_graph_parse(cmd, cmd_len, initial_cwd, limits, out);
     if (status == SHELL_DEP_OK)
       *analysis = SHELL_DEP_ENTRY_SOURCE_ONLY;
-    else if (status == SHELL_DEP_ETRUNC) {
-      uint32_t work = out->status & SHELL_DEP_STATUS_WORK_LIMIT;
-      status = dep_stop_graph_construction(out, status);
-      if (status == SHELL_DEP_ETRUNC)
-        out->status |= work;
-    }
+    else if (status == SHELL_DEP_ETRUNC)
+      status = dep_discard_truncated_graph(out);
   }
   shell_source_operation_end();
   return status;
