@@ -10871,6 +10871,54 @@ static bool redirect_group_boundary_long_prefix(void) {
   return true;
 }
 
+/* A diagnostic negation-only stage is retained after a complete empty
+ * case, just as it is after a nonempty case or with a list terminator. */
+static bool empty_case_final_negation(void) {
+  static const struct {
+    const char *source;
+    unsigned negations;
+    bool terminator;
+    size_t records;
+  } fixtures[] = {
+      {"case x in esac; !", 1, false, 1},
+      {"case x in esac; ! !", 2, false, 1},
+      {"case x in esac; ! # comment", 1, false, 1},
+      {"case x in esac; ! \\\n", 1, false, 1},
+      {"case x in esac; !;", 1, true, 1},
+      {"case x in esac; !\n", 1, true, 1},
+      {"case x in x) a;; esac; !", 1, false, 2},
+      {"case x in x) a;; esac; ! !", 2, false, 2},
+  };
+  for (size_t i = 0; i < sizeof(fixtures) / sizeof(*fixtures); ++i) {
+    const char *source = fixtures[i].source;
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, strlen(source), &commands, &count);
+    bool ok = status == SHELL_TOKENIZE_OK && count == fixtures[i].records;
+    if (ok) {
+      const shell_command_t *last = &commands[count - 1];
+      ok = last->pipeline_negation_count == fixtures[i].negations &&
+           last->pipeline_negated == ((fixtures[i].negations & 1u) != 0) &&
+           last->token_count == fixtures[i].negations + fixtures[i].terminator;
+      for (size_t j = 0; ok && j < fixtures[i].negations; ++j)
+        ok = last->tokens[j].type == SHELL_TOKEN_PIPE_NEGATE &&
+             last->tokens[j].length == 1 && last->tokens[j].start[0] == '!';
+      if (ok && fixtures[i].terminator)
+        ok = last->tokens[last->token_count - 1].type == SHELL_TOKEN_SEMICOLON;
+    }
+    shell_commands_free(commands, count);
+    if (!ok)
+      fprintf(stderr, "missing diagnostic negation: %s\n", source);
+    CHECK(ok);
+  }
+  static const char *const rejected[] = {
+      "!", "a; !", "if !", "case x in esac; ! |", "case x in esac; ! &&"};
+  CHECK(diagnostic_status_cases(rejected, sizeof(rejected) / sizeof(*rejected),
+                                SHELL_TOKENIZE_EPARSE));
+  return true;
+}
+
 /* A word need not be complete for its nested executable sources to be
  * inspectable. Cover both open and already closed children. */
 static bool draft_for_unfinished_word_retains_children(void) {
@@ -17745,6 +17793,7 @@ int main(void) {
        draft_compound_herestring_range_capacity},
       {"draft for case punctuation", draft_for_case_punctuation},
       {"empty case lexical rejection", empty_case_lexical_rejection},
+      {"empty case final negation", empty_case_final_negation},
       {"redirect group boundary long prefix",
        redirect_group_boundary_long_prefix},
       {"draft for process word prefix", draft_for_process_word_prefix},

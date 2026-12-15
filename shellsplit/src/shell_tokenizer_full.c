@@ -7505,8 +7505,14 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
     return resource;
   if (cases.failed || cases.depth)
     return SHELL_TOKENIZE_EPARSE;
+  /* Diagnostic control validation can admit a modifier-only pipeline at
+   * EOF. Reserve its record when the fill pass is already eligible to run;
+   * otherwise an earlier empty case can make the census return before the
+   * fill pass retains the negation tokens. Do not extend the zero-record
+   * exception to a different unfinished construct (for example `if !`). */
   if (!loop_header_pending && expect_command &&
-      pipeline_prefix.time_mode != SHELL_PIPE_TIME_NONE)
+      (pipeline_prefix.time_mode != SHELL_PIPE_TIME_NONE ||
+       ((count != 0 || cases.saw_case) && pipeline_prefix.negation_count != 0)))
     count++;
 
   /* Validation keeps an unfinished group for diagnostics. Only a source of
