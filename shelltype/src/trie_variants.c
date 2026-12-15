@@ -179,8 +179,11 @@ static SHELL_NONNULL(1, 2, 3, 6) void collect_variants_at(
           continue;
         const char *capture;
         size_t length;
-        if (variant_capture_span(child, token, &capture, &length))
-          *observed_types |= UINT64_C(1) << st_token_classify(capture, length);
+        if (variant_capture_span(child, token, &capture, &length)) {
+          st_token_type_t type = st_token_classify(capture, length);
+          if (type != ST_TYPE_LITERAL)
+            *observed_types |= UINT64_C(1) << type;
+        }
       } else {
         *observed_types |=
             child->observed_types & ~(UINT64_C(1) << ST_TYPE_ANY);
