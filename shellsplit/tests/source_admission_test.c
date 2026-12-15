@@ -5888,6 +5888,54 @@ static void source_array_preparation_cutoffs(void) {
   free(source);
 }
 
+/* Resume the declaration cursor after a real document, with a large trivia
+ * run before the next operator. Exhaustion is not a received line ending. */
+static void source_resumed_declaration_cutoffs(void) {
+  const char prefix[] = "cat <<A ";
+  const char suffix[] = "<<B\n";
+  const size_t gap = 65536,
+               length = sizeof(prefix) - 1 + gap + sizeof(suffix) - 1;
+  char *source = malloc(length);
+  CHECK(source);
+  memcpy(source, prefix, sizeof(prefix) - 1);
+  memset(source + sizeof(prefix) - 1, ' ', gap);
+  memcpy(source + sizeof(prefix) - 1 + gap, suffix, sizeof(suffix) - 1);
+  static const size_t budgets[] = {0, 1, 63, 64, 65, SIZE_MAX};
+  for (size_t i = 0; i < sizeof(budgets) / sizeof(*budgets); ++i) {
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+    shell_source_declaration_cursor_t state = {0};
+    shell_source_declaration_newline(&state);
+    shell_source_pending_heredoc_t pending;
+    size_t cursor = 0, op = SIZE_MAX;
+    CHECK(shell_source_next_heredoc_declaration(source, length, &cursor,
+                                                &pending, &op, &state, false) ==
+          SHELL_SOURCE_DECL_FOUND);
+    CHECK(op == 4 && pending.word_length == 1 && pending.word[0] == 'A');
+    shell_source_work_limit(budgets[i]);
+    shellsplit_test_source_scan_reset();
+    shell_source_declaration_status_t status =
+        shell_source_next_heredoc_declaration(source, length, &cursor, &pending,
+                                              &op, &state, true);
+    if (budgets[i] != SIZE_MAX) {
+      CHECK(status == SHELL_SOURCE_DECL_MALFORMED);
+      CHECK(shell_source_resource_error() == SHELL_ETRUNC);
+      CHECK(shellsplit_test_source_scan_work() <= budgets[i] + 1);
+      CHECK(op == 4);
+    } else {
+      CHECK(status == SHELL_SOURCE_DECL_FOUND);
+      CHECK(op == sizeof(prefix) - 1 + gap && pending.word_length == 1 &&
+            pending.word[0] == 'B');
+      CHECK(shell_source_next_heredoc_declaration(
+                source, length, &cursor, &pending, &op, &state, true) ==
+            SHELL_SOURCE_DECL_LINE_END);
+      CHECK(cursor == length - 1 && shell_source_resource_error() == SHELL_OK);
+    }
+    shell_source_operation_end();
+  }
+  free(source);
+}
+
 /* Shared low-level probes must obey a remaining work limit even when their
  * callers have already admitted the full, potentially much larger source.
  * Measure each probe directly so an early refusal in some other tokenizer
@@ -13487,6 +13535,7 @@ static int run_source(int argc, char **argv) {
   source_tokenizer_work_cutoffs();
   source_fast_range_trim_cutoffs();
   source_array_preparation_cutoffs();
+  source_resumed_declaration_cutoffs();
   source_bulk_lexical_probe_cutoffs();
   source_tokenizer_bulk_probe_cutoffs();
   source_late_lexical_probe_cutoffs();

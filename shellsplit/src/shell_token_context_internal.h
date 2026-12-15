@@ -63,21 +63,12 @@ static inline bool heredoc_token_operator_position(const shell_token_t *token,
   if (!token || !token->start || !operator_position ||
       token->type != SHELL_TOKEN_HEREDOC)
     return false;
-  for (size_t i = 0; i < token->length; i++) {
-    SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted())
-      return false;
-    size_t after = 0;
-    if (token->start[i] == '<' &&
-        shell_source_match_logical_punctuation(token->start, token->length, i,
-                                               "<<", &after) &&
-        !shell_source_match_logical_punctuation(token->start, token->length, i,
-                                                "<<<", NULL)) {
-      *operator_position = token->position + i;
-      return true;
-    }
-  }
-  return false;
+  shell_lex_redirect_t redirect;
+  if (!shell_source_redirect_at(token->start, 0, token->length, &redirect) ||
+      redirect.type != SHELL_TOKEN_HEREDOC)
+    return false;
+  *operator_position = token->position + redirect.operator_start;
+  return true;
 }
 
 static inline semantic_pipeline_prefix_t
