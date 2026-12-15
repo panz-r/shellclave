@@ -700,10 +700,14 @@ void shell_source_limits_restore(shell_source_limits_t limits) {
  * unwinding. Counting and filling are two linear storage-preparation passes,
  * not syntax validation. Ordinary bracket data is deliberately allowed to
  * overreserve. */
-static void source_array_index_prepare(void) {
+static bool source_array_index_prepare(void) {
   shell_source_array_index_t *index = &source_operation.arrays;
+  /* A previous depth refusal does not prevent a later shallower lookup.
+   * Work and scratch failure do prevent preparation or publication. */
+  if (shell_source_work_exhausted() || source_operation.scratch_exhausted)
+    return false;
   if (index->prepared)
-    return;
+    return true;
   const char *source = (const char *)source_operation.workspace_begin;
   size_t length =
       source_operation.workspace_end - source_operation.workspace_begin;
@@ -711,21 +715,16 @@ static void source_array_index_prepare(void) {
    * unmeasured: a requested opening bracket proves the count is nonzero. */
   size_t count = index->count;
   if (!count) {
-    SHELL_SOURCE_WORD_SCAN(length);
-    if (shell_source_work_exhausted())
-      return;
-    for (size_t i = 0; i < length; ++i)
+    for (size_t i = 0; i < length; ++i) {
+      SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted())
+        return false;
       count += source[i] == '[';
+    }
   }
-  /* Charge the fill before reserving persistent storage. A failed work
-   * probe must leave both the arena and the index unchanged for replay. */
-  SHELL_SOURCE_WORD_SCAN(length);
-  if (shell_source_work_exhausted())
-    return;
-  index->count = count;
+  size_t capacity = source_operation.workspace_size;
   shell_source_array_boundary_t *entries = source_inline_arrays();
   if (count > SHELL_SOURCE_INLINE_ARRAYS || source_operation.workspace) {
-    size_t capacity = source_operation.workspace_size;
     size_t alignment = _Alignof(shell_source_array_boundary_t);
     if (!source_operation.workspace || count > SIZE_MAX / sizeof(*entries))
       goto exhausted;
@@ -736,31 +735,37 @@ static void source_array_index_prepare(void) {
     uintptr_t at = (base + capacity - bytes) & ~(uintptr_t)(alignment - 1);
     if (at < base || at - base < source_operation.scratch_used)
       goto exhausted;
-    source_operation.workspace_size = at - base;
-    index->entries = entries = (shell_source_array_boundary_t *)at;
+    capacity = at - base;
+    entries = (shell_source_array_boundary_t *)at;
   }
   size_t entry = 0;
   for (size_t i = 0; i < length; ++i) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     if (source[i] == '[')
       entries[entry++] =
           (shell_source_array_boundary_t){.key = (uintptr_t)(source + i)};
   }
   /* Deferred syntax validation can restore limits from before a failed
-   * reservation. Publish preparation only when every entry has backing. */
+   * reservation or scan. Commit the tail reservation and the index only
+   * after every entry is initialized. A retry can reuse the same arena. */
+  source_operation.workspace_size = capacity;
+  index->count = count;
+  if (entries != source_inline_arrays())
+    index->entries = entries;
   index->prepared = true;
-  return;
+  return true;
 exhausted:
   source_operation.scratch_exhausted = true;
+  return false;
 }
 
 shell_source_array_boundary_t *
 shell_source_array_boundary(const char *opening) {
-  if (shell_source_allocation_failed() || shell_source_work_exhausted())
+  if (shell_source_allocation_failed() || !source_array_index_prepare())
     return NULL;
-  source_array_index_prepare();
   shell_source_array_index_t *index = &source_operation.arrays;
-  if (!index->prepared || source_operation.scratch_exhausted)
-    return NULL;
   shell_source_array_boundary_t *entries =
       index->entries ? index->entries : source_inline_arrays();
   uintptr_t key = (uintptr_t)opening;
