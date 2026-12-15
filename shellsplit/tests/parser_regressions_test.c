@@ -12891,6 +12891,16 @@ static bool round7_conditional_bracket_pattern(void) {
   CHECK(round7_unmodeled_rhs("[[ x == [[.a.]-[.b.]-z] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
+  CHECK(check_case_lexical_features("echo $([[ x == [[=space=]] ]])",
+                                    SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS |
+                                        SHELL_FEAT_SUBSHELL,
+                                    SHELL_FEAT_EXTGLOB, 1, 0));
+  CHECK(round7_unmodeled_rhs("[[ x == [[=unknown=]] ]]",
+                             SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+                             SHELL_FEAT_EXTGLOB));
+  CHECK(round7_unmodeled_rhs("[[ x == [[=space=]-z] ]]",
+                             SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+                             SHELL_FEAT_EXTGLOB));
   CHECK(round7_unmodeled_rhs("[[ x == [[.z.]-a] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));

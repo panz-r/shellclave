@@ -543,14 +543,14 @@ typedef struct {
    * range hyphen. Control and structural endpoints (including '[', ']', '-'
    * and '\') and shell word delimiters must be protected. Ranges may occur
    * alongside literal members, unprotected named character classes and
-   * unprotected single ASCII alphanumeric equivalence classes, in optionally
-   * negated sets. Collating symbols admit unprotected single ASCII
-   * alphanumeric characters and the fixed Bash portable character names and
-   * aliases mapping to non-NUL ASCII (e.g. space, tab, hyphen-minus, DEL).
+   * equivalence classes, in optionally negated sets. Collating symbols and
+   * equivalence classes admit unprotected single ASCII alphanumeric
+   * characters and the fixed Bash portable character names and aliases
+   * mapping to non-NUL ASCII (e.g. space, tab, hyphen-minus, DEL).
    * A supported collating symbol is a literal character member or a range
    * endpoint. Endpoint ordering uses the projected ASCII bytes only for
-   * admission, not membership. Named equivalence classes and NUL symbols
-   * remain unsupported.
+   * admission, not membership. Equivalence classes retain locale-dependent
+   * membership and cannot be range endpoints. NUL symbols are unsupported.
    * Supported class names
    * are alnum, alpha, ascii, blank, cntrl, digit, graph, lower, print, punct,
    * space, upper, word and xdigit.

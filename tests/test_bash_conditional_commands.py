@@ -1737,18 +1737,11 @@ class ConditionalCommands(unittest.TestCase):
         self.assertEqual(self.probe_result(r"[[ $'\xff' == [[.a.]] ]]"), 0)
         self.assertEqual(self.probe_result("[[ '[[.a.]]' == '[[.a.]]' ]]"), 2)
 
-    def test_named_ascii_collating_symbols(self):
-        available = subprocess.run(['locale', '-a'], capture_output=True,
-                                   text=True, check=True, timeout=10).stdout.splitlines()
-        utf8 = [name for name in available
-                if 'utf8' in name.lower().replace('-', '')]
-        self.assertTrue(utf8, 'install a UTF-8 locale for Bash conformance')
-        selected = next((name for name in utf8
-                         if not name.lower().startswith('c.')), utf8[0])
-        # Portable ASCII names and aliases are fixed character identities,
-        # not LC_COLLATE membership. Enumerate by expected byte and exercise
-        # both positive and negative membership for every admitted spelling.
-        names = (
+    @staticmethod
+    def named_ascii_symbols():
+        # Portable character names and aliases; share the same independent
+        # expected-byte fixture for both Bash 5.3 symbol namespaces.
+        return (
             (0x01, 'SOH'),
             (0x02, 'STX'),
             (0x03, 'ETX'),
@@ -1825,6 +1818,17 @@ class ConditionalCommands(unittest.TestCase):
             (0x7e, 'tilde'),
             (0x7f, 'DEL'),
         )
+
+    def test_named_ascii_collating_symbols(self):
+        available = subprocess.run(['locale', '-a'], capture_output=True,
+                                   text=True, check=True, timeout=10).stdout.splitlines()
+        utf8 = [name for name in available
+                if 'utf8' in name.lower().replace('-', '')]
+        self.assertTrue(utf8, 'install a UTF-8 locale for Bash conformance')
+        selected = next((name for name in utf8
+                         if not name.lower().startswith('c.')), utf8[0])
+        # Exact membership for standalone collating symbols.
+        names = self.named_ascii_symbols()
         for byte, aliases in names:
             for name in aliases.split():
                 subject = r"$'\x%02x'" % byte
@@ -1875,7 +1879,7 @@ class ConditionalCommands(unittest.TestCase):
             self.assertEqual(self.probe_result(source), truth)
         for right in ('[[.unknown.]]', '[[.NUL.]]', '[[.SPACE.]]',
                       "[[.sp'ace'.]]", r'[[.space\.]]', '[[.space.]',
-                      '[[.space.]-[.tab.]]', '[a-[.space.]]', '[[=space=]]',
+                      '[[.space.]-[.tab.]]', '[a-[.space.]]', '[[=unknown=]]',
                       '"$prefix"[[.space.]]', '[' + '[.space.]' * 7 + 'x]'):
             source = f'[[ a == {right} ]]'
             with self.subTest(source=source):
@@ -1884,6 +1888,90 @@ class ConditionalCommands(unittest.TestCase):
         self.assertEqual(self.probe_result('[[ a == [[.space.]] ', '--status'), 1)
         self.assertEqual(self.probe_result('[[ a == [[.space.]] && x y ]]', '--status'), 2)
         self.assertEqual(self.probe_result("[[ '[[.space.]]' == '[[.space.]]' ]]"), 2)
+
+    def test_named_ascii_equivalence_classes(self):
+        available = subprocess.run(['locale', '-a'], capture_output=True,
+                                   text=True, check=True, timeout=10).stdout.splitlines()
+        utf8 = [name for name in available
+                if 'utf8' in name.lower().replace('-', '')]
+        self.assertTrue(utf8, 'install a UTF-8 locale for Bash conformance')
+        selected = next((name for name in utf8
+                         if not name.lower().startswith('c.')), utf8[0])
+        # Unlike Bash 5.2, the pinned Bash 5.3 looks up named equivalence
+        # symbols through its collating-symbol table. Membership is still
+        # locale-dependent. Qualify the entire admitted name namespace;
+        # width proofs must not depend on the result of that lookup.
+        for byte, aliases in self.named_ascii_symbols():
+            for name in aliases.split():
+                subject = r"$'\x%02x'" % byte
+                double = r"$'\x%02x\x%02x'" % (byte, byte)
+                for left, right, bound, c_status in (
+                        (subject, f'[[={name}=]]', 0, 0),
+                        (subject, f'[![={name}=]]', 0, 1),
+                        (double, f'[[={name}=]]', 1, 1),
+                        ("''", f'[![={name}=]]', 1, 1)):
+                    source = f'[[ {left} == {right} ]]'
+                    with self.subTest(source=source):
+                        self.assertEqual(self.probe_result(source, '--status'), 0)
+                        self.assertEqual(self.probe_result(source), bound)
+                        result = self.bash_result(source, locale='C')
+                        self.assertEqual(result.returncode, c_status)
+                        self.assertFalse(result.stderr)
+                        result = self.bash_result(source, locale=selected)
+                        self.assertIn(result.returncode, (0, 1))
+                        self.assertFalse(result.stderr)
+                        if bound:
+                            self.assertEqual(result.returncode, 1)
+        # Check set alternatives, decoded framing, mixed exact and unknown
+        # sets, and the fixed Bash 5.3 boundary after a failed equivalence.
+        cases = (
+            ("' '", "[[=sp''ace=]]", 0, True),
+            ("' '", '[[=sp\\\nace=]]', 0, True),
+            ("'-'", '[[=space=][=hyphen-minus=]]', 0, True),
+            ('xx', '[[=space=][=tab=]]', 1, False),
+            ('a', '[[:alpha:][=space=][.tab.]0-9]', 0, True),
+            ('xx', '[[:alpha:][=space=][.tab.]0-9]', 1, False),
+            ('9', '[![=space=]][!x]*', 1, False),
+            ('9b', '[![=space=]][!x]*', 0, True),
+            ("' a'", '[[=space=]][[.a.]]', 0, True),
+            ("' b'", '[[=space=]][[.a.]]', 1, False),
+            ('é', '[[=space=]]?', 0, False),
+            ('é', '[[=space=]]??', 1, False),
+            ("'" + 'a' * 400 + " z'", '*[[=space=]]z', 0, True),
+            ('a' * 400 + 'x', '*[[=space=]]z', 1, False),
+        )
+        for left, right, bound, matches in cases:
+            for operator in ('=', '==', '!='):
+                for negate in ('', '! '):
+                    source = f'[[ {negate}{left} {operator} {right} ]]'
+                    reverse = (operator == '!=') != bool(negate)
+                    expected = 3 - bound if bound and reverse else bound
+                    with self.subTest(source=source):
+                        self.assertEqual(self.probe_result(source, '--status'), 0)
+                        self.assertEqual(self.probe_result(source), expected)
+                        result = self.bash_result(source, locale='C')
+                        self.assertEqual(result.returncode, 0 if matches != reverse else 1)
+                        self.assertFalse(result.stderr)
+                        result = self.bash_result(source, locale=selected)
+                        self.assertIn(result.returncode, (0, 1))
+                        self.assertFalse(result.stderr)
+                        if expected:
+                            self.assertEqual(result.returncode == 0, expected == 2)
+        for right in ('[[=unknown=]]', '[[=NUL=]]', '[[=SPACE=]]',
+                      "[[=sp'ace'=]]", r'[[=space\=]]', '[[=space=]',
+                      '[[=space.]]', '[[=space=]-z]', '[a-[=space=]]',
+                      '"$prefix"[[=space=]]', '[[:alpha:][=unknown=]]'):
+            source = f'[[ a == {right} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(source, '--status'), 4)
+        self.assertEqual(self.probe_result('[[ a == [[=space=]] ', '--status'), 1)
+        self.assertEqual(self.probe_result('[[ a == [[=space=]] && x y ]]', '--status'), 2)
+        rhs = '[[=space=]]'
+        self.assertEqual(self.probe_result('[[ a == ' + 'a' * (65 - len(rhs)) + rhs + ' ]]'), 1)
+        self.assertEqual(self.probe_result('[[ a == ' + 'a' * (66 - len(rhs)) + rhs + ' ]]',
+                                           '--status'), 4)
+        self.assertEqual(self.probe_result(r"[[ $'\xff' == [[=space=]] ]]"), 0)
 
     def test_collating_symbol_range_endpoints(self):
         available = subprocess.run(['locale', '-a'], capture_output=True,
