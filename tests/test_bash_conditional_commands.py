@@ -1724,7 +1724,7 @@ class ConditionalCommands(unittest.TestCase):
                     self.assertFalse(result.stderr)
                     if truth:
                         self.assertEqual(result.returncode, 1)
-        for right in ('[[.ab.]]', '[[.space.]]', '[[..]]', '[[.é.]]',
+        for right in ('[[.ab.]]', '[[.unknown.]]', '[[..]]', '[[.é.]]',
                       "[[.'a'.]]", r'[[.a\.]]', '[[.a.]', '[[.a.]x',
                       '[[.a.]-z]', '[a-[.b.]]', '"$prefix"[[.a.]]',
                       '[' + '[.a.]' * 12 + 'bcde]'):
@@ -1736,6 +1736,154 @@ class ConditionalCommands(unittest.TestCase):
         self.assertEqual(self.probe_result('[[ a == [[.a.]] && x y ]]', '--status'), 2)
         self.assertEqual(self.probe_result(r"[[ $'\xff' == [[.a.]] ]]"), 0)
         self.assertEqual(self.probe_result("[[ '[[.a.]]' == '[[.a.]]' ]]"), 2)
+
+    def test_named_ascii_collating_symbols(self):
+        available = subprocess.run(['locale', '-a'], capture_output=True,
+                                   text=True, check=True, timeout=10).stdout.splitlines()
+        utf8 = [name for name in available
+                if 'utf8' in name.lower().replace('-', '')]
+        self.assertTrue(utf8, 'install a UTF-8 locale for Bash conformance')
+        selected = next((name for name in utf8
+                         if not name.lower().startswith('c.')), utf8[0])
+        # Portable ASCII names and aliases are fixed character identities,
+        # not LC_COLLATE membership. Enumerate by expected byte and exercise
+        # both positive and negative membership for every admitted spelling.
+        names = (
+            (0x01, 'SOH'),
+            (0x02, 'STX'),
+            (0x03, 'ETX'),
+            (0x04, 'EOT'),
+            (0x05, 'ENQ'),
+            (0x06, 'ACK'),
+            (0x07, 'alert'),
+            (0x08, 'BS backspace'),
+            (0x09, 'HT tab'),
+            (0x0a, 'LF newline'),
+            (0x0b, 'VT vertical-tab'),
+            (0x0c, 'FF form-feed'),
+            (0x0d, 'CR carriage-return'),
+            (0x0e, 'SO'),
+            (0x0f, 'SI'),
+            (0x10, 'DLE'),
+            (0x11, 'DC1'),
+            (0x12, 'DC2'),
+            (0x13, 'DC3'),
+            (0x14, 'DC4'),
+            (0x15, 'NAK'),
+            (0x16, 'SYN'),
+            (0x17, 'ETB'),
+            (0x18, 'CAN'),
+            (0x19, 'EM'),
+            (0x1a, 'SUB'),
+            (0x1b, 'ESC'),
+            (0x1c, 'FS IS4'),
+            (0x1d, 'GS IS3'),
+            (0x1e, 'IS2 RS'),
+            (0x1f, 'IS1 US'),
+            (0x20, 'space'),
+            (0x21, 'exclamation-mark'),
+            (0x22, 'quotation-mark'),
+            (0x23, 'number-sign'),
+            (0x24, 'dollar-sign'),
+            (0x25, 'percent-sign'),
+            (0x26, 'ampersand'),
+            (0x27, 'apostrophe'),
+            (0x28, 'left-parenthesis'),
+            (0x29, 'right-parenthesis'),
+            (0x2a, 'asterisk'),
+            (0x2b, 'plus-sign'),
+            (0x2c, 'comma'),
+            (0x2d, 'dash hyphen hyphen-minus minus'),
+            (0x2e, 'full-stop period'),
+            (0x2f, 'slash solidus'),
+            (0x30, 'zero'),
+            (0x31, 'one'),
+            (0x32, 'two'),
+            (0x33, 'three'),
+            (0x34, 'four'),
+            (0x35, 'five'),
+            (0x36, 'six'),
+            (0x37, 'seven'),
+            (0x38, 'eight'),
+            (0x39, 'nine'),
+            (0x3a, 'colon'),
+            (0x3b, 'semicolon'),
+            (0x3c, 'less-than-sign'),
+            (0x3d, 'equals-sign'),
+            (0x3e, 'greater-than-sign'),
+            (0x3f, 'question-mark'),
+            (0x40, 'commercial-at'),
+            (0x5b, 'left-square-bracket'),
+            (0x5c, 'backslash reverse-solidus'),
+            (0x5d, 'right-square-bracket'),
+            (0x5e, 'circumflex circumflex-accent'),
+            (0x5f, 'underscore'),
+            (0x60, 'grave-accent'),
+            (0x7b, 'left-brace left-curly-bracket'),
+            (0x7c, 'vertical-line'),
+            (0x7d, 'right-brace right-curly-bracket'),
+            (0x7e, 'tilde'),
+            (0x7f, 'DEL'),
+        )
+        for byte, aliases in names:
+            for name in aliases.split():
+                subject = r"$'\x%02x'" % byte
+                for left, right, matches in (
+                        (subject, f'[[.{name}.]]', True),
+                        ('A', f'[[.{name}.]]', False),
+                        (subject, f'[![.{name}.]]', False)):
+                    source = f'[[ {left} == {right} ]]'
+                    with self.subTest(source=source):
+                        self.assertEqual(self.probe_result(source, '--status'), 0)
+                        self.assertEqual(self.probe_result(source), 2 if matches else 1)
+                        for locale in ('C', selected):
+                            result = self.bash_result(source, locale=locale)
+                            self.assertEqual(result.returncode, 0 if matches else 1)
+                            self.assertFalse(result.stderr)
+        cases = (
+            ("' /'", '[[.space.]][[.slash.]]', True, True),
+            ("' s'", '[[.space.]][[.slash.]]', False, False),
+            ("'['", '[[.left-square-bracket.]]', True, True),
+            ("']'", '[[.right-square-bracket.]]', True, True),
+            ("'-'", '[[.hyphen-minus.][.tab.]]', True, True),
+            ('x', '[[.asterisk.]]', False, False),
+            ("' '", "[[.sp''ace.]]", True, True),
+            ("' '", '[[.sp\\\nace.]]', True, True),
+            ('é', '[![.space.]]', False, True),
+            ("'é '", '?[[.space.]]', False, True),
+            ("'é '", '*[[.space.]]', True, True),
+            ("'" + 'a' * 400 + " '", '*[[.space.]]', True, True),
+            ('a' * 400, '*[[.space.]]', False, False),
+            ("' '", '[' + '[.space.]' * 7 + ']', True, True),
+        )
+        for left, right, byte, character in cases:
+            for operator in ('==', '!='):
+                for negate in ('', '! '):
+                    source = f'[[ {negate}{left} {operator} {right} ]]'
+                    with self.subTest(source=source):
+                        self.assertEqual(self.probe_result(source, '--status'), 0)
+                        reverse = (operator == '!=') != bool(negate)
+                        expected = (2 if byte != reverse else 1) if byte == character else 0
+                        self.assertEqual(self.probe_result(source), expected)
+                        for locale, matches in (('C', byte), (selected, character)):
+                            result = self.bash_result(source, locale=locale)
+                            self.assertEqual(result.returncode, 0 if matches != reverse else 1)
+                            self.assertFalse(result.stderr)
+        for left, truth in (('x', 0), ('xx', 1)):
+            source = f'[[ {left} == [[:alpha:][.space.]] ]]'
+            self.assertEqual(self.probe_result(source, '--status'), 0)
+            self.assertEqual(self.probe_result(source), truth)
+        for right in ('[[.unknown.]]', '[[.NUL.]]', '[[.SPACE.]]',
+                      "[[.sp'ace'.]]", r'[[.space\.]]', '[[.space.]',
+                      '[[.space.]-z]', '[a-[.space.]]', '[[=space=]]',
+                      '"$prefix"[[.space.]]', '[' + '[.space.]' * 7 + 'x]'):
+            source = f'[[ a == {right} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(source, '--status'), 4)
+        self.assertEqual(self.probe_result('[[ a == [[.space.]] ', '--status'), 1)
+        self.assertEqual(self.probe_result('[[ a == [[.space.]] && x y ]]', '--status'), 2)
+        self.assertEqual(self.probe_result("[[ '[[.space.]]' == '[[.space.]]' ]]"), 2)
 
     def test_equivalence_class_following_bracket_boundary(self):
         # Bash 5.3 fixed the failed equivalence-class path to stop at the
