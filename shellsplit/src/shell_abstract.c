@@ -64,7 +64,7 @@ typedef struct {
 } shell_abstract_variable_info_t;
 
 static bool abstract_special_parameter(char c) {
-  return strchr("?#$-!@*", c) != NULL;
+  return shell_ascii_in("?#$-!@*", c);
 }
 
 /* These metadata recognizers reject non-variable or malformed spellings.

@@ -762,11 +762,13 @@ static SHELL_NONNULL(1, 2) void literal_walk_word(literal_walk_t *walk,
      * fragment). */
     if (frame->closing == '}' && !frame->quote) {
       if (frame->parameter == PARAMETER_PART && frame->parameter_byte &&
-          strchr("#%/^,", c))
+          shell_ascii_in("#%/^,", c))
         frame->parameter = PATTERN_PART;
-      else if (frame->parameter == PARAMETER_PART && strchr("#%^,~:-=?+/", c))
+      else if (frame->parameter == PARAMETER_PART &&
+               shell_ascii_in("#%^,~:-=?+/", c))
         frame->parameter = OPERATOR_PART;
-      else if (frame->parameter == OPERATOR_PART && !strchr("#%^,~:-=?+/", c))
+      else if (frame->parameter == OPERATOR_PART &&
+               !shell_ascii_in("#%^,~:-=?+/", c))
         frame->parameter = WORD_PART;
       frame->parameter_byte = true;
     }
@@ -856,7 +858,7 @@ static SHELL_NONNULL(1, 2) void literal_walk_word(literal_walk_t *walk,
       continue;
     }
     size_t extglob_open;
-    if (!frame->closing && !frame->quote && strchr("@?+!*", c) &&
+    if (!frame->closing && !frame->quote && shell_ascii_in("@?+!*", c) &&
         shell_source_logical_next_is(parser->input, parser->length, position,
                                      '(', &extglob_open)) {
       /* Enter first: on refusal the unfinished span closes the word once. */
@@ -899,7 +901,8 @@ static SHELL_NONNULL(1, 2) void literal_walk_word(literal_walk_t *walk,
                !shell_source_subscript_member(position, frame->subscript_open,
                                               frame->subscript_after,
                                               (unsigned char)c) &&
-               (shell_source_space((unsigned char)c) || strchr(";&|<>()", c))) {
+               (shell_source_space((unsigned char)c) ||
+                shell_ascii_in(";&|<>()", c))) {
       if (shell_source_pending_process_opener(parser->input, parser->length,
                                               position)) {
         parser->position = parser->length;
@@ -1440,7 +1443,8 @@ static SHELL_NONNULL(1,
         frame->resume = STAGE_SCANNING;
       } else {
         size_t start = parser->position;
-        if (start == parser->length || strchr(";&|()", parser->input[start]) ||
+        if (start == parser->length ||
+            shell_ascii_in(";&|()", parser->input[start]) ||
             parser->input[start] == '\n')
           break;
         bool possible_array_fd = false;

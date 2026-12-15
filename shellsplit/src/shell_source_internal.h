@@ -4952,11 +4952,11 @@ typedef enum {
 static SHELL_NONNULL(1) inline shell_source_parameter_operand_t
     shell_source_parameter_operand(const char *input, size_t length,
                                    size_t position) {
-  if (strchr("#%/^,", input[position]))
+  if (shell_ascii_in("#%/^,", input[position]))
     return SHELL_SOURCE_PARAMETER_PATTERN;
   if (input[position] == ':') {
     size_t next = shell_source_logical_following(input, length, position);
-    if (next == length || !strchr("-=+?", input[next]))
+    if (next == length || !shell_ascii_in("-=+?", input[next]))
       return SHELL_SOURCE_PARAMETER_SUBSTRING;
   }
   return SHELL_SOURCE_PARAMETER_WORD;
@@ -5353,7 +5353,7 @@ static inline SHELL_NONNULL(3, 4) bool shell_source_next_word_fragment(
       if (after != position)
         scan->position = after;
       else if (position + 1 < length &&
-               (!scan->quote || strchr("$`\"\\", input[position + 1])))
+               (!scan->quote || shell_ascii_in("$`\"\\", input[position + 1])))
         scan->position += 2;
       else
         scan->position++;
@@ -5477,7 +5477,8 @@ static SHELL_NONNULL(1) inline bool shell_source_glob_state_step(
     CLOSE_DOT = 1u << 8,
     CLOSE_EQUAL = 1u << 9
   };
-  if (!literal && (shell_source_space(byte) || strchr("|&;<>()", byte))) {
+  if (!literal &&
+      (shell_source_space(byte) || shell_ascii_in("|&;<>()", byte))) {
     *state = 0;
     return false;
   }
@@ -5576,7 +5577,7 @@ static SHELL_NONNULL(1, 3, 4, 5) inline bool shell_source_glob_fragment_step(
     }
     if (position + 1 == length)
       return false;
-    if (*quote == '"' && !strchr("$`\"\\", input[position + 1])) {
+    if (*quote == '"' && !shell_ascii_in("$`\"\\", input[position + 1])) {
       shell_source_glob_scan_step(brackets, byte, true);
       after = position + 1;
     } else {
@@ -5694,7 +5695,7 @@ static SHELL_NONNULL(1) inline shell_source_glob_probe_t
     }
     if (shell_source_resource_error() != SHELL_OK)
       return (shell_source_glob_probe_t){length, false};
-    if (shell_source_space(byte) || strchr("|&;<>()", byte))
+    if (shell_source_space(byte) || shell_ascii_in("|&;<>()", byte))
       break;
     bool complete = shell_source_glob_scan_step(&brackets, byte, false);
     if (shell_source_resource_error() != SHELL_OK)
@@ -8159,7 +8160,7 @@ static SHELL_NONNULL(1) inline unsigned shell_source_word_glob_kinds_impl(
       return shell_source_resource_error() == SHELL_OK ? kinds : 0;
     if (position != previous)
       continue;
-    if (!quote && strchr("*?+@!", byte)) {
+    if (!quote && shell_ascii_in("*?+@!", byte)) {
       size_t group = 0;
       if (shell_source_logical_next_is(input, length, position, '(', NULL)) {
         kinds |= SHELL_SOURCE_GLOB_EXTENDED;
@@ -8317,10 +8318,10 @@ static SHELL_NONNULL(
   if (operand >= end)
     return false;
   if (!colon && input[cursor] == '/') {
-    if (strchr("/#%", input[operand]))
+    if (shell_ascii_in("/#%", input[operand]))
       operand = shell_source_logical_following(input, end, operand);
     operand += shell_source_replacement_start(input + operand, end - operand);
-  } else if (!strchr("-=+", input[cursor])) {
+  } else if (!shell_ascii_in("-=+", input[cursor])) {
     return false;
   }
   if (operand >= end)
@@ -8557,7 +8558,7 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
     } else if (c == '$' && shell_source_skip_variable_expansion(
                                input, length, position, &after)) {
       dynamic = true;
-    } else if (!quote && strchr("?*+@!", c) &&
+    } else if (!quote && shell_ascii_in("?*+@!", c) &&
                shell_source_logical_next_is(input, length, position, '(',
                                             &substitution_open)) {
       dynamic = true;

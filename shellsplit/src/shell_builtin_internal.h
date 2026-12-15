@@ -396,7 +396,7 @@ static inline SHELL_NONNULL(2) bool shell_builtin_printf_format_byte(
       return true;
     }
     format->initial = false;
-    if (strchr("#-+ 0'", byte))
+    if (shell_ascii_in("#-+ 0'", byte))
       return true;
     format->phase = SHELL_PRINTF_WIDTH;
     if (byte == '*') {
@@ -426,7 +426,7 @@ static inline SHELL_NONNULL(2) bool shell_builtin_printf_format_byte(
       return true;
     }
   }
-  if (strchr("hlLjzt", byte))
+  if (shell_ascii_in("hlLjzt", byte))
     return true;
   if (byte == '(') {
     format->phase = SHELL_PRINTF_DATE;
@@ -434,7 +434,7 @@ static inline SHELL_NONNULL(2) bool shell_builtin_printf_format_byte(
     format->date_percent = false;
     return true;
   }
-  if (!strchr("diouxXfFeEgGaAcsCSbqQn", byte)) {
+  if (!shell_ascii_in("diouxXfFeEgGaAcsCSbqQn", byte)) {
     /* Invalid/incomplete conversions stop printf after any earlier writes;
      * the successfully parsed prefix is not reused with remaining operands. */
     format->repeat = false;
@@ -956,7 +956,7 @@ static inline SHELL_NONNULL(1) bool shell_builtin_word_guarantees_argument_body(
     if (shell_source_work_exhausted())
       return false;
     unsigned char byte = (unsigned char)word[position];
-    if (!quote && brace_end && strchr("{},", byte)) {
+    if (!quote && brace_end && shell_ascii_in("{},", byte)) {
       if (byte == '{' &&
           shell_source_logical_next_is(word, length, position, '}', NULL))
         return true; /* An empty, non-expanding inner brace is literal. */

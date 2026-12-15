@@ -613,7 +613,7 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_execution_map_build(
          * metadata validation. */
         for (;;) {
           gap = shell_source_skip_list_trivia(source, map->start[i], gap);
-          if (gap == map->start[i] || !strchr(";|&(){}", source[gap]))
+          if (gap == map->start[i] || !shell_ascii_in(";|&(){}", source[gap]))
             break;
           gap++;
         }
