@@ -538,15 +538,16 @@ typedef struct {
    * executor collation, with false proved only for equal valid text before
    * negation. PATTERN_MATCH and PATTERN_NOT_MATCH use static RHS patterns
    * with active stars and question marks, or explicit printable ASCII bracket
-   * sets in an ASCII RHS of at most 65 decoded bytes. A set may instead
-   * contain one unprotected ascending ASCII digit or same-case letter range,
-   * optionally negated. Mixed range/member lists and locale classes are
-   * unsupported. Range-bearing patterns can prove non-match only if replacing
+   * sets in an ASCII RHS of at most 65 decoded bytes. A set may contain
+   * unprotected ascending ASCII digit or same-case letter ranges alongside
+   * literal members, optionally negated. Chained ranges sharing an endpoint,
+   * cross-category or descending ranges and locale classes are unsupported.
+   * Range-bearing patterns can prove non-match only if replacing
    * each ranged set with one unconstrained character cannot match in either
    * executor character mode; collation and globasciiranges are not assumed.
    * Word delimiters and syntax characters must be protected as required by
-   * the word grammar; decoded backslashes are literal members. Outside the
-   * simple range form, hyphens must be protected or at a member-list edge.
+   * the word grammar; decoded backslashes are literal members. Outside a
+   * supported range, hyphens must be protected or at a member-list edge.
    * An unprotected ! or ^ as the first decoded byte after the opening
    * bracket negates a set; protected
    * leading and subsequent markers are literal members. A closing bracket
