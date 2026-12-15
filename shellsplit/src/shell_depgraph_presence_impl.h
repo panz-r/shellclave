@@ -72,6 +72,8 @@ static SHELL_NONNULL(1, 2) bool dep_presence_put(dep_route_state_t *state,
                                                  dep_fd_ref_t name,
                                                  unsigned presence,
                                                  const char *operation) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   uint32_t stamp =
       operation ? dep_presence_writer(journal, name, operation) : 0;
   if (operation && !stamp)
@@ -112,6 +114,8 @@ static SHELL_NONNULL(1, 2) bool dep_presence_put(dep_route_state_t *state,
       return false;
     ready = true;
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   result.truncated |= state->truncated;
   *state = result;
   return true;
@@ -122,11 +126,16 @@ static SHELL_NONNULL(1, 2) bool dep_presence_put(dep_route_state_t *state,
 static SHELL_NONNULL(1, 2) bool dep_presence_store_kind(
     dep_route_state_t *state, dep_route_journal_t *journal, dep_fd_ref_t name,
     unsigned presence, const char *operation) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (!journal->read_observations.presence)
     return true;
   /* Root-inventory names outlive recursive program scratch and its views. */
-  name = dep_read_observation_find(&journal->read_observations, name)->fd;
-  return dep_presence_put(state, journal, name, presence, operation);
+  const dep_read_observation_t *observed =
+      dep_read_observation_find(&journal->read_observations, name);
+  if (!observed || shell_source_resource_error() != SHELL_OK)
+    return false;
+  return dep_presence_put(state, journal, observed->fd, presence, operation);
 }
 
 static SHELL_NONNULL(1, 2, 5) bool dep_presence_store(
@@ -152,26 +161,34 @@ typedef struct dep_presence_frame {
 static SHELL_NONNULL(1, 2, 5) bool dep_presence_assume(
     dep_route_state_t *state, dep_route_journal_t *journal, dep_fd_ref_t name,
     unsigned presence, bool *possible) {
-  name = dep_read_observation_find(&journal->read_observations, name)->fd;
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  const dep_read_observation_t *observed =
+      dep_read_observation_find(&journal->read_observations, name);
+  if (!observed || shell_source_resource_error() != SHELL_OK)
+    return false;
+  name = observed->fd;
   shell_source_stack_mark_t root_mark = shell_source_stack_mark();
   dep_presence_frame_t *frames = NULL;
   dep_route_state_t current = *state;
-  bool outer = true;
   for (;;) {
-    *possible =
+    bool feasible =
         (dep_presence_root(current.root, journal, name) & presence) != 0;
-    if (!*possible) {
+    if (shell_source_resource_error() != SHELL_OK)
+      goto failed;
+    if (!feasible) {
+      *possible = false;
       shell_source_stack_rewind(root_mark);
       return true;
     }
     dep_route_state_t before = current;
     if (!dep_presence_store_kind(&current, journal, name, presence, NULL))
       goto failed;
-    if (outer)
-      *state = current;
     dep_route_set_t scope =
         dep_fd_raw_fact(&before, journal, dep_fd_numeric(SHELL_DEP_FD_NONE),
                         DEP_FD_ACCESS_PRIVATE_SCOPE);
+    if (shell_source_resource_error() != SHELL_OK)
+      goto failed;
     if (!scope.count)
       break;
     uint32_t entry = dep_route_root_snapshot(before.root, journal, name,
@@ -179,6 +196,8 @@ static SHELL_NONNULL(1, 2, 5) bool dep_presence_assume(
     uint32_t epoch =
         dep_route_root_snapshot(before.root, journal, dep_fd_numeric(0),
                                 DEP_FD_ACCESS_VARIABLE_PRESENCE);
+    if (shell_source_resource_error() != SHELL_OK)
+      goto failed;
     if (scope.routes[0].value == UINT32_MAX) {
       /* Earlier assignment RHS commits are installed at entry with their own
        * writer identity (dep_child_prior_assignments), so they are not an
@@ -205,6 +224,8 @@ static SHELL_NONNULL(1, 2, 5) bool dep_presence_assume(
     uint32_t parent_epoch =
         dep_route_root_snapshot(parent.root, journal, dep_fd_numeric(0),
                                 DEP_FD_ACCESS_VARIABLE_PRESENCE);
+    if (shell_source_resource_error() != SHELL_OK)
+      goto failed;
     if ((entry ? entry : 0) != (parent_entry ? parent_entry : 0) ||
         (epoch ? epoch : 0) != (parent_epoch ? parent_epoch : 0))
       break;
@@ -216,7 +237,6 @@ static SHELL_NONNULL(1, 2, 5) bool dep_presence_assume(
     *frame = (dep_presence_frame_t){frames, mark, current, origin, event};
     frames = frame;
     current = parent;
-    outer = false;
   }
   while (frames) {
     dep_presence_frame_t *frame = frames;
@@ -230,7 +250,10 @@ static SHELL_NONNULL(1, 2, 5) bool dep_presence_assume(
     frames = frame->next;
     shell_source_stack_rewind(mark);
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    goto failed;
   *state = current;
+  *possible = true;
   shell_source_stack_rewind(root_mark);
   return true;
 
@@ -243,6 +266,8 @@ static SHELL_NONNULL(1, 2, 4) bool dep_presence_clear(
     dep_route_state_t *state, dep_route_journal_t *journal,
     const dep_prefix_assignment_set_t *restored, const char *operation,
     uint32_t entry) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (!journal->read_observations.presence)
     return true;
   uint32_t generation =
@@ -283,6 +308,8 @@ static SHELL_NONNULL(1, 2, 4) bool dep_presence_clear(
       return false;
     ready = true;
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   result.truncated |= state->truncated;
   *state = result;
   return true;

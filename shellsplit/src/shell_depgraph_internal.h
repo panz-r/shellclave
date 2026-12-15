@@ -221,6 +221,7 @@ bool shellsplit_test_route_join_cutoff_contract(void);
 bool shellsplit_test_preparation_cutoff_contract(void);
 bool shellsplit_test_guard_domain_cutoff_contract(void);
 bool shellsplit_test_capture_transaction_contract(void);
+bool shellsplit_test_observation_transaction_contract(void);
 /* Exercise descriptor and CWD analysis with a zero- or two-binding plan.
  * Workspace is exclusively borrowed as for the other route contracts below. */
 bool shellsplit_test_for_flow_contract(void *workspace, const char *source,
