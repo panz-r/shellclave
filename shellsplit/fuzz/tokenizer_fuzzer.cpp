@@ -6481,6 +6481,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
   bool expect_command = true;
   bool prefix_allowed = true;
   size_t stage_token = 0;
+  bool retained_loop_prefix = false;
   bool document_only = true;
   bool has_heredoc = false;
   bool case_newline_pending = false;
@@ -6567,6 +6568,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
       expect_command = true;
       prefix_allowed = true;
       stage_token = iterated.size();
+      retained_loop_prefix = false;
       previous_end = token.position + token.length;
       continue;
     }
@@ -6629,7 +6631,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
     else if (keyword == SHELL_KEYWORD_FI)
       token.type = SHELL_TOKEN_GROUP_END;
     if (token.type == SHELL_TOKEN_GROUP_START) {
-      if (modifier_only)
+      if (modifier_only && !retained_loop_prefix)
         structural_prefixes.push_back(prefix);
       /* The allocating tokenizer treats only command-position openers as
        * structural. An opener appended to an ordinary word or redirect
@@ -6647,6 +6649,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
         prefix_allowed = true;
         expect_command = true;
         stage_token = iterated.size();
+        retained_loop_prefix = false;
         document_only = true;
         has_heredoc = false;
       }
@@ -6660,6 +6663,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
       expect_command = true;
       prefix_allowed = true;
       stage_token = iterated.size();
+      retained_loop_prefix = false;
       document_only = true;
       has_heredoc = false;
     } else {
@@ -6674,11 +6678,20 @@ static int test_tokenizer_state(const char *input, size_t length) {
       }
       if (tokenizer_token_starts_command(token))
         expect_command = loop_introducer;
+      if (loop_introducer) {
+        /* The retained loop keyword is not part of its condition/body
+         * pipeline prefix. Prove a subsequent compound opener from the
+         * next token, but do not allow its retained modifiers to disappear. */
+        stage_token = iterated.size();
+        prefix_allowed = true;
+        retained_loop_prefix = true;
+      }
       if (tokenizer_token_is_list_operator(token)) {
         expect_command = true;
         prefix_allowed = token.type != SHELL_TOKEN_PIPE &&
                          token.type != SHELL_TOKEN_PIPE_BOTH;
         stage_token = iterated.size();
+        retained_loop_prefix = false;
         document_only = true;
         has_heredoc = false;
       } else {
@@ -6806,6 +6819,19 @@ static int test_tokenizer_state(const char *input, size_t length) {
   return streams_match
              ? 0
              : tokenizer_invariant_failure("ordered token projection");
+}
+
+/* The loop keyword remains in the allocating record, but its condition can
+ * begin with a new modifier prefix followed by an if opener. */
+static bool tokenizer_loop_prefix_coverage_oracle() {
+  const char *const sources[] = {
+      "while time if time; then b; fi & >f; do b; done",
+      "while time if a; then b; fi; { ! a; }; do b; done",
+  };
+  for (const char *source : sources)
+    if (test_tokenizer_state(source, strlen(source)) != 0)
+      return false;
+  return true;
 }
 
 static bool tokenizer_case_coverage_oracle() {
@@ -8620,7 +8646,8 @@ static void fixed_oracle_phase(const char *name) {
 
 /* Fixed sweeps belong to startup, not one fuzz input's timeout budget. */
 static void run_fixed_oracles() {
-  if (!tokenizer_case_coverage_oracle() ||
+  if (!tokenizer_loop_prefix_coverage_oracle() ||
+      !tokenizer_case_coverage_oracle() ||
       !tokenizer_case_tail_coverage_oracle() ||
       !tokenizer_case_connector_coverage_oracle(
           "case x in x) printf x; echo y ;; esac") ||
