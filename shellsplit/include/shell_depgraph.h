@@ -1855,8 +1855,11 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * anchors, or replacement ampersands. Single-quoted matching/replacement
  * data may contain literal dollar and backslash bytes; raw backticks remain
  * excluded. Decoded bytes are data, not rescanned expansion syntax. Nested
- * operand expansions, context-dependent escape processing, unprotected
- * replacement ampersands and active tilde expansion remain unsupported.
+ * operand expansions other than proved-total constant arithmetic, context-
+ * dependent escape processing, unprotected replacement ampersands and active
+ * tilde expansion remain unsupported. Constant arithmetic projection in an
+ * operand containing a bracket introducer requires digit-only results;
+ * the ordinary grammar still excludes active ranges and locale classes.
  * Unquoted fields are checked after substitution.
  * Quoted error operators are admitted only when entry or current scalar facts
  * prove expansion totality. Bounded recursive tests admit pure scalar groups

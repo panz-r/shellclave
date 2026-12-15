@@ -22644,8 +22644,10 @@ TEST(sair_long_utf8_literal_pattern) {
   pass_count++;
 }
 
-/* Check protected UTF-8 literals in selectors and predicates. */
-TEST(sair_mixed_utf8_operands) {
+/* Protected UTF-8 literals and digit-only arithmetic inside bracket
+ * operands reuse the bounded pattern grammar. Check every role in both
+ * case-selector and predicate contexts, including exact published bytes. */
+TEST(sair_mixed_utf8_and_arithmetic_set_operands) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
   static const struct {
@@ -22662,6 +22664,18 @@ TEST(sair_mixed_utf8_operands) {
       {"${x//\"é\"[ab]/q}", "éaéb", "qq"},
       {"${x/#\"é\"[ab]/q}", "éabc", "qbc"},
       {"${x/%[ab]\"é\"/q}", "abaé", "abq"},
+      {"${x#[$((12))]}", "2tail", "tail"},
+      {"${x#[a$((2))]}", "2tail", "tail"},
+      {"${x#[!$((12))]}", "3tail", "tail"},
+      {"${x#[\"$((12))\"]}", "1tail", "tail"},
+      {"${x%[$((12))]}", "tail2", "tail"},
+      {"${x##[$((12))]*}", "1tail", ""},
+      {"${x/[$((12))]/q}", "12", "q2"},
+      {"${x//[$((12))]/q}", "121", "qqq"},
+      {"${x/#[$((12))]/q}", "12", "q2"},
+      {"${x/%[$((12))]/q}", "12", "1q"},
+      {"${x:-[$((2+3))]}", "", "[5]"},
+      {"${x/abc/[$((2+3))]}", "abc", "[5]"},
   };
   shell_dep_graph_t graph;
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
@@ -22698,7 +22712,10 @@ TEST(sair_mixed_utf8_operands) {
       ASSERT(composed);
     }
   }
-  const char *unsupported[] = {"${x#[\"é\"a]}", "${x#$'\\xc3'\"\\xa9\"*}"};
+  const char *unsupported[] = {
+      "${x#[\"é\"a]}",         "${x#$'\\xc3'\"\\xa9\"*}", "${x#[a$((-1))]}",
+      "${x#[$((1))-3]}",       "${x#[$((y+1))]}",         "${x#[$((1/0))]}",
+      "${x#[$((2))[:digit:]]}"};
   shell_dep_entry_scalar_t fact = {
       .name = "x", .name_len = 1, .value = "abc", .value_len = 3};
   for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); ++i) {
@@ -22736,6 +22753,107 @@ TEST(sair_mixed_utf8_operands) {
                &limits, &fact, 1, &graph) == SHELL_DEP_EUNMODELED);
     ASSERT(!graph.node_count && !graph.sair_operation_count);
   }
+  pass_count++;
+}
+
+/* Finite transform preimages partition PRESENT, while a total nonempty
+ * default can partition the full UNKNOWN (including absent) domain. */
+TEST(sair_extended_pattern_entry_partitions) {
+  shell_dep_limits_t limits[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS];
+  shell_dep_entry_partition_t *cases =
+      calloc(SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS, sizeof(*cases));
+  ASSERT(cases != NULL);
+  size_t workspace_bytes, source_bytes;
+  ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
+  ASSERT(shell_source_workspace_size(4096, &source_bytes));
+  workspace_bytes += 2 * source_bytes;
+  size_t alignment = shell_dep_workspace_alignment();
+  workspace_bytes = (workspace_bytes + alignment - 1) / alignment * alignment;
+  for (size_t i = 0; i < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++i) {
+    limits[i] = SHELL_DEP_LIMITS_DEFAULT;
+    limits[i].workspace = aligned_alloc(alignment, workspace_bytes);
+    limits[i].workspace_size = workspace_bytes;
+    ASSERT(limits[i].workspace != NULL);
+  }
+  shell_dep_entry_scalar_t fact = {
+      .name = "x", .name_len = 1, .kind = SHELL_DEP_SCALAR_PRESENT};
+  const char *sources[] = {
+      "if test -z \"${x#[\"a\"b]\"é\"}\"; then cat p/yes; else cat p/no; fi",
+      "if test -z \"${x#[$((12))]}\"; then cat p/yes; else cat p/no; fi"};
+  const char *values[][2] = {{"aé", "bé"}, {"1", "2"}};
+  size_t count = 0;
+  for (size_t k = 0; k < sizeof(sources) / sizeof(*sources); ++k) {
+    ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+               sources[k], strlen(sources[k]), "/tmp", limits, &fact, 1, "x", 1,
+               cases, &count) == SHELL_DEP_OK);
+    ASSERT(count == 4);
+    ASSERT(cases[0].facts[0].kind == SHELL_DEP_SCALAR_EXACT &&
+           cases[0].facts[0].value && !cases[0].facts[0].value_len);
+    for (size_t j = 0; j < 2; ++j) {
+      const shell_dep_entry_scalar_t *f = &cases[j + 1].facts[0];
+      ASSERT(f->kind == SHELL_DEP_SCALAR_EXACT);
+      ASSERT_STRN_EQ(f->value, f->value_len, values[k][j]);
+    }
+    const shell_dep_entry_scalar_t *r = &cases[3].facts[0];
+    ASSERT(r->kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES);
+    ASSERT_STRN_EQ(r->value, r->value_len, values[k][0]);
+    ASSERT(r->additional_exclusion_count == 1);
+    ASSERT_STRN_EQ(r->additional_exclusions[0].value,
+                   r->additional_exclusions[0].value_len, values[k][1]);
+    for (size_t j = 0; j < count; ++j) {
+      ASSERT(shell_dep_graph_validate(&cases[j].graph).valid);
+      ASSERT(find_file_doc(&cases[j].graph, j == 3 ? "p/no" : "p/yes") >= 0);
+      ASSERT(find_file_doc(&cases[j].graph, j == 3 ? "p/yes" : "p/no") < 0);
+    }
+    ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+               sources[k], strlen(sources[k]), "/tmp", limits, NULL, 0, "x", 1,
+               cases, &count) == SHELL_DEP_EUNMODELED);
+    ASSERT(!count);
+    for (size_t j = 0; j < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++j)
+      ASSERT(!cases[j].graph.node_count &&
+             !cases[j].graph.sair_operation_count);
+  }
+  const char fallback[] = "if test \"${x:-[$((2+3))]}\" = '[5]'; "
+                          "then cat p/yes; else cat p/no; fi";
+  ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+             fallback, sizeof(fallback) - 1, "/tmp", limits, NULL, 0, "x", 1,
+             cases, &count) == SHELL_DEP_OK);
+  ASSERT(count == 4);
+  ASSERT(cases[0].facts[0].kind == SHELL_DEP_SCALAR_EXACT &&
+         !cases[0].facts[0].value);
+  ASSERT(cases[1].facts[0].kind == SHELL_DEP_SCALAR_EXACT &&
+         cases[1].facts[0].value && !cases[1].facts[0].value_len);
+  ASSERT(cases[2].facts[0].kind == SHELL_DEP_SCALAR_EXACT);
+  ASSERT_STRN_EQ(cases[2].facts[0].value, cases[2].facts[0].value_len, "[5]");
+  ASSERT(cases[3].facts[0].kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES);
+  ASSERT_STRN_EQ(cases[3].facts[0].value, cases[3].facts[0].value_len, "[5]");
+  for (size_t j = 0; j < count; ++j) {
+    ASSERT(shell_dep_graph_validate(&cases[j].graph).valid);
+    ASSERT(find_file_doc(&cases[j].graph, j == 3 ? "p/no" : "p/yes") >= 0);
+    ASSERT(find_file_doc(&cases[j].graph, j == 3 ? "p/yes" : "p/no") < 0);
+  }
+  shell_dep_graph_t graph;
+  const char total[] = "if test -n \"${x:-[$((2+3))]}\"; then cat p/yes; "
+                       "else cat p/no; fi";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             total, sizeof(total) - 1, "/tmp", &limits[0], NULL, 0, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0);
+  ASSERT(find_file_doc(&graph, "p/no") < 0);
+  bool nonempty = false;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_VALUE_COMPOSITION)
+      nonempty |=
+          graph.sair_operations[j].value_kind == SHELL_SAIR_VALUE_NONEMPTY;
+  ASSERT(nonempty);
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             fallback, sizeof(fallback) - 1, "/tmp", &limits[0], NULL, 0,
+             &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(!graph.node_count && !graph.sair_operation_count);
+  for (size_t i = 0; i < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++i)
+    free(limits[i].workspace);
+  free(cases);
   pass_count++;
 }
 
@@ -28906,7 +29024,8 @@ int main(int argc, char **argv) {
   RUN(sair_protected_parameter_set_members);
   RUN(sair_protected_parameter_set_entry_partition);
   RUN(sair_long_utf8_literal_pattern);
-  RUN(sair_mixed_utf8_operands);
+  RUN(sair_mixed_utf8_and_arithmetic_set_operands);
+  RUN(sair_extended_pattern_entry_partitions);
   RUN(case_selector_scalar_only_work);
   RUN(case_selector_lexical_reuse);
   RUN(dynamic_iteration_snapshot_equality_work);
