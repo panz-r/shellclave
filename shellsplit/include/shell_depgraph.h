@@ -545,7 +545,10 @@ typedef struct {
    * variable-read dependency. VARIABLE_NAMEREF queries the named variable's
    * nameref attribute (not its target), using an ENV_READ observation of the
    * decoded static scalar name. Its truth remains unknown and neither outcome
-   * implies a scalar-presence fact. nocasematch must be disabled. */
+   * implies a scalar-presence fact. POSITIONAL_SET queries a static decimal
+   * parameter index: zero is present, positive indices have unknown truth.
+   * It retains the operand span without an ENV_READ or expansion obligation.
+   * nocasematch must be disabled. */
   const char *conditional_expression;
   uint32_t conditional_expression_length;
   const char *conditional_operands[2];

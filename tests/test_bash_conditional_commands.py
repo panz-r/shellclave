@@ -176,6 +176,44 @@ class ConditionalCommands(unittest.TestCase):
             self.assertTrue(self.bash_result(source, syntax=True).stderr)
             self.assertEqual(self.probe_result(source, "--status"), 2)
 
+    def test_positional_predicate(self):
+        # Argument setup is reference-only. A present empty argument is still
+        # set; the analyzer has no argument-count input and proves only zero.
+        for operand, index in (("0", 0), ("'00'", 0), ("$'0\\0tail'", 0),
+                               ("1", 1), ('"1"', 1), ("08", 8),
+                               ("'1'2", 12), ("1\\\n2", 12),
+                               ("$'\\x31\\x32'", 12)):
+            for negate in ("", "! "):
+                source = f"[[ {negate}-v {operand} ]]"
+                with self.subTest(source=source):
+                    self.assertEqual(self.probe_result(source, "--status"), 0)
+                    truth = self.probe_result(source)
+                    self.assertEqual(truth, 0 if index else 1 if negate else 2)
+                    for count in (0, 1, 8, 12):
+                        setup = "set --" + " ''" * count
+                        result = self.bash_result(setup + "; " + source)
+                        self.assertFalse(result.stderr)
+                        self.assertEqual(result.returncode == 0,
+                                         (index <= count) != bool(negate))
+        for source, expected in (("[[ -v 0 || -v ref ]]", 2),
+                                 ("[[ -v 1 || x ]]", 2),
+                                 ("[[ -v 1 && '' ]]", 1),
+                                 ("[[ ! -v 1 ]]", 0)):
+            self.assertEqual(self.probe_result(source), expected)
+            for setup in ("set --", "set -- ''"):
+                result = self.bash_result(setup + "; " + source)
+                self.assertFalse(result.stderr)
+                if expected:
+                    self.assertEqual(result.returncode == 0, expected == 2)
+        for operand in ('"$name"', '"$1"', "'1[0]'", "1x", "-1", "+1",
+                        "' 1'", "''", "@", "' * '", "1$(printf 2)"):
+            source = f"[[ -v {operand} ]]"
+            self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+            self.assertEqual(self.probe_result(source, "--status"), 4)
+        for source in ("[[ -v 1 -v 2 ]]", "[[ -v 0 && ]] "):
+            self.assertTrue(self.bash_result(source, syntax=True).stderr)
+            self.assertEqual(self.probe_result(source, "--status"), 2)
+
     def test_numeric_tilde_expansion(self):
         for word in ("~+0", "~-0", "~+0/$((1))"):
             source = f"[[ {word} -eq -1 ]]"

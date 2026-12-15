@@ -37,7 +37,17 @@ static inline SHELL_NONNULL(1) bool shell_word_scalar_name(const char *name,
       return false;
   return true;
 }
-bool shell_word_static_scalar(const char *word, size_t length) SHELL_NONNULL(1);
+/* Classify the decoded, expansion-free operand of a name query. A decimal
+ * spelling is distinct from a scalar identifier; it never names an ENV doc.
+ * Do not interpret array subscripts, arithmetic or dynamic names here. */
+typedef enum {
+  SHELL_WORD_NAME_INVALID,
+  SHELL_WORD_NAME_SCALAR,
+  SHELL_WORD_NAME_POSITIONAL,
+} shell_word_name_kind_t;
+shell_word_name_kind_t shell_word_static_name_kind(const char *word,
+                                                   size_t length)
+    SHELL_NONNULL(1);
 
 /* Semantic word-value operations are declared below; scalar-name validation
  * above stays inline. Decoding loops belong to shell_word_decode_internal.h;

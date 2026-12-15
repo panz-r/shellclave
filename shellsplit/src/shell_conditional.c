@@ -314,9 +314,13 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
     }
     if (!operand(s, n, p, 0, &r, &end))
       return r;
-    if (shell_conditional_name_query(r.predicate) &&
-        !shell_word_static_scalar(s + p, end - p))
-      r.unsupported = true;
+    if (shell_conditional_name_query(r.predicate)) {
+      shell_word_name_kind_t kind = shell_word_static_name_kind(s + p, end - p);
+      if (variable && kind == SHELL_WORD_NAME_POSITIONAL)
+        r.predicate = SHELL_CONDITIONAL_POSITIONAL_SET;
+      else if (kind != SHELL_WORD_NAME_SCALAR)
+        r.unsupported = true;
+    }
   }
   p = trivia(s, n, end, unary);
   *classified_end = p;
@@ -959,7 +963,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
     return true;
   }
   if (condition->predicate == SHELL_CONDITIONAL_TERMINAL ||
-      condition->predicate == SHELL_CONDITIONAL_OPTION_SET) {
+      condition->predicate == SHELL_CONDITIONAL_OPTION_SET ||
+      condition->predicate == SHELL_CONDITIONAL_POSITIONAL_SET) {
     size_t mark = shell_source_scratch_mark();
     const char *value = values[0].data;
     size_t length = values[0].length;
@@ -1003,6 +1008,15 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
       shell_test_number_byte(&number, (unsigned char)value[i]);
     }
     shell_source_scratch_release(mark);
+    if (condition->predicate == SHELL_CONDITIONAL_POSITIONAL_SET) {
+      /* Bash tests a decimal index against the number of arguments. Zero
+       * is always present; positive indices depend on execution state.
+       * Do not infer argument counts or narrow overflowing decimal names. */
+      if (!number.digits || number.invalid || number.magnitude != 0)
+        return false;
+      *truth = !condition->negated;
+      return true;
+    }
     if (number.digits && !number.invalid &&
         (!number.negative || number.magnitude == 0) &&
         number.magnitude <= INT_MAX)

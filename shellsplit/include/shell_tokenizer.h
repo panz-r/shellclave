@@ -122,6 +122,9 @@ typedef enum {
   /* -R queries the named variable's nameref attribute without following its
    * target. Static scalar names only; attribute state is not modeled. */
   SHELL_CONDITIONAL_VARIABLE_NAMEREF,
+  /* -v with a static nonempty decimal name. Zero denotes $0; positive
+   * indices query positional-argument presence, not scalar variables. */
+  SHELL_CONDITIONAL_POSITIONAL_SET,
 } shell_conditional_predicate_t;
 
 /**

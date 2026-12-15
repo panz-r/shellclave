@@ -84,7 +84,8 @@ shell_conditional_order(shell_conditional_predicate_t predicate) {
 }
 
 /* Both queries take a decoded static scalar name, not a value expansion.
- * Only -v participates in the scalar-presence transfer model. */
+ * Only VARIABLE_SET participates in the scalar-presence transfer model;
+ * POSITIONAL_SET is separate from the scalar name and ENV domain. */
 static inline bool
 shell_conditional_name_query(shell_conditional_predicate_t predicate) {
   return predicate == SHELL_CONDITIONAL_VARIABLE_SET ||
@@ -100,6 +101,7 @@ shell_conditional_arity(shell_conditional_predicate_t predicate) {
   case SHELL_CONDITIONAL_STRING_EMPTY:
   case SHELL_CONDITIONAL_VARIABLE_SET:
   case SHELL_CONDITIONAL_VARIABLE_NAMEREF:
+  case SHELL_CONDITIONAL_POSITIONAL_SET:
   case SHELL_CONDITIONAL_TERMINAL:
   case SHELL_CONDITIONAL_OPTION_SET:
 #define FILE_ARITY(kind, name, ordinal, spelling, alias)                       \
