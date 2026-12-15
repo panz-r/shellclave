@@ -7704,6 +7704,7 @@ static void heredocs(void) {
        "/workspace/after.txt",
        "cat /workspace/body.txt\n"},
       {"cat <<EOF\nalpha\nE\\\nOF\ncat after", "alpha\n"},
+      {"cat <<'EOF'\nalpha\nE\\\nOF\nEOF\ncat after", "alpha\nE\\\nOF\n"},
       {"cat <<EO\\\nF\n$(printf expanded)\nEOF\n", "$(printf expanded)\n"},
       {"cat <<'EOF'\nalpha\r\nEOF\n", "alpha\r\n"},
       {"cat <<E'O'\\F\nalpha\nEOF", "alpha\n"},
