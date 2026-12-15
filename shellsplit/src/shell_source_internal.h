@@ -4648,7 +4648,7 @@ typedef enum {
  * input supplies that immutable span, including at zero length. */
 static inline SHELL_NONNULL(1) bool shell_source_parameter_at_eof(
     const char *input, size_t length, size_t position) {
-  return position == length ||
+  return position >= length ||
          (input[position] == '\\' && position + 1 == length);
 }
 
@@ -4897,6 +4897,8 @@ static inline bool shell_source_parameter_word_operator(const char *input,
     return false;
   }
 
+  /* Logical continuation probes return the span end on work refusal. That
+   * sentinel is not the beginning of a parameter operand. */
   if (shell_source_work_exhausted())
     return false;
   *word_start = position;
@@ -6247,7 +6249,7 @@ static SHELL_NONNULL(1, 4) inline bool shell_source_note_parameter(
   if (indirect || length_operator)
     selector = shell_source_logical_following(input, length, selector);
   /* A refused continuation probe returns the span end, not a selector. */
-  if (shell_source_resource_error() != SHELL_OK)
+  if (shell_source_resource_error() != SHELL_OK || selector >= length)
     return false;
   if (scan->parameter_visitor && !indirect && !scan->arithmetic_depth &&
       !scan->scope.arithmetic_scope &&
