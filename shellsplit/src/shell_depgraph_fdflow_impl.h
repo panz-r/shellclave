@@ -3763,6 +3763,12 @@ static SHELL_NONNULL(1, 2) dep_undo_result_t
           !dep_fd_discard_undo(&stopped_paths, journal, key))
         return DEP_UNDO_EXHAUSTED;
       if (!can_restore && !keep) {
+        /* A single concrete save proved closed is a witnessed stopped
+         * cleanup, rather than a possible failure of a factored holder. */
+        if (!journal->save_marks && undo.count == 1 &&
+            undo.routes[0].kind == DEP_ROUTE_ALIAS &&
+            undo.routes[0].value <= SHELL_DEP_FD_MAX)
+          journal->publication_undo_stopped = true;
         *state = stopped_paths;
         return DEP_UNDO_STOPPED;
       }

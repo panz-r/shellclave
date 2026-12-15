@@ -5216,6 +5216,8 @@ struct dep_route_journal {
   dep_diagnostics_t *diagnostics;
   uint32_t diagnostic_owner;
   bool diagnostic_cleanup;
+  /* A publication path proved its sole concrete undo save closed. */
+  bool publication_undo_stopped;
   /* Distinguishes this reset from every earlier one over the arena. */
   uint32_t epoch;
   /* Parse depth of the graph whose resources this pass creates. */
@@ -15880,6 +15882,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
          original_edge_count * sizeof(original_edges[0]));
   bool dynamic_route_edges[SHELL_DEP_MAX_EDGES] = {false};
   bool setup_only_edges[SHELL_DEP_MAX_EDGES] = {false};
+  bool undo_stopped[SHELL_DEP_MAX_NODES] = {false};
   bool reached_named_opens[SHELL_DEP_MAX_EDGES] = {false};
   uint32_t fd_transition_count = 0;
   uint32_t pipe_count = 0;
@@ -16191,10 +16194,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     if (!dep_retain_owner_io(workspace, context, graph, &local_route_state,
                              owner))
       return SHELL_DEP_ETRUNC;
+    workspace->journal.publication_undo_stopped = false;
     if (!dep_route_state_publish(&owner_time_state, &workspace->journal,
                                  &local_route_state, ops, reached_op_count,
                                  descriptor_exec, NULL))
       graph->status |= SHELL_DEP_STATUS_TRUNCATED;
+    undo_stopped[owner] = workspace->journal.publication_undo_stopped;
     uint32_t report_boundary = target_time_boundary[owner];
     bool report_owns_scope =
         report_boundary != 0 &&
@@ -16464,7 +16469,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     if (spelling &&
         (uint32_t)(spelling - cmd) >= context->owner_setup_stop[owner])
       continue;
-    if (context->owner_setup_stop[owner] == UINT32_MAX &&
+    if (!undo_stopped[owner] &&
+        context->owner_setup_stop[owner] == UINT32_MAX &&
         owner_edges->effective_document[edge] && !setup_only_edges[edge] &&
         (original->type == SHELL_EDGE_READ
              ? workspace->generic_read[owner] || !external_eligible[owner]
@@ -16488,7 +16494,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
             original->flags);
       continue;
     }
-    if (read_documents[edge])
+    /* A stopped undo can leave a command-local open installed. Retain its
+     * setup witness even if the body also has a byte-flow edge. */
+    if (read_documents[edge] && !undo_stopped[owner])
       continue;
     uint8_t flags = original->type == SHELL_EDGE_APPEND
                         ? SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND

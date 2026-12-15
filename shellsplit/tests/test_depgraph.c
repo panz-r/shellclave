@@ -18283,6 +18283,55 @@ TEST(validation_rejects_unselected_auxiliary_route) {
   pass_count++;
 }
 
+/* Bash leaves the target installed when the scratch save used by an undo
+ * was closed by a move. Its opening witness must survive setup elision. */
+TEST(stopped_numeric_undo_retains_open_witness) {
+  static const struct {
+    const char *source;
+    bool input;
+    uint32_t fd;
+    shell_dep_doc_kind_t kind;
+  } cases[] = {
+      {": >a 11>&10-; cat", false, 1, SHELL_DOC_FILE},
+      {": <a 11>&10-; cat", true, 0, SHELL_DOC_FILE},
+      {": 2>a 11>&10-; cat", false, 2, SHELL_DOC_FILE},
+      {": <<<x 11>&10-; cat", true, 0, SHELL_DOC_HERESTRING},
+  };
+  for (size_t c = 0; c < sizeof(cases) / sizeof(*cases); ++c) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[c].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int opener = find_nth_cmd(&graph, 0), consumer = find_nth_cmd(&graph, 1);
+    ASSERT(opener >= 0 && consumer >= 0);
+    uint32_t document = UINT32_MAX;
+    for (uint32_t i = 0; i < graph.node_count; ++i)
+      if (graph.nodes[i].type == SHELL_NODE_DOC &&
+          graph.nodes[i].doc.kind == cases[c].kind)
+        document = i;
+    ASSERT(document != UINT32_MAX);
+    bool setup = false, flow = false;
+    for (uint32_t i = 0; i < graph.edge_count; ++i) {
+      const shell_dep_edge_t *edge = &graph.edges[i];
+      if (cases[c].input) {
+        setup |= edge->type == SHELL_EDGE_FD_OPEN && edge->from == document &&
+                 edge->to == (uint32_t)opener && edge->target_fd == cases[c].fd;
+        flow |= edge->type == SHELL_EDGE_READ && edge->from == document &&
+                edge->to == (uint32_t)consumer &&
+                edge->target_fd == cases[c].fd;
+      } else {
+        setup |= edge->type == SHELL_EDGE_FD_OPEN &&
+                 edge->from == (uint32_t)opener && edge->to == document &&
+                 edge->source_fd == cases[c].fd;
+        flow |= edge->type == SHELL_EDGE_WRITE && edge->to == document &&
+                edge->from == (uint32_t)consumer &&
+                edge->source_fd == cases[c].fd;
+      }
+    }
+    ASSERT(setup && flow);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_nonpersistent_open_escape) {
   shell_dep_graph_t graph;
   ASSERT(parse("cat >out; cat", &graph) == SHELL_DEP_OK);
@@ -28724,6 +28773,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_descriptor_exec_pipe_flow);
   RUN(validation_rejects_argvless_default_io);
   RUN(validation_rejects_unselected_auxiliary_route);
+  RUN(stopped_numeric_undo_retains_open_witness);
   RUN(validation_rejects_nonpersistent_open_escape);
   RUN(validation_rejects_conditional_capture_provenance);
   RUN(validation_rejects_inline_capture_cwd_mismatch);
