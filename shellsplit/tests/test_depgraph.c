@@ -2175,6 +2175,16 @@ TEST(bash_stdin_code_inherited_export_attribute) {
 /* The export attribute persists on the variable when a later command writes
  * its value. This differs from a temporary assignment on the Bash command. */
 TEST(bash_stdin_code_mutated_exported_startup_files) {
+  static const char *const unsupported[] = {
+      "export BASH_ENV=/dev/null; readonly BASH_ENV=/dev/stdin; bash -c :",
+      "export ENV=/dev/null; readonly ENV=/dev/stdin; bash --posix -i -c :",
+      "export PATH=/bin; readonly PATH=/usr/bin; bash -c :",
+  };
+  for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(unsupported[i], &graph) == SHELL_DEP_EPARSE);
+  }
+
   static const struct {
     const char *input;
     shell_dep_stdin_code_t expected;

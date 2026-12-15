@@ -3171,6 +3171,8 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
      * a later command, and a failed replacement has no builtin effect. */
     if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC)
       continue;
+    /* Scalar admission rejects readonly assignments before replay.
+     * The supported readonly queries do not change startup variables. */
     bool export_builtin = dep_token_static_equals(&executable, "export");
     bool declaration = dep_token_static_equals(&executable, "declare") ||
                        dep_token_static_equals(&executable, "typeset");
