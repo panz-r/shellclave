@@ -234,18 +234,29 @@ static bool dep_process_fork_close(void *context, dep_fd_ref_t fd,
 
 static SHELL_NONNULL(1, 2) bool dep_process_fork_parent(
     dep_route_state_t *parent, dep_route_journal_t *journal, uint32_t root) {
-  dep_process_fork_t fork = {parent, journal};
-  return dep_route_map_each(journal, root, dep_process_fork_close, &fork);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  dep_route_state_t prepared = *parent;
+  dep_process_fork_t fork = {&prepared, journal};
+  if (!dep_route_map_each(journal, root, dep_process_fork_close, &fork) ||
+      shell_source_resource_error() != SHELL_OK)
+    return false;
+  *parent = prepared;
+  return true;
 }
 
 static SHELL_NONNULL(1,
                      2) bool dep_process_cleanup(dep_route_state_t *state,
                                                  dep_route_journal_t *journal) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   dep_route_iterator_t iterator = dep_route_iterator(state);
   dep_route_state_t result = {0};
   uint32_t root;
   bool first = true;
   while (dep_route_next(&iterator, journal, &root)) {
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     dep_route_state_t one = dep_route_state_single(root);
     uint32_t owned = dep_process_owned_root(&one, journal);
     if (owned &&
@@ -260,6 +271,8 @@ static SHELL_NONNULL(1,
     } else if (!dep_route_state_add_root(&result, journal, one.root))
       return false;
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   dep_route_state_inherit(&result, state);
   *state = result;
   return true;
@@ -270,6 +283,8 @@ static SHELL_NONNULL(1,
 static SHELL_NONNULL(1, 2) bool dep_setup_begin(dep_route_state_t *state,
                                                 dep_route_journal_t *journal,
                                                 uint8_t modes) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (modes != DEP_UNDO_BOTH)
     return true;
   dep_route_iterator_t iterator = dep_route_iterator(state);
@@ -277,6 +292,8 @@ static SHELL_NONNULL(1, 2) bool dep_setup_begin(dep_route_state_t *state,
   uint32_t root;
   bool first = true;
   while (dep_route_next(&iterator, journal, &root)) {
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     for (uint8_t mode = DEP_UNDO_CHILD; mode <= DEP_UNDO_COMMAND; mode <<= 1) {
       dep_route_state_t one = dep_route_state_single(root);
       dep_route_set_t fact = {0};
@@ -292,6 +309,8 @@ static SHELL_NONNULL(1, 2) bool dep_setup_begin(dep_route_state_t *state,
         return false;
     }
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   dep_route_state_inherit(&result, state);
   *state = result;
   return true;
@@ -312,6 +331,11 @@ static SHELL_NONNULL(1, 2) uint8_t
  * neither a save place nor a process-substitution end. */
 static SHELL_NONNULL(1, 2) bool dep_child_install_capture(
     dep_route_state_t *state, dep_route_journal_t *journal, uint32_t fd) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  /* Read/write/binding and bookkeeping facets describe the same pipe.
+   * Publish them together; immutable arena records may remain cached. */
+  dep_route_state_t prepared = *state;
   dep_fd_access_t access = fd == 0 ? DEP_FD_ACCESS_READ : DEP_FD_ACCESS_WRITE;
   for (uint32_t facet = DEP_FD_ACCESS_READ; facet <= DEP_FD_ACCESS_BINDING;
        facet <<= 1) {
@@ -323,17 +347,21 @@ static SHELL_NONNULL(1, 2) bool dep_child_install_capture(
                      ? (dep_fd_route_t){DEP_ROUTE_CAPTURE,
                                         dep_resource_value(journal->depth, fd)}
                      : (dep_fd_route_t){DEP_ROUTE_UNAVAILABLE, UINT32_MAX});
-    if (!dep_route_state_store_access(state, journal, dep_fd_numeric(fd),
+    if (!dep_route_state_store_access(&prepared, journal, dep_fd_numeric(fd),
                                       (dep_fd_access_t)facet, routes))
       return false;
   }
-  return dep_route_state_store_access(state, journal, dep_fd_numeric(fd),
-                                      DEP_FD_ACCESS_SELECTOR,
-                                      (dep_route_set_t){.ready = true}) &&
-         dep_route_state_store_access(state, journal, dep_fd_numeric(fd),
-                                      DEP_FD_ACCESS_SCRATCH,
-                                      (dep_route_set_t){.ready = true}) &&
-         dep_process_owned_set(state, journal, dep_fd_numeric(fd), false);
+  if (!dep_route_state_store_access(&prepared, journal, dep_fd_numeric(fd),
+                                    DEP_FD_ACCESS_SELECTOR,
+                                    (dep_route_set_t){.ready = true}) ||
+      !dep_route_state_store_access(&prepared, journal, dep_fd_numeric(fd),
+                                    DEP_FD_ACCESS_SCRATCH,
+                                    (dep_route_set_t){.ready = true}) ||
+      !dep_process_owned_set(&prepared, journal, dep_fd_numeric(fd), false) ||
+      shell_source_resource_error() != SHELL_OK)
+    return false;
+  *state = prepared;
+  return true;
 }
 
 /* Names assigned before a nested expansion by the same command hold a
