@@ -1,6 +1,7 @@
 #include "shell_tokenizer.h"
 #include "shell_ascii.h"
 #include "shell_conditional_internal.h"
+#include "shell_fast_range_internal.h"
 #include "shell_keywords_internal.h"
 #include "shell_pipeline_internal.h"
 #include "shell_semantics_internal.h"
@@ -18,47 +19,6 @@
  */
 static inline bool is_separator(char c) {
   return c == '|' || c == ';' || c == '&' || c == '<' || c == '>' || c == '\n';
-}
-
-/* Trim only lexical separator whitespace from a fast-parser range. An
- * unquoted backslash makes horizontal whitespace part of the preceding word,
- * while a backslash plus a physical line ending disappears before token
- * recognition and may be removed with the surrounding separator trivia.
- * Each call walks only the discarded suffix (and at most one retained
- * backslash run), so the parser remains linear across disjoint ranges. */
-static SHELL_NONNULL(1) uint32_t
-    fast_range_trim_end(const char *cmd, uint32_t start, uint32_t end) {
-  while (end > start && shell_source_space((unsigned char)cmd[end - 1])) {
-    SHELL_SOURCE_PREFIX_SCAN(1);
-    unsigned char byte = (unsigned char)cmd[end - 1];
-    if (byte == '\n') {
-      size_t continued =
-          shell_source_skip_inline_continuations_backward(cmd, end);
-      if (continued < end) {
-        end = (uint32_t)continued;
-        continue;
-      }
-    }
-
-    uint32_t slash = end - 1;
-    while (slash > start && cmd[slash - 1] == '\\') {
-      SHELL_SOURCE_PREFIX_SCAN(1);
-      slash--;
-    }
-    if (((end - 1 - slash) & 1u) != 0)
-      break;
-    end--;
-  }
-  return end;
-}
-
-static SHELL_NONNULL(1) uint32_t
-    fast_range_trim_start(const char *cmd, uint32_t start, uint32_t end) {
-  while (start < end && shell_source_space((unsigned char)cmd[start])) {
-    SHELL_SOURCE_PREFIX_SCAN(1);
-    start++;
-  }
-  return start;
 }
 
 /* `{` and `}` are reserved words only when they form a complete word. Keep
@@ -2247,6 +2207,8 @@ static SHELL_NONNULL(1, 4) shell_error_t
 /* Emit an already trimmed, nonempty ordinary range. */
 #define EMIT_RANGE(s, e, type_val)                                             \
   do {                                                                         \
+    if (shell_source_work_exhausted())                                         \
+      return SHELL_ETRUNC;                                                     \
     if (subcmd_idx >= max_cmds)                                                \
       goto truncated;                                                          \
     INIT_RANGE((s), (e), (type_val), 0);                                       \
@@ -2259,8 +2221,8 @@ static SHELL_NONNULL(1, 4) shell_error_t
   do {                                                                         \
     uint32_t _s = (s);                                                         \
     uint32_t _e = range_end_before_comment(_s, (e), comment_start);            \
-    _s = fast_range_trim_start(cmd, _s, _e);                                   \
-    _e = fast_range_trim_end(cmd, _s, _e);                                     \
+    _s = shell_fast_range_trim_start(cmd, _s, _e);                             \
+    _e = shell_fast_range_trim_end(cmd, _s, _e);                               \
     if (_s < _e)                                                               \
       EMIT_RANGE(_s, _e, (type_val));                                          \
   } while (0)
@@ -2268,8 +2230,8 @@ static SHELL_NONNULL(1, 4) shell_error_t
 /* End the command that began at subcmd_start and stops before pos. */
 #define FLUSH_PENDING_RANGE()                                                  \
   do {                                                                         \
-    uint32_t _s = fast_range_trim_start(cmd, subcmd_start, pos);               \
-    uint32_t _e = fast_range_trim_end(cmd, _s, pos);                           \
+    uint32_t _s = shell_fast_range_trim_start(cmd, subcmd_start, pos);         \
+    uint32_t _e = shell_fast_range_trim_end(cmd, _s, pos);                     \
     if (_s < _e)                                                               \
       EMIT_RANGE(_s, _e, current_type);                                        \
   } while (0)
@@ -3355,8 +3317,8 @@ static SHELL_NONNULL(1, 4) shell_error_t
         uint32_t s = subcmd_start;
         uint32_t e =
             redirect_prefix_start >= subcmd_start ? redirect_prefix_start : pos;
-        s = fast_range_trim_start(cmd, s, e);
-        e = fast_range_trim_end(cmd, s, e);
+        s = shell_fast_range_trim_start(cmd, s, e);
+        e = shell_fast_range_trim_end(cmd, s, e);
         if (s < e) {
           /* A trailing compound here-string consumes no range itself, but
            * the preceding ordinary redirect still does. Do not silently
@@ -3462,8 +3424,8 @@ static SHELL_NONNULL(1, 4) shell_error_t
         uint32_t s = subcmd_start;
         uint32_t e =
             redirect_prefix_start >= subcmd_start ? redirect_prefix_start : pos;
-        s = fast_range_trim_start(cmd, s, e);
-        e = fast_range_trim_end(cmd, s, e);
+        s = shell_fast_range_trim_start(cmd, s, e);
+        e = shell_fast_range_trim_end(cmd, s, e);
         if (s < e) {
           EMIT_RANGE(s, e, current_type);
           current_pipe_input_mode = SHELL_PIPE_MODE_NONE;
@@ -3662,8 +3624,8 @@ static SHELL_NONNULL(1, 4) shell_error_t
         if (subcmd_start < pos) {
           uint32_t s = subcmd_start;
           uint32_t e = range_end_before_comment(s, pos, comment_start);
-          s = fast_range_trim_start(cmd, s, e);
-          e = fast_range_trim_end(cmd, s, e);
+          s = shell_fast_range_trim_start(cmd, s, e);
+          e = shell_fast_range_trim_end(cmd, s, e);
           /* POSIX linebreaks after a pending pipeline or AND/OR connector
            * continue the next stage. The full tokenizer already recognizes
            * this grammar; retain the fast parser's connector metadata rather
@@ -3829,11 +3791,11 @@ static SHELL_NONNULL(1, 4) shell_error_t
     // Trim only separator trivia; escaped whitespace remains word content.
     uint32_t start_pos = subcmd_start;
     uint32_t end_pos = range_end_before_comment(start_pos, pos, comment_start);
-    start_pos = fast_range_trim_start(cmd, start_pos, end_pos);
+    start_pos = shell_fast_range_trim_start(cmd, start_pos, end_pos);
     /* In a diagnostic unfinished quote/substitution, EOF whitespace is
      * part of the unfinished word, not list separator trivia. */
     if (!in_quotes && !unfinished_fragment)
-      end_pos = fast_range_trim_end(cmd, start_pos, end_pos);
+      end_pos = shell_fast_range_trim_end(cmd, start_pos, end_pos);
 
     if (start_pos < end_pos) {
       EMIT_RANGE(start_pos, end_pos, current_type);
