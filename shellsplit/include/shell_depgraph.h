@@ -2069,11 +2069,13 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * unchanged target can be a preimage. Global replacement of a question mark
  * or an explicit set requires a tiling by complete replacements and
  * unchanged nonmatching bytes. High bytes may remain unchanged.
- * A longest trim of ASCII literals, stars and explicit positive ASCII
- * sets may invert a nonempty output when its fixed free-end portion could
- * extend any successful removal into that output. The only possible
- * input is then the unchanged target, and only if no anchored nonempty
- * match removes part of it. Other targets need a different proof.
+ * A longest trim of ASCII literals, stars and explicit ASCII sets or
+ * question marks may invert a nonempty output when its fixed free-end
+ * portion could extend any successful removal into that output. Negated
+ * sets and question marks require an ASCII target for this proof. The
+ * only possible input is then the unchanged target, and only if no
+ * anchored nonempty match removes part of it. Other targets need a
+ * different proof.
  * For ASCII wildcard replacements, no unchanged run before the first
  * match or between global matches may contain a complete match.
  * A positive-width zero-offset slice has an exact input preimage when

@@ -24943,7 +24943,7 @@ dep_partial_trim_inverse(const dep_loop_parameter_t *p) {
     size_t count = shell_scalar_pattern_atoms(pattern, length, atoms);
     for (size_t j = 0; j < count; ++j)
       star |= atoms[j].kind == '*';
-    if (star && !dep_pattern_character_sensitive(atoms, count))
+    if (star)
       inverse.mode = p->op == '#' ? SHELL_TEST_INVERSE_LONGEST_PREFIX
                                   : SHELL_TEST_INVERSE_LONGEST_SUFFIX;
   }
