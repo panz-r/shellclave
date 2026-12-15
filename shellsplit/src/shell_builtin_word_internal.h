@@ -50,7 +50,7 @@ static inline SHELL_NONNULL(1) bool shell_builtin_parameter_is_scalar_body(
   }
   if (shell_source_resource_error() != SHELL_OK)
     return false;
-  if (strchr("#?$!-*@", first))
+  if (shell_ascii_in("#?$!-*@", first))
     return next == end && (first != '@' || length_selector);
   bool positional = shell_ascii_digit(first) != 0;
   if (!positional && !(shell_ascii_alpha(first) || first == '_'))
@@ -593,7 +593,7 @@ static inline SHELL_NONNULL(1) bool shell_scalar_operand_unprotected(
   if (kind == SHELL_SCALAR_DATA_REPLACEMENT && c == '&')
     return false;
   if (kind == SHELL_SCALAR_DATA_PATTERN && c == '(' && i &&
-      strchr("@+!?*", text[i - 1]))
+      shell_ascii_in("@+!?*", text[i - 1]))
     return false;
   return c >= 0x80 || shell_scalar_pattern_literal_byte(c) ||
          (kind == SHELL_SCALAR_DATA_REPLACEMENT && c && strchr("*?[()", c)) ||
@@ -739,8 +739,8 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern_impl(
         /* An ordinary opening bracket is a literal set member. Do not
          * admit the introducers of a POSIX class, collating element or
          * equivalence class (including malformed such constructs). */
-        bool open =
-            text[i] == '[' && i + 1 < length && !strchr(":.=", text[i + 1]);
+        bool open = text[i] == '[' && i + 1 < length &&
+                    !shell_ascii_in(":.=", text[i + 1]);
         if ((!open &&
              !shell_scalar_pattern_literal_byte((unsigned char)text[i]) &&
              !(projected &&
@@ -753,7 +753,7 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern_impl(
       }
       if (i == first || i == length)
         return false;
-    } else if (c == '(' && i && strchr("@+!?*", text[i - 1])) {
+    } else if (c == '(' && i && shell_ascii_in("@+!?*", text[i - 1])) {
       /* Do not admit an extended-glob introducer as a literal pattern. */
       return false;
     } else if (c >= 0x80) {

@@ -764,7 +764,7 @@ static SHELL_NONNULL(1) bool literal_dynamic_rhs(const char *word,
       bool protected_byte;
       if (shell_word_literal_step(word, length, &p, &quote, &byte,
                                   &protected_byte) &&
-          !protected_byte && strchr("*?[()", byte))
+          !protected_byte && shell_ascii_in("*?[()", byte))
         return false;
     }
   }

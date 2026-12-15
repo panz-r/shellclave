@@ -112,7 +112,7 @@ static SHELL_NONNULL(1, 4, 5) conditional_token_t
       shell_source_work_exhausted())
     return CONDITIONAL_TOKEN_NONE;
   if (next == n || shell_source_space((unsigned char)s[next]) ||
-      strchr(";|&()<>", s[next])) {
+      shell_ascii_in(";|&()<>", s[next])) {
     *after = p;
     return CONDITIONAL_TOKEN_COMPLETE;
   }
@@ -383,7 +383,8 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
             (shell_source_process_substitution_open(s, n, next, NULL) ||
              shell_source_pending_process_opener(s, n, next));
         if (!process_rhs && next < n &&
-            (strchr("<>&", s[next]) || (*spelling == '>' && s[next] == '|'))) {
+            (shell_ascii_in("<>&", s[next]) ||
+             (*spelling == '>' && s[next] == '|'))) {
           r.frame = SHELL_CONDITIONAL_INVALID;
           return r;
         }
@@ -482,7 +483,8 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
   }
   if (misplaced_supported_operator(s, n, p))
     r.frame = SHELL_CONDITIONAL_INVALID;
-  else if (strchr("=<>()", s[p]) || s[p] == '!' || (s[p] == '-' && p + 1 < n))
+  else if (shell_ascii_in("=<>()", s[p]) || s[p] == '!' ||
+           (s[p] == '-' && p + 1 < n))
     r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
   else
     r.frame = SHELL_CONDITIONAL_INVALID;
@@ -754,7 +756,7 @@ shell_conditional_t shell_conditional_parse_prefix(const char *s, size_t n,
     goto done;
   p = shell_source_skip_escaped_line_endings(s, n, p);
   if (p < n && !shell_source_space((unsigned char)s[p]) &&
-      !strchr(";|&()<>", s[p]))
+      !shell_ascii_in(";|&()<>", s[p]))
     goto done;
   /* A process substitution continues the word, so `[[<(cmd)` is an ordinary
    * command word and only a separated `[[ <(cmd)` opens a conditional. */
