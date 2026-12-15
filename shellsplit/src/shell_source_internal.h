@@ -7121,13 +7121,19 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
         shell_source_substitution_scan_t *scan, size_t *start, size_t *after,
         shell_source_substitution_kind_t *kind) {
   for (;;) {
+    size_t event_start = 0, event_after = 0;
+    shell_source_substitution_kind_t event_kind = SHELL_SOURCE_SUBST_COMMAND;
     shell_source_scan_status_t status = shell_source_next_word_expansion(
-        input, length, scan, start, after, kind);
+        input, length, scan, &event_start, &event_after, &event_kind);
     if (status != SHELL_SOURCE_SCAN_FOUND)
       return status;
-    if (*kind != SHELL_SOURCE_EXPANSION_ARITHMETIC &&
-        *kind != SHELL_SOURCE_EXPANSION_SUBSTRING)
+    if (event_kind != SHELL_SOURCE_EXPANSION_ARITHMETIC &&
+        event_kind != SHELL_SOURCE_EXPANSION_SUBSTRING) {
+      *start = event_start;
+      *after = event_after;
+      *kind = event_kind;
       return SHELL_SOURCE_SCAN_FOUND;
+    }
   }
 }
 
@@ -7145,10 +7151,15 @@ shell_source_word_has_executable_substitution(const char *input,
          SHELL_SOURCE_SCAN_FOUND) {
     /* The traversal retains empty process fragments for source consumers,
      * but those fragments supply no pathname and execute no nested stage. */
-    if ((kind == SHELL_SOURCE_SUBST_PROCESS_INPUT ||
-         kind == SHELL_SOURCE_SUBST_PROCESS_OUTPUT) &&
-        shell_source_empty_process_word(input + start, after - start))
-      continue;
+    if (kind == SHELL_SOURCE_SUBST_PROCESS_INPUT ||
+        kind == SHELL_SOURCE_SUBST_PROCESS_OUTPUT) {
+      bool empty =
+          shell_source_empty_process_word(input + start, after - start);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
+      if (empty)
+        continue;
+    }
     return true;
   }
   return false;
