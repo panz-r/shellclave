@@ -317,9 +317,11 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
   if (!continuation && (!arithmetic || length > SHELL_SCALAR_OPERAND_BYTES))
     return true;
   /* Never expose a tilde prefix by projecting arithmetic. In an operand
-   * containing a bracket introducer admit only digit-only results: a
-   * computed minus could introduce a range delimiter. The role-specific
-   * grammar still rejects active ranges and other unsupported sets. */
+   * containing a bracket introducer in a matching/replacement operand,
+   * admit only digit-only results: a computed minus could introduce a
+   * range delimiter. Selection operands are data, not matching patterns.
+   * The role-specific grammar still rejects active ranges and unsupported
+   * sets. */
   bool bracket = memchr(text, '[', length) != NULL;
   bool project = arithmetic && !memchr(text, '~', length);
   if (!continuation && !project)
@@ -344,7 +346,7 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
       size_t first = used;
       if (!shell_scalar_constant_arithmetic_operand(text, length, &i, storage,
                                                     &used) ||
-          (bracket && storage[first] == '-'))
+          (single_quotes && bracket && storage[first] == '-'))
         return false;
       changed = true;
       continue;
@@ -656,8 +658,15 @@ static inline SHELL_NONNULL(1, 2, 3) bool shell_scalar_selection_data(
                                  storage);
 }
 
-static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
-                                                              size_t length) {
+/* These punctuation bytes are admissible only as already protected data.
+ * Do not extend the raw source grammar: an unprotected expansion introducer
+ * or quote delimiter must never become a literal pattern atom. */
+static inline bool shell_scalar_protected_pattern_byte(unsigned char c) {
+  return c && strchr("$`\\\"'{}", c);
+}
+
+static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern_impl(
+    const char *text, size_t length, bool projected) {
   bool wildcard = false, nonascii = false;
   for (size_t i = 0; i < length; ++i) {
     unsigned char c = (unsigned char)text[i];
@@ -682,6 +691,8 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
             text[i] == '[' && i + 1 < length && !strchr(":.=", text[i + 1]);
         if ((!open &&
              !shell_scalar_pattern_literal_byte((unsigned char)text[i]) &&
+             !(projected &&
+               shell_scalar_protected_pattern_byte((unsigned char)text[i])) &&
              text[i] != '*' && text[i] != '?' && text[i] != '~') ||
             (text[i] == '-' && i != first &&
              (i + 1 == length || text[i + 1] != ']')))
@@ -696,6 +707,7 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
     } else if (c >= 0x80) {
       nonascii = true;
     } else if (!shell_scalar_pattern_literal_byte(c) &&
+               !(projected && shell_scalar_protected_pattern_byte(c)) &&
                !shell_scalar_interior_tilde(text, i)) {
       return false;
     }
@@ -704,6 +716,11 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
     return (!wildcard || length <= SHELL_SCALAR_PATTERN_BYTES) &&
            shell_scalar_valid_literal_utf8(text, length);
   return !wildcard || length <= SHELL_SCALAR_PATTERN_BYTES;
+}
+
+static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
+                                                              size_t length) {
+  return shell_scalar_trim_pattern_impl(text, length, false);
 }
 
 /* Project a bounded mixed trim pattern into the existing atom
@@ -728,6 +745,7 @@ static inline SHELL_NONNULL(1, 2) bool shell_scalar_project_trim_byte(
   }
   if (*used == SHELL_SCALAR_PATTERN_BYTES ||
       !(c >= 128 || shell_scalar_pattern_literal_byte(c) ||
+        (protected_byte && shell_scalar_protected_pattern_byte(c)) ||
         (!protected_byte && (c == '*' || c == '?' || c == '~'))))
     return false;
   storage[(*used)++] = (char)c;
@@ -767,6 +785,7 @@ static inline SHELL_NONNULL(1, 3, 4, 5, 6) bool shell_scalar_project_trim_set(
       continue;
     }
     bool protected_byte = quote != 0;
+    bool escaped = false;
     if (c == '\\' && quote != '\'') {
       if (i + 1 == n ||
           !(shell_scalar_operand_escape((unsigned char)raw[i + 1], quote,
@@ -774,7 +793,7 @@ static inline SHELL_NONNULL(1, 3, 4, 5, 6) bool shell_scalar_project_trim_set(
             (!quote && raw[i + 1] == '-')))
         return false;
       c = (unsigned char)raw[++i];
-      protected_byte = mixed = true;
+      escaped = protected_byte = mixed = true;
     } else if (quote && c == (unsigned char)quote) {
       /* Empty protection markers have context-sensitive semantics. */
       if (count == quote_start)
@@ -789,7 +808,10 @@ static inline SHELL_NONNULL(1, 3, 4, 5, 6) bool shell_scalar_project_trim_set(
     } else if (!quote && c == ']' && count) {
       break;
     }
-    if (count == SHELL_SCALAR_PATTERN_BYTES)
+    /* Raw expansion introducers inside double quotes are not protected
+     * literal bytes. Escaped/ANSI-C bytes took separate paths above. */
+    if (count == SHELL_SCALAR_PATTERN_BYTES ||
+        (!escaped && ((quote == '"' && c == '$') || (quote && c == '`'))))
       return false;
     members[count] = c;
     protected_member[count++] = protected_byte;
@@ -800,7 +822,8 @@ static inline SHELL_NONNULL(1, 3, 4, 5, 6) bool shell_scalar_project_trim_set(
   for (size_t j = 0; j < count; ++j) {
     unsigned char c = members[j];
     if (!c || c >= 128 ||
-        !(shell_scalar_pattern_literal_byte(c) || strchr("*?[~", c)) ||
+        !(shell_scalar_pattern_literal_byte(c) || strchr("*?[~", c) ||
+          (protected_member[j] && shell_scalar_protected_pattern_byte(c))) ||
         (!protected_member[j] &&
          (c == '[' || (c == '-' && j && j + 1u < count))))
       return false;
@@ -932,11 +955,12 @@ static inline SHELL_NONNULL(1, 2, 3) bool shell_scalar_mixed_trim_pattern(
                                                  SHELL_SCALAR_DATA_PATTERN))
         return false;
     }
-    if (!shell_scalar_project_trim_byte(storage, &used, c, quote != 0))
+    if ((quote == '"' && c == '$') || (quote && c == '`') ||
+        !shell_scalar_project_trim_byte(storage, &used, c, quote != 0))
       return false;
   }
   if (quote || !protected_fragment || !active ||
-      !shell_scalar_trim_pattern(storage, used))
+      !shell_scalar_trim_pattern_impl(storage, used, true))
     return false;
   *text = storage;
   *length = used;
