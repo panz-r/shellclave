@@ -20656,6 +20656,66 @@ static SHELL_NONNULL(1, 3) int dep_loop_compare_word_cache_keys(
       value->first + value->first_length - left->suffix);
 }
 
+/* A lookup must not link a record whose key or payload is still fallible.
+ * AVL links are 16-bit: a balanced tree with at most UINT16_MAX nodes
+ * has height below 32 (the minimum node count grows as Fibonacci numbers).
+ * Remember the search path so publishing needs neither another comparison
+ * nor a work charge after the caller has prepared the complete record. */
+typedef struct {
+  uint16_t path[32];
+  uint32_t directions;
+  unsigned depth;
+  uint32_t match;
+} dep_loop_word_probe_t;
+
+static SHELL_NONNULL(1, 2, 3) void dep_loop_probe_word(
+    const dep_loop_word_cache_t *cache, const dep_loop_word_lookup_t *lookup,
+    dep_loop_word_probe_t *probe) {
+  *probe = (dep_loop_word_probe_t){0};
+  uint32_t node = cache->root;
+  while (node) {
+    int order = dep_loop_compare_word_cache_keys(cache, node - 1, lookup);
+    if (shell_source_resource_error() != SHELL_OK)
+      return;
+    if (!order) {
+      probe->match = node;
+      return;
+    }
+    unsigned depth = probe->depth++;
+    probe->path[depth] = (uint16_t)node;
+    if (order < 0)
+      probe->directions |= UINT32_C(1) << depth;
+    node =
+        order > 0 ? cache->index[node - 1].left : cache->index[node - 1].right;
+  }
+}
+
+/* The cache tree has not changed since probe. A full cache still permits
+ * upgrades of existing records; a miss in a full cache remains uncached. */
+static SHELL_NONNULL(1, 2, 3, 4) void dep_loop_publish_word(
+    dep_loop_word_cache_t *cache, const dep_loop_word_probe_t *probe,
+    const dep_loop_word_key_t *key, const shell_dep_word_value_t *value) {
+  if (probe->match) {
+    cache->words[probe->match - 1].value = value;
+    return;
+  }
+  if (cache->count == DEP_LOOP_WORD_CACHE_CAPACITY)
+    return;
+  uint32_t child = ++cache->count;
+  cache->words[child - 1] = (dep_loop_cached_word_t){*key, value};
+  cache->index[child - 1] = (shell_avl_node_t){.height = 1};
+  for (unsigned depth = probe->depth; depth;) {
+    --depth;
+    uint32_t node = probe->path[depth];
+    if (probe->directions & (UINT32_C(1) << depth))
+      cache->index[node - 1].right = (uint16_t)child;
+    else
+      cache->index[node - 1].left = (uint16_t)child;
+    child = shell_avl_rebalance(cache->index, node);
+  }
+  cache->root = child;
+}
+
 enum { DEP_SCALAR_BOUNDS_CACHE_SIZE = 8 };
 enum { DEP_LOOP_WORD_MATCH_LIMIT = 64, DEP_REPLACEMENT_PROOF_CACHE_SIZE = 4 };
 typedef struct {
@@ -24105,14 +24165,14 @@ static void dep_loop_remember_argument(dep_loop_word_cache_t *cache,
                                        const uintptr_t *bindings,
                                        const uint8_t *slots,
                                        const shell_dep_word_value_t *value) {
-  if (!cache)
+  if (!cache || shell_source_resource_error() != SHELL_OK)
     return;
   for (size_t i = 0; i < count; ++i)
     if (slots[i] == UINT8_MAX)
       return;
   dep_loop_recent_argument_t *entry = dep_loop_recent_argument(cache, word);
   if (!entry)
-    return; /* Sticky exhaustion is checked before publishing the graph. */
+    return; /* The caller checks resource status before publishing a value. */
   entry->word = *word;
   entry->default_ifs = default_ifs;
   entry->count = (uint8_t)count;
@@ -24177,52 +24237,47 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     *value = entry;
     return SHELL_DEP_OK;
   }
-  dep_loop_cached_word_t *cached = NULL;
+  dep_loop_word_key_t key = {.source_word = word->start,
+                             .bindings = plan.identities,
+                             .binding_count = plan.count};
+  dep_loop_word_probe_t probe = {0};
+  const shell_dep_word_value_t *cached = NULL;
+  size_t mark = shell_source_scratch_mark();
   if (cache) {
-    dep_loop_word_lookup_t lookup = {.key = {.source_word = word->start,
-                                             .bindings = plan.identities,
-                                             .binding_count = plan.count}};
-    uint32_t candidate = cache->count + 1, match = 0;
-    cache->root = shell_avl_insert(
-        cache->index, cache->root, candidate, DEP_LOOP_WORD_CACHE_CAPACITY,
-        dep_loop_compare_word_cache_keys, cache, &lookup, &match);
-    if (shell_source_work_exhausted())
-      return SHELL_DEP_ETRUNC;
-    if (match) {
-      cached = &cache->words[match - 1];
-      if (match != candidate) {
-        if (!require_frame || cached->value->netargv) {
-          const shell_dep_word_value_t *hit = cached->value;
-          dep_loop_remember_argument(cache, word, default_ifs, plan.count,
-                                     plan.identities, plan.slots, hit);
-          status = dep_composition_status(SHELL_DEP_OK);
-          if (status != SHELL_DEP_OK)
-            return status;
-          *value = hit;
-          return SHELL_DEP_OK;
-        }
-      } else {
-        uintptr_t *stored = shell_source_scratch_take_array(
-            plan.count, sizeof(*stored), _Alignof(uintptr_t));
-        if (!stored)
-          return dep_composition_status(SHELL_DEP_EWORKSPACE);
-        memcpy(stored, plan.identities, plan.count * sizeof(*stored));
-        cached->key = lookup.key;
-        cached->key.bindings = stored;
-        cached->value = NULL;
-        cache->count++;
+    dep_loop_word_lookup_t lookup = {.key = key};
+    dep_loop_probe_word(cache, &lookup, &probe);
+    status = dep_composition_status(SHELL_DEP_OK);
+    if (status != SHELL_DEP_OK)
+      return status;
+    if (probe.match) {
+      cached = cache->words[probe.match - 1].value;
+      if (!require_frame || cached->netargv) {
+        dep_loop_remember_argument(cache, word, default_ifs, plan.count,
+                                   plan.identities, plan.slots, cached);
+        status = dep_composition_status(SHELL_DEP_OK);
+        if (status != SHELL_DEP_OK)
+          return status;
+        *value = cached;
+        return SHELL_DEP_OK;
       }
+    } else if (cache->count < DEP_LOOP_WORD_CACHE_CAPACITY) {
+      uintptr_t *stored = shell_source_scratch_take_array(
+          plan.count, sizeof(*stored), _Alignof(uintptr_t));
+      if (!stored)
+        return dep_composition_status(SHELL_DEP_EWORKSPACE);
+      memcpy(stored, plan.identities, plan.count * sizeof(*stored));
+      key.bindings = stored;
     }
   }
-  size_t mark = shell_source_scratch_mark();
   shell_dep_word_value_t *entry = shell_source_scratch_take_array(
       1, sizeof(*entry), _Alignof(shell_dep_word_value_t));
-  if (!entry)
+  if (!entry) {
+    shell_source_scratch_release(mark);
     return dep_composition_status(SHELL_DEP_EWORKSPACE);
+  }
   shell_dep_error_t error;
-  if (require_frame && cached && cached->value &&
-      cached->value->loop_frame_reserved) {
-    error = dep_for_frame_raw_word(cached->value, entry);
+  if (require_frame && cached && cached->loop_frame_reserved) {
+    error = dep_for_frame_raw_word(cached, entry);
     if (error != SHELL_DEP_OK) {
       shell_source_scratch_release(mark);
       return dep_composition_status(error);
@@ -24252,8 +24307,8 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     shell_source_scratch_release(mark);
     return status;
   }
-  if (cached)
-    cached->value = entry;
+  if (cache)
+    dep_loop_publish_word(cache, &probe, &key, entry);
   *value = entry;
   return SHELL_DEP_OK;
 }
@@ -24306,18 +24361,21 @@ bool shellsplit_test_composed_emission_contract(void) {
 /* A cache belongs to one lowering operation on immutable source. A single
  * parameter is keyed by its retained scalar span and decoded affixes;
  * a composed word is keyed by its occurrence and all participating identities.
- * The caller finishes a new entry before graph construction proceeds or aborts
- * lowering on failure. Standalone iteration preparation can pass NULL for the
- * cache. */
+ * Prepare complete keys and values before linking them into the cache.
+ * The enclosing graph lowering still aborts on failure. Standalone iteration
+ * preparation can pass NULL for the cache. */
 static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     dep_for_resolve_argument_field_mode(
         const dep_token_t *word, const dep_loop_variable_view_t *variables,
         bool default_ifs, dep_loop_word_cache_t *cache, bool require_frame,
         const shell_dep_word_value_t **value) {
+  shell_dep_error_t resource = dep_composition_status(SHELL_DEP_OK);
+  if (resource != SHELL_DEP_OK)
+    return resource;
   if (cache) {
     dep_loop_recent_argument_t *home = dep_loop_recent_argument(cache, word);
     if (!home)
-      return SHELL_DEP_ETRUNC;
+      return dep_composition_status(SHELL_DEP_ETRUNC);
     /* The same complete word spelling in the same field context has the
      * same result under identical participating immutable bindings. Keep
      * source occurrence identity in the journal, not in this payload proof. */
@@ -24353,29 +24411,21 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
                       .span_length = raw->first_length},
               .word = word->start,
               .prefix_end = 1};
-          uint32_t candidate = cache->count + 1u, match = 0;
-          cache->root = shell_avl_insert(cache->index, cache->root, candidate,
-                                         DEP_LOOP_WORD_CACHE_CAPACITY,
-                                         dep_loop_compare_word_cache_keys,
-                                         cache, &lookup, &match);
-          if (shell_source_work_exhausted())
-            return SHELL_DEP_ETRUNC;
-          dep_loop_cached_word_t *cached =
-              match ? &cache->words[match - 1] : NULL;
-          if (match && match != candidate && cached->value->netargv) {
-            entry->value = cached->value;
+          dep_loop_word_probe_t probe;
+          dep_loop_probe_word(cache, &lookup, &probe);
+          resource = dep_composition_status(SHELL_DEP_OK);
+          if (resource != SHELL_DEP_OK)
+            return resource;
+          if (probe.match && cache->words[probe.match - 1].value->netargv) {
+            entry->value = cache->words[probe.match - 1].value;
             *value = entry->value;
             return SHELL_DEP_OK;
           }
-          if (match && match == candidate) {
-            cached->key = lookup.key;
-            cached->value = NULL;
-            ++cache->count;
-          }
+          size_t mark = shell_source_scratch_mark();
           shell_dep_word_value_t *framed = shell_source_scratch_take_array(
               1, sizeof(*framed), _Alignof(shell_dep_word_value_t));
           if (!framed)
-            return SHELL_DEP_EWORKSPACE;
+            return dep_composition_status(SHELL_DEP_EWORKSPACE);
           shell_dep_error_t status;
           if (raw->loop_frame_reserved) {
             status = dep_for_frame_raw_word(raw, framed);
@@ -24388,11 +24438,13 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
               framed->loop_plain = dep_for_measure_display(framed);
             }
           }
-          if (status != SHELL_DEP_OK)
+          status = dep_composition_status(status);
+          if (status != SHELL_DEP_OK) {
+            shell_source_scratch_release(mark);
             return status;
+          }
+          dep_loop_publish_word(cache, &probe, &lookup.key, framed);
           entry->value = framed;
-          if (cached)
-            cached->value = framed;
         }
         *value = entry->value;
         return SHELL_DEP_OK;
@@ -24408,7 +24460,7 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   size_t name_length, logical_length;
   if (!shell_source_next_word_fragment(word->start, word->len, &scan,
                                        &parameter))
-    return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
+    return dep_composition_status(SHELL_DEP_EPARSE);
   if (parameter.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
       !dep_for_plain_parameter_name(word->start + parameter.start,
                                     parameter.after - parameter.start, &name,
@@ -24426,11 +24478,14 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     return dep_for_resolve_composed_argument(word, variables, default_ifs,
                                              cache, require_frame, value);
 
+  resource = dep_composition_status(SHELL_DEP_OK);
+  if (resource != SHELL_DEP_OK)
+    return resource;
   const dep_loop_variable_t *variable = dep_for_find_bound_parameter(
       variables, name, name_length, logical_length);
   const shell_dep_for_binding_t *binding = variable ? variable->value : NULL;
   if (!binding || !binding->word.first)
-    return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
+    return dep_composition_status(SHELL_DEP_EPARSE);
 
   bool quoted = parameter.quote == '"';
   size_t prefix = 0, suffix = 0, end = quoted_end;
@@ -24457,81 +24512,80 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
       (binding->word.netargv || !require_frame || !cache)) {
     if (!quoted &&
         !dep_for_binding_is_inert(variables->character_bounds, binding))
-      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
-                                           : SHELL_DEP_EPARSE;
-    *value = &binding->word;
+      return dep_composition_status(SHELL_DEP_EPARSE);
     /* The recent cache can retain a planning-only value. Publication checks
      * its framing before accepting a hit. Unquoted field admission is then
      * established once per unchanged binding and lexical word. */
     dep_loop_remember_argument(cache, word, default_ifs, 1, &identity, &slot,
-                               *value);
+                               &binding->word);
+    resource = dep_composition_status(SHELL_DEP_OK);
+    if (resource != SHELL_DEP_OK)
+      return resource;
+    *value = &binding->word;
     return SHELL_DEP_OK;
   }
-  dep_loop_cached_word_t *cached = NULL;
+  dep_loop_word_probe_t probe = {0};
+  dep_loop_word_key_t key = {.span_identity = (uintptr_t)binding->word.first,
+                             .span_length = binding->word.first_length,
+                             .prefix = prefix,
+                             .suffix = suffix};
+  const shell_dep_word_value_t *cached = NULL;
   if (cache) {
-    dep_loop_word_lookup_t lookup = {
-        .key = {.span_identity = (uintptr_t)binding->word.first,
-                .span_length = binding->word.first_length,
-                .prefix = prefix,
-                .suffix = suffix},
-        .word = word->start,
-        .prefix_end = quoted ? parameter.start : 1,
-        .suffix_start = quoted ? parameter.after : 0,
-        .suffix_end = quoted ? end - 1 : 0};
-    uint32_t candidate = cache->count + 1, match = 0;
-    cache->root = shell_avl_insert(
-        cache->index, cache->root, candidate, DEP_LOOP_WORD_CACHE_CAPACITY,
-        dep_loop_compare_word_cache_keys, cache, &lookup, &match);
-    if (shell_source_work_exhausted())
-      return SHELL_DEP_ETRUNC;
-    if (match) {
-      cached = &cache->words[match - 1];
-      if (match != candidate) {
-        if (!require_frame || cached->value->netargv) {
-          if (!quoted && !(cached->value->loop_path_known
-                               ? cached->value->loop_plain
-                               : dep_for_binding_is_inert(
-                                     variables->character_bounds, binding)))
-            return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
-                                                 : SHELL_DEP_EPARSE;
-          *value = cached->value;
-          dep_loop_remember_argument(cache, word, default_ifs, 1, &identity,
-                                     &slot, *value);
-          return SHELL_DEP_OK;
-        }
-      } else {
-        cached->key = lookup.key;
-        cached->value = NULL;
-        cache->count++;
+    dep_loop_word_lookup_t lookup = {.key = key,
+                                     .word = word->start,
+                                     .prefix_end = quoted ? parameter.start : 1,
+                                     .suffix_start =
+                                         quoted ? parameter.after : 0,
+                                     .suffix_end = quoted ? end - 1 : 0};
+    dep_loop_probe_word(cache, &lookup, &probe);
+    resource = dep_composition_status(SHELL_DEP_OK);
+    if (resource != SHELL_DEP_OK)
+      return resource;
+    if (probe.match) {
+      cached = cache->words[probe.match - 1].value;
+      if (!require_frame || cached->netargv) {
+        if (!quoted && !(cached->loop_path_known
+                             ? cached->loop_plain
+                             : dep_for_binding_is_inert(
+                                   variables->character_bounds, binding)))
+          return dep_composition_status(SHELL_DEP_EPARSE);
+        dep_loop_remember_argument(cache, word, default_ifs, 1, &identity,
+                                   &slot, cached);
+        resource = dep_composition_status(SHELL_DEP_OK);
+        if (resource != SHELL_DEP_OK)
+          return resource;
+        *value = cached;
+        return SHELL_DEP_OK;
       }
     }
   }
   if (!quoted &&
       !dep_for_binding_is_inert(variables->character_bounds, binding))
-    return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
+    return dep_composition_status(SHELL_DEP_EPARSE);
   if (binding->word.first_length > SIZE_MAX - prefix - suffix)
     return SHELL_DEP_ETRUNC;
+  size_t mark = shell_source_scratch_mark();
   shell_dep_word_value_t *entry = shell_source_scratch_take_array(
       1, sizeof(*entry), _Alignof(shell_dep_word_value_t));
   if (!entry)
-    return SHELL_DEP_EWORKSPACE;
+    return dep_composition_status(SHELL_DEP_EWORKSPACE);
   size_t payload = prefix + binding->word.first_length + suffix;
   /* A cached composition, or a derived binding with no new affixes, may
    * already own the complete payload with reserved framing space. */
-  const shell_dep_word_value_t *raw = cached && cached->value ? cached->value
-                                      : !prefix && !suffix    ? &binding->word
-                                                              : NULL;
+  const shell_dep_word_value_t *raw = cached               ? cached
+                                      : !prefix && !suffix ? &binding->word
+                                                           : NULL;
   shell_dep_error_t error;
   if (require_frame && raw && raw->loop_frame_reserved) {
     error = dep_for_frame_raw_word(raw, entry);
     if (error != SHELL_DEP_OK)
-      return error;
+      goto failed;
   } else {
     char *bytes;
     error = require_frame ? dep_for_allocate_word_record(payload, entry, &bytes)
                           : dep_for_allocate_raw_word(payload, entry, &bytes);
     if (error != SHELL_DEP_OK)
-      return error;
+      goto failed;
     if (prefix)
       (void)dep_for_decode_double_quoted_literal(word->start, 1,
                                                  parameter.start, bytes);
@@ -24543,12 +24597,19 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     if (require_frame)
       entry->loop_plain = dep_for_measure_display(entry);
   }
-  if (cached)
-    cached->value = entry;
-  *value = entry;
   dep_loop_remember_argument(cache, word, default_ifs, 1, &identity, &slot,
                              entry);
+  error = dep_composition_status(SHELL_DEP_OK);
+  if (error != SHELL_DEP_OK)
+    goto failed;
+  if (cache)
+    dep_loop_publish_word(cache, &probe, &key, entry);
+  *value = entry;
   return SHELL_DEP_OK;
+
+failed:
+  shell_source_scratch_release(mark);
+  return dep_composition_status(error);
 }
 
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
@@ -31712,6 +31773,98 @@ static SHELL_NONNULL(1) shell_dep_error_t
   script->entry_bindings = values;
   return SHELL_DEP_OK;
 }
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* Exercise both insertion keys and lazy promotion of a real entry binding.
+ * Restoring the speculative limits is only a test of the local transaction;
+ * the production graph operation still aborts on a resolver error. */
+bool shellsplit_test_loop_word_cache_cutoff_contract(void) {
+  static const struct {
+    const char *word, *expected;
+    bool frame, promote;
+  } cases[] = {{"\"$x${x}\"", "abcabc", true, false},
+               {"\"pre$x\"", "preabc", true, false},
+               {"\"$x\"", "abc", true, true},
+               {"\"$x\"", "abc", false, false}};
+  dep_loop_lowering_t *script = calloc(1, sizeof(*script));
+  dep_loop_word_cache_t *cache = calloc(1, sizeof(*cache));
+  bool ok = script && cache;
+  const shell_dep_entry_scalar_t fact = {.name = "x",
+                                         .name_len = 1,
+                                         .value = "abc",
+                                         .value_len = 3,
+                                         .kind = SHELL_DEP_SCALAR_EXACT};
+  for (size_t c = 0; ok && c < sizeof(cases) / sizeof(*cases); ++c) {
+    bool failed = false, complete = false;
+    dep_token_t token = {cases[c].word, strlen(cases[c].word)};
+    size_t expected_length = strlen(cases[c].expected);
+    for (size_t budget = 0; budget < 512; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      if (SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, token.start, token.len) !=
+          SHELL_OK) {
+        ok = false;
+        break;
+      }
+      script->variable_root = script->variable_count = 0;
+      script->entry_count = 0;
+      memset(&script->character_bounds, 0, sizeof(script->character_bounds));
+      cache->root = cache->count = 0;
+      memset(cache->recent, 0, sizeof(cache->recent));
+      const shell_dep_word_value_t *out = NULL;
+      shell_dep_error_t status =
+          dep_loop_initialize_entry_bindings(script, &fact, 1);
+      dep_loop_variable_view_t variables = dep_loop_variable_view(script);
+      if (status == SHELL_DEP_OK && cases[c].promote)
+        status = dep_for_resolve_argument_field_mode(&token, &variables, true,
+                                                     cache, false, &out);
+      if (status != SHELL_DEP_OK ||
+          (cases[c].promote && (!out || out->netargv))) {
+        shell_source_operation_end();
+        ok = false;
+        break;
+      }
+      size_t mark = shell_source_scratch_mark();
+      shell_source_limits_t saved = shell_source_limits_save();
+      dep_loop_recent_argument_t recent[DEP_LOOP_RECENT_ARGUMENTS];
+      memcpy(recent, cache->recent, sizeof(recent));
+      out = NULL;
+      shell_source_work_limit(budget);
+      status = dep_for_resolve_argument_field_mode(&token, &variables, true,
+                                                   cache, cases[c].frame, &out);
+      if (shell_source_work_exhausted()) {
+        failed = true;
+        ok = status == SHELL_DEP_ETRUNC && !out && !cache->root &&
+             !cache->count && mark == shell_source_scratch_mark() &&
+             !memcmp(recent, cache->recent, sizeof(recent));
+        if (ok) {
+          shell_source_limits_restore(saved);
+          status = dep_for_resolve_argument_field_mode(
+              &token, &variables, true, cache, cases[c].frame, &out);
+        }
+      } else {
+        complete = true;
+      }
+      ok = ok && status == SHELL_DEP_OK && out &&
+           out->first_length == expected_length &&
+           !memcmp(out->first, cases[c].expected, expected_length) &&
+           (!!out->netargv == cases[c].frame);
+      if (ok && cases[c].frame)
+        ok = cache->count == 1 && cache->root == 1 &&
+             cache->words[0].value == out;
+      if (!ok)
+        fprintf(stderr, "loop cache case %zu cutoff %zu: status=%d\n", c,
+                budget, status);
+      shell_source_operation_end();
+      if (!ok || complete)
+        break;
+    }
+    ok = ok && failed && complete;
+  }
+  free(cache);
+  free(script);
+  return ok;
+}
+#endif
 
 static SHELL_NONNULL(1,
                      3) int dep_compare_segment_plan_keys(const void *context,
