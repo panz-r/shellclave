@@ -12671,7 +12671,7 @@ static bool round7_conditional_bracket_pattern(void) {
   CHECK(round7_unmodeled_rhs("[[ x == a[!x-y] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
-  CHECK(round7_unmodeled_rhs("[[ x == a['!'xy] ]]",
+  CHECK(round7_unmodeled_rhs("[[ x == a['!'x-y] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
   const char *const hyphens[] = {"[[ '-' == [-xy] ]]", "[[ '-' != [^xy-] ]]",
@@ -12713,6 +12713,25 @@ static bool round7_conditional_bracket_pattern(void) {
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
   CHECK(round7_unmodeled_rhs("[[ x == [!*-?] ]]",
+                             SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+                             SHELL_FEAT_EXTGLOB));
+  const char *const marker_members[] = {
+      "[[ '!' == ['!'] ]]",       "[[ '^' == [\\^] ]]", "[[ x == [a!b] ]]",
+      "[[ '!' != [!!] ]]",        "[[ '^' == [^!] ]]",  "[[ '!' == [$'!'] ]]",
+      "echo $([[ '^' == [a^] ]])"};
+  for (size_t i = 0; i < sizeof(marker_members) / sizeof(*marker_members);
+       ++i) {
+    source = marker_members[i];
+    CHECK(check_case_lexical_features(
+        source, SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS, SHELL_FEAT_EXTGLOB,
+        1, 0));
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+  }
+  source = "[[ '!' == ['!'] ";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
+  CHECK(round7_unmodeled_rhs("[[ x == [!a-^] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
   /* Conditional admission does not broaden the separate case subset. */
