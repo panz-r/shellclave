@@ -37,6 +37,8 @@ const shell_keyword_t *shell_source_keyword(const char *input, size_t end,
   if (position == end)
     return NULL;
   SHELL_SOURCE_WORD_SCAN(1);
+  if (shell_source_work_exhausted())
+    return NULL;
   unsigned char first = (unsigned char)input[position];
   size_t low = 0, high = sizeof(keywords) / sizeof(keywords[0]);
   while (low < high) {
@@ -50,6 +52,8 @@ const shell_keyword_t *shell_source_keyword(const char *input, size_t end,
                        (unsigned char)keywords[i].word[0] == first;
        ++i) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return NULL;
     size_t word_end;
     if (shell_source_match_plain_word(input, end, position, keywords[i].word,
                                       keywords[i].length, &word_end)) {
@@ -81,12 +85,16 @@ bool shell_source_pending_list_keyword(const char *input, size_t end,
     size_t cursor = position, matched = 0;
     while (matched < keywords[i].length) {
       cursor = shell_source_skip_escaped_line_endings(input, end, cursor);
+      if (shell_source_work_exhausted())
+        return false;
       if (cursor == end || input[cursor] != keywords[i].word[matched])
         break;
       ++cursor;
       ++matched;
     }
     cursor = shell_source_skip_escaped_line_endings(input, end, cursor);
+    if (shell_source_work_exhausted())
+      return false;
     if (matched && cursor + 1 == end && input[cursor] == '\\') {
       *escape = true;
       return true;

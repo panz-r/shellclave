@@ -1635,7 +1635,7 @@ static inline size_t shell_source_prefix_identifier_end(const char *input,
   } while (position < length &&
            (shell_ascii_alnum((unsigned char)input[position]) ||
             input[position] == '_'));
-  return position;
+  return shell_source_work_exhausted() ? start : position;
 }
 
 static inline SHELL_NONNULL(1, 4, 5) shell_source_prefix_word_status_t
@@ -4931,6 +4931,8 @@ static inline bool shell_source_parameter_word_operator(const char *input,
     return false;
   }
 
+  if (shell_source_work_exhausted())
+    return false;
   *word_start = position;
   return true;
 }
@@ -5606,7 +5608,10 @@ static SHELL_NONNULL(1) inline shell_source_glob_probe_t
       return (shell_source_glob_probe_t){length, false};
     if (shell_source_space(byte) || strchr("|&;<>()", byte))
       break;
-    if (shell_source_glob_scan_step(&brackets, byte, false) && !anchored_only)
+    bool complete = shell_source_glob_scan_step(&brackets, byte, false);
+    if (shell_source_resource_error() != SHELL_OK)
+      return (shell_source_glob_probe_t){length, false};
+    if (complete && !anchored_only)
       match = cursor + 1;
     /* Preserve the outer endpoint when a complete POSIX class is also
      * an overlapping candidate. The redirect proof must not treat the
@@ -5615,6 +5620,8 @@ static SHELL_NONNULL(1) inline shell_source_glob_probe_t
       return (shell_source_glob_probe_t){cursor + 1, true};
     ++cursor;
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return (shell_source_glob_probe_t){length, false};
   return match ? (shell_source_glob_probe_t){match, true}
                : (shell_source_glob_probe_t){cursor, false};
 }
@@ -7347,18 +7354,18 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_source_next_array_element(
       shell_source_skip_list_trivia(input, length, elements->position);
   if (start >= length || shell_source_work_exhausted())
     return false;
-  *element = (shell_source_array_element_t){
+  shell_source_array_element_t candidate = {
       .start = start, .value = start, .word = true};
   size_t after, tail = start;
   if (input[start] == '[') {
     if (!shell_source_skip_array_subscript(input, length, start, &tail)) {
-      element->word = false;
-      elements->position = element->end = length;
-      return true;
+      candidate.word = false;
+      after = length;
+      goto publish;
     }
     if (shell_source_array_element_assignment(input, length, tail,
-                                              &element->value))
-      tail = element->value;
+                                              &candidate.value))
+      tail = candidate.value;
   }
   if (tail == length) {
     after = length;
@@ -7367,12 +7374,17 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_source_next_array_element(
     /* Preserve diagnostic recovery for unframed elements; the lexical
      * projection does not establish compound-array semantic support. */
     after = length;
-    element->word = false;
+    candidate.word = false;
   } else if (after == start) {
     after = start + 1;
-    element->word = false;
+    candidate.word = false;
   }
-  elements->position = element->end = after;
+publish:
+  if (shell_source_work_exhausted())
+    return false;
+  candidate.end = after;
+  *element = candidate;
+  elements->position = after;
   return true;
 }
 
@@ -7406,9 +7418,11 @@ static SHELL_NONNULL(1, 3, 4) inline bool shell_source_file_substitution(
       after == position)
     return false;
   size_t tail = shell_source_skip_list_trivia(input, length, after);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (tail < length && input[tail] == ';')
     tail = shell_source_skip_list_trivia(input, length, tail + 1);
-  if (tail != length)
+  if (tail != length || shell_source_resource_error() != SHELL_OK)
     return false;
   *operand_start = position;
   *operand_end = after;
@@ -9567,14 +9581,20 @@ static SHELL_NONNULL(1, 4) inline size_t
   size_t cursor = redirect->operator_end;
   if (redirect->type == SHELL_TOKEN_HEREDOC) {
     shell_source_pending_heredoc_t pending;
-    return shell_source_parse_heredoc_delimiter(input, end, &cursor, &pending)
+    return shell_source_parse_heredoc_delimiter(input, end, &cursor,
+                                                &pending) &&
+                   !shell_source_work_exhausted()
                ? cursor
                : position;
   }
   cursor = shell_source_skip_inline_continuations(input, end, cursor);
+  if (shell_source_work_exhausted())
+    return position;
   size_t operand = cursor;
   if (redirect->duplicate) {
     size_t close_end = shell_source_redirect_close_end(input, cursor, end);
+    if (shell_source_work_exhausted())
+      return position;
     if (close_end != cursor)
       return close_end;
   }
@@ -9585,23 +9605,21 @@ static SHELL_NONNULL(1, 4) inline size_t
     size_t after;
     if (!shell_source_find_balanced_parentheses(input, end, cursor, &after))
       return position;
-    return shell_source_skip_shell_word(input, end, after, &cursor) ? cursor
-                                                                    : end;
-  }
-  /* The legacy redirect-list probe distinguishes an unfinished direct process
-   * substitution from a received ordinary word tail. Keep that outcome while
-   * delegating the complete word (including its suffix) to the shared scanner.
-   */
-  if (cursor < end && (input[cursor] == '<' || input[cursor] == '>')) {
+    if (!shell_source_skip_shell_word(input, end, after, &cursor))
+      cursor = end;
+  } else if (cursor < end && (input[cursor] == '<' || input[cursor] == '>')) {
+    /* The legacy redirect-list probe distinguishes an unfinished direct
+     * process substitution from a received ordinary word tail. */
     size_t open, after;
     if (!shell_source_process_substitution_open(input, end, cursor, &open) ||
         !shell_source_find_balanced_parentheses(input, end, open, &after))
       return position;
-    return shell_source_skip_shell_word(input, end, after, &cursor) ? cursor
-                                                                    : end;
+    if (!shell_source_skip_shell_word(input, end, after, &cursor))
+      cursor = end;
+  } else {
+    cursor = shell_source_skip_redirect_word(input, cursor, end);
   }
-  cursor = shell_source_skip_redirect_word(input, cursor, end);
-  return operand == cursor ? position : cursor;
+  return shell_source_work_exhausted() || operand == cursor ? position : cursor;
 }
 
 /* Shared compound-tail / prefix scanner. The caller establishes the word
@@ -9632,16 +9650,19 @@ typedef struct {
 static SHELL_NONNULL(1) inline shell_source_compound_tail_t
     shell_source_parse_compound_tail(const char *input, size_t length,
                                      size_t compound_end) {
-  shell_source_compound_tail_t result = {
+  const shell_source_compound_tail_t empty = {
       .redirect_end = compound_end,
       .next_stage = compound_end,
       .pipe_mode = SHELL_PIPE_MODE_NONE,
       .has_pipeline = false,
   };
+  shell_source_compound_tail_t result = empty;
   size_t position = compound_end;
   for (;;) {
     position = shell_source_skip_inline_continuations(input, length, position);
     size_t after = shell_source_skip_redirect(input, position, length);
+    if (shell_source_work_exhausted())
+      return empty;
     if (after == position)
       break;
     result.redirect_end = after;
@@ -9649,6 +9670,8 @@ static SHELL_NONNULL(1) inline shell_source_compound_tail_t
   }
 
   position = shell_source_skip_inline_continuations(input, length, position);
+  if (shell_source_work_exhausted())
+    return empty;
   size_t after = position;
   if (shell_source_match_logical_punctuation(input, length, position, "|&",
                                              &after)) {
@@ -9657,16 +9680,18 @@ static SHELL_NONNULL(1) inline shell_source_compound_tail_t
                                                     "|", &after)) {
     size_t logical_next =
         shell_source_skip_escaped_line_endings(input, length, after);
+    if (shell_source_work_exhausted())
+      return empty;
     if (logical_next < length && input[logical_next] == '|')
       return result;
     result.pipe_mode = SHELL_PIPE_MODE_STDOUT;
   } else {
-    return result;
+    return shell_source_work_exhausted() ? empty : result;
   }
 
   result.has_pipeline = true;
   result.next_stage = shell_source_skip_list_trivia(input, length, after);
-  return result;
+  return shell_source_work_exhausted() ? empty : result;
 }
 
 /* Shellclave rejects a complete redirection list immediately before a
@@ -9680,10 +9705,12 @@ static SHELL_NONNULL(1) inline bool shell_source_redirect_list_before_group(
   bool found = false;
   while (position < end) {
     position = shell_source_skip_inline_continuations(input, end, position);
+    if (shell_source_work_exhausted())
+      return false;
     if (position == end)
       return found;
     size_t next = shell_source_skip_redirect(input, position, end);
-    if (next == position)
+    if (shell_source_work_exhausted() || next == position)
       return false;
     position = next;
     found = true;
