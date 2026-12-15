@@ -9634,8 +9634,9 @@ static SHELL_NONNULL(1) inline bool shell_source_redirect_legacy_output(
  * unfinished operand ending at end; their framing boundary qualifies it.
  * Heredoc delimiters own their separate nonexpanding word grammar. */
 static SHELL_NONNULL(1, 4) inline size_t
-    shell_source_redirect_extent(const char *input, size_t position, size_t end,
-                                 const shell_lex_redirect_t *redirect) {
+    shell_source_redirect_extent_body(const char *input, size_t position,
+                                      size_t end,
+                                      const shell_lex_redirect_t *redirect) {
   size_t cursor = redirect->operator_end;
   if (redirect->type == SHELL_TOKEN_HEREDOC) {
     shell_source_pending_heredoc_t pending;
@@ -9680,6 +9681,18 @@ static SHELL_NONNULL(1, 4) inline size_t
   return shell_source_work_exhausted() || operand == cursor ? position : cursor;
 }
 
+/* An unfinished received operand may legitimately extend through EOF. Work
+ * refusal is not such evidence: no interrupted extent is published. */
+static SHELL_NONNULL(1, 4) inline size_t
+    shell_source_redirect_extent(const char *input, size_t position, size_t end,
+                                 const shell_lex_redirect_t *redirect) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return position;
+  size_t after =
+      shell_source_redirect_extent_body(input, position, end, redirect);
+  return shell_source_resource_error() == SHELL_OK ? after : position;
+}
+
 /* Shared compound-tail / prefix scanner. The caller establishes the word
  * boundary; failure leaves the original offset unchanged. */
 static inline size_t shell_source_skip_redirect(const char *input,
@@ -9719,7 +9732,7 @@ static SHELL_NONNULL(1) inline shell_source_compound_tail_t
   for (;;) {
     position = shell_source_skip_inline_continuations(input, length, position);
     size_t after = shell_source_skip_redirect(input, position, length);
-    if (shell_source_work_exhausted())
+    if (shell_source_resource_error() != SHELL_OK)
       return empty;
     if (after == position)
       break;
@@ -9728,7 +9741,7 @@ static SHELL_NONNULL(1) inline shell_source_compound_tail_t
   }
 
   position = shell_source_skip_inline_continuations(input, length, position);
-  if (shell_source_work_exhausted())
+  if (shell_source_resource_error() != SHELL_OK)
     return empty;
   size_t after = position;
   if (shell_source_match_logical_punctuation(input, length, position, "|&",
@@ -9738,18 +9751,18 @@ static SHELL_NONNULL(1) inline shell_source_compound_tail_t
                                                     "|", &after)) {
     size_t logical_next =
         shell_source_skip_escaped_line_endings(input, length, after);
-    if (shell_source_work_exhausted())
+    if (shell_source_resource_error() != SHELL_OK)
       return empty;
     if (logical_next < length && input[logical_next] == '|')
       return result;
     result.pipe_mode = SHELL_PIPE_MODE_STDOUT;
   } else {
-    return shell_source_work_exhausted() ? empty : result;
+    return shell_source_resource_error() != SHELL_OK ? empty : result;
   }
 
   result.has_pipeline = true;
   result.next_stage = shell_source_skip_list_trivia(input, length, after);
-  return shell_source_work_exhausted() ? empty : result;
+  return shell_source_resource_error() != SHELL_OK ? empty : result;
 }
 
 /* Shellclave rejects a complete redirection list immediately before a
@@ -9763,12 +9776,12 @@ static SHELL_NONNULL(1) inline bool shell_source_redirect_list_before_group(
   bool found = false;
   while (position < end) {
     position = shell_source_skip_inline_continuations(input, end, position);
-    if (shell_source_work_exhausted())
+    if (shell_source_resource_error() != SHELL_OK)
       return false;
     if (position == end)
       return found;
     size_t next = shell_source_skip_redirect(input, position, end);
-    if (shell_source_work_exhausted() || next == position)
+    if (shell_source_resource_error() != SHELL_OK || next == position)
       return false;
     position = next;
     found = true;
