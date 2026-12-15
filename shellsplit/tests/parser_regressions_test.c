@@ -12789,9 +12789,37 @@ static bool round7_conditional_bracket_pattern(void) {
   CHECK(round7_unmodeled_rhs("[[ x == [a-[] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
-  CHECK(round7_unmodeled_rhs("[[ x == [a[:alpha:]] ]]",
+  CHECK(round7_unmodeled_rhs("[[ x == [a[:unknown:]] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
+  const char *const class_members[] = {
+      "[[ a == [[:alpha:]] ]]",    "[[ a != [![:alpha:][:digit:]] ]]",
+      "[[ a == [a-z[:alpha:]] ]]", "[[ a == [[:alpha:]0-9_] ]]",
+      "[[ a == [[:al''pha:]] ]]",  "[[ a == [[:alpha:\\\n]] ]]",
+      "[[ a == [a['':alpha:]] ]]"};
+  for (size_t i = 0; i < sizeof(class_members) / sizeof(*class_members); ++i) {
+    source = class_members[i];
+    CHECK(check_case_lexical_features(
+        source, SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+        SHELL_FEAT_EXTGLOB | SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL |
+            SHELL_FEAT_PROCESS_SUB | SHELL_FEAT_PIPELINE,
+        1, 0));
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+  }
+  CHECK(check_case_lexical_features("echo $([[ a == [[:alpha:]] ]])",
+                                    SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS |
+                                        SHELL_FEAT_SUBSHELL,
+                                    SHELL_FEAT_EXTGLOB, 1, 0));
+  source = "[[ a == [[:alpha:]] ";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
+  CHECK(round7_unmodeled_rhs("[[ a == [[:'alpha':]] ]]",
+                             SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+                             SHELL_FEAT_EXTGLOB));
+  source = "case x in [[:alpha:]]) :;; esac";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
   const char *const punctuation_members[] = {
       "[[ . == [.] ]]",          "[[ : == [a.:=] ]]",   "[[ = != [!:=.] ]]",
       "[[ : == [\\[:a] ]]",      "[[ . == [[\".\"] ]]", "[[ = == [$'\\x3d'] ]]",
@@ -12808,7 +12836,7 @@ static bool round7_conditional_bracket_pattern(void) {
   source = "[[ . == [.:=] ";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
         SHELL_SOURCE_INCOMPLETE);
-  CHECK(round7_unmodeled_rhs("[[ x == [a['':alpha:]] ]]",
+  CHECK(round7_unmodeled_rhs("[[ x == [a['':unknown:]] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
   CHECK(round7_unmodeled_rhs("[[ x == [a[\\\n.a.]] ]]",
