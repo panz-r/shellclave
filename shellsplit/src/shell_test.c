@@ -877,6 +877,82 @@ test_global_character_output_possible(const shell_scalar_pattern_atom_t *atom,
   return !shell_source_work_exhausted();
 }
 
+/* A copied run before a first match, or between global matches, cannot
+ * contain a complete match wholly within the run. For nondeleting
+ * substitution the output therefore belongs to a necessary language of
+ * match-free runs separated by whole replacement tokens. The final run
+ * of a first-only substitution is unrestricted. A target may belong to
+ * this language without being attainable (greedy matches can cross run
+ * boundaries in the input). Only failed membership is a proof.
+ *
+ * Restrict this argument to ASCII patterns and targets: every copied
+ * byte then constitutes one character in both admitted locale modes,
+ * even if deleted input contains high bytes. A nonempty replacement is
+ * essential because otherwise an invisible match could separate any
+ * two copied bytes. The inverse already excludes all-star patterns. */
+static SHELL_NONNULL(1, 4, 7) bool test_replacement_copy_runs_possible(
+    const shell_scalar_pattern_atom_t *atoms, size_t count,
+    shell_dep_scalar_literal_t replacement, const char *target, size_t length,
+    bool global, bool *possible) {
+  *possible = true;
+  size_t r = replacement.value_len;
+  if (!r || (global && count == 1u))
+    return true; /* The single-character global proof already ran. */
+  for (size_t j = 0; j < count; ++j) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if (!atoms[j].kind && atoms[j].literal >= 128u)
+      return true;
+  }
+  for (size_t i = 0; i < length; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if ((unsigned char)target[i] >= 128u)
+      return true;
+  }
+  /* first_end[i] is the earliest end of any nonempty match starting at
+   * or after i. A copied run [i,j) may only end before that boundary.
+   * The shortest anchored match suffices to find it. */
+  size_t first_end[SHELL_TEST_INVERSE_BYTES + 1u];
+  first_end[length] = length + 1u;
+  for (size_t i = length; i-- > 0;) {
+    if (!shell_source_work_charge(1))
+      return false;
+    const char *rest = target + i;
+    size_t before = length - i, remaining = before;
+    if (!shell_scalar_pattern_match(atoms, count, true, false, false, &rest,
+                                    &remaining, NULL))
+      return false;
+    size_t end = length - remaining;
+    first_end[i] =
+        remaining < before && end < first_end[i + 1u] ? end : first_end[i + 1u];
+  }
+  /* A reachable boundary follows zero or more complete replacements.
+   * From it, copy a match-free run and then emit another replacement,
+   * or finish. In first-only mode any suffix after the first token is
+   * possible, so success can return immediately. */
+  bool reachable[SHELL_TEST_INVERSE_BYTES + 1u] = {true};
+  for (size_t i = 0; i <= length; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if (!reachable[i])
+      continue;
+    if (first_end[i] > length)
+      return true;
+    for (size_t j = i; j < first_end[i] && r <= length - j; ++j) {
+      if (!shell_source_work_charge(r + 1u))
+        return false;
+      if (!test_span_equal(target + j, replacement.value, r))
+        continue;
+      if (!global)
+        return true;
+      reachable[j + r] = true;
+    }
+  }
+  *possible = false;
+  return !shell_source_work_exhausted();
+}
+
 bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
                                   const char *target, size_t length,
                                   shell_test_preimages_t *out) {
@@ -984,9 +1060,16 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
     size_t count = shell_scalar_pattern_finite_literals(atoms, width, members);
     if (!count || !width) {
       bool decided;
-      return test_set_replacement_unchanged(inverse, atoms, width, target,
-                                            length, out, &decided) &&
-             decided && !shell_source_work_exhausted();
+      if (!test_set_replacement_unchanged(inverse, atoms, width, target, length,
+                                          out, &decided))
+        return false;
+      if (decided)
+        return !shell_source_work_exhausted();
+      bool possible;
+      return test_replacement_copy_runs_possible(atoms, width,
+                                                 inverse->replacement, target,
+                                                 length, true, &possible) &&
+             !possible && !shell_source_work_exhausted();
     }
     if (!replacement)
       return false; /* Possible outputs can have unbounded preimages. */
@@ -1018,9 +1101,17 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
     size_t count = shell_scalar_pattern_finite_literals(atoms, width, storage);
     if (!count || !width) {
       bool decided;
-      return test_set_replacement_unchanged(inverse, atoms, width, target,
-                                            length, out, &decided) &&
-             decided && !shell_source_work_exhausted();
+      if (!test_set_replacement_unchanged(inverse, atoms, width, target, length,
+                                          out, &decided))
+        return false;
+      if (decided)
+        return !shell_source_work_exhausted();
+      bool possible;
+      return inverse->mode == SHELL_TEST_INVERSE_SET_FIRST_REPLACE &&
+             test_replacement_copy_runs_possible(atoms, width,
+                                                 inverse->replacement, target,
+                                                 length, false, &possible) &&
+             !possible && !shell_source_work_exhausted();
     }
     const char *members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
     for (size_t j = 0; j < count; ++j)

@@ -23773,6 +23773,160 @@ TEST(sair_global_character_output_tiling) {
   pass_count++;
 }
 
+/* Global/first wildcard substitution cannot copy a complete match before
+ * the selected replacement. */
+static void check_sair_wildcard_output_refinements(unsigned group) {
+  static const struct {
+    const char *expression, *target;
+    bool unchanged;
+    unsigned group;
+  } examples[] = {
+      {"${x//a?/q}", "qax", false, 0},
+      {"${x//a*/q}", "qa", false, 0},
+      {"${x//?a/q}", "qba", false, 0},
+      {"${x//[abcde]b/q}", "qab", false, 0},
+      {"${x//?"
+       "?/q}",
+       "qabc", false, 0},
+      {"${x//a*b/q}", "qaxxb", false, 0},
+      {"${x//[!a]?/q}", "qbb", false, 0},
+      {"${x//a?/xy}", "xyaz", false, 0},
+      {"${x//a?/q}", "abqz", false, 0},
+      {"${x/a?/q}", "aaq", false, 1},
+      {"${x/a?/q}", "abqz", false, 1},
+      {"${x/a*/q}", "aq", false, 1},
+      {"${x/?a/q}", "baq", false, 1},
+      {"${x/[abcde]b/q}", "abq", false, 1},
+      {"${x/?"
+       "?/q}",
+       "abq", false, 1},
+      {"${x/a*b/q}", "aazbq", false, 1},
+      {"${x/[!a]?/q}", "bbq", false, 1},
+  };
+  shell_dep_limits_t limits[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS];
+  shell_dep_entry_partition_t *cases =
+      calloc(SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS, sizeof(*cases));
+  ASSERT(cases != NULL);
+  size_t workspace_bytes, source_bytes;
+  ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
+  ASSERT(shell_source_workspace_size(4096, &source_bytes));
+  workspace_bytes += 2 * source_bytes;
+  size_t alignment = shell_dep_workspace_alignment();
+  workspace_bytes = (workspace_bytes + alignment - 1) / alignment * alignment;
+  for (size_t j = 0; j < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++j) {
+    limits[j] = SHELL_DEP_LIMITS_DEFAULT;
+    limits[j].workspace = aligned_alloc(alignment, workspace_bytes);
+    limits[j].workspace_size = workspace_bytes;
+    ASSERT(limits[j].workspace != NULL);
+  }
+  const char *samples[] = {NULL,    "",     "a",   "b",    "z",   "q",
+                           "aa",    "ab",   "az",  "bb",   "ba",  "ac",
+                           "ca",    "qax",  "aaq", "abqz", "zzb", "abbb",
+                           "aazbq", "axxb", "abc", "a b",  "*",   "xyaz"};
+  for (size_t i = 0; i < sizeof(examples) / sizeof(*examples); ++i) {
+    if (examples[i].group != group)
+      continue;
+    for (unsigned case_word = 0; case_word < 2; ++case_word) {
+      char body[256], source[384];
+      if (case_word)
+        snprintf(body, sizeof(body),
+                 "case \"%s\" in '%s') cat p/yes;; "
+                 "*) cat p/no;; esac",
+                 examples[i].expression, examples[i].target);
+      else
+        snprintf(body, sizeof(body),
+                 "if test \"%s\" = '%s'; then cat p/yes; "
+                 "else cat p/no; fi",
+                 examples[i].expression, examples[i].target);
+      snprintf(source, sizeof(source),
+               "if test -v x; then %s; "
+               "else cat p/no; fi",
+               body);
+      size_t count = 0;
+      ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+                 source, strlen(source), "/tmp", limits, NULL, 0, "x", 1, cases,
+                 &count) == SHELL_DEP_OK);
+      bool extra = examples[i].unchanged;
+      ASSERT(count == 3u + extra);
+      ASSERT(cases[0].facts[0].kind == SHELL_DEP_SCALAR_EXACT &&
+             !cases[0].facts[0].value);
+      ASSERT(cases[1].facts[0].kind == SHELL_DEP_SCALAR_EXACT &&
+             cases[1].facts[0].value && !cases[1].facts[0].value_len);
+      if (extra) {
+        ASSERT(cases[2].facts[0].kind == SHELL_DEP_SCALAR_EXACT);
+        ASSERT_STRN_EQ(cases[2].facts[0].value, cases[2].facts[0].value_len,
+                       examples[i].target);
+        ASSERT(cases[3].facts[0].kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES);
+        ASSERT_STRN_EQ(cases[3].facts[0].value, cases[3].facts[0].value_len,
+                       examples[i].target);
+        ASSERT(!cases[3].facts[0].additional_exclusion_count);
+      } else {
+        ASSERT(cases[2].facts[0].kind == SHELL_DEP_SCALAR_NONEMPTY);
+      }
+      for (size_t j = 0; j < count; ++j) {
+        bool yes = extra && j == 2;
+        ASSERT(shell_dep_graph_validate(&cases[j].graph).valid);
+        ASSERT((find_file_doc(&cases[j].graph, "p/yes") >= 0) == yes);
+        ASSERT((find_file_doc(&cases[j].graph, "p/no") >= 0) == !yes);
+      }
+      check_sair_partition_samples(source, cases, count, samples,
+                                   sizeof(samples) / sizeof(*samples));
+      /* The proof does not establish presence of an omitted entry fact. */
+      ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+                 body, strlen(body), "/tmp", limits, NULL, 0, "x", 1, cases,
+                 &count) == SHELL_DEP_EUNMODELED);
+      ASSERT(!count);
+    }
+  }
+  static const struct {
+    const char *expression, *target;
+    unsigned group;
+  } possible[] = {
+      /* A replacement token can overlap another one, and matching can
+       * span guessed run boundaries. Membership alone proves nothing. */
+      {"${x//a?/ax}", "aax", 0},
+      {"${x//a?/ax}", "axax", 0},
+      {"${x//a?/q}", "zaq", 0},
+      {"${x//a?/q}", "qz", 0},
+      /* Deleted matches can separate copied bytes. */
+      {"${x//ab?/}", "abx", 0},
+      /* A first-only replacement can leave further matches untouched. */
+      {"${x/a?/q}", "qax", 1},
+      {"${x/a?/q}", "zaq", 1},
+      {"${x/a?/ax}", "axa", 1},
+  };
+  for (size_t i = 0; i < sizeof(possible) / sizeof(*possible); ++i) {
+    if (possible[i].group != group)
+      continue;
+    char source[384];
+    snprintf(source, sizeof(source),
+             "if test -v x; then if test \"%s\" = '%s'; "
+             "then cat p/yes; else cat p/no; fi; else cat p/no; fi",
+             possible[i].expression, possible[i].target);
+    size_t count = 0;
+    ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+               source, strlen(source), "/tmp", limits, NULL, 0, "x", 1, cases,
+               &count) == SHELL_DEP_EUNMODELED);
+    ASSERT(!count);
+    for (size_t j = 0; j < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++j)
+      ASSERT(!cases[j].graph.node_count &&
+             !cases[j].graph.sair_operation_count);
+  }
+  for (size_t j = 0; j < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++j)
+    free(limits[j].workspace);
+  free(cases);
+}
+
+TEST(sair_global_wildcard_copy_run_exclusion) {
+  check_sair_wildcard_output_refinements(0);
+  pass_count++;
+}
+
+TEST(sair_first_wildcard_copy_run_exclusion) {
+  check_sair_wildcard_output_refinements(1);
+  pass_count++;
+}
+
 TEST(case_selector_scalar_only_work) {
   size_t workspace_bytes;
   ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
@@ -29951,6 +30105,8 @@ int main(int argc, char **argv) {
   RUN(sair_global_character_output_exclusions);
   RUN(sair_wildcard_unchanged_target_inverse);
   RUN(sair_global_character_output_tiling);
+  RUN(sair_global_wildcard_copy_run_exclusion);
+  RUN(sair_first_wildcard_copy_run_exclusion);
   RUN(case_selector_scalar_only_work);
   RUN(case_selector_lexical_reuse);
   RUN(dynamic_iteration_snapshot_equality_work);
