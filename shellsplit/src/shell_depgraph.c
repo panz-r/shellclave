@@ -47656,3 +47656,145 @@ done:
   return ok;
 }
 #endif
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* Exercise guard replay over real interned roots. */
+static bool dep_test_same_state(dep_route_state_t a, dep_route_state_t b) {
+  return a.root == b.root && a.alternative_head == b.alternative_head &&
+         a.membership_root == b.membership_root &&
+         a.alternative_count == b.alternative_count &&
+         a.truncated == b.truncated;
+}
+
+bool shellsplit_test_guard_cutoff_contract(void) {
+  static const char source[] = "[[ -v a && ( -v b && -v c ) ]]";
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source - 1);
+  dep_route_workspace_t *w = calloc(1, sizeof(*w));
+  bool ok = w != NULL;
+  if (!w)
+    goto done;
+  dep_test_fresh_workspace(w);
+  dep_route_journal_t *j = &w->journal;
+  shell_conditional_t condition =
+      shell_conditional_parse(source, sizeof source - 1, 0);
+  if (condition.frame != SHELL_CONDITIONAL_COMPLETE) {
+    ok = false;
+    goto done;
+  }
+  const char *names[3] = {0};
+  unsigned n = 0;
+  for (uint16_t i = 0; i < condition.count; ++i)
+    if (condition.nodes[i].operation == SHELL_CONDITION_PRIMARY && n < 3)
+      names[n++] = source + condition.nodes[i].primary.content;
+  if (n != 3) {
+    ok = false;
+    goto done;
+  }
+  dep_process_guard_t guards[4] = {0};
+  shell_avl_node_t index[4] = {0};
+  dep_process_route_map_t map = {
+      .guards = guards, .guard_index = index, .guard_capacity = 4};
+  dep_parse_context_t parse = {.cmd = source, .process_routes = &map};
+  dep_condition_context_t ctx = {.context = &parse, .condition = &condition};
+  shell_source_limits_t saved = shell_source_limits_save();
+#define GUARD_CHECK(label, expr)                                               \
+  do {                                                                         \
+    if (!(expr)) {                                                             \
+      fprintf(stderr, "guard: %s\n", label);                                   \
+      ok = false;                                                              \
+    }                                                                          \
+  } while (0)
+#define GUARD_LIMIT(budget)                                                    \
+  do {                                                                         \
+    shell_source_limits_restore(saved);                                        \
+    shell_source_work_limit(budget);                                           \
+  } while (0)
+  GUARD_LIMIT(0);
+  GUARD_CHECK("conditional guard empty insertion",
+              !dep_condition_guard(&ctx, names[0], NULL) && !map.guard_count &&
+                  !map.guard_root);
+  shell_source_limits_restore(saved);
+  map.guard_root = map.guard_count = 0;
+  const dep_process_guard_t *parent = dep_condition_guard(&ctx, names[1], NULL);
+  const dep_process_guard_t *child =
+      dep_condition_guard(&ctx, names[2], parent);
+  if (!parent || !child) {
+    ok = false;
+    goto done;
+  }
+  GUARD_LIMIT(0);
+  GUARD_CHECK("conditional guard failed cached probe",
+              !dep_condition_guard(&ctx, names[1], NULL) &&
+                  map.guard_count == 2);
+  shell_source_limits_restore(saved);
+  map.guard_count = 2; /* The baseline may have appended an unreachable slot. */
+  GUARD_CHECK("conditional guard retry",
+              dep_condition_guard(&ctx, names[2], parent) == child &&
+                  map.guard_count == 2);
+  GUARD_LIMIT(0);
+  GUARD_CHECK("conditional guard failed distinct probe",
+              !dep_condition_guard(&ctx, names[0], NULL) &&
+                  map.guard_count == 2);
+  shell_source_limits_restore(saved);
+  uint32_t pk = dep_process_guard_key(j, parent, true);
+  uint32_t ck = dep_process_guard_key(j, child, true);
+  dep_route_state_t reached = {0}, skipped = {0}, empty = {0};
+  if (pk == SHELL_DEP_FD_NONE || ck == SHELL_DEP_FD_NONE ||
+      !dep_test_store_word(&reached, j, pk, DEP_FD_ACCESS_PROCESS_SLOT,
+                           DEP_ROUTE_INHERITED, 1) ||
+      !dep_test_store_word(&reached, j, ck, DEP_FD_ACCESS_PROCESS_SLOT,
+                           DEP_ROUTE_INHERITED, 1) ||
+      !dep_test_store_word(&skipped, j, pk, DEP_FD_ACCESS_PROCESS_SLOT,
+                           DEP_ROUTE_INHERITED, 0)) {
+    ok = false;
+    goto done;
+  }
+  dep_route_state_t selected = skipped;
+  bool possible = false;
+  shell_source_limits_restore(saved);
+  shell_source_structural_fail();
+  GUARD_CHECK(
+      "selection after structural failure",
+      !dep_process_guard_select(&reached, j, child, &selected, &possible) &&
+          !possible && dep_test_same_state(selected, skipped));
+  unsigned prepared_partial = 0, prepared_success = 0, prepared_false_ok = 0;
+  unsigned select_partial = 0, select_success = 0;
+  for (size_t budget = 0; budget < 512; ++budget) {
+    GUARD_LIMIT(budget);
+    dep_route_state_t candidate = empty;
+    bool result = dep_process_guard_prepare(&candidate, j, child);
+    if (shell_source_resource_error() != SHELL_OK) {
+      prepared_false_ok += result;
+      prepared_partial += !dep_test_same_state(candidate, empty);
+    } else
+      prepared_success += result;
+    GUARD_LIMIT(budget);
+    selected = skipped;
+    possible = false;
+    result = dep_process_guard_select(&reached, j, child, &selected, &possible);
+    if (shell_source_resource_error() != SHELL_OK)
+      select_partial +=
+          result || possible || !dep_test_same_state(selected, skipped);
+    else
+      select_success += result && possible && selected.root == reached.root;
+  }
+  GUARD_CHECK("guard prepare publishes no partial root",
+              prepared_success && !prepared_partial);
+  GUARD_CHECK("guard prepare never succeeds after exhaustion",
+              !prepared_false_ok);
+  GUARD_CHECK("guard select publishes no partial verdict",
+              select_success && !select_partial);
+  shell_source_limits_restore(saved);
+  GUARD_CHECK(
+      "healthy guard select retry",
+      dep_process_guard_select(&reached, j, child, &selected, &possible) &&
+          possible && selected.root == reached.root);
+#undef GUARD_LIMIT
+#undef GUARD_CHECK
+done:
+  free(w);
+  shell_source_operation_end();
+  return ok;
+}
+#endif
