@@ -4837,7 +4837,8 @@ static inline SHELL_NONNULL(4) shell_source_parameter_status_t
     size_t subscript_after = 0;
     if (!shell_source_skip_array_subscript(input, length, position,
                                            &subscript_after))
-      return SHELL_SOURCE_PARAMETER_INCOMPLETE;
+      return shell_source_work_exhausted() ? SHELL_SOURCE_PARAMETER_MALFORMED
+                                           : SHELL_SOURCE_PARAMETER_INCOMPLETE;
     position = subscript_after;
   }
 
@@ -5014,6 +5015,10 @@ static inline SHELL_NONNULL(1, 3, 5) shell_source_scan_step_t
     if (shell_source_work_exhausted())
       return SHELL_SCAN_INCOMPLETE;
     char c = input[position];
+    if (c == '}') {
+      *after = position + 1;
+      return unsupported ? SHELL_SCAN_UNSUPPORTED : SHELL_SCAN_COMPLETE;
+    }
     if (c == '\\' && position + 1 < length) {
       size_t continued =
           shell_source_skip_escaped_line_endings(input, length, position);
@@ -5087,10 +5092,6 @@ static inline SHELL_NONNULL(1, 3, 5) shell_source_scan_step_t
       frame->unsupported = unsupported;
       return shell_source_scan_suspend(frame, SHELL_SCAN_PARENS, position,
                                        substitution_open);
-    }
-    if (c == '}') {
-      *after = position + 1;
-      return unsupported ? SHELL_SCAN_UNSUPPORTED : SHELL_SCAN_COMPLETE;
     }
     position++;
   }
@@ -5536,20 +5537,20 @@ static SHELL_NONNULL(1, 3, 4, 5) inline bool shell_source_glob_fragment_step(
       *quote = 0;
     else {
       shell_source_glob_scan_step(brackets, byte, true);
-      if (shell_source_work_exhausted())
+      if (shell_source_resource_error() != SHELL_OK)
         return false;
     }
     ++*cursor;
-    return true;
+    return shell_source_resource_error() == SHELL_OK;
   }
   if (byte == '\\') {
     size_t after =
         shell_source_skip_escaped_line_endings(input, length, position);
-    if (shell_source_work_exhausted())
+    if (shell_source_resource_error() != SHELL_OK)
       return false;
     if (after != position) {
       *cursor = after;
-      return true;
+      return shell_source_resource_error() == SHELL_OK;
     }
     if (position + 1 == length)
       return false;
@@ -5561,20 +5562,20 @@ static SHELL_NONNULL(1, 3, 4, 5) inline bool shell_source_glob_fragment_step(
                                   true);
       after = position + 2;
     }
-    if (shell_source_work_exhausted())
+    if (shell_source_resource_error() != SHELL_OK)
       return false;
     *cursor = after;
-    return true;
+    return shell_source_resource_error() == SHELL_OK;
   }
   if ((!*quote && byte == '\'') || byte == '"') {
     *quote = *quote ? 0 : (char)byte;
     ++*cursor;
-    return true;
+    return shell_source_resource_error() == SHELL_OK;
   }
   size_t next = byte == '$'
                     ? shell_source_logical_following(input, length, position)
                     : length;
-  if (shell_source_work_exhausted())
+  if (shell_source_resource_error() != SHELL_OK)
     return false;
   if (!*quote && next < length && input[next] == '\'') {
     /* The decoder visits bytes before it knows the quote is complete.
@@ -5586,7 +5587,7 @@ static SHELL_NONNULL(1, 3, 4, 5) inline bool shell_source_glob_fragment_step(
       return false;
     *brackets = candidate;
     *cursor = after;
-    return true;
+    return shell_source_resource_error() == SHELL_OK;
   }
   bool expansion = false;
   size_t after = 0;
@@ -5605,30 +5606,30 @@ static SHELL_NONNULL(1, 3, 4, 5) inline bool shell_source_glob_fragment_step(
     expansion = shell_source_scan_unbraced_parameter(input, length, next,
                                                      &after, NULL) !=
                 SHELL_SOURCE_UNBRACED_NONE;
-  if (shell_source_work_exhausted())
+  if (shell_source_resource_error() != SHELL_OK)
     return false;
   size_t open = 0;
   if (!*quote && (byte == '<' || byte == '>') &&
       shell_source_process_substitution_open(input, length, position, &open)) {
     if (shell_source_empty_process_fragment(input, length, position, &after)) {
-      if (shell_source_work_exhausted())
+      if (shell_source_resource_error() != SHELL_OK)
         return false;
       *cursor = after;
-      return true;
+      return shell_source_resource_error() == SHELL_OK;
     }
     expansion = true;
     if (!shell_source_find_balanced_parentheses(input, length, open, &after))
       return false;
   }
-  if (shell_source_work_exhausted())
+  if (shell_source_resource_error() != SHELL_OK)
     return false;
   if (expansion || *quote) {
     shell_source_glob_scan_step(brackets, expansion ? 'x' : byte, true);
-    if (shell_source_work_exhausted())
+    if (shell_source_resource_error() != SHELL_OK)
       return false;
     *cursor = expansion ? after : position + 1;
   }
-  return true;
+  return shell_source_resource_error() == SHELL_OK;
 }
 
 /* Required source at an opening '['. The probe shares the streaming state

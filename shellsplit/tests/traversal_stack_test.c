@@ -2508,6 +2508,123 @@ static void test_transform_list_output_preflight(void) {
   shellsplit_test_alloc_reset();
 }
 
+/* Exercise refusals on the final transition as well as earlier lookahead. */
+static void test_glob_and_parameter_completion_refusal(void) {
+  static const char *globs[] = {"[a]",    "[ab]",    "[[:alpha:]]",
+                                "[a'c']", "[a@(x)]", "[a]\\\nx",
+                                "[x[ab]", "[a\\\nb]"};
+  static const char *parameters[] = {"${x:-a}\\\n",   "${x#y}\\\n",
+                                     "${x//a/b}\\\n", "${x}\\\n",
+                                     "${x:-'a'}\\\n", "${x:1}\\\n"};
+  static const char *selectors[] = {"x[1]}", "x[a+b]}", "x[$(echo a)]}",
+                                    "x[\\\na]}", "#x[1]}"};
+  static const char *fragments[] = {"\\\n",     "\\\nx", "'a'", "\\x",
+                                    "$\\\n(x)", "[a]",   "$x"};
+  for (size_t budget = 0; budget < 250; ++budget) {
+    for (size_t i = 0; i < sizeof(globs) / sizeof(*globs); ++i) {
+      const char *s = globs[i];
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      shell_source_glob_probe_t probe =
+          shell_source_probe_glob_bracket(s, strlen(s), 0);
+      atomic("glob completion requires successful work",
+             !shell_source_work_exhausted() || !probe.complete);
+      shell_source_operation_end();
+    }
+    for (size_t i = 0; i < sizeof(parameters) / sizeof(*parameters); ++i) {
+      const char *s = parameters[i];
+      size_t after = SIZE_MAX;
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      shell_source_parameter_frame_t status =
+          shell_source_frame_parameter_expansion(s, strlen(s), 0, &after);
+      atomic("parameter closure requires successful work",
+             !shell_source_work_exhausted() ||
+                 status == SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE);
+      shell_source_operation_end();
+    }
+    for (size_t i = 0; i < sizeof(selectors) / sizeof(*selectors); ++i) {
+      const char *s = selectors[i];
+      size_t after = SIZE_MAX;
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      shell_source_parameter_status_t status =
+          shell_source_frame_parameter_selector(s, strlen(s), 0, &after);
+      atomic("subscript refusal is not incomplete received syntax",
+             !shell_source_work_exhausted() ||
+                 (status == SHELL_SOURCE_PARAMETER_MALFORMED &&
+                  after == SIZE_MAX));
+      shell_source_operation_end();
+    }
+    for (size_t i = 0; i < sizeof(fragments) / sizeof(*fragments); ++i) {
+      const char *s = fragments[i];
+      size_t cursor = 0;
+      char quote = 0;
+      shell_source_glob_scan_t brackets = {0};
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      bool ok = shell_source_glob_fragment_step(s, strlen(s), &cursor, &quote,
+                                                &brackets);
+      atomic("glob fragment reports refusal",
+             !shell_source_work_exhausted() || !ok);
+      shell_source_operation_end();
+    }
+  }
+  const char *s = "${x:-a}\\\n";
+  size_t after = SIZE_MAX;
+  shell_source_operation_begin(s, strlen(s));
+  atomic("parameter closure does not consume following continuation",
+         shell_source_frame_parameter_expansion(s, strlen(s), 0, &after) ==
+                 SHELL_SOURCE_PARAMETER_FRAME_COMPLETE &&
+             after == 7);
+  shell_source_operation_end();
+}
+
+static void test_heredoc_scratch_refusal_and_filtered_events(void) {
+  static const char *docs[] = {"<<'EOF'\na\nEOF\n",
+                               "<<$(echo hi)\na\n$(echo hi)\n",
+                               "<<$'EOF'\na\nEOF\n"};
+  for (size_t i = 0; i < sizeof(docs) / sizeof(*docs); ++i) {
+    const char *s = docs[i];
+    for (size_t capacity = 0; capacity < 16; ++capacity) {
+      max_align_t arena[2];
+      shell_source_workspace_scope_t ws;
+      size_t after = SIZE_MAX;
+      bool complete = true;
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_workspace_begin_retained(&ws, s, strlen(s), arena, capacity);
+      bool ok = shell_source_skip_heredoc_sequence(s, strlen(s), 0, &after,
+                                                   &complete);
+      atomic("heredoc framing refuses exhausted scratch",
+             shell_source_resource_error() == SHELL_OK || !ok);
+      shell_source_workspace_end(&ws);
+      shell_source_operation_end();
+    }
+  }
+  static const char *words[] = {"$((1+2))", "${x:1:2}", "$((1+2))$(echo hi)",
+                                "${x:1:2}$(echo hi)"};
+  for (size_t i = 0; i < sizeof(words) / sizeof(*words); ++i) {
+    const char *s = words[i];
+    size_t start = SIZE_MAX, after = SIZE_MAX;
+    shell_source_substitution_kind_t kind = SHELL_SOURCE_SUBST_BACKTICK;
+    shell_source_substitution_scan_t scan = {0};
+    shell_source_operation_begin(s, strlen(s));
+    shell_source_scan_status_t status =
+        shell_source_next_executable_substitution(s, strlen(s), &scan, &start,
+                                                  &after, &kind);
+    if (i < 2) {
+      atomic("filtered expansions do not publish event fields",
+             status == SHELL_SOURCE_SCAN_DONE && start == SIZE_MAX &&
+                 after == SIZE_MAX && kind == SHELL_SOURCE_SUBST_BACKTICK);
+    } else {
+      atomic("filtered expansions preserve subsequent executable event",
+             status == SHELL_SOURCE_SCAN_FOUND && start == 8 &&
+                 after == strlen(s) && kind == SHELL_SOURCE_SUBST_COMMAND);
+    }
+    shell_source_operation_end();
+  }
+}
+
 int main(void) {
   build_arithmetic_nesting();
   build_conditional_nesting();
@@ -2548,6 +2665,8 @@ int main(void) {
   test_interrupted_case_and_coproc_headers();
   test_transform_projection_limits();
   test_transform_list_output_preflight();
+  test_glob_and_parameter_completion_refusal();
+  test_heredoc_scratch_refusal_and_filtered_events();
   test_storage_work_refusal();
   test_anomaly_stage_vector_growth();
   test_group_io_allocation_budget();
