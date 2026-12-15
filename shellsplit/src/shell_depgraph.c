@@ -247,8 +247,9 @@ static SHELL_NONNULL(1) bool dep_doc_env_read_valid(
          !doc->flags && dep_logical_env_name_valid(doc->name, doc->name_len);
 }
 
-bool shell_dep_doc_env_name_length(const shell_dep_doc_t *doc,
-                                   size_t *name_length) {
+static SHELL_NONNULL(1,
+                     2) bool dep_doc_env_name_length(const shell_dep_doc_t *doc,
+                                                     size_t *name_length) {
   *name_length = 0;
 
   if (doc->kind == SHELL_DOC_ENVVAR && !doc->value) {
@@ -275,11 +276,14 @@ static bool dep_doc_env_name_byte(unsigned char byte, void *context) {
   return true;
 }
 
-bool shell_dep_doc_write_env_name(const shell_dep_doc_t *doc, char *destination,
-                                  size_t destination_size, size_t *written) {
+static SHELL_NONNULL(1, 2,
+                     4) bool dep_doc_write_env_name(const shell_dep_doc_t *doc,
+                                                    char *destination,
+                                                    size_t destination_size,
+                                                    size_t *written) {
   *written = 0;
   size_t needed = 0;
-  if (!shell_dep_doc_env_name_length(doc, &needed) || destination_size < needed)
+  if (!dep_doc_env_name_length(doc, &needed) || destination_size < needed)
     return false;
   if (doc->kind == SHELL_DOC_ENVVAR && !doc->value) {
     memcpy(destination, doc->name, needed);
@@ -313,8 +317,10 @@ static bool dep_decoded_span_match_byte(unsigned char byte, void *context) {
   return true;
 }
 
-bool shell_dep_doc_env_name_equals(const shell_dep_doc_t *doc, const char *name,
-                                   size_t name_length) {
+static SHELL_NONNULL(1,
+                     2) bool dep_doc_env_name_equals(const shell_dep_doc_t *doc,
+                                                     const char *name,
+                                                     size_t name_length) {
   if (doc->kind == SHELL_DOC_ENVVAR && !doc->value)
     return dep_doc_env_read_valid(doc) && doc->name_len == name_length &&
            !memcmp(doc->name, name, name_length);
@@ -327,6 +333,36 @@ bool shell_dep_doc_env_name_equals(const shell_dep_doc_t *doc, const char *name,
   return dep_doc_env_assignment_isolated(doc, dep_decoded_span_match_byte,
                                          &match, &assignment, true) &&
          match.matches && match.position == name_length;
+}
+
+/* Public document queries are independent of any suspended parse/build.
+ * In particular, both passes of the writer must have the same decoding
+ * allowance so a failed replay cannot expose a partial identifier. */
+bool shell_dep_doc_env_name_length(const shell_dep_doc_t *doc,
+                                   size_t *name_length) {
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
+  bool ok = dep_doc_env_name_length(doc, name_length);
+  shell_source_operation_restore(&previous);
+  return ok;
+}
+
+bool shell_dep_doc_write_env_name(const shell_dep_doc_t *doc, char *destination,
+                                  size_t destination_size, size_t *written) {
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
+  bool ok = dep_doc_write_env_name(doc, destination, destination_size, written);
+  shell_source_operation_restore(&previous);
+  return ok;
+}
+
+bool shell_dep_doc_env_name_equals(const shell_dep_doc_t *doc, const char *name,
+                                   size_t name_length) {
+  shell_source_suspension_t previous;
+  shell_source_operation_suspend(&previous);
+  bool ok = dep_doc_env_name_equals(doc, name, name_length);
+  shell_source_operation_restore(&previous);
+  return ok;
 }
 
 /* --- CWD RESOLUTION --- */
