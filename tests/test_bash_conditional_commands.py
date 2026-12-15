@@ -1726,7 +1726,7 @@ class ConditionalCommands(unittest.TestCase):
                         self.assertEqual(result.returncode, 1)
         for right in ('[[.ab.]]', '[[.unknown.]]', '[[..]]', '[[.é.]]',
                       "[[.'a'.]]", r'[[.a\.]]', '[[.a.]', '[[.a.]x',
-                      '[[.a.]-z]', '[a-[.b.]]', '"$prefix"[[.a.]]',
+                      '[[.z.]-a]', '[z-[.b.]]', '"$prefix"[[.a.]]',
                       '[' + '[.a.]' * 12 + 'bcde]'):
             source = f'[[ a == {right} ]]'
             with self.subTest(source=source):
@@ -1875,7 +1875,7 @@ class ConditionalCommands(unittest.TestCase):
             self.assertEqual(self.probe_result(source), truth)
         for right in ('[[.unknown.]]', '[[.NUL.]]', '[[.SPACE.]]',
                       "[[.sp'ace'.]]", r'[[.space\.]]', '[[.space.]',
-                      '[[.space.]-z]', '[a-[.space.]]', '[[=space=]]',
+                      '[[.space.]-[.tab.]]', '[a-[.space.]]', '[[=space=]]',
                       '"$prefix"[[.space.]]', '[' + '[.space.]' * 7 + 'x]'):
             source = f'[[ a == {right} ]]'
             with self.subTest(source=source):
@@ -1884,6 +1884,76 @@ class ConditionalCommands(unittest.TestCase):
         self.assertEqual(self.probe_result('[[ a == [[.space.]] ', '--status'), 1)
         self.assertEqual(self.probe_result('[[ a == [[.space.]] && x y ]]', '--status'), 2)
         self.assertEqual(self.probe_result("[[ '[[.space.]]' == '[[.space.]]' ]]"), 2)
+
+    def test_collating_symbol_range_endpoints(self):
+        available = subprocess.run(['locale', '-a'], capture_output=True,
+                                   text=True, check=True, timeout=10).stdout.splitlines()
+        utf8 = [name for name in available
+                if 'utf8' in name.lower().replace('-', '')]
+        self.assertTrue(utf8, 'install a UTF-8 locale for Bash conformance')
+        selected = next((name for name in utf8
+                         if not name.lower().startswith('c.')), utf8[0])
+        # Compare width proofs independently of locale membership. Collating
+        # endpoints can force collation even with globasciiranges enabled.
+        cases = (
+            ('b', '[[.a.]-z]', 0), ('b', '[a-[.z.]]', 0),
+            ('b', '[[.a.]-[.z.]]', 0), ('b', '[![.a.]-[.z.]]', 0),
+            ('bb', '[[.a.]-[.z.]]', 1), ('bb', '[![.a.]-[.z.]]', 1),
+            ("''", '[[.space.]-z]', 1),
+            (r"$'\t'", '[[.tab.]-[.newline.]]', 0),
+            ("']'", '[A-[.right-square-bracket.]]', 0),
+            ("'-'", '[[.hyphen-minus.]-A]', 0),
+            ('x', '[[.left-square-bracket.]-[.right-square-bracket.]]', 0),
+            ("' '", "[' '-[.space.]]", 0),
+            ('x', '[[.space.]-[.space.]]', 0),
+            ('é', '[[.a.]-[.z.]]?', 0), ('é', '[[.a.]-[.z.]]??', 1),
+            ('aa', '[[.a.]-z][[.b.]]', 1), ('ab', '[[.a.]-z][[.b.]]', 0),
+            ('x', '[[:alpha:][.a.]-z_]', 0),
+            ('b', "[[.a.]'-'[.z.]]", 1), ("'-'", "[[.a.]'-'[.z.]]", 2),
+            ('b', '[[.a.][.hyphen-minus.][.z.]]', 1),
+            ("'-'", '[[.a.][.hyphen-minus.][.z.]]', 2),
+            ('b', "[[.a.]''-[.z.]]", 0), ('b', '[[.a.]\\\n-[.z.]]', 0),
+            ('a' * 400 + 'z', '*[[.a.]-[.z.]]z', 0),
+            ('a' * 400 + 'x', '*[[.a.]-[.z.]]z', 1),
+        )
+        for left, right, bound in cases:
+            for operator, negate in (('==', ''), ('!=', ''), ('==', '! ')):
+                source = f'[[ {negate}{left} {operator} {right} ]]'
+                with self.subTest(source=source):
+                    self.assertEqual(self.probe_result(source, '--status'), 0)
+                    reverse = (operator == '!=') != bool(negate)
+                    expected = (3 - bound if reverse else bound) if bound else 0
+                    self.assertEqual(self.probe_result(source), expected)
+                    for locale in ('C', selected):
+                        for opt in ('-s', '-u'):
+                            result = self.bash_result(
+                                f'shopt {opt} globasciiranges; {source}', locale=locale)
+                            self.assertIn(result.returncode, (0, 1))
+                            self.assertFalse(result.stderr)
+                            if expected:
+                                self.assertEqual(result.returncode == 0, expected == 2)
+        # Exercise named endpoint resolution, not just character widths.
+        for left, right in (('b', '[[.a.]-[.z.]]'),
+                            (r"$'\t'", '[[.tab.]-[.newline.]]'),
+                            ("']'", '[A-[.right-square-bracket.]]'),
+                            ("'-'", '[[.hyphen-minus.]-A]')):
+            source = f'[[ {left} == {right} ]]'
+            self.assertEqual(self.bash_result(source, locale='C').returncode, 0)
+        for right in ('[[.z.]-a]', '[z-[.b.]]', '[[.space.]-[.tab.]]',
+                      '[[.a.]-[.b.]-z]', '[[.a.]-[.unknown.]]',
+                      '[[.a.]-[.NUL.]]', "[[.a.]-[.'z'.]]",
+                      '[[.a.]-[:alpha:]]', '[[.a.]-[=z=]]', '[[=a=]-[.z.]]',
+                      '"$prefix"[[.a.]-[.z.]]'):
+            source = f'[[ a == {right} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(source, '--status'), 4)
+        self.assertEqual(self.probe_result('[[ a == [[.a.]-[.z.]] ', '--status'), 1)
+        self.assertEqual(self.probe_result('[[ a == [[.a.]-[.z.]] && x y ]]', '--status'), 2)
+        rhs = '[[.a.]-[.z.]]'
+        self.assertEqual(self.probe_result('[[ a == ' + 'a' * (65 - len(rhs)) + rhs + ' ]]'), 1)
+        self.assertEqual(self.probe_result('[[ a == ' + 'a' * (66 - len(rhs)) + rhs + ' ]]',
+                                           '--status'), 4)
 
     def test_equivalence_class_following_bracket_boundary(self):
         # Bash 5.3 fixed the failed equivalence-class path to stop at the

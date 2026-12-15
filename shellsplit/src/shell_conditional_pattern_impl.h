@@ -182,13 +182,13 @@ static SHELL_NONNULL(1) size_t
   return start + 5;
 }
 
-/* Standalone collating symbols may also name a portable ASCII character.
+/* Collating symbols may also name a portable ASCII character.
  * Bash's fixed ASCII collating-name namespace includes aliases; lookup is
  * independent of LC_COLLATE. Admit only complete unprotected names mapping
  * to non-NUL bytes, not arbitrary locale-defined names or named equivalence
  * classes. On success, write the one literal member and return the decoded
  * offset after ".]". The bounded decoded RHS limits the name scan and pool.
- * The range path must not reinterpret a projected structural character. */
+ * Range recognition uses source offsets, not projected structural bytes. */
 static SHELL_NONNULL(1, 3) size_t
     conditional_collating_end(const conditional_set_pattern_t *p, size_t start,
                               unsigned char *member) {
@@ -320,7 +320,7 @@ static SHELL_NONNULL(1, 3) size_t
  * are members even when unquoted; only the outer pattern uses them as
  * wildcards. A hyphen is literal when protected or at either edge of the member
  * list (after any negation marker). An active interior hyphen can introduce a
- * locale-dependent range. Admit nonoverlapping three-byte ranges with
+ * locale-dependent range. Admit nonoverlapping ranges with
  * ASCII-byte-ascending non-NUL endpoints, interspersed with ordinary
  * members. The range hyphen itself must be unprotected; control and structural
  * endpoints ('[', ']', '-', and '\') must be protected, as must shell word
@@ -335,9 +335,10 @@ static SHELL_NONNULL(1, 3) size_t
  * ':', '.' or '=' (with both bytes unprotected), which can start a nested
  * POSIX character class, collating symbol or equivalence class. Accept
  * complete named classes, single ASCII alphanumeric equivalence classes
- * and standalone ASCII alphanumeric or supported named ASCII collating
- * symbols alongside ordinary members and ranges. Collating symbols are
- * literal members, not range endpoints. Other spellings and incomplete
+ * and ASCII alphanumeric or supported named ASCII collating
+ * symbols alongside ordinary members and ranges. A collating symbol may
+ * also be a range endpoint; its projected byte determines ascending order
+ * but not locale membership. Other spellings and incomplete
  * nested openers remain unsupported. Those punctuation bytes are otherwise
  * literal members.
  * Shell word delimiters and syntax characters must be protected by the
@@ -377,6 +378,8 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
         bool locale_dependent = false;
         while (i < p->length) {
           unsigned char member = p->bytes[i];
+          size_t after_member = i + 1;
+          bool collating = false;
           /* A protected closing bracket is an ordinary member and may
            * also be a range endpoint. An active initial closing bracket
            * is a literal member only; subsequent active ones close the set. */
@@ -392,42 +395,54 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
                                  : conditional_single_symbol_end(p, i, marker);
               if (!after)
                 return false;
-              if (marker == '.')
-                p->members[member_count++] = member;
-              else
+              if (marker == '.') {
+                collating = true;
+                after_member = after;
+              } else {
                 locale_dependent = true;
-              /* A following active hyphen is checked as an ordinary
-               * member: only a terminal one is allowed here. */
-              i = after;
-              continue;
+                /* Classes and equivalence classes cannot be endpoints. */
+                i = after;
+                continue;
+              }
             }
           }
-          if ((member < 0x20 || member == 0x7f) && !p->quoted[i])
-            return false;
-          if (member == '-' && !p->quoted[i] && i != first &&
-              !(i + 1 < p->length && p->bytes[i + 1] == ']' &&
-                !p->quoted[i + 1]))
-            return false;
-          if (!p->quoted[i] && strchr(" |&;<>()\\", member))
-            return false;
-          /* Consume one complete range, not a series of overlapping
-           * endpoints. A terminal active hyphen belongs to the literal
-           * member path. The endpoint predicate requires protection for
-           * controls, structural bytes and shell delimiters.
-           * Quoting an endpoint does not protect the range operator. */
-          if (p->length - i >= 3 && p->bytes[i + 1] == '-' &&
-              !p->quoted[i + 1] &&
-              !(p->bytes[i + 2] == ']' && !p->quoted[i + 2])) {
-            if (member > p->bytes[i + 2] ||
-                !conditional_range_endpoint(member, p->quoted[i]) ||
-                !conditional_range_endpoint(p->bytes[i + 2], p->quoted[i + 2]))
+          if (!collating) {
+            if ((member < 0x20 || member == 0x7f) && !p->quoted[i])
+              return false;
+            if (member == '-' && !p->quoted[i] && i != first &&
+                !(i + 1 < p->length && p->bytes[i + 1] == ']' &&
+                  !p->quoted[i + 1]))
+              return false;
+            if (!p->quoted[i] && strchr(" |&;<>()\\", member))
+              return false;
+          }
+          /* Consume complete endpoints, including collating-symbol framing.
+           * A terminal active hyphen is literal. A projected punctuation or
+           * control byte is never reinterpreted as a pattern operator.
+           * Only an unprotected source hyphen introduces a range. */
+          if (p->length - after_member >= 2 && p->bytes[after_member] == '-' &&
+              !p->quoted[after_member] &&
+              !(p->bytes[after_member + 1] == ']' &&
+                !p->quoted[after_member + 1])) {
+            size_t right = after_member + 1, after_right = right + 1;
+            unsigned char endpoint = p->bytes[right];
+            if (!collating && !conditional_range_endpoint(member, p->quoted[i]))
+              return false;
+            if (endpoint == '[' && !p->quoted[right] && right + 1 < p->length &&
+                !p->quoted[right + 1] && p->bytes[right + 1] == '.') {
+              after_right = conditional_collating_end(p, right, &endpoint);
+              if (!after_right)
+                return false;
+            } else if (!conditional_range_endpoint(endpoint, p->quoted[right]))
+              return false;
+            if (member > endpoint)
               return false;
             locale_dependent = true;
-            i += 3;
+            i = after_right;
             continue;
           }
           p->members[member_count++] = member;
-          ++i;
+          i = after_member;
         }
         if (i == first || i == p->length || p->quoted[i] || p->bytes[i] != ']')
           return false;

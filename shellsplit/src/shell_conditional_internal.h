@@ -244,8 +244,8 @@ typedef struct {
  * may be quadratic and are charged to the source work allowance. Bounded
  * explicit ASCII bracket patterns use the shared scalar matcher, comparing
  * full matches in both character modes. Standalone ASCII alphanumeric and
- * supported named ASCII collating symbols project to literal set members.
- * Locale-dependent sets
+ * supported named ASCII collating symbols project to literal set members
+ * except when used as range endpoints. Locale-dependent sets
  * (ranges, character classes and equivalence classes) use unconstrained
  * character atoms as an upper bound and establish only impossible matches.
  * Never executes expansion or allocates a heap. */
