@@ -5606,17 +5606,22 @@ static bool dep_fd_exact_roots(dep_route_journal_t *journal, uint32_t left,
     return true;
   dep_fd_merge_relation_t relation = {.origins = origins};
   dep_fd_context_walk_t walk = {journal, {left, right}, &relation};
-  dep_route_map_diff(journal,
-                     shell_pmap_restrict(&journal->arena->maps, left, 0, 12),
-                     shell_pmap_restrict(&journal->arena->maps, right, 0, 12),
-                     dep_fd_exact_context_key, &walk);
+  bool complete = dep_route_map_diff(
+      journal, shell_pmap_restrict(&journal->arena->maps, left, 0, 12),
+      shell_pmap_restrict(&journal->arena->maps, right, 0, 12),
+      dep_fd_exact_context_key, &walk);
+  /* The visitor can stop on a proved distinction; an exhausted walk cannot
+   * establish that the remaining keys agree. */
+  if (shell_source_work_exhausted() || (!complete && !relation.apart))
+    return false;
   if (!relation.apart && (bits & DEP_EXACT_CONTEXT)) {
     exact.roots = &walk.roots;
     uint32_t more = 0;
-    /* Without the memo a fold needs no entry, so it cannot fail. */
-    (void)shell_pmap_fold(&journal->arena->maps, left, right,
-                          dep_fd_exact_roots_leaf, &exact, &more, false,
-                          DEP_FOLD_FACTS);
+    /* No memo entry is needed, but the work allowance can still run out. */
+    if (!shell_pmap_fold(&journal->arena->maps, left, right,
+                         dep_fd_exact_roots_leaf, &exact, &more, false,
+                         DEP_FOLD_FACTS))
+      return false;
     relation.apart = more & DEP_EXACT_APART;
   }
   *apart = relation.apart;
@@ -5814,8 +5819,11 @@ static SHELL_NONNULL(1, 2) bool dep_fd_widen(dep_route_state_t *state,
           uint32_t differing;
           if (!last &&
               !shell_pmap_diff_within(&journal->arena->maps, roots[low],
-                                      roots[high], budget, &differing))
+                                      roots[high], budget, &differing)) {
+            if (shell_source_work_exhausted())
+              return false;
             continue;
+          }
           /* A widening may refuse a join whose private singleton facts
            * disagree. Try other bounded neighbours rather than losing all
            * the paths because the first cheap pair was incompatible. */

@@ -127,6 +127,8 @@ static bool dep_route_each_leaf(void *context, uint64_t key, uint32_t value,
   (void)summary;
   const dep_route_walk_t *walk = context;
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
+  if (shell_source_work_exhausted())
+    return false;
   return walk->each(walk->context, dep_route_key_fd(walk->journal, key),
                     dep_route_key_access(key), value);
 }
@@ -144,6 +146,8 @@ static bool dep_route_diff_leaf(void *context, uint64_t key,
                                 uint32_t right) {
   const dep_route_walk_t *walk = context;
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
+  if (shell_source_work_exhausted())
+    return false;
   return walk->diff(walk->context, dep_route_key_fd(walk->journal, key),
                     dep_route_key_access(key),
                     present & SHELL_PMAP_LEFT ? left : 0,

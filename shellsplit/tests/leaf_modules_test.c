@@ -2,6 +2,7 @@
  * persistent map and its union and fold, the AVL index, the file descriptor
  * occupancy tables, the netstring codec and the secret screener. */
 #include <math.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -9,8 +10,22 @@
 #include <string.h>
 static size_t work, fresh, hits, avl_rebalances, charged;
 #define SHELL_AVL_REBALANCE_WORK() (++avl_rebalances)
-#define SHELL_PMAP_CHARGE(units) ((charged += (units)), true)
-#define SHELL_PMAP_WORK() (work++)
+/* The resource model mirrors the graph adapter: both structural steps and
+ * explicit charges consume the budget. Only explicit charges count toward
+ * existing probe-cost assertions. */
+static size_t budget_remaining = SIZE_MAX;
+static bool budget_failed;
+static bool structures_budget_charge(size_t units) {
+  if (units > budget_remaining) {
+    budget_remaining = 0;
+    budget_failed = true;
+  } else
+    budget_remaining -= units;
+  return !budget_failed;
+}
+#define SHELL_PMAP_CHARGE(units)                                               \
+  ((charged += (units)), structures_budget_charge(units))
+#define SHELL_PMAP_WORK() ((void)++work, (void)structures_budget_charge(1))
 #define SHELL_PMAP_FRESH() (fresh++)
 #define SHELL_PMAP_MEMO_HIT() (hits++)
 #include "env_screener.h"
@@ -898,6 +913,137 @@ static void structures_test_memo_wrap_work(void) {
   TEST("memo epoch wrap charges directory reset", valid);
 }
 
+static bool structures_cutoff_visit(void *context, uint64_t key, uint32_t value,
+                                    uint8_t summary) {
+  (void)key;
+  (void)value;
+  (void)summary;
+  ++*(unsigned *)context;
+  budget_failed = true;
+  return true;
+}
+
+static bool structures_cutoff_diff(void *context, uint64_t key,
+                                   shell_pmap_sides_t present, uint32_t left,
+                                   uint32_t right) {
+  (void)present;
+  (void)right;
+  return structures_cutoff_visit(context, key, left, 0);
+}
+
+typedef struct {
+  unsigned calls;
+  bool fail;
+} structures_cutoff_fold_t;
+
+static uint32_t structures_cutoff_combine(void *context, uint64_t key,
+                                          uint32_t left, uint32_t right) {
+  (void)key;
+  structures_cutoff_fold_t *fold = context;
+  ++fold->calls;
+  if (fold->fail) {
+    budget_failed = true;
+    return 0;
+  }
+  return left > right ? left : right;
+}
+
+static void structures_test_pmap_resource_failures(void) {
+  shell_pmap_pool_t *pool = &structures_pool;
+  shell_pmap_init(pool, structures_nodes, structures_table, structures_marks,
+                  structures_CAPACITY, structures_TABLE);
+  /* A single memo block, already initialized by a valid earlier fold. */
+  static shell_pmap_memo_entry_t memo[128];
+  static uint8_t directory[1];
+  shell_pmap_attach_memo(pool, memo, 128, directory);
+  uint32_t a = 0, b = 0, c = 0, d = 0;
+  TEST("prepare cutoff roots", shell_pmap_set(pool, &a, 1, 1, 0) &&
+                                   shell_pmap_set(pool, &b, 1, 2, 0) &&
+                                   shell_pmap_set(pool, &c, 2, 1, 0) &&
+                                   shell_pmap_set(pool, &d, 2, 2, 0));
+  uint32_t pair = a;
+  TEST("prepare cutoff traversal", shell_pmap_set(pool, &pair, 1, 1, 1) &&
+                                       shell_pmap_set(pool, &pair, 2, 1, 1));
+  uint32_t result = UINT32_MAX;
+  unsigned calls = 0;
+  structures_cutoff_fold_t fold = {0};
+  TEST("warm memo", shell_pmap_fold(pool, c, d, structures_cutoff_combine,
+                                    &fold, &result, true, 1) &&
+                        result == 2);
+  /* Use the same tag and pure combiner semantics when testing a failed
+   * callback. Its incomplete return is not a valid fold result. */
+  for (unsigned kind = 0; kind < 10; ++kind) {
+    budget_remaining = kind < 3 || kind == 6 ? 0 : SIZE_MAX;
+    budget_failed = false;
+    calls = 0;
+    fold = (structures_cutoff_fold_t){.fail = true};
+    uint32_t root = a;
+    result = UINT32_MAX;
+    uint32_t before = pool->memo_used;
+    bool ok;
+    switch (kind) {
+    case 0:
+      ok = shell_pmap_set(pool, &root, 1, 1, 0);
+      break;
+    case 1:
+      ok = shell_pmap_erase(pool, &root, 1);
+      break;
+    case 2:
+      ok = shell_pmap_erase(pool, &root, 2);
+      break;
+    case 3:
+      ok = shell_pmap_each(pool, pair, structures_cutoff_visit, &calls);
+      break;
+    case 4:
+      ok = shell_pmap_each_summary(pool, pair, 1, structures_cutoff_visit,
+                                   &calls);
+      break;
+    case 5:
+      ok = shell_pmap_diff(pool, pair, 0, structures_cutoff_diff, &calls);
+      break;
+    case 6:
+      ok = shell_pmap_diff_within(pool, a, a, 0, &result);
+      break;
+    case 7:
+      ok = shell_pmap_fold(pool, a, b, structures_cutoff_combine, &fold,
+                           &result, false, 1);
+      break;
+    case 8:
+      ok = shell_pmap_fold(pool, a, b, structures_cutoff_combine, &fold,
+                           &result, true, 1);
+      break;
+    default:
+      ok = shell_pmap_fold(pool, a, 0, structures_cutoff_combine, &fold,
+                           &result, false, 1);
+      break;
+    }
+    TEST("resource cutoff fails", !ok && budget_failed);
+    TEST("resource cutoff leaves root unchanged", root == a);
+    TEST("resource cutoff stops visitor",
+         calls + fold.calls == (kind >= 3 && kind != 6));
+    TEST("resource cutoff does not publish memo", pool->memo_used == before);
+    if (kind >= 7)
+      TEST("failed fold preserves output", result == UINT32_MAX);
+  }
+  budget_remaining = SIZE_MAX;
+  budget_failed = false;
+  fold = (structures_cutoff_fold_t){0};
+  TEST("retry fold computes correct answer",
+       shell_pmap_fold(pool, a, b, structures_cutoff_combine, &fold, &result,
+                       true, 1) &&
+           result == 2 && fold.calls == 1);
+  fold.calls = 0;
+  result = UINT32_MAX;
+  budget_remaining = 1; /* pair dispatch succeeds; occupied slot probe fails */
+  TEST("failed memo probe is not a cache miss",
+       !shell_pmap_fold(pool, a, b, structures_cutoff_combine, &fold, &result,
+                        true, 1) &&
+           budget_failed && fold.calls == 0 && result == UINT32_MAX);
+  budget_remaining = SIZE_MAX;
+  budget_failed = false;
+  TEST("retry erase works", shell_pmap_erase(pool, &a, 1) && a == 0);
+}
+
 static void structures_run_pmap(void) {
   structures_test_memo_wrap_work();
   structures_state = RNG_SEED;
@@ -916,6 +1062,7 @@ static void structures_run_pmap(void) {
   structures_test_pmap_union_memo_full();
   structures_test_pmap_fold_matches_model();
   structures_test_pmap_diff_within();
+  structures_test_pmap_resource_failures();
 }
 
 /* --- avl --- */
