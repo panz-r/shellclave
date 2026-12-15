@@ -168,13 +168,14 @@ array_word_t shell_tokenizer_array_assignment_probe(const char *input,
         !shell_source_possible_indexed_assignment(input, limit, position))
       return ARRAY_WORD_NONE;
     if (!shell_source_skip_array_subscript(input, limit, position, &close))
-      return leading && !shell_source_work_exhausted() ? ARRAY_WORD_UNCLASSIFIED
-                                                       : ARRAY_WORD_NONE;
+      return leading && shell_source_resource_error() == SHELL_OK
+                 ? ARRAY_WORD_UNCLASSIFIED
+                 : ARRAY_WORD_NONE;
     position = shell_source_skip_escaped_line_endings(input, length, close);
   }
   if (position < length && input[position] == '+')
     position = shell_source_logical_following(input, length, position);
-  if (shell_source_work_exhausted())
+  if (shell_source_resource_error() != SHELL_OK)
     return ARRAY_WORD_NONE;
   if (position >= limit || input[position] != '=') {
     /* A final backslash can still become a removed LF before '=' or '+='.
@@ -185,7 +186,7 @@ array_word_t shell_tokenizer_array_assignment_probe(const char *input,
                                          : ARRAY_WORD_NONE;
   }
   size_t rhs = shell_source_logical_following(input, length, position);
-  if (shell_source_work_exhausted())
+  if (shell_source_resource_error() != SHELL_OK)
     return ARRAY_WORD_NONE;
   if (rhs == length || input[rhs] != '(') {
     /* a[0]=value and map[key]+=value are still array syntax even though the
