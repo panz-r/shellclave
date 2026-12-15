@@ -3753,6 +3753,20 @@ static void conditional_check_bracket_patterns(void) {
        true},
       {"[[ a == [[.a.][=b=]] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN,
        true},
+      {"[[ x == [[=space=]] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ x == [[=space=]] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ xx == [[=space=]] ]] && cat <reached", SHELL_CONDITIONAL_FALSE,
+       false},
+      {"[[ xx != [![=space=]] ]] || cat <reached", SHELL_CONDITIONAL_TRUE,
+       false},
+      {"[[ x == [[=space=]] && -n $(cat <reached) ]]",
+       SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ xx == [[=space=]] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_FALSE,
+       false},
+      {"[[ 9 == [![=space=]][!x]* ]] && cat <reached", SHELL_CONDITIONAL_FALSE,
+       false},
       {"[[ a == [[=a=]] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
       {"[[ a == [[=a=]] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
       {"[[ aa == [[=a=]] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
@@ -4017,6 +4031,12 @@ static void conditional_check_bracket_patterns(void) {
   conditional_parse(
       "if [[ é == [![.a.]] ]]; then cat <left; else cat <right; fi");
   CHECK(reads_file("left") && reads_file("right"));
+  conditional_parse(
+      "if [[ x == [[=space=]] ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && reads_file("right"));
+  conditional_parse(
+      "if [[ xx == [[=space=]] ]]; then cat <left; else cat <right; fi");
+  CHECK(!reads_file("left") && reads_file("right"));
   conditional_parse(
       "if [[ a == [[=a=]] ]]; then cat <left; else cat <right; fi");
   CHECK(reads_file("left") && reads_file("right"));
@@ -4499,6 +4519,7 @@ static void conditional_check_bracket_patterns(void) {
    * remains a dependency. A possible locale-dependent match retains both paths.
    */
   const char *const locale_patterns[] = {
+      "[[=space=]]",  "[![=tab=][=newline=]]",
       "[a-zA-Z0-9_]", "[[:alpha:][:digit:]_]",
       "['a'-'z']",    "['0'-'z']",
       "[.-:]",        "[z-\\|]",
@@ -4528,6 +4549,9 @@ static void conditional_check_bracket_patterns(void) {
     }
   }
   const char *const static_sets[] = {
+      "[[ '$' == [[=dollar-sign=]] ]]",
+      "[[ '|' == [[=vertical-line=]] ]]",
+      "[[ '/' == [[=slash=]] ]]",
       "[[ a == [[.dollar-sign.]-[.vertical-line.]] ]]",
       "[[ a == [[.left-parenthesis.]-[.slash.]] ]]",
       "[[ a == [a-zA-Z0-9_/] ]]",
@@ -4604,6 +4628,7 @@ static void conditional_check_bracket_patterns(void) {
                                    "[[ a == [a-z] ]]",
                                    "[[ a != [^a-z] ]]",
                                    "[[ é == [0-9]? ]]",
+                                   "[[ x == [[=space=]] ]]",
                                    "[[ b == [[.a.]-[.z.]] ]]",
                                    "[[ x == [[.space.]-[.DEL.]] ]]",
                                    "[[ é == [![.space.]] ]]",
@@ -5820,6 +5845,9 @@ static int run_conditional(int argc, char **argv) {
                                sizeof("[[:alpha:][.space.]]") - 1);
   conditional_check_locale_set("[[:alpha:][.a.]]",
                                sizeof("[[:alpha:][.a.]]") - 1);
+  conditional_check_locale_set("[[=space=]]", sizeof("[[=space=]]") - 1);
+  conditional_check_locale_set("[![=tab=][=newline=]]",
+                               sizeof("[![=tab=][=newline=]]") - 1);
   conditional_check_locale_set("[[=a=]]", sizeof("[[=a=]]") - 1);
   conditional_check_locale_set("[a-z[:alpha:][=1=]_]",
                                sizeof("[a-z[:alpha:][=1=]_]") - 1);

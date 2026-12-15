@@ -246,8 +246,9 @@ typedef struct {
  * full matches in both character modes. Standalone ASCII alphanumeric and
  * supported named ASCII collating symbols project to literal set members
  * except when used as range endpoints. Locale-dependent sets
- * (ranges, character classes and equivalence classes) use unconstrained
- * character atoms as an upper bound and establish only impossible matches.
+ * (ranges, character classes and single-symbol or named equivalence classes)
+ * use unconstrained character atoms as an upper bound and establish only
+ * impossible matches.
  * Never executes expansion or allocates a heap. */
 bool shell_conditional_evaluate(const char *source,
                                 const shell_conditional_primary_t *condition,

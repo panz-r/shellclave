@@ -182,17 +182,18 @@ static SHELL_NONNULL(1) size_t
   return start + 5;
 }
 
-/* Collating symbols may also name a portable ASCII character.
- * Bash's fixed ASCII collating-name namespace includes aliases; lookup is
- * independent of LC_COLLATE. Admit only complete unprotected names mapping
- * to non-NUL bytes, not arbitrary locale-defined names or named equivalence
- * classes. On success, write the one literal member and return the decoded
- * offset after ".]". The bounded decoded RHS limits the name scan and pool.
- * Range recognition uses source offsets, not projected structural bytes. */
-static SHELL_NONNULL(1, 3) size_t
-    conditional_collating_end(const conditional_set_pattern_t *p, size_t start,
-                              unsigned char *member) {
-  size_t after = conditional_single_symbol_end(p, start, '.');
+/* Bash 5.3 resolves both collating symbols and equivalence-class names
+ * through its fixed portable character namespace. Lookup is independent
+ * of LC_COLLATE; equivalence membership itself is not. Admit complete
+ * unprotected spellings mapping to non-NUL ASCII, not arbitrary locale
+ * names. On success write the character and return the decoded offset
+ * after the matching marker and closing bracket. Only the collating path
+ * may project the character into an exact member or range endpoint.
+ * The bounded decoded RHS limits the name scan and pool. */
+static SHELL_NONNULL(1, 4) size_t
+    conditional_symbol_end(const conditional_set_pattern_t *p, size_t start,
+                           unsigned char marker, unsigned char *member) {
+  size_t after = conditional_single_symbol_end(p, start, marker);
   if (after) {
     *member = p->bytes[start + 2];
     return after;
@@ -301,7 +302,7 @@ static SHELL_NONNULL(1, 3) size_t
          (shell_ascii_alnum(p->bytes[i]) || p->bytes[i] == '-'))
     ++i;
   if (p->length - i < 2 || p->quoted[i] || p->quoted[i + 1] ||
-      p->bytes[i] != '.' || p->bytes[i + 1] != ']')
+      p->bytes[i] != marker || p->bytes[i + 1] != ']')
     return 0;
   for (size_t j = 0; j < sizeof(named) / sizeof(*named); ++j) {
     if (strlen(named[j].name) == i - name &&
@@ -334,13 +335,12 @@ static SHELL_NONNULL(1, 3) size_t
  * bracket inside the member list is literal unless followed by an active
  * ':', '.' or '=' (with both bytes unprotected), which can start a nested
  * POSIX character class, collating symbol or equivalence class. Accept
- * complete named classes, single ASCII alphanumeric equivalence classes
- * and ASCII alphanumeric or supported named ASCII collating
- * symbols alongside ordinary members and ranges. A collating symbol may
- * also be a range endpoint; its projected byte determines ascending order
- * but not locale membership. Other spellings and incomplete
- * nested openers remain unsupported. Those punctuation bytes are otherwise
- * literal members.
+ * complete named classes and ASCII alphanumeric or supported named ASCII
+ * equivalence classes and collating symbols alongside ordinary members and
+ * ranges. A collating symbol may also be a range endpoint; its projected
+ * byte determines ascending order but not locale membership. Other spellings
+ * and incomplete nested openers remain unsupported. Those punctuation bytes
+ * are otherwise literal members.
  * Shell word delimiters and syntax characters must be protected by the
  * existing word grammar; control members (including DEL) must be protected.
  * Source-byte admission is unchanged.
@@ -389,10 +389,9 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
               !p->quoted[i + 1]) {
             unsigned char marker = p->bytes[i + 1];
             if (marker == ':' || marker == '=' || marker == '.') {
-              size_t after = marker == ':' ? conditional_class_end(p, i)
-                             : marker == '.'
-                                 ? conditional_collating_end(p, i, &member)
-                                 : conditional_single_symbol_end(p, i, marker);
+              size_t after =
+                  marker == ':' ? conditional_class_end(p, i)
+                                : conditional_symbol_end(p, i, marker, &member);
               if (!after)
                 return false;
               if (marker == '.') {
@@ -430,7 +429,7 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
               return false;
             if (endpoint == '[' && !p->quoted[right] && right + 1 < p->length &&
                 !p->quoted[right + 1] && p->bytes[right + 1] == '.') {
-              after_right = conditional_collating_end(p, right, &endpoint);
+              after_right = conditional_symbol_end(p, right, '.', &endpoint);
               if (!after_right)
                 return false;
             } else if (!conditional_range_endpoint(endpoint, p->quoted[right]))
