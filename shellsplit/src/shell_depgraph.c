@@ -4226,6 +4226,7 @@ typedef struct dep_process_guard {
   const struct dep_process_guard *parent;
   uint32_t depth;
   bool observed;
+  uint16_t cleanup_epoch;
 } dep_process_guard_t;
 
 /* Construction-time identity for a process substitution's temporary pipe end
@@ -4260,6 +4261,7 @@ typedef struct {
   uint16_t *observed_low;
   uint32_t count, entry_capacity;
   bool private_edges;
+  uint16_t cleanup_epoch;
 } dep_process_route_map_t;
 
 typedef struct {
