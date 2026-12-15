@@ -12685,6 +12685,31 @@ static bool round7_conditional_bracket_pattern(void) {
   CHECK(round7_unmodeled_rhs("[[ x == [x-'-'] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
+  const char *const wildcard_members[] = {
+      "[[ '*' == [*?] ]]", "[[ '?' != [!*?] ]]", "[[ '*' == ['*'?] ]]",
+      "[[ '?' == [*\\?] ]]", "echo $([[ '?' == [*?] ]])"};
+  for (size_t i = 0; i < sizeof(wildcard_members) / sizeof(*wildcard_members);
+       ++i) {
+    source = wildcard_members[i];
+    CHECK(check_case_lexical_features(
+        source, SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS, SHELL_FEAT_EXTGLOB,
+        1, 0));
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+  }
+  source = "[[ '*' == [*?] ";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
+  CHECK(round7_unmodeled_rhs("[[ x == [a-z?] ]]",
+                             SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+                             SHELL_FEAT_EXTGLOB));
+  CHECK(round7_unmodeled_rhs("[[ x == [!*-?] ]]",
+                             SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+                             SHELL_FEAT_EXTGLOB));
+  /* Conditional admission does not broaden the separate case subset. */
+  source = "case x in [*?]) :;; esac";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
   return true;
 }
 
@@ -16023,59 +16048,59 @@ static bool round19_invalid_conditional(const char *source) {
 }
 
 static bool round19_condition_extra_word(void) {
-  return round19_invalid_conditional("[[ x == *[a?]* && x y ]]");
+  return round19_invalid_conditional("[[ x == *[a-z?]* && x y ]]");
 }
 
 static bool round19_condition_semicolon(void) {
-  return round19_invalid_conditional("[[ x == *[a?]* && x ; ]]");
+  return round19_invalid_conditional("[[ x == *[a-z?]* && x ; ]]");
 }
 
 static bool round19_condition_ampersand(void) {
-  return round19_invalid_conditional("[[ x == *[a?]* && x & ]]");
+  return round19_invalid_conditional("[[ x == *[a-z?]* && x & ]]");
 }
 
 static bool round19_condition_extra_closer(void) {
-  return round19_invalid_conditional("[[ x == *[a?]* && x ) ]]");
+  return round19_invalid_conditional("[[ x == *[a-z?]* && x ) ]]");
 }
 
 static bool round19_condition_missing_group_closer(void) {
-  return round19_invalid_conditional("[[ x == *[a?]* && ( x ]]");
+  return round19_invalid_conditional("[[ x == *[a-z?]* && ( x ]]");
 }
 
 static bool round19_condition_group_extra_word(void) {
-  return round19_invalid_conditional("[[ x == *[a?]* && ( x y ) ]]");
+  return round19_invalid_conditional("[[ x == *[a-z?]* && ( x y ) ]]");
 }
 
 static bool round19_condition_group_boolean_closer(void) {
-  return round19_invalid_conditional("[[ x == *[a?]* && ( x || y ]]");
+  return round19_invalid_conditional("[[ x == *[a-z?]* && ( x || y ]]");
 }
 
 static bool round19_condition_orphan_pipe(void) {
-  return round19_invalid_conditional("[[ x == *[a?]* && | ]]");
+  return round19_invalid_conditional("[[ x == *[a-z?]* && | ]]");
 }
 
 static bool round19_condition_orphan_semicolon(void) {
-  return round19_invalid_conditional("[[ x == *[a?]* && x && ; ]]");
+  return round19_invalid_conditional("[[ x == *[a-z?]* && x && ; ]]");
 }
 
 static bool round19_condition_comparison_extra_word(void) {
-  return round19_invalid_conditional("[[ x == *[a?]* && x == y z ]]");
+  return round19_invalid_conditional("[[ x == *[a-z?]* && x == y z ]]");
 }
 
 static bool round19_condition_nested_group_closer(void) {
-  return round19_invalid_conditional("[[ x == *[a?]* && x && ( y ]]");
+  return round19_invalid_conditional("[[ x == *[a-z?]* && x && ( y ]]");
 }
 
 static bool round19_condition_orphan_closer(void) {
-  return round19_invalid_conditional("[[ x == *[a?]* && x || ) ]]");
+  return round19_invalid_conditional("[[ x == *[a-z?]* && x || ) ]]");
 }
 
 static bool round19_condition_negated_orphan_closer(void) {
-  return round19_invalid_conditional("[[ x == *[a?]* && x && ! ) ]]");
+  return round19_invalid_conditional("[[ x == *[a-z?]* && x && ! ) ]]");
 }
 
 static bool round19_condition_numeric_extra_word(void) {
-  return round19_invalid_conditional("[[ x == *[a?]* && x && x -eq y z ]]");
+  return round19_invalid_conditional("[[ x == *[a-z?]* && x && x -eq y z ]]");
 }
 
 static bool round19_controls(void) {
@@ -16083,7 +16108,7 @@ static bool round19_controls(void) {
   const char *ordinary = "echo $@(a|b)";
   CHECK(shell_parse_draft(ordinary, strlen(ordinary), NULL, &draft) ==
         SHELL_SOURCE_UNSUPPORTED);
-  const char *valid = "[[ x == *[a?]* && -n y ]]";
+  const char *valid = "[[ x == *[a-z?]* && -n y ]]";
   shell_tokenizer_state_t state;
   shell_token_t token;
   CHECK(shell_tokenizer_init(&state, valid, strlen(valid), NULL));
@@ -16091,9 +16116,16 @@ static bool round19_controls(void) {
   CHECK(shell_tokenizer_syntax_status(valid, strlen(valid), true) == SHELL_OK);
   CHECK(shell_parse_draft(valid, strlen(valid), NULL, &draft) ==
         SHELL_SOURCE_UNSUPPORTED);
-  const char *incomplete = "[[ x == *[a?]* &&";
+  const char *incomplete = "[[ x == *[a-z?]* &&";
   CHECK(shell_parse_draft(incomplete, strlen(incomplete), NULL, &draft) ==
         SHELL_SOURCE_UNSUPPORTED);
+  const char *bracket = "[[ x == *[a?]* && -n y ]]";
+  CHECK(shell_parse_draft(bracket, strlen(bracket), NULL, &draft) ==
+        SHELL_SOURCE_COMPLETE);
+  bracket = "[[ x == *[a?]* &&";
+  CHECK(shell_parse_draft(bracket, strlen(bracket), NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
+  CHECK(round19_invalid_conditional("[[ x == *[a?]* && x y ]]"));
   const char *question = "[[ x == a?* && -n y ]]";
   CHECK(shell_parse_draft(question, strlen(question), NULL, &draft) ==
         SHELL_SOURCE_COMPLETE);

@@ -825,7 +825,7 @@ class ConditionalCommands(unittest.TestCase):
                 self.assertIn(result.returncode, (0, 1))
                 self.assertFalse(result.stderr)
         for source in ('[[ x == ?(x) ]]',
-                       '[[ x == [x?] ]]', '[[ x == "$prefix"? ]]'):
+                       '[[ x == [a-z?] ]]', '[[ x == "$prefix"? ]]'):
             self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
             self.assertEqual(self.probe_result(source, '--status'), 4)
 
@@ -898,7 +898,7 @@ class ConditionalCommands(unittest.TestCase):
                        "[[ $'\\xff' == *?* ]]", "[[ é == *$'\\xc3'?* ]]"):
             self.assertEqual(self.probe_result(source, '--status'), 0)
             self.assertEqual(self.probe_result(source), 0)
-        for source in ('[[ x == ?*(x) ]]', '[[ x == [x?]* ]]',
+        for source in ('[[ x == ?*(x) ]]', '[[ x == [a-z?]* ]]',
                        '[[ x == "$prefix"?* ]]'):
             self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
             self.assertEqual(self.probe_result(source, '--status'), 4)
@@ -981,6 +981,34 @@ class ConditionalCommands(unittest.TestCase):
             ('a' * 400, '*[a-]?*[c-]', False, False),
             ('é' * 200 + '-', '*[a-]', True, True),
             ("'-'", '[' + 'a' * 62 + "-'']", True, True),
+            ("'*'", '[*]', True, True), ("'?'", '[?]', True, True),
+            ('x', '[*]', False, False), ('x', '[?]', False, False),
+            ('x', '[x?]', True, True), ('x', '[!x?]', False, False),
+            ("'*'", '[*?]', True, True), ("'?'", '[*?]', True, True),
+            ("''", '[*?]', False, False), ("'*?'", '[*?]', False, False),
+            ("'*?'", '[*?][*?]', True, True),
+            ("'*'", "['*'?]", True, True), ("'?'", '[*"?"]', True, True),
+            ("'*'", r'[\*?]', True, True), ("'?'", r'[*\?]', True, True),
+            ("'*'", "[$'\\x2a'?]", True, True),
+            ("'?'", '[*\\\n?]', True, True), ("'?'", "[*''?]", True, True),
+            ("'*'", "['*''?']", True, True),
+            ("'*'", '[*-]', True, True), ("'-'", '[-?]', True, True),
+            ("'-'", "[*'-'?]", True, True), ("'-'", r'[*\-?]', True, True),
+            ('x', '[!*?]', True, True), ("'?'", '[^*?]', False, False),
+            ("'*'", '[!*?]', False, False), ("''", '[!*?]', False, False),
+            ("'foo?bar'", '*[*?]*', True, True), ('foobar', '*[*?]*', False, False),
+            ("'a*b'", '?[*?]?', True, True), ('acb', '?[*?]?', False, False),
+            ('é', '[*?]', False, False), ('é', '[!*?]', False, True),
+            ("'é?'", '?[*?]', False, True), ("'é?'", '??[*?]', True, False),
+            ("'é?'", '*[*?]', True, True), ("'é?'", '*[^*?]', False, False),
+            ("'é?'", '??[^*?]', False, False),
+            ("'" + 'a' * 400 + "*'", '*[*?]', True, True),
+            ('a' * 400, '*[*?]', False, False),
+            ("'" + 'a' * 400 + "?'", '*[!*?]', False, False),
+            ("'" + '?' * 400 + "a'", '*[!*?]', True, True),
+            ("'" + 'é' * 200 + "?'", '*[*?]', True, True),
+            ("'" + '*' * 255 + "é'", '*[!*?][^*?]', True, False),
+            ("'*'", '[' + '?' * 62 + "'*']", True, True),
         )
         for left, right, byte, character in cases:
             for operator in ('=', '==', '!='):
@@ -996,7 +1024,7 @@ class ConditionalCommands(unittest.TestCase):
                             result = self.bash_result(source, locale=locale)
                             self.assertEqual(result.returncode, 0 if truth else 1)
                             self.assertFalse(result.stderr)
-        for pattern in ('[ab]', '[!ab]', '[^ab]', '[a-]', '[!-]'):
+        for pattern in ('[ab]', '[!ab]', '[^ab]', '[a-]', '[!-]', '[*?]', '[!*?]'):
             source = f"[[ $'\\xff' == {pattern} ]]"
             self.assertEqual(self.probe_result(source, '--status'), 0)
             self.assertEqual(self.probe_result(source), 0)
@@ -1005,9 +1033,10 @@ class ConditionalCommands(unittest.TestCase):
                         '"$prefix"[a-]', '[' + 'a' * 63 + '-]',
                         '[^[:alpha:]]', '[!éa]',
                         "['!'ab]", r'[\^ab]', "[$'!'ab]", '[!!ab]', '[!^ab]',
-                        '[a!b]', '[!x?]', '[!ab][', '"$prefix"[!ab]',
-                        '[[:alpha:]]', '[[.a.]]', '[[=a=]]', '[x?]', '[éa]',
+                        '[a!b]', '[!*-?]', '[*a-z?]', '[*?][', '[!ab][', '"$prefix"[!ab]',
+                        '[[:alpha:]]', '[[.a.]]', '[[=a=]]', '[*[:alpha:]]', '[éa]',
                         'é[ab]', '[ab][', '"$prefix"[ab]', '@(a|b)[ab]',
+                        '"$prefix"[*?]', '[' + '?' * 63 + '*]',
                         '[' + 'a' * 64 + ']', '[!' + 'a' * 63 + ']'):
             source = f'[[ a == {pattern} ]]'
             with self.subTest(source=source):
@@ -1199,7 +1228,7 @@ class ConditionalCommands(unittest.TestCase):
                 completed = prefix + "(printf x) == x ]]" if "!" not in prefix else prefix + "(printf x) ]]"
                 self.assertEqual(self.bash_result(completed, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(completed, "--status"), 0)
-        for source in ("[[ x == [x?] ]]", "[[ x =~ y ]]", "[[ -R $name ]]"):
+        for source in ("[[ x == [a-z?] ]]", "[[ x =~ y ]]", "[[ -R $name ]]"):
             with self.subTest(source=source):
                 self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(source, "--status"), 4)
