@@ -2973,6 +2973,8 @@ static inline SHELL_NONNULL(1, 4) shell_source_case_header_status_t
     header->end = after;
     return SHELL_SOURCE_CASE_COMPLETE;
   }
+  if (shell_source_work_exhausted())
+    return SHELL_SOURCE_CASE_INCOMPLETE;
   /* A final backslash can still acquire LF before, within, or after the
    * reserved word. Do not accept a mismatching received byte as a prefix. */
   size_t cursor = keyword;
@@ -2984,7 +2986,8 @@ static inline SHELL_NONNULL(1, 4) shell_source_case_header_status_t
       return SHELL_SOURCE_CASE_INVALID;
   }
   cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
-  if (cursor + 1 == length && input[cursor] == '\\')
+  if (shell_source_work_exhausted() ||
+      (cursor + 1 == length && input[cursor] == '\\'))
     return SHELL_SOURCE_CASE_INCOMPLETE;
   return SHELL_SOURCE_CASE_INVALID;
 }
@@ -3166,6 +3169,8 @@ static inline SHELL_NONNULL(1) size_t
         shell_source_skip_escaped_line_endings(input, length, prefix_end);
     if (prefix_end < length && input[prefix_end] == '+')
       prefix_end = shell_source_logical_following(input, length, prefix_end);
+    if (shell_source_work_exhausted())
+      return start;
     if (shell_source_work_exhausted())
       return start;
     if (indexed)
