@@ -1135,7 +1135,7 @@ static bool span_is_uri_ip_literal(st_text_span_t token) {
     return false;
   for (; i < token.length; i++) {
     unsigned char c = (unsigned char)token.data[i];
-    if (!shell_ascii_alnum(c) && !strchr("-._~!$&'()*+,;=:", c))
+    if (!shell_ascii_alnum(c) && !shell_ascii_in("-._~!$&'()*+,;=:", c))
       return false;
   }
   return true;
@@ -1155,7 +1155,8 @@ static bool span_is_uri_authority_component(st_text_span_t token,
         return false;
       i += 2;
     } else if (c < 0x80 && !shell_ascii_alnum(c) &&
-               !strchr("-._~!$&'()*+,;=", c) && !(userinfo && c == ':')) {
+               !shell_ascii_in("-._~!$&'()*+,;=", c) &&
+               !(userinfo && c == ':')) {
       return false;
     }
   }
@@ -1180,7 +1181,7 @@ static bool span_is_uri_tail(st_text_span_t token) {
         return false;
       i += 2;
     } else if (c < 0x80 && !shell_ascii_alnum(c) &&
-               !strchr("-._~!$&'()*+,;=:@/?", c)) {
+               !shell_ascii_in("-._~!$&'()*+,;=:@/?", c)) {
       return false;
     }
   }

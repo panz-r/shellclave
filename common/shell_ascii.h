@@ -4,10 +4,17 @@
 #include "shell_contract.h"
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 
 /* Private byte predicates for fixed-format syntax and classifications. High
  * bytes remain opaque data; the embedding application's locale never changes
  * these sets. Shell grammar blanks and line endings have narrower rules. */
+/* The terminating NUL of the set is never a member. */
+static inline SHELL_NONNULL(1) bool shell_ascii_in(const char *set,
+                                                   unsigned char byte) {
+  return byte != 0 && strchr(set, byte) != NULL;
+}
+
 static inline bool shell_ascii_alpha(unsigned char byte) {
   return (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z');
 }
