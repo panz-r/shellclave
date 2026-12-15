@@ -6460,10 +6460,10 @@ static SHELL_NONNULL(1) bool dep_record_fd_import_use(
                              .route = route,
                              .fd_name = fd.name,
                              .fd_name_len = fd.name_len};
-  uint32_t candidate = streams->fd_import_use_count + 1, match = 0;
-  streams->fd_import_use_root = shell_avl_insert(
-      streams->fd_import_use_index, streams->fd_import_use_root, candidate,
-      SHELL_DEP_MAX_EDGES, dep_fd_import_use_compare, streams, &key, &match);
+  uint32_t candidate = streams->fd_import_use_count + 1;
+  uint32_t match = dep_avl_intern(
+      streams->fd_import_use_index, &streams->fd_import_use_root, candidate,
+      SHELL_DEP_MAX_EDGES, dep_fd_import_use_compare, streams, &key);
   if (!match)
     return false;
   if (match == candidate)
@@ -6503,19 +6503,32 @@ static SHELL_NONNULL(1, 3) int dep_read_observation_compare(const void *context,
 static SHELL_NONNULL(1) bool dep_read_observe(
     dep_read_observations_t *observations, dep_fd_ref_t fd, unsigned role) {
   uint32_t candidate = observations->count + 1, match = 0;
-  observations->root =
-      shell_avl_insert(observations->index, observations->root, candidate,
-                       DEP_READ_OBSERVATION_CAPACITY,
-                       dep_read_observation_compare, observations, &fd, &match);
+  uint8_t variable = 0;
+  /* Named classification is fallible. Probe without insertion first, so
+   * cached roles need no second classification and a new record is never
+   * linked until its variable metadata is complete. */
+  if (fd.value == SHELL_DEP_FD_NAMED) {
+    match = dep_avl_intern(observations->index, &observations->root, candidate,
+                           0, dep_read_observation_compare, observations, &fd);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+    if (!match) {
+      if (candidate > DEP_READ_OBSERVATION_CAPACITY)
+        return false;
+      variable = shell_builtin_name_index(fd.name, fd.name_len);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
+    }
+  }
+  if (!match)
+    match = dep_avl_intern(observations->index, &observations->root, candidate,
+                           DEP_READ_OBSERVATION_CAPACITY,
+                           dep_read_observation_compare, observations, &fd);
   if (!match)
     return false;
   if (match == candidate)
-    observations->entries[observations->count++] = (dep_read_observation_t){
-        .fd = fd,
-        .role = role,
-        .variable = fd.value == SHELL_DEP_FD_NAMED
-                        ? shell_builtin_name_index(fd.name, fd.name_len)
-                        : 0};
+    observations->entries[observations->count++] =
+        (dep_read_observation_t){.fd = fd, .role = role, .variable = variable};
   else
     observations->entries[match - 1].role |= role;
   observations->active |= role != 0;
@@ -6593,9 +6606,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_record_stream_use(
     uint32_t anchor) {
   dep_stream_use_t key = {owner, fd.value, anchor,     access,
                           false, fd.name,  fd.name_len};
-  uint32_t candidate = *count + 1, match = 0;
-  *root = shell_avl_insert(index, *root, candidate, SHELL_DEP_MAX_EDGES,
-                           dep_stream_compare, uses, &key, &match);
+  uint32_t candidate = *count + 1;
+  uint32_t match = dep_avl_intern(index, root, candidate, SHELL_DEP_MAX_EDGES,
+                                  dep_stream_compare, uses, &key);
   if (!match)
     return false;
   if (match == candidate)
@@ -6627,11 +6640,10 @@ static SHELL_NONNULL(1) bool dep_record_actual_capture(
     dep_fd_access_t access, uint32_t anchor) {
   dep_stream_use_t key = {owner, fd.value, anchor,     access,
                           true,  fd.name,  fd.name_len};
-  uint32_t candidate = streams->capture_use_count + 1, match = 0;
-  streams->capture_root =
-      shell_avl_insert(streams->capture_index, streams->capture_root, candidate,
-                       SHELL_DEP_MAX_EDGES, dep_stream_compare,
-                       streams->capture_uses, &key, &match);
+  uint32_t candidate = streams->capture_use_count + 1;
+  uint32_t match = dep_avl_intern(
+      streams->capture_index, &streams->capture_root, candidate,
+      SHELL_DEP_MAX_EDGES, dep_stream_compare, streams->capture_uses, &key);
   if (!match)
     return false;
   if (match == candidate)
@@ -6646,11 +6658,11 @@ static SHELL_NONNULL(1) bool dep_record_external_use(
     dep_fd_access_t access, uint32_t inherited) {
   dep_stream_use_t key = {owner, fd.value, inherited,  access,
                           false, fd.name,  fd.name_len};
-  uint32_t candidate = streams->external_use_count + 1, match = 0;
-  streams->external_root = shell_avl_insert(
-      streams->external_index, streams->external_root, candidate,
-      DEP_EXTERNAL_USE_CAPACITY, dep_external_stream_compare,
-      streams->external_uses, &key, &match);
+  uint32_t candidate = streams->external_use_count + 1;
+  uint32_t match =
+      dep_avl_intern(streams->external_index, &streams->external_root,
+                     candidate, DEP_EXTERNAL_USE_CAPACITY,
+                     dep_external_stream_compare, streams->external_uses, &key);
   if (!match)
     return false;
   if (match == candidate)
@@ -6665,9 +6677,13 @@ static SHELL_NONNULL(1, 6, 7, 8, 9) bool dep_collect_pipe_uses(
     const dep_subgraph_streams_t *streams, uint32_t root, uint32_t anchor,
     dep_fd_access_t access, uint32_t pipe, dep_stream_use_t *uses,
     uint32_t *count, shell_avl_node_t *index, uint32_t *output_root) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (!root)
     return true;
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   const dep_stream_use_t *item = &streams->pipe_uses[root - 1];
   const shell_avl_node_t *node = &streams->pipe_index[root - 1];
   if (item->anchor > anchor ||
@@ -13923,12 +13939,12 @@ static SHELL_NONNULL(1, 2) bool dep_route_edge_add(
     dep_set_named_fd(&edge, true, source_fd.name, source_fd.name_len);
   if (target_fd.name)
     dep_set_named_fd(&edge, false, target_fd.name, target_fd.name_len);
-  uint32_t candidate = graph->edge_count - index->first + 1, match = 0;
+  uint32_t candidate = graph->edge_count - index->first + 1;
   uint32_t limit = graph->edge_count < max_edges ? SHELL_DEP_MAX_EDGES : 0;
   if (index->imported)
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_EDGE_INDEX);
-  index->root = shell_avl_insert(index->links, index->root, candidate, limit,
-                                 dep_route_edge_compare, index, &edge, &match);
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_IMPORT_EDGE_INDEX);
+  uint32_t match = dep_avl_intern(index->links, &index->root, candidate, limit,
+                                  dep_route_edge_compare, index, &edge);
   if (!match) {
     graph->status |= SHELL_DEP_STATUS_TRUNCATED;
     return false;
@@ -15491,6 +15507,10 @@ static SHELL_NONNULL(1, 2) void dep_record_fd_observation_position(
     return;
   }
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DESCRIPTOR_INVENTORY);
+  if (shell_source_resource_error() != SHELL_OK) {
+    inventory->overflow = true;
+    return;
+  }
   inventory->positions[inventory->position_count++] =
       (uint32_t)(source - inventory->source);
 }
@@ -15506,6 +15526,10 @@ static SHELL_NONNULL(1, 2) void dep_record_low_fd_reference(
     return;
   }
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DESCRIPTOR_INVENTORY);
+  if (shell_source_resource_error() != SHELL_OK) {
+    inventory->overflow = true;
+    return;
+  }
   inventory->low[inventory->low_count++] =
       (dep_low_observation_t){(uint32_t)(source - inventory->source), fd};
 }
@@ -15608,16 +15632,15 @@ static SHELL_NONNULL(1) void dep_index_observable_fd(
     dep_observable_inventory_t *inventory, uint32_t fd, bool required) {
   if (fd > SHELL_DEP_FD_MAX)
     return;
-  uint32_t candidate = inventory->count + 1, match = 0;
-  inventory->root =
-      shell_avl_insert(inventory->index, inventory->root, candidate,
-                       DEP_ROUTE_OPERATION_CAPACITY, dep_compare_inventory_fds,
-                       inventory, &fd, &match);
+  uint32_t candidate = inventory->count + 1;
+  uint32_t match = dep_avl_intern(inventory->index, &inventory->root, candidate,
+                                  DEP_ROUTE_OPERATION_CAPACITY,
+                                  dep_compare_inventory_fds, inventory, &fd);
   if (!match)
     inventory->overflow = true;
   else {
     if (match == candidate) {
-      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DESCRIPTOR_INVENTORY);
+      DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_DESCRIPTOR_INVENTORY);
       inventory->fds[inventory->count++] = fd;
     }
     inventory->required[match - 1] |= required;
@@ -15691,14 +15714,14 @@ static SHELL_NONNULL(1, 2, 3) void dep_index_test_program(
     const char *command, const shell_test_program_t *program, void *context) {
   dep_observable_inventory_t *inventory = context;
   dep_test_programs_t *tests = inventory->tests;
-  uint32_t candidate = tests->count + 1, match = 0;
-  tests->root = shell_avl_insert(tests->index, tests->root, candidate,
-                                 SHELL_DEP_MAX_NODES, dep_test_program_compare,
-                                 tests, command, &match);
+  uint32_t candidate = tests->count + 1;
+  uint32_t match =
+      dep_avl_intern(tests->index, &tests->root, candidate, SHELL_DEP_MAX_NODES,
+                     dep_test_program_compare, tests, command);
   if (!match)
     inventory->overflow = true;
   else if (match == candidate) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TEST_PROGRAM_INDEX);
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_TEST_PROGRAM_INDEX);
     tests->commands[tests->count] = command;
     tests->programs[tests->count++] = *program;
   }
@@ -31451,11 +31474,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
 static SHELL_NONNULL(1, 2) uint32_t
     dep_external_key(dep_route_workspace_t *workspace,
                      const dep_stream_use_t *key) {
-  uint32_t match = 0, candidate = workspace->external_key_count + 1;
-  workspace->external_key_root = shell_avl_insert(
-      workspace->external_resource_index, workspace->external_key_root,
+  uint32_t candidate = workspace->external_key_count + 1;
+  uint32_t match = dep_avl_intern(
+      workspace->external_resource_index, &workspace->external_key_root,
       candidate, DEP_EXTERNAL_USE_CAPACITY, dep_external_resource_compare,
-      workspace->external_keys, key, &match);
+      workspace->external_keys, key);
   if (match == candidate) {
     workspace->external_keys[workspace->external_key_count++] = *key;
     workspace->external_outermost[match - 1] = UINT32_MAX;
@@ -31466,10 +31489,14 @@ static SHELL_NONNULL(1, 2) uint32_t
 static SHELL_NONNULL(1, 2) uint32_t
     dep_external_key_find(const dep_route_workspace_t *workspace,
                           const dep_stream_use_t *key) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return 0;
   uint32_t root = workspace->external_key_root;
   while (root) {
     int order =
         dep_external_resource_compare(workspace->external_keys, root - 1, key);
+    if (shell_source_resource_error() != SHELL_OK)
+      return 0;
     if (!order)
       return root;
     const shell_avl_node_t *node =
@@ -46991,3 +47018,236 @@ const char *shell_dep_error_string(shell_dep_error_t err) {
     return "Unknown error";
   }
 }
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+bool shellsplit_test_stream_inventory_cutoff_contract(void) {
+  static const char source[] = "test -n x; test -z y; test -v RAN\\\nDOM";
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  if (SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, source, sizeof source - 1) !=
+      SHELL_OK)
+    return false;
+  dep_subgraph_streams_t *s = calloc(1, sizeof(*s));
+  dep_read_observations_t *reads = calloc(1, sizeof(*reads));
+  dep_observable_inventory_t *inv = calloc(1, sizeof(*inv));
+  dep_route_workspace_t *w = calloc(1, sizeof(*w));
+  shell_dep_graph_t *g = calloc(1, sizeof(*g));
+  dep_route_edge_index_t *edges = calloc(1, sizeof(*edges));
+  bool ok = s && reads && inv && w && g && edges;
+  if (!ok)
+    goto done;
+  inv->source = source;
+  inv->source_length = sizeof source - 1;
+  inv->tests = &w->tests;
+  inv->read_observations = reads;
+  g->node_count = 3;
+  g->nodes[0].type = SHELL_NODE_CMD;
+  g->nodes[1].type = g->nodes[2].type = SHELL_NODE_DOC;
+  edges->graph = g;
+  const dep_fd_ref_t fd = dep_fd_numeric(1);
+  const dep_fd_ref_t name = {.name = source + 30,
+                             .name_len = sizeof source - 1 - 30,
+                             .value = SHELL_DEP_FD_NAMED};
+  const dep_fd_route_t route = {DEP_ROUTE_INHERITED, 1};
+  const dep_stream_use_t key = {
+      .owner = 0, .fd = 1, .anchor = 1, .access = DEP_FD_ACCESS_WRITE};
+  dep_stream_use_t other = key;
+  other.anchor = 2;
+  shell_test_value_t values[2], other_values[2];
+  shell_test_program_t program, other_program;
+  if (!shell_test_prepare_value(source + 5, 2, &values[0]) ||
+      !shell_test_prepare_value(source + 8, 1, &values[1]) ||
+      !shell_test_compile(values, 2, false, &program) ||
+      !shell_test_prepare_value(source + 16, 2, &other_values[0]) ||
+      !shell_test_prepare_value(source + 19, 1, &other_values[1]) ||
+      !shell_test_compile(other_values, 2, false, &other_program) ||
+      !dep_record_fd_import_use(s, 0, fd, DEP_FD_ACCESS_WRITE, route) ||
+      !dep_record_retained_stream_use(s, DEP_RETAIN_CAPTURE, 0, fd,
+                                      DEP_FD_ACCESS_WRITE, 1) ||
+      !dep_record_retained_stream_use(s, DEP_RETAIN_PIPE, 0, fd,
+                                      DEP_FD_ACCESS_WRITE, 1) ||
+      !dep_record_external_use(s, 0, fd, DEP_FD_ACCESS_WRITE, 1) ||
+      !dep_read_observe(reads, fd, DEP_READ_OBSERVE_ACCESS) ||
+      !dep_route_edge_add(g, edges, 2, 0, 1, SHELL_EDGE_WRITE, fd,
+                          dep_fd_numeric(SHELL_DEP_FD_NONE), 0) ||
+      dep_external_key(w, &key) != 1) {
+    ok = false;
+    goto done;
+  }
+  dep_index_observable_fd(inv, 3, false);
+  dep_index_test_program(source, &program, inv);
+  uint8_t variable = shell_builtin_name_index(name.name, name.name_len);
+  if (!variable || inv->overflow || inv->count != 1 || w->tests.count != 1) {
+    ok = false;
+    goto done;
+  }
+  shell_source_limits_t saved = shell_source_limits_save();
+#define STREAM_CHECK(label, expr)                                              \
+  do {                                                                         \
+    if (!(expr)) {                                                             \
+      fprintf(stderr, "stream inventory cutoff: %s\n", label);                 \
+      ok = false;                                                              \
+    }                                                                          \
+  } while (0)
+#define CUTOFF()                                                               \
+  do {                                                                         \
+    shell_source_limits_restore(saved);                                        \
+    shell_source_work_limit(0);                                                \
+  } while (0)
+  CUTOFF();
+  STREAM_CHECK(
+      "import insertion",
+      !dep_record_fd_import_use(s, 1, fd, DEP_FD_ACCESS_WRITE, route) &&
+          s->fd_import_use_count == 1 && s->fd_import_use_root == 1 &&
+          shell_source_work_exhausted());
+  CUTOFF();
+  STREAM_CHECK("pipe insertion",
+               !dep_record_retained_stream_use(s, DEP_RETAIN_PIPE, 1, fd,
+                                               DEP_FD_ACCESS_WRITE, 1) &&
+                   s->pipe_use_count == 1 && s->pipe_root == 1 &&
+                   shell_source_work_exhausted());
+  CUTOFF();
+  STREAM_CHECK("capture promotion",
+               !dep_record_actual_capture(s, 0, fd, DEP_FD_ACCESS_WRITE, 1) &&
+                   !s->capture_uses[0].actual_group &&
+                   shell_source_work_exhausted());
+  CUTOFF();
+  STREAM_CHECK("external insertion",
+               !dep_record_external_use(s, 1, fd, DEP_FD_ACCESS_WRITE, 1) &&
+                   s->external_use_count == 1 && s->external_root == 1 &&
+                   shell_source_work_exhausted());
+  dep_stream_use_t *unused = w->import_join.pipe_targets;
+  shell_avl_node_t *unused_index = w->import_join.pipe_target_index;
+  uint32_t count = 0, root = 0;
+  CUTOFF();
+  STREAM_CHECK("pipe collection",
+               !dep_collect_pipe_uses(s, s->pipe_root, 2, DEP_FD_ACCESS_WRITE,
+                                      3, unused, &count, unused_index, &root) &&
+                   !count && !root && shell_source_work_exhausted());
+  CUTOFF();
+  STREAM_CHECK("read role update",
+               !dep_read_observe(reads, fd, DEP_READ_OBSERVE_IDENTITY) &&
+                   reads->entries[0].role == DEP_READ_OBSERVE_ACCESS &&
+                   reads->active && !reads->identity &&
+                   shell_source_work_exhausted());
+  /* A physical continuation is part of the actual spelling of RANDOM.
+   * Classification must not publish the ordinary-variable fallback on a
+   * failed decode, even when the observation tree is empty. */
+  bool failed = false, succeeded = false, atomic = true;
+  for (size_t budget = 0; budget < 64; ++budget) {
+    shell_source_limits_restore(saved);
+    reads->root = reads->count = 0;
+    reads->active = reads->identity = reads->presence = false;
+    shell_source_work_limit(budget);
+    bool result = dep_read_observe(reads, name, DEP_READ_OBSERVE_PRESENCE);
+    if (shell_source_resource_error() != SHELL_OK) {
+      failed = true;
+      atomic &= !result && !reads->root && !reads->count && !reads->active &&
+                !reads->presence;
+    } else {
+      succeeded = true;
+      atomic &=
+          result && reads->count == 1 && reads->entries[0].variable == variable;
+    }
+  }
+  STREAM_CHECK("named read classification", failed && succeeded && atomic);
+  /* One unit permits reservation but fails during the comparison. */
+  shell_source_limits_restore(saved);
+  shell_source_work_limit(1);
+  STREAM_CHECK("read comparison cutoff",
+               !dep_read_observe(reads, name, DEP_READ_OBSERVE_IDENTITY) &&
+                   reads->count == 1 &&
+                   reads->entries[0].role == DEP_READ_OBSERVE_PRESENCE &&
+                   !reads->identity && shell_source_work_exhausted());
+  CUTOFF();
+  STREAM_CHECK("edge insertion",
+               !dep_route_edge_add(g, edges, 2, 0, 2, SHELL_EDGE_WRITE, fd,
+                                   dep_fd_numeric(SHELL_DEP_FD_NONE), 0) &&
+                   g->edge_count == 1 && edges->root == 1 &&
+                   shell_source_work_exhausted());
+  CUTOFF();
+  dep_index_observable_fd(inv, 3, true);
+  STREAM_CHECK("descriptor requirement", inv->overflow && inv->count == 1 &&
+                                             !inv->required[0] &&
+                                             shell_source_work_exhausted());
+  inv->overflow = false;
+  CUTOFF();
+  dep_index_observable_fd(inv, 4, true);
+  STREAM_CHECK("descriptor insertion", inv->overflow && inv->count == 1 &&
+                                           inv->root == 1 &&
+                                           shell_source_work_exhausted());
+  inv->overflow = false;
+  CUTOFF();
+  dep_record_fd_observation_position(inv, source);
+  STREAM_CHECK("observation position", inv->overflow && !inv->position_count &&
+                                           shell_source_work_exhausted());
+  inv->overflow = false;
+  CUTOFF();
+  dep_record_low_fd_reference(inv, source, 3);
+  STREAM_CHECK("low descriptor position", inv->overflow && !inv->low_count &&
+                                              shell_source_work_exhausted());
+  inv->overflow = false;
+  CUTOFF();
+  dep_index_test_program(source + 11, &other_program, inv);
+  STREAM_CHECK("test program insertion", inv->overflow && w->tests.count == 1 &&
+                                             w->tests.root == 1 &&
+                                             shell_source_work_exhausted());
+  inv->overflow = false;
+  CUTOFF();
+  STREAM_CHECK("external key insertion",
+               !dep_external_key(w, &other) && w->external_key_count == 1 &&
+                   w->external_key_root == 1 && shell_source_work_exhausted());
+  CUTOFF();
+  STREAM_CHECK("external key lookup", !dep_external_key_find(w, &key) &&
+                                          shell_source_work_exhausted());
+  shell_source_limits_restore(saved);
+  shell_source_structural_fail();
+  STREAM_CHECK("external key structural failure",
+               !dep_external_key_find(w, &key));
+  shell_source_limits_restore(saved);
+  g->status = 0;
+  STREAM_CHECK("import retry",
+               dep_record_fd_import_use(s, 1, fd, DEP_FD_ACCESS_WRITE, route) &&
+                   s->fd_import_use_count == 2);
+  STREAM_CHECK("pipe retry",
+               dep_record_retained_stream_use(s, DEP_RETAIN_PIPE, 1, fd,
+                                              DEP_FD_ACCESS_WRITE, 1) &&
+                   s->pipe_use_count == 2);
+  STREAM_CHECK("capture retry",
+               dep_record_actual_capture(s, 0, fd, DEP_FD_ACCESS_WRITE, 1) &&
+                   s->capture_use_count == 1 &&
+                   s->capture_uses[0].actual_group);
+  STREAM_CHECK("external retry",
+               dep_record_external_use(s, 1, fd, DEP_FD_ACCESS_WRITE, 1) &&
+                   s->external_use_count == 2);
+  STREAM_CHECK("read retry",
+               dep_read_observe(reads, name, DEP_READ_OBSERVE_IDENTITY) &&
+                   reads->count == 1 && reads->identity &&
+                   reads->entries[0].variable == variable);
+  STREAM_CHECK("edge retry",
+               dep_route_edge_add(g, edges, 2, 0, 2, SHELL_EDGE_WRITE, fd,
+                                  dep_fd_numeric(SHELL_DEP_FD_NONE), 0) &&
+                   g->edge_count == 2);
+  dep_index_observable_fd(inv, 3, true);
+  dep_index_observable_fd(inv, 4, true);
+  STREAM_CHECK("descriptor retry", !inv->overflow && inv->count == 2 &&
+                                       inv->required[0] && inv->required[1]);
+  dep_index_test_program(source + 11, &other_program, inv);
+  STREAM_CHECK("program retry",
+               !inv->overflow && w->tests.count == 2 &&
+                   dep_test_program(&w->tests, source + 11)->words ==
+                       other_program.words);
+  STREAM_CHECK("external key retry", dep_external_key(w, &other) == 2 &&
+                                         dep_external_key_find(w, &key) == 1);
+#undef CUTOFF
+#undef STREAM_CHECK
+done:
+  free(edges);
+  free(g);
+  free(w);
+  free(inv);
+  free(reads);
+  free(s);
+  shell_source_operation_end();
+  return ok;
+}
+#endif
