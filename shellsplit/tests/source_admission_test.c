@@ -13316,6 +13316,7 @@ static int run_source(int argc, char **argv) {
   CHECK(shellsplit_test_preparation_cutoff_contract());
   CHECK(shellsplit_test_guard_domain_cutoff_contract());
   CHECK(shellsplit_test_capture_transaction_contract());
+  CHECK(shellsplit_test_observation_transaction_contract());
 #endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   source_raw_token_cutoffs();

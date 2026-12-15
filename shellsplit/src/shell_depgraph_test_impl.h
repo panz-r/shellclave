@@ -268,7 +268,8 @@ static SHELL_NONNULL(1, 4) bool dep_test_assume(const char *name, size_t length,
                                                    .name_len = (uint32_t)length,
                                                    .value = SHELL_DEP_FD_NAMED},
                                     presence, &possible);
-  test->impossible |= !possible;
+  if (stored)
+    test->impossible |= !possible;
   return stored;
 }
 

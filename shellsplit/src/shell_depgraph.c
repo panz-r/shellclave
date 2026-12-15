@@ -4212,7 +4212,7 @@ static SHELL_NONNULL(3, 4) bool dep_fd_name_next_byte(const char *name,
     return false;
   /* The lexical helper does not charge its physical continuation scan.
    * These comparisons revisit spellings after the initial source scan. */
-  while (name && cursor + 1 < name_len && name[cursor] == '\\' &&
+  while (cursor + 1 < name_len && name[cursor] == '\\' &&
          name[cursor + 1] == '\n') {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FD_NAME_BYTES);
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FD_NAME_BYTES);
@@ -9447,6 +9447,8 @@ static SHELL_NONNULL(1, 3) int dep_compare_diagnostic_uses(const void *context,
  * actual write capability, before undo or later redirects can replace it. */
 static SHELL_NONNULL(1, 2) bool dep_record_diagnostic_stderr_routes(
     const dep_route_state_t *state, dep_route_journal_t *journal) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   dep_diagnostics_t *diagnostics = journal->diagnostics;
   if (!diagnostics)
     return true;
@@ -9454,10 +9456,12 @@ static SHELL_NONNULL(1, 2) bool dep_record_diagnostic_stderr_routes(
   uint32_t root;
   while (dep_route_next(&paths, journal, &root)) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DIAGNOSTIC_ROUTES);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     dep_route_state_t one = dep_route_state_single(root);
     dep_route_set_t stderr_routes =
         dep_fd_fact(&one, journal, dep_fd_numeric(2), DEP_FD_ACCESS_WRITE);
-    if (stderr_routes.truncated)
+    if (stderr_routes.truncated || shell_source_resource_error() != SHELL_OK)
       return false;
     for (uint32_t i = 0; i < stderr_routes.count; i++) {
       dep_fd_route_t route = stderr_routes.routes[i];
@@ -9465,18 +9469,18 @@ static SHELL_NONNULL(1, 2) bool dep_record_diagnostic_stderr_routes(
           route.kind == DEP_ROUTE_UNAVAILABLE)
         continue;
       dep_diagnostic_use_t use = {journal->diagnostic_owner, route};
-      uint32_t candidate = diagnostics->count + 1, match = 0;
-      diagnostics->root = shell_avl_insert(
-          diagnostics->index, diagnostics->root, candidate,
-          DEP_EXTERNAL_USE_CAPACITY, dep_compare_diagnostic_uses, diagnostics,
-          &use, &match);
+      uint32_t candidate = diagnostics->count + 1;
+      uint32_t match =
+          dep_avl_intern(diagnostics->index, &diagnostics->root, candidate,
+                         DEP_EXTERNAL_USE_CAPACITY, dep_compare_diagnostic_uses,
+                         diagnostics, &use);
       if (!match)
         return false;
       if (match == candidate)
         diagnostics->uses[diagnostics->count++] = use;
     }
   }
-  return true;
+  return shell_source_resource_error() == SHELL_OK;
 }
 static SHELL_NONNULL(1, 2) bool dep_setup_begin(dep_route_state_t *state,
                                                 dep_route_journal_t *journal,
@@ -9558,13 +9562,20 @@ static SHELL_NONNULL(1, 2) uint32_t
 static SHELL_NONNULL(1, 2) bool dep_ifs_store(dep_route_state_t *state,
                                               dep_route_journal_t *journal,
                                               uint32_t value) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (!journal->ifs_seen && !value)
     return true;
-  journal->ifs_seen = true;
+  dep_route_state_t candidate = *state;
   dep_route_set_t fact = {0};
   dep_route_set_set(&fact, (dep_fd_route_t){DEP_ROUTE_INHERITED, value});
-  return dep_route_state_store_access(state, journal, dep_fd_numeric(0),
-                                      DEP_FD_ACCESS_IFS, fact);
+  if (!dep_route_state_store_access(&candidate, journal, dep_fd_numeric(0),
+                                    DEP_FD_ACCESS_IFS, fact) ||
+      shell_source_resource_error() != SHELL_OK)
+    return false;
+  journal->ifs_seen = true;
+  *state = candidate;
+  return true;
 }
 
 static SHELL_NONNULL(1, 2) bool dep_stdin_marker_store(
@@ -10030,6 +10041,9 @@ static SHELL_NONNULL(1, 2) bool dep_observation_remember(
 static SHELL_NONNULL(1, 2) bool dep_observation_require_root(
     dep_route_state_t *state, dep_route_journal_t *journal, dep_fd_ref_t fd,
     unsigned roles) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  dep_route_state_t candidate = *state;
   const dep_fd_access_t accesses[] = {
       DEP_FD_ACCESS_READ_ARGUMENT, DEP_FD_ACCESS_SELECTOR, DEP_FD_ACCESS_READ,
       DEP_FD_ACCESS_VARIABLE_PRESENCE};
@@ -10040,7 +10054,7 @@ static SHELL_NONNULL(1, 2) bool dep_observation_require_root(
     if (!(roles & requests[i]))
       continue;
     dep_route_set_t recorded = dep_fd_raw_fact(
-        state, journal, dep_fd_numeric(DEP_OBSERVATION_ROOT_EVENT + 1),
+        &candidate, journal, dep_fd_numeric(DEP_OBSERVATION_ROOT_EVENT + 1),
         DEP_FD_ACCESS_PRIVATE_ENTRY);
     dep_route_state_t memo =
         dep_route_state_single(recorded.count ? recorded.routes[0].value : 0);
@@ -10048,10 +10062,10 @@ static SHELL_NONNULL(1, 2) bool dep_observation_require_root(
       continue;
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_READ_OBSERVATIONS);
     dep_route_set_t binding =
-        dep_fd_raw_fact(state, journal, fd, DEP_FD_ACCESS_BINDING);
+        dep_fd_raw_fact(&candidate, journal, fd, DEP_FD_ACCESS_BINDING);
     dep_route_set_t fact = {.ready = true};
     if (requests[i] == DEP_READ_OBSERVE_PRESENCE) {
-      unsigned presence = dep_presence_root(state->root, journal, fd);
+      unsigned presence = dep_presence_root(candidate.root, journal, fd);
       if (presence != 3u)
         dep_route_set_set(&fact,
                           (dep_fd_route_t){DEP_ROUTE_INHERITED, presence});
@@ -10060,7 +10074,7 @@ static SHELL_NONNULL(1, 2) bool dep_observation_require_root(
           dep_read_observation_find(&journal->read_observations, fd);
       unsigned value = dep_read_value_class(&binding);
       if (use && use->variable &&
-          (dep_variable_properties(use->variable, state, journal) &
+          (dep_variable_properties(use->variable, &candidate, journal) &
            SHELL_VARIABLE_UNSTABLE))
         value = 3;
       if (value != 3)
@@ -10073,14 +10087,18 @@ static SHELL_NONNULL(1, 2) bool dep_observation_require_root(
         dep_route_set_set(&fact, (dep_fd_route_t){DEP_ROUTE_ALIAS, slot});
     } else if (requests[i] == DEP_READ_OBSERVE_ACCESS) {
       dep_route_set_t input =
-          dep_fd_fact(state, journal, fd, DEP_FD_ACCESS_READ);
+          dep_fd_fact(&candidate, journal, fd, DEP_FD_ACCESS_READ);
       unsigned access = dep_read_access_outcomes(&input);
       if (access != DEP_STATUS_EITHER)
         dep_route_set_set(&fact, (dep_fd_route_t){DEP_ROUTE_INHERITED, access});
     }
-    if (!dep_observation_remember(state, journal, fd, accesses[i], fact))
+    if (shell_source_resource_error() != SHELL_OK ||
+        !dep_observation_remember(&candidate, journal, fd, accesses[i], fact))
       return false;
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  *state = candidate;
   return true;
 }
 
@@ -10095,6 +10113,8 @@ typedef struct dep_observation_frame {
 static SHELL_NONNULL(1, 2) bool dep_observation_require(
     dep_route_state_t *state, dep_route_journal_t *journal, dep_fd_ref_t fd,
     unsigned roles) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   shell_source_stack_mark_t root_mark = shell_source_stack_mark();
   dep_observation_frame_t *frames = NULL;
   dep_route_state_t current = *state;
@@ -10102,6 +10122,8 @@ static SHELL_NONNULL(1, 2) bool dep_observation_require(
     dep_route_set_t scope =
         dep_fd_raw_fact(&current, journal, dep_fd_numeric(SHELL_DEP_FD_NONE),
                         DEP_FD_ACCESS_PRIVATE_SCOPE);
+    if (shell_source_resource_error() != SHELL_OK)
+      goto failed;
     if (!scope.count)
       break;
     if (scope.routes[0].value == UINT32_MAX) {
@@ -10112,6 +10134,8 @@ static SHELL_NONNULL(1, 2) bool dep_observation_require(
     dep_fd_ref_t event = dep_fd_numeric(scope.routes[0].value - 1);
     dep_route_set_t origin =
         dep_fd_raw_fact(&current, journal, event, DEP_FD_ACCESS_PRIVATE_ENTRY);
+    if (shell_source_resource_error() != SHELL_OK)
+      goto failed;
     shell_source_stack_mark_t mark = shell_source_stack_mark();
     dep_observation_frame_t *frame = shell_source_stack_push(
         sizeof(*frame), _Alignof(dep_observation_frame_t));
@@ -10125,7 +10149,7 @@ static SHELL_NONNULL(1, 2) bool dep_observation_require(
     dep_observation_frame_t *frame = frames;
     if (current.root == frame->origin.routes[0].value) {
       shell_source_stack_rewind(root_mark);
-      return true;
+      return shell_source_resource_error() == SHELL_OK;
     }
     frame->origin.routes[0].value = current.root;
     current = frame->state;
@@ -10137,6 +10161,8 @@ static SHELL_NONNULL(1, 2) bool dep_observation_require(
     frames = frame->next;
     shell_source_stack_rewind(mark);
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    goto failed;
   *state = current;
   shell_source_stack_rewind(root_mark);
   return true;
@@ -10153,9 +10179,13 @@ failed:
 static SHELL_NONNULL(1, 2) bool dep_observation_leave(
     dep_route_state_t *state, dep_route_journal_t *journal,
     const dep_process_guard_t *previous, const dep_process_guard_t *next) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   const dep_process_guard_t *common = previous, *other = next;
   while (common != other) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (common && (!other || common->depth >= other->depth))
       common = common->parent;
     else
@@ -10173,9 +10203,13 @@ static SHELL_NONNULL(1, 2) bool dep_observation_leave(
     for (const dep_process_guard_t *guard = previous; guard != common;
          guard = guard->parent) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
       if (guard->observed)
         continue;
       uint32_t key = dep_process_guard_key(journal, guard, false);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
       if (key != SHELL_DEP_FD_NONE &&
           !dep_route_state_store_access(&one, journal, dep_fd_numeric(key),
                                         DEP_FD_ACCESS_PROCESS_SLOT,
@@ -10188,6 +10222,8 @@ static SHELL_NONNULL(1, 2) bool dep_observation_leave(
       return false;
     ready = true;
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   dep_route_state_inherit(&result, state);
   *state = result;
   return true;
@@ -10198,22 +10234,27 @@ static SHELL_NONNULL(1, 2) bool dep_observation_leave(
 static SHELL_NONNULL(1, 2, 3) bool dep_observation_apply(
     dep_route_state_t *state, dep_route_journal_t *journal,
     const dep_observation_program_t *program, uint32_t event) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  dep_route_state_t prepared = *state;
   const dep_observation_event_t *operation = &program->events[event - 1];
-  if (!dep_observation_leave(state, journal, operation->previous_guard,
+  if (!dep_observation_leave(&prepared, journal, operation->previous_guard,
                              operation->guard))
     return false;
-  if (!operation->clauses)
+  if (!operation->clauses) {
+    *state = prepared;
     return true;
+  }
   if (operation->guard &&
-      !dep_process_guard_prepare(state, journal, operation->guard))
+      !dep_process_guard_prepare(&prepared, journal, operation->guard))
     return false;
   dep_route_state_t result = {0};
   bool ready = false;
-  dep_route_iterator_t versions = dep_route_iterator(state);
+  dep_route_iterator_t versions = dep_route_iterator(&prepared);
   uint32_t root;
   while (dep_route_next(&versions, journal, &root)) {
     dep_route_state_t entry = dep_route_state_single(root);
-    dep_route_state_inherit(&entry, state);
+    dep_route_state_inherit(&entry, &prepared);
     bool executes = !operation->guard ||
                     dep_fd_raw_fact(&entry, journal,
                                     dep_fd_numeric(dep_process_guard_key(
@@ -10221,6 +10262,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_observation_apply(
                                     DEP_FD_ACCESS_PROCESS_SLOT)
                         .routes[0]
                         .value;
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (operation->conditional || !executes) {
       dep_route_state_t skipped = entry;
       dep_route_set_t status =
@@ -10244,6 +10287,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_observation_apply(
     for (uint32_t c = operation->clauses; c;
          c = program->transfer.clauses[c - 1].next) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
       const dep_observation_clause_t *clause =
           &program->transfer.clauses[c - 1];
       dep_route_state_t one = entry;
@@ -10251,6 +10296,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_observation_apply(
       for (uint32_t condition = clause->conditions; condition && possible;
            condition = program->transfer.conditions[condition - 1].next) {
         DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER);
+        if (shell_source_resource_error() != SHELL_OK)
+          return false;
         const dep_observation_condition_t *test =
             &program->transfer.conditions[condition - 1];
         /* Children return presence conditions only. */
@@ -10273,9 +10320,9 @@ static SHELL_NONNULL(1, 2, 3) bool dep_observation_apply(
       ready = true;
     }
   }
-  if (!ready)
+  if (!ready || shell_source_resource_error() != SHELL_OK)
     return false;
-  dep_route_state_inherit(&result, state);
+  dep_route_state_inherit(&result, &prepared);
   *state = result;
   return true;
 }
@@ -10391,9 +10438,16 @@ static SHELL_NONNULL(1, 2, 3, 6) bool dep_observation_export_conditions(
     dep_observation_transfer_t *transfer, dep_observation_clause_t *clause,
     const dep_route_journal_t *journal, uint32_t root, uint8_t capture_mask,
     dep_observation_index_t *index) {
-  dep_observation_export_walk_t walk = {transfer, clause, journal, capture_mask,
-                                        index};
-  return dep_route_map_each(journal, root, dep_observation_export_entry, &walk);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  dep_observation_clause_t candidate = *clause;
+  dep_observation_export_walk_t walk = {transfer, &candidate, journal,
+                                        capture_mask, index};
+  if (!dep_route_map_each(journal, root, dep_observation_export_entry, &walk) ||
+      shell_source_resource_error() != SHELL_OK)
+    return false;
+  *clause = candidate;
+  return true;
 }
 
 /* final is this parse's completed outcome flow (construction's). */
@@ -10405,10 +10459,14 @@ static SHELL_NONNULL(1, 2) bool dep_observation_export(
   dep_observation_index_t *index = &workspace->import_join.observation_index;
   index->condition_root = index->clause_root = 0;
   dep_route_journal_t *journal = &workspace->journal;
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   const dep_fd_flow_t *flow = final;
   if (!journal->read_observations.active) {
     for (unsigned pending = flow->mask; pending; pending &= pending - 1) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER);
+      if (shell_source_resource_error() != SHELL_OK)
+        goto failed;
       uint8_t outcome = (uint8_t)(pending & -pending);
       transfer->clauses[transfer->clause_count++] = (dep_observation_clause_t){
           .status = dep_substitution_status(outcome)};
@@ -10417,6 +10475,8 @@ static SHELL_NONNULL(1, 2) bool dep_observation_export(
   }
   for (unsigned pending = flow->mask; pending; pending &= pending - 1) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER);
+    if (shell_source_resource_error() != SHELL_OK)
+      goto failed;
     unsigned outcome = (unsigned)__builtin_ctz(pending);
     dep_route_iterator_t versions = dep_route_iterator(&flow->state[outcome]);
     uint32_t root;
@@ -10431,15 +10491,24 @@ static SHELL_NONNULL(1, 2) bool dep_observation_export(
           DEP_FD_ACCESS_PRIVATE_ENTRY);
       dep_observation_clause_t clause = {
           .status = dep_substitution_status((uint8_t)(1u << outcome))};
+      if (shell_source_resource_error() != SHELL_OK)
+        goto failed;
       if (observed.count && !dep_observation_export_conditions(
                                 transfer, &clause, journal,
                                 observed.routes[0].value, capture_mask, index))
-        return false;
+        goto failed;
       if (!dep_observation_clause_intern(transfer, index, clause))
-        return false;
+        goto failed;
     }
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    goto failed;
   return true;
+
+failed:
+  transfer->condition_count = transfer->clause_count = 0;
+  index->condition_root = index->clause_root = 0;
+  return false;
 }
 
 /* Keep the write signature on each immutable version: two paths with the
@@ -47939,6 +48008,206 @@ bool shellsplit_test_capture_transaction_contract(void) {
         "failures=%u partial=%u success=%u; fixed setup=%d empty cleanup=%d\n",
         failures[0], partial[0], successes[0], failures[1], partial[1],
         successes[1], setup, cleanup);
+done:
+  free(w);
+  shell_source_operation_end();
+  return ok;
+}
+#endif
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* Presence and imported observation replay operate on immutable roots. The
+ * failed operation must not expose a provisional proof or root to a retry. */
+bool shellsplit_test_observation_transaction_contract(void) {
+  static const char source[] = "test -v x; test -v y; echo ${x:-$(test -v y)}";
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source - 1);
+  dep_route_workspace_t *w = calloc(1, sizeof(*w));
+  bool ok = w != NULL;
+  if (!w)
+    goto done;
+  dep_test_fresh_workspace(w);
+  dep_route_journal_t *j = &w->journal;
+  dep_fd_ref_t x = {
+      .name = source + 8, .name_len = 1, .value = SHELL_DEP_FD_NAMED};
+  dep_fd_ref_t y = {
+      .name = source + 19, .name_len = 1, .value = SHELL_DEP_FD_NAMED};
+  dep_route_state_t entry = {0};
+  if (!dep_read_observe(&j->read_observations, x,
+                        DEP_READ_OBSERVE_PRESENCE | DEP_READ_OBSERVE_VALUE) ||
+      !dep_read_observe(&j->read_observations, y, DEP_READ_OBSERVE_PRESENCE) ||
+      !dep_test_store_word(&entry, j, SHELL_DEP_FD_NONE,
+                           DEP_FD_ACCESS_PRIVATE_SCOPE, DEP_ROUTE_INHERITED,
+                           UINT32_MAX)) {
+    ok = false;
+    goto done;
+  }
+  dep_route_state_t observed = {0};
+  dep_route_set_t fact = {0};
+  dep_route_set_set(&fact,
+                    (dep_fd_route_t){DEP_ROUTE_INHERITED, SHELL_TEST_TRUE});
+  if (!dep_route_state_store_access(&observed, j, x,
+                                    DEP_FD_ACCESS_VARIABLE_PRESENCE, fact) ||
+      !dep_route_state_store_access(&observed, j, y,
+                                    DEP_FD_ACCESS_VARIABLE_PRESENCE, fact)) {
+    ok = false;
+    goto done;
+  }
+  dep_process_guard_t guard = {.source = strstr(source, "${"), .depth = 1};
+  dep_observation_program_t *program = &w->observations;
+  program->event_count = 1;
+  program->events[0] =
+      (dep_observation_event_t){.clauses = 1,
+                                .key = DEP_SNAPSHOT_BODY_WORD,
+                                .guard = &guard,
+                                .incoming_status = DEP_STATUS_EITHER};
+  program->transfer.clause_count = 1;
+  program->transfer.clauses[0] =
+      (dep_observation_clause_t){.status = DEP_STATUS_MAY_SUCCEED};
+  shell_source_limits_t saved = shell_source_limits_save();
+#define OBS_CHECK(label, expr)                                                 \
+  do {                                                                         \
+    if (!(expr)) {                                                             \
+      fprintf(stderr, "observation transaction: %s\n", label);                 \
+      ok = false;                                                              \
+    }                                                                          \
+  } while (0)
+#define OBS_LIMIT(budget)                                                      \
+  do {                                                                         \
+    shell_source_limits_restore(saved);                                        \
+    shell_source_work_limit(budget);                                           \
+  } while (0)
+  unsigned presence_partial = 0, presence_verdict = 0, presence_success = 0;
+  unsigned require_partial = 0, require_success = 0;
+  unsigned apply_partial = 0, apply_success = 0;
+  unsigned export_partial = 0, export_success = 0;
+  dep_observation_transfer_t *transfer = &w->import_join.observations;
+  dep_observation_index_t *index = &w->import_join.observation_index;
+  for (size_t budget = 0; budget < 512; ++budget) {
+    OBS_LIMIT(budget);
+    dep_route_state_t candidate = entry;
+    bool possible = false;
+    bool result =
+        dep_presence_assume(&candidate, j, x, SHELL_TEST_TRUE, &possible);
+    if (shell_source_resource_error() != SHELL_OK) {
+      presence_partial += result || !dep_test_same_state(candidate, entry);
+      presence_verdict += possible;
+    } else
+      presence_success += result && possible;
+    OBS_LIMIT(budget);
+    candidate = entry;
+    result = dep_observation_require_root(
+        &candidate, j, x,
+        DEP_READ_OBSERVE_VALUE | DEP_READ_OBSERVE_IDENTITY |
+            DEP_READ_OBSERVE_ACCESS | DEP_READ_OBSERVE_PRESENCE);
+    if (shell_source_resource_error() != SHELL_OK)
+      require_partial += result || !dep_test_same_state(candidate, entry);
+    else
+      require_success += result;
+    OBS_LIMIT(budget);
+    candidate = entry;
+    result = dep_observation_apply(&candidate, j, program, 1);
+    if (shell_source_resource_error() != SHELL_OK)
+      apply_partial += result || !dep_test_same_state(candidate, entry);
+    else
+      apply_success += result;
+    OBS_LIMIT(budget);
+    dep_observation_clause_t clause = {.status = DEP_STATUS_MAY_SUCCEED};
+    transfer->condition_count = 0;
+    index->condition_root = 0;
+    result = dep_observation_export_conditions(transfer, &clause, j,
+                                               observed.root, 0, index);
+    if (shell_source_resource_error() != SHELL_OK)
+      export_partial += result || clause.conditions != 0;
+    else
+      export_success +=
+          result && clause.conditions != 0 && transfer->condition_count == 2;
+  }
+  if (presence_partial || presence_verdict || require_partial ||
+      apply_partial || export_partial || !presence_success ||
+      !require_success || !apply_success || !export_success)
+    fprintf(stderr,
+            "observation sweep: presence partial=%u verdict=%u success=%u; "
+            "require partial=%u success=%u; apply partial=%u success=%u; "
+            "export partial=%u success=%u\n",
+            presence_partial, presence_verdict, presence_success,
+            require_partial, require_success, apply_partial, apply_success,
+            export_partial, export_success);
+  OBS_CHECK("presence refinement is transactional",
+            presence_success && !presence_partial);
+  OBS_CHECK("presence verdict is transactional", !presence_verdict);
+  OBS_CHECK("multi-role observation is transactional",
+            require_success && !require_partial);
+  OBS_CHECK("child replay is transactional", apply_success && !apply_partial);
+  OBS_CHECK("exported condition list is transactional",
+            export_success && !export_partial);
+  shell_source_limits_restore(saved);
+  dep_route_state_t candidate = entry;
+  shell_source_structural_fail();
+  OBS_CHECK("no-op guard departure after failure",
+            !dep_observation_leave(&candidate, j, &guard, &guard) &&
+                dep_test_same_state(candidate, entry));
+  shell_source_limits_restore(saved);
+  OBS_CHECK("observation request setup",
+            dep_observation_require(&candidate, j, x, DEP_READ_OBSERVE_VALUE));
+  dep_route_state_t cached = candidate;
+  shell_source_structural_fail();
+  OBS_CHECK(
+      "cached observation request after failure",
+      !dep_observation_require(&candidate, j, x, DEP_READ_OBSERVE_VALUE) &&
+          dep_test_same_state(candidate, cached));
+  shell_source_limits_restore(saved);
+  candidate = entry;
+  bool possible = false;
+  OBS_CHECK("healthy presence refinement",
+            dep_presence_assume(&candidate, j, x, SHELL_TEST_TRUE, &possible) &&
+                possible &&
+                dep_presence_root(candidate.root, j, x) == SHELL_TEST_TRUE);
+  cached = candidate;
+  OBS_CHECK(
+      "contradictory refinement is not a resource error",
+      dep_presence_assume(&candidate, j, x, SHELL_TEST_FALSE, &possible) &&
+          !possible && dep_test_same_state(candidate, cached));
+  j->diagnostics = &w->root_snapshot.diagnostics;
+  j->diagnostic_owner = 1;
+  OBS_LIMIT(0);
+  OBS_CHECK("failed diagnostic insertion",
+            !dep_record_diagnostic_stderr_routes(&entry, j) &&
+                !j->diagnostics->count && !j->diagnostics->root);
+  shell_source_limits_restore(saved);
+  OBS_CHECK("diagnostic retry",
+            dep_record_diagnostic_stderr_routes(&entry, j) &&
+                j->diagnostics->count == 1);
+  OBS_LIMIT(0);
+  OBS_CHECK("failed cached diagnostic lookup",
+            !dep_record_diagnostic_stderr_routes(&entry, j) &&
+                j->diagnostics->count == 1);
+  shell_source_limits_restore(saved);
+  candidate = entry;
+  j->ifs_seen = false;
+  OBS_LIMIT(0);
+  OBS_CHECK("failed IFS store", !dep_ifs_store(&candidate, j, DEP_IFS_DIGITS) &&
+                                    !j->ifs_seen &&
+                                    candidate.root == entry.root);
+  shell_source_limits_restore(saved);
+  j->ifs_seen = false;
+  candidate = entry;
+  OBS_CHECK("IFS retry", dep_ifs_store(&candidate, j, DEP_IFS_DIGITS) &&
+                             j->ifs_seen &&
+                             dep_ifs_get(&candidate, j) == DEP_IFS_DIGITS);
+  shell_source_limits_restore(saved);
+  j->read_observations.active = false;
+  dep_fd_flow_t final = {.mask = DEP_STATUS_EITHER};
+  OBS_LIMIT(0);
+  OBS_CHECK("status-only export after failed charge",
+            !dep_observation_export(w, &final, 0) && !transfer->clause_count &&
+                !transfer->condition_count);
+  shell_source_limits_restore(saved);
+  OBS_CHECK("status-only export retry", dep_observation_export(w, &final, 0) &&
+                                            transfer->clause_count == 2 &&
+                                            !transfer->condition_count);
+#undef OBS_LIMIT
+#undef OBS_CHECK
 done:
   free(w);
   shell_source_operation_end();
