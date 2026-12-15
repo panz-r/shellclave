@@ -814,6 +814,28 @@ static void test_abstraction_stops_at_failed_allocation(void) {
   shellsplit_test_alloc_reset();
 }
 
+static void test_storage_work_refusal(void) {
+  /* Without inline frames, a push needs its own heap block. The work stop
+   * must win even if that block's allocation would also fail. Records are
+   * deliberately different: deferred syntax validation may need to record a
+   * later work refusal before replaying earlier children. */
+  for (unsigned fail = 0; fail < 2; ++fail) {
+    shellsplit_test_alloc_fail_at(fail);
+    shell_source_operation_begin("x", 1);
+    shell_source_stack_mark_t mark = shell_source_stack_mark();
+    shell_source_limits_t limits = shell_source_limits_save();
+    shell_source_work_fail();
+    void *pushed = shell_source_stack_push(64, 16);
+    atomic("work stop prevents new traversal frames",
+           !pushed && shell_source_resource_error() == SHELL_ETRUNC &&
+               shellsplit_test_alloc_count() == 0);
+    shell_source_stack_rewind(mark);
+    shell_source_limits_restore(limits);
+    shellsplit_test_alloc_reset();
+    shell_source_operation_end();
+  }
+}
+
 /* A wide ordinary command list creates one stage per command. The collector
  * can grow its owned stage vector geometrically rather than once per stage. */
 static void test_anomaly_stage_vector_growth(void) {
@@ -1456,6 +1478,7 @@ int main(void) {
   test_continued_substitution_work_stops();
   test_abstraction_and_draft_work_stops();
   test_abstraction_stops_at_failed_allocation();
+  test_storage_work_refusal();
   test_anomaly_stage_vector_growth();
   test_group_io_allocation_budget();
   if (failures) {
