@@ -2010,12 +2010,12 @@ st_error_t st_policy_remove_netpattern_view(st_policy_t *policy,
  * retaining the context, which may still be shared with other policies.
  */
 st_error_t st_policy_compact(st_policy_t *policy) {
+  pthread_rwlock_wrlock(&policy->rwlock);
   /* Only a nonempty rebuild needs to replace the context's string pool. */
   if (policy->pattern_count != 0 && !st_policy_ctx_is_exclusive(policy->ctx)) {
+    pthread_rwlock_unlock(&policy->rwlock);
     return ST_ERR_INVALID;
   }
-
-  pthread_rwlock_wrlock(&policy->rwlock);
 
   st_policy_ctx_t *replacement_ctx = NULL;
   st_policy_t *staged = NULL;
