@@ -23825,14 +23825,19 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_for_category_values(
   for (unsigned k = 0; k < combinations; ++k) {
     if (!(values->domain & (1u << k)))
       continue;
+    size_t mark = shell_source_scratch_mark();
     dep_loop_composition_t plan;
     if (dep_for_plan_categories(word, variables, axes, k, default_ifs,
                                 case_word, &plan,
                                 DEP_WORD_INVARIANT) != SHELL_DEP_OK ||
-        plan.payload > SHELL_TEST_CATEGORY_VALUE_BYTES)
+        plan.payload > SHELL_TEST_CATEGORY_VALUE_BYTES) {
+      shell_source_scratch_release(mark);
       continue;
-    if (!shell_source_work_charge(plan.payload))
+    }
+    if (!shell_source_work_charge(plan.payload)) {
+      shell_source_scratch_release(mark);
       return;
+    }
     char *write = values->bytes[k];
     dep_for_emit_composed_field(word, &plan, dep_for_copy_composed_field_bytes,
                                 &write);
@@ -23840,6 +23845,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_for_category_values(
     values->states |= 1u << k;
     if (plan.payload)
       values->nonempty |= 1u << k;
+    /* The grid owns the emitted bytes; no plan operand escapes this tuple. */
+    shell_source_scratch_release(mark);
   }
 }
 
@@ -23860,19 +23867,23 @@ static SHELL_NONNULL(1, 2, 3, 6) bool dep_for_category_locale_values(
       continue;
     bool nonempty = true;
     for (unsigned m = 0; m < 2; ++m) {
+      size_t mark = shell_source_scratch_mark();
       dep_loop_composition_t plan;
       if (dep_for_plan_categories(
               word, variables, axes, k, default_ifs, case_word, &plan,
               m ? DEP_WORD_UTF8 : DEP_WORD_BYTES) != SHELL_DEP_OK ||
           plan.payload > SHELL_TEST_CATEGORY_VALUE_BYTES ||
-          !shell_source_work_charge(plan.payload))
+          !shell_source_work_charge(plan.payload)) {
+        shell_source_scratch_release(mark);
         return false;
+      }
       unsigned slot = shell_test_category_slot(values, k, m != 0);
       char *write = values->bytes[slot];
       dep_for_emit_composed_field(word, &plan,
                                   dep_for_copy_composed_field_bytes, &write);
       values->lengths[slot] = (uint16_t)plan.payload;
       nonempty &= plan.payload != 0;
+      shell_source_scratch_release(mark);
     }
     values->states |= 1u << k;
     if (nonempty)
@@ -27048,10 +27059,12 @@ dep_partial_operand(const dep_token_t *word,
           dep_loop_variable_t refined[SHELL_TEST_CATEGORY_VALUE_AXES];
           dep_loop_variable_view_t view =
               dep_category_refined_view(variables, &axes, k, bindings, refined);
+          size_t mark = shell_source_scratch_mark();
           shell_test_abstract_constraint_t partial = {0};
           if (dep_partial_operand_base(word, &view, &partial, case_word) ==
               SHELL_DEP_SCALAR_NONEMPTY)
             grid.nonempty |= 1u << k;
+          shell_source_scratch_release(mark);
         }
         *projection = grid;
       }
@@ -27129,9 +27142,13 @@ dep_partial_operand(const dep_token_t *word,
           variables, axes.names[i].value, axes.names[i].value_len);
     }
     for (unsigned k = 0; k < SHELL_TEST_CATEGORY_VALUE_COUNT; ++k)
-      if ((projection->domain & (1u << k)) && !(projection->states & (1u << k)))
+      if ((projection->domain & (1u << k)) &&
+          !(projection->states & (1u << k))) {
+        size_t mark = shell_source_scratch_mark();
         dep_partial_category_affixes(word, variables, &axes, k,
                                      &projection->affixes[k]);
+        shell_source_scratch_release(mark);
+      }
   }
   if (!shell_test_category_complete(projection) && !constraint->locale_values &&
       !shell_source_work_exhausted() && !shell_source_structural_exhausted()) {
@@ -40778,6 +40795,10 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
   }
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
+  /* Operand decoders may retain several bounded fragments for a single
+   * composition. The inline leaf buffer is only 256 bytes. Use independent
+   * replay storage and reclaim it after each complete argument proof. */
+  _Alignas(max_align_t) unsigned char scratch[64u * 1024u];
   dep_loop_variable_t variables[SHELL_MAX_GROUPS] = {{0}};
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   dep_scalar_bounds_cache_t character_bounds = {0};
@@ -40886,10 +40907,14 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
         continue;
       }
       dep_token_t token = {word, (uint32_t)length};
+      shell_source_workspace_scope_t scope;
+      shell_source_workspace_begin_retained(&scope, word, length, scratch,
+                                            sizeof(scratch));
       dep_loop_composition_t plan;
       if (dep_for_plan_argument_composition(&token, &variable_view, true,
                                             &plan) != SHELL_DEP_OK ||
           (doc && doc->flags != SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) {
+        shell_source_workspace_end(&scope);
         dep_validation_error(r, "CMD node %u: inadmissible lowered argument %u",
                              i, w);
         break;
@@ -40897,6 +40922,13 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
       dep_lowered_path_match_t field = {.doc = doc, .matches = true};
       dep_for_emit_composed_field(&token, &plan,
                                   dep_match_lowered_path_fragment, &field);
+      bool exhausted = shell_source_scratch_exhausted();
+      shell_source_workspace_end(&scope);
+      if (exhausted) {
+        dep_validation_error(r, "CMD node %u: argument replay scratch limit",
+                             i);
+        break;
+      }
       if (require_data && field.position <= sizeof(field.role_bytes) &&
           shell_test_static_roles(field.role_bytes, field.position)) {
         dep_validation_error(
