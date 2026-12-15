@@ -1954,14 +1954,13 @@ static SHELL_NONNULL(1, 2,
 static SHELL_NONNULL(1, 2, 3) bool dep_process_close_owner(
     dep_route_state_t *state, dep_route_journal_t *journal,
     const dep_parse_context_t *context, uint32_t owner) {
-  if (!context->process_routes->track[owner] ||
-      !context->process_routes->first[owner])
+  dep_process_route_map_t *map = context->process_routes;
+  if (!map->track[owner] || !map->first[owner])
     return true;
   uint32_t order[SHELL_DEP_MAX_EDGES * 2], count = 0;
-  for (uint32_t i = context->process_routes->first[owner]; i;
-       i = context->process_routes->entries[i - 1].next) {
+  for (uint32_t i = map->first[owner]; i; i = map->entries[i - 1].next) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_CLEANUP);
-    if (context->process_routes->entries[i - 1].temporary)
+    if (map->entries[i - 1].temporary)
       order[count++] = i - 1;
   }
   dep_route_state_t result = {0};
@@ -1970,10 +1969,19 @@ static SHELL_NONNULL(1, 2, 3) bool dep_process_close_owner(
   uint32_t root;
   while (dep_route_next(&iterator, journal, &root)) {
     dep_route_state_t one = dep_route_state_single(root);
+    /* A guard chain is retired once per version, regardless of how many
+     * temporary ends share it. The epoch also covers keys absent on this
+     * version. */
+    if (++map->cleanup_epoch == 0) {
+      for (uint32_t i = 0; i < map->guard_count; ++i) {
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_CLEANUP);
+        map->guards[i].cleanup_epoch = 0;
+      }
+      ++map->cleanup_epoch;
+    }
     for (uint32_t i = count; i-- != 0;) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_CLEANUP);
-      const dep_process_route_t *route =
-          &context->process_routes->entries[order[i]];
+      const dep_process_route_t *route = &map->entries[order[i]];
       dep_fd_op_t op = {.pos = route->position, .fd_name = route->source};
       uint32_t key = dep_process_key(journal, &op, false);
       /* Guard choices have the same owner lifetime as its expansion-created
@@ -1982,6 +1990,10 @@ static SHELL_NONNULL(1, 2, 3) bool dep_process_close_owner(
       for (const dep_process_guard_t *guard = route->guard; guard;
            guard = guard->parent) {
         DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_CLEANUP);
+        dep_process_guard_t *visited = &map->guards[guard - map->guards];
+        if (visited->cleanup_epoch == map->cleanup_epoch)
+          break;
+        visited->cleanup_epoch = map->cleanup_epoch;
         uint32_t guard_key = dep_process_guard_key(journal, guard, false);
         if (guard_key == SHELL_DEP_FD_NONE ||
             !dep_fd_raw_fact(&one, journal, dep_fd_numeric(guard_key),
@@ -8646,15 +8658,18 @@ bool shellsplit_test_process_pending_join_contract(void *workspace) {
 static bool dep_test_process_guard_retirement(dep_route_workspace_t *w,
                                               dep_process_route_map_t *map) {
   dep_route_journal_t *j = &w->journal;
-  dep_process_guard_t parent = {.source = "parent", .depth = 1};
-  dep_process_guard_t child = {
-      .source = "child", .parent = &parent, .depth = 2};
+  map->guards[0] = (dep_process_guard_t){.source = "parent", .depth = 1};
+  map->guards[1] = (dep_process_guard_t){
+      .source = "child", .parent = &map->guards[0], .depth = 2};
+  map->guard_count = 2;
   map->first[0] = 1;
   map->track[0] = true;
-  map->entries[0] = (dep_process_route_t){
-      .position = 8, .source = "pipe", .temporary = true, .guard = &child};
+  map->entries[0] = (dep_process_route_t){.position = 8,
+                                          .source = "pipe",
+                                          .temporary = true,
+                                          .guard = &map->guards[1]};
   dep_parse_context_t context = {.process_routes = map};
-  uint32_t pk = dep_process_guard_key(j, &parent, true);
+  uint32_t pk = dep_process_guard_key(j, &map->guards[0], true);
   dep_route_state_t one = {0};
   if (!dep_test_store_word(&one, j, pk, DEP_FD_ACCESS_PROCESS_SLOT,
                            DEP_ROUTE_INHERITED, 0))
@@ -8668,7 +8683,7 @@ static bool dep_test_process_guard_retirement(dep_route_workspace_t *w,
    * this particular path. The parent still has to retire. */
   dep_fd_op_t op = {.pos = 8, .fd_name = "pipe"};
   if (dep_process_key(j, &op, true) == SHELL_DEP_FD_NONE ||
-      dep_process_guard_key(j, &child, true) == SHELL_DEP_FD_NONE)
+      dep_process_guard_key(j, &map->guards[1], true) == SHELL_DEP_FD_NONE)
     return false;
   return dep_process_close_owner(&one, j, &context, 0) &&
          !dep_fd_raw_fact(&one, j, dep_fd_numeric(pk),
@@ -12407,6 +12422,78 @@ bool shellsplit_test_selector_reuse_contract(void *workspace, unsigned test) {
                             77);
   }
   return false;
+}
+
+/* Several substitutions in one guarded operand share the same ancestor
+ * chain. Retiring their metadata must visit each ancestor only once per
+ * version, not once per pipe. */
+static bool dep_test_shared_guard_cleanup(dep_route_workspace_t *w,
+                                          dep_process_route_map_t *map) {
+  enum { DEPTH = 12, PIPES = 16 };
+  static const char source[DEPTH + PIPES + 1] = {0};
+  dep_route_journal_t *j = &w->journal;
+  dep_route_state_t state = {0};
+  for (uint32_t i = 0; i < DEPTH; ++i) {
+    dep_process_guard_t *guard = &map->guards[i];
+    *guard = (dep_process_guard_t){
+        .source = source + i, .depth = i + 1, .parent = i ? guard - 1 : NULL};
+    uint32_t key = dep_process_guard_key(j, guard, true);
+    if (key == SHELL_DEP_FD_NONE ||
+        !dep_test_store_word(&state, j, key, DEP_FD_ACCESS_PROCESS_SLOT,
+                             DEP_ROUTE_INHERITED, 0))
+      return false;
+  }
+  map->guard_count = DEPTH;
+  for (uint32_t i = 0; i < PIPES; ++i) {
+    dep_process_route_t *route = &map->entries[i];
+    *route = (dep_process_route_t){.source = source + DEPTH + i,
+                                   .position = DEPTH + i,
+                                   .temporary = true,
+                                   .guard = &map->guards[DEPTH - 1],
+                                   .next = i + 1 < PIPES ? i + 2 : 0};
+    dep_fd_op_t op = {.pos = route->position,
+                      .fd_name = route->source,
+                      .guard = route->guard};
+    if (!dep_process_open(&state, j, &op))
+      return false;
+  }
+  map->count = PIPES;
+  map->first[0] = 1;
+  map->last[0] = PIPES;
+  map->track[0] = true;
+  dep_parse_context_t context = {.process_routes = map};
+  shellsplit_test_source_scan_reset();
+  if (!dep_process_close_owner(&state, j, &context, 0))
+    return false;
+  size_t work =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_PROCESS_CLEANUP);
+  for (uint32_t i = 0; i < DEPTH; ++i) {
+    uint32_t key = dep_process_guard_key(j, &map->guards[i], false);
+    if (dep_fd_raw_fact(&state, j, dep_fd_numeric(key),
+                        DEP_FD_ACCESS_PROCESS_SLOT)
+            .count)
+      return false;
+  }
+  for (uint32_t i = 0; i < PIPES; ++i) {
+    dep_fd_op_t op = {.pos = map->entries[i].position,
+                      .fd_name = map->entries[i].source};
+    uint32_t key = dep_process_key(j, &op, false);
+    if (dep_fd_raw_fact(&state, j, dep_fd_numeric(key),
+                        DEP_FD_ACCESS_PROCESS_SLOT)
+            .count)
+      return false;
+  }
+  return work <= DEPTH + 6 * PIPES;
+}
+
+bool shellsplit_test_shared_guard_cleanup_contract(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  dep_process_route_map_t map;
+  bool held = dep_process_route_map_allocate(&map, 1, 16, 28) &&
+              dep_test_shared_guard_cleanup(workspace, &map);
+  shell_source_stack_rewind(mark);
+  return held;
 }
 
 #endif
