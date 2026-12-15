@@ -611,6 +611,50 @@ static void test_graph_work_stop_precedence(void) {
   shellsplit_test_alloc_reset();
 }
 
+/* Sorting observable descriptors is another charged phase between group
+ * execution discovery and allocation of the descriptor snapshot. Cover both
+ * graph-backed public sequence entry points, not merely the graph itself. */
+static void test_descriptor_inventory_work_stop(void) {
+  static const struct {
+    const char *source;
+    size_t budget;
+    bool entry;
+  } cases[] = {
+      {"for x in a b; do echo \"$x\"; done; echo end", 3666, false},
+      {"for x in a b; do cat p/a; done", 2174, false},
+      {"for x in a b; do echo \"$x\"; done; echo end", 3666, true},
+      {"case x in *) echo a;; esac", 2324, true},
+      {"echo $((1+2))", 1817, true},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    size_t length = strlen(cases[i].source), before = 0;
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+      shell_netstring_buffer_t raw = {0}, typed = {0};
+      size_t count = 0;
+      shellsplit_test_alloc_fail_at(attempt ? before + 1 : 0);
+      shell_source_work_begin(length);
+      shell_source_work_limit(cases[i].budget);
+      shell_process_status_t status =
+          cases[i].entry
+              ? shell_build_anomaly_netseqs_with_entry_scalars(
+                    cases[i].source, length, NULL, NULL, 0, &raw, &typed,
+                    &count)
+              : shell_build_anomaly_netseqs_buffer(cases[i].source, length,
+                                                   NULL, &raw, &typed, &count);
+      size_t after = shellsplit_test_alloc_after_resource_failure();
+      before = shellsplit_test_alloc_count() - after;
+      atomic("descriptor inventory stop precedes snapshot allocation",
+             shell_source_work_exhausted() && !after &&
+                 status == SHELL_PROCESS_EOUTPUT_LIMIT && !raw.data &&
+                 !typed.data && !count);
+      shell_source_work_end();
+      shell_netstring_buffer_free(&raw);
+      shell_netstring_buffer_free(&typed);
+    }
+  }
+  shellsplit_test_alloc_reset();
+}
+
 static void test_group_io_allocation_budget(void) {
   enum { REDIRECTS = 64 };
   char source[sizeof("{ :; }") + REDIRECTS * 3] = "{ :; }";
@@ -1220,6 +1264,7 @@ int main(void) {
   test_tokenizer_output_allocation_failures();
   test_tokenizer_work_stops_before_successor_allocation();
   test_graph_work_stop_precedence();
+  test_descriptor_inventory_work_stop();
   test_group_io_allocation_budget();
   if (failures) {
     fprintf(stderr, "%u traversal stack checks failed\n", failures);
