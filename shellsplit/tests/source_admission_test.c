@@ -2925,6 +2925,98 @@ static unsigned source_unknown_test_lookup(const char *name, size_t length,
   return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
 }
 
+/* A value-dependent error proof must be recomputed after value capture. */
+static void source_test_refresh_transactions(void) {
+  static const char source[] = "test \"$a\" \"$b\" \"$c\" \"$d\" \"$e\"";
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source - 1);
+  shell_test_value_t words[5];
+  static const char *const initial[] = {"x", "y", "z", "w"};
+  for (size_t i = 0; i < 5; ++i) {
+    CHECK(shell_test_prepare_value(source + 5 + i * 5, 4, &words[i]));
+    CHECK(!words[i].known);
+    if (i < 4)
+      CHECK(shell_test_set_value(&words[i], initial[i], 1));
+  }
+  shell_test_program_t program, fresh;
+  unsigned calls = 0;
+  CHECK(shell_test_compile(words, 5, false, &program));
+  CHECK(program.proven_error && program.uncertain);
+  CHECK(shell_test_evaluate(&program, source_unknown_test_lookup, &calls) ==
+        SHELL_TEST_ERROR_RESULT);
+  CHECK(shell_test_set_value(&words[1], "=", 1));
+  CHECK(shell_test_set_value(&words[3], "-a", 2));
+  CHECK(shell_test_set_value(&words[4], "q", 1));
+  CHECK(shell_test_refresh(&program));
+  CHECK(shell_test_compile(words, 5, false, &fresh));
+  CHECK(!program.proven_error && !program.uncertain);
+  CHECK(shell_test_evaluate(&program, source_unknown_test_lookup, &calls) ==
+        SHELL_TEST_FALSE);
+  CHECK(shell_test_evaluate(&fresh, source_unknown_test_lookup, &calls) ==
+        SHELL_TEST_FALSE);
+  shell_source_limits_t saved = shell_source_limits_save();
+  shell_source_work_limit(0);
+  CHECK(!shell_test_refresh(&program));
+  CHECK(shell_source_work_exhausted());
+  shell_source_limits_restore(saved);
+  CHECK(shell_test_refresh(&program));
+  CHECK(shell_test_evaluate(&program, source_unknown_test_lookup, &calls) ==
+        SHELL_TEST_FALSE);
+  shell_source_operation_end();
+
+  /* A source-wide admission proof is not a temporary projection proof. */
+  static const char invalid[] = "test x y z w q";
+  SHELL_SOURCE_INLINE_STORAGE(other_storage);
+  SHELL_SOURCE_OPERATION_BEGIN(other_storage, invalid, sizeof invalid - 1);
+  for (size_t i = 0; i < 5; ++i)
+    CHECK(shell_test_prepare_value(invalid + 5 + i * 2, 1, &words[i]));
+  CHECK(shell_test_compile(words, 5, false, &program));
+  shell_test_prove_error(&program);
+  CHECK(shell_test_refresh(&program));
+  CHECK(program.proven_error);
+  CHECK(shell_test_evaluate(&program, source_unknown_test_lookup, &calls) ==
+        SHELL_TEST_ERROR_RESULT);
+  shell_source_operation_end();
+}
+
+static void source_test_value_transactions(void) {
+  static const char source[] = "\"$x\"";
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source - 1);
+  shell_test_value_t value;
+  CHECK(shell_test_prepare_value(source, sizeof source - 1, &value));
+  shell_source_limits_t saved = shell_source_limits_save();
+  shell_source_work_limit(1);
+  CHECK(!shell_test_set_value(&value, "12345", 5));
+  CHECK(shell_source_work_exhausted());
+  CHECK(!value.known && !value.value && !value.value_length);
+  shell_source_limits_restore(saved);
+  CHECK(shell_test_set_value(&value, "12345", 5));
+  CHECK(value.known && value.number && value.integer == 12345);
+  const char *old = value.value;
+  saved = shell_source_limits_save();
+  shell_source_structural_fail();
+  CHECK(!shell_test_set_value(&value, "", 0));
+  CHECK(value.value == old && value.value_length == 5 && value.known &&
+        value.number && value.integer == 12345);
+  shell_source_limits_restore(saved);
+  CHECK(shell_test_set_value(&value, "", 0));
+  CHECK(value.known && !value.number && !value.value_length);
+  shell_source_operation_end();
+
+  char name[4096];
+  memset(name, 'a', sizeof name);
+  SHELL_SOURCE_INLINE_STORAGE(name_storage);
+  SHELL_SOURCE_OPERATION_BEGIN(name_storage, name, sizeof name);
+  saved = shell_source_limits_save();
+  shell_source_work_limit(4);
+  CHECK(!shell_word_scalar_name(name, sizeof name));
+  CHECK(shell_source_work_exhausted());
+  shell_source_limits_restore(saved);
+  CHECK(shell_word_scalar_name(name, sizeof name));
+  shell_source_operation_end();
+}
+
 /* The first evaluation visits both names; the next lookup belongs to
  * correlation-axis collection. A failure there must stop later lookups. */
 static unsigned source_failed_correlation_lookup(const char *name,
@@ -4366,6 +4458,44 @@ static void source_heredoc_recognition_cutoffs(void) {
     }
     CHECK(finished);
   }
+}
+
+static void source_count_semantic_test(const char *command,
+                                       const shell_test_program_t *program,
+                                       void *context) {
+  (void)command;
+  CHECK(program->active);
+  ++*(unsigned *)context;
+}
+
+static void source_semantic_test_transactions(void) {
+  static const char source[] = "test -v name -a -n value";
+  bool finished = false;
+  for (size_t budget = 0; budget < 8192; ++budget) {
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source - 1);
+    _Alignas(max_align_t) unsigned char scratch[8192];
+    shell_source_workspace_scope_t ws;
+    shell_source_workspace_begin_retained(&ws, source, sizeof source - 1,
+                                          scratch, sizeof scratch);
+    size_t mark = shell_source_scratch_mark();
+    shell_source_work_limit(budget);
+    unsigned observed = 0;
+    shell_semantic_result_t result = shell_tokenizer_inspect_semantics(
+        source, sizeof source - 1, source_ignore_semantic_token,
+        source_ignore_semantic_read, source_ignore_semantic_process, NULL,
+        source_count_semantic_test, &observed, NULL);
+    finished = result == SHELL_SEMANTIC_OK;
+    if (!finished && !observed)
+      CHECK(shell_source_scratch_mark() == mark);
+    if (finished)
+      CHECK(observed == 1);
+    shell_source_workspace_end(&ws);
+    shell_source_operation_end();
+    if (finished)
+      break;
+  }
+  CHECK(finished);
 }
 
 static void source_semantic_resource_cutoffs(void) {
@@ -12904,6 +13034,7 @@ static int run_source(int argc, char **argv) {
   CHECK(shellsplit_test_composed_emission_contract());
   CHECK(shellsplit_test_loop_word_cache_cutoff_contract());
   CHECK(shellsplit_test_case_pattern_cutoff_contract());
+  CHECK(shellsplit_test_guard_program_transactions());
 #endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   source_raw_token_cutoffs();
@@ -12923,6 +13054,8 @@ static int run_source(int argc, char **argv) {
 #endif
   source_test_value_resource_cutoffs();
   source_test_program_resource_cutoffs();
+  source_test_refresh_transactions();
+  source_test_value_transactions();
   source_arithmetic_proof_failures();
   source_test_proof_failures();
   source_test_observer_failures();
@@ -12950,6 +13083,7 @@ static int run_source(int argc, char **argv) {
   source_heredoc_visit_resource_cutoffs();
   source_backtick_scan_resource_cutoffs();
   source_semantic_resource_cutoffs();
+  source_semantic_test_transactions();
   source_word_resource_boundaries();
   source_lexical_event_cutoffs();
   source_lexical_classification_cutoffs();

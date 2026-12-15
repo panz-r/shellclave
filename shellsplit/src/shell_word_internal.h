@@ -27,10 +27,13 @@ process_complete_status(shell_process_status_t status) {
 /* ASCII scalar identifiers and static conditional-word spellings. */
 static inline SHELL_NONNULL(1) bool shell_word_scalar_name(const char *name,
                                                            size_t length) {
-  if (!length || !(shell_ascii_alpha((unsigned char)name[0]) || name[0] == '_'))
+  if (shell_source_resource_error() != SHELL_OK || !length ||
+      !shell_source_work_charge(1) ||
+      !(shell_ascii_alpha((unsigned char)name[0]) || name[0] == '_'))
     return false;
   for (size_t i = 1; i < length; ++i)
-    if (!(shell_ascii_alnum((unsigned char)name[i]) || name[i] == '_'))
+    if (!shell_source_work_charge(1) ||
+        !(shell_ascii_alnum((unsigned char)name[i]) || name[i] == '_'))
       return false;
   return true;
 }
