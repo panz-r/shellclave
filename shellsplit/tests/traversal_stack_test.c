@@ -971,6 +971,91 @@ static void test_flat_heredoc_preparation_atomicity(void) {
   }
 }
 
+/* The declaration probe and operand recognizer are also called directly,
+ * without the outer tokenizer's final resource check. Neither may publish
+ * a successful boundary if its own continuation/classification work stops. */
+static void test_declaration_and_operand_refusals(void) {
+  static const char *const delimiters[] = {
+      "{a}>x", "123>x", "{abc[1]}>x", "abc", "abc\\\n>z", "{a[1]}\\\n>x",
+  };
+  for (size_t i = 0; i < sizeof(delimiters) / sizeof(delimiters[0]); ++i) {
+    size_t length = strlen(delimiters[i]);
+    for (size_t budget = 0; budget < 200; ++budget) {
+      shell_source_operation_begin(delimiters[i], length);
+      shell_source_work_limit(budget);
+      shell_source_stack_mark_t frames = shell_source_stack_mark();
+      shell_source_record_mark_t records = shell_source_record_mark();
+      size_t position = 0;
+      shell_source_pending_heredoc_t pending = {0};
+      shell_source_heredoc_word_status_t status =
+          shell_source_probe_heredoc_delimiter(delimiters[i], length, &position,
+                                               &pending);
+      if (shell_source_resource_error() != SHELL_OK)
+        atomic("declaration probe does not complete after refusal",
+               status != SHELL_HEREDOC_WORD_COMPLETE && position == 0);
+      check("declaration probe", delimiters[i], 0, frames, records);
+      shell_source_operation_end();
+    }
+  }
+  static const char *const operators[] = {
+      ":-\\\nword", "#\\\n#foo", "-\\\nfoo", "/\\\n/foo", "@\\\nQ",
+  };
+  for (size_t i = 0; i < sizeof(operators) / sizeof(operators[0]); ++i) {
+    size_t length = strlen(operators[i]);
+    for (size_t budget = 0; budget < 50; ++budget) {
+      shell_source_operation_begin(operators[i], length);
+      shell_source_work_limit(budget);
+      size_t operand = SIZE_MAX;
+      bool ok = shell_source_parameter_word_operator(operators[i], length, 0,
+                                                     &operand);
+      if (shell_source_resource_error() != SHELL_OK)
+        atomic("operand probe does not complete after refusal",
+               !ok && operand == SIZE_MAX);
+      else if (ok)
+        atomic("operand boundary is contained", operand <= length);
+      shell_source_operation_end();
+    }
+  }
+}
+
+/* The failed declaration may still produce an ordinary diagnostic token,
+ * but only if the optional dash was successfully recognized. Exercise the
+ * retry with an exact-length source object and every small work budget. */
+static void test_heredoc_dash_token_bounds(void) {
+  static const char *const cases[] = {
+      "cat <<\\\n-#comment", "cat <<\\\n-{fd}>x", "cat <<\\\n-123>x",
+      "cat <<\\\n-$\"abc\"", "cat <<\\\n-;",      "cat <<-#comment",
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    size_t length = strlen(cases[i]);
+    char *source = malloc(length);
+    if (!source) {
+      atomic("dash fixture allocation", false);
+      return;
+    }
+    memcpy(source, cases[i], length);
+    for (size_t budget = 0; budget < 500; ++budget) {
+      shell_source_work_begin(length);
+      shell_source_work_limit(budget);
+      shell_tokenizer_state_t state;
+      shell_tokenizer_init_prechecked(&state, source, length);
+      shell_token_t token;
+      while (shell_tokenizer_next(&state, &token)) {
+        atomic("heredoc token extent stays within source",
+               token.position <= length &&
+                   token.length <= length - token.position &&
+                   token.start == source + token.position);
+        atomic("heredoc token cursor stays within source",
+               state.position <= length);
+      }
+      atomic("refused heredoc cursor stays within source",
+             state.position <= length);
+      shell_source_work_end();
+    }
+    free(source);
+  }
+}
+
 static void test_storage_work_refusal(void) {
   /* Without inline frames, a push needs its own heap block. The work stop
    * must win even if that block's allocation would also fail. Records are
@@ -1639,6 +1724,8 @@ int main(void) {
   test_heredoc_word_completion_refusal();
   test_parameter_replay_cursor_bounds();
   test_flat_heredoc_preparation_atomicity();
+  test_declaration_and_operand_refusals();
+  test_heredoc_dash_token_bounds();
   test_storage_work_refusal();
   test_anomaly_stage_vector_growth();
   test_group_io_allocation_budget();

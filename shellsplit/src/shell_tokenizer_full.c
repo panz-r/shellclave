@@ -22,21 +22,20 @@
 void shell_tokenizer_arithmetic_content(const shell_token_t *token,
                                         bool complete, const char **content,
                                         size_t *content_length) {
-  size_t open = shell_source_logical_following(token->start, token->length, 0);
-  if (token->type == SHELL_TOKEN_ARITHMETIC)
-    open = shell_source_logical_following(token->start, token->length, open);
+  *content = token->start;
+  *content_length = 0;
   size_t end = token->length;
-  if (complete)
-    end =
-        shell_source_skip_inline_continuations_backward(token->start, end - 1) -
-        1;
-  /* Bounded delimiter walkers can return a refusal sentinel. Do not turn
-   * it into a pointer beyond the token or a wrapped expression length. The
-   * enclosing operation propagates the sticky resource status. */
-  if (shell_source_resource_error() != SHELL_OK) {
-    *content = token->start;
-    *content_length = 0;
+  size_t open = shell_source_logical_following(token->start, end, 0);
+  if (token->type == SHELL_TOKEN_ARITHMETIC)
+    open = shell_source_logical_following(token->start, end, open);
+  if (shell_source_resource_error() != SHELL_OK)
     return;
+  if (complete) {
+    size_t before_second =
+        shell_source_skip_inline_continuations_backward(token->start, end - 1);
+    if (shell_source_resource_error() != SHELL_OK)
+      return;
+    end = before_second - 1;
   }
   *content = token->start + open + 1;
   *content_length = end - open - 1;
@@ -1111,7 +1110,7 @@ shell_tokenizer_case_header(shell_tokenizer_state_t *state, size_t start,
 
 /* The caller has already recognized the heredoc operator, including any
  * physical continuations between its two '<' bytes. */
-static SHELL_NONNULL(1, 2) void parse_heredoc(shell_tokenizer_state_t *state,
+static SHELL_NONNULL(1, 2) bool parse_heredoc(shell_tokenizer_state_t *state,
                                               shell_token_t *token,
                                               size_t start_pos,
                                               size_t operator_after) {
@@ -1120,6 +1119,8 @@ static SHELL_NONNULL(1, 2) void parse_heredoc(shell_tokenizer_state_t *state,
   shell_source_heredoc_word_status_t delimiter_status =
       shell_source_probe_heredoc_delimiter(state->input, state->length,
                                            &position, &parsed);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   bool delimiter_valid = delimiter_status == SHELL_HEREDOC_WORD_COMPLETE;
   /* An unfinished declaration is one received lexical token. Its remaining
    * quotes, parentheses and operators are delimiter data, not later command
@@ -1130,9 +1131,15 @@ static SHELL_NONNULL(1, 2) void parse_heredoc(shell_tokenizer_state_t *state,
     /* The optional dash is part of the operator even when the delimiter
      * is missing or unsupported. In particular <<-# starts a comment at
      * the delimiter boundary, not an ordinary word beginning with '-'. */
-    position = shell_source_skip_escaped_line_endings(
-                   state->input, state->length, operator_after) +
-               1;
+    size_t dash = shell_source_skip_escaped_line_endings(
+        state->input, state->length, operator_after);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+    if (dash >= state->length || state->input[dash] != '-') {
+      shell_source_structural_fail();
+      return false;
+    }
+    position = dash + 1;
   }
   token->type = SHELL_TOKEN_HEREDOC;
   token->start = state->input + start_pos;
@@ -1175,6 +1182,7 @@ static SHELL_NONNULL(1, 2) void parse_heredoc(shell_tokenizer_state_t *state,
     pending->strip_tabs = parsed.strip_tabs;
   }
   state->position = position;
+  return true;
 }
 
 static bool parse_subshell(shell_tokenizer_state_t *state,
@@ -1298,7 +1306,8 @@ static SHELL_NONNULL(1, 2) bool full_redirect_token(
   if (shell_source_resource_error() != SHELL_OK)
     return false;
   if (type == SHELL_TOKEN_HEREDOC) {
-    parse_heredoc(state, token, start, after);
+    if (!parse_heredoc(state, token, start, after))
+      return false;
     return shell_token_return_current_group_context(state, token);
   }
   if (duplicate)
