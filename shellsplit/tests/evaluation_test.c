@@ -3478,6 +3478,143 @@ static void conditional_check_question_patterns(void) {
   limits.workspace_size = full;
 }
 
+static void conditional_check_single_star_question_patterns(void) {
+  static const struct {
+    const char *source;
+    shell_conditional_truth_t truth;
+    bool reached;
+  } cases[] = {
+      {"[[ xx == ?*? ]] && cat <reached", SHELL_CONDITIONAL_TRUE, true},
+      {"[[ xx == ?*? ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
+      {"[[ x == ?*? ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
+      {"[[ x == ?*? ]] || cat <reached", SHELL_CONDITIONAL_FALSE, true},
+      {"[[ é == ?*? ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ é == ?*? ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ é == ?*? && '' ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
+      {"[[ é == ?*? || x ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
+      {"[[ xx == ?*? || -n $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE, false},
+      {"[[ é == ?*? || -n $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ x == ?*? && -n $(cat <reached) ]]", SHELL_CONDITIONAL_FALSE, false},
+      {"[[ é == ?*? && -n $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN, true},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    conditional_parse(cases[i].source);
+    const shell_dep_cmd_t *cmd =
+        &graph->nodes[conditional_condition_node()].cmd;
+    CHECK(cmd->conditional_truth == cases[i].truth);
+    CHECK(reads_file("reached") == cases[i].reached);
+    for (unsigned e = 0; e < graph->edge_count; ++e)
+      CHECK(graph->edges[e].type != SHELL_EDGE_FILE_TEST);
+  }
+  conditional_parse("if [[ é == ?*? ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && reads_file("right"));
+  conditional_parse("if [[ xx == ?*? ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && !reads_file("right"));
+
+  static const struct {
+    const char *value;
+    shell_conditional_truth_t truth;
+  } values[] = {{"1:x,", SHELL_CONDITIONAL_FALSE},
+                {"0:,", SHELL_CONDITIONAL_FALSE},
+                {"2:xx,", SHELL_CONDITIONAL_TRUE},
+                {"4:abcd,", SHELL_CONDITIONAL_TRUE},
+                {"2:é,", SHELL_CONDITIONAL_UNKNOWN},
+                {"3:éa,", SHELL_CONDITIONAL_TRUE},
+                {"1:\xff,", SHELL_CONDITIONAL_UNKNOWN},
+                {NULL, SHELL_CONDITIONAL_UNKNOWN}};
+  for (size_t i = 0; i < sizeof(values) / sizeof(*values); ++i)
+    for (unsigned failure = 0; failure < 2; ++failure) {
+      const char *source = failure ? "[[ \"$value\" == ?*? ]] || cat <reached"
+                                   : "[[ \"$value\" == ?*? ]] && cat <reached";
+      conditional_current = source;
+      conditional_comparison_resolver_t resolver = {
+          .values = {values[i].value},
+          .words = {"\"$value\""},
+          .unresolved = {!values[i].value}};
+      uint8_t unresolved[SHELL_DEP_MAX_NODES];
+      CHECK(shell_dep_graph_parse_resolved(
+                source, strlen(source), "/workspace", &limits, graph,
+                resolve_comparison, &resolver, unresolved) == SHELL_DEP_OK);
+      CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+      unsigned owner = conditional_condition_node();
+      const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+      CHECK(cmd->conditional_predicate == SHELL_CONDITIONAL_PATTERN_MATCH &&
+            cmd->conditional_truth == values[i].truth);
+      CHECK(cmd->conditional_unresolved == !values[i].value &&
+            !unresolved[owner]); /* Not a pathname expansion. */
+      CHECK(reads_file("reached") ==
+            (values[i].truth == SHELL_CONDITIONAL_UNKNOWN ||
+             (values[i].truth == SHELL_CONDITIONAL_TRUE) != (failure != 0)));
+      unsigned reads = 0;
+      for (unsigned e = 0; e < graph->edge_count; ++e) {
+        const shell_dep_edge_t *edge = &graph->edges[e];
+        if (edge->type == SHELL_EDGE_ENV && edge->to == owner &&
+            edge->flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+          CHECK(shell_dep_doc_env_name_equals(&graph->nodes[edge->from].doc,
+                                              "value", 5));
+          reads++;
+        }
+      }
+      CHECK(reads == 1);
+    }
+  conditional_current = "[[ \"$(cat <input)\" == ?*? ]] && cat <unreachable";
+  conditional_comparison_resolver_t resolver = {.values = {"1:x,"}};
+  CHECK(shell_dep_graph_parse_resolved(
+            conditional_current, strlen(conditional_current), "/workspace",
+            &limits, graph, resolve_comparison, &resolver,
+            NULL) == SHELL_DEP_OK);
+  CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_FALSE);
+  CHECK(reads_file("input") && !reads_file("unreachable"));
+
+  /* The graph validator must reject a definite proof for a static
+   * locale-dependent or malformed pattern, just as for star-free patterns. */
+  static const char *const uncertain[] = {"[[ é == ?*? ]]", "[[ é != *?? ]]",
+                                          "[[ $'\\xff' == *? ]]",
+                                          "[[ é == *$'\\xc3'? ]]"};
+  for (size_t i = 0; i < sizeof(uncertain) / sizeof(*uncertain); ++i) {
+    conditional_parse(uncertain[i]);
+    shell_dep_cmd_t *cmd = &graph->nodes[conditional_condition_node()].cmd;
+    CHECK(cmd->conditional_truth == SHELL_CONDITIONAL_UNKNOWN &&
+          !cmd->conditional_unresolved);
+    cmd->conditional_truth = SHELL_CONDITIONAL_TRUE;
+    CHECK(!shell_dep_graph_validate(graph).valid);
+    cmd->conditional_truth = SHELL_CONDITIONAL_FALSE;
+    CHECK(!shell_dep_graph_validate(graph).valid);
+    cmd->conditional_truth = SHELL_CONDITIONAL_UNKNOWN;
+    CHECK(shell_dep_graph_validate(graph).valid);
+  }
+  conditional_parse("[[ x == ?*? ]]");
+  graph->nodes[conditional_condition_node()].cmd.conditional_truth =
+      SHELL_CONDITIONAL_TRUE;
+  CHECK(!shell_dep_graph_validate(graph).valid);
+
+  /* Long disjoint anchored runs (and an empty star) need linear workspace
+   * and no KMP prefix table or recursive search. */
+  enum { run = 256 };
+  char long_source[4 * run + 32] = "[[ ";
+  size_t offset = strlen(long_source);
+  memset(long_source + offset, 'x', 2 * run);
+  offset += 2 * run;
+  memcpy(long_source + offset, " == ", 4);
+  offset += 4;
+  memset(long_source + offset, '?', run);
+  offset += run;
+  long_source[offset++] = '*';
+  memset(long_source + offset, '?', run);
+  strcpy(long_source + offset + run, " ]]");
+  conditional_parse(long_source);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_TRUE);
+  size_t full = limits.workspace_size;
+  CHECK(shell_dep_workspace_size(NULL, &limits.workspace_size));
+  CHECK(shell_dep_graph_parse(long_source, strlen(long_source), "/workspace",
+                              &limits, graph) == SHELL_DEP_EWORKSPACE);
+  CHECK(!graph->node_count && !graph->edge_count);
+  limits.workspace_size = full;
+}
+
 static void conditional_check_patterns(void) {
   static const struct {
     const char *source;
@@ -4044,6 +4181,7 @@ static int run_conditional(int argc, char **argv) {
   conditional_check_tilde_comparisons();
   conditional_check_patterns();
   conditional_check_question_patterns();
+  conditional_check_single_star_question_patterns();
   conditional_check_token_prefixes();
   for (size_t i = 0;
        i < sizeof(conditional_cases) / sizeof(conditional_cases[0]); ++i) {

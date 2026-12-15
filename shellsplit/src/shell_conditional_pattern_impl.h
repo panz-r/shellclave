@@ -47,7 +47,8 @@ typedef struct {
   size_t length, run, max_run, capacity;
   size_t first_star, last_star;
   shell_source_glob_scan_t brackets;
-  bool has_star, has_question, previous_star;
+  size_t stars, star_index;
+  bool has_question, previous_star;
 } pattern_builder_t;
 
 static SHELL_NONNULL(3) bool pattern_byte(unsigned char byte, bool quoted,
@@ -71,12 +72,15 @@ static SHELL_NONNULL(3) bool pattern_byte(unsigned char byte, bool quoted,
                                                                         : 0};
   }
   if (star) {
-    if (!builder->has_star)
+    if (!builder->stars)
       builder->first_star = builder->length;
     builder->last_star = builder->length;
   }
+  if (star) {
+    builder->stars++;
+    builder->star_index = builder->length;
+  }
   builder->length++;
-  builder->has_star |= star;
   builder->previous_star = star;
   builder->run = star ? 0 : builder->run + 1;
   if (builder->run > builder->max_run)
@@ -332,11 +336,12 @@ static SHELL_NONNULL(1, 5) bool comparison_rhs(
   if (!shell_source_visit_quoted_word(s + p, end - p, admit_pattern_byte,
                                       &builder))
     return false;
-  /* Keep the star-only matcher and the fixed-width question matcher
-   * separate. Mixed active wildcards require a different matching model. */
-  if (builder.has_star && builder.has_question)
+  /* With questions, allow at most one effective star. Its two anchored
+   * runs have fixed character widths; separated stars would require
+   * searching for an interior run containing questions. */
+  if (builder.stars > 1 && builder.has_question)
     return false;
-  if (builder.has_star || builder.has_question)
+  if (builder.stars || builder.has_question)
     *predicate = *predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL
                      ? SHELL_CONDITIONAL_PATTERN_NOT_MATCH
                      : SHELL_CONDITIONAL_PATTERN_MATCH;
@@ -420,9 +425,9 @@ static SHELL_NONNULL(1, 7) bool match_pattern(const pattern_unit_t *units,
   return true;
 }
 
-/* A question-only pattern is a fixed sequence of literal bytes and single
- * characters. In UTF-8 mode every literal run must itself be valid, so a
- * successful literal comparison leaves the cursor on a character boundary.
+/* A pattern containing questions has fixed-width runs on either side of
+ * its optional star. In UTF-8 mode every literal run must itself be valid,
+ * so each successful literal run leaves the cursor on a character boundary.
  * Do not assume character semantics for malformed pattern or subject bytes. */
 static SHELL_NONNULL(1) bool question_pattern_valid_utf8(
     const pattern_unit_t *units, size_t count) {
@@ -451,39 +456,73 @@ static SHELL_NONNULL(1) bool question_pattern_valid_utf8(
   return true;
 }
 
-/* No backtracking: consume exactly one byte for a literal unit and one
- * byte/character for a question mark. The UTF-8 caller has validated both
- * spans and the literal runs. data may be NULL only if length is zero. */
-static SHELL_NONNULL(1) bool match_questions(const pattern_unit_t *units,
-                                             size_t count, const char *data,
-                                             size_t length, bool utf8) {
+/* Match one anchored, star-free run in either direction. The caller has
+ * validated UTF-8 spans and literal runs in character mode. Every question
+ * starts at a character boundary; in reverse, consume a whole codepoint by
+ * crossing its continuation bytes (at most three). Stop at
+ * the supplied boundary rather than letting the two anchored runs overlap.
+ * data may be NULL only if length is zero. No backtracking is needed. */
+static SHELL_NONNULL(1, 7) bool match_question_run(
+    const pattern_unit_t *units, size_t count, const char *data, size_t length,
+    bool utf8, bool reverse, size_t *consumed) {
   size_t cursor = 0;
   for (size_t i = 0; i < count; ++i) {
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted() || cursor == length)
       return false;
-    if (units[i].wildcard) {
-      cursor +=
-          utf8 ? shell_scalar_utf8_width(data + cursor, length - cursor) : 1;
-    } else if (units[i].byte != (unsigned char)data[cursor++]) {
-      return false;
+    const pattern_unit_t *unit = &units[reverse ? count - 1 - i : i];
+    if (unit->wildcard) {
+      if (!utf8)
+        ++cursor;
+      else if (!reverse)
+        cursor += shell_scalar_utf8_width(data + cursor, length - cursor);
+      else {
+        do {
+          ++cursor;
+        } while (((unsigned char)data[length - cursor] & 0xc0) == 0x80);
+      }
+    } else {
+      if (unit->byte !=
+          (unsigned char)data[reverse ? length - 1 - cursor : cursor])
+        return false;
+      ++cursor;
     }
   }
-  return cursor == length;
+  *consumed = cursor;
+  return true;
+}
+
+/* star is count for a fixed-width pattern or the sole active star's index.
+ * Match the prefix first and the suffix in the remaining span. The star
+ * consumes exactly the intervening bytes (possibly none). For UTF-8, each
+ * successful anchored run ends on a character boundary. */
+static SHELL_NONNULL(1) bool match_questions(const pattern_unit_t *units,
+                                             size_t count, size_t star,
+                                             const char *data, size_t length,
+                                             bool utf8) {
+  size_t prefix, suffix;
+  if (!match_question_run(units, star, data, length, utf8, false, &prefix))
+    return false;
+  if (star == count)
+    return prefix == length;
+  return match_question_run(units + star + 1, count - star - 1,
+                            prefix ? data + prefix : data, length - prefix,
+                            utf8, true, &suffix);
 }
 
 /* The executor can use C/POSIX or any UTF-8 locale. Return a proof only
  * when both admitted character modes agree. Neither mode consults the host
  * locale. A malformed span is outside this proof domain, not a parse error. */
-static SHELL_NONNULL(1,
-                     5) bool evaluate_questions(const pattern_unit_t *units,
-                                                size_t count, const char *data,
-                                                size_t length, bool *matched) {
+static SHELL_NONNULL(1, 6) bool evaluate_questions(const pattern_unit_t *units,
+                                                   size_t count, size_t star,
+                                                   const char *data,
+                                                   size_t length,
+                                                   bool *matched) {
   if (!question_pattern_valid_utf8(units, count) ||
       (length && !shell_scalar_valid_literal_utf8(data, length)))
     return false;
-  bool bytes = match_questions(units, count, data, length, false);
-  bool characters = match_questions(units, count, data, length, true);
+  bool bytes = match_questions(units, count, star, data, length, false);
+  bool characters = match_questions(units, count, star, data, length, true);
   if (shell_source_resource_error() != SHELL_OK || bytes != characters)
     return false;
   *matched = bytes;
@@ -512,7 +551,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool evaluate_pattern(
   if (!shell_source_visit_quoted_word_policy(word, length, pattern_byte, &build,
                                              true) ||
       build.length != measure.length || build.max_run != measure.max_run ||
-      (!build.has_star && !build.has_question))
+      (!build.stars && !build.has_question))
     return false;
   shell_conditional_value_t subject = *left;
   if (!subject.known) {
@@ -522,8 +561,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool evaluate_pattern(
       return false;
   }
   if (build.has_question)
-    return evaluate_questions(units, build.length, subject.data, subject.length,
-                              matched);
+    return evaluate_questions(units, build.length,
+                              build.stars ? build.star_index : build.length,
+                              subject.data, subject.length, matched);
   size_t *prefix = shell_source_scratch_take_array(
       build.max_run, sizeof(size_t), _Alignof(size_t));
   if (!prefix)

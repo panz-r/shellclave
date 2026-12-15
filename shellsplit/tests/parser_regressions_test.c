@@ -12646,7 +12646,11 @@ static bool round7_conditional_question_pattern(void) {
                                     SHELL_FEAT_CONDITIONALS |
                                         SHELL_FEAT_SUBSHELL | SHELL_FEAT_GLOBS,
                                     SHELL_FEAT_EXTGLOB, 1, 0));
-  return round7_unmodeled_rhs("[[ x != a?* ]]",
+  CHECK(check_case_lexical_features("echo $([[ x != a?* ]])",
+                                    SHELL_FEAT_CONDITIONALS |
+                                        SHELL_FEAT_SUBSHELL | SHELL_FEAT_GLOBS,
+                                    SHELL_FEAT_EXTGLOB, 1, 0));
+  return round7_unmodeled_rhs("[[ x != *a?* ]]",
                               SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                               SHELL_FEAT_EXTGLOB);
 }
@@ -15959,59 +15963,59 @@ static bool round19_invalid_conditional(const char *source) {
 }
 
 static bool round19_condition_extra_word(void) {
-  return round19_invalid_conditional("[[ x == a?* && x y ]]");
+  return round19_invalid_conditional("[[ x == *a?* && x y ]]");
 }
 
 static bool round19_condition_semicolon(void) {
-  return round19_invalid_conditional("[[ x == a?* && x ; ]]");
+  return round19_invalid_conditional("[[ x == *a?* && x ; ]]");
 }
 
 static bool round19_condition_ampersand(void) {
-  return round19_invalid_conditional("[[ x == a?* && x & ]]");
+  return round19_invalid_conditional("[[ x == *a?* && x & ]]");
 }
 
 static bool round19_condition_extra_closer(void) {
-  return round19_invalid_conditional("[[ x == a?* && x ) ]]");
+  return round19_invalid_conditional("[[ x == *a?* && x ) ]]");
 }
 
 static bool round19_condition_missing_group_closer(void) {
-  return round19_invalid_conditional("[[ x == a?* && ( x ]]");
+  return round19_invalid_conditional("[[ x == *a?* && ( x ]]");
 }
 
 static bool round19_condition_group_extra_word(void) {
-  return round19_invalid_conditional("[[ x == a?* && ( x y ) ]]");
+  return round19_invalid_conditional("[[ x == *a?* && ( x y ) ]]");
 }
 
 static bool round19_condition_group_boolean_closer(void) {
-  return round19_invalid_conditional("[[ x == a?* && ( x || y ]]");
+  return round19_invalid_conditional("[[ x == *a?* && ( x || y ]]");
 }
 
 static bool round19_condition_orphan_pipe(void) {
-  return round19_invalid_conditional("[[ x == a?* && | ]]");
+  return round19_invalid_conditional("[[ x == *a?* && | ]]");
 }
 
 static bool round19_condition_orphan_semicolon(void) {
-  return round19_invalid_conditional("[[ x == a?* && x && ; ]]");
+  return round19_invalid_conditional("[[ x == *a?* && x && ; ]]");
 }
 
 static bool round19_condition_comparison_extra_word(void) {
-  return round19_invalid_conditional("[[ x == a?* && x == y z ]]");
+  return round19_invalid_conditional("[[ x == *a?* && x == y z ]]");
 }
 
 static bool round19_condition_nested_group_closer(void) {
-  return round19_invalid_conditional("[[ x == a?* && x && ( y ]]");
+  return round19_invalid_conditional("[[ x == *a?* && x && ( y ]]");
 }
 
 static bool round19_condition_orphan_closer(void) {
-  return round19_invalid_conditional("[[ x == a?* && x || ) ]]");
+  return round19_invalid_conditional("[[ x == *a?* && x || ) ]]");
 }
 
 static bool round19_condition_negated_orphan_closer(void) {
-  return round19_invalid_conditional("[[ x == a?* && x && ! ) ]]");
+  return round19_invalid_conditional("[[ x == *a?* && x && ! ) ]]");
 }
 
 static bool round19_condition_numeric_extra_word(void) {
-  return round19_invalid_conditional("[[ x == a?* && x && x -eq y z ]]");
+  return round19_invalid_conditional("[[ x == *a?* && x && x -eq y z ]]");
 }
 
 static bool round19_controls(void) {
@@ -16019,7 +16023,7 @@ static bool round19_controls(void) {
   const char *ordinary = "echo $@(a|b)";
   CHECK(shell_parse_draft(ordinary, strlen(ordinary), NULL, &draft) ==
         SHELL_SOURCE_UNSUPPORTED);
-  const char *valid = "[[ x == a?* && -n y ]]";
+  const char *valid = "[[ x == *a?* && -n y ]]";
   shell_tokenizer_state_t state;
   shell_token_t token;
   CHECK(shell_tokenizer_init(&state, valid, strlen(valid), NULL));
@@ -16027,16 +16031,18 @@ static bool round19_controls(void) {
   CHECK(shell_tokenizer_syntax_status(valid, strlen(valid), true) == SHELL_OK);
   CHECK(shell_parse_draft(valid, strlen(valid), NULL, &draft) ==
         SHELL_SOURCE_UNSUPPORTED);
-  const char *incomplete = "[[ x == a?* &&";
+  const char *incomplete = "[[ x == *a?* &&";
   CHECK(shell_parse_draft(incomplete, strlen(incomplete), NULL, &draft) ==
         SHELL_SOURCE_UNSUPPORTED);
-  const char *question = "[[ x == a? && -n y ]]";
+  const char *question = "[[ x == a?* && -n y ]]";
   CHECK(shell_parse_draft(question, strlen(question), NULL, &draft) ==
         SHELL_SOURCE_COMPLETE);
-  question = "[[ x == a? &&";
+  question = "[[ x == a?* &&";
   CHECK(shell_parse_draft(question, strlen(question), NULL, &draft) ==
         SHELL_SOURCE_INCOMPLETE);
   CHECK(round19_invalid_conditional("[[ x == a? && x y ]]"));
+  CHECK(round19_invalid_conditional("[[ x == a?* && x y ]]"));
+  CHECK(round19_invalid_conditional("[[ x == a?* || ) ]]"));
   const char *child = "case $@(a$(|)) in x) :;; esac";
   CHECK(shell_tokenizer_syntax_status(child, strlen(child), true) ==
         SHELL_EPARSE);
