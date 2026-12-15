@@ -2922,7 +2922,8 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
     sr->matches = matched_any;
     sr->verdict = best;
     if (policy_failed) {
-      evaluation_error = failed_memory ? SG_ERR_MEMORY : SG_ERR_PARSE;
+      if (failed_memory || evaluation_error == SG_OK)
+        evaluation_error = failed_memory ? SG_ERR_MEMORY : SG_ERR_PARSE;
       sr->reject_reason =
           deny_slot_failed ? bw_copy(&bw, "deny policy evaluation failed", 29)
                            : bw_copy(&bw, "policy evaluation failed", 24);
@@ -2942,7 +2943,7 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
           free(owned_type_seq);
           return SG_ERR_TRUNC;
         }
-        if (added != SG_OK && evaluation_error == SG_OK)
+        if (added == SG_ERR_MEMORY || evaluation_error == SG_OK)
           evaluation_error = added;
       }
     }
@@ -2961,7 +2962,7 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
         free(owned_type_seq);
         return SG_ERR_TRUNC;
       }
-      if (added != SG_OK && evaluation_error == SG_OK)
+      if (added == SG_ERR_MEMORY || evaluation_error == SG_OK)
         evaluation_error = added;
     }
     if (sg_verdict_needs_attention(sr->verdict)) {
