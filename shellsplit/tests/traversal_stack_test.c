@@ -2625,6 +2625,126 @@ static void test_heredoc_scratch_refusal_and_filtered_events(void) {
   }
 }
 
+static void test_wrapper_and_function_refusals(void) {
+  static const char *names[] = {"command", "builtin"};
+  static const char *words[] = {"--",      "-p",   "-v",     "builtin",
+                                "command", "echo", "-\\\np", "-\\\nv"};
+  static const char *functions[] = {"f( \\\n) { :; }", "f ( \\\n) { :; }"};
+  for (size_t budget = 0; budget < 300; ++budget) {
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
+      const char *s = names[i];
+      shell_source_wrapper_state_t state = {0};
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      shell_source_wrapper_step_t step =
+          shell_source_wrapper_start(&state, s, strlen(s));
+      atomic("wrapper start does not publish an unproved static target",
+             !shell_source_work_exhausted() ||
+                 (step == SHELL_SOURCE_WRAPPER_DYNAMIC_TARGET &&
+                  state.kind == SHELL_SOURCE_WRAPPER_NONE));
+      if (!shell_source_work_exhausted())
+        atomic("wrapper recognition retains known wrapper",
+               step == SHELL_SOURCE_WRAPPER_MORE && state.options &&
+                   state.kind == (i == 0 ? SHELL_SOURCE_WRAPPER_COMMAND
+                                         : SHELL_SOURCE_WRAPPER_BUILTIN));
+      shell_source_operation_end();
+    }
+    for (size_t i = 0; i < sizeof(words) / sizeof(*words); ++i) {
+      const char *s = words[i];
+      shell_source_wrapper_state_t state = {.kind =
+                                                SHELL_SOURCE_WRAPPER_COMMAND,
+                                            .options = true,
+                                            .exec_persistent = true};
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      shell_source_wrapper_step_t step =
+          shell_source_wrapper_consume(&state, s, strlen(s));
+      atomic("wrapper continuation does not resolve a refused target",
+             !shell_source_work_exhausted() ||
+                 (step == SHELL_SOURCE_WRAPPER_DYNAMIC_TARGET &&
+                  state.kind == SHELL_SOURCE_WRAPPER_NONE));
+      if (!shell_source_work_exhausted()) {
+        shell_source_wrapper_step_t expected =
+            i == 2 || i == 7 ? SHELL_SOURCE_WRAPPER_NONEXECUTING
+            : i == 5         ? SHELL_SOURCE_WRAPPER_STATIC_TARGET
+                             : SHELL_SOURCE_WRAPPER_MORE;
+        atomic("wrapper continuation retains established classification",
+               step == expected);
+      }
+      shell_source_operation_end();
+    }
+    for (size_t i = 0; i < sizeof(functions) / sizeof(*functions); ++i) {
+      const char *s = functions[i];
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      size_t body = shell_source_function_body_after_name(s, strlen(s), 1);
+      atomic("refused function declarator is not a subshell body",
+             shell_source_work_exhausted()
+                 ? body == strlen(s)
+                 : body == (size_t)(strchr(s, '{') - s));
+      shell_source_operation_end();
+    }
+  }
+}
+
+static void test_arithmetic_and_cached_opener_refusals(void) {
+  const char *s = "(\\\n(1))";
+  size_t n = strlen(s);
+  for (size_t budget = 0; budget < 150; ++budget) {
+    size_t content = SIZE_MAX, end = SIZE_MAX, after = SIZE_MAX;
+    shell_source_operation_begin(s, n);
+    shell_source_work_limit(budget);
+    shell_arithmetic_frame_t status =
+        shell_source_arithmetic_command(s, n, 0, &content, &end, &after);
+    atomic("arithmetic opener refusal is not a negative grammar decision",
+           shell_source_work_exhausted()
+               ? status == SHELL_ARITHMETIC_FRAME_INCOMPLETE &&
+                     content <= end && end <= after && after <= n
+               : status == SHELL_ARITHMETIC_FRAME_COMPLETE && content == 4 &&
+                     end == 5 && after == n);
+    shell_source_operation_end();
+
+    shell_source_scan_frame_t frame = {0};
+    shell_source_operation_begin(s, n);
+    shell_source_stack_mark_t mark = shell_source_stack_mark();
+    shell_source_work_limit(budget);
+    after = SIZE_MAX;
+    shell_source_scan_step_t step = shell_source_scan_arithmetic_command_frame(
+        s, n, &frame, true, false, &after);
+    atomic("arithmetic child opener refusal is not a non-opener",
+           !shell_source_work_exhausted() || step != SHELL_SCAN_NO_ARITHMETIC);
+    shell_source_stack_rewind(mark);
+    shell_source_operation_end();
+  }
+  s = "x\\\n(a)";
+  n = strlen(s);
+  for (size_t budget = 0; budget < 20; ++budget) {
+    size_t after = SIZE_MAX;
+    shell_source_operation_begin(s, n);
+    atomic("warm parentheses cache",
+           shell_source_find_balanced_parentheses(s, n, 3, &after) &&
+               after == n);
+    shell_source_work_limit(budget);
+    after = SIZE_MAX;
+    bool ok = shell_source_find_balanced_parentheses(s, n, 3, &after);
+    atomic("refused cache-key lookup cannot publish a cached extent",
+           shell_source_work_exhausted() ? !ok && after == SIZE_MAX
+                                         : ok && after == n);
+    shell_source_operation_end();
+  }
+}
+
+static void test_ansi_opener_refusal(void) {
+  const char s[] = "$\\\n'a'";
+  shell_source_operation_begin(s, sizeof(s) - 1);
+  shell_source_work_limit(0);
+  atomic("continued ANSI opener refuses exhausted work",
+         !shell_source_ansi_quote_has_encoded_syntax(s, 0, sizeof(s) - 1,
+                                                     sizeof(s) - 2, false) &&
+             shell_source_work_exhausted());
+  shell_source_operation_end();
+}
+
 int main(void) {
   build_arithmetic_nesting();
   build_conditional_nesting();
@@ -2666,6 +2786,9 @@ int main(void) {
   test_transform_projection_limits();
   test_transform_list_output_preflight();
   test_glob_and_parameter_completion_refusal();
+  test_wrapper_and_function_refusals();
+  test_arithmetic_and_cached_opener_refusals();
+  test_ansi_opener_refusal();
   test_heredoc_scratch_refusal_and_filtered_events();
   test_storage_work_refusal();
   test_anomaly_stage_vector_growth();
