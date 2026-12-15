@@ -12865,6 +12865,23 @@ static bool round7_conditional_bracket_pattern(void) {
     CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
           SHELL_SOURCE_COMPLETE);
   }
+  const char *const control_members[] = {
+      "[[ $'\\t' == [$'\\t'] ]]", "[[ $'\\n' == ['\n'] ]]",
+      "[[ $'\\x01' == [$'\\x01'] ]]", "[[ $'\\x7f' == [!$'\\x7f'] ]]"};
+  for (size_t i = 0; i < sizeof(control_members) / sizeof(*control_members);
+       ++i) {
+    source = control_members[i];
+    CHECK(check_case_lexical_features(
+        source, SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+        SHELL_FEAT_EXTGLOB | SHELL_FEAT_SUBSHELL | SHELL_FEAT_VARS |
+            SHELL_FEAT_PROCESS_SUB | SHELL_FEAT_PIPELINE,
+        1, 0));
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+  }
+  source = "[[ a == [$'\\t'] ";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
   source = "[[ ' ' == [' '] ";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
         SHELL_SOURCE_INCOMPLETE);

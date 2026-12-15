@@ -537,7 +537,7 @@ typedef struct {
    * NOT_EQUAL compare literal strings; STRING_LESS and STRING_GREATER use
    * executor collation, with false proved only for equal valid text before
    * negation. PATTERN_MATCH and PATTERN_NOT_MATCH use static RHS patterns
-   * with active stars and question marks, or explicit printable ASCII bracket
+   * with active stars and question marks, or explicit non-NUL ASCII bracket
    * sets in an ASCII RHS of at most 65 decoded bytes. A set may contain
    * unprotected ascending ASCII digit or same-case letter ranges alongside
    * literal members and unprotected named character classes, optionally
@@ -549,6 +549,8 @@ typedef struct {
    * if replacing each such set with one unconstrained character cannot match
    * in either executor character mode; locale membership, collation and
    * globasciiranges are not assumed.
+   * Control members (including DEL) must be quoted or escaped.
+   * Source-byte admission is unchanged.
    * Word delimiters and syntax characters must be protected as required by
    * the word grammar; decoded backslashes are literal members. Outside a
    * supported range, hyphens must be protected or at a member-list edge.

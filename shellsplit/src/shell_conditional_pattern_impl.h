@@ -161,7 +161,7 @@ static SHELL_NONNULL(1) size_t
   return 0;
 }
 
-/* Admit a nonempty list of printable ASCII members, optionally complemented
+/* Admit a nonempty list of non-NUL ASCII members, optionally complemented
  * by one active leading '!' or '^'. Only an unprotected marker as the first
  * decoded byte after '[' is consumed as negation. A protected leading marker
  * or any subsequent marker is a member. Stars and question marks inside a set
@@ -183,7 +183,8 @@ static SHELL_NONNULL(1) size_t
  * collating symbols, equivalence classes or incomplete nested openers. Those
  * punctuation bytes are otherwise literal members.
  * Shell word delimiters and syntax characters must be protected by the
- * existing word grammar; admit printable members only after decoding.
+ * existing word grammar; control members (including DEL) must be protected.
+ * Source-byte admission is unchanged.
  * Do not interpret a decoded backslash as a second escape operator.
  * The entire decoded RHS is ASCII and bounded by the existing scalar-pattern
  * limit.
@@ -235,8 +236,10 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
               continue;
             }
           }
-          if (member == ']' || member < 0x20 || member > 0x7e)
+          if (member == ']')
             break;
+          if ((member < 0x20 || member == 0x7f) && !p->quoted[i])
+            return false;
           if (member == '-' && !p->quoted[i] && i != first &&
               !(i + 1 < p->length && p->bytes[i + 1] == ']' &&
                 !p->quoted[i + 1]))
