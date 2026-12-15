@@ -22,8 +22,9 @@ static bool transform_scan_exhausted(void) {
  * those bytes in the diagnostic display: `--limit=${count}` is one argv item,
  * not two items and not merely a bare generic variable. */
 /* token is a live source span; both outputs are distinct writable storage. */
-static SHELL_NONNULL(1, 2, 3) shell_transform_status_t
-    transform_replace_word_variables(const shell_token_t *token, char **out,
+static SHELL_NONNULL(1, 3, 4) shell_transform_status_t
+    transform_replace_word_variables(const shell_token_t *token,
+                                     size_t output_limit, char **out,
                                      bool *replaced) {
   *out = NULL;
   *replaced = false;
@@ -59,6 +60,8 @@ static SHELL_NONNULL(1, 2, 3) shell_transform_status_t
   if (length - literal_start >= SIZE_MAX - output_length)
     return SHELL_TRANSFORM_EOVERFLOW;
   output_length += length - literal_start;
+  if (output_length > output_limit)
+    return SHELL_TRANSFORM_EOUTPUT_LIMIT;
 
   char *replacement = malloc(output_length + 1);
   if (!replacement)
@@ -194,7 +197,7 @@ static SHELL_NONNULL(1, 2) shell_transformed_token_t
  * Preserve nested expansion spelling, whose quotation context is separate
  * from the outer word's. The allocated transformed spelling is an upper
  * bound for the display (only outer backslash-LF bytes are removed). */
-static SHELL_NONNULL(1, 4, 6) bool transform_fragment_display_write(
+static SHELL_NONNULL(1, 6) bool transform_fragment_display_write(
     const char *text, size_t length, bool replace_variables, char *destination,
     size_t capacity, size_t *written_out) {
   char quote = '\0';
@@ -212,7 +215,8 @@ static SHELL_NONNULL(1, 4, 6) bool transform_fragment_display_write(
         size_t count = strlen(VAR_PLACEHOLDER);
         if (count > capacity - written)
           return false;
-        memcpy(destination + written, VAR_PLACEHOLDER, count);
+        if (destination)
+          memcpy(destination + written, VAR_PLACEHOLDER, count);
         written += count;
       } else {
         if (fragment.kind == SHELL_WORD_FRAGMENT_ANSI_C) {
@@ -220,7 +224,9 @@ static SHELL_NONNULL(1, 4, 6) bool transform_fragment_display_write(
            * not literal escapes within the ANSI-C payload. */
           if (written == capacity)
             return false;
-          destination[written++] = '$';
+          if (destination)
+            destination[written] = '$';
+          written++;
           i = shell_source_skip_escaped_line_endings(text, length, i + 1);
           if (transform_scan_exhausted() || i >= fragment.after)
             return false;
@@ -228,7 +234,8 @@ static SHELL_NONNULL(1, 4, 6) bool transform_fragment_display_write(
         size_t count = fragment.after - i;
         if (count > capacity - written)
           return false;
-        memcpy(destination + written, text + i, count);
+        if (destination)
+          memcpy(destination + written, text + i, count);
         written += count;
       }
       quote = fragment.quote;
@@ -243,11 +250,16 @@ static SHELL_NONNULL(1, 4, 6) bool transform_fragment_display_write(
     }
     if (written == capacity)
       return false;
-    destination[written++] = c;
+    if (destination)
+      destination[written] = c;
+    written++;
     if (c == '\\' && quote != '\'' && i + 1 < length) {
       if (written == capacity)
         return false;
-      destination[written++] = text[++i];
+      ++i;
+      if (destination)
+        destination[written] = text[i];
+      written++;
       continue;
     }
     if (quote == '\0') {
@@ -261,10 +273,56 @@ static SHELL_NONNULL(1, 4, 6) bool transform_fragment_display_write(
   return !transform_scan_exhausted();
 }
 
+/* Use the same projection for sizing and emission. With no destination, the
+ * pass only measures; in both cases the actual display must fit capacity.
+ * The transformed spelling is an upper bound, since continuations can vanish.
+ */
+static SHELL_NONNULL(1, 2, 6) bool transform_display_pass(
+    const shell_command_t *command, const shell_transformed_token_t *tokens,
+    size_t token_count, char *destination, size_t capacity, size_t *written) {
+  size_t used = 0;
+  for (size_t i = 0; i < token_count; i++) {
+    bool separator = i > 0 && !shell_lex_fragments_share_word(
+                                  &command->tokens[i - 1], &command->tokens[i]);
+    size_t part_capacity = strlen(tokens[i].transformed);
+    if (transform_scan_exhausted() || separator > capacity - used)
+      return false;
+    if (separator) {
+      if (destination)
+        destination[used] = ' ';
+      used++;
+    }
+    bool unchanged = tokens[i].transformed == tokens[i].original;
+    bool replace_variables =
+        !unchanged && tokens[i].type == SHELL_TRANSFORM_VARIABLE &&
+        strcmp(tokens[i].transformed, VAR_PLACEHOLDER) != 0;
+    if (unchanged || replace_variables) {
+      const shell_token_t *source = &command->tokens[i];
+      size_t length;
+      if (part_capacity > capacity - used)
+        part_capacity = capacity - used;
+      if (!transform_fragment_display_write(
+              source->start, source->length, replace_variables,
+              destination ? destination + used : NULL, part_capacity, &length))
+        return false;
+      used += length;
+    } else {
+      /* A whole-token placeholder contains no shell source. */
+      if (part_capacity > capacity - used)
+        return false;
+      if (destination)
+        memcpy(destination + used, tokens[i].transformed, part_capacity);
+      used += part_capacity;
+    }
+  }
+  *written = used;
+  return true;
+}
+
 /* tokens has one transformed entry per source token; status is writable. */
-static SHELL_NONNULL(1, 2, 4) char *build_transformed_command(
-    const shell_command_t *command, shell_transformed_token_t *tokens,
-    size_t token_count, shell_transform_status_t *status) {
+static SHELL_NONNULL(1, 2, 5) char *build_transformed_command(
+    const shell_command_t *command, const shell_transformed_token_t *tokens,
+    size_t token_count, size_t output_limit, shell_transform_status_t *status) {
   size_t total_length = 0;
   for (size_t i = 0; i < token_count; i++) {
     size_t part_length = strlen(tokens[i].transformed);
@@ -283,6 +341,19 @@ static SHELL_NONNULL(1, 2, 4) char *build_transformed_command(
       total_length++;
     }
   }
+  if (transform_scan_exhausted()) {
+    *status = SHELL_TRANSFORM_EOUTPUT_LIMIT;
+    return NULL;
+  }
+  /* A large upper bound does not itself prove a limit violation. Measure the
+   * actual display when needed, before allocating a buffer that exceeds the
+   * caller's remaining allowance. */
+  if (total_length > output_limit &&
+      !transform_display_pass(command, tokens, token_count, NULL, output_limit,
+                              &total_length)) {
+    *status = SHELL_TRANSFORM_EOUTPUT_LIMIT;
+    return NULL;
+  }
   if (total_length == SIZE_MAX) {
     *status = SHELL_TRANSFORM_EOVERFLOW;
     return NULL;
@@ -291,57 +362,20 @@ static SHELL_NONNULL(1, 2, 4) char *build_transformed_command(
     *status = SHELL_TRANSFORM_EOUTPUT_LIMIT;
     return NULL;
   }
-
   char *buffer = malloc(total_length + 1);
   if (!buffer) {
     *status = SHELL_TRANSFORM_ENOMEM;
     return NULL;
   }
-
-  char *pos = buffer;
-  size_t remaining = total_length;
-  for (size_t i = 0; i < token_count; i++) {
-    bool separator = i > 0 && !shell_lex_fragments_share_word(
-                                  &command->tokens[i - 1], &command->tokens[i]);
-    size_t capacity = strlen(tokens[i].transformed);
-    /* The first pass measured an upper bound, not a reservation per token.
-     * Do not use a resource-limited second boundary decision for emission,
-     * and keep every write within that original allocation. */
-    if (transform_scan_exhausted() || separator > remaining ||
-        capacity > remaining - separator)
-      goto exhausted;
-    if (separator) {
-      *pos++ = ' ';
-      remaining--;
-    }
-    bool unchanged = tokens[i].transformed == tokens[i].original;
-    bool replace_variables =
-        !unchanged && tokens[i].type == SHELL_TRANSFORM_VARIABLE &&
-        strcmp(tokens[i].transformed, VAR_PLACEHOLDER) != 0;
-    if (unchanged || replace_variables) {
-      const shell_token_t *source = &command->tokens[i];
-      size_t length;
-      if (!transform_fragment_display_write(source->start, source->length,
-                                            replace_variables, pos, capacity,
-                                            &length)) {
-        goto exhausted;
-      }
-      pos += length;
-      remaining -= length;
-    } else {
-      /* A whole-token placeholder contains no shell source. */
-      memcpy(pos, tokens[i].transformed, capacity);
-      pos += capacity;
-      remaining -= capacity;
-    }
+  size_t written;
+  if (!transform_display_pass(command, tokens, token_count, buffer,
+                              total_length, &written)) {
+    free(buffer);
+    *status = SHELL_TRANSFORM_EOUTPUT_LIMIT;
+    return NULL;
   }
-  *pos = '\0';
+  buffer[written] = '\0';
   return buffer;
-
-exhausted:
-  free(buffer);
-  *status = SHELL_TRANSFORM_EOUTPUT_LIMIT;
-  return NULL;
 }
 
 /* Whether an ordinary word holds an arithmetic expansion outside single
@@ -371,7 +405,9 @@ static bool transform_word_has_arithmetic(const shell_token_t *token,
  * lower bound before reserving lexical workspace or any output storage. */
 static shell_transform_status_t
 transform_command_preflight(const shell_command_t *cmd,
-                            const shell_transform_limits_t *limits) {
+                            const shell_transform_limits_t *limits,
+                            size_t *remaining_out) {
+  *remaining_out = SIZE_MAX;
   size_t orig_length = cmd->end_pos - cmd->start_pos;
   if (limits && (orig_length > limits->max_string_bytes ||
                  orig_length > limits->max_total_bytes))
@@ -386,13 +422,14 @@ transform_command_preflight(const shell_command_t *cmd,
         return SHELL_TRANSFORM_EOUTPUT_LIMIT;
       remaining -= length;
     }
+    *remaining_out = remaining;
   }
   return SHELL_TRANSFORM_OK;
 }
 
 static shell_transform_status_t
 transform_command_body(const shell_command_t *cmd,
-                       const shell_transform_limits_t *limits,
+                       const shell_transform_limits_t *limits, size_t remaining,
                        shell_transformed_command_t **transformed_cmd) {
   *transformed_cmd = NULL;
   size_t orig_length = cmd->end_pos - cmd->start_pos;
@@ -449,6 +486,9 @@ transform_command_body(const shell_command_t *cmd,
     shell_transform_type_t type = SHELL_TRANSFORM_NONE;
     const char *replacement = NULL;
     char *word_variable_replacement = NULL;
+    size_t token_limit = remaining;
+    if (limits && token_limit > limits->max_string_bytes)
+      token_limit = limits->max_string_bytes;
     switch (tok->type) {
     case SHELL_TOKEN_VARIABLE:
     case SHELL_TOKEN_SPECIAL_VAR:
@@ -498,8 +538,8 @@ transform_command_body(const shell_command_t *cmd,
     if (has_variable) {
       bool replaced = false;
       shell_transform_status_t replace_status =
-          transform_replace_word_variables(tok, &word_variable_replacement,
-                                           &replaced);
+          transform_replace_word_variables(
+              tok, token_limit, &word_variable_replacement, &replaced);
       if (replace_status != SHELL_TRANSFORM_OK) {
         shell_transformed_command_free(tcmd);
         return replace_status;
@@ -532,6 +572,15 @@ transform_command_body(const shell_command_t *cmd,
       free(word_variable_replacement);
       goto output_limit;
     }
+    /* Original spellings were charged by preflight. Charge transformed
+     * spellings separately even when they alias their original allocation. */
+    size_t token_length = replacement ? strlen(replacement) : tok->length;
+    if (token_length > token_limit) {
+      free(word_variable_replacement);
+      goto output_limit;
+    }
+    if (limits)
+      remaining -= token_length;
     char *original = strndup(tok->start, tok->length);
     if (!original) {
       free(word_variable_replacement);
@@ -557,8 +606,11 @@ transform_command_body(const shell_command_t *cmd,
   }
 
   shell_transform_status_t build_status = SHELL_TRANSFORM_OK;
-  tcmd->display_text =
-      build_transformed_command(cmd, tokens, tcmd->token_count, &build_status);
+  size_t display_limit = remaining;
+  if (limits && display_limit > limits->max_string_bytes)
+    display_limit = limits->max_string_bytes;
+  tcmd->display_text = build_transformed_command(cmd, tokens, tcmd->token_count,
+                                                 display_limit, &build_status);
 
   if (!tcmd->display_text) {
     shell_transformed_command_free(tcmd);
@@ -603,7 +655,9 @@ shell_transform_command(const shell_command_t *cmd,
   if (shell_source_operation_active() && transform_scan_exhausted())
     return shell_source_allocation_failed() ? SHELL_TRANSFORM_ENOMEM
                                             : SHELL_TRANSFORM_EOUTPUT_LIMIT;
-  shell_transform_status_t preflight = transform_command_preflight(cmd, limits);
+  size_t remaining;
+  shell_transform_status_t preflight =
+      transform_command_preflight(cmd, limits, &remaining);
   if (preflight != SHELL_TRANSFORM_OK)
     return preflight;
   const shell_token_t *first = &cmd->tokens[0];
@@ -615,7 +669,7 @@ shell_transform_command(const shell_command_t *cmd,
     return begin == SHELL_ENOMEM ? SHELL_TRANSFORM_ENOMEM
                                  : SHELL_TRANSFORM_EOUTPUT_LIMIT;
   shell_transform_status_t status =
-      transform_command_body(cmd, limits, transformed_cmd);
+      transform_command_body(cmd, limits, remaining, transformed_cmd);
   bool allocation_failed = shell_source_allocation_failed();
   if (allocation_failed || transform_scan_exhausted()) {
     shell_transformed_command_free(*transformed_cmd);
@@ -660,6 +714,22 @@ static SHELL_NONNULL(1, 4, 5) shell_transform_status_t
   if (cmd_count > SIZE_MAX / sizeof(shell_transformed_command_t *)) {
     shell_commands_free(cmds, cmd_count);
     return SHELL_TRANSFORM_EOVERFLOW;
+  }
+  /* After syntax validation, the mandatory output of the entire list is a
+   * known lower bound. Refuse an impossible budget before constructing any
+   * transformed commands or their outer vector. */
+  if (limits) {
+    shell_transform_limits_t remaining = *limits;
+    for (size_t i = 0; i < cmd_count; i++) {
+      size_t next;
+      shell_transform_status_t status =
+          transform_command_preflight(&cmds[i], &remaining, &next);
+      if (status != SHELL_TRANSFORM_OK) {
+        shell_commands_free(cmds, cmd_count);
+        return status;
+      }
+      remaining.max_total_bytes = next;
+    }
   }
   shell_transformed_command_t **tcmds =
       malloc(cmd_count * sizeof(shell_transformed_command_t *));

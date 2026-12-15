@@ -2392,6 +2392,122 @@ static void test_interrupted_case_and_coproc_headers(void) {
   shell_source_operation_end();
 }
 
+/* Fail allocations that are unnecessary once the transformed token or
+ * actual display is known to exceed the output budget. */
+static void test_transform_projection_limits(void) {
+  static const struct {
+    const char *source;
+    size_t max_string, max_total, allocations;
+  } cases[] = {{"echo $x", 8, SIZE_MAX, 4},
+               {"echo x$x", 9, SIZE_MAX, 4},
+               {"echo $x", 9, SIZE_MAX, 6},
+               {"echo abc", SIZE_MAX, 29, 5}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *s = cases[i].source;
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shellsplit_test_alloc_reset();
+    if (shell_tokenize_commands(s, strlen(s), &commands, &count) !=
+            SHELL_TOKENIZE_OK ||
+        count != 1) {
+      atomic("projection fixture tokenized", false);
+      shell_commands_free(commands, count);
+      continue;
+    }
+    shell_transform_limits_t limits = {cases[i].max_string, cases[i].max_total};
+    for (size_t fail = 0; fail <= 1; ++fail) {
+      shellsplit_test_alloc_reset();
+      if (fail)
+        shellsplit_test_alloc_fail_at(cases[i].allocations + 1);
+      shell_transformed_command_t *out = NULL;
+      shell_transform_status_t status =
+          shell_transform_command(commands, &limits, &out);
+      atomic("projection refuses before excess output allocation",
+             status == SHELL_TRANSFORM_EOUTPUT_LIMIT && !out &&
+                 shellsplit_test_alloc_count() == cases[i].allocations);
+      shell_transformed_command_free(out);
+    }
+    shellsplit_test_alloc_reset();
+    shell_transformed_command_t *out = NULL;
+    atomic("projection succeeds with sufficient budget",
+           shell_transform_command(commands, NULL, &out) ==
+                   SHELL_TRANSFORM_OK &&
+               out);
+    shell_transformed_command_free(out);
+    shell_commands_free(commands, count);
+  }
+  /* The measured display upper bound includes removed continuations. An
+   * upper bound larger than the cap is not proof of an oversized result. */
+  const char *s = "echo a\\\nb";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shellsplit_test_alloc_reset();
+  if (shell_tokenize_commands(s, strlen(s), &commands, &count) ==
+          SHELL_TOKENIZE_OK &&
+      count == 1) {
+    shell_transform_limits_t exact = {SIZE_MAX, 32};
+    /* Original command: 9 bytes; both token inventories: 16 bytes;
+     * actual display: 7 bytes. */
+    shell_transformed_command_t *out = NULL;
+    atomic("normalized display fits exact aggregate budget",
+           shell_transform_command(commands, &exact, &out) ==
+                   SHELL_TRANSFORM_OK &&
+               out && !strcmp(out->display_text, "echo ab"));
+    shell_transformed_command_free(out);
+    --exact.max_total_bytes;
+    out = NULL;
+    atomic("normalized display rejects one-byte-short aggregate budget",
+           shell_transform_command(commands, &exact, &out) ==
+                   SHELL_TRANSFORM_EOUTPUT_LIMIT &&
+               !out);
+    shell_transformed_command_free(out);
+  } else {
+    atomic("normalized display fixture tokenized", false);
+  }
+  shell_commands_free(commands, count);
+  shellsplit_test_alloc_reset();
+}
+
+/* Complete syntax is still checked first, but mandatory output for all
+ * commands should be accounted for before allocating their result vector. */
+static void test_transform_list_output_preflight(void) {
+  const char *s = "echo a; echo b";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shellsplit_test_alloc_reset();
+  shell_tokenize_status_t tokenized = shell_tokenize_supported_commands(
+      s, strlen(s), true, true, &commands, &count, NULL);
+  size_t token_allocations = shellsplit_test_alloc_count();
+  atomic("list output fixture tokenized",
+         tokenized == SHELL_TOKENIZE_OK && count == 2);
+  shell_commands_free(commands, count);
+  shell_transform_limits_t limits = {SIZE_MAX, 21};
+  for (size_t fail = 0; fail <= 1; ++fail) {
+    shellsplit_test_alloc_reset();
+    if (fail)
+      shellsplit_test_alloc_fail_at(token_allocations + 1);
+    shell_transformed_command_t **out = NULL;
+    count = 0;
+    shell_transform_status_t status =
+        shell_transform_command_line(s, strlen(s), &limits, &out, &count);
+    atomic("impossible list budget precedes output allocation",
+           status == SHELL_TRANSFORM_EOUTPUT_LIMIT && !out && count == 0 &&
+               shellsplit_test_alloc_count() == token_allocations);
+    shell_transformed_command_list_free(out, count);
+  }
+  shellsplit_test_alloc_reset();
+  shell_transformed_command_t **out = NULL;
+  count = 0;
+  limits.max_total_bytes = 49;
+  atomic("list exact budget preserves both commands",
+         shell_transform_command_line(s, strlen(s), &limits, &out, &count) ==
+                 SHELL_TRANSFORM_OK &&
+             count == 2 && out && !strcmp(out[0]->display_text, "echo a ;") &&
+             !strcmp(out[1]->display_text, "echo b"));
+  shell_transformed_command_list_free(out, count);
+  shellsplit_test_alloc_reset();
+}
+
 int main(void) {
   build_arithmetic_nesting();
   build_conditional_nesting();
@@ -2430,6 +2546,8 @@ int main(void) {
   test_interrupted_header_probes();
   test_transform_mandatory_output_preflight();
   test_interrupted_case_and_coproc_headers();
+  test_transform_projection_limits();
+  test_transform_list_output_preflight();
   test_storage_work_refusal();
   test_anomaly_stage_vector_growth();
   test_group_io_allocation_budget();
