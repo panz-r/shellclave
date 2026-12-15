@@ -129,9 +129,11 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
   return true;
 }
 
-/* Admit a nonempty list of ASCII letters, digits, underscores or literal
- * hyphens, optionally complemented by one active leading '!' or '^'. A
- * hyphen is literal when protected or at either edge of the member list
+/* Admit a nonempty list of ASCII letters, digits, underscores, literal
+ * '*' and '?' members or literal hyphens, optionally complemented by one
+ * active leading '!' or '^'. Stars and question marks inside a set are
+ * members even when unquoted; only the outer pattern uses them as wildcards.
+ * A hyphen is literal when protected or at either edge of the member list
  * (after any negation marker). An active interior hyphen can introduce a
  * locale-dependent range and is outside this subset. Quoted negation
  * markers, other punctuation members, nested constructs and locale classes
@@ -166,7 +168,8 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
         size_t first = i;
         while (i < p->length) {
           unsigned char member = p->bytes[i];
-          if (!shell_ascii_alnum(member) && member != '_') {
+          if (!shell_ascii_alnum(member) && member != '_' && member != '*' &&
+              member != '?') {
             if (member != '-' ||
                 (!p->quoted[i] && i != first &&
                  !(i + 1 < p->length && p->bytes[i + 1] == ']' &&
