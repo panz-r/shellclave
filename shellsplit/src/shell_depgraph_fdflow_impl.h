@@ -1087,6 +1087,9 @@ typedef struct dep_process_guard_frame {
 static SHELL_NONNULL(1, 2, 3) bool dep_process_guard_prepare(
     dep_route_state_t *state, dep_route_journal_t *journal,
     const dep_process_guard_t *guard) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  dep_route_state_t prepared = *state;
   shell_source_stack_mark_t root_mark = shell_source_stack_mark();
   dep_process_guard_frame_t *frames = NULL;
   for (const dep_process_guard_t *current = guard; current;
@@ -1094,14 +1097,18 @@ static SHELL_NONNULL(1, 2, 3) bool dep_process_guard_prepare(
     uint32_t key = dep_process_guard_key(journal, current, true);
     if (key == SHELL_DEP_FD_NONE)
       goto failed;
-    dep_route_iterator_t iterator = dep_route_iterator(state);
+    dep_route_iterator_t iterator = dep_route_iterator(&prepared);
     uint32_t root;
     bool pending = false, mixed = false;
     while (dep_route_next(&iterator, journal, &root)) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_ROUTES);
+      if (shell_source_resource_error() != SHELL_OK)
+        goto failed;
       dep_route_state_t one = dep_route_state_single(root);
       dep_route_set_t fact = dep_fd_raw_fact(&one, journal, dep_fd_numeric(key),
                                              DEP_FD_ACCESS_PROCESS_SLOT);
+      if (shell_source_resource_error() != SHELL_OK)
+        goto failed;
       if (fact.truncated)
         goto failed;
       pending |= !fact.count;
@@ -1125,9 +1132,11 @@ static SHELL_NONNULL(1, 2, 3) bool dep_process_guard_prepare(
     uint32_t parent_key =
         current->parent ? dep_process_guard_key(journal, current->parent, false)
                         : SHELL_DEP_FD_NONE;
+    if (shell_source_resource_error() != SHELL_OK)
+      goto failed;
     dep_route_state_t result = {0};
     bool first = true;
-    dep_route_iterator_t iterator = dep_route_iterator(state);
+    dep_route_iterator_t iterator = dep_route_iterator(&prepared);
     uint32_t root;
     while (dep_route_next(&iterator, journal, &root)) {
       dep_route_state_t one = dep_route_state_single(root);
@@ -1140,9 +1149,13 @@ static SHELL_NONNULL(1, 2, 3) bool dep_process_guard_prepare(
                                     DEP_FD_ACCESS_PROCESS_SLOT)
                         .routes[0]
                         .value;
+      if (shell_source_resource_error() != SHELL_OK)
+        goto failed;
       unsigned count = fact.count ? fact.count : parent ? 2 : 1;
       for (unsigned choice = 0; choice < count; choice++) {
         DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_ROUTES);
+        if (shell_source_resource_error() != SHELL_OK)
+          goto failed;
         dep_route_state_t branch = one;
         if (fact.count != 1) {
           dep_route_set_t decision = {.ready = true};
@@ -1162,12 +1175,17 @@ static SHELL_NONNULL(1, 2, 3) bool dep_process_guard_prepare(
           goto failed;
       }
     }
-    dep_route_state_inherit(&result, state);
-    *state = result;
+    if (shell_source_resource_error() != SHELL_OK)
+      goto failed;
+    dep_route_state_inherit(&result, &prepared);
+    prepared = result;
     shell_source_stack_mark_t mark = frames->mark;
     frames = frames->next;
     shell_source_stack_rewind(mark);
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    goto failed;
+  *state = prepared;
   shell_source_stack_rewind(root_mark);
   return true;
 
@@ -1182,21 +1200,29 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_process_guard_select(
     const dep_route_state_t *state, dep_route_journal_t *journal,
     const dep_process_guard_t *guard, dep_route_state_t *selected,
     bool *possible) {
-  *selected = (dep_route_state_t){0};
-  *possible = false;
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  dep_route_state_t result = {0};
+  bool found = false;
   dep_route_iterator_t iterator = dep_route_iterator(state);
   uint32_t root;
   while (dep_route_next(&iterator, journal, &root)) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_ROUTES);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     dep_route_state_t one = dep_route_state_single(root);
     bool may_execute = true;
     for (const dep_process_guard_t *cursor = guard; cursor;
          cursor = cursor->parent) {
       uint32_t key = dep_process_guard_key(journal, cursor, false);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
       if (key == SHELL_DEP_FD_NONE)
         continue;
       dep_route_set_t fact = dep_fd_raw_fact(&one, journal, dep_fd_numeric(key),
                                              DEP_FD_ACCESS_PROCESS_SLOT);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
       if (fact.truncated)
         return false;
       if (!fact.count)
@@ -1211,13 +1237,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_process_guard_select(
     }
     if (!may_execute)
       continue;
-    if (!*possible) {
-      *selected = one;
-      *possible = true;
-    } else if (!dep_route_state_add_root(selected, journal, root))
+    if (!found) {
+      result = one;
+      found = true;
+    } else if (!dep_route_state_add_root(&result, journal, root))
       return false;
   }
-  dep_route_state_inherit(selected, state);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  dep_route_state_inherit(&result, state);
+  *selected = result;
+  *possible = found;
   return true;
 }
 

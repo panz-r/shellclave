@@ -54,22 +54,19 @@ static SHELL_NONNULL(1, 2) const dep_process_guard_t *dep_condition_guard(
     dep_condition_context_t *ctx, const char *source,
     const dep_process_guard_t *parent) {
   dep_process_route_map_t *map = ctx->context->process_routes;
-  const dep_process_guard_t *found = dep_process_guard_find(map, source);
-  if (found)
-    return found;
-  uint32_t candidate = map->guard_count + 1, match = 0;
-  if (candidate > map->guard_capacity)
-    return NULL;
-  map->guard_root = shell_avl_insert(
-      map->guard_index, map->guard_root, candidate, map->guard_capacity,
-      dep_process_guard_compare, map, source, &match);
+  uint32_t candidate = map->guard_count + 1;
+  uint32_t match = dep_avl_intern(map->guard_index, &map->guard_root, candidate,
+                                  map->guard_capacity,
+                                  dep_process_guard_compare, map, source);
   if (!match)
     return NULL;
-  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING);
-  map->guards[map->guard_count++] =
-      (dep_process_guard_t){.source = source,
-                            .parent = parent,
-                            .depth = parent ? parent->depth + 1 : 1};
+  if (match == candidate) {
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING);
+    map->guards[map->guard_count++] =
+        (dep_process_guard_t){.source = source,
+                              .parent = parent,
+                              .depth = parent ? parent->depth + 1 : 1};
+  }
   return &map->guards[match - 1];
 }
 typedef struct {
