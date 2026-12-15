@@ -279,26 +279,26 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
   bool continuation = shell_source_is_escaped_line_ending(
       context->state.input, context->token.position,
       context->token.position + context->token.length);
+  /* Only a new word in a non-redirect role can start a scalar assignment.
+   * Array assignments already own their complete lexical region. */
+  const bool assignment_candidate =
+      !continuation && !continued_word && !(prior_redirect && prior_end == 0) &&
+      shell_token_type_is_word(context->token.type) &&
+      context->token.type != SHELL_TOKEN_ARRAY_ASSIGNMENT;
+  const bool declaration_operand =
+      (prior_prefix & LEXICAL_DECLARATION_OPERANDS) ||
+      context->declaration_operands;
   shell_source_assignment_word_t scalar;
   context->token_pathname_suppressed =
-      !continuation &&
-      ((prior_prefix &
-        (LEXICAL_ASSIGNMENT_ALLOWED | LEXICAL_DECLARATION_OPERANDS)) ||
-       context->declaration_operands) &&
-      !continued_word && !(prior_redirect && prior_end == 0) &&
-      !shell_token_type_is_syntax(context->token.type) &&
-      context->token.type != SHELL_TOKEN_ARRAY_ASSIGNMENT &&
+      assignment_candidate &&
+      ((prior_prefix & LEXICAL_ASSIGNMENT_ALLOWED) || declaration_operand) &&
       shell_source_parse_scalar_assignment_word(
           context->token.start, context->state.length - context->token.position,
           &scalar);
   /* A declaration operand has ordinary word boundaries, but a complete
    * indexed assignment spelling still suppresses pathname expansion. */
-  if (!continuation && !context->token_pathname_suppressed && !continued_word &&
-      !(prior_redirect && prior_end == 0) &&
-      ((prior_prefix & LEXICAL_DECLARATION_OPERANDS) ||
-       context->declaration_operands) &&
-      !shell_token_type_is_syntax(context->token.type) &&
-      context->token.type != SHELL_TOKEN_ARRAY_ASSIGNMENT) {
+  if (assignment_candidate && declaration_operand &&
+      !context->token_pathname_suppressed) {
     size_t end, equals;
     /* One-shot source treats a final lone backslash as a literal byte.
      * Keep the token-aware extent first, recovering that complete-source

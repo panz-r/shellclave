@@ -31,8 +31,7 @@ shell_token_type_is_case_terminator(shell_token_type_t type) {
          type == SHELL_TOKEN_CASE_TEST_NEXT;
 }
 
-/* Positive classification: END and case punctuation are not words, even
- * though neither is included in shell_token_type_is_syntax(). */
+/* Positive classification: END and structural punctuation are not words. */
 static inline bool shell_token_type_is_word(shell_token_type_t type) {
   return type == SHELL_TOKEN_COMMAND || type == SHELL_TOKEN_ARGUMENT ||
          type == SHELL_TOKEN_ANSI_C_QUOTED || type == SHELL_TOKEN_EXTGLOB ||
@@ -50,6 +49,7 @@ shell_token_type_is_expression_command(shell_token_type_t type) {
 
 static inline bool shell_token_type_is_syntax(shell_token_type_t type) {
   return shell_token_type_is_separator(type) ||
+         shell_token_type_is_case_terminator(type) ||
          shell_token_type_is_redirection(type) ||
          shell_token_type_is_expression_command(type) ||
          type == SHELL_TOKEN_PIPE_NEGATE || type == SHELL_TOKEN_PIPE_TIME ||
