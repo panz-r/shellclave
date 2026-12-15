@@ -12,6 +12,7 @@
 #include "depgraph_test_workspace.h"
 #include "shell_abstract.h"
 #include "shell_depgraph.h"
+#include "shell_expand_internal.h"
 #include "shell_processor.h"
 #include "shell_processor_internal.h"
 #include "shell_semantics_internal.h"
@@ -1799,6 +1800,89 @@ static void test_interrupted_redirect_and_process_probes(void) {
   shell_source_operation_end();
 }
 
+static shell_expand_status_t
+refusing_expansion(const shell_expand_word_request_t *request,
+                   const char **netargv, size_t *length, void *context) {
+  (void)request;
+  size_t *calls = context;
+  ++*calls;
+  *netargv = *calls == 1 ? "bad" : "1:q,";
+  *length = *calls == 1 ? 3 : 4;
+  return SHELL_EXPAND_RESOLVED;
+}
+
+static void test_expansion_cache_refusal_and_layout(void) {
+  static const char source[] = "echo $x $y";
+  size_t n = sizeof(source) - 1, size = 0;
+  if (!shell_expand_cache_size(n, &size)) {
+    atomic("cache measurement", false);
+    return;
+  }
+  size += shell_dep_workspace_alignment();
+  void *workspace = malloc(size);
+  if (!workspace) {
+    atomic("cache test workspace", false);
+    return;
+  }
+  shell_expand_cache_t cache;
+  void *tail = NULL;
+  size_t tail_size = 0, calls = 0;
+  bool initialized =
+      shell_expand_cache_init(refusing_expansion, &calls, source, n, false,
+                              workspace, size, &cache, &tail, &tail_size);
+  atomic("cache layout", initialized);
+  if (initialized) {
+    atomic("cache tail aligned and contained",
+           (uintptr_t)tail % shell_dep_workspace_alignment() == 0 &&
+               (char *)tail >= (char *)workspace &&
+               (char *)tail + tail_size == (char *)workspace + size);
+    shell_dep_expand_request_t request = {
+        .word = source + 5,
+        .word_length = 2,
+        .owner = source,
+        .owner_length = n,
+        .purpose = SHELL_EXPAND_WORD_ARGUMENT,
+        .eligible = true,
+    };
+    shell_source_operation_begin(source, n);
+    atomic("malformed expansion rejected",
+           !shell_expand_resolve(&request, &cache) &&
+               cache.error == SHELL_DEP_EEXPAND && !cache.count && calls == 1);
+    request.word = source + 8;
+    atomic("refused cache does not resume application resolution",
+           !shell_expand_resolve(&request, &cache) &&
+               cache.error == SHELL_DEP_EEXPAND && !cache.count && calls == 1);
+    shell_source_operation_end();
+    /* The failure is sticky only within one evaluation. A fresh cache
+     * explicitly retries and retains its successful immutable entry. */
+    calls = 1;
+    initialized =
+        shell_expand_cache_init(refusing_expansion, &calls, source, n, false,
+                                workspace, size, &cache, &tail, &tail_size);
+    atomic("cache explicit retry initialization", initialized);
+    if (initialized) {
+      shell_source_operation_begin(source, n);
+      const shell_dep_word_value_t *value =
+          shell_expand_resolve(&request, &cache);
+      atomic("fresh cache resolves and reuses a successful value",
+             value && value->resolved && value->first_length == 1 &&
+                 value->first[0] == 'q' && cache.count == 1 &&
+                 cache.error == SHELL_DEP_OK &&
+                 shell_expand_lookup(&cache, request.word) == value &&
+                 shell_expand_resolve(&request, &cache) == value && calls == 2);
+      shell_source_operation_end();
+    }
+  }
+  /* Internal sizing contract hardening, not a script-sized input. */
+  size_t measured = 17;
+  atomic("overflowed cache measurement refused",
+         !shell_expand_cache_size(SIZE_MAX, &measured) && !measured);
+  atomic("undersized cache layout refused",
+         !shell_expand_cache_init(NULL, NULL, source, n, false, workspace, 1,
+                                  &cache, &tail, &tail_size));
+  free(workspace);
+}
+
 int main(void) {
   build_arithmetic_nesting();
   build_conditional_nesting();
@@ -1830,6 +1914,7 @@ int main(void) {
   test_unrepresentable_storage_requests();
   test_scratch_array_overflow();
   test_interrupted_redirect_and_process_probes();
+  test_expansion_cache_refusal_and_layout();
   test_storage_work_refusal();
   test_anomaly_stage_vector_growth();
   test_group_io_allocation_budget();
