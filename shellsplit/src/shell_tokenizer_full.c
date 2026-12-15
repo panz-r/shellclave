@@ -964,6 +964,7 @@ static unsigned conditional_word_metadata(const char *input,
  * original dollar so the ordinary-word path can consume it. */
 static SHELL_NONNULL(1, 2) bool parse_variable(shell_tokenizer_state_t *state,
                                                shell_token_t *token,
+                                               size_t position,
                                                bool public_diagnostics) {
   size_t start = state->position;
   if (start >= state->length || state->input[start] != '$')
@@ -971,11 +972,8 @@ static SHELL_NONNULL(1, 2) bool parse_variable(shell_tokenizer_state_t *state,
 
   const char *input = state->input;
   size_t length = state->length;
-  size_t position =
-      shell_source_skip_escaped_line_endings(input, length, start + 1);
-  size_t parameter_start = position;
   bool is_quoted = state->in_quotes;
-  bool escaped = parameter_start != start + 1;
+  bool escaped = position != start + 1;
   shell_token_type_t type =
       is_quoted ? SHELL_TOKEN_VARIABLE_QUOTED : SHELL_TOKEN_VARIABLE;
 
@@ -994,34 +992,17 @@ static SHELL_NONNULL(1, 2) bool parse_variable(shell_tokenizer_state_t *state,
                 parameter_operand_has_quote(input, start, after, is_quoted, 0);
     escaped = escaped ||
               expansion_has_escape(input, start, after, state->in_quotes, 0);
-  } else if (position < length &&
-             (shell_ascii_digit((unsigned char)input[position]) ||
-              (input[position] != '\0' &&
-               strchr("#?$!@*-", input[position])))) {
-    /* Special parameters: $0-$9, $#, $?, $$, $!, $@, $*, $-. */
-    position++;
-    if (!is_quoted)
-      type = SHELL_TOKEN_SPECIAL_VAR;
   } else {
-    while (position < length) {
-      size_t continued =
-          shell_source_skip_escaped_line_endings(input, length, position);
-      if (continued != position) {
-        escaped = true;
-        position = continued;
-        continue;
-      }
-      char c = input[position];
-      if (!shell_ascii_alnum((unsigned char)c) && c != '_')
-        break;
-      SHELL_SOURCE_WORD_SCAN(1);
-      if (shell_source_work_exhausted())
-        break;
-      position++;
-    }
-    if (position == parameter_start)
+    shell_source_unbraced_parameter_t parameter =
+        shell_source_scan_unbraced_parameter(input, length, position, &position,
+                                             &escaped);
+    if (parameter == SHELL_SOURCE_UNBRACED_NONE)
       return false;
+    if (parameter == SHELL_SOURCE_UNBRACED_SPECIAL && !is_quoted)
+      type = SHELL_TOKEN_SPECIAL_VAR;
   }
+  if (shell_source_work_exhausted())
+    return false;
 
   *token = (shell_token_t){.type = type,
                            .start = input + start,
@@ -1573,14 +1554,14 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
     size_t dollar_next = shell_source_logical_following(
         state->input, state->length, state->position);
     if (dollar_next < state->length && state->input[dollar_next] == '{') {
-      if (parse_variable(state, token, public_diagnostics)) {
+      if (parse_variable(state, token, dollar_next, public_diagnostics)) {
         return shell_token_return_current_group_context(state, token);
       }
       goto ordinary_word;
     }
-    size_t arithmetic_open = 0;
-    if (shell_source_dollar_arithmetic_open(
-            state->input, state->length, state->position, &arithmetic_open)) {
+    if (dollar_next < state->length && state->input[dollar_next] == '(' &&
+        shell_source_logical_next_is(state->input, state->length, dollar_next,
+                                     '(', NULL)) {
       size_t start = state->position;
       int saved_arith_depth = state->arith_depth;
       bool saved_in_arithmetic = state->in_arithmetic;
@@ -1612,7 +1593,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
 
     // Only parse variable if not in arithmetic
     if (!state->in_arithmetic) {
-      if (parse_variable(state, token, public_diagnostics)) {
+      if (parse_variable(state, token, dollar_next, public_diagnostics)) {
         return shell_token_return_current_group_context(state, token);
       }
     }

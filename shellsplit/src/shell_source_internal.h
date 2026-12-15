@@ -5189,24 +5189,31 @@ static inline SHELL_NONNULL(
   }
   if (c != '$')
     return true;
-  if (shell_source_logical_next_is(input, length, position, '[', NULL)) {
+  size_t next = shell_source_logical_following(input, length, position);
+  if (shell_source_work_exhausted())
+    return false;
+  if (next == length)
+    return true;
+  switch (input[next]) {
+  case '[':
     *recognized = true;
     return shell_source_skip_legacy_arithmetic(input, length, position, after);
-  }
-  if (shell_source_dollar_arithmetic_open(input, length, position, NULL)) {
-    *recognized = true;
-    return shell_source_frame_lexical_dollar_parens(input, length, position,
-                                                    after, arithmetic);
-  }
-  if (shell_source_logical_next_is(input, length, position, '{', NULL)) {
+  case '{':
     *recognized = true;
     return shell_source_skip_parameter_expansion(input, length, position,
                                                  after);
-  }
-  size_t open = 0;
-  if (shell_source_dollar_parentheses_open(input, length, position, &open)) {
+  case '(': {
     *recognized = true;
-    return shell_source_find_balanced_parentheses(input, length, open, after);
+    size_t second = shell_source_logical_following(input, length, next);
+    if (shell_source_work_exhausted())
+      return false;
+    if (second < length && input[second] == '(')
+      return shell_source_frame_lexical_dollar_parens(input, length, position,
+                                                      after, arithmetic);
+    return shell_source_find_balanced_parentheses(input, length, next, after);
+  }
+  default:
+    break;
   }
   return true;
 }
@@ -5232,6 +5239,59 @@ static inline SHELL_NONNULL(5) bool shell_source_skip_complete_quoted_text(
                                                   quote, after);
 }
 
+/* A known logical byte after '$' starts either a single-byte special or
+ * positional parameter, or an identifier. Keep the physical end and the
+ * optional continuation fact together for the tokenizer's borrowed span. */
+typedef enum {
+  SHELL_SOURCE_UNBRACED_NONE,
+  SHELL_SOURCE_UNBRACED_NAME,
+  SHELL_SOURCE_UNBRACED_SPECIAL,
+} shell_source_unbraced_parameter_t;
+
+static inline SHELL_NONNULL(4) shell_source_unbraced_parameter_t
+    shell_source_scan_unbraced_parameter(const char *input, size_t length,
+                                         size_t next, size_t *after,
+                                         bool *escaped) {
+  if (next >= length || shell_source_resource_error() != SHELL_OK)
+    return SHELL_SOURCE_UNBRACED_NONE;
+  unsigned char character = (unsigned char)input[next];
+  SHELL_SOURCE_WORD_SCAN(1);
+  if (shell_source_work_exhausted())
+    return SHELL_SOURCE_UNBRACED_NONE;
+  if (shell_ascii_digit(character) ||
+      shell_source_parameter_is_special(character)) {
+    *after = next + 1;
+    return SHELL_SOURCE_UNBRACED_SPECIAL;
+  }
+  if (!(shell_ascii_alpha(character) || character == '_'))
+    return SHELL_SOURCE_UNBRACED_NONE;
+
+  bool continued_name = false;
+  size_t position = next + 1;
+  while (position < length) {
+    size_t continued =
+        shell_source_skip_escaped_line_endings(input, length, position);
+    if (shell_source_resource_error() != SHELL_OK)
+      return SHELL_SOURCE_UNBRACED_NONE;
+    if (continued != position) {
+      continued_name = true;
+      position = continued;
+      continue;
+    }
+    if (!(shell_ascii_alnum((unsigned char)input[position]) ||
+          input[position] == '_'))
+      break;
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return SHELL_SOURCE_UNBRACED_NONE;
+    position++;
+  }
+  *after = position;
+  if (escaped)
+    *escaped |= continued_name;
+  return SHELL_SOURCE_UNBRACED_NAME;
+}
+
 /* Skip one parameter expansion that may occur within a larger shell word.
  * This is deliberately narrower than general dollar syntax: command,
  * arithmetic, and ANSI-C substitutions have their own structural scanners.
@@ -5243,8 +5303,7 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_variable_expansion(
     const char *input, size_t length, size_t position, size_t *after) {
   if (position >= length || input[position] != '$')
     return false;
-  size_t next =
-      shell_source_skip_escaped_line_endings(input, length, position + 1);
+  size_t next = shell_source_logical_following(input, length, position);
   if (next >= length || shell_source_resource_error() != SHELL_OK)
     return false;
   if (input[next] == '{') {
@@ -5255,40 +5314,8 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_variable_expansion(
     *after = end;
     return true;
   }
-
-  SHELL_SOURCE_WORD_SCAN(1);
-  if (shell_source_work_exhausted())
-    return false;
-  char character = input[next];
-  if (shell_ascii_digit((unsigned char)character) || character == '#' ||
-      character == '?' || character == '$' || character == '!' ||
-      character == '@' || character == '*' || character == '-') {
-    *after = next + 1;
-    return true;
-  }
-  if (!(shell_ascii_alpha((unsigned char)character) || character == '_'))
-    return false;
-
-  position = next + 1;
-  while (position < length) {
-    size_t continued =
-        shell_source_skip_escaped_line_endings(input, length, position);
-    if (shell_source_resource_error() != SHELL_OK)
-      return false;
-    if (continued != position) {
-      position = continued;
-      continue;
-    }
-    if (!(shell_ascii_alnum((unsigned char)input[position]) ||
-          input[position] == '_'))
-      break;
-    SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted())
-      return false;
-    position++;
-  }
-  *after = position;
-  return true;
+  return shell_source_scan_unbraced_parameter(
+             input, length, next, after, NULL) != SHELL_SOURCE_UNBRACED_NONE;
 }
 
 /* Streaming outer-word fragments. Literal gaps remain borrowed source spans;
@@ -5338,6 +5365,8 @@ static inline SHELL_NONNULL(3, 4) bool shell_source_next_word_fragment(
     if (c == '\\') {
       size_t after =
           shell_source_skip_escaped_line_endings(input, length, position);
+      if (shell_source_work_exhausted())
+        return false;
       if (after != position)
         scan->position = after;
       else if (position + 1 < length &&
@@ -5354,24 +5383,35 @@ static inline SHELL_NONNULL(3, 4) bool shell_source_next_word_fragment(
     }
     size_t after = 0;
     shell_word_fragment_kind_t kind = SHELL_WORD_FRAGMENT_PARAMETER;
-    if (!scan->quote && c == '$' &&
-        shell_source_skip_complete_ansi_c_quote(input, length, position,
-                                                &after)) {
+    size_t next = c == '$'
+                      ? shell_source_logical_following(input, length, position)
+                      : length;
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+    if (!scan->quote && next < length && input[next] == '\'') {
+      /* An unfinished ANSI-C quote still owns its literal suffix. Do not
+       * reinterpret an escaped apostrophe as a plain single-quote closer. */
+      if (!shell_source_skip_ansi_c_quote_body(input, length, next + 1, &after))
+        return false;
       kind = SHELL_WORD_FRAGMENT_ANSI_C;
-    } else if (c == '$' && shell_source_skip_variable_expansion(
-                               input, length, position, &after)) {
-      /* The complete parameter owns its nested operand. */
-    } else {
-      if (scan->skip_unsupported_parameter && c == '$' &&
-          shell_source_logical_next_is(input, length, position, '{', NULL) &&
+    } else if (next < length && input[next] == '{') {
+      shell_source_parameter_frame_t frame =
           shell_source_frame_parameter_expansion(input, length, position,
-                                                 &after) ==
-              SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED) {
-        if (shell_source_resource_error() != SHELL_OK)
-          return false;
+                                                 &after);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
+      if (frame == SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED &&
+          scan->skip_unsupported_parameter) {
         scan->position = after;
         continue;
       }
+      if (frame != SHELL_SOURCE_PARAMETER_FRAME_COMPLETE)
+        return false;
+    } else if (next < length && shell_source_scan_unbraced_parameter(
+                                    input, length, next, &after, NULL) !=
+                                    SHELL_SOURCE_UNBRACED_NONE) {
+      /* The complete parameter owns its nested operand. */
+    } else {
       bool recognized = false, arithmetic = false;
       if ((c == '$' || c == '`') &&
           !shell_source_frame_double_quote_expansion(
@@ -5529,14 +5569,19 @@ static SHELL_NONNULL(1, 3, 4, 5) inline bool shell_source_glob_fragment_step(
   if (*quote == '\'') {
     if (byte == '\'')
       *quote = 0;
-    else
+    else {
       shell_source_glob_scan_step(brackets, byte, true);
+      if (shell_source_work_exhausted())
+        return false;
+    }
     ++*cursor;
     return true;
   }
   if (byte == '\\') {
     size_t after =
         shell_source_skip_escaped_line_endings(input, length, position);
+    if (shell_source_work_exhausted())
+      return false;
     if (after != position) {
       *cursor = after;
       return true;
@@ -5545,12 +5590,15 @@ static SHELL_NONNULL(1, 3, 4, 5) inline bool shell_source_glob_fragment_step(
       return false;
     if (*quote == '"' && !strchr("$`\"\\", input[position + 1])) {
       shell_source_glob_scan_step(brackets, byte, true);
-      ++*cursor;
+      after = position + 1;
     } else {
       shell_source_glob_scan_step(brackets, (unsigned char)input[position + 1],
                                   true);
-      *cursor += 2;
+      after = position + 2;
     }
+    if (shell_source_work_exhausted())
+      return false;
+    *cursor = after;
     return true;
   }
   if ((!*quote && byte == '\'') || byte == '"') {
@@ -5558,17 +5606,29 @@ static SHELL_NONNULL(1, 3, 4, 5) inline bool shell_source_glob_fragment_step(
     ++*cursor;
     return true;
   }
-  if (!*quote && byte == '$' &&
-      shell_source_logical_next_is(input, length, position, '\'', NULL))
-    return shell_source_decode_ansi_c_word(
-        input, length, cursor, shell_source_glob_ansi_byte, brackets);
+  size_t next = byte == '$'
+                    ? shell_source_logical_following(input, length, position)
+                    : length;
+  if (shell_source_work_exhausted())
+    return false;
+  if (!*quote && next < length && input[next] == '\'') {
+    /* The decoder visits bytes before it knows the quote is complete.
+     * Publish those transitions only with a complete decoded fragment. */
+    shell_source_glob_scan_t candidate = *brackets;
+    size_t after = position;
+    if (!shell_source_decode_ansi_c_word(
+            input, length, &after, shell_source_glob_ansi_byte, &candidate))
+      return false;
+    *brackets = candidate;
+    *cursor = after;
+    return true;
+  }
   bool expansion = false;
   size_t after = 0;
   /* Classification uses lexical ownership, not parameter admission.
    * A closed unsupported parameter is an opaque dynamic member; it must
    * not hide a bracket closer or a subsequent unquoted pattern. */
-  if (byte == '$' &&
-      shell_source_logical_next_is(input, length, position, '{', NULL)) {
+  if (next < length && input[next] == '{') {
     expansion = true;
     if (!shell_source_skip_framed_parameter(input, length, position, &after))
       return false;
@@ -5576,13 +5636,18 @@ static SHELL_NONNULL(1, 3, 4, 5) inline bool shell_source_glob_fragment_step(
                                                        &expansion, &after)) {
     return false;
   }
-  if (!expansion && byte == '$')
-    expansion =
-        shell_source_skip_variable_expansion(input, length, position, &after);
+  if (!expansion && next < length)
+    expansion = shell_source_scan_unbraced_parameter(input, length, next,
+                                                     &after, NULL) !=
+                SHELL_SOURCE_UNBRACED_NONE;
+  if (shell_source_work_exhausted())
+    return false;
   size_t open = 0;
   if (!*quote && (byte == '<' || byte == '>') &&
       shell_source_process_substitution_open(input, length, position, &open)) {
     if (shell_source_empty_process_fragment(input, length, position, &after)) {
+      if (shell_source_work_exhausted())
+        return false;
       *cursor = after;
       return true;
     }
@@ -5590,12 +5655,13 @@ static SHELL_NONNULL(1, 3, 4, 5) inline bool shell_source_glob_fragment_step(
     if (!shell_source_find_balanced_parentheses(input, length, open, &after))
       return false;
   }
-  if (expansion) {
-    shell_source_glob_scan_step(brackets, 'x', true);
-    *cursor = after;
-  } else if (*quote) {
-    shell_source_glob_scan_step(brackets, byte, true);
-    ++*cursor;
+  if (shell_source_work_exhausted())
+    return false;
+  if (expansion || *quote) {
+    shell_source_glob_scan_step(brackets, expansion ? 'x' : byte, true);
+    if (shell_source_work_exhausted())
+      return false;
+    *cursor = expansion ? after : position + 1;
   }
   return true;
 }

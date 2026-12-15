@@ -17145,6 +17145,68 @@ static bool shared_quote_and_variable_scans(void) {
   return true;
 }
 
+/* An unfinished ANSI-C quote still owns its escaped apostrophes and all
+ * subsequent literal expansion-looking bytes. Exercise both the public
+ * diagnostic lexer and the fragment iterator used by lexical consumers. */
+static bool unfinished_ansi_word_fragments(void) {
+  static const char *const unfinished[] = {
+      "$'a\\' $x",     "$'a\\' $(x)",   "$'a\\' <(x)", "$'a\\' `x`",
+      "$'a\\' $((1))", "$\\\n'a\\' $x", "p$'a\\' $x",
+  };
+  for (size_t i = 0; i < sizeof unfinished / sizeof *unfinished; ++i) {
+    const char *word = unfinished[i];
+    size_t length = strlen(word);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, word, length, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.position == 0 && token.length == length);
+    CHECK(!shell_tokenizer_token_has_variable(&token));
+    CHECK(!shell_tokenizer_next(&state, &token));
+    for (unsigned opaque = 0; opaque < 2; ++opaque) {
+      shell_word_fragment_scan_t scan = {.skip_unsupported_parameter = opaque};
+      shell_word_fragment_view_t view = {.start = SIZE_MAX};
+      CHECK(!shell_source_next_word_fragment(word, length, &scan, &view));
+      CHECK(view.start == SIZE_MAX);
+    }
+  }
+  static const struct {
+    const char *word;
+    shell_word_fragment_kind_t first, second;
+    size_t first_end, second_start, second_end;
+  } complete[] = {
+      {"$'a\\' $x'$y", SHELL_WORD_FRAGMENT_ANSI_C,
+       SHELL_WORD_FRAGMENT_PARAMETER, 9, 9, 11},
+      {"$x$'a\\' $y'", SHELL_WORD_FRAGMENT_PARAMETER,
+       SHELL_WORD_FRAGMENT_ANSI_C, 2, 2, 11},
+      {"$'a\\' $(x)'<(x)", SHELL_WORD_FRAGMENT_ANSI_C,
+       SHELL_WORD_FRAGMENT_PROCESS, 11, 11, 15},
+  };
+  for (size_t i = 0; i < sizeof complete / sizeof *complete; ++i) {
+    const char *word = complete[i].word;
+    size_t length = strlen(word);
+    shell_word_fragment_scan_t scan = {0};
+    shell_word_fragment_view_t view;
+    CHECK(shell_source_next_word_fragment(word, length, &scan, &view));
+    CHECK(view.start == 0 && view.after == complete[i].first_end &&
+          view.kind == complete[i].first);
+    CHECK(shell_source_next_word_fragment(word, length, &scan, &view));
+    CHECK(view.start == complete[i].second_start &&
+          view.after == complete[i].second_end &&
+          view.kind == complete[i].second);
+    CHECK(!shell_source_next_word_fragment(word, length, &scan, &view));
+  }
+  const char earlier[] = "$x$'a\\' $y";
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t view;
+  CHECK(shell_source_next_word_fragment(earlier, sizeof earlier - 1, &scan,
+                                        &view));
+  CHECK(view.kind == SHELL_WORD_FRAGMENT_PARAMETER && view.after == 2);
+  CHECK(!shell_source_next_word_fragment(earlier, sizeof earlier - 1, &scan,
+                                         &view));
+  return true;
+}
+
 /* Redirect recognition owns the logical operator boundary. In particular a
  * continuation can join << or <<<, but the third '<' is not delimiter data. */
 static bool shared_heredoc_operator_boundary(void) {
@@ -17260,6 +17322,7 @@ int main(void) {
       {"literal negator logical boundary", literal_negator_logical_boundary},
       {"shared token traits", shared_token_traits},
       {"shared quote and variable scans", shared_quote_and_variable_scans},
+      {"unfinished ANSI word fragments", unfinished_ansi_word_fragments},
       {"shared heredoc operator boundary", shared_heredoc_operator_boundary},
       {"remaining array word metadata", remaining_array_word_metadata},
       {"nested arithmetic frame limit", nested_arithmetic_frame_limit},

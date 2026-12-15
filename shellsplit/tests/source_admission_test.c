@@ -6673,6 +6673,117 @@ static void source_fragment_kind_boundaries(void) {
   }
 }
 
+/* A fragment can contain several charged transitions. Refusal must not
+ * publish a completed step, advance past unexamined bytes, or commit a
+ * partially decoded bracket member. Retry against the same immutable span. */
+static void source_fragment_refusal_and_retry(void) {
+  static const char *const expansions[] = {
+      "$\\\n(x)",       "$\\\n{v}", "$\\\n[1]",
+      "$\\\n(\\\n(1))", "$\\\nx",   "$\\\n\\\n",
+  };
+  for (size_t i = 0; i < sizeof expansions / sizeof *expansions; ++i) {
+    const char *source = expansions[i];
+    size_t length = strlen(source);
+    bool refused = false, completed = false;
+    for (size_t budget = 0; budget < 64; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+      shell_source_work_limit(budget);
+      bool recognized = false;
+      size_t after = SIZE_MAX;
+      bool ok = shell_source_skip_double_quote_expansion(source, length, 0,
+                                                         &recognized, &after);
+      if (shell_source_work_exhausted()) {
+        CHECK(!ok);
+        refused = true;
+      } else {
+        CHECK(ok && recognized == (i < 4));
+        CHECK(after == (i < 4 ? length : SIZE_MAX));
+        completed = true;
+      }
+      shell_source_operation_end();
+    }
+    CHECK(refused && completed);
+  }
+
+  static const char *const members[] = {
+      "['a']",    "[\"a\"]",     "[\\a]",  "[\\\na]",   "[$x]",
+      "[$'ab']",  "[<( )]",      "[${x}]", "[\"\\a\"]", "[\"\\$\"]",
+      "[$\\\nx]", "[$'\\x61b']", "[<(x)]", "[\"$x\"]",
+  };
+  for (size_t i = 0; i < sizeof members / sizeof *members; ++i) {
+    const char *source = members[i];
+    size_t length = strlen(source);
+    bool refused = false, completed = false;
+    for (size_t budget = 0; budget < 64; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+      shell_source_glob_scan_t brackets = {0};
+      CHECK(!shell_source_glob_scan_step(&brackets, '[', false));
+      size_t cursor = 1;
+      char quote = 0;
+      if (source[cursor] == '\'' || source[cursor] == '"')
+        CHECK(shell_source_glob_fragment_step(source, length, &cursor, &quote,
+                                              &brackets));
+      size_t old_cursor = cursor;
+      char old_quote = quote;
+      shell_source_glob_scan_t old = brackets;
+      shell_source_limits_t saved = shell_source_limits_save();
+      shell_source_work_limit(budget);
+      bool ok = shell_source_glob_fragment_step(source, length, &cursor, &quote,
+                                                &brackets);
+      if (shell_source_work_exhausted()) {
+        CHECK(!ok && cursor == old_cursor && quote == old_quote);
+        CHECK(brackets.states == old.states &&
+              brackets.anchored_states == old.anchored_states &&
+              brackets.anchored_complete == old.anchored_complete);
+        refused = true;
+        shell_source_limits_restore(saved);
+        CHECK(shell_source_glob_fragment_step(source, length, &cursor, &quote,
+                                              &brackets));
+        CHECK(!shell_source_work_exhausted());
+      } else {
+        CHECK(ok);
+        completed = true;
+      }
+      CHECK(cursor > old_cursor && cursor <= length);
+      shell_source_operation_end();
+    }
+    CHECK(refused && completed);
+  }
+
+  const char unfinished[] = "[$'ab";
+  shell_source_work_begin(sizeof unfinished - 1);
+  shell_source_glob_scan_t brackets = {0};
+  CHECK(!shell_source_glob_scan_step(&brackets, '[', false));
+  unsigned states = brackets.states;
+  size_t cursor = 1;
+  char quote = 0;
+  CHECK(!shell_source_glob_fragment_step(unfinished, sizeof unfinished - 1,
+                                         &cursor, &quote, &brackets));
+  CHECK(cursor == 1 && quote == 0 && brackets.states == states);
+  shell_source_work_end();
+
+  const char continuation[] = "\\\n\\\n$x";
+  for (size_t budget = 1; budget < 5; ++budget) {
+    shell_source_work_begin(sizeof continuation - 1);
+    shell_source_limits_t saved = shell_source_limits_save();
+    shell_source_work_limit(budget);
+    shell_word_fragment_scan_t scan = {0};
+    shell_word_fragment_view_t view = {.start = SIZE_MAX};
+    CHECK(!shell_source_next_word_fragment(
+        continuation, sizeof continuation - 1, &scan, &view));
+    CHECK(shell_source_work_exhausted() && scan.position == 0 &&
+          view.start == SIZE_MAX);
+    shell_source_limits_restore(saved);
+    CHECK(shell_source_next_word_fragment(continuation, sizeof continuation - 1,
+                                          &scan, &view));
+    CHECK(view.kind == SHELL_WORD_FRAGMENT_PARAMETER && view.start == 4 &&
+          view.after == sizeof continuation - 1);
+    shell_source_work_end();
+  }
+}
+
 /* Exhaustion is not a lexical observation. Sweep the entire range of
  * allowances around each helper's actual successful scan, checking that a
  * refusal neither publishes a positive fact nor advances an output cursor. */
@@ -13951,6 +14062,7 @@ static int run_source(int argc, char **argv) {
   source_lexical_fact_refusal_cutoffs();
   source_operator_and_pattern_transition_cutoffs();
   source_fragment_kind_boundaries();
+  source_fragment_refusal_and_retry();
   source_late_boundary_refusals();
   source_sizing_probe_reuse();
   size_t case_work = case_matching_work(512, 64);
