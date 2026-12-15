@@ -100,7 +100,7 @@ static SHELL_NONNULL(3) bool admit_pattern_byte(unsigned char byte, bool quoted,
 
 typedef struct {
   unsigned char *bytes;
-  size_t length, prefix_length;
+  size_t length, prefix_length, capacity;
   shell_source_glob_scan_t brackets;
   bool has_star, previous_star;
 } case_pattern_builder_t;
@@ -121,6 +121,8 @@ static SHELL_NONNULL(3) bool case_pattern_byte(unsigned char byte, bool quoted,
     builder->prefix_length = builder->length;
   } else {
     builder->previous_star = false;
+    if (builder->length == builder->capacity)
+      return false;
     if (builder->bytes)
       builder->bytes[builder->length] = byte;
     builder->length++;
@@ -139,8 +141,10 @@ static SHELL_NONNULL(1, 3) bool case_pattern_project(
 bool shell_case_pattern_compile(const char *word, size_t length,
                                 unsigned char *storage,
                                 shell_case_pattern_t *out) {
-  case_pattern_builder_t builder = {.bytes = storage};
-  if (!case_pattern_project(word, length, &builder))
+  case_pattern_builder_t builder = {.bytes = storage, .capacity = length};
+  if (shell_source_resource_error() != SHELL_OK ||
+      !case_pattern_project(word, length, &builder) ||
+      shell_source_resource_error() != SHELL_OK)
     return false;
   size_t prefix = builder.has_star ? builder.prefix_length : builder.length;
   *out = (shell_case_pattern_t){storage, prefix, builder.length - prefix,
@@ -162,7 +166,8 @@ static bool case_pattern_run_matches(const unsigned char *run, size_t length,
 
 bool shell_case_pattern_matches(const shell_case_pattern_t *pattern,
                                 const char *subject, size_t length) {
-  if (pattern->prefix_length > length ||
+  if (shell_source_resource_error() != SHELL_OK ||
+      pattern->prefix_length > length ||
       pattern->suffix_length > length - pattern->prefix_length ||
       (!pattern->has_star && pattern->prefix_length != length))
     return false;
@@ -196,7 +201,7 @@ shell_case_match_t shell_case_clause_match(const char *source, size_t start,
       if (!storage)
         return SHELL_CASE_MATCH_LIMIT;
     }
-    case_pattern_builder_t builder = {.bytes = storage};
+    case_pattern_builder_t builder = {.bytes = storage, .capacity = length};
     bool supported = case_pattern_project(source + start, length, &builder);
     if (supported && !subject)
       matched |= builder.has_star && builder.length == 0;
@@ -211,15 +216,17 @@ shell_case_match_t shell_case_clause_match(const char *source, size_t start,
       return SHELL_CASE_MATCH_LIMIT;
     if (!supported)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
-    size_t separator =
-        shell_source_skip_inline_continuations(source, end, word_end);
-    if (shell_source_resource_error() != SHELL_OK)
+    size_t separator;
+    if (!shell_source_scan_inline_continuations(source, end, word_end,
+                                                &separator))
       return SHELL_CASE_MATCH_LIMIT;
     if (source[separator] == ')')
       return matched   ? SHELL_CASE_MATCH
              : subject ? SHELL_CASE_NO_MATCH
                        : SHELL_CASE_MAY_MATCH;
-    start = shell_source_skip_inline_continuations(source, end, separator + 1);
+    if (!shell_source_scan_inline_continuations(source, end, separator + 1,
+                                                &start))
+      return SHELL_CASE_MATCH_LIMIT;
   }
 }
 
@@ -232,6 +239,7 @@ shell_error_t shell_case_select_arms(const char *source,
   if (shell_source_resource_error() != SHELL_OK)
     return SHELL_ETRUNC;
   bool remaining = true;
+  bool selected[SHELL_MAX_CASE_CLAUSES];
   shell_case_dispatch_t result = {0};
   uint16_t next = group->case_first_clause;
   for (uint16_t arm = 0; arm < group->case_clause_count; ++arm) {
@@ -250,8 +258,8 @@ shell_error_t shell_case_select_arms(const char *source,
       return SHELL_ETRUNC;
     if (match == SHELL_CASE_UNSUPPORTED_PATTERN)
       return SHELL_EPARSE;
-    possible[arm] = remaining && match != SHELL_CASE_NO_MATCH;
-    if (possible[arm]) {
+    selected[arm] = remaining && match != SHELL_CASE_NO_MATCH;
+    if (selected[arm]) {
       result.choices++;
       result.empty_success |=
           clause->command_count == 0 && clause->group_count == 0;
@@ -261,6 +269,7 @@ shell_error_t shell_case_select_arms(const char *source,
   }
   result.choices += remaining;
   result.empty_success |= remaining;
+  memcpy(possible, selected, group->case_clause_count * sizeof(*possible));
   *dispatch = result;
   return SHELL_OK;
 }
