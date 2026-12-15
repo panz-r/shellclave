@@ -3717,6 +3717,18 @@ static void conditional_check_bracket_patterns(void) {
       {"[[ a == [ab] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
       {"[[ c == [ab] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
       {"[[ c == [ab] ]] || cat <reached", SHELL_CONDITIONAL_FALSE, true},
+      {"[[ '!' == ['!'] ]] && cat <reached", SHELL_CONDITIONAL_TRUE, true},
+      {"[[ '!' == [!!] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
+      {"[[ '^' == [^!] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
+      {"[[ '^' == [!^] ]] || cat <reached", SHELL_CONDITIONAL_FALSE, true},
+      {"[[ 'é!' == ?[a!] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ 'é!' == ?[a!] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ '!' == ['!'] || -n $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE,
+       false},
+      {"[[ '!' == [!!] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_FALSE,
+       false},
+      {"[[ é == [!!] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN,
+       true},
       {"[[ '*' == [*?] ]] && cat <reached", SHELL_CONDITIONAL_TRUE, true},
       {"[[ '?' == [*?] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
       {"[[ x == [*?] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
@@ -3951,13 +3963,73 @@ static void conditional_check_bracket_patterns(void) {
         SHELL_CONDITIONAL_FALSE);
   CHECK(reads_file("input") && !reads_file("unreachable"));
 
+  /* A captured marker is data, not a second application of pattern syntax. */
+  static const struct {
+    const char *value, *pattern;
+    shell_conditional_truth_t truth;
+  } markers[] = {
+      {"1:!,", "['!']", SHELL_CONDITIONAL_TRUE},
+      {"1:^,", "[!^]", SHELL_CONDITIONAL_FALSE},
+      {"1:!,", "[!^]", SHELL_CONDITIONAL_TRUE},
+      {"2:é,", "[!!]", SHELL_CONDITIONAL_UNKNOWN},
+      {NULL, "['!']", SHELL_CONDITIONAL_UNKNOWN},
+  };
+  for (size_t i = 0; i < sizeof(markers) / sizeof(*markers); ++i) {
+    for (unsigned failure = 0; failure < 2; ++failure) {
+      char expression[128];
+      snprintf(expression, sizeof(expression),
+               "[[ \"$value\" == %s ]] %s cat <reached", markers[i].pattern,
+               failure ? "||" : "&&");
+      conditional_current = expression;
+      resolver = (conditional_comparison_resolver_t){
+          .values = {markers[i].value},
+          .words = {"\"$value\""},
+          .unresolved = {!markers[i].value}};
+      uint8_t unresolved[SHELL_DEP_MAX_NODES];
+      CHECK(shell_dep_graph_parse_resolved(
+                expression, strlen(expression), "/workspace", &limits, graph,
+                resolve_comparison, &resolver, unresolved) == SHELL_DEP_OK);
+      CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+      unsigned owner = conditional_condition_node();
+      const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+      CHECK(cmd->conditional_predicate == SHELL_CONDITIONAL_PATTERN_MATCH &&
+            cmd->conditional_truth == markers[i].truth);
+      CHECK(cmd->conditional_unresolved == !markers[i].value &&
+            !unresolved[owner]);
+      CHECK(reads_file("reached") ==
+            (markers[i].truth == SHELL_CONDITIONAL_UNKNOWN ||
+             (markers[i].truth == SHELL_CONDITIONAL_TRUE) != (failure != 0)));
+      unsigned reads = 0;
+      for (unsigned e = 0; e < graph->edge_count; ++e) {
+        const shell_dep_edge_t *edge = &graph->edges[e];
+        if (edge->type == SHELL_EDGE_ENV && edge->to == owner &&
+            edge->flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+          CHECK(shell_dep_doc_env_name_equals(&graph->nodes[edge->from].doc,
+                                              "value", 5));
+          reads++;
+        }
+      }
+      CHECK(reads == 1);
+    }
+  }
+  conditional_current = "[[ \"$(cat <input)\" == [!!] ]] && cat <unreachable";
+  resolver = (conditional_comparison_resolver_t){.values = {"1:!,"}};
+  CHECK(shell_dep_graph_parse_resolved(
+            conditional_current, strlen(conditional_current), "/workspace",
+            &limits, graph, resolve_comparison, &resolver,
+            NULL) == SHELL_DEP_OK);
+  CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_FALSE);
+  CHECK(reads_file("input") && !reads_file("unreachable"));
+
   /* The graph validator uses the same proof model, including unknown static
    * results that do not imply an expansion obligation. */
   const char *const uncertain[] = {
-      "[[ éa == ?[ab] ]]", "[[ éa != ??[ab] ]]", "[[ $'\\xff' == [ab] ]]",
-      "[[ é == [!ab] ]]",  "[[ é != ?[^ab] ]]",  "[[ $'\\xff' == [^ab] ]]",
-      "[[ é- == ?[a-] ]]", "[[ é == [!-] ]]",    "[[ 'é?' == ?[*?] ]]",
-      "[[ é == [!*?] ]]"};
+      "[[ éa == ?[ab] ]]", "[[ éa != ??[ab] ]]",  "[[ $'\\xff' == [ab] ]]",
+      "[[ é == [!ab] ]]",  "[[ é != ?[^ab] ]]",   "[[ $'\\xff' == [^ab] ]]",
+      "[[ é- == ?[a-] ]]", "[[ é == [!-] ]]",     "[[ 'é?' == ?[*?] ]]",
+      "[[ é == [!*?] ]]",  "[[ 'é!' == ?[a!] ]]", "[[ é == [!!] ]]"};
   for (size_t i = 0; i < sizeof(uncertain) / sizeof(*uncertain); ++i) {
     conditional_parse(uncertain[i]);
     shell_dep_cmd_t *cmd = &graph->nodes[conditional_condition_node()].cmd;
@@ -4035,6 +4107,21 @@ static void conditional_check_bracket_patterns(void) {
   CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
         SHELL_CONDITIONAL_TRUE);
   strcpy(source + offset, "**] ]]");
+  CHECK(shell_parse_draft(source, strlen(source), NULL, conditional_draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
+  CHECK(shell_dep_graph_parse(source, strlen(source), "/workspace", &limits,
+                              graph) == SHELL_DEP_EPARSE);
+  CHECK(!graph->node_count && !graph->edge_count);
+
+  strcpy(source, "[[ '!' == [");
+  offset = strlen(source);
+  memset(source + offset, 'a', 62);
+  offset += 62;
+  strcpy(source + offset, "'!'] ]]");
+  conditional_parse(source);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_TRUE);
+  strcpy(source + offset, "a'!'] ]]");
   CHECK(shell_parse_draft(source, strlen(source), NULL, conditional_draft) ==
         SHELL_SOURCE_UNSUPPORTED);
   CHECK(shell_dep_graph_parse(source, strlen(source), "/workspace", &limits,
@@ -4119,6 +4206,7 @@ static void conditional_check_bracket_patterns(void) {
       "[[ \"$value\" == *[ab]?*[cd] ]]", "[[ \"$value\" == *[!c]?*[^ab] ]]",
       "[[ \"$value\" == *[a-]?*[c-] ]]", "[[ \"$value\" == *[!c-]?*[^ab-] ]]",
       "[[ \"$value\" == *[a*]?*[c?] ]]", "[[ \"$value\" == *[!c*]?*[^ab?] ]]",
+      "[[ \"$value\" == *[a^]?*[c!] ]]", "[[ \"$value\" == *[!c^]?*[^ab!] ]]",
   };
   for (size_t e = 0; e < sizeof(expressions) / sizeof(*expressions); ++e) {
     const char *expression = expressions[e];
@@ -4171,6 +4259,9 @@ static void conditional_check_patterns(void) {
       {"[[ '*' == [*?] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
       {"[[ '?' != [!*?] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ '[*?]' == '[*?]' ]]", SHELL_CONDITIONAL_STRING_EQUAL},
+      {"[[ '!' == ['!'] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
+      {"[[ '^' != [!^] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
+      {"[[ '[!]' == '[!]' ]]", SHELL_CONDITIONAL_STRING_EQUAL},
       {"[[ x == [!xy] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
       {"[[ x != [^xy] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ '[!xy]' == '[!xy]' ]]", SHELL_CONDITIONAL_STRING_EQUAL},
