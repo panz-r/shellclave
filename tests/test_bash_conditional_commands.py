@@ -1127,11 +1127,11 @@ class ConditionalCommands(unittest.TestCase):
                         '"$prefix"[a-]', '[' + 'a' * 63 + '-]',
                         '[^[:unknown:]]', '[!éa]',
                         "['!'z-a]", '[!a-^]', '[!^[:unknown:]]', '[a!][',
-                        '"$prefix"[a!]', '[' + 'a' * 63 + '!]', '[!*-?]', '[*z-a?]', '[*?][', '[!ab][', '"$prefix"[!ab]',
+                        '"$prefix"[a!]', '[' + 'a' * 63 + '!]', '[!?-*]', '[*z-a?]', '[*?][', '[!ab][', '"$prefix"[!ab]',
                         '[]-a]', r'[a-\]]', "[a-']']", '[][:unknown:]]',
                         '[a-[]', '[[-a]', r'[a-\[]', '[a[:unknown:]]',
                         '[a[:]]', '[a[.a.]]', '[a[=a=]]', "[a['':unknown:]]",
-                        '[a[\\\n.a.]]', '[a[=]]', '[.-:]', '[!-z-a=]',
+                        '[a[\\\n.a.]]', '[a[=]]', '[:-.]', '[!-z-a=]',
                         '"$value"[.:=]', '[' + 'a' * 63 + ':]',
                         '"$value"[[]', '[[][',
                         '[[' + 'a' * 63 + ']',
@@ -1204,7 +1204,7 @@ class ConditionalCommands(unittest.TestCase):
                     check(left, right, byte, character, operator, negate)
 
         for right in (r'[a-\/]',
-                      '[/-@]', '[a[:unknown:]]', '[a[.a.]]', '[a[=a=]]',
+                      '[@-/]', '[a[:unknown:]]', '[a[.a.]]', '[a[=a=]]',
                       '[a[=]]', '[@(x|y)]', '["$value"/]', '[$(printf a)/]',
                       '[' + 'a' * 63 + "' ']"):
             source = f'[[ a == {right} ]]'
@@ -1285,6 +1285,17 @@ class ConditionalCommands(unittest.TestCase):
         selected = next((name for name in utf8
                          if not name.lower().startswith('c.')), utf8[0])
         cases = (
+            ('/', '[.-:]', 0), ('_', '[A-_]', 0), ('x', '[_-z]', 0),
+            ("'?'", '[/-@]', 0), ("'!'", "['!'-'/']", 0),
+            ("' '", "[' '-!]", 0), ("'|'", r'[z-\|]', 0),
+            (':', r"[$'\x2e'-$'\x3a']", 0), ('x', '[!*-?]', 0),
+            ('x', '[a-z.-:[:digit:]_]', 0), ('aa', '[.-:]', 1),
+            ('aa', '[!A-_]', 1), ("''", '[^_-z]', 1),
+            ('é', '[.-:]?', 0), ('é', '[.-:]??', 1),
+            ('aa.txt', '[.-:].txt', 1), ('/', r'[.\-:]', 1),
+            ('a' * 400 + 'z', '*[.-:]z', 0),
+            ('a' * 400 + 'x', '*[.-:]z', 1),
+            ('a', 'a' * 60 + r'[z-\|]', 1),
             ('a', '[A-z]', 0), ('_', '[A-z]', 0), ('5', '[0-Z]', 0),
             ('Z', '[0-z]', 0), ('a', "['A'-'z']", 0),
             ('5', r"[$'\x30'-$'\x5a']", 0), ('x', '[a-z0-A]', 0),
@@ -1356,7 +1367,9 @@ class ConditionalCommands(unittest.TestCase):
                                     self.assertEqual(result.returncode == 0,
                                                      truth == 2)
         for right in ('[z-a]', '[Z-0]', "['z'-a]", "[a-'Z']", '[a-zZ-A]',
-                      '[A-_]', '[_-z]', '[0-A-z]', '[A-z[:unknown:]]',
+                      '[:-.]', '[.-:-@]', "[A-']']", "[A-'[']",
+                      r"[A-'\']", r"[' '-$'\x7f']", "[' '-\"$end\"]",
+                      'a' * 61 + r'[z-\|]', '[0-A-z]', '[A-z[:unknown:]]',
                       'a' * 61 + "['0'-'z']", '[a-b-c]', '[a-z0-9-3]',
                       "['a'-'b'-'c']", "[a-z'Z'-'A']", r"[$'\t'-'z']",
                       'a' * 61 + r"[$'\x61'-$'\x7a']", "['a'-\"$end\"]", '[a-z[:unknown:]]', '[a-z[.a.]]', '[a-z[=a=]]',
@@ -1369,6 +1382,12 @@ class ConditionalCommands(unittest.TestCase):
         # Verify the newly admitted syntax is actually a set with ranges,
         # not a literal string or a sequence of multiple character atoms.
         for left, right, matches in (
+                ('/', '[.-:]', True), ('A', '[.-:]', False),
+                ('_', '[A-_]', True), ('x', '[_-z]', True),
+                ("'?'", '[/-@]', True), ("'!'", "['!'-'/']", True),
+                ("' '", "[' '-!]", True), ("'|'", r'[z-\|]', True),
+                (':', r"[$'\x2e'-$'\x3a']", True),
+                ("'?'", '[!*-?]', False), ('x', '[!*-?]', True),
                 ('_', '[A-z]', True), ('0', '[A-z]', False),
                 ('5', '[0-Z]', True), ('a', '[0-Z]', False),
                 ('a', '[0-z]', True), ("'!'", '[0-z]', False),
@@ -1396,6 +1415,25 @@ class ConditionalCommands(unittest.TestCase):
         self.assertEqual(self.probe_result('[[ a == [a-z] ', '--status'), 1)
         self.assertEqual(self.probe_result('[[ a == [a-z] && x y ]]', '--status'), 2)
         self.assertEqual(self.probe_result(r"[[ $'\xff' == [a-z] ]]"), 0)
+
+    def test_printable_ascii_range_endpoints(self):
+        # Every admitted endpoint, including protected shell delimiters and
+        # negation markers. A range is a single atom even with equal endpoints.
+        for byte in range(32, 127):
+            if chr(byte) in '[]-\\':
+                continue
+            endpoint = rf"$'\x{byte:02x}'"
+            right = f'[{endpoint}-{endpoint}]'
+            for left, status, truth in ((endpoint, 0, 0),
+                                        (endpoint * 2, 1, 1)):
+                source = f'[[ {left} == {right} ]]'
+                with self.subTest(source=source):
+                    self.assertEqual(self.probe_result(source, '--status'), 0)
+                    self.assertEqual(self.probe_result(source), truth)
+                    result = self.bash_result('shopt -s globasciiranges; ' + source,
+                                              locale='C')
+                    self.assertEqual(result.returncode, status)
+                    self.assertFalse(result.stderr)
 
     def test_named_character_classes(self):
         available = subprocess.run(['locale', '-a'], capture_output=True,
