@@ -29190,6 +29190,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
            observable->count * sizeof(observable->fds[0]));
     route_workspace->snapshot_source_count = 0;
   }
+  /* Descriptor inventory sorting charges work. A completed preparation
+   * phase may therefore have stopped even after group execution succeeded. */
+  if (shell_source_resource_error() != SHELL_OK)
+    return dep_graph_resource_status(out, SHELL_DEP_OK);
   route_workspace->journal.depth = depth;
   dep_snapshot_frame_t *snapshot = &route_workspace->root_snapshot;
   if (depth != 0) {
