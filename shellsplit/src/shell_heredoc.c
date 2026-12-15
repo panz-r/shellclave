@@ -989,6 +989,14 @@ static SHELL_NONNULL(1, 2) void literal_walk_fragment(
   }
   size_t open = shell_source_logical_following(parser->input, parser->length,
                                                frame->start);
+  /* A stopped continuation replay returns the end sentinel, not an opener.
+   * This frame has not entered a child or changed max_depth yet. */
+  if (open >= parser->length || shell_source_resource_error() != SHELL_OK) {
+    parser->status = SHELL_HEREDOC_WORD_INCOMPLETE;
+    walk->rope = frame->result;
+    literal_walk_pop(walk, &frame->base);
+    return;
+  }
   char kind = parser->input[open];
   parser->position = open + 1;
   size_t first = shell_source_skip_escaped_line_endings(

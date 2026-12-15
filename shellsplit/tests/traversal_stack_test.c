@@ -18,6 +18,7 @@
 #include "shell_sequence.h"
 #include "shell_source.h"
 #include "shell_source_admission_internal.h"
+#include "shell_source_internal.h"
 #include "shell_source_runtime_internal.h"
 #include "shell_tokenizer.h"
 #include "shell_tokenizer_full.h"
@@ -814,6 +815,162 @@ static void test_abstraction_stops_at_failed_allocation(void) {
   shellsplit_test_alloc_reset();
 }
 
+/* The delimiter printer and the diagnostic tokenizer must not turn a
+ * continuation replay's work-stop sentinel into a usable source offset.
+ * Exact-length allocations make even a one-byte overread visible to ASan. */
+static void test_heredoc_and_parameter_work_boundaries(void) {
+  static const char *const scripts[] = {
+      "cat <<$\\\n(echo hi)",      "cat <<$\\\n{foo}",
+      "cat <<$\\\n[1+2]",          "cat <<$(echo hi)",
+      "echo a$\\\n{x:-'y",         "echo $\\\n{x:-\"y",
+      "echo \"${a:-$\\\n'foo'}\"", "echo $(cat <<$\\\n(echo hi)\n$(echo hi)\n)",
+      "echo $(cat <<'E'\nE\n)",
+  };
+  static shell_source_result_t draft;
+  for (size_t i = 0; i < sizeof(scripts) / sizeof(scripts[0]); ++i) {
+    size_t length = strlen(scripts[i]);
+    char *source = malloc(length);
+    if (!source) {
+      atomic("exact-length heredoc fixture", false);
+      return;
+    }
+    memcpy(source, scripts[i], length);
+    shell_source_stack_mark_t mark = shell_source_stack_mark();
+    shell_source_record_mark_t records = shell_source_record_mark();
+    for (size_t budget = 0; budget <= 1200; ++budget) {
+      shell_source_work_begin(length);
+      shell_source_work_limit(budget);
+      shell_source_status_t status =
+          shell_parse_draft(source, length, NULL, &draft);
+      if (shell_source_work_exhausted())
+        atomic("heredoc/parameter draft work refusal",
+               status == SHELL_SOURCE_TRUNCATED);
+      shell_source_work_end();
+      check("heredoc/parameter draft", scripts[i], 0, mark, records);
+    }
+    free(source);
+  }
+
+  static const char *const fragments[] = {
+      "$\\\n(echo hi)",
+      "$\\\n{foo}",
+      "$\\\n[1+2]",
+      "<\\\n(echo hi)",
+  };
+  for (size_t i = 0; i < sizeof(fragments) / sizeof(fragments[0]); ++i) {
+    size_t length = strlen(fragments[i]);
+    char *source = malloc(length);
+    if (!source) {
+      atomic("exact-length fragment fixture", false);
+      return;
+    }
+    memcpy(source, fragments[i], length);
+    for (size_t budget = 0; budget <= 256; ++budget) {
+      shell_source_operation_begin(source, length);
+      shell_source_work_limit(budget);
+      shell_source_stack_mark_t mark = shell_source_stack_mark();
+      shell_source_record_mark_t records = shell_source_record_mark();
+      size_t scratch = shell_source_scratch_mark(), position = 0;
+      shell_source_heredoc_word_status_t status =
+          shell_source_heredoc_fragment(source, length, &position);
+      atomic("literal fragment extent stays within source",
+             position <= length &&
+                 (shell_source_resource_error() == SHELL_OK ||
+                  status != SHELL_HEREDOC_WORD_COMPLETE) &&
+                 scratch == shell_source_scratch_mark());
+      check("literal fragment", fragments[i], 0, mark, records);
+      shell_source_operation_end();
+    }
+    free(source);
+  }
+}
+
+/* The scheduled delimiter scanner may finish the literal word before its
+ * final descriptor-prefix probe runs out of work. The probe's refusal is
+ * not evidence that the spelling is a complete ordinary word. */
+static void test_heredoc_word_completion_refusal(void) {
+  static const char *const words[] = {
+      "{a}>x", "{abc[1]}>x", "{a}\\\n>x", "{a}\\\n> x", "{a[1]}\\\n>x",
+  };
+  for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+    size_t length = strlen(words[i]);
+    for (size_t budget = 0; budget <= 128; ++budget) {
+      shell_source_operation_begin(words[i], length);
+      shell_source_work_limit(budget);
+      shell_source_stack_mark_t mark = shell_source_stack_mark();
+      shell_source_record_mark_t records = shell_source_record_mark();
+      size_t after = SIZE_MAX;
+      shell_source_scan_step_t status = shell_source_scan_frames(
+          words[i], length, 0, &after, SHELL_SCAN_HEREDOC_WORD);
+      if (shell_source_resource_error() != SHELL_OK)
+        atomic("stopped heredoc word publishes no boundary",
+               status == SHELL_SCAN_INCOMPLETE && after == SIZE_MAX);
+      check("scheduled heredoc word", words[i], 0, mark, records);
+      shell_source_operation_end();
+    }
+  }
+}
+
+static void test_parameter_replay_cursor_bounds(void) {
+  static const char *const words[] = {
+      "$\\\n{a}",
+      "$\\\n{a:-\\'x",
+      "\"${a:-$\\\n'foo'}\"",
+      "\"${a:-$\\\n'abc'}\"",
+  };
+  for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+    size_t length = strlen(words[i]);
+    for (size_t budget = 0; budget <= 128; ++budget) {
+      shell_source_operation_begin(words[i], length);
+      shell_source_work_limit(budget);
+      shell_source_substitution_scan_t scan = {0};
+      size_t start = 0, after = 0;
+      shell_source_substitution_kind_t kind;
+      shell_source_scan_status_t status;
+      do {
+        status = shell_source_next_word_expansion(words[i], length, &scan,
+                                                  &start, &after, &kind);
+        atomic("expansion cursor remains inside source",
+               scan.position <= length);
+      } while (status == SHELL_SOURCE_SCAN_FOUND);
+      shell_source_operation_end();
+    }
+  }
+}
+
+/* A failed fill owns neither a descriptor nor scratch bytes. In particular,
+ * an ANSI-C translation interrupted in its second pass cannot leave a
+ * partially initialized delimiter available for a printer retry. */
+static void test_flat_heredoc_preparation_atomicity(void) {
+  static const char *const words[] = {
+      "'EOF'",
+      "$'\\x45OF'",
+      "E\\\nOF",
+      "\"EOF\"",
+  };
+  for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+    size_t length = strlen(words[i]);
+    shell_source_pending_heredoc_t pending = {words[i], length, false};
+    for (size_t budget = 0; budget <= 128; ++budget) {
+      shell_source_operation_begin(words[i], length);
+      shell_source_work_limit(budget);
+      size_t mark = shell_source_scratch_mark();
+      shell_source_heredoc_delimiter_t delimiter = {0};
+      bool ok = shell_source_prepare_flat_heredoc(&pending, &delimiter);
+      if (!ok)
+        atomic("flat delimiter preparation is failure atomic",
+               !delimiter.bytes && !delimiter.length && !delimiter.quoted &&
+                   shell_source_scratch_mark() == mark);
+      else
+        atomic("flat delimiter normalization",
+               shell_source_resource_error() == SHELL_OK &&
+                   delimiter.length == 3 && !memcmp(delimiter.bytes, "EOF", 3));
+      shell_source_scratch_release(mark);
+      shell_source_operation_end();
+    }
+  }
+}
+
 static void test_storage_work_refusal(void) {
   /* Without inline frames, a push needs its own heap block. The work stop
    * must win even if that block's allocation would also fail. Records are
@@ -1478,6 +1635,10 @@ int main(void) {
   test_continued_substitution_work_stops();
   test_abstraction_and_draft_work_stops();
   test_abstraction_stops_at_failed_allocation();
+  test_heredoc_and_parameter_work_boundaries();
+  test_heredoc_word_completion_refusal();
+  test_parameter_replay_cursor_bounds();
+  test_flat_heredoc_preparation_atomicity();
   test_storage_work_refusal();
   test_anomaly_stage_vector_growth();
   test_group_io_allocation_budget();
