@@ -2078,6 +2078,10 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * different proof.
  * For ASCII wildcard replacements, no unchanged run before the first
  * match or between global matches may contain a complete match.
+ * Leading and trailing stars can force a match against an edge of the
+ * scalar. An incompatible replacement at that edge leaves only the unchanged
+ * target as a candidate. For ASCII patterns and copied remainders, reject
+ * candidates that admit a longer or earlier match, even for deletion.
  * A positive-width zero-offset slice has an exact input preimage when
  * the output's byte count is shorter than its character width. A slice
  * excludes nonempty targets of incompatible character width using the
