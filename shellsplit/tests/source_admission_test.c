@@ -6820,6 +6820,91 @@ static void source_process_fragment_retry(void) {
   }
 }
 
+/* Filtered arithmetic/substring events must not overwrite the last
+ * executable event (or caller sentinels when there was no such event). */
+static void source_executable_event_publication(void) {
+  static const struct {
+    const char *word;
+    size_t child_start, child_after;
+  } cases[] = {
+      {"$((1))", 0, 0},
+      {"${x:1:2}", 0, 0},
+      {"$(a)$((1))", 0, 4},
+      {"$((1))$(a)", 6, 10},
+      {"${x:1:2}$(a)$((2))", 8, 12},
+      {"$((1))${x:1:2}", 0, 0},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *word = cases[i].word;
+    size_t length = strlen(word);
+    bool finished = false;
+    for (size_t budget = 0; budget < 256; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, word, length);
+      shell_source_work_limit(budget);
+      shell_source_substitution_scan_t scan = {0};
+      size_t start = SIZE_MAX, after = SIZE_MAX;
+      shell_source_substitution_kind_t kind = SHELL_SOURCE_SUBST_BACKTICK;
+      unsigned events = 0;
+      for (;;) {
+        size_t old_start = start, old_after = after;
+        shell_source_substitution_kind_t old_kind = kind;
+        shell_source_scan_status_t status =
+            shell_source_next_executable_substitution(word, length, &scan,
+                                                      &start, &after, &kind);
+        if (status != SHELL_SOURCE_SCAN_FOUND) {
+          CHECK(start == old_start && after == old_after && kind == old_kind);
+          if (shell_source_resource_error() == SHELL_OK) {
+            CHECK(status == SHELL_SOURCE_SCAN_DONE);
+            CHECK(events == (cases[i].child_after != 0));
+            finished = true;
+          }
+          break;
+        }
+        CHECK(events == 0 && cases[i].child_after != 0);
+        ++events;
+        CHECK(start == cases[i].child_start && after == cases[i].child_after &&
+              kind == SHELL_SOURCE_SUBST_COMMAND);
+      }
+      shell_source_operation_end();
+    }
+    CHECK(finished);
+  }
+}
+
+/* Failure to qualify an empty process fragment is not positive evidence of
+ * a nested executable command. Retain both empty and nonempty controls. */
+static void source_executable_process_classification(void) {
+  static const struct {
+    const char *word;
+    bool executable;
+  } cases[] = {
+      {"<()", false},      {">(  )", false},   {"<( #comment\n)", false},
+      {">( \\\n)", false}, {"<(x)", true},     {">( x )", true},
+      {"<()$(x)", true},   {"<()>( )", false},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *word = cases[i].word;
+    size_t length = strlen(word);
+    bool completed = false;
+    for (size_t budget = 0; budget < 128; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, word, length);
+      shell_source_work_limit(budget);
+      bool executable =
+          shell_source_word_has_executable_substitution(word, length);
+      if (shell_source_resource_error() != SHELL_OK)
+        CHECK(!executable);
+      else {
+        CHECK(executable == cases[i].executable);
+        completed = true;
+      }
+      shell_source_operation_end();
+    }
+    CHECK(completed);
+  }
+}
+
 /* The replacement separator is outside the pattern's literal/nested
  * fragments. This tests framing only, not admission of encoded pattern
  * syntax as a supported parameter operation. */
@@ -14135,6 +14220,8 @@ static int run_source(int argc, char **argv) {
   source_fragment_kind_boundaries();
   source_fragment_refusal_and_retry();
   source_process_fragment_retry();
+  source_executable_event_publication();
+  source_executable_process_classification();
   source_replacement_quote_ownership();
   source_late_boundary_refusals();
   source_sizing_probe_reuse();
