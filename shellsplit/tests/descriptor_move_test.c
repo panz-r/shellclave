@@ -1920,6 +1920,12 @@ int main(void) {
   CHECK(shellsplit_test_weak_named_close_contract(limits.workspace, 7));
   CHECK(shellsplit_test_weak_named_close_contract(limits.workspace, 8));
   CHECK(shellsplit_test_process_scratch_close_contract(limits.workspace));
+  for (unsigned test = 2; test < 7; ++test) {
+    if (!shellsplit_test_allocation_rank_contract(limits.workspace, test)) {
+      fprintf(stderr, "allocation rank contract %u failed\n", test);
+      return EXIT_FAILURE;
+    }
+  }
   CHECK(shellsplit_test_indirect_retirement_contract(limits.workspace));
   CHECK(shellsplit_test_named_scratch_copy_contract(limits.workspace));
   CHECK(shellsplit_test_scratch_copy_contract(limits.workspace));

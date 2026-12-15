@@ -848,9 +848,11 @@ static SHELL_NONNULL(1, 2, 3) bool dep_allocation_rank_slots(
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_INVENTORY);
     uint32_t fd = journal->observable_fds[i];
     if (fd > previous) {
-      /* There are only two ranks. Any nonempty unobserved interval can
-       * contribute the one extra free slot needed to reach the second. */
-      *abstract |= possible[0] || possible[1];
+      /* A gap can contain the selected rank only if enough free slots
+       * fit in it. A single hidden slot can advance rank two from zero to
+       * one, but cannot itself be the second free descriptor. */
+      *abstract |= possible[rank - 1] ||
+                   (rank == 2 && possible[0] && fd - previous >= 2);
       if (rank == 2 && possible[0])
         possible[1] = true;
     }
@@ -1301,6 +1303,30 @@ static SHELL_NONNULL(1, 2,
                                                    uint32_t fd, bool *possible,
                                                    bool free) {
   *possible = true;
+  if (state->alternative_count) {
+    dep_route_state_t result = {0};
+    dep_route_iterator_t iterator = dep_route_iterator(state);
+    uint32_t root;
+    *possible = false;
+    while (dep_route_next(&iterator, journal, &root)) {
+      dep_route_state_t one = dep_route_state_single(root);
+      bool feasible;
+      if (!dep_fd_assume_binding(&one, journal, fd, &feasible, free))
+        return false;
+      if (!feasible)
+        continue;
+      if (!*possible) {
+        result = one;
+        *possible = true;
+      } else if (!dep_route_state_add_root(&result, journal, one.root))
+        return false;
+    }
+    if (*possible) {
+      dep_route_state_inherit(&result, state);
+      *state = result;
+    }
+    return true;
+  }
   shell_fd_partition_t partition;
   bool stored = fd < 64 && dep_fd_domain_stored(state, journal, &partition);
   if (stored) {
@@ -1359,6 +1385,13 @@ static SHELL_NONNULL(1, 2,
   /* This is a restriction of the current world, not a write through a
    * physical descriptor. In particular a free-place proof must not close a
    * symbolic save which may occupy this place in a different world. */
+  if (stored) {
+    /* The partition already represents the restricted entry worlds. A
+     * physical assignment would re-file its low-interval cases and could
+     * invent a full interval even though no path opened a descriptor. */
+    return dep_route_state_append_one(state, journal, dep_fd_numeric(fd),
+                                      DEP_FD_ACCESS_BINDING, fact);
+  }
   return dep_route_state_store_binding(state, journal, dep_fd_numeric(fd),
                                        DEP_FD_ACCESS_BINDING, fact, NULL, true,
                                        false);
@@ -1418,11 +1451,31 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
   for (uint32_t fd = minimum; fd < 64; fd++) {
     if (!(domain.may_free & (UINT64_C(1) << fd)))
       continue;
-    /* Without a known source, any lower start is possible, so no preceding
-     * descriptor is forced occupied. */
-    shell_fd_occupancy_t selected;
-    int selected_low = dep_allocation_choice_masks(
-        &selected, &domain, relative ? fd : minimum, fd, rank, low_mode);
+    shell_fd_occupancy_t selected = {0, 0};
+    int selected_low = -2;
+    if (!relative) {
+      selected_low = dep_allocation_choice_masks(&selected, &domain, minimum,
+                                                 fd, rank, low_mode);
+    } else {
+      /* Every search starts above its source, even when the source has
+       * multiple possible places. Join only feasible starts below fd. */
+      uint64_t sources = source_places->candidates & shell_fd_range_below(fd);
+      /* For rank one, the latest start has the weakest preceding-occupancy
+       * constraint and already contains the choices from earlier starts. */
+      if (rank == 1 && sources)
+        sources = UINT64_C(1) << (63 - __builtin_clzll(sources));
+      while (sources) {
+        uint32_t source = shell_fd_lowest(sources);
+        sources &= sources - 1;
+        uint32_t begin = source + 1 > minimum ? source + 1 : minimum;
+        shell_fd_occupancy_t choice;
+        if (dep_allocation_choice_masks(&choice, &domain, begin, fd, rank,
+                                        low_mode) != -2) {
+          shell_fd_occupancy_join(&selected, &choice);
+          selected_low = low_mode;
+        }
+      }
+    }
     if (selected_low != -2) {
       if (observable[fd]) {
         if (!dep_allocation_choice_add(choices,
@@ -1453,18 +1506,53 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
   shell_fd_occupancy_t tail_domains[SHELL_DEP_TIME_MAX_EXTERNAL_FDS];
   int tail_lows[SHELL_DEP_TIME_MAX_EXTERNAL_FDS];
   uint64_t searched = shell_fd_range_from(minimum < 64 ? minimum : 64);
-  /* low of the rank free descriptors lie in the searched range. */
-  for (unsigned low = 0; !bounded && low < rank; low++) {
+  /* low of the rank free descriptors lie in the searched range. A relative
+   * search with a source in the tail has a separate, unknown tail start. */
+  bool relative_tail = relative && source_places->tail;
+  for (unsigned low = 0; !bounded && low < rank + relative_tail; low++) {
+    bool tail_start = low == rank;
     shell_fd_occupancy_t selected = domain;
-    if ((!relative &&
-         !shell_fd_occupancy_restrict(&selected, searched, low, low)) ||
-        (low_mode >= 0 &&
-         !shell_fd_occupancy_restrict(&selected, shell_fd_range_below(10),
-                                      low_mode ? 0 : 1, low_mode ? 0 : 2)))
+    if (relative && !tail_start) {
+      selected = (shell_fd_occupancy_t){0, 0};
+      uint64_t sources = source_places->candidates;
+      if (rank == 1 && sources)
+        sources = UINT64_C(1) << (63 - __builtin_clzll(sources));
+      while (sources) {
+        uint32_t source = shell_fd_lowest(sources);
+        sources &= sources - 1;
+        uint32_t begin = source + 1 > minimum ? source + 1 : minimum;
+        shell_fd_occupancy_t choice = domain;
+        if (shell_fd_occupancy_restrict(&choice, shell_fd_range_from(begin),
+                                        low, low))
+          shell_fd_occupancy_join(&selected, &choice);
+      }
+      if (!shell_fd_occupancy_feasible(&selected))
+        continue;
+    } else if (!tail_start &&
+               !shell_fd_occupancy_restrict(&selected, searched, low, low))
+      continue;
+    if (low_mode >= 0 &&
+        !shell_fd_occupancy_restrict(&selected, shell_fd_range_below(10),
+                                     low_mode ? 0 : 1, low_mode ? 0 : 2))
       continue;
     dep_route_set_t slots = {0};
-    if (!dep_allocation_rank_choices(state, journal, key, rank - low, &slots,
-                                     minimum < 64 ? 64 : minimum))
+    if (tail_start) {
+      /* The source can lie beyond any observed descriptor. Keep the
+       * unknown tail and every possibly free observed place above a
+       * feasible source, never fd 64 itself. */
+      uint32_t begin = minimum > 65 ? minimum : 65;
+      for (uint32_t i = 0; i < journal->observable_fd_count; ++i) {
+        uint32_t fd = journal->observable_fds[i];
+        if (fd >= begin && fd - begin >= rank - 1 &&
+            dep_fd_occupancy(state, journal, fd).may_be_free &&
+            !dep_route_set_add(&slots, (dep_fd_route_t){DEP_ROUTE_ALIAS, fd}))
+          return false;
+      }
+      if (!dep_route_set_add(&slots, (dep_fd_route_t){DEP_ROUTE_ALIAS, key}))
+        return false;
+    } else if (!dep_allocation_rank_choices(state, journal, key, rank - low,
+                                            &slots,
+                                            minimum < 64 ? 64 : minimum))
       return false;
     shell_fd_occupancy_join(&choices->tail_domain, &selected);
     for (uint32_t i = 0; i < slots.count; i++) {
@@ -1572,22 +1660,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) bool dep_process_choices(
     }
   }
   if (end.tail) {
-    dep_route_set_t fallback = {.ready = true};
-    for (unsigned low = 0; low < rank; low++)
-      if (shell_fd_count_possible(&domain, UINT64_MAX, low, low) &&
-          !dep_allocation_rank_choices(state, journal, key, rank - low,
+    for (unsigned low = 0; low < rank; low++) {
+      shell_fd_occupancy_t selected = domain;
+      if (!shell_fd_occupancy_restrict(&selected, UINT64_MAX, low, low))
+        continue;
+      dep_route_set_t fallback = {.ready = true};
+      if (!dep_allocation_rank_choices(state, journal, key, rank - low,
                                        &fallback, 64))
         return false;
-    for (uint32_t i = 0; i < fallback.count; i++)
-      if (fallback.routes[i].value >= 64) {
-        if (fallback.routes[i].value == key) {
-          places->tail = true;
-          hidden_count += 2;
-          shell_fd_occupancy_join(&hidden, &domain);
-        } else if (!dep_process_add_choice(slots, domains,
-                                           fallback.routes[i].value, domain))
-          return false;
-      }
+      for (uint32_t i = 0; i < fallback.count; i++)
+        if (fallback.routes[i].value >= 64) {
+          if (fallback.routes[i].value == key) {
+            places->tail = true;
+            hidden_count += 2;
+            shell_fd_occupancy_join(&hidden, &selected);
+          } else if (!dep_process_add_choice(
+                         slots, domains, fallback.routes[i].value, selected))
+            return false;
+        }
+    }
   }
   /* One unobserved place is an exact descriptor. */
   if (hidden_count == 1) {
@@ -10482,6 +10573,144 @@ bool shellsplit_test_round16_contract(void *workspace, unsigned test) {
   default:
     return false;
   }
+}
+
+/* Exercise the allocation/undo predicates on real immutable route states.
+ * These checks deliberately isolate the predicates from later graph joins. */
+bool shellsplit_test_allocation_rank_contract(void *workspace, unsigned test) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  j->next_selector = &((dep_route_workspace_t *)workspace)->next_selector;
+  dep_route_state_t state = {0};
+  if (test == 2) {
+    /* Each entry path has exactly one free low descriptor. Proving fd 3
+     * live cannot introduce a path where all ten are live. */
+    shell_fd_partition_t partition = {{{0, 0}}};
+    for (uint32_t free = 3; free <= 5; ++free) {
+      dep_route_state_t branch = {0};
+      for (uint32_t fd = 0; fd < 10; ++fd)
+        if (!dep_test_store_word(&branch, j, fd, DEP_FD_ACCESS_BINDING,
+                                 fd == free ? DEP_ROUTE_CLOSED
+                                            : DEP_ROUTE_INHERITED,
+                                 UINT32_MAX))
+          return false;
+      shell_fd_partition_t part = dep_fd_domain(&branch, j);
+      for (unsigned i = 0; i < SHELL_FD_PARTS; ++i)
+        shell_fd_occupancy_join(&partition.part[i], &part.part[i]);
+      if (free == 3)
+        state = branch;
+      else if (!dep_fd_join(&state, &branch, j))
+        return false;
+    }
+    bool possible;
+    return dep_fd_domain_store(&state, j, &partition) &&
+           dep_fd_low_modes(&state, j) == 1 &&
+           dep_fd_assume_binding(&state, j, 3, &possible, false) && possible &&
+           dep_fd_low_modes(&state, j) == 1;
+  }
+  if (test == 3) {
+    /* One hidden descriptor cannot itself be the second free descriptor.
+     * Two certainly free observed places exhaust all remaining paths. */
+    j->observable_fds[0] = 65;
+    j->observable_fds[1] = 66;
+    j->observable_fd_count = 2;
+    for (uint32_t fd = 65; fd <= 66; ++fd)
+      if (!dep_test_store_word(&state, j, fd, DEP_FD_ACCESS_BINDING,
+                               DEP_ROUTE_CLOSED, UINT32_MAX))
+        return false;
+    dep_route_set_t numeric = {0};
+    bool abstract = false;
+    return dep_allocation_rank_slots(&state, j, &numeric, 2, &abstract, 64) &&
+           !abstract && numeric.count == 2;
+  }
+  if (test == 4) {
+    /* A read end above 63 can only be selected when every lower fd was
+     * occupied. Joining its domain with the low-free branch is incorrect. */
+    j->observable_fds[0] = 10;
+    j->observable_fds[1] = 64;
+    j->observable_fd_count = 2;
+    for (uint32_t fd = 0; fd < 64; ++fd)
+      if (!dep_test_store_word(&state, j, fd, DEP_FD_ACCESS_BINDING,
+                               DEP_ROUTE_INHERITED, UINT32_MAX))
+        return false;
+    dep_route_state_t free = state;
+    if (!dep_test_store_word(&free, j, 10, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_CLOSED, UINT32_MAX) ||
+        !dep_fd_join(&state, &free, j) ||
+        !dep_test_store_word(&state, j, 64, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_CLOSED, UINT32_MAX))
+      return false;
+    dep_fd_op_t pipe = {.kind = DEP_FD_OP_PROCESS,
+                        .fd_name = "pipe",
+                        .pos = 8,
+                        .access = DEP_FD_ACCESS_READ};
+    uint32_t key = dep_process_key(j, &pipe, true);
+    dep_route_set_t slots = {0};
+    shell_fd_occupancy_t domains[SHELL_DEP_TIME_MAX_EXTERNAL_FDS];
+    shell_fd_allocation_t places;
+    if (!dep_process_choices(&state, j, &pipe, &slots, key, domains, &places))
+      return false;
+    for (uint32_t i = 0; i < slots.count; ++i)
+      if (slots.routes[i].value == 64)
+        return !(domains[i].may_free & (UINT64_C(1) << 10));
+    return false;
+  }
+  if (test == 5 || test == 6) {
+    /* Allocate an unobserved named source at 11 or 12, then release 10.
+     * A save whose minimum is above the source cannot select 10. */
+    j->observable_fds[0] = 10;
+    j->observable_fds[1] = 13;
+    j->observable_fds[2] = 14;
+    j->observable_fd_count = 3;
+    if (!dep_test_store_word(&state, j, 10, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_INHERITED, UINT32_MAX))
+      return false;
+    dep_route_state_t occupied = state;
+    if (!dep_test_store_word(&occupied, j, 11, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_INHERITED, UINT32_MAX) ||
+        !dep_fd_join(&state, &occupied, j) ||
+        !dep_test_store_word(&state, j, 12, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_CLOSED, UINT32_MAX))
+      return false;
+    dep_fd_op_t named = {.kind = DEP_FD_OP_DUP,
+                         .fd = SHELL_DEP_FD_NAMED,
+                         .fd_name = "f",
+                         .fd_name_len = 1,
+                         .pos = 4,
+                         .target_fd = 1};
+    uint32_t key = dep_allocation_slot(j, &named);
+    dep_allocation_choices_t source = {0};
+    if (!dep_allocation_domain_choices(&state, j, key, 1, 10, -1, NULL,
+                                       &source) ||
+        source.count != 1 ||
+        source.places.candidates !=
+            ((UINT64_C(1) << 11) | (UINT64_C(1) << 12)) ||
+        !dep_allocation_select_slot(&state, j, &source, 0) ||
+        !dep_test_store_word(&state, j, key, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_INHERITED, UINT32_MAX) ||
+        !dep_test_store_word(&state, j, 10, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_CLOSED, UINT32_MAX) ||
+        !dep_test_store_word(&state, j, 13, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_CLOSED, UINT32_MAX) ||
+        !dep_test_store_word(&state, j, 14, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_CLOSED, UINT32_MAX))
+      return false;
+    dep_fd_op_t dup = {.kind = DEP_FD_OP_DUP, .fd = 1, .pos = 8};
+    uint32_t undo = dep_undo_slot(j, &dup, DEP_ALLOCATION_TARGET_UNDO, true);
+    dep_allocation_choices_t choices = {0};
+    if (!dep_allocation_domain_choices(&state, j, undo, test == 5 ? 1 : 2, 10,
+                                       -1, &source.places, &choices))
+      return false;
+    bool fourteen = false;
+    for (uint32_t i = 0; i < choices.count; ++i) {
+      if (choices.slots[i].value == 10)
+        return false;
+      fourteen |= choices.slots[i].value == 14;
+    }
+    return (test == 5 || fourteen) && !choices.places.tail &&
+           !shell_fd_occupancy_feasible(&choices.tail_domain);
+  }
+  return false;
 }
 
 #endif
