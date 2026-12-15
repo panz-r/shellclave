@@ -25037,6 +25037,25 @@ static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
       !p->replacement.pattern_length)
     return false;
   if (p->replacement.wildcard) {
+    if (p->replacement.mode == SHELL_SCALAR_REPLACE_ALL &&
+        dep_for_value_is_ascii(p->replacement.pattern,
+                               p->replacement.pattern_length)) {
+      /* A global deletion can erase every byte only as a concatenation
+       * of complete matches. Use fixed-width ASCII literals and positive
+       * sets here; no nullable, character-sensitive or high-byte atoms. */
+      shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+      size_t count = shell_scalar_pattern_atoms(
+          p->replacement.pattern, p->replacement.pattern_length, atoms);
+      bool fixed = count != 0;
+      for (size_t i = 0; i < count; ++i)
+        fixed &= !atoms[i].kind || (atoms[i].kind == '[' && !atoms[i].negate);
+      if (fixed && shell_source_work_charge(count)) {
+        out->pattern = (shell_dep_scalar_literal_t){
+            p->replacement.pattern, (uint32_t)p->replacement.pattern_length};
+        out->repeated = true;
+        return true;
+      }
+    }
     shell_test_literal_inverse_t inverse = dep_partial_literal_inverse(p);
     return inverse.mode &&
            shell_test_literal_preimages(&inverse, "", 0, &out->finite) &&
@@ -25096,7 +25115,7 @@ static SHELL_NONNULL(1, 2) bool dep_empty_language_machine(
   }
   if (mode) {
     *mode = DEP_EMPTY_FULL_MATCH;
-    if (input->pattern.value_len && !input->longest) {
+    if (input->pattern.value_len && !input->repeated && !input->longest) {
       bool sensitive = dep_pattern_character_sensitive(atoms, count);
       *mode = input->prefix ? (sensitive ? DEP_EMPTY_SHORTEST_ASCII_PREFIX
                                          : DEP_EMPTY_SHORTEST_PREFIX)
@@ -25215,6 +25234,21 @@ static bool dep_empty_input_contains(const dep_empty_input_t *input,
     shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
     size_t count = shell_scalar_pattern_atoms(input->pattern.value,
                                               input->pattern.value_len, atoms);
+    if (input->repeated) {
+      /* Only the fixed-width ASCII global-deletion grammar sets both
+       * pattern and repeated. Test complete blocks, not one trim. */
+      if (value.value_len % count)
+        return false;
+      for (size_t j = 0; j < value.value_len; ++j) {
+        const shell_scalar_pattern_atom_t *a = &atoms[j % count];
+        if (!shell_source_work_charge(a->set_length + 1u))
+          return true;
+        if (!shell_scalar_pattern_atom_matches(a,
+                                               (unsigned char)value.value[j]))
+          return false;
+      }
+      return true;
+    }
     const char *bytes = value.value;
     size_t length = value.value_len;
     bool full = false;
