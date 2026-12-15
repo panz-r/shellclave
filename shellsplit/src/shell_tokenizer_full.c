@@ -132,16 +132,6 @@ static SHELL_NONNULL(1) bool is_literal_dollar(
                                               position, &open);
 }
 
-static SHELL_NONNULL(1) bool token_at_word_boundary(
-    const shell_tokenizer_state_t *state) {
-  if (state->position == 0)
-    return true;
-  char previous = state->input[state->position - 1];
-  return shell_source_space((unsigned char)previous) || previous == ';' ||
-         previous == '|' || previous == '&' || previous == '(' ||
-         previous == ')' || previous == '{' || previous == '}';
-}
-
 /* next() retains the end of the preceding logical word fragment. Operators
  * clear it, including compact close redirects, so adjacency after `>&-` is
  * different from adjacency after an ordinary dash in a word. */
@@ -1685,12 +1675,10 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
     }
   }
 
-  /* The physical byte before `!` supplies the operator and whitespace
-   * boundaries; the tracked operand end supplies logical word continuity, so a
-   * negator cannot begin after an escaped line ending that joins it to the
-   * preceding word fragment. */
-  if (!state->in_quotes && current_char == '!' &&
-      token_at_word_boundary(state) && token_starts_word(state) &&
+  /* Use the logical word boundary maintained by the forward lexer, including
+   * compact redirects and removed physical line endings. The contextual pass
+   * demotes a negator-shaped redirect operand or argument to word data. */
+  if (!state->in_quotes && current_char == '!' && token_starts_word(state) &&
       shell_source_match_pipeline_negator(state->input, state->length,
                                           state->position, NULL)) {
     token->type = SHELL_TOKEN_PIPE_NEGATE;
