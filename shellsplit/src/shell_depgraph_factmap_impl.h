@@ -78,14 +78,16 @@ static SHELL_NONNULL(1,
                                                   dep_fd_ref_t fd,
                                                   dep_fd_access_t access,
                                                   uint64_t *key) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (fd.value != SHELL_DEP_FD_NAMED) {
     *key = dep_route_key_of(fd.value, access);
     return true;
   }
-  uint32_t candidate = journal->arena->name_count + 1, match = 0;
-  journal->arena->name_root = shell_avl_insert(
-      journal->arena->name_index, journal->arena->name_root, candidate,
-      DEP_ROUTE_NAME_CAPACITY, dep_route_name_compare, journal, &fd, &match);
+  uint32_t candidate = journal->arena->name_count + 1;
+  uint32_t match = dep_avl_intern(
+      journal->arena->name_index, &journal->arena->name_root, candidate,
+      DEP_ROUTE_NAME_CAPACITY, dep_route_name_compare, journal, &fd);
   if (!match)
     return false;
   if (match == candidate)
@@ -240,11 +242,9 @@ static SHELL_NONNULL(1, 2) uint32_t
   uint16_t next_free = candidate <= changes->arena->snapshot_count
                            ? changes->arena->snapshot_index[candidate - 1].left
                            : 0;
-  uint32_t match = 0;
-  changes->arena->snapshot_root = shell_avl_insert(
-      changes->arena->snapshot_index, changes->arena->snapshot_root, candidate,
-      DEP_ROUTE_SNAPSHOT_CAPACITY, dep_route_snapshot_compare, changes, routes,
-      &match);
+  uint32_t match = dep_avl_intern(
+      changes->arena->snapshot_index, &changes->arena->snapshot_root, candidate,
+      DEP_ROUTE_SNAPSHOT_CAPACITY, dep_route_snapshot_compare, changes, routes);
   if (match == candidate) {
     if (candidate <= changes->arena->snapshot_count) {
       changes->arena->snapshot_free = next_free;
@@ -636,10 +636,14 @@ static SHELL_NONNULL(1, 3) int dep_allocation_compare(const void *context,
 static SHELL_NONNULL(1, 2) uint32_t
     dep_allocation_key_slot(dep_route_journal_t *journal,
                             const dep_allocation_t *key, bool create) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return SHELL_DEP_FD_NONE;
   if (!create) {
     uint32_t cursor = journal->arena->allocation_root;
     while (cursor) {
       int order = dep_allocation_compare(journal, cursor - 1, key);
+      if (shell_source_resource_error() != SHELL_OK)
+        return SHELL_DEP_FD_NONE;
       if (!order)
         /* An operation only the other pass reached is unreached here. */
         return journal->arena->allocations[cursor - 1].epoch == journal->epoch
@@ -650,11 +654,11 @@ static SHELL_NONNULL(1, 2) uint32_t
     }
     return SHELL_DEP_FD_NONE;
   }
-  uint32_t candidate = journal->arena->allocation_count + 1, match = 0;
-  journal->arena->allocation_root = shell_avl_insert(
-      journal->arena->allocation_index, journal->arena->allocation_root,
-      candidate, DEP_ROUTE_ALLOCATION_CAPACITY, dep_allocation_compare, journal,
-      key, &match);
+  uint32_t candidate = journal->arena->allocation_count + 1;
+  uint32_t match = dep_avl_intern(journal->arena->allocation_index,
+                                  &journal->arena->allocation_root, candidate,
+                                  DEP_ROUTE_ALLOCATION_CAPACITY,
+                                  dep_allocation_compare, journal, key);
   if (!match)
     return SHELL_DEP_FD_NONE;
   dep_allocation_t *record = &journal->arena->allocations[match - 1];
@@ -804,10 +808,15 @@ static SHELL_NONNULL(1, 2) bool dep_route_map_put(dep_route_journal_t *journal,
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_BINDING_INVALIDATION);
   /* set/erase leave the published root unchanged on exhaustion. Do not
    * reserve a worst-case path for an unchanged or absent key. */
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   uint64_t key;
-  if (!snapshot)
-    return !dep_route_key_find(journal, fd, access, &key) ||
-           shell_pmap_erase(&journal->arena->maps, root, key);
+  if (!snapshot) {
+    bool found = dep_route_key_find(journal, fd, access, &key);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+    return !found || shell_pmap_erase(&journal->arena->maps, root, key);
+  }
   if (!dep_route_key_intern(journal, fd, access, &key))
     return false;
   return shell_pmap_set(&journal->arena->maps, root, key, snapshot, 0);

@@ -76,6 +76,41 @@
 #define DEP_TRACE(kind, outcome) ((void)0)
 #endif
 
+/* An intern operation may stop after an exact comparison fails its work
+ * charge; erasure/rollback must still use the original exact comparator.
+ * Apparent equality at the cancellation point prevents shell_avl_insert()
+ * from modifying the tree. Reserve publication work before the first probe
+ * (including an empty tree), and never expose that apparent match. The
+ * caller installs the record with no fallible work after insertion. */
+typedef struct {
+  shell_avl_compare_t compare;
+  const void *context;
+} dep_avl_intern_context_t;
+
+static SHELL_NONNULL(1, 3) int dep_avl_intern_compare(const void *context,
+                                                      uint32_t index,
+                                                      const void *key) {
+  const dep_avl_intern_context_t *probe = context;
+  int order = probe->compare(probe->context, index, key);
+  return shell_source_resource_error() == SHELL_OK ? order : 0;
+}
+
+static SHELL_NONNULL(1, 2, 5, 6, 7) uint32_t
+    dep_avl_intern(shell_avl_node_t *nodes, uint32_t *root, uint32_t candidate,
+                   uint32_t capacity, shell_avl_compare_t compare,
+                   const void *context, const void *key) {
+  if (shell_source_resource_error() != SHELL_OK || !shell_source_work_charge(1))
+    return 0;
+  dep_avl_intern_context_t probe = {compare, context};
+  uint32_t match = 0;
+  uint32_t next = shell_avl_insert(nodes, *root, candidate, capacity,
+                                   dep_avl_intern_compare, &probe, key, &match);
+  if (shell_source_resource_error() != SHELL_OK)
+    return 0;
+  *root = next;
+  return match;
+}
+
 /* --- NAME HELPERS --- */
 
 static const char *dep_edge_names[] = {
@@ -5553,6 +5588,8 @@ static SHELL_NONNULL(1) uint32_t
     dep_member_insert(dep_route_journal_t *journal, uint32_t root,
                       uint32_t value, bool allow_new) {
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_MEMBERSHIP);
+  if (shell_source_resource_error() != SHELL_OK)
+    return 0;
   if (!root) {
     if (!allow_new || journal->arena->member_count == DEP_ROUTE_CHANGE_CAPACITY)
       return 0;
@@ -5566,7 +5603,7 @@ static SHELL_NONNULL(1) uint32_t
   bool left = value < old->value;
   uint32_t before = left ? old->left : old->right;
   uint32_t child = dep_member_insert(journal, before, value, allow_new);
-  if (!child)
+  if (!child || shell_source_resource_error() != SHELL_OK)
     return 0;
   if (child == before)
     return root;
@@ -5594,6 +5631,8 @@ static SHELL_NONNULL(1) uint32_t
 
 static SHELL_NONNULL(1, 2) bool dep_route_state_add_root(
     dep_route_state_t *state, dep_route_journal_t *journal, uint32_t root) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   uint32_t count = dep_route_state_count(state);
   if (state->root == root)
     return true;
@@ -5602,14 +5641,19 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_add_root(
   uint32_t checkpoint = journal->arena->member_count;
   uint32_t membership =
       dep_member_insert(journal, state->membership_root, root, allow_new);
-  if (!membership) {
+  if (!membership || shell_source_resource_error() != SHELL_OK) {
     journal->arena->member_count = checkpoint;
-    state->truncated = true;
+    if (shell_source_resource_error() == SHELL_OK)
+      state->truncated = true;
     return false;
   }
   if (membership == state->membership_root)
     return true;
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_MEMBERSHIP_PUBLICATION);
+  if (shell_source_resource_error() != SHELL_OK) {
+    journal->arena->member_count = checkpoint;
+    return false;
+  }
   journal->arena->links[journal->arena->link_count] =
       (dep_route_link_t){root, state->alternative_head};
   state->alternative_head = ++journal->arena->link_count;
@@ -10175,13 +10219,13 @@ static SHELL_NONNULL(1, 2) uint32_t
     dep_observation_condition_intern(dep_observation_transfer_t *transfer,
                                      dep_observation_index_t *index,
                                      dep_observation_condition_t condition) {
-  uint32_t candidate = transfer->condition_count + 1, match = 0;
-  index->condition_root = shell_avl_insert(
-      index->condition_index, index->condition_root, candidate,
-      DEP_OBSERVATION_CONDITION_CAPACITY, dep_observation_condition_compare,
-      transfer, &condition, &match);
+  uint32_t candidate = transfer->condition_count + 1;
+  uint32_t match =
+      dep_avl_intern(index->condition_index, &index->condition_root, candidate,
+                     DEP_OBSERVATION_CONDITION_CAPACITY,
+                     dep_observation_condition_compare, transfer, &condition);
   if (match == candidate) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX);
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX);
     transfer->conditions[transfer->condition_count++] = condition;
   }
   return match;
@@ -10204,13 +10248,13 @@ static SHELL_NONNULL(1, 2) uint32_t
     dep_observation_clause_intern(dep_observation_transfer_t *transfer,
                                   dep_observation_index_t *index,
                                   dep_observation_clause_t clause) {
-  uint32_t candidate = transfer->clause_count + 1, match = 0;
-  index->clause_root =
-      shell_avl_insert(index->clause_index, index->clause_root, candidate,
-                       SHELL_DEP_MAX_NODES * 5, dep_observation_clause_compare,
-                       transfer, &clause, &match);
+  uint32_t candidate = transfer->clause_count + 1;
+  uint32_t match =
+      dep_avl_intern(index->clause_index, &index->clause_root, candidate,
+                     SHELL_DEP_MAX_NODES * 5, dep_observation_clause_compare,
+                     transfer, &clause);
   if (match == candidate) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX);
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX);
     transfer->clauses[transfer->clause_count++] = clause;
   }
   return match;
@@ -14146,6 +14190,280 @@ dep_time_report_context_snapshot(const dep_route_workspace_t *workspace,
 #include "shell_depgraph_factmap_impl.h"
 
 #include "shell_depgraph_fdflow_impl.h"
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* Interned identities are borrowed by immutable route versions. A failed
+ * insertion must neither consume an id nor change an existing record. The
+ * exact comparators remain usable by the mandatory journal restore below. */
+bool shellsplit_test_route_intern_cutoff_contract(void) {
+  static const char source[] = "x y z";
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  if (SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, source, sizeof source - 1) !=
+      SHELL_OK)
+    return false;
+  dep_route_arena_t *arena = calloc(1, sizeof(*arena));
+  dep_route_journal_t *journal = calloc(1, sizeof(*journal));
+  dep_observation_transfer_t *transfer = calloc(1, sizeof(*transfer));
+  dep_observation_index_t *index = calloc(1, sizeof(*index));
+  bool ok = arena && journal && transfer && index;
+  if (!ok)
+    goto done;
+  dep_route_arena_reset(arena);
+  dep_route_journal_reset(journal, arena);
+  const dep_fd_ref_t x = {
+      .name = source, .name_len = 1, .value = SHELL_DEP_FD_NAMED};
+  const dep_fd_ref_t y = {
+      .name = source + 2, .name_len = 1, .value = SHELL_DEP_FD_NAMED};
+  const dep_fd_ref_t z = {
+      .name = source + 4, .name_len = 1, .value = SHELL_DEP_FD_NAMED};
+  uint64_t key = 0;
+  dep_route_set_t a = {0}, b = {0};
+  dep_route_set_set(&a, (dep_fd_route_t){DEP_ROUTE_INHERITED, 1});
+  dep_route_set_set(&b, (dep_fd_route_t){DEP_ROUTE_INHERITED, 2});
+  dep_allocation_t first = {.position = 0, .role = DEP_ALLOCATION_IMPORT};
+  dep_allocation_t second = {.position = 2, .role = DEP_ALLOCATION_IMPORT};
+  dep_observation_condition_t condition = {.fd = x, .value = SHELL_TEST_TRUE};
+  dep_observation_condition_t other = {.fd = y, .value = SHELL_TEST_FALSE};
+  dep_observation_clause_t clause = {.conditions = 1,
+                                     .status = DEP_STATUS_MAY_SUCCEED};
+  dep_observation_clause_t alternate = {.conditions = 1,
+                                        .status = DEP_STATUS_MAY_FAIL};
+  if (!dep_route_key_intern(journal, x, DEP_FD_ACCESS_BINDING, &key) ||
+      dep_route_set_intern(journal, &a) != 1 ||
+      dep_allocation_key_slot(journal, &first, true) == SHELL_DEP_FD_NONE ||
+      dep_presence_writer(journal, x, source) != 1 ||
+      dep_observation_condition_intern(transfer, index, condition) != 1 ||
+      dep_observation_clause_intern(transfer, index, clause) != 1) {
+    ok = false;
+    goto done;
+  }
+  shell_source_limits_t saved = shell_source_limits_save();
+#define ROUTE_CHECK(label, expr)                                               \
+  do {                                                                         \
+    if (!(expr)) {                                                             \
+      fprintf(stderr, "route intern cutoff: %s\n", label);                     \
+      ok = false;                                                              \
+    }                                                                          \
+  } while (0)
+  /* A nonempty tree ensures an actual comparison is needed. Each failed
+   * insertion is also followed by a healthy retry of the same key. */
+  /* Zero fails the reservation; one permits the reservation and fails
+   * inside an exact comparison. Neither may publish a spurious match. */
+  shell_avl_node_t original = arena->name_index[0];
+  for (size_t budget = 0; budget < 2; ++budget) {
+    shell_source_limits_restore(saved);
+    shell_source_work_limit(budget);
+    key = UINT64_MAX;
+    ROUTE_CHECK(
+        "name insertion",
+        !dep_route_key_intern(journal, y, DEP_FD_ACCESS_BINDING, &key) &&
+            key == UINT64_MAX && arena->name_count == 1 &&
+            arena->name_root == 1 &&
+            !memcmp(&arena->name_index[0], &original, sizeof original) &&
+            shell_source_work_exhausted());
+  }
+  shell_source_limits_restore(saved);
+  ROUTE_CHECK("name retry",
+              dep_route_key_intern(journal, y, DEP_FD_ACCESS_BINDING, &key) &&
+                  arena->name_count == 2);
+
+  shell_source_work_limit(0);
+  ROUTE_CHECK("snapshot insertion", !dep_route_set_intern(journal, &b) &&
+                                        arena->snapshot_count == 1 &&
+                                        arena->snapshot_allocations == 1 &&
+                                        shell_source_work_exhausted());
+  shell_source_limits_restore(saved);
+  ROUTE_CHECK("snapshot retry", dep_route_set_intern(journal, &b) == 2 &&
+                                    arena->snapshot_count == 2);
+
+  shell_source_work_limit(0);
+  ROUTE_CHECK(
+      "allocation insertion",
+      dep_allocation_key_slot(journal, &second, true) == SHELL_DEP_FD_NONE &&
+          arena->allocation_count == 1 && shell_source_work_exhausted());
+  shell_source_limits_restore(saved);
+  ROUTE_CHECK("allocation retry",
+              dep_allocation_key_slot(journal, &second, true) !=
+                      SHELL_DEP_FD_NONE &&
+                  arena->allocation_count == 2);
+
+  /* Refreshing a previous-pass entry is a mutation too. */
+  uint32_t previous_epoch = arena->allocations[0].epoch;
+  dep_route_journal_reset(journal, arena);
+  shell_source_work_limit(0);
+  ROUTE_CHECK("allocation epoch",
+              dep_allocation_key_slot(journal, &first, true) ==
+                      SHELL_DEP_FD_NONE &&
+                  arena->allocations[0].epoch == previous_epoch &&
+                  shell_source_work_exhausted());
+  shell_source_limits_restore(saved);
+  ROUTE_CHECK("allocation refresh retry",
+              dep_allocation_key_slot(journal, &first, true) !=
+                      SHELL_DEP_FD_NONE &&
+                  arena->allocations[0].epoch == journal->epoch);
+  shell_source_work_limit(0);
+  ROUTE_CHECK("allocation lookup",
+              dep_allocation_key_slot(journal, &first, false) ==
+                      SHELL_DEP_FD_NONE &&
+                  shell_source_work_exhausted());
+  shell_source_limits_restore(saved);
+
+  shell_source_work_limit(1);
+  ROUTE_CHECK("writer insertion",
+              !dep_presence_writer(journal, y, source + 2) &&
+                  arena->presence_writer_count == 1 &&
+                  shell_source_work_exhausted());
+  shell_source_limits_restore(saved);
+  ROUTE_CHECK("writer retry", dep_presence_writer(journal, y, source + 2) == 2);
+
+  shell_source_work_limit(0);
+  ROUTE_CHECK("condition insertion",
+              !dep_observation_condition_intern(transfer, index, other) &&
+                  transfer->condition_count == 1 &&
+                  shell_source_work_exhausted());
+  shell_source_limits_restore(saved);
+  ROUTE_CHECK("condition retry",
+              dep_observation_condition_intern(transfer, index, other) == 2);
+  shell_source_work_limit(1);
+  ROUTE_CHECK("clause insertion",
+              !dep_observation_clause_intern(transfer, index, alternate) &&
+                  transfer->clause_count == 1 && shell_source_work_exhausted());
+  shell_source_limits_restore(saved);
+  ROUTE_CHECK("clause retry",
+              dep_observation_clause_intern(transfer, index, alternate) == 2);
+
+  uint32_t root = 0;
+  shell_source_work_limit(0);
+  ROUTE_CHECK("absent map erase",
+              !dep_route_map_put(journal, &root, z, DEP_FD_ACCESS_BINDING, 0) &&
+                  !root && shell_source_work_exhausted());
+  shell_source_limits_restore(saved);
+  ROUTE_CHECK("absent erase retry",
+              dep_route_map_put(journal, &root, z, DEP_FD_ACCESS_BINDING, 0) &&
+                  !root);
+
+  /* Build two genuine immutable versions rather than fabricating roots. */
+  uint32_t left = 0, right = 0;
+  if (!dep_route_map_put(journal, &left, dep_fd_numeric(1), DEP_FD_ACCESS_WRITE,
+                         1) ||
+      !dep_route_map_put(journal, &right, dep_fd_numeric(2),
+                         DEP_FD_ACCESS_WRITE, 2)) {
+    ok = false;
+    goto done;
+  }
+  for (size_t budget = 0; budget < 2; ++budget) {
+    dep_route_state_t state = dep_route_state_single(left);
+    uint32_t members = arena->member_count, links = arena->link_count;
+    shell_source_limits_restore(saved);
+    shell_source_work_limit(budget);
+    ROUTE_CHECK(budget ? "membership publication" : "membership traversal",
+                !dep_route_state_add_root(&state, journal, right) &&
+                    state.root == left && !state.alternative_count &&
+                    !state.alternative_head && !state.membership_root &&
+                    arena->member_count == members &&
+                    arena->link_count == links &&
+                    shell_source_work_exhausted());
+  }
+  shell_source_limits_restore(saved);
+  dep_route_state_t state = dep_route_state_single(left);
+  ROUTE_CHECK("membership retry",
+              dep_route_state_add_root(&state, journal, right) &&
+                  state.alternative_count == 1);
+
+  /* Test the insertion path that rotates private membership nodes. The
+   * already-published two-alternative version remains immutable. */
+  uint32_t third_root = 0, fourth_root = 0;
+  if (!dep_route_map_put(journal, &third_root, dep_fd_numeric(3),
+                         DEP_FD_ACCESS_WRITE, 1) ||
+      !dep_route_map_put(journal, &fourth_root, dep_fd_numeric(4),
+                         DEP_FD_ACCESS_WRITE, 1) ||
+      !dep_route_state_add_root(&state, journal, third_root)) {
+    ok = false;
+    goto done;
+  }
+  bool rotated = false;
+  uint32_t member_count = arena->member_count, link_count = arena->link_count;
+  for (size_t budget = 0; budget < 16; ++budget) {
+    dep_route_state_t trial = state;
+    shell_source_limits_restore(saved);
+    shell_source_work_limit(budget);
+    bool added = dep_route_state_add_root(&trial, journal, fourth_root);
+    if (!shell_source_work_exhausted()) {
+      rotated = added && trial.alternative_count == 3 &&
+                arena->members[trial.membership_root - 1].value == third_root &&
+                state.alternative_count == 2;
+      break;
+    }
+    ROUTE_CHECK("membership rotation rollback",
+                !added && trial.root == state.root &&
+                    trial.membership_root == state.membership_root &&
+                    trial.alternative_head == state.alternative_head &&
+                    trial.alternative_count == state.alternative_count &&
+                    arena->member_count == member_count &&
+                    arena->link_count == link_count);
+    /* Keep this diagnostic safe even when exercising the old implementation:
+     * any accidentally published trial suffix is no longer borrowed. */
+    arena->member_count = member_count;
+    arena->link_count = link_count;
+  }
+  ROUTE_CHECK("membership rotation coverage", rotated);
+  shell_source_limits_restore(saved);
+  shell_source_structural_fail();
+  key = UINT64_MAX;
+  ROUTE_CHECK("failed cached name",
+              !dep_route_key_intern(journal, x, DEP_FD_ACCESS_BINDING, &key) &&
+                  key == UINT64_MAX);
+  ROUTE_CHECK("failed cached snapshot", !dep_route_set_intern(journal, &a));
+  ROUTE_CHECK("failed cached writer", !dep_presence_writer(journal, x, source));
+  ROUTE_CHECK("failed cached condition",
+              !dep_observation_condition_intern(transfer, index, condition));
+  ROUTE_CHECK("failed cached clause",
+              !dep_observation_clause_intern(transfer, index, clause));
+  ROUTE_CHECK("failed duplicate member",
+              !dep_route_state_add_root(&state, journal, state.root));
+  shell_source_limits_restore(saved);
+
+  /* Re-enter after an ordinary speculative restore. The exact lookup used by
+   * rollback must not confuse exhausted work with equality. */
+  dep_route_checkpoint_t checkpoint = dep_route_journal_checkpoint(journal);
+  ROUTE_CHECK("rollback fixture",
+              dep_route_key_intern(journal, z, DEP_FD_ACCESS_BINDING, &key) &&
+                  dep_presence_writer(journal, z, source + 4) == 3);
+  dep_allocation_t third = {.position = 4, .role = DEP_ALLOCATION_IMPORT};
+  ROUTE_CHECK("rollback allocation",
+              dep_allocation_key_slot(journal, &third, true) !=
+                  SHELL_DEP_FD_NONE);
+  dep_route_set_t c = {0};
+  dep_route_set_set(&c, (dep_fd_route_t){DEP_ROUTE_INHERITED, 3});
+  ROUTE_CHECK("rollback snapshot", dep_route_set_intern(journal, &c) == 3);
+  shell_source_work_fail();
+  dep_route_journal_restore(journal, &checkpoint);
+  ROUTE_CHECK("rollback",
+              arena->name_count == checkpoint.names &&
+                  arena->presence_writer_count == checkpoint.writers &&
+                  arena->allocation_count == checkpoint.allocations &&
+                  arena->snapshot_count == checkpoint.snapshots &&
+                  arena->snapshot_allocations ==
+                      checkpoint.snapshot_allocations &&
+                  shell_source_work_exhausted());
+  shell_source_limits_restore(saved);
+  ROUTE_CHECK(
+      "rollback retry",
+      !dep_route_key_find(journal, z, DEP_FD_ACCESS_BINDING, &key) &&
+          dep_route_key_intern(journal, z, DEP_FD_ACCESS_BINDING, &key) &&
+          arena->name_count == checkpoint.names + 1);
+  ROUTE_CHECK("rollback snapshot retry",
+              dep_route_set_intern(journal, &c) == 3);
+#undef ROUTE_CHECK
+done:
+  free(index);
+  free(transfer);
+  free(journal);
+  free(arena);
+  shell_source_operation_end();
+  return ok;
+}
+#endif
 
 typedef struct dep_for_flow {
   dep_fd_flow_t fd;
