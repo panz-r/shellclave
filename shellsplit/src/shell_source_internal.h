@@ -3983,8 +3983,7 @@ static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
                                         &keyword_end)) {
         state->conditional = false;
         position = keyword_end - 1;
-        state->command_start = true;
-        state->word_boundary = false;
+        state->command_start = state->word_boundary = false;
         continue;
       }
       if (!state->conditional && state->command_start && starts_word) {
@@ -3992,7 +3991,8 @@ static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
                                                       "[[", 2, &keyword_end)) {
           state->conditional = true;
           position = keyword_end - 1;
-          state->command_start = state->word_boundary = false;
+          state->prefix_open = state->command_start = state->word_boundary =
+              false;
           continue;
         }
         if (in_case_body && c == 'e' &&
