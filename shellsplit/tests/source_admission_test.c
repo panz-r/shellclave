@@ -6905,6 +6905,41 @@ static void source_executable_process_classification(void) {
   }
 }
 
+/* An interrupted heredoc sequence differs from an actually received,
+ * unterminated body. Only the latter is a successful diagnostic frame. */
+static void source_heredoc_sequence_refusal(void) {
+  static const struct {
+    const char *source;
+    bool complete;
+  } cases[] = {
+      {"<<E\nx\nE\n", true},         {"<<E\nx\n", false},
+      {"<<'E'\nx\nE\n", true},       {"<<A <<B\nx\nA\ny\nB\n", true},
+      {"<<A <<B\nx\nA\ny\n", false},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    bool finished = false;
+    for (size_t budget = 0; budget < 128; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+      shell_source_work_limit(budget);
+      size_t after = SIZE_MAX;
+      bool complete = false;
+      bool framed = shell_source_skip_heredoc_sequence(source, length, 0,
+                                                       &after, &complete);
+      if (shell_source_resource_error() != SHELL_OK)
+        CHECK(!framed && !complete);
+      else {
+        CHECK(framed && complete == cases[i].complete && after == length);
+        finished = true;
+      }
+      shell_source_operation_end();
+    }
+    CHECK(finished);
+  }
+}
+
 /* The replacement separator is outside the pattern's literal/nested
  * fragments. This tests framing only, not admission of encoded pattern
  * syntax as a supported parameter operation. */
@@ -14222,6 +14257,7 @@ static int run_source(int argc, char **argv) {
   source_process_fragment_retry();
   source_executable_event_publication();
   source_executable_process_classification();
+  source_heredoc_sequence_refusal();
   source_replacement_quote_ownership();
   source_late_boundary_refusals();
   source_sizing_probe_reuse();

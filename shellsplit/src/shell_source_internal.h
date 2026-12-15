@@ -587,12 +587,17 @@ typedef struct {
   bool quoted;
 } shell_source_heredoc_lex_t;
 
+bool shell_source_skip_literal_extglob(const char *input, size_t length,
+                                       size_t position, size_t *after)
+    SHELL_NONNULL(1, 4);
+
 /* A balanced dollar, process or backtick fragment does not quote the body.
  * Neither do quotes and escapes inside an extglob: remember its boundary
  * while still yielding ANSI-C fragments for lexical translation within it. */
 static inline SHELL_NONNULL(1, 3) size_t
-    shell_source_next_heredoc_ansi(const char *word, size_t length,
-                                   shell_source_heredoc_lex_t *lex) {
+    shell_source_next_heredoc_ansi_impl(const char *word, size_t length,
+                                        shell_source_heredoc_lex_t *lex,
+                                        bool flat) {
   size_t *position = &lex->position;
   char quote = '\0';
   while (*position < length) {
@@ -603,10 +608,16 @@ static inline SHELL_NONNULL(1, 3) size_t
     }
     size_t cursor = *position;
     char c = word[cursor];
+    if (flat && !quote && cursor >= lex->extglob_end && c &&
+        strchr("@?+!*", c)) {
+      size_t after;
+      if (shell_source_skip_literal_extglob(word, length, cursor, &after))
+        lex->extglob_end = after;
+    }
     if (quote != '\'' &&
         shell_source_skip_pid_parameter(word, length, cursor, position))
       continue;
-    if (quote != '\'' && (!quote || c == '$') &&
+    if (!flat && quote != '\'' && (!quote || c == '$') &&
         shell_source_heredoc_fragment_open(word, length, cursor)) {
       /* A failed fragment may leave the cursor at its opener (in particular
        * when the first traversal frame could not be allocated). Retrying it
@@ -624,7 +635,7 @@ static inline SHELL_NONNULL(1, 3) size_t
       *position = after;
       continue;
     }
-    if (!quote && cursor >= lex->extglob_end) {
+    if (!flat && !quote && cursor >= lex->extglob_end) {
       size_t after;
       if (shell_source_skip_extglob(word, length, cursor, &after))
         lex->extglob_end = after;
@@ -665,93 +676,22 @@ static inline SHELL_NONNULL(1, 3) size_t
   return length;
 }
 
-/* The emitter must know the whole-word quote flag before writing its first
- * byte. A first ANSI-C fragment inside an extglob does not settle it. Continue
- * from that fragment on a copy, preserving the emitter's own cursor. The
- * supplied cursor is the result of a next-ANSI scan on this word. */
-static inline SHELL_NONNULL(1) bool shell_source_heredoc_outer_quoted(
-    const char *word, size_t length, shell_source_heredoc_lex_t lex) {
-  while (!lex.quoted && lex.position < length) {
-    size_t after;
-    if (!shell_source_skip_complete_ansi_c_quote(word, length, lex.position,
-                                                 &after))
-      break;
-    lex.position = after;
-    (void)shell_source_next_heredoc_ansi(word, length, &lex);
-  }
-  return lex.quoted;
+static inline SHELL_NONNULL(1, 3) size_t
+    shell_source_next_heredoc_ansi(const char *word, size_t length,
+                                   shell_source_heredoc_lex_t *lex) {
+  return shell_source_next_heredoc_ansi_impl(word, length, lex, false);
 }
 
-bool shell_source_skip_literal_extglob(const char *input, size_t length,
-                                       size_t position, size_t *after)
-    SHELL_NONNULL(1, 4);
-
-/* Flat delimiter preparation is selected only when the spelling contains no
- * command, parameter, arithmetic, or process fragment. Keep that guarantee in
- * this scanner instead of re-entering the general delimiter machinery merely
- * to skip constructs the caller has already excluded. */
+/* Flat delimiters exclude grouped command, parameter, arithmetic and process
+ * fragments. Use literal extglob framing without entering that machinery. */
 static inline SHELL_NONNULL(1, 3) size_t
     shell_source_next_flat_heredoc_ansi(const char *word, size_t length,
                                         shell_source_heredoc_lex_t *lex) {
-  size_t *position = &lex->position;
-  char quote = '\0';
-  while (*position < length) {
-    SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted()) {
-      *position = length;
-      return length;
-    }
-    size_t cursor = *position;
-    char c = word[cursor];
-    if (!quote && cursor >= lex->extglob_end && c && strchr("@?+!*", c)) {
-      size_t after;
-      if (shell_source_skip_literal_extglob(word, length, cursor, &after)) {
-        lex->extglob_end = after;
-      }
-    }
-    bool outer = cursor >= lex->extglob_end;
-    if (quote != '\'' &&
-        shell_source_skip_pid_parameter(word, length, cursor, position))
-      continue;
-    if (quote != '\'' && c == '`') {
-      size_t after = length;
-      (void)shell_source_skip_complete_backtick(word, length, cursor, &after);
-      *position = after;
-      continue;
-    }
-    if (!quote && c == '$' &&
-        shell_source_logical_next_is(word, length, cursor, '\'', NULL)) {
-      lex->quoted |= outer;
-      return cursor;
-    }
-    if (!quote && (c == '\'' || c == '"')) {
-      lex->quoted |= outer;
-      quote = c;
-    } else if (quote && c == quote) {
-      quote = '\0';
-    } else if (c == '\\' && quote != '\'') {
-      size_t continued =
-          shell_source_skip_escaped_line_endings(word, length, cursor);
-      if (continued != cursor) {
-        *position = continued;
-        continue;
-      }
-      if (cursor + 1 == length) {
-        lex->quoted |= outer;
-        *position = length;
-        return length;
-      }
-      if (!quote || word[cursor + 1] == '$' || word[cursor + 1] == '`' ||
-          word[cursor + 1] == '"' || word[cursor + 1] == '\\') {
-        lex->quoted |= outer;
-        (*position)++;
-      }
-    }
-    (*position)++;
-  }
-  return length;
+  return shell_source_next_heredoc_ansi_impl(word, length, lex, true);
 }
 
+/* Continue on a copy: an ANSI-C fragment inside an extglob does not settle
+ * the whole-word quote flag needed before the emitter's first byte. */
 static inline SHELL_NONNULL(1) bool shell_source_flat_heredoc_quoted(
     const char *word, size_t length, shell_source_heredoc_lex_t lex) {
   while (!lex.quoted && lex.position < length) {
@@ -1867,7 +1807,9 @@ static SHELL_NONNULL(1, 8, 9) inline bool shell_source_visit_heredoc_sequence(
   *complete = shell_source_visit_pending_heredoc_bodies(
       input, length, bodies, pending, pending_count, visitor, context,
       visit_confirmed_prefix, after);
-  return true;
+  /* A received, unterminated body is a valid diagnostic frame. Resource
+   * refusal is not: the unexamined suffix supplies no such evidence. */
+  return shell_source_resource_error() == SHELL_OK;
 }
 
 static SHELL_NONNULL(1, 4, 5) inline bool shell_source_skip_heredoc_sequence(
