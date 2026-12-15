@@ -5789,6 +5789,10 @@ TEST(graph_result_fields_stay_out_of_workspace) {
   ASSERT(result.verdict == SG_VERDICT_UNDETERMINED &&
          result.suggestion_count > 0 &&
          result_fields_stay_in_prefix(&result, result_prefix));
+  ASSERT_SG_OK(sg_gate_set_stop_mode(gate, SG_EVAL_ALL));
+  ASSERT_SG_OK(eval_cmd(gate, "ls; ls", &result));
+  ASSERT(result.suggestion_count == 2);
+  ASSERT_STR(result.suggestions[0], result.suggestions[1]);
   sg_gate_free(gate);
 }
 

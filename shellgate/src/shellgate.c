@@ -141,10 +141,10 @@ static sg_error_t bw_add_policy_suggestions(buf_writer_t *w,
                                             size_t available,
                                             const char **slots,
                                             uint32_t *count) {
-  while (*count < 2 && *count < available) {
+  for (size_t i = 0; i < available && *count < 2; ++i) {
     st_netpattern_view_t pattern = {
-        .data = found[*count].pattern,
-        .length = found[*count].pattern_length,
+        .data = found[i].pattern,
+        .length = found[i].pattern_length,
     };
     char *cpl = NULL;
     st_error_t rendered = st_netpattern_to_cpl_view(pattern, &cpl);
