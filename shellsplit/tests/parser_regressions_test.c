@@ -12910,8 +12910,10 @@ static bool round7_conditional_bracket_pattern(void) {
           SHELL_SOURCE_COMPLETE);
   }
   const char *const control_members[] = {
-      "[[ $'\\t' == [$'\\t'] ]]", "[[ $'\\n' == ['\n'] ]]",
-      "[[ $'\\x01' == [$'\\x01'] ]]", "[[ $'\\x7f' == [!$'\\x7f'] ]]"};
+      "[[ $'\\t' == [$'\\t'] ]]",       "[[ $'\\n' == ['\n'] ]]",
+      "[[ $'\\x01' == [$'\\x01'] ]]",   "[[ $'\\x7f' == [!$'\\x7f'] ]]",
+      "[[ $'\\t' == [$'\\t'-z] ]]",     "[[ $'\\x7f' == [' '-$'\\x7f'] ]]",
+      "[[ x == [$'\\x01'-$'\\x7f'] ]]", "[[ x == ['\t'-'\n'] ]]"};
   for (size_t i = 0; i < sizeof(control_members) / sizeof(*control_members);
        ++i) {
     source = control_members[i];
@@ -12923,6 +12925,12 @@ static bool round7_conditional_bracket_pattern(void) {
     CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
           SHELL_SOURCE_COMPLETE);
   }
+  source = "[[ a == [$'\\t'-z] ";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
+  CHECK(round7_unmodeled_rhs("[[ a == [$'\\r'-$'\\t'] ]]",
+                             SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+                             SHELL_FEAT_EXTGLOB));
   source = "[[ a == [$'\\t'] ";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
         SHELL_SOURCE_INCOMPLETE);

@@ -1267,7 +1267,7 @@ class ConditionalCommands(unittest.TestCase):
                 for negate in ('', '! '):
                     check(left, right, byte, character, operator, negate)
 
-        for right in (r"[$'\xff']", r"[$'\t'-z]", r"[a-$'\n']",
+        for right in (r"[$'\xff']", r"[$'\r'-$'\t']", r"[a-$'\n']",
                       '[' + 'a' * 63 + r"$'\t']", r'''[$'\t'"$value"]'''):
             source = f'[[ a == {right} ]]'
             with self.subTest(source=source):
@@ -1285,6 +1285,19 @@ class ConditionalCommands(unittest.TestCase):
         selected = next((name for name in utf8
                          if not name.lower().startswith('c.')), utf8[0])
         cases = (
+            (r"$'\t'", r"[$'\t'-$'\r']", 0),
+            (r"$'\n'", r"[$'\t'-z]", 0),
+            (r"$'\x7f'", r"[' '-$'\x7f']", 0),
+            (r"$'\x01'", r"[$'\x01'-$'\x7f']", 0),
+            (r"$'\t'", "['\t'-'\n']", 0),
+            ('x', r"[$'\t'-$'\r'a-z[:digit:]_]", 0),
+            ('aa', r"[$'\t'-z]", 1), ('aa', r"[!$'\t'-z]", 1),
+            ("''", r"[^' '-$'\x7f']", 1),
+            ('é', r"[$'\t'-z]?", 0), ('é', r"[$'\t'-z]??", 1),
+            ("'-'", r"[$'\t'\-z]", 2), ('a', r"[$'\t'\-z]", 1),
+            ('a' * 400 + 'z', r"*[$'\t'-z]z", 0),
+            ('a' * 400 + 'x', r"*[$'\t'-z]z", 1),
+            ('a', 'a' * 60 + r"[$'\t'-z]", 1),
             ("'['", "[A-'[']", 0), ("']'", "[A-']']", 0),
             (r"'\'", r"[A-'\']", 0), ("'-'", "['-'-A]", 0),
             ('x', "[']'-z]", 0), ("']'", "['['-']']", 0),
@@ -1382,10 +1395,11 @@ class ConditionalCommands(unittest.TestCase):
         for right in ('[z-a]', '[Z-0]', "['z'-a]", "[a-'Z']", '[a-zZ-A]',
                       '[:-.]', '[.-:-@]', '[A-[]', '[]-z]', '[--z]',
                       "[']'-'[']", "['-'-A-z]", "[A-']'[:unknown:]]",
-                      r"[' '-$'\x7f']", "[' '-\"$end\"]",
+                      r"[$'\x7f'-' ']", r"[$'\x01'-$'\xff']", "[' '-\"$end\"]",
                       'a' * 61 + r'[z-\|]', '[0-A-z]', '[A-z[:unknown:]]',
                       'a' * 61 + "['0'-'z']", '[a-b-c]', '[a-z0-9-3]',
-                      "['a'-'b'-'c']", "[a-z'Z'-'A']", r"[$'\t'-'z']",
+                      "['a'-'b'-'c']", "[a-z'Z'-'A']", r"[$'\r'-$'\t']",
+                      r"[$'\t'-$'\r'-z]",
                       'a' * 61 + r"[$'\x61'-$'\x7a']", "['a'-\"$end\"]", '[a-z[:unknown:]]', '[a-z[.a.]]', '[a-z[=a=]]',
                       '[[:unknown:]]', '"$prefix"[a-z]', 'a' * 61 + '[a-z]',
                       'a' * 54 + '[a-zA-Z0-9_]'):
@@ -1396,6 +1410,12 @@ class ConditionalCommands(unittest.TestCase):
         # Verify the newly admitted syntax is actually a set with ranges,
         # not a literal string or a sequence of multiple character atoms.
         for left, right, matches in (
+                (r"$'\n'", r"[$'\t'-$'\r']", True),
+                ('a', r"[$'\t'-$'\r']", False),
+                (r"$'\n'", r"[!$'\t'-$'\r']", False),
+                ('a', r"[!$'\t'-$'\r']", True),
+                (r"$'\x1f'", r"[' '-$'\x7f']", False),
+                (r"$'\x7f'", r"[' '-$'\x7f']", True),
                 ("'['", "[A-'[']", True), ("']'", "[A-']']", True),
                 (r"'\'", r"[A-'\']", True), ("'-'", "['-'-A]", True),
                 ('x', "[']'-z]", True), ('A', "[']'-z]", False),
@@ -1437,10 +1457,11 @@ class ConditionalCommands(unittest.TestCase):
         self.assertEqual(self.probe_result('[[ a == [a-z] && x y ]]', '--status'), 2)
         self.assertEqual(self.probe_result(r"[[ $'\xff' == [a-z] ]]"), 0)
 
-    def test_printable_ascii_range_endpoints(self):
-        # Every admitted endpoint, including protected shell delimiters and
-        # negation markers. A range is a single atom even with equal endpoints.
-        for byte in range(32, 127):
+    def test_ascii_range_endpoints(self):
+        # Every non-NUL ASCII endpoint, including protected controls, Bash's
+        # sentinel bytes, shell delimiters and negation markers. A range is
+        # a single atom even with equal endpoints.
+        for byte in range(1, 128):
             endpoint = rf"$'\x{byte:02x}'"
             right = f'[{endpoint}-{endpoint}]'
             for left, status, truth in ((endpoint, 0, 0),

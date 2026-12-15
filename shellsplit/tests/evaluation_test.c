@@ -3728,6 +3728,18 @@ static void conditional_check_bracket_patterns(void) {
        false},
       {"[[ aa != [![:space:]] || -n $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE,
        false},
+      {"[[ $'\\t' == [$'\\t'-z] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ $'\\t' == [$'\\t'-z] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ aa == [$'\\t'-z] ]] && cat <reached", SHELL_CONDITIONAL_FALSE,
+       false},
+      {"[[ aa != [!$'\\t'-z] ]] || cat <reached", SHELL_CONDITIONAL_TRUE,
+       false},
+      {"[[ x == [' '-$'\\x7f'] && -n $(cat <reached) ]]",
+       SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ aa == [$'\\x01'-$'\\x7f'] && -n $(cat <reached) ]]",
+       SHELL_CONDITIONAL_FALSE, false},
       {"[[ ']' == [']'-z] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
       {"[[ ']' == [']'-z] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
       {"[[ aa == [']'-z] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
@@ -4135,6 +4147,11 @@ static void conditional_check_bracket_patterns(void) {
       {"2:é,", "[[:alpha:]]?", SHELL_CONDITIONAL_UNKNOWN},
       {"2:é,", "[[:alpha:]]??", SHELL_CONDITIONAL_FALSE},
       {NULL, "[[:alpha:]]", SHELL_CONDITIONAL_UNKNOWN},
+      {"1:\t,", "[$'\\t'-z]", SHELL_CONDITIONAL_UNKNOWN},
+      {"1:\177,", "[' '-$'\\x7f']", SHELL_CONDITIONAL_UNKNOWN},
+      {"2:aa,", "[$'\\x01'-$'\\x7f']", SHELL_CONDITIONAL_FALSE},
+      {"0:,", "[!$'\\t'-z]", SHELL_CONDITIONAL_FALSE},
+      {NULL, "[$'\\t'-z]", SHELL_CONDITIONAL_UNKNOWN},
       {"1:],", "[']'-z]", SHELL_CONDITIONAL_UNKNOWN},
       {"2:aa,", "[A-']']", SHELL_CONDITIONAL_FALSE},
       {"0:,", "[!'-'-A]", SHELL_CONDITIONAL_FALSE},
@@ -4317,7 +4334,8 @@ static void conditional_check_bracket_patterns(void) {
       "[a-zA-Z0-9_]", "[[:alpha:][:digit:]_]",
       "['a'-'z']",    "['0'-'z']",
       "[.-:]",        "[z-\\|]",
-      "[']'-z]",      "[A-'\\']"};
+      "[']'-z]",      "[A-'\\']",
+      "[$'\\t'-z]",   "[' '-$'\\x7f']"};
   for (size_t i = 0; i < sizeof(locale_patterns) / sizeof(*locale_patterns);
        ++i) {
     char expression[128];
@@ -4925,6 +4943,8 @@ static void conditional_check_patterns(void) {
       {"[[ '*' == \\* ]]", SHELL_CONDITIONAL_STRING_EQUAL},
       {"[[ x == '*' ]]", SHELL_CONDITIONAL_STRING_EQUAL},
       {"[[ x == * ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
+      {"[[ $'\\t' == [$'\\t'-z] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
+      {"[[ x != [!$'\\x01'-$'\\x7f'] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ ']' == [']'-z] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
       {"[[ x != [A-'\\'] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ '/' == [.-:] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
@@ -5545,6 +5565,8 @@ static int run_conditional(int argc, char **argv) {
   conditional_check_locale_set("[$'\\x61'-$'\\x7a']", sizeof("[a-z]") - 1);
   conditional_check_locale_set("['0'-'z']", sizeof("[0-z]") - 1);
   conditional_check_locale_set("[z-\\|]", sizeof("[z-|]") - 1);
+  conditional_check_locale_set("[$'\\t'-z]", sizeof("[\t-z]") - 1);
+  conditional_check_locale_set("[' '-$'\\x7f']", sizeof("[ -\177]") - 1);
   conditional_check_locale_set("[']'-z]", sizeof("[]-z]") - 1);
   conditional_check_locale_set("[A-'\\']", sizeof("[A-\\]") - 1);
   conditional_check_token_prefixes();
