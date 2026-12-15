@@ -3585,22 +3585,15 @@ pass1_complete:
   /* PASS 2: build a complete replacement off to the side. The live policy is
    * untouched until every pattern has been accepted. */
   st_policy_t *staged = st_policy_new(policy->ctx);
+  st_error_t stage_error = ST_ERR_MEMORY;
   if (!staged)
-    goto pass2_memory_fail;
-  if (!clear_first) {
-    st_error_t merge_err = st_policy_merge(staged, policy);
-    if (merge_err != ST_OK) {
-      st_policy_free(staged);
-      goto pass2_memory_fail;
-    }
-  }
-
-  st_error_t add_err = ST_OK;
-  for (size_t i = 0; i < pattern_count && add_err == ST_OK; i++)
-    add_err = st_policy_add_locked_view(
+    goto pass2_error;
+  stage_error = clear_first ? ST_OK : st_policy_merge(staged, policy);
+  for (size_t i = 0; i < pattern_count && stage_error == ST_OK; i++)
+    stage_error = st_policy_add_locked_view(
         staged, (st_netpattern_view_t){.data = pattern_lines[i].data,
                                        .length = pattern_lines[i].length});
-  if (add_err != ST_OK) {
+  if (stage_error != ST_OK) {
     st_policy_free(staged);
     goto pass2_error;
   }
@@ -3656,17 +3649,11 @@ pass1_complete:
   st_policy_free(staged);
   return ST_OK;
 
-pass2_memory_fail:
-  for (size_t i = 0; i < pattern_count; i++)
-    st_netpattern_free(&pattern_lines[i]);
-  free(pattern_lines);
-  return ST_ERR_MEMORY;
-
 pass2_error:
   for (size_t i = 0; i < pattern_count; i++)
     st_netpattern_free(&pattern_lines[i]);
   free(pattern_lines);
-  return add_err;
+  return stage_error;
 
 pass1_fail:
   if (fp)
