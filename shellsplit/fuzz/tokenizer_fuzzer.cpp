@@ -6068,21 +6068,52 @@ struct tokenizer_compound_redirect_span {
   bool retained, nonempty;
 };
 
-/* Frame each compound tail once, independently of the allocating records. */
-static std::vector<tokenizer_compound_redirect_span>
-tokenizer_compound_redirect_spans(const char *input, size_t length,
-                                  const shell_parse_result_t &fast) {
-  std::vector<tokenizer_compound_redirect_span> spans;
+/* A structural redirect range is not itself a flattened body record. Even
+ * an enclosing non-case compound can contain only such ranges, e.g.
+ * (case x in esac >f) >g. Count body-producing ranges independently of
+ * the allocating tokenizer before deciding which tails it should retain. */
+struct tokenizer_case_body_projection {
+  std::vector<tokenizer_compound_redirect_span> redirect_spans;
+  std::vector<size_t> body_prefix;
+
+  bool has_body(size_t first, size_t count) const {
+    return body_prefix[first + count] != body_prefix[first];
+  }
+};
+
+static tokenizer_case_body_projection
+tokenizer_case_body_ranges(const char *input, size_t length,
+                           const shell_parse_result_t &fast) {
+  tokenizer_case_body_projection projection;
+  std::vector<size_t> owners;
   for (uint32_t g = 0; g < fast.group_count; ++g) {
     const shell_group_t &group = fast.groups[g];
     size_t end = fuzz_source_compound_redirect_end(input, length, group.end);
-    if (end > group.end)
-      spans.push_back(
-          {group.end, end,
-           group.kind != SHELL_GROUP_CASE && group.command_count != 0,
-           group.command_count != 0});
+    if (end > group.end) {
+      projection.redirect_spans.push_back({group.end, end, false, false});
+      owners.push_back(g);
+    }
   }
-  return spans;
+  projection.body_prefix.push_back(0);
+  for (uint32_t r = 0; r < fast.count; ++r) {
+    const shell_range_t &range = fast.cmds[r];
+    bool structural = std::any_of(
+        projection.redirect_spans.begin(), projection.redirect_spans.end(),
+        [&range](const tokenizer_compound_redirect_span &span) {
+          return range.start >= span.start && range.start < span.end &&
+                 range.len <= span.end - range.start;
+        });
+    projection.body_prefix.push_back(projection.body_prefix.back() +
+                                     !structural);
+  }
+  for (size_t i = 0; i < owners.size(); ++i) {
+    const shell_group_t &group = fast.groups[owners[i]];
+    auto &span = projection.redirect_spans[i];
+    span.nonempty =
+        projection.has_body(group.first_command, group.command_count);
+    span.retained = span.nonempty && group.kind != SHELL_GROUP_CASE;
+  }
+  return projection;
 }
 
 static tokenizer_compound_redirect_projection tokenizer_compound_redirect_for(
@@ -6102,17 +6133,18 @@ static tokenizer_compound_redirect_projection tokenizer_compound_redirect_for(
   return tokenizer_compound_redirect_projection::none;
 }
 
-static bool tokenizer_case_arm_contains_token(const char *input, size_t length,
-                                              const shell_parse_result_t &fast,
-                                              const shell_group_t &group,
-                                              const shell_token_t &token) {
+static bool tokenizer_case_arm_contains_token(
+    const char *input, size_t length, const shell_parse_result_t &fast,
+    const shell_group_t &group, const tokenizer_case_body_projection &bodies,
+    const shell_token_t &token) {
   for (uint16_t clause = group.case_first_clause; clause != UINT16_MAX;
        clause = fast.case_clauses[clause].next) {
     const shell_case_clause_t &arm = fast.case_clauses[clause];
     if (token.position >= arm.body_start && token.position < arm.body_end &&
         token.length <= arm.body_end - token.position)
       return true;
-    if (token.position != arm.body_end || arm.command_count == 0 ||
+    if (token.position != arm.body_end ||
+        !bodies.has_body(arm.first_command, arm.command_count) ||
         arm.terminator == SHELL_CASE_END_IMPLICIT)
       continue;
     const char *spelling = arm.terminator == SHELL_CASE_END_BREAK ? ";;"
@@ -6128,15 +6160,14 @@ static bool tokenizer_case_arm_contains_token(const char *input, size_t length,
   return false;
 }
 
-static bool
-tokenizer_token_follows_empty_compound(const char *input, size_t length,
-                                       const shell_parse_result_t &fast,
-                                       const shell_token_t &token) {
+static bool tokenizer_token_follows_empty_compound(
+    const char *input, size_t length, const shell_parse_result_t &fast,
+    const tokenizer_case_body_projection &bodies, const shell_token_t &token) {
   if (!tokenizer_token_is_list_operator(token))
     return false;
   for (uint32_t g = 0; g < fast.group_count; ++g) {
     const shell_group_t &group = fast.groups[g];
-    if (group.command_count != 0)
+    if (bodies.has_body(group.first_command, group.command_count))
       continue;
     if (fuzz_source_compound_operator_at(input, length, group.end,
                                          token.position))
@@ -6155,19 +6186,20 @@ enum class tokenizer_case_projection {
  * their omission from the fast parser's case clauses. Case redirects are
  * structural; another compound's redirects are retained by its final body
  * record, and therefore omitted when that compound has no body record. */
-static tokenizer_case_projection
-tokenizer_case_projection_for(const char *input, size_t length,
-                              const shell_parse_result_t &fast,
-                              const shell_token_t &token) {
+static tokenizer_case_projection tokenizer_case_projection_for(
+    const char *input, size_t length, const shell_parse_result_t &fast,
+    const tokenizer_case_body_projection &bodies, const shell_token_t &token) {
   bool in_arm_body = false;
-  if (tokenizer_token_follows_empty_compound(input, length, fast, token))
+  if (tokenizer_token_follows_empty_compound(input, length, fast, bodies,
+                                             token))
     return tokenizer_case_projection::omitted;
   for (uint32_t g = 0; g < fast.group_count; ++g) {
     const shell_group_t &group = fast.groups[g];
     if (group.kind != SHELL_GROUP_CASE || token.position < group.start ||
         token.position >= group.end)
       continue;
-    if (!tokenizer_case_arm_contains_token(input, length, fast, group, token))
+    if (!tokenizer_case_arm_contains_token(input, length, fast, group, bodies,
+                                           token))
       return tokenizer_case_projection::omitted;
     in_arm_body = true;
   }
@@ -6202,8 +6234,19 @@ static bool tokenizer_matches_case_projection(
   };
   if (!tokenizer_records_valid(input, length, commands, command_count))
     return mismatch("invalid case record shape or borrow", 0);
-  const auto redirect_spans =
-      tokenizer_compound_redirect_spans(input, length, fast);
+  for (uint32_t g = 0; g < fast.group_count; ++g) {
+    const shell_group_t &group = fast.groups[g];
+    if (group.first_command > fast.count ||
+        group.command_count > fast.count - group.first_command)
+      return mismatch("invalid group body interval", group.start);
+  }
+  for (uint16_t c = 0; c < fast.case_clause_count; ++c) {
+    const shell_case_clause_t &arm = fast.case_clauses[c];
+    if (arm.first_command > fast.count ||
+        arm.command_count > fast.count - arm.first_command)
+      return mismatch("invalid case body interval", arm.body_start);
+  }
+  const auto bodies = tokenizer_case_body_ranges(input, length, fast);
   std::vector<const shell_token_t *> expected;
   uint32_t range = 0;
   bool stage_open = false;
@@ -6212,12 +6255,12 @@ static bool tokenizer_matches_case_projection(
   for (const auto &token : iterated) {
     if (tokenizer_token_is_structural_prefix(token, structural_prefixes))
       continue;
-    auto redirect =
-        tokenizer_compound_redirect_for(redirect_spans, token, stage_open);
+    auto redirect = tokenizer_compound_redirect_for(bodies.redirect_spans,
+                                                    token, stage_open);
     if (redirect == tokenizer_compound_redirect_projection::omitted)
       continue;
     tokenizer_case_projection projection =
-        tokenizer_case_projection_for(input, length, fast, token);
+        tokenizer_case_projection_for(input, length, fast, bodies, token);
     if (projection == tokenizer_case_projection::omitted)
       continue;
     bool in_range = tokenizer_token_in_fast_range(fast, token, range);
@@ -6885,6 +6928,16 @@ static bool tokenizer_case_coverage_oracle() {
       "case x in x) a ;; esac; { b; } >f",
       "case x in esac; (a) <<EOF\nbody\nEOF\n",
       "while case x in x) ;; esac; do b; done",
+      "(case x in esac >f) >g",
+      "((\\\ncase x in esac) 2>&-) >f",
+      "(! time case x in esac >f >!)\\\n >f",
+      "a && function f { { case x in esac; } >!; } {fd}>f <$(a)",
+      "for x in a b; do { case x in esac >f; } <<<\"$x\"; done 2>&1",
+      "function f { time time case x in esac >f <<<x; } 2>&1",
+      "if a; then { ! case x in esac {fd}>f; } {fd}>f; fi <<<x",
+      "(case x in esac >f; a) >g",
+      "case x in x) (case y in esac >f) >g;; esac",
+      "case x in x) >f;; esac",
   };
   for (const char *tail : retained_tails)
     if (test_tokenizer_state(tail, strlen(tail)) != 0)
@@ -6960,6 +7013,45 @@ static bool tokenizer_case_coverage_oracle() {
  * different compound in the source is a case. Verify that the independent
  * oracle still detects deletion of the operator and its operand. */
 static bool tokenizer_case_tail_coverage_oracle() {
+  {
+    const char empty_body[] = "(case x in esac >f) >g";
+    const size_t length = sizeof(empty_body) - 1;
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = true;
+    shell_parse_result_t fast = {};
+    if (shell_parse_fast(empty_body, length, &limits, &fast) != SHELL_OK)
+      return false;
+    shell_tokenizer_state_t state = {};
+    if (!shell_tokenizer_init(&state, empty_body, length, NULL))
+      return false;
+    std::vector<shell_token_t> iterated;
+    shell_token_t token = {};
+    while (shell_tokenizer_next(&state, &token))
+      iterated.push_back(token);
+    shell_command_t *commands = nullptr;
+    size_t count = 0;
+    if (shell_tokenize_commands(empty_body, length, &commands, &count) !=
+        SHELL_TOKENIZE_OK)
+      return false;
+    bool valid = count == 0 &&
+                 tokenizer_matches_case_projection(empty_body, length, fast,
+                                                   iterated, commands, count);
+    shell_commands_free(commands, count);
+    auto op = std::find_if(iterated.begin(), iterated.end(),
+                           [](const shell_token_t &item) {
+                             return item.type == SHELL_TOKEN_REDIRECT_OUT;
+                           });
+    if (!valid || op == iterated.end() || op + 1 == iterated.end())
+      return false;
+    shell_command_t fabricated = {};
+    fabricated.tokens = &*op;
+    fabricated.token_count = 2;
+    fabricated.start_pos = op->position;
+    fabricated.end_pos = (op + 1)->position + (op + 1)->length;
+    if (tokenizer_matches_case_projection(empty_body, length, fast, iterated,
+                                          &fabricated, 1))
+      return false;
+  }
   const char source[] = "case x in esac; (a) <<<\"$x\"";
   const size_t length = sizeof(source) - 1;
   shell_limits_t limits = SHELL_LIMITS_DEFAULT;

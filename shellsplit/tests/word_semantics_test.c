@@ -4366,6 +4366,65 @@ static void semantics_test_shared_lexical_views(void) {
   }
 }
 
+/* Received case syntax keeps its raw punctuation, unlike a complete case's
+ * normalized arm separators. That diagnostic choice must not turn punctuation
+ * into argv, a redirect operand, or an ordinary transformed token. */
+static void semantics_test_received_case_word_boundaries(void) {
+  static const char *const terminators[] = {";;", ";&", ";;&", ";\\\n;"};
+  static const struct {
+    const char *body;
+    const char *last_word;
+    size_t argv_count;
+    shell_lex_word_role_t last_role;
+  } bodies[] = {
+      {"a", "a", 5, SHELL_LEX_ROLE_ARGUMENT},
+      {"a ", "a", 5, SHELL_LEX_ROLE_ARGUMENT},
+      {"a \\\n", "a", 5, SHELL_LEX_ROLE_ARGUMENT},
+      {">out", "out", 4, SHELL_LEX_ROLE_REDIRECT_OPERAND},
+      {"echo ';;'", "';;'", 6, SHELL_LEX_ROLE_ARGUMENT},
+  };
+  for (size_t t = 0; t < sizeof(terminators) / sizeof(*terminators); ++t) {
+    for (size_t b = 0; b < sizeof(bodies) / sizeof(*bodies); ++b) {
+      char source[128];
+      int n = snprintf(source, sizeof(source), "case x in x) %s%s# unfinished",
+                       bodies[b].body, terminators[t]);
+      CHECK(n > 0 && (size_t)n < sizeof(source));
+      shell_command_t *commands = NULL;
+      size_t count = 0;
+      CHECK(shell_tokenize_commands(source, (size_t)n, &commands, &count) ==
+                SHELL_TOKENIZE_OK &&
+            count == 1);
+      shell_lex_word_iterator_t words;
+      shell_lex_word_iterator_init(&words, commands);
+      shell_lex_word_view_t word = {0}, previous = {0};
+      while (shell_lex_word_next(&words, &word)) {
+        if (word.after == commands[0].token_count)
+          break;
+        previous = word;
+      }
+      CHECK(word.role == SHELL_LEX_ROLE_SYNTAX &&
+            shell_token_type_is_case_terminator(word.span.type) &&
+            word.span.length == strlen(terminators[t]) &&
+            word.after == word.first + 1);
+      CHECK(previous.role == bodies[b].last_role &&
+            previous.span.length == strlen(bodies[b].last_word) &&
+            !memcmp(previous.span.start, bodies[b].last_word,
+                    previous.span.length));
+      CHECK(shell_processed_command_word_count(commands) ==
+            bodies[b].argv_count);
+      CHECK(shell_processed_command_has_dangerous_features(commands, false));
+      shell_transformed_command_t *transformed = NULL;
+      CHECK(shell_transform_command(commands, NULL, &transformed) ==
+            SHELL_TRANSFORM_OK);
+      CHECK(transformed->tokens[transformed->token_count - 1]
+                .is_shell_construct &&
+            transformed->has_shell_syntax);
+      shell_transformed_command_free(transformed);
+      shell_commands_free(commands, count);
+    }
+  }
+}
+
 /* Recovery keeps unmatched reserved words visible to diagnostic consumers. */
 static void semantics_test_malformed_reserved_word_projection(void) {
   static const struct {
@@ -6767,6 +6826,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_raw_token_nested_document();
   semantics_test_standalone_nested_document();
   semantics_test_shared_lexical_views();
+  semantics_test_received_case_word_boundaries();
   semantics_test_malformed_reserved_word_projection();
   semantics_test_lexical_projection_regressions();
   semantics_test_implicit_if_boundaries();

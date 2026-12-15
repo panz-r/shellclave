@@ -39,12 +39,12 @@ static SHELL_NONNULL(1) inline bool shell_lex_word_suppresses_pathname(
 _Static_assert(SHELL_TOKEN_TYPE_COUNT <= 64, "fragment kinds fit a bitset");
 
 /* A diagnostic token is a complete readable span in the command's immutable
- * source. Adjacent nonsyntax fragments are one word, including a continuation
+ * source. Adjacent word fragments are one word, including a continuation
  * gap. No allocation, source copying, or syntax validation occurs here. */
 static SHELL_NONNULL(1, 2) inline bool shell_lex_fragments_share_word(
     const shell_token_t *left, const shell_token_t *right) {
-  return !shell_token_type_is_syntax(left->type) &&
-         !shell_token_type_is_syntax(right->type) &&
+  return shell_token_type_is_word(left->type) &&
+         shell_token_type_is_word(right->type) &&
          shell_tokenizer_token_continues_word(right,
                                               left->position + left->length);
 }

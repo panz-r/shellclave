@@ -445,7 +445,7 @@ legacy_output_operand(const shell_command_t *command, size_t index,
                       size_t *length) {
   size_t operand_index = index + 1;
   if (operand_index == command->token_count ||
-      shell_token_type_is_syntax(command->tokens[operand_index].type))
+      !shell_token_type_is_word(command->tokens[operand_index].type))
     return NULL;
   shell_lex_word_view_t view = shell_lex_word_at(command, operand_index);
   *length = view.span.length;
@@ -665,7 +665,7 @@ size_t shell_processed_command_word_count(const shell_command_t *command) {
 static SHELL_NONNULL(1) bool shell_processed_command_is_structure_only(
     const shell_command_t *command, bool ignore_words) {
   for (size_t i = 0; i < command->token_count; i++) {
-    if (ignore_words && !shell_token_type_is_syntax(command->tokens[i].type))
+    if (ignore_words && shell_token_type_is_word(command->tokens[i].type))
       continue;
     switch (command->tokens[i].type) {
     case SHELL_TOKEN_PIPE_TIME:

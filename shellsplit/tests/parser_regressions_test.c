@@ -17096,6 +17096,13 @@ static bool shared_token_traits(void) {
         (shell_token_type_is_expression_command(type) ? EXPRESSION : 0) |
         (shell_token_type_is_case_terminator(type) ? CASE : 0);
     CHECK(observed == expected[i]);
+    CHECK(shell_token_type_is_syntax(type) ==
+          ((expected[i] & (REDIRECT | SEPARATOR | EXPRESSION | CASE)) != 0 ||
+           type == SHELL_TOKEN_PIPE_NEGATE || type == SHELL_TOKEN_PIPE_TIME ||
+           type == SHELL_TOKEN_PIPE_TIME_OPTION ||
+           type == SHELL_TOKEN_GROUP_START || type == SHELL_TOKEN_GROUP_END ||
+           type == SHELL_TOKEN_SUBSHELL_START ||
+           type == SHELL_TOKEN_SUBSHELL_END));
   }
   return true;
 }
