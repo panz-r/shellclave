@@ -261,21 +261,20 @@ static bool context_is_exclusive_locked(const st_policy_ctx_t *ctx) {
  */
 static st_error_t context_reset_with_refcount(st_policy_ctx_t *ctx,
                                               unsigned expected_refcount) {
-  st_policy_ctx_t replacement;
-  if (!context_storage_init(&replacement, DEFAULT_ARENA_SIZE))
-    return ST_ERR_MEMORY;
-
   pthread_mutex_lock(&ctx->lock);
   if (ctx->policy_count != 0 ||
       atomic_load(&ctx->refcount) != expected_refcount) {
     pthread_mutex_unlock(&ctx->lock);
-    context_storage_free(&replacement);
     return ST_ERR_INVALID;
+  }
+  st_policy_ctx_t replacement;
+  if (!context_storage_init(&replacement, ctx->chunk_size)) {
+    pthread_mutex_unlock(&ctx->lock);
+    return ST_ERR_MEMORY;
   }
   context_storage_free(ctx);
   ctx->str_pool = replacement.str_pool;
   ctx->str_chunks = replacement.str_chunks;
-  ctx->chunk_size = replacement.chunk_size;
   pthread_mutex_unlock(&ctx->lock);
   return ST_OK;
 }
