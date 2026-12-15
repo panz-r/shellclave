@@ -1727,6 +1727,78 @@ static void test_public_calls_leave_the_stack(void) {
   }
 }
 
+/* A scan stopped by its work budget is not a completed redirect or a
+ * definite classification of an empty process fragment. */
+static void test_interrupted_redirect_and_process_probes(void) {
+  static const char *const redirects[] = {
+      ">a x",         ">a \\\nx",      ">a >b x",     ">a \\\n",
+      ">a >\\\nb",    "  >a |\\\n& x", ">a |\\\n| x", ">a |   x",
+      ">$(echo x) x", ">a$(echo x) x", "&\\\n>x",     "echo a \\\nx",
+  };
+  for (size_t j = 0; j < sizeof(redirects) / sizeof(redirects[0]); ++j) {
+    const char *s = redirects[j];
+    size_t n = strlen(s);
+    for (size_t budget = 0; budget < 500; ++budget) {
+      shell_source_operation_begin(s, n);
+      shell_source_work_limit(budget);
+      bool list = shell_source_redirect_list_before_group(s, 0, n);
+      if (shell_source_resource_error() != SHELL_OK)
+        atomic("interrupted redirect list", !list);
+      shell_source_operation_end();
+      shell_source_operation_begin(s, n);
+      shell_source_work_limit(budget);
+      shell_source_compound_tail_t tail =
+          shell_source_parse_compound_tail(s, n, 0);
+      if (shell_source_resource_error() != SHELL_OK)
+        atomic("interrupted compound tail",
+               !tail.redirect_end && !tail.next_stage && !tail.has_pipeline &&
+                   tail.pipe_mode == SHELL_PIPE_MODE_NONE);
+      shell_source_operation_end();
+      shell_source_operation_begin(s, n);
+      shell_source_work_limit(budget);
+      size_t after = shell_source_skip_redirect(s, 0, n);
+      atomic("redirect extent contained", after <= n);
+      if (shell_source_resource_error() != SHELL_OK)
+        atomic("interrupted redirect extent", !after);
+      shell_source_operation_end();
+    }
+  }
+  static const char combined[] = "&\\\n>x";
+  for (size_t budget = 0; budget < 20; ++budget) {
+    shell_source_operation_begin(combined, sizeof(combined) - 1);
+    shell_source_work_limit(budget);
+    size_t after;
+    bool duplicate;
+    shell_token_type_t type = shell_source_redirect_operator(
+        combined, sizeof(combined) - 1, 0, &after, &duplicate);
+    atomic("combined output extent contained", after < sizeof(combined));
+    if (shell_source_resource_error() != SHELL_OK)
+      atomic("combined output replay refusal",
+             type == SHELL_TOKEN_END && !after);
+    shell_source_operation_end();
+  }
+  static const char *const processes[] = {
+      "<(   )", "<\\\n(   )", "x<( # comment\n )", "x<(   )z", "<(\\\n)",
+  };
+  for (size_t j = 0; j < sizeof(processes) / sizeof(processes[0]); ++j) {
+    const char *s = processes[j];
+    for (size_t budget = 0; budget < 100; ++budget) {
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      atomic("empty process substitution does not execute",
+             !shell_source_word_has_executable_substitution(s, strlen(s)));
+      shell_source_operation_end();
+    }
+  }
+  static const char normal[] = ">a |& x";
+  shell_source_operation_begin(normal, sizeof(normal) - 1);
+  shell_source_compound_tail_t tail =
+      shell_source_parse_compound_tail(normal, sizeof(normal) - 1, 0);
+  atomic("ordinary redirect and pipeline retained",
+         tail.redirect_end == 2 && tail.has_pipeline && tail.next_stage == 6);
+  shell_source_operation_end();
+}
+
 int main(void) {
   build_arithmetic_nesting();
   build_conditional_nesting();
@@ -1757,6 +1829,7 @@ int main(void) {
   test_heredoc_dash_token_bounds();
   test_unrepresentable_storage_requests();
   test_scratch_array_overflow();
+  test_interrupted_redirect_and_process_probes();
   test_storage_work_refusal();
   test_anomaly_stage_vector_growth();
   test_group_io_allocation_budget();
