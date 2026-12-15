@@ -550,8 +550,11 @@ typedef struct {
    * may occur alongside literal members, unprotected named character classes
    * and equivalence classes, in optionally negated sets. Collating symbols and
    * equivalence classes admit unprotected single ASCII alphanumeric
-   * characters and the fixed Bash portable character names and aliases
-   * mapping to non-NUL ASCII (e.g. space, tab, hyphen-minus, DEL).
+   * characters or punctuation from !#$%*+,-./:=?@^_{}~, and the fixed
+   * Bash portable character names and aliases mapping to non-NUL ASCII
+   * (e.g. space, tab, hyphen-minus, DEL). Direct bracket bytes, quotes,
+   * escapes, blanks and shell delimiters remain excluded from single-byte
+   * nested symbol spellings; use the corresponding supported portable name.
    * A supported collating symbol is a literal character member or a range
    * endpoint. Endpoint order and membership depend on effective executor
    * collation; Bash ignores a range reversed in that order. Equivalence

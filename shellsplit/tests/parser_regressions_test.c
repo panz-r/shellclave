@@ -12847,26 +12847,34 @@ static bool round7_conditional_bracket_pattern(void) {
   CHECK(round7_unmodeled_rhs("[[ x == [a[:unknown:]] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
-  const char *const class_members[] = {"[[ a == [[:alpha:]] ]]",
-                                       "[[ a != [![:alpha:][:digit:]] ]]",
-                                       "[[ a == [a-z[:alpha:]] ]]",
-                                       "[[ a == [[:alpha:]0-9_] ]]",
-                                       "[[ a == [[:al''pha:]] ]]",
-                                       "[[ a == [[:alpha:\\\n]] ]]",
-                                       "[[ a == [a['':alpha:]] ]]",
-                                       "[[ a == [[=a=]] ]]",
-                                       "[[ a != [![=A=]] ]]",
-                                       "[[ a == [a-z[:alpha:][=1=]_] ]]",
-                                       "[[ a == [[=a''=]] ]]",
-                                       "[[ a == [[=a\\\n=]] ]]",
-                                       "[[ a == [[.a.]] ]]",
-                                       "[[ a != [![.A.]] ]]",
-                                       "[[ ' ' == [[.space.]] ]]",
-                                       "[[ a != [![.tab.]] ]]",
-                                       "[[ '-' == [[.hyphen-minus.]] ]]",
-                                       "[[ a == [[.a.][.b.]_] ]]",
-                                       "[[ a == [[.a''.]] ]]",
-                                       "[[ a == [[.a\\\n.]] ]]"};
+  const char *const class_members[] = {
+      "[[ a == [[:alpha:]] ]]",
+      "[[ a != [![:alpha:][:digit:]] ]]",
+      "[[ a == [a-z[:alpha:]] ]]",
+      "[[ a == [[:alpha:]0-9_] ]]",
+      "[[ a == [[:al''pha:]] ]]",
+      "[[ a == [[:alpha:\\\n]] ]]",
+      "[[ a == [a['':alpha:]] ]]",
+      "[[ a == [[=a=]] ]]",
+      "[[ a != [![=A=]] ]]",
+      "[[ a == [a-z[:alpha:][=1=]_] ]]",
+      "[[ a == [[=a''=]] ]]",
+      "[[ a == [[=a\\\n=]] ]]",
+      "[[ a == [[.a.]] ]]",
+      "[[ a != [![.A.]] ]]",
+      "[[ '*' == [[.*.]] ]]",
+      "[[ '?' == [[.?.]] ]]",
+      "[[ '$#' == [[.$.]][[.#.]] ]]",
+      "[[ '$]' == [[.$.]][[.right-square-bracket.]] ]]",
+      "[[ x == [[=.=]] ]]",
+      "[[ x != [![=!=]] ]]",
+      "[[ x == [[./.]-[.:.]] ]]",
+      "[[ ' ' == [[.space.]] ]]",
+      "[[ a != [![.tab.]] ]]",
+      "[[ '-' == [[.hyphen-minus.]] ]]",
+      "[[ a == [[.a.][.b.]_] ]]",
+      "[[ a == [[.a''.]] ]]",
+      "[[ a == [[.a\\\n.]] ]]"};
   for (size_t i = 0; i < sizeof(class_members) / sizeof(*class_members); ++i) {
     source = class_members[i];
     CHECK(check_case_lexical_features(
@@ -12876,6 +12884,24 @@ static bool round7_conditional_bracket_pattern(void) {
         1, 0));
     CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
           SHELL_SOURCE_COMPLETE);
+  }
+  /* Direct punctuation symbols must remain glob data, not separate shell
+   * syntax, including the dollar, hash and brace spellings. */
+  static const char direct_symbols[] = "!#$%*+,-./:=?@^_{}~";
+  for (size_t i = 0; i < sizeof(direct_symbols) - 1; ++i) {
+    for (unsigned equiv = 0; equiv < 2; ++equiv) {
+      char sample[64];
+      char marker = equiv ? '=' : '.';
+      snprintf(sample, sizeof(sample), "[[ '%c' == [[%c%c%c]] ]]",
+               direct_symbols[i], marker, direct_symbols[i], marker);
+      CHECK(check_case_lexical_features(
+          sample, SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+          SHELL_FEAT_EXTGLOB | SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL |
+              SHELL_FEAT_PROCESS_SUB | SHELL_FEAT_PIPELINE,
+          1, 0));
+      CHECK(shell_parse_draft(sample, strlen(sample), NULL, &draft) ==
+            SHELL_SOURCE_COMPLETE);
+    }
   }
   CHECK(check_case_lexical_features("echo $([[ a == [[:alpha:]] ]])",
                                     SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS |
@@ -12889,6 +12915,10 @@ static bool round7_conditional_bracket_pattern(void) {
                                     SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS |
                                         SHELL_FEAT_SUBSHELL,
                                     SHELL_FEAT_EXTGLOB, 1, 0));
+  CHECK(check_case_lexical_features(
+      "echo $([[ '$' == [[.$.]] ]])",
+      SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS | SHELL_FEAT_SUBSHELL,
+      SHELL_FEAT_EXTGLOB | SHELL_FEAT_VARS, 1, 0));
   source = "[[ a == [[.a.]] ";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
         SHELL_SOURCE_INCOMPLETE);

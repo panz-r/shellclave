@@ -2002,7 +2002,7 @@ class ConditionalCommands(unittest.TestCase):
                             self.assertFalse(result.stderr)
                             if expected:
                                 self.assertEqual(result.returncode == 0, expected == 2)
-        for right in ('[[=ab=]]', '[[==]]', '[[=.=]]', '[[=é=]]',
+        for right in ('[[=ab=]]', '[[==]]', "[[='.'=]]", '[[=é=]]',
                       "[[='a'=]]", r'[[=a\=]]', '[[=a=]', '[[=a=]x',
                       '[[=a=]-z]', '[a-[=b=]]', '[[:alpha:][=ab=]]',
                       '[[.ab.]]', '"$prefix"[[=a=]]', 'a' * 59 + '[[=a=]]'):
@@ -2013,6 +2013,56 @@ class ConditionalCommands(unittest.TestCase):
         self.assertEqual(self.probe_result('[[ a == [[=a=]] ', '--status'), 1)
         self.assertEqual(self.probe_result('[[ a == [[=a=]] && x y ]]', '--status'), 2)
         self.assertEqual(self.probe_result(r"[[ $'\xff' == [[=a=]] ]]"), 0)
+
+    def test_direct_ascii_punctuation_symbols(self):
+        available = subprocess.run(['locale', '-a'], capture_output=True,
+                                   text=True, check=True, timeout=10).stdout.splitlines()
+        utf8 = [name for name in available
+                if 'utf8' in name.lower().replace('-', '')]
+        self.assertTrue(utf8, 'install a UTF-8 locale for Bash conformance')
+        selected = next((name for name in utf8
+                         if not name.lower().startswith('c.')), utf8[0])
+        # A projected metacharacter is data, never a new pattern operator.
+        # Exercise framing, multiple members, ranges, quotes, and the long
+        # matcher path without changing the existing upper-bound semantics.
+        cases = (
+            ('*', '[[.*.][.?.]]', 2), ('*?', '[[.*.][.?.]]', 1),
+            ('$#', '[[.$.]][[.#.]]', 2), ('x#', '[[.$.]][[.#.]]', 1),
+            ('$]', '[[.$.]][[.right-square-bracket.]]', 2),
+            (']$', '[[.$.]][[.right-square-bracket.]]', 1),
+            ('=', '[[.=.]]', 2), ('.', '[[...]]', 2),
+            ('?', '[[.\\\n?.]]', 2), ('*', "[[.*''.]]", 2),
+            ('é?', '?[[.?.]]', 0), ('é?', '*[[.?.]]', 2),
+            ('é', '[![.*.]]', 0), ('/', '[[./.]-[.:.]]', 0),
+            ('xx', '[[./.]-[.:.]]', 1), ('-', "[[./.]'-'[.:.]]", 2),
+            ('?', '[[.a.]-[.?.]]', 0), ('xx', '[[.a.]-[.?.]]', 1),
+            ('x', '[[=!=][.?.]]', 0), ('xx', '[[=!=][.?.]]', 1),
+            ('b', '[' + '[.*.]' * 12 + "'b'cd]", 2),
+        ) + tuple(('a' * (n - 1) + last, '*[[.*.]]', 2 if last == '*' else 1)
+                  for n in (255, 256, 401) for last in ('*', 'x'))
+        for left, right, bound in cases:
+            for operator, negate in (('==', ''), ('!=', ''), ('==', '! ')):
+                source = f"[[ {negate}'{left}' {operator} {right} ]]"
+                with self.subTest(source=source):
+                    self.assertEqual(self.probe_result(source, '--status'), 0)
+                    truth = 3 - bound if bound and (operator == '!=') != bool(negate) else bound
+                    self.assertEqual(self.probe_result(source), truth)
+                    for locale in ('C', selected):
+                        result = self.bash_result(source, locale=locale)
+                        self.assertIn(result.returncode, (0, 1))
+                        self.assertFalse(result.stderr)
+                        if truth:
+                            self.assertEqual(result.returncode == 0, truth == 2)
+        for right in ("[[.'?'.]]", r'[[.\*.]]', "[[='.'=]]", '[[.??.]]',
+                      '[[.é.]]', '[[=.=]-z]', '[a-[=.=]]', '[[./.]-[.:.]-z]',
+                      '[[.[.]]', '[[.].]]', '[[.a.][.[.]]', '[[=[=]]', '[[=]=]]',
+                      '"$prefix"[[.*.]]', '[' + '[.*.]' * 12 + 'bcde]'):
+            source = f'[[ x == {right} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(source, '--status'), 4)
+        self.assertEqual(self.probe_result('[[ x == [[.*.]] ', '--status'), 1)
+        self.assertEqual(self.probe_result('[[ x == [[=.=]] && x y ]]', '--status'), 2)
 
     def test_ascii_collating_symbols(self):
         available = subprocess.run(['locale', '-a'], capture_output=True,
@@ -2420,7 +2470,10 @@ class ConditionalCommands(unittest.TestCase):
                 ('[[ b == [![=a=]] ]]', 0, 0),
                 ('[[ 9 == [![=a=]][!x]* ]]', 1, 1),
                 ('[[ 9 != [![=a=]][!x]* ]]', 2, 0),
-                ('[[ 9b == [![=a=]][!x]* ]]', 0, 0)):
+                ('[[ 9b == [![=a=]][!x]* ]]', 0, 0),
+                ('[[ 9 == [![=.=]][!x]* ]]', 1, 1),
+                ('[[ 9 != [![=.=]][!x]* ]]', 2, 0),
+                ('[[ 9b == [![=.=]][!x]* ]]', 0, 0)):
             with self.subTest(source=source):
                 self.assertEqual(self.probe_result(source, '--status'), 0)
                 self.assertEqual(self.probe_result(source), abstract_truth)

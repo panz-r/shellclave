@@ -206,8 +206,12 @@ static SHELL_NONNULL(1) size_t
 }
 
 /* start is an active inner "[=" or "[." opener. Restrict both symbols to
- * a single unprotected ASCII alphanumeric byte with matching active closing
- * delimiters. Bash 5.3's collating-symbol lookup maps these to the same
+ * a single unprotected printable ASCII byte from the shell-word-safe
+ * alphabet below with matching active closing delimiters. Keep direct
+ * bracket bytes outside this subset: nested-bracket skipping after a match
+ * has additional structural behavior. Quote, escape, blank and shell-operator
+ * bytes are also excluded; the portable named spellings remain available.
+ * Bash 5.3's collating-symbol lookup maps these to the same
  * character; as standalone members (not range endpoints) they compare by
  * character equality with nocasematch disabled. Equivalence membership,
  * in contrast, belongs to the executor. The reference Bash 5.3 closes
@@ -216,7 +220,9 @@ static SHELL_NONNULL(1) size_t
 static SHELL_NONNULL(1) size_t
     conditional_single_symbol_end(const conditional_set_pattern_t *p,
                                   size_t start, unsigned char marker) {
-  if (p->length - start < 5 || !shell_ascii_alnum(p->bytes[start + 2]) ||
+  if (p->length - start < 5 ||
+      !(shell_ascii_alnum(p->bytes[start + 2]) ||
+        strchr("!#$%*+,-./:=?@^_{}~", p->bytes[start + 2])) ||
       p->quoted[start + 2] || p->quoted[start + 3] || p->quoted[start + 4] ||
       p->bytes[start + 3] != marker || p->bytes[start + 4] != ']')
     return 0;
@@ -375,33 +381,30 @@ static SHELL_NONNULL(1, 4) size_t
  * bracket is a member when protected or first in the member list (after any
  * negation); every later unprotected closing bracket terminates the set. An
  * opening bracket inside the member list is literal unless followed by an
- * active
- * ':', '.' or '=' (with both bytes unprotected), which can start a nested
- * POSIX character class, collating symbol or equivalence class. Accept
- * complete named classes and ASCII alphanumeric or supported named ASCII
- * equivalence classes and collating symbols alongside ordinary members and
- * ranges. A collating symbol may also be a range endpoint; its projected
- * byte does not determine locale membership. Other spellings and incomplete
- * nested openers remain unsupported. Those punctuation bytes
- * are otherwise literal members.
- * Shell word delimiters and syntax characters must be protected by the
- * existing word grammar; control members (including DEL) must be protected.
- * Source-byte admission is unchanged.
- * Do not interpret a decoded backslash as a second escape operator.
- * Literal non-ASCII members must be complete strict UTF-8 scalar encodings,
- * with uniform quote provenance within each encoding. C/POSIX may interpret
- * their bytes as distinct members, while UTF-8 interprets each scalar as a
- * member. In a range, the adjacent endpoint bytes can likewise differ from
- * the scalar endpoints used in a UTF-8 locale. Overapproximate the entire
- * set with one unconstrained character. Outer UTF-8 literals instead retain
- * their decoded bytes as exact literal atoms; the shared matcher groups
- * complete scalars in UTF-8 mode. Non-ASCII nested symbols remain unsupported.
- * The entire decoded RHS is bounded by the existing scalar-pattern limit.
- * An active '[' after the last active closing bracket, or whose first
- * member (after optional negation) is the last active closing bracket,
- * cannot open a complete set. Admit it literally and continue scanning the
- * tail for ordinary literals, stars and questions. A protected ']' cannot
- * terminate this tail. Keep active hyphens and nested special openers in
+ * active ':', '.' or '=' (with both bytes unprotected), which can start a
+ * nested POSIX character class, collating symbol or equivalence class. Accept
+ * complete named classes and single shell-word-safe ASCII or supported
+ * named ASCII equivalence classes and collating symbols alongside ordinary
+ * members and ranges. A collating symbol may also be a range endpoint; its
+ * projected byte does not determine locale membership. Other spellings and
+ * incomplete nested openers remain unsupported. Those punctuation bytes are
+ * otherwise literal members. Shell word delimiters and syntax characters must
+ * be protected by the existing word grammar; control members (including DEL)
+ * must be protected. Source-byte admission is unchanged. Do not interpret a
+ * decoded backslash as a second escape operator. Literal non-ASCII members must
+ * be complete strict UTF-8 scalar encodings, with uniform quote provenance
+ * within each encoding. C/POSIX may interpret their bytes as distinct members,
+ * while UTF-8 interprets each scalar as a member. In a range, the adjacent
+ * endpoint bytes can likewise differ from the scalar endpoints used in a UTF-8
+ * locale. Overapproximate the entire set with one unconstrained character.
+ * Outer UTF-8 literals instead retain their decoded bytes as exact literal
+ * atoms; the shared matcher groups complete scalars in UTF-8 mode. Non-ASCII
+ * nested symbols remain unsupported. The entire decoded RHS is bounded by the
+ * existing scalar-pattern limit. An active '[' after the last active closing
+ * bracket, or whose first member (after optional negation) is the last active
+ * closing bracket, cannot open a complete set. Admit it literally and continue
+ * scanning the tail for ordinary literals, stars and questions. A protected ']'
+ * cannot terminate this tail. Keep active hyphens and nested special openers in
  * the unmatched tail outside this subset: their malformed range/subbracket
  * paths are distinct from the simple missing-terminator fallback. Do not
  * recover from a failed complete set compilation. The preexisting no-set path

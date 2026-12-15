@@ -3714,6 +3714,25 @@ static void conditional_check_bracket_patterns(void) {
     shell_conditional_truth_t truth;
     bool reached;
   } cases[] = {
+      {"[[ '*' == [[.*.]] ]] && cat <reached", SHELL_CONDITIONAL_TRUE, true},
+      {"[[ '*' == [[.*.]] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
+      {"[[ x == [[.*.]] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
+      {"[[ x == [[.*.]] ]] || cat <reached", SHELL_CONDITIONAL_FALSE, true},
+      {"[[ x == [[=.=]] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ x == [[=.=]] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ xx == [[=.=]] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
+      {"[[ x == [[.*.]] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_FALSE,
+       false},
+      {"[[ '*' == [[.*.]] || -n $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE,
+       false},
+      {"[[ 'é?' == ?[[.?.]] && -n $(cat <reached) ]]",
+       SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ x == [[=.=]] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ xx == [[=.=]] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_FALSE,
+       false},
+      {"[[ 9 == [![=.=]][!x]* ]] && cat <reached", SHELL_CONDITIONAL_FALSE,
+       false},
       {"[[ 'a[]' == [ab][] ]] && cat <reached", SHELL_CONDITIONAL_TRUE, true},
       {"[[ 'a[!]' == [ab][!] ]] || cat <reached", SHELL_CONDITIONAL_TRUE,
        false},
@@ -4075,6 +4094,15 @@ static void conditional_check_bracket_patterns(void) {
       CHECK(graph->edges[e].type != SHELL_EDGE_FILE_TEST);
   }
   conditional_parse(
+      "if [[ '*' == [[.*.]] ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && !reads_file("right"));
+  conditional_parse(
+      "if [[ x == [[.*.]] ]]; then cat <left; else cat <right; fi");
+  CHECK(!reads_file("left") && reads_file("right"));
+  conditional_parse(
+      "if [[ x == [[=.=]] ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && reads_file("right"));
+  conditional_parse(
       "if [[ 'a[]' == [ab][] ]]; then cat <left; else cat <right; fi");
   CHECK(reads_file("left") && !reads_file("right"));
   conditional_parse(
@@ -4347,6 +4375,14 @@ static void conditional_check_bracket_patterns(void) {
     const char *value, *pattern;
     shell_conditional_truth_t truth;
   } members[] = {
+      {"1:*,", "[[.*.]]", SHELL_CONDITIONAL_TRUE},
+      {"1:x,", "[[.*.]]", SHELL_CONDITIONAL_FALSE},
+      {"1:],", "[[.$.][.right-square-bracket.]]", SHELL_CONDITIONAL_TRUE},
+      {"1:$,", "[[.$.]]", SHELL_CONDITIONAL_TRUE},
+      {"2:é,", "[![.*.]]", SHELL_CONDITIONAL_UNKNOWN},
+      {"1:.,", "[[=.=]]", SHELL_CONDITIONAL_UNKNOWN},
+      {"2:aa,", "[[=.=]]", SHELL_CONDITIONAL_FALSE},
+      {NULL, "[[.*.]]", SHELL_CONDITIONAL_UNKNOWN},
       {"1:b,", "[[.a.]-[.z.]]", SHELL_CONDITIONAL_UNKNOWN},
       {"2:bb,", "[[.a.]-[.z.]]", SHELL_CONDITIONAL_FALSE},
       {"0:,", "[![.tab.]-[.newline.]]", SHELL_CONDITIONAL_FALSE},
@@ -4701,25 +4737,29 @@ static void conditional_check_bracket_patterns(void) {
 
   /* Literal shell syntax and a slash pattern must not create dependencies
    * on substitutions, variables or pathnames. */
-  const char *const literal_only[] = {"[[ 'a[]' == [ab][] ]]",
-                                      "[[ '/a[!]' == /[ab][!] ]]",
-                                      "[[ 'a[^]$|' == [ab][^]'$|' ]]",
-                                      "[[ 'a[' == [ab][ ]]",
-                                      "[[ '/a[x' == /[ab][* ]]",
-                                      "[[ 'a[$|]' == [ab]['$|]' ]]",
-                                      "[[ éa == é[ab] ]]",
-                                      "[[ a日本 == [ab]日本 ]]",
-                                      "[[ 'é$' == é['$|'] ]]",
-                                      "[[ '/é/a' == /é/[ab] ]]",
-                                      "[[ '$' == [[.dollar-sign.]] ]]",
-                                      "[[ '|' == [[.vertical-line.]] ]]",
-                                      "[[ '(' == [[.left-parenthesis.]] ]]",
-                                      "[[ '/' == [[.slash.]] ]]",
-                                      "[[ a == [[.a.]] ]]",
-                                      "[[ ab == [[.a.]][[.b.]] ]]",
-                                      "[[ '$' == ['$(value)'] ]]",
-                                      "[[ '<' == ['<(value)'] ]]",
-                                      "[[ '/tmp/a' == *[/]* ]]"};
+  const char *const literal_only[] = {
+      "[[ '$#' == [[.$.]][[.#.]] ]]",
+      "[[ '$]' == [[.$.]][[.right-square-bracket.]] ]]",
+      "[[ '/a' == [[./.]][ab] ]]",
+      "[[ 'a[]' == [ab][] ]]",
+      "[[ '/a[!]' == /[ab][!] ]]",
+      "[[ 'a[^]$|' == [ab][^]'$|' ]]",
+      "[[ 'a[' == [ab][ ]]",
+      "[[ '/a[x' == /[ab][* ]]",
+      "[[ 'a[$|]' == [ab]['$|]' ]]",
+      "[[ éa == é[ab] ]]",
+      "[[ a日本 == [ab]日本 ]]",
+      "[[ 'é$' == é['$|'] ]]",
+      "[[ '/é/a' == /é/[ab] ]]",
+      "[[ '$' == [[.dollar-sign.]] ]]",
+      "[[ '|' == [[.vertical-line.]] ]]",
+      "[[ '(' == [[.left-parenthesis.]] ]]",
+      "[[ '/' == [[.slash.]] ]]",
+      "[[ a == [[.a.]] ]]",
+      "[[ ab == [[.a.]][[.b.]] ]]",
+      "[[ '$' == ['$(value)'] ]]",
+      "[[ '<' == ['<(value)'] ]]",
+      "[[ '/tmp/a' == *[/]* ]]"};
   for (size_t i = 0; i < sizeof(literal_only) / sizeof(*literal_only); ++i) {
     conditional_parse(literal_only[i]);
     const shell_dep_cmd_t *cmd =
@@ -4738,7 +4778,10 @@ static void conditional_check_bracket_patterns(void) {
 
   /* The graph validator uses the same proof model, including unknown static
    * results that do not imply an expansion obligation. */
-  const char *const uncertain[] = {"[[ 'a[]é' == [ab][]? ]]",
+  const char *const uncertain[] = {"[[ '.' == [[=.=]] ]]",
+                                   "[[ 'é?' == ?[[.?.]] ]]",
+                                   "[[ '/' == [[./.]-[.:.]] ]]",
+                                   "[[ 'a[]é' == [ab][]? ]]",
                                    "[[ 'a[^]é' == [ab][^]?? ]]",
                                    "[[ 'a[é' == [ab][? ]]",
                                    "[[ 'x[' == [[:alpha:]][ ]]",
@@ -4806,6 +4849,13 @@ static void conditional_check_bracket_patterns(void) {
     cmd->conditional_truth = SHELL_CONDITIONAL_UNKNOWN;
     CHECK(shell_dep_graph_validate(graph).valid);
   }
+  conditional_parse("[[ '*' == [[.*.]] ]]");
+  graph->nodes[conditional_condition_node()].cmd.conditional_truth =
+      SHELL_CONDITIONAL_FALSE;
+  CHECK(!shell_dep_graph_validate(graph).valid);
+  graph->nodes[conditional_condition_node()].cmd.conditional_truth =
+      SHELL_CONDITIONAL_TRUE;
+  CHECK(shell_dep_graph_validate(graph).valid);
   conditional_parse("[[ ' ' == [[.space.]] ]]");
   graph->nodes[conditional_condition_node()].cmd.conditional_truth =
       SHELL_CONDITIONAL_FALSE;
@@ -5146,22 +5196,24 @@ static void conditional_check_bracket_patterns(void) {
 
   /* The decoded bound counts collating syntax, not the compact member list.
    * Twelve symbols plus three literal members and two delimiters = 65. */
-  strcpy(source, "[[ b == [");
-  offset = strlen(source);
-  for (unsigned i = 0; i < 12; ++i) {
-    memcpy(source + offset, "[.a.]", 5);
-    offset += 5;
+  for (unsigned punct = 0; punct < 2; ++punct) {
+    strcpy(source, "[[ b == [");
+    offset = strlen(source);
+    for (unsigned i = 0; i < 12; ++i) {
+      memcpy(source + offset, punct ? "[.*.]" : "[.a.]", 5);
+      offset += 5;
+    }
+    strcpy(source + offset, "'b'cd] ]]");
+    conditional_parse(source);
+    CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+          SHELL_CONDITIONAL_TRUE);
+    strcpy(source + offset, "'b'cde] ]]");
+    CHECK(shell_parse_draft(source, strlen(source), NULL, conditional_draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+    CHECK(shell_dep_graph_parse(source, strlen(source), "/workspace", &limits,
+                                graph) == SHELL_DEP_EPARSE);
+    CHECK(!graph->node_count && !graph->edge_count);
   }
-  strcpy(source + offset, "'b'cd] ]]");
-  conditional_parse(source);
-  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
-        SHELL_CONDITIONAL_TRUE);
-  strcpy(source + offset, "'b'cde] ]]");
-  CHECK(shell_parse_draft(source, strlen(source), NULL, conditional_draft) ==
-        SHELL_SOURCE_UNSUPPORTED);
-  CHECK(shell_dep_graph_parse(source, strlen(source), "/workspace", &limits,
-                              graph) == SHELL_DEP_EPARSE);
-  CHECK(!graph->node_count && !graph->edge_count);
 
   /* Named symbols count their complete decoded spelling, not one member.
    * Seven nine-byte [.space.] spellings plus two outer brackets = 65. */
@@ -6380,6 +6432,8 @@ static int run_conditional(int argc, char **argv) {
   conditional_check_locale_set("[[=space=]]", sizeof("[[=space=]]") - 1);
   conditional_check_locale_set("[![=tab=][=newline=]]",
                                sizeof("[![=tab=][=newline=]]") - 1);
+  conditional_check_locale_set("[[=.=]]", sizeof("[[=.=]]") - 1);
+  conditional_check_locale_set("[[./.]-[.:.]]", sizeof("[[./.]-[.:.]]") - 1);
   conditional_check_locale_set("[[=a=]]", sizeof("[[=a=]]") - 1);
   conditional_check_locale_set("[a-z[:alpha:][=1=]_]",
                                sizeof("[a-z[:alpha:][=1=]_]") - 1);
