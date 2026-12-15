@@ -8747,18 +8747,17 @@ shell_source_word_expansion_scan_body(const char *input, size_t length,
         expansion.leading_tilde = true;
         tilde_prefix = false;
       }
-      if ((c == '<' || c == '>') && shell_source_process_substitution_open(
-                                        input, length, position, NULL)) {
+      size_t process_open;
+      if ((c == '<' || c == '>') &&
+          shell_source_process_substitution_open(input, length, position,
+                                                 &process_open)) {
         if (context == SHELL_SOURCE_WORD_CASE ||
             context == SHELL_SOURCE_WORD_FOR_LIST)
           return (shell_source_word_expansion_t){.dynamic = true};
         size_t after;
         if (tilde_only) {
-          size_t open;
-          (void)shell_source_process_substitution_open(input, length, position,
-                                                       &open);
-          if (!shell_source_find_balanced_parentheses(input, length, open,
-                                                      &after))
+          if (!shell_source_find_balanced_parentheses(input, length,
+                                                      process_open, &after))
             return expansion;
           position = after;
           tilde_start = false;
