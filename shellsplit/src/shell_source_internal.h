@@ -138,8 +138,6 @@ static SHELL_NONNULL(1) inline bool shell_source_match_pipeline_negator(
   /* A stopped continuation/process-opener probe is not a word boundary. */
   if (shell_source_work_exhausted())
     return false;
-  if (shell_source_work_exhausted())
-    return false;
   if (after)
     *after = position + 1;
   return true;
@@ -2933,9 +2931,6 @@ static inline SHELL_NONNULL(1, 5) shell_source_case_header_status_t
     header->selector_end = length;
     return SHELL_SOURCE_CASE_INCOMPLETE;
   }
-  /* A structural depth refusal may be retried at a shallower level. */
-  if (shell_source_work_exhausted())
-    return SHELL_SOURCE_CASE_INCOMPLETE;
   if (end == position)
     return SHELL_SOURCE_CASE_INVALID;
   header->selector_end = end;
@@ -3187,8 +3182,6 @@ static inline SHELL_NONNULL(1) size_t
         shell_source_skip_escaped_line_endings(input, length, prefix_end);
     if (prefix_end < length && input[prefix_end] == '+')
       prefix_end = shell_source_logical_following(input, length, prefix_end);
-    if (shell_source_work_exhausted())
-      return start;
     if (shell_source_work_exhausted())
       return start;
     if (indexed)
