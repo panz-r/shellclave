@@ -1,6 +1,7 @@
 /* Evaluation: the truth of arithmetic commands, conditional commands and
  * variable-presence tests, as the analysis decides them. The Bash qualification
  * drivers name the section to query. */
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3717,6 +3718,19 @@ static void conditional_check_bracket_patterns(void) {
       {"[[ a == [ab] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
       {"[[ c == [ab] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
       {"[[ c == [ab] ]] || cat <reached", SHELL_CONDITIONAL_FALSE, true},
+      {"[[ '/' == [/] ]] && cat <reached", SHELL_CONDITIONAL_TRUE, true},
+      {"[[ x == [/@%] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
+      {"[[ ' ' == [' '] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
+      {"[[ '\\' == ['\\'] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
+      {"[[ '$' == ['$('] || -n $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE,
+       false},
+      {"[[ ' ' == [!' '] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_FALSE,
+       false},
+      {"[[ é == [!/] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ 'é/' == ?[/] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ 'é/' == ?[/] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ '/tmp/a' == *[/]* ]] && cat <reached", SHELL_CONDITIONAL_TRUE, true},
       {"[[ . == [.:=] ]] && cat <reached", SHELL_CONDITIONAL_TRUE, true},
       {"[[ x == [.:=] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
       {"[[ : == [\\[:a] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
@@ -4027,6 +4041,14 @@ static void conditional_check_bracket_patterns(void) {
       {"2:é,", "[!:=.]", SHELL_CONDITIONAL_UNKNOWN},
       {"2:a],", "[a['.']]", SHELL_CONDITIONAL_TRUE},
       {NULL, "[.:=]", SHELL_CONDITIONAL_UNKNOWN},
+      {"1:/,", "[/@%]", SHELL_CONDITIONAL_TRUE},
+      {"1: ,", "[' ']", SHELL_CONDITIONAL_TRUE},
+      {"1: ,", "[!' ']", SHELL_CONDITIONAL_FALSE},
+      {"1:\\,", "[\\\\]", SHELL_CONDITIONAL_TRUE},
+      {"1:$,", "['$(']", SHELL_CONDITIONAL_TRUE},
+      {"1:|,", "[\\|]", SHELL_CONDITIONAL_TRUE},
+      {"2:é,", "[!/]", SHELL_CONDITIONAL_UNKNOWN},
+      {NULL, "[' ']", SHELL_CONDITIONAL_UNKNOWN},
   };
   for (size_t i = 0; i < sizeof(members) / sizeof(*members); ++i) {
     for (unsigned failure = 0; failure < 2; ++failure) {
@@ -4110,6 +4132,38 @@ static void conditional_check_bracket_patterns(void) {
         SHELL_CONDITIONAL_FALSE);
   CHECK(reads_file("input") && !reads_file("unreachable"));
 
+  conditional_current = "[[ \"$(cat <input)\" == [!' '] ]] && cat <unreachable";
+  resolver = (conditional_comparison_resolver_t){.values = {"1: ,"}};
+  CHECK(shell_dep_graph_parse_resolved(
+            conditional_current, strlen(conditional_current), "/workspace",
+            &limits, graph, resolve_comparison, &resolver,
+            NULL) == SHELL_DEP_OK);
+  CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_FALSE);
+  CHECK(reads_file("input") && !reads_file("unreachable"));
+
+  /* Literal shell syntax and a slash pattern must not create dependencies
+   * on substitutions, variables or pathnames. */
+  const char *const literal_only[] = {"[[ '$' == ['$(value)'] ]]",
+                                      "[[ '<' == ['<(value)'] ]]",
+                                      "[[ '/tmp/a' == *[/]* ]]"};
+  for (size_t i = 0; i < sizeof(literal_only) / sizeof(*literal_only); ++i) {
+    conditional_parse(literal_only[i]);
+    const shell_dep_cmd_t *cmd =
+        &graph->nodes[conditional_condition_node()].cmd;
+    CHECK(cmd->conditional_truth == SHELL_CONDITIONAL_TRUE &&
+          !cmd->conditional_unresolved);
+    for (unsigned e = 0; e < graph->edge_count; ++e) {
+      CHECK(graph->edges[e].type != SHELL_EDGE_ENV);
+      CHECK(graph->edges[e].type != SHELL_EDGE_SUBST);
+      CHECK(graph->edges[e].type != SHELL_EDGE_FILE_TEST);
+    }
+    for (unsigned n = 0; n < graph->node_count; ++n)
+      CHECK(graph->nodes[n].type != SHELL_NODE_DOC ||
+            graph->nodes[n].doc.kind != SHELL_DOC_FILE);
+  }
+
   /* The graph validator uses the same proof model, including unknown static
    * results that do not imply an expansion obligation. */
   const char *const uncertain[] = {
@@ -4118,7 +4172,8 @@ static void conditional_check_bracket_patterns(void) {
       "[[ é- == ?[a-] ]]",  "[[ é == [!-] ]]",      "[[ 'é?' == ?[*?] ]]",
       "[[ é == [!*?] ]]",   "[[ 'é!' == ?[a!] ]]",  "[[ é == [!!] ]]",
       "[[ 'é]' == ?[]] ]]", "[[ é == [!]] ]]",      "[[ 'é[' == ?[[] ]]",
-      "[[ é == [![] ]]",    "[[ 'é:' == ?[.:=] ]]", "[[ é == [!:=.] ]]"};
+      "[[ é == [![] ]]",    "[[ 'é:' == ?[.:=] ]]", "[[ é == [!:=.] ]]",
+      "[[ 'é/' == ?[/] ]]", "[[ é == [!/] ]]"};
   for (size_t i = 0; i < sizeof(uncertain) / sizeof(*uncertain); ++i) {
     conditional_parse(uncertain[i]);
     shell_dep_cmd_t *cmd = &graph->nodes[conditional_condition_node()].cmd;
@@ -4262,6 +4317,21 @@ static void conditional_check_bracket_patterns(void) {
                               graph) == SHELL_DEP_EPARSE);
   CHECK(!graph->node_count && !graph->edge_count);
 
+  strcpy(source, "[[ ' ' == [");
+  offset = strlen(source);
+  memset(source + offset, 'a', 62);
+  offset += 62;
+  strcpy(source + offset, "' '] ]]");
+  conditional_parse(source);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_TRUE);
+  strcpy(source + offset, "a' '] ]]");
+  CHECK(shell_parse_draft(source, strlen(source), NULL, conditional_draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
+  CHECK(shell_dep_graph_parse(source, strlen(source), "/workspace", &limits,
+                              graph) == SHELL_DEP_EPARSE);
+  CHECK(!graph->node_count && !graph->edge_count);
+
   /* Reach the shared matcher's long-input path. A work-limited operation
    * must not publish the non-match of a partly examined input. */
   strcpy(source, "[[ ");
@@ -4399,6 +4469,28 @@ static void conditional_check_bracket_patterns(void) {
         SHELL_CONDITIONAL_TRUE);
   CHECK(reads_file("candidate"));
 
+  /* A protected space remains one member on the long-subject path. */
+  source[403] = 'a';
+  strcpy(source + 404, "' == *[/' '] ]] && cat <candidate");
+  conditional_parse(source);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_FALSE);
+  CHECK(!reads_file("candidate"));
+  length = strlen(source);
+  shell_source_operation_begin(source, length);
+  shell_source_work_limit(4 * length);
+  status = shell_dep_graph_parse(source, length, "/workspace", &limits, graph);
+  exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  CHECK(status == SHELL_DEP_ETRUNC && exhausted);
+  CHECK(!graph->node_count && !graph->edge_count);
+  CHECK(shell_dep_graph_validate(graph).valid);
+  source[403] = ' ';
+  conditional_parse(source);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_TRUE);
+  CHECK(reads_file("candidate"));
+
   /* Interrupt the proof itself, rather than only the outer source scan.
    * Both successful and unsuccessful matches must leave the caller's
    * output untouched when the matching budget runs out. */
@@ -4417,6 +4509,8 @@ static void conditional_check_bracket_patterns(void) {
       "[[ \"$value\" == *[!c[]?*[^ab[] ]]",
       "[[ \"$value\" == *[a.:=]?*[c:=] ]]",
       "[[ \"$value\" == *[!:=.]?*[^ab=] ]]",
+      "[[ \"$value\" == *[a/]?*[c' '] ]]",
+      "[[ \"$value\" == *[!/' ']?*[^ab/] ]]",
   };
   for (size_t e = 0; e < sizeof(expressions) / sizeof(*expressions); ++e) {
     const char *expression = expressions[e];
@@ -4484,6 +4578,10 @@ static void conditional_check_patterns(void) {
       {"[[ = != [!:=.] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ : == [\\[:a] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
       {"[[ '[.:=]' == '[.:=]' ]]", SHELL_CONDITIONAL_STRING_EQUAL},
+      {"[[ '/' == [/] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
+      {"[[ ' ' != [!' '] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
+      {"[[ '\\' == [\\\\] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
+      {"[[ '[/]' == '[/]' ]]", SHELL_CONDITIONAL_STRING_EQUAL},
       {"[[ x == [!xy] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
       {"[[ x != [^xy] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ '[!xy]' == '[!xy]' ]]", SHELL_CONDITIONAL_STRING_EQUAL},
@@ -4962,6 +5060,21 @@ static void conditional_check_syntax_resource_outcomes(void) {
   CHECK(fast.status == SHELL_STATUS_ERROR);
 }
 
+static void conditional_probe(const char *mode, const char *source) {
+  conditional_current = source;
+  if (!strcmp(mode, "--status")) {
+    printf("%d\n",
+           shell_parse_draft(source, strlen(source), NULL, conditional_draft));
+    return;
+  }
+  conditional_parse(source);
+  if (!strcmp(mode, "--dump"))
+    shell_dep_graph_dump(graph, stdout);
+  else
+    printf("%d\n",
+           graph->nodes[conditional_condition_node()].cmd.conditional_truth);
+}
+
 static int run_conditional(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -4993,21 +5106,25 @@ static int run_conditional(int argc, char **argv) {
            graph->nodes[conditional_condition_node()].cmd.conditional_truth);
     goto done;
   }
-  if (argc == 3) {
-    conditional_current = argv[2];
-    if (!strcmp(argv[1], "--status"))
-      printf("%d\n",
-             shell_parse_draft(conditional_current, strlen(conditional_current),
-                               NULL, conditional_draft));
-    else {
-      conditional_parse(conditional_current);
-      if (!strcmp(argv[1], "--dump"))
-        shell_dep_graph_dump(graph, stdout);
-      else
-        printf(
-            "%d\n",
-            graph->nodes[conditional_condition_node()].cmd.conditional_truth);
+  if (argc == 2 && !strcmp(argv[1], "--batch")) {
+    char *request = NULL;
+    size_t capacity = 0;
+    ssize_t length;
+    while ((length = getdelim(&request, &capacity, '\0', stdin)) > 0) {
+      CHECK(request[length - 1] == '\0');
+      char *source = strchr(request, '\n');
+      CHECK(source);
+      *source++ = '\0';
+      conditional_probe(request, source);
+      CHECK(fflush(stdout) == 0);
+      conditional_current = "batch";
     }
+    CHECK(feof(stdin) && !ferror(stdin));
+    free(request);
+    goto done;
+  }
+  if (argc == 3) {
+    conditional_probe(argv[1], argv[2]);
     goto done;
   }
   conditional_check_conditional_observation_order();
