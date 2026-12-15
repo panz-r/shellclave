@@ -47658,7 +47658,7 @@ done:
 #endif
 
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
-/* Exercise guard replay over real interned roots. */
+/* Exercise guard replay and allocation domains over real interned roots. */
 static bool dep_test_same_state(dep_route_state_t a, dep_route_state_t b) {
   return a.root == b.root && a.alternative_head == b.alternative_head &&
          a.membership_root == b.membership_root &&
@@ -47666,7 +47666,7 @@ static bool dep_test_same_state(dep_route_state_t a, dep_route_state_t b) {
          a.truncated == b.truncated;
 }
 
-bool shellsplit_test_guard_cutoff_contract(void) {
+bool shellsplit_test_guard_domain_cutoff_contract(void) {
   static const char source[] = "[[ -v a && ( -v b && -v c ) ]]";
   SHELL_SOURCE_INLINE_STORAGE(storage);
   SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source - 1);
@@ -47701,7 +47701,7 @@ bool shellsplit_test_guard_cutoff_contract(void) {
 #define GUARD_CHECK(label, expr)                                               \
   do {                                                                         \
     if (!(expr)) {                                                             \
-      fprintf(stderr, "guard: %s\n", label);                                   \
+      fprintf(stderr, "guard/domain: %s\n", label);                            \
       ok = false;                                                              \
     }                                                                          \
   } while (0)
@@ -47760,6 +47760,9 @@ bool shellsplit_test_guard_cutoff_contract(void) {
           !possible && dep_test_same_state(selected, skipped));
   unsigned prepared_partial = 0, prepared_success = 0, prepared_false_ok = 0;
   unsigned select_partial = 0, select_success = 0;
+  unsigned domain_partial = 0, domain_success = 0, incomplete_domain = 0;
+  shell_fd_occupancy_t occupancy = {UINT64_MAX, UINT64_MAX};
+  shell_fd_partition_t partition = shell_fd_partition_split(&occupancy);
   for (size_t budget = 0; budget < 512; ++budget) {
     GUARD_LIMIT(budget);
     dep_route_state_t candidate = empty;
@@ -47778,18 +47781,96 @@ bool shellsplit_test_guard_cutoff_contract(void) {
           result || possible || !dep_test_same_state(selected, skipped);
     else
       select_success += result && possible && selected.root == reached.root;
+    GUARD_LIMIT(budget);
+    candidate = empty;
+    shell_fd_partition_t domains = partition;
+    result = dep_fd_domain_store(&candidate, j, &domains);
+    if (shell_source_resource_error() != SHELL_OK) {
+      domain_partial += result || !dep_test_same_state(candidate, empty) ||
+                        memcmp(&domains, &partition, sizeof domains) != 0;
+      shell_source_limits_restore(saved);
+      uint32_t first = dep_route_state_snapshot(
+          &candidate, j, dep_fd_numeric(0), DEP_FD_ACCESS_PROCESS_DOMAIN);
+      if (first) {
+        for (uint32_t part = 1; part < SHELL_FD_PARTS; ++part)
+          if (!dep_route_state_snapshot(&candidate, j, dep_fd_numeric(part),
+                                        DEP_FD_ACCESS_PROCESS_DOMAIN))
+            ++incomplete_domain;
+        if (!dep_route_state_snapshot(&candidate, j,
+                                      dep_fd_numeric(DEP_DOMAIN_UNION),
+                                      DEP_FD_ACCESS_PROCESS_DOMAIN))
+          ++incomplete_domain;
+      }
+      /* Recovery must never expose an incomplete domain to the binding
+       * writer, which uses the presence of part zero to read every part. */
+      if (dep_test_same_state(candidate, empty))
+        GUARD_CHECK("binding after failed domain store",
+                    dep_test_store_word(&candidate, j, 3, DEP_FD_ACCESS_BINDING,
+                                        DEP_ROUTE_INHERITED, UINT32_MAX));
+    } else
+      domain_success += result;
   }
+  if (prepared_partial || prepared_false_ok || select_partial ||
+      domain_partial || incomplete_domain)
+    fprintf(stderr,
+            "guard/domain cutoff counts: prepare partial=%u success=%u "
+            "false-ok=%u; selection partial=%u success=%u; domain partial=%u "
+            "success=%u; missing parts=%u\n",
+            prepared_partial, prepared_success, prepared_false_ok,
+            select_partial, select_success, domain_partial, domain_success,
+            incomplete_domain);
   GUARD_CHECK("guard prepare publishes no partial root",
               prepared_success && !prepared_partial);
   GUARD_CHECK("guard prepare never succeeds after exhaustion",
               !prepared_false_ok);
   GUARD_CHECK("guard select publishes no partial verdict",
               select_success && !select_partial);
+  GUARD_CHECK("domain store publishes all parts together",
+              domain_success && !domain_partial);
+  GUARD_CHECK("no incomplete domains after recovery", !incomplete_domain);
+  shell_source_limits_restore(saved);
+  dep_allocation_choices_t choices = {0};
+  dep_fd_route_t slot = {DEP_ROUTE_ALIAS, 10};
+  GUARD_CHECK("choice setup",
+              dep_allocation_choice_add(&choices, slot, occupancy, -1) &&
+                  choices.count == 1);
+  GUARD_LIMIT(0);
+  GUARD_CHECK("allocation duplicate after exhaustion",
+              !dep_allocation_choice_add(&choices, slot, occupancy, -1) &&
+                  choices.count == 1);
+  GUARD_LIMIT(0);
+  GUARD_CHECK("allocation insertion after exhaustion",
+              !dep_allocation_choice_add(&choices,
+                                         (dep_fd_route_t){DEP_ROUTE_ALIAS, 11},
+                                         occupancy, -1) &&
+                  choices.count == 1);
+  shell_source_limits_restore(saved);
+  dep_route_set_t slots = {0};
+  shell_fd_occupancy_t domains[SHELL_DEP_TIME_MAX_EXTERNAL_FDS] = {{0}};
+  shell_fd_occupancy_t free_only = {UINT64_MAX, 0};
+  GUARD_CHECK("process choice setup",
+              dep_process_add_choice(&slots, domains, 10, free_only) &&
+                  slots.count == 1);
+  GUARD_LIMIT(0);
+  GUARD_CHECK("process choice failed merge",
+              !dep_process_add_choice(&slots, domains, 10, occupancy) &&
+                  domains[0].may_occupied == 0);
+  GUARD_LIMIT(0);
+  GUARD_CHECK("process choice failed insertion",
+              !dep_process_add_choice(&slots, domains, 11, occupancy) &&
+                  slots.count == 1);
   shell_source_limits_restore(saved);
   GUARD_CHECK(
       "healthy guard select retry",
       dep_process_guard_select(&reached, j, child, &selected, &possible) &&
           possible && selected.root == reached.root);
+  dep_route_state_t complete = empty;
+  GUARD_CHECK("healthy domain store retry",
+              dep_fd_domain_store(&complete, j, &partition));
+  shell_fd_partition_t readback;
+  GUARD_CHECK("complete domain readback",
+              dep_fd_domain_stored(&complete, j, &readback) &&
+                  !memcmp(&readback, &partition, sizeof partition));
 #undef GUARD_LIMIT
 #undef GUARD_CHECK
 done:

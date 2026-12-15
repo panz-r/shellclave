@@ -749,31 +749,44 @@ static SHELL_NONNULL(1, 2) shell_fd_partition_t
 static SHELL_NONNULL(1, 2, 3) bool dep_fd_domain_store(
     dep_route_state_t *state, dep_route_journal_t *journal,
     shell_fd_partition_t *partition) {
-  shell_fd_partition_refine(partition);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  /* Readers that find part zero assume every part exists. Keep both the
+   * refined partition and its candidate roots private until all stores
+   * (including the union) have succeeded. */
+  dep_route_state_t prepared = *state;
+  shell_fd_partition_t refined = *partition;
+  shell_fd_partition_refine(&refined);
   bool changed = false;
   for (uint32_t part = 0; part < SHELL_FD_PARTS; part++) {
     uint32_t prior = dep_route_state_snapshot(
-        state, journal, dep_fd_numeric(part), DEP_FD_ACCESS_PROCESS_DOMAIN);
-    if (dep_route_state_count(state) == 1 && prior &&
+        &prepared, journal, dep_fd_numeric(part), DEP_FD_ACCESS_PROCESS_DOMAIN);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+    if (dep_route_state_count(&prepared) == 1 && prior &&
         journal->arena->snapshots[prior - 1].count) {
       shell_fd_occupancy_t stored =
           dep_domain_value(&journal->arena->snapshots[prior - 1]);
-      if (stored.may_free == partition->part[part].may_free &&
-          stored.may_occupied == partition->part[part].may_occupied)
+      if (stored.may_free == refined.part[part].may_free &&
+          stored.may_occupied == refined.part[part].may_occupied)
         continue;
     }
     changed = true;
-    if (!dep_route_state_store_access(state, journal, dep_fd_numeric(part),
+    if (!dep_route_state_store_access(&prepared, journal, dep_fd_numeric(part),
                                       DEP_FD_ACCESS_PROCESS_DOMAIN,
-                                      dep_domain_fact(partition->part[part])))
+                                      dep_domain_fact(refined.part[part])))
       return false;
   }
-  if (!changed)
-    return true;
-  return dep_route_state_store_access(
-      state, journal, dep_fd_numeric(DEP_DOMAIN_UNION),
-      DEP_FD_ACCESS_PROCESS_DOMAIN,
-      dep_domain_fact(shell_fd_partition_union(partition)));
+  if (changed && !dep_route_state_store_access(
+                     &prepared, journal, dep_fd_numeric(DEP_DOMAIN_UNION),
+                     DEP_FD_ACCESS_PROCESS_DOMAIN,
+                     dep_domain_fact(shell_fd_partition_union(&refined))))
+    return false;
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  *state = prepared;
+  *partition = refined;
+  return true;
 }
 
 static SHELL_NONNULL(1, 2) unsigned dep_fd_low_modes(
@@ -1256,14 +1269,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_process_guard_select(
 static SHELL_NONNULL(1) bool dep_allocation_choice_add(
     dep_allocation_choices_t *choices, dep_fd_route_t slot,
     shell_fd_occupancy_t domain, int low_state) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   for (uint32_t i = 0; i < choices->count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_CHOICES);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (choices->slots[i].value == slot.value)
       return true;
   }
   if (choices->count == sizeof(choices->slots) / sizeof(choices->slots[0]))
     return false;
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_CHOICES);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   choices->slots[choices->count] = slot;
   choices->low_states[choices->count] = (int8_t)low_state;
   choices->domains[choices->count++] = domain;
@@ -1746,13 +1765,19 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
 static SHELL_NONNULL(1, 2) bool dep_process_add_choice(
     dep_route_set_t *slots, shell_fd_occupancy_t *domains, uint32_t slot,
     shell_fd_occupancy_t domain) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   uint32_t i = 0;
   for (; i < slots->count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_CHOICES);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (slots->routes[i].value == slot)
       break;
   }
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_CHOICES);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (i == slots->count) {
     if (!dep_route_set_add(slots, (dep_fd_route_t){DEP_ROUTE_ALIAS, slot}))
       return false;
