@@ -18463,6 +18463,25 @@ static SHELL_NONNULL(1) shell_dep_error_t
   return error;
 }
 
+/* Normalize resource stops at construction phase boundaries and before
+ * exposing graph data, using the same precedence as word resolution. */
+static SHELL_NONNULL(1) shell_dep_error_t
+    dep_graph_resource_status(shell_dep_graph_t *graph,
+                              shell_dep_error_t status) {
+  if (shell_source_allocation_failed())
+    return dep_stop_graph_construction(graph, SHELL_DEP_EWORKSPACE);
+  if (shell_source_work_exhausted()) {
+    status = dep_stop_graph_construction(graph, SHELL_DEP_ETRUNC);
+    graph->status |= SHELL_DEP_STATUS_WORK_LIMIT;
+    return status;
+  }
+  if (shell_source_scratch_exhausted())
+    return dep_stop_graph_construction(graph, SHELL_DEP_EWORKSPACE);
+  if (shell_source_structural_exhausted())
+    return dep_stop_graph_construction(graph, SHELL_DEP_ETRUNC);
+  return status;
+}
+
 /* Flag the open edges of this level's documents whose fallible open a
  * descriptor use requires (dep_route_journal_t.open_causes). Causes and
  * documents are both bounded by graph capacity. */
@@ -19747,10 +19766,9 @@ typedef struct {
   };
 } dep_nested_operation_t;
 
-/* A false result also covers a failed traversal push. That failure is sticky
- * (shell_source_allocation_failed) and leaves the answer indeterminate, not a
- * proof of a plain word: every caller must check the flag before storing
- * false as "no substitution". */
+/* A false result also covers resource exhaustion. The resource status is
+ * sticky and leaves the answer indeterminate, not a proof of a plain word:
+ * check it before relying on false as "no substitution". */
 static SHELL_NONNULL(1) bool dep_word_has_substitution(
     const dep_token_t *word) {
   shell_source_stack_mark_t mark = shell_source_stack_mark();
@@ -28971,6 +28989,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             : SHELL_DEP_EPARSE);
   locals->heredoc_count = hcount;
   shell_execution_map_build(cmd, cmd_len, fast, execution);
+  if (shell_source_resource_error() != SHELL_OK)
+    return dep_graph_resource_status(out, SHELL_DEP_OK);
   /* Document parsers need the exact lexical operator/operand span, whereas
    * descriptor snapshots and command creation need a complete stage. Keep
    * those views separate, including when a document is the first fragment. */
@@ -29113,6 +29133,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   memset(group_exec, 0, sizeof(locals->group_exec));
   dep_prepare_group_execution(cmd, (uint32_t)cmd_len, fast,
                               &execution->pipeline, group_exec);
+  if (shell_source_resource_error() != SHELL_OK)
+    return dep_graph_resource_status(out, SHELL_DEP_OK);
   uint8_t *event_static_status = locals->event_static_status;
   memset(event_static_status, DEP_STATUS_EITHER,
          sizeof(locals->event_static_status));
@@ -29229,6 +29251,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   };
   dep_async_plan_build(&parse_context, async);
   locals->parse_context = parse_context;
+  if (shell_source_resource_error() != SHELL_OK)
+    return dep_graph_resource_status(out, SHELL_DEP_OK);
   /* An asynchronous list includes every stage of its pipelines and AND/OR
    * chain. Propagate that membership into compound bodies in parent order. */
   for (uint32_t group = 0; group < fast->group_count; group++) {
@@ -30647,9 +30671,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                   &references))
             return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         }
+        if (shell_source_resource_error() != SHELL_OK)
+          return dep_graph_resource_status(out, SHELL_DEP_OK);
         argument_substitutions[word] = dep_word_has_substitution(argument);
-        if (shell_source_allocation_failed())
-          return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+        if (shell_source_resource_error() != SHELL_OK)
+          return dep_graph_resource_status(out, SHELL_DEP_OK);
         /* Bash expands the complete argv before its redirect list. In
          * particular a later word's process FD is already visible to an
          * earlier redirect operand. Prefix assignment RHSs stay in their
@@ -31922,25 +31948,6 @@ static SHELL_NONNULL(1, 2, 3) void dep_publish_external_routes(
   }
 }
 
-/* Publication still performs semantic scans. Normalize their resource stops
- * before exposing graph data, using the same precedence as word resolution. */
-static SHELL_NONNULL(1) shell_dep_error_t
-    dep_publication_resource_status(shell_dep_graph_t *graph,
-                                    shell_dep_error_t status) {
-  if (shell_source_allocation_failed())
-    return dep_stop_graph_construction(graph, SHELL_DEP_EWORKSPACE);
-  if (shell_source_work_exhausted()) {
-    status = dep_stop_graph_construction(graph, SHELL_DEP_ETRUNC);
-    graph->status |= SHELL_DEP_STATUS_WORK_LIMIT;
-    return status;
-  }
-  if (shell_source_scratch_exhausted())
-    return dep_stop_graph_construction(graph, SHELL_DEP_EWORKSPACE);
-  if (shell_source_structural_exhausted())
-    return dep_stop_graph_construction(graph, SHELL_DEP_ETRUNC);
-  return status;
-}
-
 /* A capacity stop can occur before the parent resolves a copied child's
  * deferred report stream. Public partial graphs must describe retained edges,
  * not a child-local promise awaiting that join. Keep the missing route explicit
@@ -31949,7 +31956,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
     dep_finish_public_graph(shell_dep_graph_t *graph, shell_dep_error_t status,
                             dep_subgraph_streams_t *streams,
                             const shell_dep_limits_t *limits) {
-  status = dep_publication_resource_status(graph, status);
+  status = dep_graph_resource_status(graph, status);
   if (status != SHELL_DEP_OK && status != SHELL_DEP_ETRUNC)
     return status;
   /* A failed nested join can discard the complete partial graph. Its
@@ -32028,7 +32035,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       dep_finalize_time_report_route(graph, timer, retained);
     }
   }
-  return dep_publication_resource_status(graph, status);
+  return dep_graph_resource_status(graph, status);
 }
 
 typedef struct {
@@ -32276,8 +32283,12 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       NULL, NULL, cmd, cmd_len, initial_cwd, initial_cwd_known,
       initial_cwd_absolute, limits, depth, provided_fast, out, streams, imports,
       effects_active, resolver, normalized_cwd_length, base);
-  if (!frame)
+  if (!frame) {
+    /* The raw body normally initializes this journal. Resource status
+     * normalization can still reach partial publication without a frame. */
+    dep_subgraph_streams_reset(streams, imports);
     return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+  }
 
   shell_dep_error_t status;
   for (;;) {
@@ -36250,6 +36261,12 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
    * after the public graph and the unresolved paths have been published. */
   shell_source_stack_mark_t streams_mark = shell_source_stack_mark();
   shell_dep_error_t status;
+  if (shell_source_resource_error() != SHELL_OK) {
+    status = dep_graph_resource_status(out, SHELL_DEP_OK);
+    if (unresolved_paths)
+      memset(unresolved_paths, 0, SHELL_DEP_MAX_NODES);
+    goto finish;
+  }
   if (!dep_subgraph_streams_storage_init(&streams, stream_nodes)) {
     status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
     if (unresolved_paths)
@@ -36265,6 +36282,12 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
   size_t opening = try_loop ? shell_analysis_loop_start(cmd, cmd_len) : cmd_len;
   if (entry_mode && try_loop)
     opening = shell_source_skip_list_trivia(cmd, cmd_len, 0);
+  if (shell_source_resource_error() != SHELL_OK) {
+    status = dep_graph_resource_status(out, SHELL_DEP_OK);
+    if (unresolved_paths)
+      memset(unresolved_paths, 0, SHELL_DEP_MAX_NODES);
+    goto finish;
+  }
   bool loop = opening != cmd_len;
   if (loop) {
     dep_subgraph_streams_reset(&streams, NULL);

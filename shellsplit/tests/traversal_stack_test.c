@@ -579,6 +579,37 @@ static void test_tokenizer_work_stops_before_successor_allocation(void) {
   shellsplit_test_alloc_reset();
 }
 
+/* The snapshot setup used to allocate after group-execution discovery had
+ * exhausted work. Exercise that boundary and the earlier loop dispatch and
+ * argument replay stops with the same real source. */
+static void test_graph_work_stop_precedence(void) {
+  static const char source[] = "for x in a b; do echo \"$x\"; done; echo end";
+  const size_t length = sizeof(source) - 1;
+  const size_t budgets[] = {85, 3606, 4302};
+  for (size_t i = 0; i < sizeof(budgets) / sizeof(budgets[0]); ++i) {
+    size_t allocations = 0;
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+      shell_netstring_buffer_t raw = {0}, typed = {0};
+      size_t count = 0;
+      shellsplit_test_alloc_fail_at(attempt ? allocations + 1 : 0);
+      shell_source_work_begin(length);
+      shell_source_work_limit(budgets[i]);
+      shell_process_status_t status = shell_build_anomaly_netseqs_buffer(
+          source, length, NULL, &raw, &typed, &count);
+      size_t after = shellsplit_test_alloc_after_resource_failure();
+      allocations = shellsplit_test_alloc_count() - after;
+      atomic("graph-backed work-limit precedence",
+             shell_source_work_exhausted() &&
+                 status == SHELL_PROCESS_EOUTPUT_LIMIT && !raw.data &&
+                 !typed.data && !count && !after);
+      shell_source_work_end();
+      shell_netstring_buffer_free(&raw);
+      shell_netstring_buffer_free(&typed);
+    }
+  }
+  shellsplit_test_alloc_reset();
+}
+
 static void test_allocation_failures_are_atomic(void) {
   const char *source = arithmetic_nesting;
   size_t length = strlen(source);
@@ -1111,6 +1142,7 @@ int main(void) {
   test_allocation_failures_are_atomic();
   test_tokenizer_output_allocation_failures();
   test_tokenizer_work_stops_before_successor_allocation();
+  test_graph_work_stop_precedence();
   if (failures) {
     fprintf(stderr, "%u traversal stack checks failed\n", failures);
     return EXIT_FAILURE;
