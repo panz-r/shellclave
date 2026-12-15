@@ -10,19 +10,9 @@
 
 /* Nonrecursive word-fragment rules, shared by lexical framing, semantic
  * projection, binary decoders and diagnostic rendering. */
-/* Bash ANSI-C quotes are one word fragment. Completion is determined by an
- * unescaped delimiter, never by inspecting the last source byte: `$'x\'`
- * ends in an apostrophe but has no closing quote.
- * input supplies length immutable bytes (NULL only for length zero),
- * position <= length, and after is a required writable offset. */
-static inline SHELL_NONNULL(4) bool shell_source_skip_complete_ansi_c_quote(
+/* Scan from the byte after a known ANSI-C opening quote. */
+static inline SHELL_NONNULL(4) bool shell_source_skip_ansi_c_quote_body(
     const char *input, size_t length, size_t position, size_t *after) {
-  size_t quote = 0;
-  if (position >= length || input[position] != '$' ||
-      !shell_source_logical_next_is_cancellable(input, length, position, '\'',
-                                                &quote))
-    return false;
-  position = quote + 1;
   while (position < length) {
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted())
@@ -43,6 +33,21 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_complete_ansi_c_quote(
     }
   }
   return false;
+}
+
+/* Bash ANSI-C quotes are one word fragment. Completion is determined by an
+ * unescaped delimiter, never by inspecting the last source byte: `$'x\'`
+ * ends in an apostrophe but has no closing quote.
+ * input supplies length immutable bytes (NULL only for length zero),
+ * position <= length, and after is a required writable offset. */
+static inline SHELL_NONNULL(4) bool shell_source_skip_complete_ansi_c_quote(
+    const char *input, size_t length, size_t position, size_t *after) {
+  size_t quote;
+  if (position >= length || input[position] != '$' ||
+      !shell_source_logical_next_is_cancellable(input, length, position, '\'',
+                                                &quote))
+    return false;
+  return shell_source_skip_ansi_c_quote_body(input, length, quote + 1, after);
 }
 
 /* Decode one complete Bash ANSI-C quote through a byte visitor. This is shared
