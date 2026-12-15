@@ -289,6 +289,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8) bool dep_test_select_program(
                                .journal = journal,
                                .prefixes = &source->prefix_assignments};
     unsigned result = shell_test_evaluate(program, dep_test_lookup, &test);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (!(result & (desired == SHELL_TEST_FALSE
                         ? SHELL_TEST_FALSE | SHELL_TEST_ERROR_RESULT
                         : desired)))

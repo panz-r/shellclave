@@ -3130,6 +3130,147 @@ static void source_test_proof_failures(void) {
   shell_source_operation_end();
 }
 
+/* An observer can run out of resources while building a fact or edge. Its
+ * void result is not permission to visit another operand after that failure. */
+typedef struct {
+  unsigned calls, lookups;
+  bool fail;
+} source_test_visit_state_t;
+
+static void source_test_visit(source_test_visit_state_t *state) {
+  ++state->calls;
+  if (state->fail)
+    shell_source_structural_fail();
+}
+
+static void source_test_file_visit(const shell_test_value_t *word,
+                                   unsigned predicates, void *context) {
+  (void)word;
+  (void)predicates;
+  source_test_visit(context);
+}
+
+static void source_test_comparison_visit(const shell_test_value_t *left,
+                                         const shell_test_value_t *right,
+                                         unsigned predicates, void *context) {
+  (void)left;
+  (void)right;
+  (void)predicates;
+  source_test_visit(context);
+}
+
+static void source_test_equality_visit(const shell_test_value_t *left,
+                                       const shell_test_value_t *right,
+                                       void *context) {
+  (void)left;
+  (void)right;
+  source_test_visit(context);
+}
+
+static void source_test_nullness_visit(const shell_test_value_t *word,
+                                       void *context) {
+  (void)word;
+  source_test_visit(context);
+}
+
+static void source_test_presence_visit(const char *name, size_t length,
+                                       void *context) {
+  (void)name;
+  (void)length;
+  source_test_visit(context);
+}
+
+static unsigned source_test_refine_lookup(const char *name, size_t length,
+                                          void *context) {
+  (void)name;
+  (void)length;
+  ++((source_test_visit_state_t *)context)->lookups;
+  return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+}
+
+static bool source_test_refine_assume(const char *name, size_t length,
+                                      unsigned wanted, void *context) {
+  (void)name;
+  (void)length;
+  CHECK(wanted == SHELL_TEST_TRUE);
+  source_test_visit(context);
+  return true;
+}
+
+static void source_test_observer_failures(void) {
+  static const char *const expressions[] = {
+      "-r a -a -w b", "a -nt b -a c -ot d", "a = b -a c != d",
+      "-n a -a -z b", "-v a -a -v b",       "$op a -a $other b"};
+  for (unsigned kind = 0; kind < sizeof expressions / sizeof *expressions;
+       ++kind) {
+    const char *source = expressions[kind];
+    size_t length = strlen(source);
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+    shell_test_value_t values[7];
+    unsigned count = 0;
+    for (size_t first = 0, last; first < length; first = last + 1) {
+      last = first;
+      while (last < length && source[last] != ' ')
+        ++last;
+      CHECK(count < sizeof values / sizeof *values);
+      CHECK(shell_test_prepare_value(source + first, last - first,
+                                     &values[count++]));
+    }
+    shell_test_program_t program;
+    CHECK(shell_test_compile(values, count, false, &program));
+    CHECK(program.uncertain == (kind == 5));
+    shell_source_limits_t saved = shell_source_limits_save();
+    for (unsigned run = 0; run < 3; ++run) {
+      shell_source_limits_restore(saved);
+      source_test_visit_state_t state = {.fail = run == 1};
+      if (run == 2)
+        shell_source_structural_fail();
+      switch (kind) {
+      case 0:
+      case 5:
+        shell_test_observe_files(&program, source_test_file_visit, &state);
+        break;
+      case 1:
+        shell_test_observe_comparisons(&program, source_test_comparison_visit,
+                                       &state);
+        break;
+      case 2:
+        shell_test_observe_string_equalities(
+            &program, source_test_equality_visit, &state);
+        break;
+      case 3:
+        shell_test_observe_string_nullness(&program, source_test_nullness_visit,
+                                           &state);
+        break;
+      case 4:
+        shell_test_observe_presence(&program, source_test_presence_visit,
+                                    &state);
+        break;
+      }
+      CHECK(state.calls == 2 - run);
+      CHECK(shell_source_structural_exhausted() == (run != 0));
+    }
+    shell_source_limits_restore(saved);
+    if (kind == 4) {
+      for (unsigned run = 0; run < 3; ++run) {
+        shell_source_limits_restore(saved);
+        source_test_visit_state_t state = {.fail = run == 1};
+        if (run == 2)
+          shell_source_work_limit(0);
+        bool ok = shell_test_require(&program, SHELL_TEST_TRUE,
+                                     source_test_refine_lookup,
+                                     source_test_refine_assume, &state);
+        CHECK(ok == (run == 0));
+        CHECK(state.calls == 2 - run);
+        CHECK(state.lookups == (run == 2 ? 0 : 2));
+        CHECK(shell_source_resource_error() == (run ? SHELL_ETRUNC : SHELL_OK));
+      }
+    }
+    shell_source_operation_end();
+  }
+}
+
 /* Tilde classification and the opaque-expansion fallback can complete their
  * lexical decision after exhausting work. Neither qualifies a supported
  * arithmetic operand unless the resource checks also succeed. */
@@ -12784,6 +12925,7 @@ static int run_source(int argc, char **argv) {
   source_test_program_resource_cutoffs();
   source_arithmetic_proof_failures();
   source_test_proof_failures();
+  source_test_observer_failures();
   source_conditional_arithmetic_cutoffs();
   source_arithmetic_resolver_scratch_failure();
   source_arithmetic_depth_status();

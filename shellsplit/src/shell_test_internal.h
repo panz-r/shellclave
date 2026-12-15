@@ -392,6 +392,9 @@ unsigned shell_test_evaluate_abstract(
 unsigned shell_test_evaluate(const shell_test_program_t *program,
                              shell_test_lookup_t lookup, void *context)
     SHELL_NONNULL(1, 2, 3);
+/* All observation walks stop on terminal source resource failure, including
+ * failure recorded by a visitor. Callers must check the resource state before
+ * using a partially collected inventory. */
 /* Report static scalar lookup targets reachable in the compiled expression.
  * Names borrow decoded program values; orphaned nodes from a failed parse and
  * ordinary string operands are excluded. No source traversal or allocation. */
@@ -420,7 +423,8 @@ void shell_test_observe_string_nullness(
     void (*observer)(const shell_test_value_t *, void *), void *context)
     SHELL_NONNULL(1, 2);
 /* Refine only facts implied by the desired Boolean result. Error alternatives
- * prevent false-result refinement. Callbacks own path-local fact storage. */
+ * prevent false-result refinement. Callbacks own path-local fact storage.
+ * False on callback rejection or source resource exhaustion. */
 bool shell_test_require(const shell_test_program_t *program, unsigned desired,
                         shell_test_lookup_t lookup, shell_test_assume_t assume,
                         void *context) SHELL_NONNULL(1, 3, 4, 5);
