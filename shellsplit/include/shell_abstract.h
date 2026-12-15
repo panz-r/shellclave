@@ -179,8 +179,9 @@ shell_token_type_t shell_classify_raw_token(const char *text, size_t len)
  * Create an abstracted command from one complete supported shell command.
  *
  * Input is a raw shell span: it need not be NUL-terminated, but cannot contain
- * NUL bytes. Incomplete or malformed compound syntax is rejected rather than
- * abstracted through the tokenizer's tolerant diagnostic mode. On success,
+ * NUL bytes. Zero length or length above UINT32_MAX returns EINPUT before
+ * source traversal. Incomplete or malformed compound syntax is rejected rather
+ * than abstracted through the tokenizer's tolerant diagnostic mode. On success,
  * `out` owns a command released with
  * shell_abstract_command_free(). On failure, `out` is NULL and the status
  * identifies invalid input, shell syntax, allocation failure, or overflow.

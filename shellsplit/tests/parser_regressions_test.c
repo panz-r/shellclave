@@ -1193,12 +1193,13 @@ static bool structured_source_length_preflight(void) {
   }
   shell_processed_commands_t processed = {0};
   shell_anomaly_stages_t stages = {0};
+  shell_abstract_command_t *abstracted = NULL;
   shell_netstring_buffer_t raw = {0}, typed = {0};
   static shell_dep_graph_t graph;
   size_t count = 0;
   bool features = false;
   bool ok = true;
-  for (unsigned api = 0; api < 5; ++api) {
+  for (unsigned api = 0; api < 6; ++api) {
     shell_source_work_begin(length);
     shell_source_work_limit(16);
     if (api == 0)
@@ -1215,6 +1216,9 @@ static bool structured_source_length_preflight(void) {
       ok &=
           shell_build_anomaly_netseqs_buffer(source, length, NULL, &raw, &typed,
                                              &count) == SHELL_PROCESS_EINPUT;
+    else if (api == 4)
+      ok &= shell_abstract_command_parse(source, length, &abstracted) ==
+            SHELL_ABSTRACT_EINPUT;
     else
       ok &= shell_dep_graph_parse(source, length, NULL, NULL, &graph) ==
             SHELL_DEP_EINPUT;
@@ -1222,9 +1226,10 @@ static bool structured_source_length_preflight(void) {
     shell_source_work_end();
     ok &= !processed.commands && !processed.command_count && !stages.commands &&
           !stages.count && !raw.data && !typed.data && !count && !features &&
-          !graph.node_count && !graph.edge_count;
+          !graph.node_count && !graph.edge_count && !abstracted;
     shell_processed_commands_free(&processed);
     shell_anomaly_stages_free(&stages);
+    shell_abstract_command_free(abstracted);
     shell_netstring_buffer_free(&raw);
     shell_netstring_buffer_free(&typed);
   }
