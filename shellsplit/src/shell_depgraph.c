@@ -40806,17 +40806,20 @@ static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd) {
       shell_process_measure_word_value(source, left, &decoded) ==
           SHELL_PROCESS_OK &&
       !shell_source_scratch_exhausted();
-  /* A static ordering outside the proof domain must not become definite.
-   * Resolved dynamic operands are not retained, and an exhausted verification
-   * budget is not evidence that the builder lacked a proof. */
-  bool runtime_order = !known &&
-                       shell_conditional_order(cmd->conditional_predicate) &&
-                       !shell_conditional_word_dynamic(source, left) &&
-                       !shell_conditional_word_dynamic(source + left, right) &&
-                       shell_source_resource_error() == SHELL_OK;
+  /* A static ordering or wildcard match outside the proof domain must not
+   * become definite. Resolved dynamic operands are not retained, and an
+   * exhausted verification budget is not evidence that the builder lacked
+   * a proof. */
+  bool runtime_string =
+      !known &&
+      (shell_conditional_order(cmd->conditional_predicate) ||
+       shell_conditional_pattern(cmd->conditional_predicate)) &&
+      !shell_conditional_word_dynamic(source, left) &&
+      !shell_conditional_word_dynamic(source + left, right) &&
+      shell_source_resource_error() == SHELL_OK;
   shell_source_operation_end();
   shell_source_operation_restore(&previous);
-  return !runtime_unary && !runtime_order &&
+  return !runtime_unary && !runtime_string &&
          (!known ||
           cmd->conditional_truth ==
               (truth ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE));

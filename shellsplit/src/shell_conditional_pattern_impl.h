@@ -29,7 +29,7 @@ static SHELL_NONNULL(1) bool quoted_rhs(const char *s, size_t n, size_t p,
 
 typedef struct {
   unsigned char byte;
-  bool star;
+  unsigned char wildcard; /* 0 (literal), '*' or '?' */
 } pattern_unit_t;
 
 /* Source spelling includes quote/operator delimiters, covering the fixed
@@ -47,7 +47,7 @@ typedef struct {
   size_t length, run, max_run, capacity;
   size_t first_star, last_star;
   shell_source_glob_scan_t brackets;
-  bool has_star, previous_star;
+  bool has_star, has_question, previous_star;
 } pattern_builder_t;
 
 static SHELL_NONNULL(3) bool pattern_byte(unsigned char byte, bool quoted,
@@ -56,6 +56,8 @@ static SHELL_NONNULL(3) bool pattern_byte(unsigned char byte, bool quoted,
   if (shell_source_work_exhausted())
     return false;
   pattern_builder_t *builder = context;
+  bool question = byte == '?' && !quoted;
+  builder->has_question |= question;
   bool star = byte == '*' && !quoted;
   if (star && builder->previous_star)
     return true;
@@ -64,7 +66,9 @@ static SHELL_NONNULL(3) bool pattern_byte(unsigned char byte, bool quoted,
   if (builder->units) {
     if (builder->length >= builder->capacity)
       return false;
-    builder->units[builder->length] = (pattern_unit_t){byte, star};
+    builder->units[builder->length] = (pattern_unit_t){byte, star       ? '*'
+                                                             : question ? '?'
+                                                                        : 0};
   }
   if (star) {
     if (!builder->has_star)
@@ -82,10 +86,11 @@ static SHELL_NONNULL(3) bool pattern_byte(unsigned char byte, bool quoted,
 
 /* A bare '[' is literal unless it starts a complete bracket expression.
  * Apply the same quote-aware subset to static conditional and case patterns.
- * Unquoted '?' and extglob syntax remain outside that subset. */
+ * Complete bracket expressions and extglob syntax remain unsupported.
+ * Each caller separately selects its admitted wildcard combinations. */
 static SHELL_NONNULL(1) bool static_pattern_byte_supported(
     shell_source_glob_scan_t *brackets, unsigned char byte, bool quoted) {
-  if (!quoted && (byte == '?' || byte == '(' || byte == ')'))
+  if (!quoted && (byte == '(' || byte == ')'))
     return false;
   return !(brackets->states || (!quoted && byte == '[')) ||
          !shell_source_glob_scan_step(brackets, byte, quoted);
@@ -109,7 +114,7 @@ static SHELL_NONNULL(3) bool case_pattern_byte(unsigned char byte, bool quoted,
                                                void *context) {
   SHELL_SOURCE_WORD_SCAN(1);
   case_pattern_builder_t *builder = context;
-  if (shell_source_work_exhausted() ||
+  if (shell_source_work_exhausted() || (!quoted && byte == '?') ||
       !static_pattern_byte_supported(&builder->brackets, byte, quoted))
     return false;
   if (!quoted && byte == '*') {
@@ -327,7 +332,11 @@ static SHELL_NONNULL(1, 5) bool comparison_rhs(
   if (!shell_source_visit_quoted_word(s + p, end - p, admit_pattern_byte,
                                       &builder))
     return false;
-  if (builder.has_star)
+  /* Keep the star-only matcher and the fixed-width question matcher
+   * separate. Mixed active wildcards require a different matching model. */
+  if (builder.has_star && builder.has_question)
+    return false;
+  if (builder.has_star || builder.has_question)
     *predicate = *predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL
                      ? SHELL_CONDITIONAL_PATTERN_NOT_MATCH
                      : SHELL_CONDITIONAL_PATTERN_MATCH;
@@ -367,7 +376,7 @@ static SHELL_NONNULL(1, 7) bool match_pattern(const pattern_unit_t *units,
   size_t cursor = first;
   for (size_t run = first + 1; run < last - 1;) {
     size_t end = run;
-    while (!units[end].star) {
+    while (!units[end].wildcard) {
       SHELL_SOURCE_WORD_SCAN(1);
       if (shell_source_work_exhausted())
         return false;
@@ -411,8 +420,79 @@ static SHELL_NONNULL(1, 7) bool match_pattern(const pattern_unit_t *units,
   return true;
 }
 
-/* condition supplies an admitted static star pattern. The enclosing operation
- * releases all temporary storage at its saved mark, including on failure. */
+/* A question-only pattern is a fixed sequence of literal bytes and single
+ * characters. In UTF-8 mode every literal run must itself be valid, so a
+ * successful literal comparison leaves the cursor on a character boundary.
+ * Do not assume character semantics for malformed pattern or subject bytes. */
+static SHELL_NONNULL(1) bool question_pattern_valid_utf8(
+    const pattern_unit_t *units, size_t count) {
+  for (size_t i = 0; i < count;) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
+    if (units[i].wildcard || units[i].byte < 128) {
+      ++i;
+      continue;
+    }
+    char bytes[4];
+    size_t n = 0;
+    while (n < sizeof(bytes) && n < count - i && !units[i + n].wildcard) {
+      bytes[n] = (char)units[i + n].byte;
+      ++n;
+    }
+    SHELL_SOURCE_WORD_SCAN(n);
+    if (shell_source_work_exhausted())
+      return false;
+    size_t width = shell_scalar_utf8_width(bytes, n);
+    if (!width)
+      return false;
+    i += width;
+  }
+  return true;
+}
+
+/* No backtracking: consume exactly one byte for a literal unit and one
+ * byte/character for a question mark. The UTF-8 caller has validated both
+ * spans and the literal runs. data may be NULL only if length is zero. */
+static SHELL_NONNULL(1) bool match_questions(const pattern_unit_t *units,
+                                             size_t count, const char *data,
+                                             size_t length, bool utf8) {
+  size_t cursor = 0;
+  for (size_t i = 0; i < count; ++i) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted() || cursor == length)
+      return false;
+    if (units[i].wildcard) {
+      cursor +=
+          utf8 ? shell_scalar_utf8_width(data + cursor, length - cursor) : 1;
+    } else if (units[i].byte != (unsigned char)data[cursor++]) {
+      return false;
+    }
+  }
+  return cursor == length;
+}
+
+/* The executor can use C/POSIX or any UTF-8 locale. Return a proof only
+ * when both admitted character modes agree. Neither mode consults the host
+ * locale. A malformed span is outside this proof domain, not a parse error. */
+static SHELL_NONNULL(1,
+                     5) bool evaluate_questions(const pattern_unit_t *units,
+                                                size_t count, const char *data,
+                                                size_t length, bool *matched) {
+  if (!question_pattern_valid_utf8(units, count) ||
+      (length && !shell_scalar_valid_literal_utf8(data, length)))
+    return false;
+  bool bytes = match_questions(units, count, data, length, false);
+  bool characters = match_questions(units, count, data, length, true);
+  if (shell_source_resource_error() != SHELL_OK || bytes != characters)
+    return false;
+  *matched = bytes;
+  return true;
+}
+
+/* condition supplies an admitted static wildcard pattern. The enclosing
+ * operation releases all temporary storage at its saved mark, including on
+ * failure. */
 static SHELL_NONNULL(1, 2, 3, 4) bool evaluate_pattern(
     const char *source, const shell_conditional_primary_t *condition,
     const shell_conditional_value_t *left, bool *matched) {
@@ -422,21 +502,17 @@ static SHELL_NONNULL(1, 2, 3, 4) bool evaluate_pattern(
   if (!shell_source_visit_quoted_word_policy(word, length, pattern_byte,
                                              &measure, true))
     return false;
-  /* Check each array reservation before emitting measured units. Callers may
-   * supply less scratch than the source workspace's sufficient size bound. */
+  /* Reserve the measured units before emission. Only the star matcher
+   * needs a prefix table, sized from the completed pattern below. */
   pattern_unit_t *units = shell_source_scratch_take_array(
       measure.length, sizeof(pattern_unit_t), _Alignof(pattern_unit_t));
   if (!units)
-    return false;
-  size_t *prefix = shell_source_scratch_take_array(
-      measure.max_run, sizeof(size_t), _Alignof(size_t));
-  if (!prefix)
     return false;
   pattern_builder_t build = {.units = units, .capacity = measure.length};
   if (!shell_source_visit_quoted_word_policy(word, length, pattern_byte, &build,
                                              true) ||
       build.length != measure.length || build.max_run != measure.max_run ||
-      !build.has_star)
+      (!build.has_star && !build.has_question))
     return false;
   shell_conditional_value_t subject = *left;
   if (!subject.known) {
@@ -445,6 +521,13 @@ static SHELL_NONNULL(1, 2, 3, 4) bool evaluate_pattern(
     if (!project_static_value(word, length, &subject))
       return false;
   }
+  if (build.has_question)
+    return evaluate_questions(units, build.length, subject.data, subject.length,
+                              matched);
+  size_t *prefix = shell_source_scratch_take_array(
+      build.max_run, sizeof(size_t), _Alignof(size_t));
+  if (!prefix)
+    return false;
   *matched =
       match_pattern(units, build.length, build.first_star, build.last_star,
                     subject.data, subject.length, prefix);
