@@ -1516,7 +1516,7 @@ static SHELL_NONNULL(1, 2,
     }
   }
   if (!fact.count)
-    dep_route_set_set(
+    (void)dep_route_set_add(
         &fact, (dep_fd_route_t){free ? DEP_ROUTE_CLOSED : DEP_ROUTE_INHERITED,
                                 UINT32_MAX});
   /* This is a restriction of the current world, not a write through a
@@ -10813,7 +10813,13 @@ static SHELL_NONNULL(1) bool dep_test_incomplete_occupancy(void *workspace) {
                                     DEP_FD_ACCESS_BINDING, fact))
     return false;
   dep_fd_occupancy_t occupancy = dep_fd_occupancy(&a, j, 10);
-  return occupancy.may_be_free && occupancy.may_be_occupied;
+  bool possible;
+  if (!occupancy.may_be_free || !occupancy.may_be_occupied ||
+      !dep_fd_assume_binding(&a, j, 10, &possible, true) || !possible)
+    return false;
+  fact = dep_fd_raw_fact(&a, j, dep_fd_numeric(10), DEP_FD_ACCESS_BINDING);
+  return fact.truncated && fact.count == 1 &&
+         fact.routes[0].kind == DEP_ROUTE_CLOSED;
 }
 
 /* The representative must resolve the alias in the version that owns it. */
