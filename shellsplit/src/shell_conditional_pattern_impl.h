@@ -141,10 +141,10 @@ static bool conditional_ascii_range_endpoint(unsigned char byte, bool quoted) {
                                    !strchr("[]-\\|&;<>()", byte)));
 }
 
-/* start is a non-ASCII decoded byte. A complete strict UTF-8 scalar with
- * uniform quote provenance is a member or literal range endpoint. Its
- * byte-mode interpretation can instead span multiple member/endpoint bytes;
- * neither interpretation can consume a bracket delimiter within the scalar. */
+/* start is a non-ASCII decoded byte. Admit a complete strict UTF-8 scalar
+ * with uniform quote provenance as an outer literal, member or range
+ * endpoint. Byte mode interprets its constituent bytes separately; none
+ * can be a bracket delimiter. */
 static SHELL_NONNULL(1) size_t
     conditional_utf8_literal_width(const conditional_set_pattern_t *p,
                                    size_t start) {
@@ -376,8 +376,9 @@ static SHELL_NONNULL(1, 4) size_t
  * their bytes as distinct members, while UTF-8 interprets each scalar as a
  * member. In a range, the adjacent endpoint bytes can likewise differ from
  * the scalar endpoints used in a UTF-8 locale. Overapproximate the entire
- * set with one unconstrained character; non-ASCII nested symbols and outer
- * literals remain unsupported.
+ * set with one unconstrained character. Outer UTF-8 literals instead retain
+ * their decoded bytes as exact literal atoms; the shared matcher groups
+ * complete scalars in UTF-8 mode. Non-ASCII nested symbols remain unsupported.
  * The entire decoded RHS is bounded by the existing scalar-pattern limit.
  * Unmatched active '[' alongside a supported set remains outside this subset;
  * the preexisting no-set path still accepts standalone literal open brackets.
@@ -393,8 +394,16 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
   size_t member_count = 0;
   for (size_t i = 0; i < p->length; ++i) {
     unsigned char c = p->bytes[i];
-    if (c >= 128)
-      return false; /* The shared matcher receives only ASCII literals. */
+    if (c >= 128) {
+      size_t width = conditional_utf8_literal_width(p, i);
+      if (!width)
+        return false;
+      for (size_t j = 0; j < width; ++j)
+        p->atoms[p->count++] =
+            (shell_scalar_pattern_atom_t){.literal = p->bytes[i + j]};
+      i += width - 1;
+      continue;
+    }
     shell_scalar_pattern_atom_t atom = {.literal = c};
     if (!p->quoted[i]) {
       if (c == '*' || c == '?') {

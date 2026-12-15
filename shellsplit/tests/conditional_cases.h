@@ -7,6 +7,36 @@ static const struct {
   const char *source;
   int truth; /* 0 unknown, 1 false, 2 true. */
 } conditional_cases[] = {
+    /* UTF-8 literal runs outside bracket sets retain exact bytes. Only
+     * the question/set width or membership can introduce uncertainty. */
+    {"[[ éa == é[ab] ]]", 2},
+    {"[[ éb == 'é'[ab] ]]", 2},
+    {"[[ éb == $'\\xc3\\xa9'[ab] ]]", 2},
+    {"[[ éb == $'\\xc3'$'\\xa9'[ab] ]]", 2},
+    {"[[ éa == ö[ab] ]]", 1},
+    {"[[ a日本 == [ab]日本 ]]", 2},
+    {"[[ a日本 == [ab]日木 ]]", 1},
+    {"[[ 😀a😃 == 😀[ab]😃 ]]", 2},
+    {"[[ 😀a😃 == 😃[ab]😀 ]]", 1},
+    {"[[ éa == é[ab] ]]", 2},
+    {"[[ éa == é[ab] ]]", 1},
+    {"[[ 'é$|' == é['$|'] ]]", 1},
+    {"[[ 'é$' == é['$|'] ]]", 2},
+    {"[[ 'éa日本' == *é[ab]*日本 ]]", 2},
+    {"[[ 'éa日本' == *ö[ab]*日本 ]]", 1},
+    {"[[ éaé == ?[ab]é ]]", 0},
+    {"[[ éaé == ??[ab]é ]]", 0},
+    {"[[ éé == é[!ab] ]]", 0},
+    {"[[ éé == é[!ab]? ]]", 0},
+    {"[[ éa == é[[:alpha:]] ]]", 0},
+    {"[[ öa == é[[:alpha:]] ]]", 1},
+    {"[[ aö == [é]é ]]", 1},
+    {"[[ aé == [é]é ]]", 0},
+    {"[[ ! éa == ö[ab] ]]", 2},
+    {"[[ éa != é[ab] ]]", 1},
+    {"[[ 'é[ab]' == 'é[ab]' ]]", 2},
+    {"[[ $'\\xff' == é[ab] ]]", 0},
+
     /* A UTF-8 endpoint may span several bytes in C/POSIX. Both character
      * modes still consume exactly one unit per range-bearing bracket set. */
     {"[[ é == [à-ö] ]]", 0},
@@ -1204,6 +1234,17 @@ static const char *const conditional_invalid[] = {
     "[[ x # $(|)\n]]",
 };
 static const char *const conditional_unsupported[] = {
+    "[[ x == $'\\xc3'[ab] ]]",
+    "[[ x == [ab]$'\\xff' ]]",
+    "[[ x == $'\\xc0\\xaf'[ab] ]]",
+    "[[ x == [ab]$'\\xed\\xa0\\x80' ]]",
+    "[[ x == $'\\xf4\\x90\\x80\\x80'[ab] ]]",
+    "[[ x == $'\\xc3'\xa9[ab] ]]",
+    "[[ x == [ab]\\é ]]",
+    "[[ x == $'\\u00e9'[ab] ]]",
+    "[[ x == é[ab]$value ]]",
+    "[[ x == é[ab][ ]]",
+
     "[[ x == [é-ö-z] ]]",
     "[[ x == [a-é-ö] ]]",
     "[[ x == [é-[:alpha:]] ]]",
@@ -1222,7 +1263,6 @@ static const char *const conditional_unsupported[] = {
 
     "[[ x == [[.é.]] ]]",
     "[[ x == [[=é=]] ]]",
-    "[[ x == [é]é ]]",
     "[[ x == [\"$value\"é] ]]",
     "[[ x == [$'\\u00e9'] ]]",
     "[[ x == [$'\\xc3'] ]]",
@@ -1354,7 +1394,6 @@ static const char *const conditional_unsupported[] = {
     "[[ x == \"$value\"[!ab] ]]",
     "[[ x == [[.xy.]] ]]",
     "[[ x == [[=.=]] ]]",
-    "[[ x == é[xy] ]]",
     "[[ x == [xy][ ]]",
     "[[ x == @(x|y) ]]",
     "[[ x == *(x) ]]",
