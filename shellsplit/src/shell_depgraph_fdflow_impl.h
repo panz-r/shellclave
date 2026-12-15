@@ -1244,9 +1244,10 @@ static SHELL_NONNULL(1) bool dep_allocation_choice_add(
  * physical descriptor updates the old alias too. Without a relation between
  * the two allocations, every closed private slot whose places meet the new
  * allocation's places may be the one reused. */
-static SHELL_NONNULL(1, 2, 6) bool dep_allocation_reuse_hidden(
+static SHELL_NONNULL(1, 2, 4, 7) bool dep_allocation_reuse_hidden(
     const dep_route_state_t *state, dep_route_journal_t *journal,
-    shell_fd_allocation_t places, shell_fd_occupancy_t hidden, int hidden_low,
+    shell_fd_allocation_t places, const shell_fd_occupancy_t by_place[64],
+    shell_fd_occupancy_t hidden_tail, int hidden_low,
     dep_allocation_choices_t *choices) {
   dep_route_set_t available =
       dep_fd_raw_fact(state, journal, dep_fd_numeric(SHELL_DEP_FD_NONE),
@@ -1265,11 +1266,20 @@ static SHELL_NONNULL(1, 2, 6) bool dep_allocation_reuse_hidden(
         !dep_fd_binding_occupancy(state, journal, slot).may_be_free)
       continue;
     shell_fd_allocation_t closed = dep_slot_places(&identity);
-    if (((closed.candidates & places.candidates) ||
-         (closed.tail && places.tail)) &&
-        !dep_allocation_choice_add(choices,
+    uint64_t overlap = closed.candidates & places.candidates;
+    bool tail = closed.tail && places.tail;
+    if (!overlap && !tail)
+      continue;
+    /* The selector of a reused identity is restricted to this intersection.
+     * Its occupancy must describe the same choices, not the union for all
+     * hidden places (which can even leave the selected place unallocated). */
+    shell_fd_occupancy_t domain =
+        tail ? hidden_tail : (shell_fd_occupancy_t){0, 0};
+    for (; overlap; overlap &= overlap - 1)
+      shell_fd_occupancy_join(&domain, &by_place[shell_fd_lowest(overlap)]);
+    if (!dep_allocation_choice_add(choices,
                                    (dep_fd_route_t){DEP_ROUTE_ALIAS, slot},
-                                   hidden, hidden_low))
+                                   domain, hidden_low))
       return false;
   }
   return true;
@@ -1480,7 +1490,8 @@ static SHELL_NONNULL(1, 2,
       dep_route_set_t routes = journal->arena->snapshots[snapshot - 1];
       uint32_t kept = 0;
       for (uint32_t i = 0; i < routes.count; ++i)
-        if (routes.routes[i].kind != DEP_ROUTE_CLOSED)
+        if (routes.routes[i].kind != DEP_ROUTE_CLOSED &&
+            routes.routes[i].kind != DEP_ROUTE_ABSENT)
           routes.routes[kept++] = routes.routes[i];
       if (kept && kept != routes.count) {
         routes.count = kept;
@@ -1539,6 +1550,7 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
     observable[fd] = true;
   }
   shell_fd_occupancy_t hidden = {0, 0}, hidden_only = {0, 0};
+  shell_fd_occupancy_t by_place[64], hidden_tail = {0, 0};
   unsigned hidden_count = 0;
   uint32_t hidden_fd = 0;
   int hidden_low = -2, hidden_only_low = -1;
@@ -1582,6 +1594,7 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
         hidden_count++;
         hidden_fd = fd;
         hidden_only = selected;
+        by_place[fd] = selected;
         hidden_only_low = selected_low;
         hidden_low = dep_low_state_join(hidden_low, selected_low);
         choices->places.candidates |= UINT64_C(1) << fd;
@@ -1670,6 +1683,7 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
     if (tail.routes[i].value == key) {
       choices->places.tail = true;
       hidden_count += 2;
+      shell_fd_occupancy_join(&hidden_tail, &tail_domains[i]);
       shell_fd_occupancy_join(&hidden, &tail_domains[i]);
       hidden_low = dep_low_state_join(hidden_low, tail_lows[i]);
     } else if (!dep_allocation_choice_add(choices, tail.routes[i],
@@ -1679,8 +1693,8 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
     return true;
   /* An exact hidden place can still be the numeric value retained by an
    * earlier closed private identity. Consider reuse before specializing. */
-  if (!dep_allocation_reuse_hidden(state, journal, choices->places, hidden,
-                                   hidden_low, choices))
+  if (!dep_allocation_reuse_hidden(state, journal, choices->places, by_place,
+                                   hidden_tail, hidden_low, choices))
     return false;
   if (hidden_count == 1) {
     return dep_allocation_choice_add(
@@ -1735,6 +1749,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) bool dep_process_choices(
   shell_fd_allocation_t end = shell_fd_pipe_end(&domain, rank);
   *places = (shell_fd_allocation_t){0, false};
   shell_fd_occupancy_t hidden = {0, 0}, hidden_only = {0, 0};
+  shell_fd_occupancy_t by_place[64], hidden_tail = {0, 0};
   unsigned hidden_count = 0;
   uint32_t hidden_fd = 0;
   for (uint64_t rest = end.candidates; rest; rest &= rest - 1) {
@@ -1751,6 +1766,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) bool dep_process_choices(
       hidden_count++;
       hidden_fd = fd;
       hidden_only = after;
+      by_place[fd] = after;
       places->candidates |= UINT64_C(1) << fd;
       shell_fd_occupancy_join(&hidden, &after);
     }
@@ -1769,6 +1785,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) bool dep_process_choices(
           if (fallback.routes[i].value == key) {
             places->tail = true;
             hidden_count += 2;
+            shell_fd_occupancy_join(&hidden_tail, &selected);
             shell_fd_occupancy_join(&hidden, &selected);
           } else if (!dep_process_add_choice(
                          slots, domains, fallback.routes[i].value, selected))
@@ -1778,8 +1795,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) bool dep_process_choices(
   }
   if (hidden_count) {
     dep_allocation_choices_t reuse = {0};
-    if (!dep_allocation_reuse_hidden(state, journal, *places, hidden, -1,
-                                     &reuse))
+    if (!dep_allocation_reuse_hidden(state, journal, *places, by_place,
+                                     hidden_tail, -1, &reuse))
       return false;
     if (!dep_process_add_choice(slots, domains,
                                 hidden_count == 1 ? hidden_fd : key,
@@ -2438,11 +2455,16 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo_one(
                                              (dep_fd_access_t)access, routes))
           return false;
       }
+      /* A later save may reuse this physical descriptor. Its undo key,
+       * not the generic close-on-exec marker, identifies this ownership. */
+      dep_route_set_t ownership = {0};
+      dep_route_set_set(&ownership,
+                        (dep_fd_route_t){DEP_ROUTE_INHERITED, undo_key});
       if (!dep_route_state_store_access(&saved, journal,
                                         dep_fd_numeric(undo_key),
                                         DEP_FD_ACCESS_SAVED, undo) ||
           !dep_route_state_store_access(&saved, journal, scratch,
-                                        DEP_FD_ACCESS_SCRATCH, live))
+                                        DEP_FD_ACCESS_SCRATCH, ownership))
         return false;
       /* Every possible save place, and the no-save path, are one joined
        * version: the undo restores from the union of their saved facts. */
@@ -3757,13 +3779,20 @@ static SHELL_NONNULL(1, 2) dep_undo_result_t
         }
         if (routes.truncated)
           return DEP_UNDO_EXHAUSTED;
-        /* A path whose save is closed fails dup2 and keeps the descriptor:
-         * that is the stopped outcome above, never a restored closure. */
-        for (uint32_t i = 0; i < routes.count; i++)
-          if ((saved.kind != DEP_ROUTE_ALIAS ||
-               routes.routes[i].kind != DEP_ROUTE_CLOSED) &&
-              !dep_route_set_add(&restored, routes.routes[i]))
+        /* A closed save stops dup2; an absent private holder belongs to a
+         * no-save alternative, handled by its own undo record. Neither is
+         * a restored descriptor. UNAVAILABLE is still a valid byte facet
+         * of an open descriptor, but not a live binding. */
+        for (uint32_t i = 0; i < routes.count; i++) {
+          dep_route_kind_t kind = routes.routes[i].kind;
+          if (saved.kind == DEP_ROUTE_ALIAS &&
+              (kind == DEP_ROUTE_CLOSED || kind == DEP_ROUTE_ABSENT ||
+               (access == DEP_FD_ACCESS_BINDING &&
+                kind == DEP_ROUTE_UNAVAILABLE)))
+            continue;
+          if (!dep_route_set_add(&restored, routes.routes[i]))
             return DEP_UNDO_EXHAUSTED;
+        }
       }
       bool implicit_entry = fd.value <= 2 && entry.count && !entry.truncated;
       for (uint32_t i = 0; implicit_entry && i < entry.count; i++)
@@ -4266,10 +4295,9 @@ static SHELL_NONNULL(2) dep_route_set_t
     dep_route_set_t live = {.ready = own.ready, .truncated = own.truncated};
     for (uint32_t i = 0; i < own.count; ++i) {
       dep_fd_route_t route = own.routes[i];
-      if (route.kind == DEP_ROUTE_CLOSED ||
+      if (route.kind == DEP_ROUTE_CLOSED || route.kind == DEP_ROUTE_ABSENT ||
           (access == DEP_FD_ACCESS_BINDING &&
-           (route.kind == DEP_ROUTE_ABSENT ||
-            route.kind == DEP_ROUTE_UNAVAILABLE)))
+           route.kind == DEP_ROUTE_UNAVAILABLE))
         continue;
       live.routes[live.count++] = route;
     }
@@ -4347,10 +4375,9 @@ static SHELL_NONNULL(2) dep_route_set_t
       dep_route_set_t live = {.ready = fact.ready, .truncated = fact.truncated};
       for (uint32_t i = 0; i < fact.count; i++) {
         dep_fd_route_t route = fact.routes[i];
-        if (route.kind == DEP_ROUTE_CLOSED ||
+        if (route.kind == DEP_ROUTE_CLOSED || route.kind == DEP_ROUTE_ABSENT ||
             (access == DEP_FD_ACCESS_BINDING &&
-             (route.kind == DEP_ROUTE_ABSENT ||
-              route.kind == DEP_ROUTE_UNAVAILABLE)))
+             route.kind == DEP_ROUTE_UNAVAILABLE))
           continue;
         if (access == DEP_FD_ACCESS_BINDING && fact.count == 1 &&
             route.kind == DEP_ROUTE_UNSEEN)
@@ -12015,9 +12042,11 @@ bool shellsplit_test_slot_restriction_contract(void *workspace, unsigned test) {
                                       DEP_FD_ACCESS_SELECTOR, identity))
       return false;
     dep_allocation_choices_t choices = {0};
+    shell_fd_occupancy_t by_place[64];
+    by_place[10] = dep_fd_occupancy_masks(&state, j);
     return !dep_allocation_reuse_hidden(
-        &state, j, (shell_fd_allocation_t){UINT64_C(1) << 10, false},
-        dep_fd_occupancy_masks(&state, j), -1, &choices);
+        &state, j, (shell_fd_allocation_t){UINT64_C(1) << 10, false}, by_place,
+        (shell_fd_occupancy_t){0, 0}, -1, &choices);
   }
   if (test == 9) {
     dep_route_set_t a = dep_slot_places_fact(
@@ -12171,6 +12200,211 @@ bool shellsplit_test_conditional_holder_contract(void *workspace,
                                   (dep_fd_route_t){DEP_ROUTE_INHERITED, 1}) &&
            !dep_route_set_contains(
                &routes, (dep_fd_route_t){DEP_ROUTE_CLOSED, UINT32_MAX});
+  }
+  return false;
+}
+
+/* Exercise saved descriptor identity and conditional unwind. */
+bool shellsplit_test_selector_reuse_contract(void *workspace, unsigned test) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  j->next_selector = &((dep_route_workspace_t *)workspace)->next_selector;
+  dep_route_state_t state = {0};
+  uint32_t key;
+  j->scratch_observable = true;
+  j->observable_fds[0] = 10;
+  j->observable_fds[1] = 12;
+  j->observable_fd_count = 2;
+  if (test == 0) {
+    dep_fd_op_t outer = {.kind = DEP_FD_OP_DUP,
+                         .fd = 1,
+                         .target_fd = 0,
+                         .pos = 4,
+                         .undo_observable = true,
+                         .undo_mode = DEP_UNDO_COMPOUND};
+    if (!dep_prepare_numeric_undo_one(&state, j, &outer, &outer, 1,
+                                      DEP_ALLOCATION_TARGET_UNDO, false))
+      return false;
+    key = dep_undo_slot(j, &outer, DEP_ALLOCATION_TARGET_UNDO, false);
+    if (!dep_test_fact_is(&state, j, key, DEP_FD_ACCESS_SAVED, DEP_ROUTE_ALIAS,
+                          10))
+      return false;
+    dep_route_state_t entry = state;
+    dep_fd_op_t close = {.kind = DEP_FD_OP_CLOSE,
+                         .fd = 10,
+                         .pos = 8,
+                         .undo_mode = DEP_UNDO_CHILD,
+                         .access = DEP_FD_ACCESS_BOTH};
+    if (!dep_route_state_apply(&state, j, &close, 1, false, NULL))
+      return false;
+    outer.pos = 12;
+    if (!dep_prepare_numeric_undo_one(&state, j, &outer, &outer, 1,
+                                      DEP_ALLOCATION_TARGET_UNDO, false))
+      return false;
+    uint32_t inner =
+        dep_undo_slot(j, &outer, DEP_ALLOCATION_TARGET_UNDO, false);
+    return inner != key &&
+           dep_test_fact_is(&state, j, inner, DEP_FD_ACCESS_SAVED,
+                            DEP_ROUTE_ALIAS, 10) &&
+           dep_fd_save_added(&state, &entry, j, dep_fd_numeric(10)) &&
+           !dep_fd_exec_contract_holds(&close, &state, &state, &entry, j);
+  }
+  if (test == 1) {
+    dep_route_state_t live = {0};
+    if (!dep_test_store_word(&live, j, 3, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_INHERITED, UINT32_MAX) ||
+        !dep_test_store_word(&live, j, 3, DEP_FD_ACCESS_READ,
+                             DEP_ROUTE_UNAVAILABLE, UINT32_MAX) ||
+        !dep_test_store_word(&live, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                             77) ||
+        !dep_fd_join(&state, &live, j))
+      return false;
+    dep_fd_op_t op = {.kind = DEP_FD_OP_DOCUMENT,
+                      .fd = 3,
+                      .pos = 4,
+                      .undo_observable = true,
+                      .edge_index = 78,
+                      .undo_mode = DEP_UNDO_COMPOUND,
+                      .access = DEP_FD_ACCESS_WRITE,
+                      .resets_descriptor = true};
+    if (!dep_prepare_numeric_undo_one(&state, j, &op, &op, 1,
+                                      DEP_ALLOCATION_TARGET_UNDO, false) ||
+        !dep_route_state_apply_one(&state, j, &op, 1, NULL, NULL, NULL))
+      return false;
+    key = dep_undo_slot(j, &op, DEP_ALLOCATION_TARGET_UNDO, false);
+    dep_undo_result_t result =
+        dep_fd_unwind_key(&state, j, key, false, DEP_UNDO_DONE);
+    dep_route_set_t binding =
+        dep_fd_raw_fact(&state, j, dep_fd_numeric(3), DEP_FD_ACCESS_BINDING);
+    dep_route_set_t read =
+        dep_fd_raw_fact(&state, j, dep_fd_numeric(3), DEP_FD_ACCESS_READ);
+    dep_route_set_t write =
+        dep_fd_raw_fact(&state, j, dep_fd_numeric(3), DEP_FD_ACCESS_WRITE);
+    return result == DEP_UNDO_DONE &&
+           !dep_route_set_contains(
+               &binding, (dep_fd_route_t){DEP_ROUTE_UNAVAILABLE, UINT32_MAX}) &&
+           !dep_route_set_contains(
+               &read, (dep_fd_route_t){DEP_ROUTE_ABSENT, UINT32_MAX}) &&
+           !dep_route_set_contains(
+               &write, (dep_fd_route_t){DEP_ROUTE_ABSENT, UINT32_MAX}) &&
+           dep_route_set_contains(
+               &read, (dep_fd_route_t){DEP_ROUTE_UNAVAILABLE, UINT32_MAX}) &&
+           dep_route_set_contains(&write, (dep_fd_route_t){DEP_ROUTE_DOC, 77});
+  }
+  if (test == 2 || test == 3) {
+    uint32_t slot;
+    if (!dep_test_private_reuse_closed_alias(&state, j, &slot))
+      return false;
+    if (test == 2) {
+      if (!dep_test_store_word(&state, j, 11, DEP_FD_ACCESS_BINDING,
+                               DEP_ROUTE_CLOSED, UINT32_MAX))
+        return false;
+      dep_route_state_t busy = state;
+      if (!dep_test_store_word(&busy, j, 11, DEP_FD_ACCESS_BINDING,
+                               DEP_ROUTE_INHERITED, UINT32_MAX) ||
+          !dep_fd_join(&state, &busy, j) ||
+          !dep_test_store_word(&state, j, 12, DEP_FD_ACCESS_BINDING,
+                               DEP_ROUTE_CLOSED, UINT32_MAX))
+        return false;
+      dep_fd_op_t named = {.kind = DEP_FD_OP_DUP,
+                           .fd = SHELL_DEP_FD_NAMED,
+                           .fd_name = "g",
+                           .fd_name_len = 1,
+                           .pos = 12,
+                           .target_fd = 1,
+                           .resets_descriptor = true,
+                           .undo_mode = DEP_UNDO_CHILD};
+      key = dep_allocation_slot(j, &named);
+      dep_allocation_choices_t choices = {0};
+      if (!dep_allocation_domain_choices(&state, j, key, 1, 11, -1, NULL,
+                                         &choices))
+        return false;
+      for (uint32_t i = 0; i < choices.count; i++) {
+        if (choices.slots[i].value != slot)
+          continue;
+        if (!dep_allocation_select_slot(&state, j, &choices, i))
+          return false;
+        dep_route_set_t id = dep_fd_raw_fact(&state, j, dep_fd_numeric(slot),
+                                             DEP_FD_ACCESS_SELECTOR);
+        if (id.count != 4 ||
+            dep_slot_places(&id).candidates != (UINT64_C(1) << 11))
+          return false;
+        return !dep_fd_occupancy(&state, j, 11).may_be_occupied;
+      }
+      return false;
+    }
+    /* With 3 and 4 free for pipe(), the read end moves to either 11 or
+     * 12. Reusing the earlier 10-or-11 identity selects only 11. */
+    for (uint32_t fd = 0; fd < 64; fd++) {
+      if (!dep_test_store_word(&state, j, fd, DEP_FD_ACCESS_BINDING,
+                               fd == 3 || fd == 4 || fd == 11 || fd == 12
+                                   ? DEP_ROUTE_CLOSED
+                                   : DEP_ROUTE_INHERITED,
+                               UINT32_MAX))
+        return false;
+    }
+    dep_route_state_t busy = state;
+    if (!dep_test_store_word(&busy, j, 12, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_INHERITED, UINT32_MAX) ||
+        !dep_fd_join(&state, &busy, j))
+      return false;
+    dep_fd_op_t pipe = {.kind = DEP_FD_OP_PROCESS,
+                        .fd_name = "pipe",
+                        .pos = 12,
+                        .access = DEP_FD_ACCESS_READ,
+                        .edge_index = 11};
+    key = dep_process_key(j, &pipe, true);
+    dep_route_set_t slots = {.ready = true};
+    shell_fd_occupancy_t domains[SHELL_DEP_TIME_MAX_EXTERNAL_FDS];
+    shell_fd_allocation_t places;
+    if (!dep_process_choices(&state, j, &pipe, &slots, key, domains, &places))
+      return false;
+    for (uint32_t i = 0; i < slots.count; i++) {
+      if (slots.routes[i].value != slot)
+        continue;
+      if (!dep_allocation_select(&state, j, domains[i], -1) ||
+          !dep_allocation_store_places(&state, j, key, slot,
+                                       dep_allocation_selector(j, key), places))
+        return false;
+      dep_route_set_t id = dep_fd_raw_fact(&state, j, dep_fd_numeric(slot),
+                                           DEP_FD_ACCESS_SELECTOR);
+      if (id.count != 4 ||
+          dep_slot_places(&id).candidates != (UINT64_C(1) << 11))
+        return false;
+      return !dep_fd_occupancy(&state, j, 11).may_be_free &&
+             !dep_fd_occupancy(&state, j, 12).may_be_free;
+    }
+    return false;
+  }
+  if (test == 4) {
+    dep_route_state_t live = {0};
+    if (!dep_test_store_word(&live, j, 3, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_INHERITED, UINT32_MAX) ||
+        !dep_test_store_word(&live, j, 3, DEP_FD_ACCESS_READ,
+                             DEP_ROUTE_UNAVAILABLE, UINT32_MAX) ||
+        !dep_test_store_word(&live, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                             77) ||
+        !dep_fd_join(&state, &live, j))
+      return false;
+    dep_fd_op_t op = {.kind = DEP_FD_OP_DOCUMENT,
+                      .fd = 3,
+                      .pos = 4,
+                      .undo_observable = true,
+                      .edge_index = 78,
+                      .undo_mode = DEP_UNDO_COMPOUND,
+                      .access = DEP_FD_ACCESS_WRITE,
+                      .resets_descriptor = true};
+    if (!dep_prepare_numeric_undo_one(&state, j, &op, &op, 1,
+                                      DEP_ALLOCATION_TARGET_UNDO, false))
+      return false;
+    key = dep_undo_slot(j, &op, DEP_ALLOCATION_TARGET_UNDO, false);
+    bool possible;
+    if (!dep_fd_assume_binding(&state, j, key, &possible, false) || !possible)
+      return false;
+    return dep_test_fact_is(&state, j, key, DEP_FD_ACCESS_READ,
+                            DEP_ROUTE_UNAVAILABLE, UINT32_MAX) &&
+           dep_test_fact_is(&state, j, key, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                            77);
   }
   return false;
 }
