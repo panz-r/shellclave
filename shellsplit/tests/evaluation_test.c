@@ -5380,6 +5380,98 @@ static void conditional_check_unclosed_set_tail(void) {
   CHECK(!shell_dep_graph_validate(graph).valid);
   cmd->conditional_truth = SHELL_CONDITIONAL_TRUE;
   CHECK(shell_dep_graph_validate(graph).valid);
+
+  /* Four bytes for [ab], plus the literal unclosed spelling; the
+   * remaining literal tail fits up to the decoded limit, not the raw limit. */
+  char source[1024];
+  static const char *const tails[] = {"[", "[]", "[!]", "[^]"};
+  for (size_t t = 0; t < sizeof(tails) / sizeof(*tails); ++t) {
+    const char *tail = tails[t];
+    size_t tail_length = strlen(tail);
+    size_t pad = 65 - 4 - tail_length;
+    snprintf(source, sizeof(source), "[[ x == [ab]%s'", tail);
+    size_t offset = strlen(source);
+    memset(source + offset, 'x', pad);
+    strcpy(source + offset + pad, "' ]]");
+    conditional_parse(source);
+    CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+          SHELL_CONDITIONAL_FALSE);
+    strcpy(source + offset + pad, "x' ]]");
+    CHECK(shell_parse_draft(source, strlen(source), NULL, conditional_draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+    CHECK(shell_dep_graph_parse(source, strlen(source), "/workspace", &limits,
+                                graph) == SHELL_DEP_EPARSE);
+    CHECK(!graph->node_count && !graph->edge_count);
+
+    /* Both dispatch paths must treat the unclosed spelling literally. */
+    for (size_t n = 255; n <= 256; ++n) {
+      for (unsigned match = 0; match < 2; ++match) {
+        strcpy(source, "[[ '");
+        memset(source + 4, 'a', n - tail_length);
+        size_t suffix = 4 + n - tail_length;
+        snprintf(source + suffix, sizeof(source) - suffix,
+                 "%s' == *[ab]%s ]] && cat <candidate", tail, tail);
+        if (!match)
+          source[suffix] = ']';
+        conditional_parse(source);
+        CHECK(
+            graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+            (match ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE));
+        CHECK(reads_file("candidate") == (match != 0));
+      }
+    }
+    strcpy(source, "[[ '");
+    memset(source + 4, 'a', 400);
+    snprintf(source + 404, sizeof(source) - 404,
+             "%s' == *[ab]%s ]] && cat <candidate", tail, tail);
+    size_t length = strlen(source);
+    conditional_parse(source);
+    CHECK(reads_file("candidate"));
+    shell_source_operation_begin(source, length);
+    shell_source_work_limit(4 * length);
+    shell_dep_error_t status =
+        shell_dep_graph_parse(source, length, "/workspace", &limits, graph);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(status == SHELL_DEP_ETRUNC && exhausted);
+    CHECK(!graph->node_count && !graph->edge_count);
+    CHECK(shell_dep_graph_validate(graph).valid);
+    conditional_parse(source);
+    CHECK(reads_file("candidate"));
+
+    /* A stopped match must not publish either truth value. */
+    char expression[64];
+    snprintf(expression, sizeof(expression), "[[ \"$value\" == *[ab]%s ]]",
+             tail);
+    size_t expression_length = strlen(expression);
+    conditional_current = expression;
+    shell_conditional_t parsed =
+        shell_conditional_parse(expression, expression_length, 0);
+    CHECK(parsed.frame == SHELL_CONDITIONAL_COMPLETE && parsed.count == 1);
+    char value[403];
+    memset(value, 'a', 400);
+    memcpy(value + 400, tail, tail_length);
+    shell_conditional_value_t captured[2] = {{value, 400 + tail_length, true},
+                                             {0}};
+    for (unsigned match = 0; match < 2; ++match) {
+      value[400] = match ? '[' : ']';
+      bool saw_limit = false, saw_proof = false;
+      for (size_t budget = 32; budget <= 32768; budget *= 2) {
+        shell_source_operation_begin(expression, expression_length);
+        shell_source_work_limit(budget);
+        bool truth = !match;
+        bool known = shell_conditional_evaluate(
+            expression, &parsed.nodes[parsed.root].primary, captured, &truth);
+        bool limited = shell_source_work_exhausted();
+        shell_source_operation_end();
+        CHECK(known ? !limited && truth == (match != 0)
+                    : limited && truth == (match == 0));
+        saw_limit |= limited;
+        saw_proof |= known;
+      }
+      CHECK(saw_limit && saw_proof);
+    }
+  }
 }
 
 static void conditional_check_utf8_outer_literals(void) {
