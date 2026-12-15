@@ -3363,75 +3363,6 @@ bool shell_tokenizer_closed_case_control(const char *input, size_t length) {
                          status == SHELL_CONTROL_SYNTAX_COMPLETE);
 }
 
-static bool full_tokens_are_redirect_prefix(const shell_token_t *tokens,
-                                            size_t count) {
-  bool consume_operand = false;
-  bool found = false;
-  for (size_t i = 0; i < count; i++) {
-    if (shell_token_type_is_redirection(tokens[i].type)) {
-      if (consume_operand)
-        return false;
-      consume_operand = full_redirection_consumes_next(&tokens[i]);
-      found = true;
-    } else if (consume_operand) {
-      consume_operand = false;
-    } else {
-      return false;
-    }
-  }
-  return found && !consume_operand;
-}
-
-static bool full_has_redirect_prefix_group(const char *input,
-                                           size_t input_length) {
-  shell_tokenizer_state_t state;
-  if (!shell_tokenizer_init(&state, input, input_length, NULL))
-    return false;
-
-  shell_token_t prefix[16];
-  size_t prefix_count = 0;
-  shell_token_t token;
-  while (shell_tokenizer_next_unstructured(&state, &token)) {
-    if (token.type == SHELL_TOKEN_GROUP_START &&
-        full_tokens_are_redirect_prefix(prefix, prefix_count))
-      return true;
-    if (shell_token_type_is_separator(token.type)) {
-      prefix_count = 0;
-      continue;
-    }
-    if (prefix_count == sizeof(prefix) / sizeof(prefix[0]))
-      return false;
-    prefix[prefix_count++] = token;
-  }
-  return false;
-}
-
-/* Process substitution is a single word beginning with `<(` or `>(`.
- * A parenthesized group cannot instead be used as the whitespace-separated
- * operand of a redirection (`> (command)`): Bash rejects that spelling.
- * Detect the token boundary here so the allocating tokenizer agrees with the
- * strict fast parser rather than accepting an invalid group as a redirect
- * target. */
-static bool full_has_bare_redirect_group_operand(const char *input,
-                                                 size_t input_length) {
-  shell_tokenizer_state_t state;
-  if (!shell_tokenizer_init(&state, input, input_length, NULL))
-    return false;
-
-  shell_token_t previous = {0};
-  bool have_previous = false;
-  shell_token_t token;
-  while (shell_tokenizer_next_unstructured(&state, &token)) {
-    if (token.type == SHELL_TOKEN_GROUP_START && have_previous &&
-        shell_token_type_is_redirection(previous.type) &&
-        full_redirection_consumes_next(&previous))
-      return true;
-    previous = token;
-    have_previous = true;
-  }
-  return false;
-}
-
 typedef struct {
   bool needs_stage;
   bool pipeline_start;
@@ -3625,6 +3556,16 @@ bool shell_token_is_literal(const shell_token_t *token) {
           shell_list_token_has_noncontinuation_escape(token));
 }
 
+/* A structural delimiter or another redirect cannot extend a redirect
+ * operand's shell word. Case terminators are checked in their own grammar
+ * context; a process substitution remains a word rather than a group. */
+static bool full_redirect_word_boundary(shell_token_type_t type) {
+  return shell_token_type_is_redirection(type) ||
+         shell_token_type_is_separator(type) ||
+         type == SHELL_TOKEN_GROUP_START || type == SHELL_TOKEN_GROUP_END ||
+         type == SHELL_TOKEN_SUBSHELL_START || type == SHELL_TOKEN_SUBSHELL_END;
+}
+
 /* Control-compound detection deliberately tolerates incomplete syntax so a
  * semantic caller can report it as unsupported. It must not bypass the shell
  * grammar rule for redirect operands: only horizontal whitespace and escaped
@@ -3651,18 +3592,8 @@ static bool full_redirect_operands_have_inline_boundaries(const char *input,
            shell_source_skip_inline_continuations(
                input, token.position, operator_end) != token.position))
         return false;
-      if (!literal_token &&
-          (shell_token_type_is_redirection(token.type) ||
-           token.type == SHELL_TOKEN_GROUP_END ||
-           token.type == SHELL_TOKEN_SUBSHELL_END ||
-           token.type == SHELL_TOKEN_PIPE ||
-           token.type == SHELL_TOKEN_PIPE_BOTH ||
-           token.type == SHELL_TOKEN_AND || token.type == SHELL_TOKEN_OR ||
-           token.type == SHELL_TOKEN_SEMICOLON ||
-           token.type == SHELL_TOKEN_BACKGROUND ||
-           shell_token_type_is_case_terminator(token.type) ||
-           token.type == SHELL_TOKEN_GROUP_START ||
-           token.type == SHELL_TOKEN_SUBSHELL_START))
+      if (!literal_token && (full_redirect_word_boundary(token.type) ||
+                             shell_token_type_is_case_terminator(token.type)))
         return false;
       operand_pending = false;
     }
@@ -5821,17 +5752,7 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_walk(
         return list_invalid_at(draft, token.position);
       /* Operators are complete longest-match tokens. An adjacent operator
        * cannot replace this operator's missing shell-word operand. */
-      if (!literal_token &&
-          (shell_token_type_is_redirection(token.type) ||
-           token.type == SHELL_TOKEN_GROUP_END ||
-           token.type == SHELL_TOKEN_SUBSHELL_END ||
-           token.type == SHELL_TOKEN_PIPE ||
-           token.type == SHELL_TOKEN_PIPE_BOTH ||
-           token.type == SHELL_TOKEN_AND || token.type == SHELL_TOKEN_OR ||
-           token.type == SHELL_TOKEN_SEMICOLON ||
-           token.type == SHELL_TOKEN_BACKGROUND ||
-           token.type == SHELL_TOKEN_GROUP_START ||
-           token.type == SHELL_TOKEN_SUBSHELL_START))
+      if (!literal_token && full_redirect_word_boundary(token.type))
         return list_invalid_at(draft, token.position);
       state.redirect_operand = false;
       state.redirect_operator_end = 0;
@@ -5848,31 +5769,12 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_walk(
                   input, input_length, state.group_redirect_word_end))
         state.group_redirect_word_open = false;
       if (state.group_redirect_word_open &&
-          !shell_token_type_is_redirection(token.type) &&
-          token.type != SHELL_TOKEN_GROUP_START &&
-          token.type != SHELL_TOKEN_SUBSHELL_START &&
-          token.type != SHELL_TOKEN_GROUP_END &&
-          token.type != SHELL_TOKEN_SUBSHELL_END &&
-          token.type != SHELL_TOKEN_PIPE &&
-          token.type != SHELL_TOKEN_PIPE_BOTH &&
-          token.type != SHELL_TOKEN_AND && token.type != SHELL_TOKEN_OR &&
-          token.type != SHELL_TOKEN_SEMICOLON &&
-          token.type != SHELL_TOKEN_BACKGROUND) {
+          !full_redirect_word_boundary(token.type)) {
         state.group_redirect_word_end = token.position + token.length;
         continue;
       }
       if (state.group_redirect_operand) {
-        if (!literal_token &&
-            (shell_token_type_is_redirection(token.type) ||
-             token.type == SHELL_TOKEN_GROUP_START ||
-             token.type == SHELL_TOKEN_SUBSHELL_START ||
-             token.type == SHELL_TOKEN_GROUP_END ||
-             token.type == SHELL_TOKEN_SUBSHELL_END ||
-             token.type == SHELL_TOKEN_PIPE ||
-             token.type == SHELL_TOKEN_PIPE_BOTH ||
-             token.type == SHELL_TOKEN_AND || token.type == SHELL_TOKEN_OR ||
-             token.type == SHELL_TOKEN_SEMICOLON ||
-             token.type == SHELL_TOKEN_BACKGROUND))
+        if (!literal_token && full_redirect_word_boundary(token.type))
           return list_invalid_at(draft, token.position);
         state.group_redirect_operand = false;
         state.group_redirect_word_open = true;
@@ -6529,11 +6431,10 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
                ? SHELL_OK
                : error;
   }
-  if (!draft && (full_has_bare_redirect_group_operand(input, input_length) ||
-                 full_has_redirect_prefix_group(input, input_length)))
-    return SHELL_EPARSE;
-
-  /* The preflight already inspected conditional and arithmetic operands.
+  /* The inline-boundary preflight rejects a group as a redirect operand;
+   * the list walk below rejects a group after a completed simple stage,
+   * including a redirect-only stage. No separate prefix census is needed.
+   * The preflight already inspected conditional and arithmetic operands.
    * Descending again from the large list/group frame repeats the entire
    * nested validation and can exhaust the application stack. Only the draft
    * grammar walk has not run that preflight. */

@@ -10127,6 +10127,9 @@ static bool audit_scalar_arithmetic_prescreen_work(void) {
   return true;
 }
 
+/* Work allowances in this cluster account for the removal of two redundant
+ * redirect/group scans. Preserve the previous margin below the measured
+ * successful cost, so the insufficient-budget paths still exercise refusal. */
 static bool audit_fast_range_trim_work(void) {
   char source[1009];
   memcpy(source, "echo x", 6);
@@ -10134,7 +10137,7 @@ static bool audit_fast_range_trim_work(void) {
   memcpy(source + 1006, "; :", 3);
   for (unsigned enough = 0; enough < 2; ++enough) {
     CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
-    shell_source_work_limit(enough ? 64000 : 22400);
+    shell_source_work_limit(enough ? 64000 : 20276);
     shell_parse_result_t result;
     shell_error_t status =
         shell_parse_fast(source, sizeof(source), NULL, &result);
@@ -10158,7 +10161,7 @@ static bool audit_fast_comment_work(void) {
   memcpy(source + 1008, "\n:", 2);
   for (unsigned enough = 0; enough < 2; ++enough) {
     CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
-    shell_source_work_limit(enough ? 64000 : 14400);
+    shell_source_work_limit(enough ? 64000 : 12276);
     shell_parse_result_t result;
     shell_error_t status =
         shell_parse_fast(source, sizeof(source), NULL, &result);
@@ -10227,7 +10230,7 @@ static bool audit_declaration_equals_search_work(void) {
   char source[1008];
   memcpy(source, "declare ", 8);
   memset(source + 8, 'a', 1000);
-  return audit_fast_extra_work(source, sizeof(source), 93000, 0);
+  return audit_fast_extra_work(source, sizeof(source), 80852, 0);
 }
 
 static bool audit_arithmetic_feature_blank_work(void) {
@@ -10243,7 +10246,7 @@ static bool audit_combined_redirect_gap_work(void) {
   memcpy(source, "echo &>", 7);
   memset(source + 7, ' ', 1000);
   source[1007] = 'f';
-  return audit_fast_extra_work(source, sizeof(source), 20900,
+  return audit_fast_extra_work(source, sizeof(source), 18790,
                                SHELL_FEAT_COMBINED_REDIRECT);
 }
 
@@ -10276,7 +10279,7 @@ static bool audit_source_document_operator_work(void) {
   memcpy(partial + 1000, "<<'\xc3\xa9", 5);
   for (unsigned enough = 0; enough < 2; ++enough) {
     CHECK(shell_source_operation_begin_owned(complete, sizeof(complete)));
-    shell_source_work_limit(enough ? 200000 : 48700);
+    shell_source_work_limit(enough ? 200000 : 42680);
     shell_source_status_t status =
         shell_parse_draft(complete, sizeof(complete), NULL, &draft);
     bool exhausted = shell_source_work_exhausted();
@@ -10823,6 +10826,39 @@ static bool empty_case_lexical_rejection(void) {
     shell_commands_free(commands, count);
     CHECK(status == SHELL_TOKENIZE_OK && cleared);
   }
+  return true;
+}
+
+/* The former preliminary redirect-prefix walk stopped at 16 tokens and
+ * counted a fragmented operand as multiple words. The shared list grammar
+ * must reject a misplaced group independently of either accident. */
+static bool redirect_group_boundary_long_prefix(void) {
+  static const char *const invalid[] = {
+      "> (:) ",
+      ">x (:) ",
+      ">x$y (:) ",
+      ">a >b >c >d >e >f >g >h >i >j (:)",
+      "a b c d e f g h i j k l m n o p q r; >x (:)",
+      "{ :; } > (:)",
+      "{ :; } >x (:)",
+      "echo $(>a >b >c >d >e >f >g >h >i >j (:))",
+  };
+  static const char *const valid[] = {
+      ">x$y; (:)",
+      ">a >b >c >d >e >f >g >h >i >j; (:)",
+      "a b c d e f g h i j k l m n o p q r; >x; (:)",
+      "echo >( : )",
+      "echo > >( : )",
+      "{ :; } > >( : )",
+      "echo $(>a >b >c >d >e >f >g >h >i >j; (:))",
+  };
+  CHECK(strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                             SHELL_EPARSE));
+  CHECK(diagnostic_status_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                SHELL_TOKENIZE_EPARSE));
+  CHECK(strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK));
+  CHECK(diagnostic_status_cases(valid, sizeof(valid) / sizeof(*valid),
+                                SHELL_TOKENIZE_OK));
   return true;
 }
 
@@ -17700,6 +17736,8 @@ int main(void) {
        draft_compound_herestring_range_capacity},
       {"draft for case punctuation", draft_for_case_punctuation},
       {"empty case lexical rejection", empty_case_lexical_rejection},
+      {"redirect group boundary long prefix",
+       redirect_group_boundary_long_prefix},
       {"draft for process word prefix", draft_for_process_word_prefix},
       {"draft for unfinished word retains children",
        draft_for_unfinished_word_retains_children},
