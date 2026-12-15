@@ -7855,7 +7855,7 @@ static SHELL_NONNULL(1, 2, 4, 6) bool dep_failure_mark_target(
       dep_fd_raw_fact(failed, journal, target, DEP_FD_ACCESS_BINDING);
   /* Every path of the failure state exists because a cause occurred, so
    * each plain missing route gains the causes; live routes stay. */
-  dep_route_set_t marked = {.ready = true};
+  dep_route_set_t marked = {.ready = true, .truncated = binding.truncated};
   bool changed = false;
   for (uint32_t i = 0; i < binding.count; i++) {
     dep_fd_route_t route = binding.routes[i];
