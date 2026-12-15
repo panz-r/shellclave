@@ -1361,7 +1361,23 @@ int main(void) {
    * restore its descriptor (reference Bash: "N: Bad file descriptor"), and an
    * exec redirection onto a save of its own list is closed when exec
    * disposes that save. Neither has a dependency model. */
+  static const char *const preserved_saves[] = {
+      "{ exec 11>&10; exec 11>&-; } >a",
+      "{ exec 10>&10-; } >a; cat",
+      "exec {f}>&1; exec {f}>&-; : >a 2>&\"$f\"; cat",
+  };
+  for (size_t i = 0; i < sizeof(preserved_saves) / sizeof(preserved_saves[0]);
+       i++) {
+    CHECK(shell_dep_graph_parse(preserved_saves[i], strlen(preserved_saves[i]),
+                                "/", &limits, graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(graph).valid);
+  }
   static const char *const destroyed_saves[] = {
+      "{ exec 11>&10; exec 10>&-; } >a",
+      "exec 10>&-; exec {f}>&1; exec {f}>&-; { exec {f}>&-; } >a; cat",
+      "exec {f}>&1; exec {f}>&-; { exec {f}>&-; } >a; cat",
+      "{ exec 11>&10-; } >a; cat",
+      "{ exec 2>&10-; } >a; cat",
       "exec 3>/tmp/move-a 4>/tmp/move-b || exit; "
       "exec 10>&3 11>&- 12>&- 13>&-; "
       "exec 3>&10- 11>&4 10>&-; echo next >&11",
@@ -1956,6 +1972,7 @@ int main(void) {
       return EXIT_FAILURE;
     }
   }
+  CHECK(shellsplit_test_private_refinement_contract(limits.workspace));
   CHECK(shellsplit_test_conditional_save_join_contract(limits.workspace));
   CHECK(shellsplit_test_shared_guard_cleanup_contract(limits.workspace));
   CHECK(shellsplit_test_indirect_retirement_contract(limits.workspace));
