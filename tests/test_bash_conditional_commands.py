@@ -2022,6 +2022,28 @@ class ConditionalCommands(unittest.TestCase):
         self.assertTrue(utf8, 'install a UTF-8 locale for Bash conformance')
         selected = next((name for name in utf8
                          if not name.lower().startswith('c.')), utf8[0])
+        # A complete one-byte direct symbol need not be alphanumeric.
+        # Protect subjects even when their spelling resembles shell syntax.
+        # The equivalence path remains an upper bound, not exact equality.
+        for symbol in '!#$%*+,-./:=?@^_{}~':
+            for marker in ('.', '='):
+                for left, negated, truth in (
+                        (symbol, False, 2 if marker == '.' else 0),
+                        ('x', False, 1 if marker == '.' else 0),
+                        ('xx', False, 1),
+                        (symbol, True, 1 if marker == '.' else 0),
+                        ('', True, 1)):
+                    right = f"[{'!' if negated else ''}[{marker}{symbol}{marker}]]"
+                    source = f"[[ '{left}' == {right} ]]"
+                    with self.subTest(source=source):
+                        self.assertEqual(self.probe_result(source, '--status'), 0)
+                        self.assertEqual(self.probe_result(source), truth)
+                        for locale in ('C', selected):
+                            result = self.bash_result(source, locale=locale)
+                            self.assertIn(result.returncode, (0, 1))
+                            self.assertFalse(result.stderr)
+                            if truth:
+                                self.assertEqual(result.returncode == 0, truth == 2)
         # A projected metacharacter is data, never a new pattern operator.
         # Exercise framing, multiple members, ranges, quotes, and the long
         # matcher path without changing the existing upper-bound semantics.

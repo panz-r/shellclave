@@ -5674,6 +5674,65 @@ static void conditional_check_utf8_outer_literals(void) {
   }
 }
 
+/* The direct symbol alphabet is finite. Cover every newly admitted byte,
+ * including marker characters and dollar/hash. The long
+ * subjects exercise both scalar matcher dispatch paths. */
+static void conditional_check_punctuation_symbols(void) {
+  static const char symbols[] = "!#$%*+,-./:=?@^_{}~";
+  char source[512];
+  for (size_t i = 0; i < sizeof(symbols) - 1; ++i) {
+    char symbol = symbols[i];
+    for (unsigned mode = 0; mode < 2; ++mode) {
+      char marker = mode ? '=' : '.';
+      for (unsigned width = 0; width < 3; ++width) {
+        char subject[3] = {width == 0 ? symbol : 'x', 0, 0};
+        if (width == 2)
+          subject[1] = 'x';
+        snprintf(source, sizeof(source), "[[ '%s' == [[%c%c%c]] ]]", subject,
+                 marker, symbol, marker);
+        conditional_parse(source);
+        const shell_dep_cmd_t *cmd =
+            &graph->nodes[conditional_condition_node()].cmd;
+        CHECK(cmd->conditional_predicate == SHELL_CONDITIONAL_PATTERN_MATCH &&
+              !cmd->conditional_unresolved);
+        CHECK(cmd->conditional_truth ==
+              (mode && width < 2     ? SHELL_CONDITIONAL_UNKNOWN
+               : !mode && width == 0 ? SHELL_CONDITIONAL_TRUE
+                                     : SHELL_CONDITIONAL_FALSE));
+        for (unsigned e = 0; e < graph->edge_count; ++e) {
+          CHECK(graph->edges[e].type != SHELL_EDGE_ENV);
+          CHECK(graph->edges[e].type != SHELL_EDGE_SUBST);
+          CHECK(graph->edges[e].type != SHELL_EDGE_FILE_TEST);
+        }
+      }
+    }
+  }
+  for (size_t n = 255; n <= 256; ++n) {
+    strcpy(source, "[[ '");
+    memset(source + 4, 'a', n);
+    strcpy(source + 4 + n, "' == *[[.*.]] ]] && cat <candidate");
+    for (unsigned match = 0; match < 2; ++match) {
+      source[3 + n] = match ? '*' : 'a';
+      conditional_parse(source);
+      CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+            (match ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE));
+      CHECK(reads_file("candidate") == (match != 0));
+      size_t length = strlen(source);
+      shell_source_operation_begin(source, length);
+      shell_source_work_limit(4 * length);
+      shell_dep_error_t status =
+          shell_dep_graph_parse(source, length, "/workspace", &limits, graph);
+      bool exhausted = shell_source_work_exhausted();
+      shell_source_operation_end();
+      CHECK(status == SHELL_DEP_ETRUNC && exhausted);
+      CHECK(!graph->node_count && !graph->edge_count);
+      CHECK(shell_dep_graph_validate(graph).valid);
+      conditional_parse(source);
+      CHECK(reads_file("candidate") == (match != 0));
+    }
+  }
+}
+
 static void conditional_check_locale_set(const char *pattern,
                                          size_t decoded_length) {
   char source[512];
@@ -6411,6 +6470,7 @@ static int run_conditional(int argc, char **argv) {
   conditional_check_question_patterns();
   conditional_check_star_question_patterns();
   conditional_check_bracket_patterns();
+  conditional_check_punctuation_symbols();
   conditional_check_utf8_outer_literals();
   conditional_check_unclosed_set_tail();
   conditional_check_initial_close_tail();
