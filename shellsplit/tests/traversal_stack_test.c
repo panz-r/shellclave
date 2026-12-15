@@ -12,6 +12,7 @@
 #include "depgraph_test_workspace.h"
 #include "shell_depgraph.h"
 #include "shell_processor.h"
+#include "shell_processor_internal.h"
 #include "shell_semantics_internal.h"
 #include "shell_sequence.h"
 #include "shell_source.h"
@@ -610,6 +611,82 @@ static void test_graph_work_stop_precedence(void) {
   shellsplit_test_alloc_reset();
 }
 
+static void test_group_io_allocation_budget(void) {
+  enum { REDIRECTS = 64 };
+  char source[sizeof("{ :; }") + REDIRECTS * 3] = "{ :; }";
+  size_t length = strlen(source);
+  for (size_t i = 0; i < REDIRECTS; ++i) {
+    memcpy(source + length, " >f", 3);
+    length += 3;
+  }
+  shell_process_limits_t limits = {
+      .max_string_bytes = SIZE_MAX,
+      .max_total_bytes = SIZE_MAX,
+      .max_group_io_ops = REDIRECTS,
+  };
+  shell_processed_commands_t result = {0};
+  shellsplit_test_alloc_reset();
+  shell_process_status_t status =
+      shell_process_commands(source, length, &limits, &result);
+  size_t allocations = shellsplit_test_alloc_count();
+  atomic("group I/O geometric reservation",
+         status == SHELL_PROCESS_OK && result.group_io_op_count == REDIRECTS &&
+             allocations < REDIRECTS);
+  shell_processed_commands_free(&result);
+  for (size_t i = 1; i <= allocations; ++i) {
+    shellsplit_test_alloc_fail_at(i);
+    status = shell_process_commands(source, length, &limits, &result);
+    atomic("group I/O reservation failure is atomic",
+           status == SHELL_PROCESS_ENOMEM && !result.group_io_ops &&
+               !result.group_io_op_count && !result.commands && !result.groups);
+    shell_processed_commands_free(&result);
+  }
+  /* The borrowed view charges the budget but returns no group I/O vector. */
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shellsplit_test_alloc_reset();
+  status =
+      shell_processed_commands_parse(source, length, NULL, &commands, &count);
+  size_t unbounded = shellsplit_test_alloc_count();
+  atomic("borrowed group I/O baseline", status == SHELL_PROCESS_OK && count);
+  shell_commands_free(commands, count);
+  for (size_t cap = REDIRECTS - 1; cap <= REDIRECTS; ++cap) {
+    limits.max_group_io_ops = cap;
+    commands = NULL;
+    count = 0;
+    shellsplit_test_alloc_reset();
+    status = shell_processed_commands_parse(source, length, &limits, &commands,
+                                            &count);
+    atomic("count-only group I/O needs no metadata allocation",
+           shellsplit_test_alloc_count() <= unbounded &&
+               (cap == REDIRECTS ? status == SHELL_PROCESS_OK && count
+                                 : status == SHELL_PROCESS_EOUTPUT_LIMIT &&
+                                       !commands && !count));
+    shell_commands_free(commands, count);
+  }
+  /* Both substitutions own one redirect. One grant is not an unlimited
+   * second grant, nor should counting the second redirect allocate a row. */
+  static const char nested_source[] =
+      "echo \"$( { :; } >a )\" \"$( { :; } >b )\"";
+  limits.max_group_io_ops = 1;
+  shell_netstring_buffer_t raw = {0}, typed = {0};
+  shellsplit_test_alloc_reset();
+  status = shell_build_anomaly_netseqs_buffer(
+      nested_source, sizeof(nested_source) - 1, &limits, &raw, &typed, &count);
+  atomic("exhausted nested group budget remains exhausted",
+         status == SHELL_PROCESS_EOUTPUT_LIMIT && !raw.data && !typed.data &&
+             !count);
+  shellsplit_test_alloc_reset();
+  limits.max_group_io_ops = 2;
+  status = shell_build_anomaly_netseqs_buffer(
+      nested_source, sizeof(nested_source) - 1, &limits, &raw, &typed, &count);
+  atomic("exact nested group budget succeeds",
+         status == SHELL_PROCESS_OK && count == 3 && raw.data && typed.data);
+  shell_netstring_buffer_free(&raw);
+  shell_netstring_buffer_free(&typed);
+  shellsplit_test_alloc_reset();
+}
+
 static void test_allocation_failures_are_atomic(void) {
   const char *source = arithmetic_nesting;
   size_t length = strlen(source);
@@ -1143,6 +1220,7 @@ int main(void) {
   test_tokenizer_output_allocation_failures();
   test_tokenizer_work_stops_before_successor_allocation();
   test_graph_work_stop_precedence();
+  test_group_io_allocation_budget();
   if (failures) {
     fprintf(stderr, "%u traversal stack checks failed\n", failures);
     return EXIT_FAILURE;
