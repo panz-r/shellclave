@@ -36221,12 +36221,12 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
     *ir = (shell_analysis_ir_t){0};
   shell_dep_limits_t prepared = dep_prepare_limits(limits);
   limits = &prepared;
-  /* A zero capacity selects the default. Reject an explicitly invalid
-   * capacity before dispatching to loop lowering: EINPUT from a nested
-   * segment is a parse failure, not the public caller's input error. */
-  if (limits->cwd_buf_size == 1 ||
-      (entry_mode && (cmd_len == 0 || cmd_len > UINT32_MAX ||
-                      entry_count > SHELL_MAX_GROUPS ||
+  /* A zero capacity selects the default. Reject unrepresentable source
+   * lengths and explicitly invalid capacity before dispatching to loop
+   * lowering: EINPUT from a nested segment is a parse failure, not the
+   * public caller's input error. */
+  if (limits->cwd_buf_size == 1 || cmd_len == 0 || cmd_len > UINT32_MAX ||
+      (entry_mode && (entry_count > SHELL_MAX_GROUPS ||
                       (entry != NULL) != (entry_count != 0)))) {
     out->node_count = out->edge_count = 0;
     out->cwd_buf.len = 0;

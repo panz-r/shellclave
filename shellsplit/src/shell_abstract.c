@@ -2919,6 +2919,8 @@ static SHELL_NONNULL(1, 6) shell_process_status_t
                             size_t *subcommand_count) {
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
   *subcommand_count = 0;
+  if (!command_length || command_length > UINT32_MAX)
+    return SHELL_PROCESS_EINPUT;
   shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
       inline_storage, command_line, command_length);
   if (begin != SHELL_OK)

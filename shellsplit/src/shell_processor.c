@@ -1227,6 +1227,8 @@ shell_anomaly_stages_parse(const char *command_line, size_t command_length,
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
 
   *stages = (shell_anomaly_stages_t){0};
+  if (!command_length || command_length > UINT32_MAX)
+    return SHELL_PROCESS_EINPUT;
   shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
       inline_storage, command_line, command_length);
   if (begin != SHELL_OK)
@@ -2420,6 +2422,8 @@ shell_process_commands(const char *command_line, size_t command_length,
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
 
   memset(result, 0, sizeof(*result));
+  if (!command_length || command_length > UINT32_MAX)
+    return SHELL_PROCESS_EINPUT;
   shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
       inline_storage, command_line, command_length);
   if (begin != SHELL_OK)
@@ -2988,6 +2992,8 @@ static SHELL_NONNULL(1, 4, 6, 7) shell_process_status_t
     *netargv_length = 0;
   *subcommand_count = 0;
   *has_shell_features = false;
+  if (!command_length || command_length > UINT32_MAX)
+    return SHELL_PROCESS_EINPUT;
   shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
       inline_storage, command_line, command_length);
   if (begin != SHELL_OK)

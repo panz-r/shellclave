@@ -1175,6 +1175,65 @@ static bool byte_admission_stops_at_work_limit(void) {
   return true;
 }
 
+/* Structured consumers store offsets in uint32_t. An unrepresentable source
+ * must be rejected before the owned-workspace sizing census. A large virtual
+ * read-only mapping provides a real length-delimited span without committing
+ * gigabytes of physical memory. The work cap bounds the old failure path. */
+static bool structured_source_length_preflight(void) {
+#if defined(MAP_ANONYMOUS) && SIZE_MAX > UINT32_MAX
+  const size_t length = (size_t)UINT32_MAX + 1;
+  int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#ifdef MAP_NORESERVE
+  flags |= MAP_NORESERVE;
+#endif
+  char *source = mmap(NULL, length, PROT_READ, flags, -1, 0);
+  if (source == MAP_FAILED) {
+    /* The address-space grant is optional on constrained test runners. */
+    return true;
+  }
+  shell_processed_commands_t processed = {0};
+  shell_anomaly_stages_t stages = {0};
+  shell_netstring_buffer_t raw = {0}, typed = {0};
+  static shell_dep_graph_t graph;
+  size_t count = 0;
+  bool features = false;
+  bool ok = true;
+  for (unsigned api = 0; api < 5; ++api) {
+    shell_source_work_begin(length);
+    shell_source_work_limit(16);
+    if (api == 0)
+      ok &= shell_process_commands(source, length, NULL, &processed) ==
+            SHELL_PROCESS_EINPUT;
+    else if (api == 1)
+      ok &= shell_anomaly_stages_parse(source, length, NULL, &stages) ==
+            SHELL_PROCESS_EINPUT;
+    else if (api == 2)
+      ok &= shell_build_netargv_sequence_buffer(source, length, NULL, &raw,
+                                                &count, &features) ==
+            SHELL_PROCESS_EINPUT;
+    else if (api == 3)
+      ok &=
+          shell_build_anomaly_netseqs_buffer(source, length, NULL, &raw, &typed,
+                                             &count) == SHELL_PROCESS_EINPUT;
+    else
+      ok &= shell_dep_graph_parse(source, length, NULL, NULL, &graph) ==
+            SHELL_DEP_EINPUT;
+    ok &= !shell_source_work_exhausted();
+    shell_source_work_end();
+    ok &= !processed.commands && !processed.command_count && !stages.commands &&
+          !stages.count && !raw.data && !typed.data && !count && !features &&
+          !graph.node_count && !graph.edge_count;
+    shell_processed_commands_free(&processed);
+    shell_anomaly_stages_free(&stages);
+    shell_netstring_buffer_free(&raw);
+    shell_netstring_buffer_free(&typed);
+  }
+  munmap(source, length);
+  CHECK(ok);
+#endif
+  return true;
+}
+
 static bool incomplete_heredoc_retains_strip_tabs(void) {
   static const struct {
     const char *source;
@@ -18507,6 +18566,8 @@ int main(void) {
       {"heredoc operator is structural", heredoc_operator_is_structural},
       {"byte admission stops at work limit",
        byte_admission_stops_at_work_limit},
+      {"structured source length preflight",
+       structured_source_length_preflight},
       {"env name rejects embedded NUL", env_name_rejects_embedded_nul},
       {"env name verifies long assignment", env_name_verifies_long_assignment},
       {"env name write independent work scope",
