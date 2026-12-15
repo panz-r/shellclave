@@ -1943,6 +1943,7 @@ static bool check_learner_prefix_and_capture_choices(void) {
   static const char typed_size[] = "4:tool,5:10MiB,6:/tmp/x,";
   static const char other_typed_size[] = "4:tool,5:10GiB,2:42,";
   static const char wrong_affix[] = "4:tool,9:pre42poXX,6:/tmp/x,";
+  static const char text_capture[] = "4:tool,10:preabcpost,6:/tmp/x,";
   static const char empty_capture[] = "4:tool,7:prepost,6:/tmp/x,";
   static const char whole_word_path[] = "4:tool,13:pre/tmp/xpost,6:/tmp/x,";
   static const char output_path[] = "4:tool,15:--output=/tmp/x,6:/tmp/x,";
@@ -1980,8 +1981,13 @@ static bool check_learner_prefix_and_capture_choices(void) {
       {"tool pre{#path}post",
        1,
        {{empty_capture, sizeof(empty_capture) - 1}},
-       {ST_TYPE_ANY},
-       1},
+       {ST_TYPE_PATH, ST_TYPE_ANY},
+       2},
+      {"tool pre{#path}post",
+       1,
+       {{text_capture, sizeof(text_capture) - 1}},
+       {ST_TYPE_PATH, ST_TYPE_ANY},
+       2},
       {"tool pre{#n}post",
        1,
        {{whole_word_path, sizeof(whole_word_path) - 1}},
@@ -2000,8 +2006,8 @@ static bool check_learner_prefix_and_capture_choices(void) {
       {"tool pre{#n}post",
        1,
        {{binary_capture, sizeof(binary_capture) - 1}},
-       {ST_TYPE_ANY},
-       1},
+       {ST_TYPE_NUMBER, ST_TYPE_ANY},
+       2},
       {"tool pre42post #val",
        2,
        {{literal_path, sizeof(literal_path) - 1},

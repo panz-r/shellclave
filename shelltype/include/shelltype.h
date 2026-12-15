@@ -923,7 +923,7 @@ size_t st_policy_suggest_variants(const st_policy_t *policy,
  * only the accepted classified type. Parameters which discriminate values
  * require retained common metadata proving the entire bucket satisfies them;
  * mixed/absent metadata cannot establish that value-specific evidence.
- * If no observations are available, the current token/capture type supplies
+ * If no classified types are available, the current token/capture type supplies
  * fallback choices; an ordinary literal uses the generic VALUE fallback.
  * The alternatives are observed edit choices, not a promise that every choice
  * widens the entire original pattern. No sample strings are retained or copied.
