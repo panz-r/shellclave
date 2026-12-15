@@ -3262,6 +3262,197 @@ static void source_literal_heredoc_prepare_rollback(void) {
   CHECK(finished);
 }
 
+/* Flat and grouped preparation have the same scratch-lifetime contract:
+ * failure must not retain a partial value or a reservation for its replay. */
+static void source_flat_heredoc_prepare_rollback(void) {
+  static const struct {
+    const char *word, *value;
+    bool quoted;
+  } cases[] = {{"'abcdef'", "abcdef", true},
+               {"$'a\\n'", "a\n", true},
+               {"a\\\nb", "ab", false},
+               {"''", "", true},
+               {"plain", "plain", false}};
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *word = cases[i].word;
+    size_t length = strlen(word), position = 0;
+    shell_source_pending_heredoc_t pending;
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    CHECK(SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, word, length) ==
+          SHELL_OK);
+    CHECK(shell_source_parse_heredoc_delimiter(word, length, &position,
+                                               &pending));
+    CHECK(position == length);
+    shell_source_operation_end();
+    bool complete = false;
+    for (size_t budget = 0; budget < 1024; ++budget) {
+      CHECK(SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, word, length) ==
+            SHELL_OK);
+      size_t mark = shell_source_scratch_mark();
+      shell_source_work_limit(budget);
+      shell_source_heredoc_delimiter_t value = {0};
+      complete = shell_source_prepare_flat_heredoc(&pending, &value);
+      CHECK(complete == (shell_source_resource_error() == SHELL_OK));
+      if (!complete) {
+        CHECK(!value.bytes && !value.length && !value.quoted);
+        CHECK(shell_source_scratch_mark() == mark);
+      } else {
+        CHECK(value.bytes && value.length == strlen(cases[i].value) &&
+              value.quoted == cases[i].quoted);
+        CHECK(!memcmp(value.bytes, cases[i].value, value.length));
+      }
+      shell_source_scratch_release(mark);
+      shell_source_operation_end();
+      if (complete)
+        break;
+    }
+    CHECK(complete);
+  }
+}
+
+/* The delimiter's final numeric, named and array descriptor checks can
+ * themselves exhaust work. Neither a missing-operand diagnosis nor a
+ * successful ordinary-word classification survives an unfinished probe. */
+static void source_heredoc_redirector_cutoffs(void) {
+  static const struct {
+    const char *source;
+    shell_source_heredoc_word_status_t expected;
+  } cases[] = {{"1234>x", SHELL_HEREDOC_WORD_MISSING},
+               {"{fd}>x", SHELL_HEREDOC_WORD_MISSING},
+               {"{foo[abc]}>x", SHELL_HEREDOC_WORD_MISSING},
+               {"{foo[abc]}\\\n>x", SHELL_HEREDOC_WORD_MISSING},
+               {"  #comment", SHELL_HEREDOC_WORD_MISSING},
+               {"{foo[abc]} xx", SHELL_HEREDOC_WORD_COMPLETE},
+               {"1234", SHELL_HEREDOC_WORD_COMPLETE}};
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    bool finished = false;
+    for (size_t budget = 0; budget < 1024; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      CHECK(SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, source, length) ==
+            SHELL_OK);
+      size_t position = 0;
+      shell_source_pending_heredoc_t pending;
+      shell_source_work_limit(budget);
+      shell_source_heredoc_word_status_t status =
+          shell_source_probe_heredoc_delimiter(source, length, &position,
+                                               &pending);
+      finished = shell_source_resource_error() == SHELL_OK;
+      CHECK(status ==
+            (finished ? cases[i].expected : SHELL_HEREDOC_WORD_INCOMPLETE));
+      if (!finished)
+        CHECK(position == 0);
+      shell_source_operation_end();
+      if (finished)
+        break;
+    }
+    CHECK(finished);
+  }
+}
+
+/* A retained body boundary is a lexical fact, not permission to publish
+ * a successful framing result after the enclosing operation has failed. */
+static void source_heredoc_cached_failure(void) {
+  static const char source[] = "E\nbody\nE\n";
+  size_t length = sizeof source - 1, position = 0;
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  CHECK(SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, source, length) ==
+        SHELL_OK);
+  shell_source_pending_heredoc_t pending;
+  CHECK(shell_source_parse_heredoc_delimiter(source, length, &position,
+                                             &pending));
+  CHECK(position == 1);
+  shell_source_heredoc_delimiter_t delimiter;
+  CHECK(shell_source_prepare_heredoc(&pending, &delimiter));
+  shell_source_heredoc_frame_t frame =
+      shell_source_frame_heredoc(source, length, 2, &pending);
+  CHECK(frame.complete && frame.body_end == 7);
+  shell_source_limits_t limits = shell_source_limits_save();
+  for (unsigned kind = 0; kind < 3; ++kind) {
+    if (kind == 0)
+      shell_source_work_fail();
+    else if (kind == 1)
+      shell_source_structural_fail();
+    else
+      CHECK(!shell_source_scratch_take(SIZE_MAX));
+    CHECK(shell_source_resource_error() != SHELL_OK);
+    frame = shell_source_frame_heredoc(source, length, 2, &pending);
+    CHECK(!frame.complete && !frame.delimiter_prefix &&
+          frame.confirmed_end == 2 && frame.after == length);
+    size_t after = 0;
+    bool prefix = true;
+    CHECK(!shell_source_match_prepared_heredoc(source, length, 7, &delimiter,
+                                               &after, &prefix, false));
+    CHECK(after == length && !prefix);
+    bool grouped = true;
+    CHECK(!shell_source_heredoc_needs_printer(&pending, &grouped) && grouped);
+    shell_source_limits_restore(limits);
+    CHECK(shell_source_resource_error() == SHELL_OK);
+    frame = shell_source_frame_heredoc(source, length, 2, &pending);
+    CHECK(frame.complete && frame.body_end == 7);
+    CHECK(shell_source_match_prepared_heredoc(source, length, 7, &delimiter,
+                                              &after, &prefix, false));
+    CHECK(after == length && !prefix);
+    CHECK(shell_source_heredoc_needs_printer(&pending, &grouped) && !grouped);
+  }
+  shell_source_operation_end();
+}
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* The delimiter-only printer can discard an unsuccessful gap or descriptor
+ * probe. Do not spend the remaining thousands of bytes on exact-boundary
+ * helpers after a cutoff. Test both initial and resumed list states. */
+static void source_literal_heredoc_scan_cutoffs(void) {
+  static const struct {
+    const char *prefix, *suffix;
+    char byte;
+  } cases[] = {{"$(", "echo x)", ' '},
+               {"$(#", "\necho x)", 'x'},
+               {"$(echo >", "out)", ' '},
+               {"$(echo ", ")", '0'},
+               {"$(echo x; #", "\necho y)", 'x'},
+               {"$(cat <<E\n", "\nE\n)", 'x'}};
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    char source[4200];
+    size_t head = strlen(cases[i].prefix);
+    size_t tail = strlen(cases[i].suffix);
+    memcpy(source, cases[i].prefix, head);
+    memset(source + head, cases[i].byte, 4096);
+    memcpy(source + head + 4096, cases[i].suffix, tail);
+    size_t length = head + 4096 + tail;
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    CHECK(SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, source, length) ==
+          SHELL_OK);
+    size_t position = 0;
+    shell_source_pending_heredoc_t pending;
+    CHECK(shell_source_parse_heredoc_delimiter(source, length, &position,
+                                               &pending));
+    CHECK(position == length);
+    shell_source_operation_end();
+    for (size_t budget = 0; budget < 128; ++budget) {
+      CHECK(SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, source, length) ==
+            SHELL_OK);
+      size_t mark = shell_source_scratch_mark();
+      shell_source_stack_mark_t stack = shell_source_stack_mark();
+      shell_source_work_limit(budget);
+      shellsplit_test_source_scan_reset();
+      position = 0;
+      CHECK(shell_source_heredoc_fragment(source, length, &position) !=
+            SHELL_HEREDOC_WORD_COMPLETE);
+      CHECK(shell_source_resource_error() != SHELL_OK);
+      /* Allow the small fixed number of charged lookahead transitions on
+       * either side of the final byte, not another traversal of the gap. */
+      CHECK(shellsplit_test_source_scan_work() <= budget + 32);
+      CHECK(shell_source_scratch_mark() == mark);
+      shell_source_stack_mark_t after = shell_source_stack_mark();
+      CHECK(after.block == stack.block && after.used == stack.used);
+      shell_source_operation_end();
+    }
+  }
+}
+#endif
+
 /* The abstraction adapter owns two separate passes. Reject incomplete
  * counting or classification before using it for another allocation. */
 static void source_abstraction_resource_cutoffs(void) {
@@ -12215,6 +12406,12 @@ static int run_source(int argc, char **argv) {
   source_builtin_projection_cutoffs();
   source_heredoc_lookup_scratch_lifetimes();
   source_literal_heredoc_prepare_rollback();
+  source_flat_heredoc_prepare_rollback();
+  source_heredoc_redirector_cutoffs();
+  source_heredoc_cached_failure();
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  source_literal_heredoc_scan_cutoffs();
+#endif
   source_abstraction_resource_cutoffs();
   source_legacy_redirect_resource_cutoffs();
   source_processor_transform_cutoffs();

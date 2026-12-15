@@ -936,7 +936,7 @@ shell_source_probe_heredoc_delimiter_prefix(
   pending->word_length = length - cursor;
   if (classified_end)
     *classified_end = cursor;
-  if (cursor == length)
+  if (cursor == length || shell_source_resource_error() != SHELL_OK)
     return SHELL_HEREDOC_WORD_INCOMPLETE;
   /* The delimiter is a shell word. A raw hash at its start therefore begins a
    * comment, including the `<<-#comment` spelling where the immediately
@@ -1061,16 +1061,25 @@ shell_source_probe_heredoc_delimiter_prefix(
   if (cursor < length && (input[cursor] == '<' || input[cursor] == '>')) {
     size_t after;
     uint32_t descriptor;
-    if ((shell_source_parse_io_number(input, start, cursor, &after,
-                                      &descriptor) ==
-             SHELL_SOURCE_IO_NUMBER_VALID &&
-         after == cursor) ||
-        (shell_source_parse_named_fd_redirect_at_word_start(input, start,
-                                                            length, &after) &&
-         after == cursor))
+    bool redirector = (shell_source_parse_io_number(input, start, cursor,
+                                                    &after, &descriptor) ==
+                           SHELL_SOURCE_IO_NUMBER_VALID &&
+                       after == cursor);
+    if (shell_source_resource_error() != SHELL_OK)
+      return SHELL_HEREDOC_WORD_INCOMPLETE;
+    if (!redirector)
+      redirector = shell_source_parse_named_fd_redirect_at_word_start(
+                       input, start, length, &after) &&
+                   after == cursor;
+    if (shell_source_resource_error() != SHELL_OK)
+      return SHELL_HEREDOC_WORD_INCOMPLETE;
+    if (redirector)
       return SHELL_HEREDOC_WORD_MISSING;
   }
-  if (shell_source_array_fd_word(input, length, start, cursor))
+  bool array_fd = shell_source_array_fd_word(input, length, start, cursor);
+  if (shell_source_resource_error() != SHELL_OK)
+    return SHELL_HEREDOC_WORD_INCOMPLETE;
+  if (array_fd)
     return SHELL_HEREDOC_WORD_MISSING;
   pending->word = input + start;
   pending->word_length = cursor - start;
@@ -1290,55 +1299,63 @@ bool shell_source_prepare_literal_heredoc(
 /* A dollar fragment needs lexical grouping and Bash command printing. */
 static inline SHELL_NONNULL(1, 2) bool shell_source_heredoc_needs_printer(
     const shell_source_pending_heredoc_t *pending, bool *grouped) {
-  *grouped = false;
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  bool needs_printer = false;
   for (size_t i = 0; i < pending->word_length; i++) {
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted())
       return false;
     if (shell_source_heredoc_fragment_open(pending->word, pending->word_length,
                                            i)) {
-      *grouped = true;
+      needs_printer = true;
       break;
     }
   }
   /* Recognizing a logical opener can itself consume the last work units. */
-  return !shell_source_work_exhausted();
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  *grouped = needs_printer;
+  return true;
 }
 
-/* The admitted delimiter needs no command-fragment printing. */
+/* The admitted delimiter needs no command-fragment printing. As with the
+ * literal printer, a failed pass borrows no scratch and publishes no output. */
 static inline SHELL_NONNULL(1, 2) bool shell_source_prepare_flat_heredoc(
     const shell_source_pending_heredoc_t *pending,
     shell_source_heredoc_delimiter_t *delimiter) {
-  shell_source_heredoc_decode_t measure = {0};
-  bool has_ansi =
-      shell_source_decode_heredoc(pending, &measure, &delimiter->quoted);
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
-      shell_source_structural_exhausted())
+  if (shell_source_resource_error() != SHELL_OK)
     return false;
-  delimiter->length = measure.length;
+  shell_source_heredoc_decode_t measure = {0};
+  bool quoted;
+  bool has_ansi = shell_source_decode_heredoc(pending, &measure, &quoted);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   /* With no quote removal or ANSI-C translation, the flat spelling can
    * only lose continuations. Equal length then proves byte identity. */
-  if (!delimiter->quoted && !has_ansi &&
-      measure.length == pending->word_length) {
-    delimiter->bytes = (const unsigned char *)pending->word;
+  if (!quoted && !has_ansi && measure.length == pending->word_length) {
+    *delimiter = (shell_source_heredoc_delimiter_t){
+        (const unsigned char *)pending->word, measure.length, false};
     return true;
   }
-  unsigned char *bytes =
-      (unsigned char *)shell_source_scratch_take(measure.length);
+  size_t mark = shell_source_scratch_mark();
+  unsigned char *bytes = shell_source_scratch_take(measure.length);
   if (!bytes)
     return false;
   shell_source_heredoc_decode_t fill = {.bytes = bytes,
                                         .capacity = measure.length};
-  bool quoted;
+  bool fill_quoted;
   /* A resource-limited second lexical pass need not match the measure pass.
    * Keep the emitter bounded and never expose an incompletely initialized
    * span. */
-  (void)shell_source_decode_heredoc(pending, &fill, &quoted);
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
-      shell_source_structural_exhausted() || fill.length != measure.length ||
-      quoted != delimiter->quoted)
+  (void)shell_source_decode_heredoc(pending, &fill, &fill_quoted);
+  if (shell_source_resource_error() != SHELL_OK ||
+      fill.length != measure.length || fill_quoted != quoted) {
+    shell_source_scratch_release(mark);
     return false;
-  delimiter->bytes = bytes;
+  }
+  *delimiter =
+      (shell_source_heredoc_delimiter_t){bytes, measure.length, quoted};
   return true;
 }
 
@@ -1361,6 +1378,11 @@ static inline SHELL_NONNULL(1, 4, 5, 6) bool shell_source_match_prepared_heredoc
     const char *input, size_t length, size_t line,
     const shell_source_heredoc_delimiter_t *delimiter, size_t *after,
     bool *prefix, bool strip_tabs) {
+  *prefix = false;
+  if (shell_source_resource_error() != SHELL_OK) {
+    *after = length;
+    return false;
+  }
   /* Bash checks the logical line before stripping tabs as well. If the
    * delimiter starts with a tab, stripping can never produce a match, so
    * only the original leading tabs can terminate the document. */
@@ -1368,7 +1390,6 @@ static inline SHELL_NONNULL(1, 4, 5, 6) bool shell_source_match_prepared_heredoc
       strip_tabs && !(delimiter->length && delimiter->bytes[0] == '\t');
   size_t position = line, matched = 0;
   bool mismatch = false, escaped = false, line_start = true;
-  *prefix = false;
   while (position < length) {
     SHELL_SOURCE_LINE_SCAN(1);
     if (shell_source_work_exhausted()) {
@@ -1458,6 +1479,10 @@ static inline SHELL_NONNULL(1, 4) shell_source_heredoc_frame_t
                                         .delimiter_start = length,
                                         .delimiter_end = length,
                                         .after = length};
+  if (shell_source_resource_error() != SHELL_OK) {
+    frame.confirmed_end = body_start;
+    return frame;
+  }
   size_t body_end, delimiter_length;
   if (shell_source_heredoc_index_get(input, length, body_start, pending->word,
                                      pending->word_length, pending->strip_tabs,
@@ -3659,7 +3684,8 @@ static inline SHELL_NONNULL(1, 3, 4) shell_source_scan_step_t
   bool strip_tabs;
   size_t start =
       shell_source_heredoc_word_start(input, length, operator_end, &strip_tabs);
-  if (start == length || input[start] == '#')
+  if (start == length || shell_source_resource_error() != SHELL_OK ||
+      input[start] == '#')
     return SHELL_SCAN_INCOMPLETE;
   if (!state->pending) {
     state->pending = (shell_source_pending_heredoc_t *)shell_source_stack_push(

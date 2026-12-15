@@ -287,6 +287,18 @@ static inline size_t shell_source_skip_inline_continuations(const char *input,
   return position;
 }
 
+/* Cancellable callers discard the probe, not the exact boundary contract. */
+static inline SHELL_NONNULL(1, 4) bool shell_source_scan_inline_continuations(
+    const char *input, size_t length, size_t position, size_t *after) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  size_t end = shell_source_skip_inline_continuations(input, length, position);
+  if (shell_source_work_exhausted())
+    return false;
+  *after = end;
+  return true;
+}
+
 /* After a recognized pipeline negator, horizontal whitespace and escaped
  * physical line endings may extend the gap to its stage. A raw physical line
  * ending or comment terminates the modifier. Recognition itself also permits
