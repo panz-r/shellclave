@@ -572,7 +572,7 @@ class ConditionalCommands(unittest.TestCase):
                 self.assertNotEqual(self.bash_result(source, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(source, "--status"), 2)
         for source in ('[[ x == $value ]]', '[[ x == "${value}"* ]]',
-                       '[[ x == ? ]]', '[[ x == [xy] ]]',
+                       '[[ x == ?* ]]', '[[ x == [xy] ]]',
                        '[[ x == @(x|y) ]]', '[[ x == *(x) ]]',
                        '[[ x == ~/* ]]'):
             with self.subTest(source=source):
@@ -777,6 +777,58 @@ class ConditionalCommands(unittest.TestCase):
                         self.assertEqual(self.bash_result(source, locale=locale).returncode,
                                          0 if truth else 1)
 
+    def test_question_patterns(self):
+        available = subprocess.run(['locale', '-a'], capture_output=True,
+                                   text=True, check=True, timeout=10).stdout.splitlines()
+        utf8 = next((name for name in available
+                     if 'utf8' in name.lower().replace('-', '')), None)
+        self.assertIsNotNone(utf8, 'install a UTF-8 locale for Bash conformance')
+        self.assertEqual(self.bash_result(
+            "value=$'\\xc3\\xa9'; [[ ${#value} == 1 ]]", locale=utf8).returncode, 0)
+        # Independent expected match results in C/POSIX and UTF-8 modes.
+        cases = (
+            ('x', '?', True, True), ('xx', '?', False, False),
+            ("''", '?', False, False), ('xx', '??', True, True),
+            ('file1.txt', 'file?.txt', True, True),
+            ('file12.txt', 'file?.txt', False, False),
+            ("'a*b'", "'a*'?", True, True),
+            ("'a?b'", r'a\??', True, True),
+            ("'x[a'", 'x[?', True, True),
+            ("$'\\n'", '?', True, True), ('/', '?', True, True),
+            ('é', '?', False, True), ('é', '??', True, False),
+            ('é', '???', False, False), ('éa', 'é?', True, True),
+            ('a日', '?日', True, True), ('é日', '?日', False, True),
+            ('é日', '??日', True, False), ('日本', '??', False, True),
+            ('日本', '??????', True, False),
+            ('😀', '?', False, True), ('😀x', '?x', False, True),
+            ('é', '??', False, True),
+        )
+        for left, right, byte, character in cases:
+            for operator in ('=', '==', '!='):
+                for negate in ('', '! '):
+                    source = f'[[ {negate}{left} {operator} {right} ]]'
+                    with self.subTest(source=source):
+                        self.assertEqual(self.probe_result(source, '--status'), 0)
+                        truths = [(match != (operator == '!=')) != bool(negate)
+                                  for match in (byte, character)]
+                        expected = (2 if truths[0] else 1) if byte == character else 0
+                        self.assertEqual(self.probe_result(source), expected)
+                        for locale, truth in zip(('C', utf8), truths):
+                            result = self.bash_result(source, locale=locale)
+                            self.assertEqual(result.returncode, 0 if truth else 1)
+                            self.assertFalse(result.stderr)
+        for source in ("[[ $'\\xff' == ? ]]", "[[ é == $'\\xc3'? ]]"):
+            self.assertEqual(self.probe_result(source, '--status'), 0)
+            self.assertEqual(self.probe_result(source), 0)
+            for locale in ('C', utf8):
+                result = self.bash_result(source, locale=locale)
+                self.assertIn(result.returncode, (0, 1))
+                self.assertFalse(result.stderr)
+        for source in ('[[ x == ?* ]]', '[[ x == *? ]]', '[[ x == ?(x) ]]',
+                       '[[ x == [x?] ]]', '[[ x == "$prefix"? ]]'):
+            self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+            self.assertEqual(self.probe_result(source, '--status'), 4)
+
     def test_literal_open_brackets(self):
         for source, truth in (
                 ("[[ 'x[' == x[ ]]", True),
@@ -962,7 +1014,7 @@ class ConditionalCommands(unittest.TestCase):
                 completed = prefix + "(printf x) == x ]]" if "!" not in prefix else prefix + "(printf x) ]]"
                 self.assertEqual(self.bash_result(completed, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(completed, "--status"), 0)
-        for source in ("[[ x == ? ]]", "[[ x =~ y ]]", "[[ -R $name ]]"):
+        for source in ("[[ x == ?* ]]", "[[ x =~ y ]]", "[[ -R $name ]]"):
             with self.subTest(source=source):
                 self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(source, "--status"), 4)

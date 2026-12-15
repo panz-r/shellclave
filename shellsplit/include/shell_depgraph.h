@@ -537,8 +537,11 @@ typedef struct {
    * NOT_EQUAL compare literal strings; STRING_LESS and STRING_GREATER use
    * executor collation, with false proved only for equal valid text before
    * negation. PATTERN_MATCH and PATTERN_NOT_MATCH use static RHS patterns
-   * with active stars. VARIABLE_SET queries scalar presence
-   * from execution state, independently of string length or descriptor access;
+   * with active stars or question marks (not mixed). Question marks consume
+   * one executor character; truth is unknown when byte and UTF-8 matching
+   * disagree or a decoded span is malformed UTF-8. VARIABLE_SET queries
+   * scalar presence from execution state, independently of string length or
+   * descriptor access;
    * a static name needs no expansion callback. OPTION_SET tests a decoded
    * set -o name: unknown names are false before negation; the enabled state
    * of recognized options is not modeled. It has no filesystem or implicit
