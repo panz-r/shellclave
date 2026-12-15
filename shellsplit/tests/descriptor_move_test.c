@@ -1914,7 +1914,15 @@ int main(void) {
   CHECK(shellsplit_test_weak_named_close_contract(limits.workspace, 1));
   CHECK(shellsplit_test_weak_named_close_contract(limits.workspace, 2));
   CHECK(shellsplit_test_weak_named_close_contract(limits.workspace, 3));
+  CHECK(shellsplit_test_weak_named_close_contract(limits.workspace, 4));
+  CHECK(shellsplit_test_weak_named_close_contract(limits.workspace, 5));
+  CHECK(shellsplit_test_weak_named_close_contract(limits.workspace, 6));
+  CHECK(shellsplit_test_weak_named_close_contract(limits.workspace, 7));
+  CHECK(shellsplit_test_weak_named_close_contract(limits.workspace, 8));
   CHECK(shellsplit_test_process_scratch_close_contract(limits.workspace));
+  CHECK(shellsplit_test_indirect_retirement_contract(limits.workspace));
+  CHECK(shellsplit_test_named_scratch_copy_contract(limits.workspace));
+  CHECK(shellsplit_test_scratch_copy_contract(limits.workspace));
   CHECK(shellsplit_test_weak_retire_contract(limits.workspace));
   CHECK(shellsplit_test_allocation_inventory_work_contract(limits.workspace));
   CHECK(shellsplit_test_read_frontier_reuse_contract(limits.workspace));
