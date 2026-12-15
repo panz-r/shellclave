@@ -2,6 +2,7 @@
 #include "shell_builtin_word_internal.h"
 #include "shell_case_pattern_internal.h"
 #include "shell_conditional_internal.h"
+#include "shell_scalar_pattern_internal.h"
 #include "shell_source_internal.h"
 #include "shell_test_internal.h"
 #include "shell_token_regions_internal.h"
@@ -1090,11 +1091,12 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
     bool matched;
     bool known = evaluate_pattern(source, condition, &values[0], &matched);
     shell_source_scratch_release(mark);
-    if (known)
-      *truth = (matched != (condition->predicate ==
-                            SHELL_CONDITIONAL_PATTERN_NOT_MATCH)) !=
-               condition->negated;
-    return known;
+    if (!known)
+      return false;
+    *truth = (matched !=
+              (condition->predicate == SHELL_CONDITIONAL_PATTERN_NOT_MATCH)) !=
+             condition->negated;
+    return true;
   }
   unsigned stored = values[0].known ? 0 : 1;
   shell_conditional_value_t value = values[stored];
