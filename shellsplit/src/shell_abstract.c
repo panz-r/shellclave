@@ -8,6 +8,7 @@
 #include "shell_processor.h"
 #include "shell_processor_internal.h"
 #include "shell_sequence.h"
+#include "shell_sort_internal.h"
 #include "shell_source_admission_internal.h"
 #include "shell_source_internal.h"
 #include "shell_token_regions_internal.h"
@@ -1521,7 +1522,8 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_abstract_status_t
       return status;
   }
   if (*count != original_count)
-    qsort(records, *count, sizeof(*records), abstract_compare_records);
+    shell_sort_inplace(records, *count, sizeof(*records),
+                       abstract_compare_records);
   return SHELL_ABSTRACT_OK;
 }
 
