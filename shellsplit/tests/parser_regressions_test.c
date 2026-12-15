@@ -16158,6 +16158,45 @@ static bool test_compound_tail_after_empty_body(void) {
   return true;
 }
 
+/* Reattaching a compound tail to a previously grown token buffer must keep
+ * all its tokens, including when the next appended token triggers growth. */
+static bool test_reattached_token_buffer_growth(void) {
+  static const size_t body_counts[] = {14, 15, 16, 17, 30, 31,
+                                       32, 33, 62, 63, 64, 65};
+  for (size_t i = 0; i < sizeof body_counts / sizeof *body_counts; ++i) {
+    char source[1024] = "{ echo";
+    for (size_t j = 1; j < body_counts[i]; ++j)
+      strcat(source, " x");
+    strcat(source, "; case x in esac; } >$value");
+    size_t length = strlen(source);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    bool ok = count == 1 && commands[0].ends_group &&
+              commands[0].has_variables &&
+              commands[0].token_count == body_counts[i] + 3;
+    if (ok) {
+      const shell_command_t *command = &commands[0];
+      const size_t tail = command->token_count - 2;
+      ok = command->tokens[tail].type == SHELL_TOKEN_REDIRECT_OUT &&
+           command->tokens[tail + 1].type == SHELL_TOKEN_VARIABLE;
+      size_t previous = command->start_pos;
+      for (size_t j = 0; j < command->token_count; ++j) {
+        const shell_token_t *token = &command->tokens[j];
+        ok &= token->position >= previous &&
+              token->position <= command->end_pos &&
+              token->length <= command->end_pos - token->position &&
+              token->start == source + token->position;
+        previous = token->position + token->length;
+      }
+    }
+    shell_commands_free(commands, count);
+    CHECK(ok);
+  }
+  return true;
+}
+
 /* An unfinished non-case suffix must not turn a closed case's structural
  * syntax into argv words or its pattern ')' into a subshell closer. */
 static bool test_closed_case_in_diagnostic_source(void) {
@@ -17241,6 +17280,7 @@ int main(void) {
       {"fast closed case diagnostic prefix",
        fast_closed_case_diagnostic_prefix},
       {"compound tail after empty body", test_compound_tail_after_empty_body},
+      {"reattached token buffer growth", test_reattached_token_buffer_growth},
       {"round16 array plain bracket", round16_array_plain_bracket},
       {"round16 array semicolon", round16_array_semicolon},
       {"round16 array space", round16_array_space},

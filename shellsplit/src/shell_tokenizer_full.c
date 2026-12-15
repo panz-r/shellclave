@@ -7543,8 +7543,9 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
   size_t current_command = 0;
   shell_command_t *current_cmd = &(*commands)[current_command];
 
-  shell_token_t *tokens = malloc(FULL_INITIAL_TOKEN_CAPACITY * sizeof(*tokens));
-  if (tokens == NULL) {
+  shell_token_t *initial_tokens =
+      malloc(FULL_INITIAL_TOKEN_CAPACITY * sizeof(*initial_tokens));
+  if (initial_tokens == NULL) {
     free(*commands);
     *commands = NULL;
     return SHELL_TOKENIZE_ENOMEM;
@@ -7552,7 +7553,7 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
   size_t token_capacity = FULL_INITIAL_TOKEN_CAPACITY;
 
   *current_cmd = (shell_command_t){
-      .tokens = tokens,
+      .tokens = initial_tokens,
       .start_pos = state.position,
       .end_pos = state.position,
   };
@@ -7788,10 +7789,9 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
           current_cmd->token_count == 0 &&
           current_command >
               modifier_group_stack[modifier_group_depth - 1].first_record) {
-        free(tokens);
+        free(current_cmd->tokens);
         memset(current_cmd, 0, sizeof(*current_cmd));
         current_cmd = &(*commands)[--current_command];
-        tokens = current_cmd->tokens;
         /* Record buffers start at 16 tokens and grow geometrically. Recover
          * a lower bound on the retained buffer's capacity without shrinking
          * it or forcing an allocation for every reattached tail. */
@@ -7826,7 +7826,6 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
           return start_status;
         }
         current_cmd = &(*commands)[current_command];
-        tokens = current_cmd->tokens;
         token_capacity = FULL_INITIAL_TOKEN_CAPACITY;
         record_redirect_end = 0;
         expect_command = true;
@@ -7989,7 +7988,6 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
         return start_status;
       }
       current_cmd = &(*commands)[current_command];
-      tokens = current_cmd->tokens;
       token_capacity = FULL_INITIAL_TOKEN_CAPACITY;
       record_redirect_end = 0;
     }
@@ -8059,7 +8057,6 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
           return start_status;
         }
         current_cmd = &(*commands)[current_command];
-        tokens = current_cmd->tokens;
         token_capacity = FULL_INITIAL_TOKEN_CAPACITY;
         record_redirect_end = 0;
       }
@@ -8089,16 +8086,15 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
       }
       size_t new_capacity = token_capacity * 2;
       shell_token_t *new_tokens =
-          realloc(tokens, new_capacity * sizeof(shell_token_t));
+          realloc(current_cmd->tokens, new_capacity * sizeof(shell_token_t));
       if (new_tokens == NULL) {
         shell_commands_free(*commands, current_command + 1);
         *commands = NULL;
         *command_count = 0;
         return SHELL_TOKENIZE_ENOMEM;
       }
-      tokens = new_tokens;
+      current_cmd->tokens = new_tokens;
       token_capacity = new_capacity;
-      current_cmd->tokens = tokens;
     }
 
     /* Group delimiters are structural and are not retained in flattened
@@ -8261,7 +8257,6 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
   if (current_command < count) {
     if (!closed_group_at_end)
       (*commands)[current_command].end_pos = state.position;
-    current_cmd->tokens = tokens;
   }
 
   /* A permissively accepted unfinished group may have allocated a new command
