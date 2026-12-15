@@ -623,9 +623,21 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
       return true;
     }
   }
-  if (count >= 3u && *length >= 256u)
-    return shell_scalar_pattern_match_long(atoms, count, prefix, longest, utf8,
-                                           value, length, full_match);
+  if (count >= 3u && *length >= 256u) {
+    /* The compressed transition table has ASCII entries and a single
+     * OTHER class. A non-ASCII literal cannot be indexed into that table,
+     * nor can distinct UTF-8 literal units be collapsed into OTHER.
+     * Keep those patterns on the character-aware, work-bounded row path. */
+    bool ascii = true;
+    for (size_t j = 0; j < count; ++j)
+      if (!atoms[j].kind && atoms[j].literal >= 128u) {
+        ascii = false;
+        break;
+      }
+    if (ascii)
+      return shell_scalar_pattern_match_long(atoms, count, prefix, longest,
+                                             utf8, value, length, full_match);
+  }
   size_t starts[SHELL_SCALAR_PATTERN_BYTES + 1], units = 0;
   for (size_t j = 0; j < count;) {
     starts[units++] = j;

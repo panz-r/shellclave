@@ -22590,6 +22590,155 @@ TEST(sair_protected_parameter_set_entry_partition) {
   pass_count++;
 }
 
+/* The compressed ASCII matcher must not treat a UTF-8 literal as an
+ * ASCII transition-table index. Exercise both sides of the dispatch
+ * threshold and compare actual branch dependencies, not just validation. */
+TEST(sair_long_utf8_literal_pattern) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  char value[259];
+  for (size_t j = 0; j < sizeof(value) - 1; j += 3)
+    memcpy(value + j, "aé", 3);
+  value[258] = 0;
+  shell_dep_entry_scalar_t fact = {.name = "x", .name_len = 1, .value = value};
+  shell_dep_graph_t graph;
+  const char *sources[] = {
+      "case \"$x\" in [ab]*é) cat p/yes;; *) cat p/no;; esac",
+      "if test -z \"${x##[ab]*é}\"; then cat p/yes; else cat p/no; fi",
+      "if test -z \"${x%%[ab]*é}\"; then cat p/yes; else cat p/no; fi",
+      "case \"${x/[ab]*é/q}\" in q) cat p/yes;; *) cat p/no;; esac",
+      "case \"${x//[ab]*é/q}\" in q) cat p/yes;; *) cat p/no;; esac",
+      "case \"${x/#[ab]*é/q}\" in q) cat p/yes;; *) cat p/no;; esac",
+      "case \"${x/%[ab]*é/q}\" in q) cat p/yes;; *) cat p/no;; esac"};
+  for (size_t bytes = 255; bytes <= 258; bytes += 3) {
+    fact.value_len = bytes;
+    for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+      ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+                 sources[i], strlen(sources[i]), "/tmp", &limits, &fact, 1,
+                 &graph) == SHELL_DEP_OK);
+      ASSERT(shell_dep_graph_validate(&graph).valid);
+      ASSERT(find_file_doc(&graph, "p/yes") >= 0);
+      ASSERT(find_file_doc(&graph, "p/no") < 0);
+    }
+    /* Shortest matching still removes just one complete literal run. */
+    const char *shortest[] = {"case \"${x#[ab]*é}\" in *) :;; esac",
+                              "case \"${x%[ab]*é}\" in *) :;; esac"};
+    for (size_t i = 0; i < sizeof(shortest) / sizeof(*shortest); ++i) {
+      ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+                 shortest[i], strlen(shortest[i]), "/tmp", &limits, &fact, 1,
+                 &graph) == SHELL_DEP_OK);
+      ASSERT(shell_dep_graph_validate(&graph).valid);
+      bool composed = false;
+      for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+        const shell_sair_operation_t *op = &graph.sair_operations[j];
+        if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+          continue;
+        ASSERT(op->value_kind == SHELL_SAIR_VALUE_EXACT);
+        ASSERT(op->value_len == bytes - 3);
+        ASSERT(!memcmp(op->value, value, bytes - 3));
+        composed = true;
+      }
+      ASSERT(composed);
+    }
+  }
+  pass_count++;
+}
+
+/* Check protected UTF-8 literals in selectors and predicates. */
+TEST(sair_mixed_utf8_operands) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  static const struct {
+    const char *expression, *input, *result;
+  } cases[] = {
+      {"${x#\"é\"*}", "éabc", "abc"},
+      {"${x##\"é\"*}", "éabc", ""},
+      {"${x%*\"é\"}", "abcé", "abc"},
+      {"${x%%*\"é\"}", "abcé", ""},
+      {"${x#[\"a\"b]\"é\"}", "aétail", "tail"},
+      {"${x#'é'?}", "éa", ""},
+      {"${x#$'\\xc3\\xa9'?}", "éa", ""},
+      {"${x/\"é\"[ab]/q}", "éaéb", "qéb"},
+      {"${x//\"é\"[ab]/q}", "éaéb", "qq"},
+      {"${x/#\"é\"[ab]/q}", "éabc", "qbc"},
+      {"${x/%[ab]\"é\"/q}", "abaé", "abq"},
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_dep_entry_scalar_t fact = {.name = "x",
+                                     .name_len = 1,
+                                     .value = cases[i].input,
+                                     .value_len = strlen(cases[i].input)};
+    char source[512];
+    for (unsigned spelling = 0; spelling < 3; ++spelling) {
+      const char *format =
+          spelling == 0 ? "case %s in '%s') cat p/yes;; *) cat p/no;; esac"
+          : spelling == 1
+              ? "case \"%s\" in '%s') cat p/yes;; *) cat p/no;; esac"
+              : "if test \"%s\" = '%s'; then cat p/yes; else cat p/no; fi";
+      snprintf(source, sizeof(source), format, cases[i].expression,
+               cases[i].result);
+      ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+                 source, strlen(source), "/tmp", &limits, &fact, 1, &graph) ==
+             SHELL_DEP_OK);
+      ASSERT(shell_dep_graph_validate(&graph).valid);
+      ASSERT(find_file_doc(&graph, "p/yes") >= 0);
+      ASSERT(find_file_doc(&graph, "p/no") < 0);
+      bool composed = false;
+      for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+        const shell_sair_operation_t *op = &graph.sair_operations[j];
+        if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+          continue;
+        ASSERT(op->value_kind == SHELL_SAIR_VALUE_EXACT);
+        if (op->value_len == strlen(cases[i].result) &&
+            (!op->value_len ||
+             !memcmp(op->value, cases[i].result, op->value_len)))
+          composed = true;
+      }
+      ASSERT(composed);
+    }
+  }
+  const char *unsupported[] = {"${x#[\"é\"a]}", "${x#$'\\xc3'\"\\xa9\"*}"};
+  shell_dep_entry_scalar_t fact = {
+      .name = "x", .name_len = 1, .value = "abc", .value_len = 3};
+  for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); ++i) {
+    char source[256];
+    snprintf(source, sizeof(source), "case \"%s\" in *) :;; esac",
+             unsupported[i]);
+    shell_dep_error_t status = shell_dep_graph_parse_with_abstract_predicates(
+        source, strlen(source), "/tmp", &limits, &fact, 1, &graph);
+    ASSERT(status == SHELL_DEP_EUNMODELED || status == SHELL_DEP_EPARSE);
+    ASSERT(!graph.node_count && !graph.sair_operation_count);
+  }
+  /* A '?' consumes a byte in C and a character in UTF-8. Both results
+   * are present, but neither an exact value nor nullness is established. */
+  fact.value = "éé";
+  fact.value_len = strlen(fact.value);
+  const char ambiguous[] = "case \"${x#\"é\"?}\" in *) :;; esac";
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             ambiguous, sizeof(ambiguous) - 1, "/tmp", &limits, &fact, 1,
+             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  bool present = false;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(graph.sair_operations[j].value_kind == SHELL_SAIR_VALUE_PRESENT);
+      present = true;
+    }
+  ASSERT(present);
+  const char *ambiguous_guards[] = {
+      "if test -z \"${x#\"é\"?}\"; then :; else false; fi",
+      "if test -n \"${x#\"é\"?}\"; then :; else false; fi"};
+  for (size_t j = 0; j < sizeof(ambiguous_guards) / sizeof(*ambiguous_guards);
+       ++j) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               ambiguous_guards[j], strlen(ambiguous_guards[j]), "/tmp",
+               &limits, &fact, 1, &graph) == SHELL_DEP_EUNMODELED);
+    ASSERT(!graph.node_count && !graph.sair_operation_count);
+  }
+  pass_count++;
+}
+
 TEST(case_selector_scalar_only_work) {
   size_t workspace_bytes;
   ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
@@ -28756,6 +28905,8 @@ int main(int argc, char **argv) {
   RUN(sair_category_projection_reclaims_operand_scratch);
   RUN(sair_protected_parameter_set_members);
   RUN(sair_protected_parameter_set_entry_partition);
+  RUN(sair_long_utf8_literal_pattern);
+  RUN(sair_mixed_utf8_operands);
   RUN(case_selector_scalar_only_work);
   RUN(case_selector_lexical_reuse);
   RUN(dynamic_iteration_snapshot_equality_work);

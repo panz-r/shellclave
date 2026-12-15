@@ -713,7 +713,7 @@ static inline SHELL_NONNULL(1, 2) bool shell_scalar_project_trim_byte(
     bool protected_byte) {
   if (!c)
     return false;
-  bool singleton = protected_byte && strchr("*?[~", c);
+  bool singleton = protected_byte && c < 128 && strchr("*?[~", c);
   if (singleton) {
     if (*used > SHELL_SCALAR_PATTERN_BYTES - 3)
       return false;
@@ -858,7 +858,8 @@ static inline SHELL_NONNULL(1, 2, 3) bool shell_scalar_mixed_trim_pattern(
     if (!quote && c == '$' && i + 1 < n && raw[i + 1] == '\'') {
       char literal[SHELL_SCALAR_OPERAND_BYTES];
       size_t after = i, decoded;
-      if (!shell_scalar_ansi_operand(raw, n, &after, literal, &decoded))
+      if (!shell_scalar_ansi_operand(raw, n, &after, literal, &decoded) ||
+          !shell_scalar_valid_literal_utf8(literal, decoded))
         return false;
       for (size_t j = 0; j < decoded; ++j)
         if (!shell_scalar_project_trim_byte(storage, &used,
@@ -905,6 +906,17 @@ static inline SHELL_NONNULL(1, 2, 3) bool shell_scalar_mixed_trim_pattern(
         return false;
       }
       active = true;
+      continue;
+    }
+    /* Do not assemble a character from bytes separated by source quoting
+     * or escape syntax. Each raw literal unit must itself be valid UTF-8. */
+    if (c >= 128u) {
+      size_t width = shell_scalar_utf8_width(raw + i, n - i);
+      if (!width || width > SHELL_SCALAR_PATTERN_BYTES - used)
+        return false;
+      memcpy(storage + used, raw + i, width);
+      used += width;
+      i += width - 1u;
       continue;
     }
     if (!quote) {
