@@ -5721,6 +5721,28 @@ TEST(construction_stage_work_accounting) {
   pass_count++;
 }
 
+/* Descending explicit descriptor uses must not shift a growing sorted array. */
+TEST(descending_owner_use_index_scaling) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  for (unsigned count = 8; count <= 20; count += 4) {
+    char source[256] = "cat";
+    size_t used = 3;
+    for (unsigned fd = count + 2; fd >= 3; --fd)
+      used +=
+          (size_t)snprintf(source + used, sizeof(source) - used, " %u>&1", fd);
+    shellsplit_test_source_scan_reset();
+    shell_dep_graph_t graph;
+    ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(graph.edge_count == 2 * count + 4);
+    size_t work =
+        shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_OWNER_USE_INDEX);
+    ASSERT(work > 0 && work <= 6 * count);
+  }
+#endif
+  pass_count++;
+}
+
 TEST(endpoint_compaction_work_accounting) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   shell_dep_graph_t graph;
@@ -28889,6 +28911,7 @@ int main(int argc, char **argv) {
   RUN(descriptor_metadata_scaling);
   RUN(pipe_publication_respects_edge_budget);
   RUN(construction_stage_work_accounting);
+  RUN(descending_owner_use_index_scaling);
   RUN(endpoint_compaction_work_accounting);
   RUN(capture_endpoint_work_accounting);
   RUN(nested_capture_publication_scaling);
