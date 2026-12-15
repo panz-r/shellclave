@@ -2902,6 +2902,86 @@ static void source_test_program_resource_cutoffs(void) {
   }
 }
 
+static void source_failed_arithmetic_reference(const char *name, size_t length,
+                                               void *context) {
+  CHECK(length == 1 && name[0] == 'a');
+  ++*(unsigned *)context;
+  shell_source_structural_fail();
+}
+
+static void source_arithmetic_proof_failures(void) {
+  static const char expression[] = "a+b+c";
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, expression, sizeof expression - 1);
+  shell_source_limits_t saved = shell_source_limits_save();
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  unsigned calls = 0;
+  shell_arithmetic_scalar_result_t result = shell_arithmetic_analyze_scalar(
+      expression, sizeof expression - 1, source_failed_arithmetic_reference,
+      &calls);
+  /* Keep the reference flag: a visitor may have borrowed the first name. */
+  CHECK(!result.result.supported && !result.result.known && result.references);
+  CHECK(calls == 1 && shell_source_structural_exhausted());
+  shell_source_stack_mark_t after = shell_source_stack_mark();
+  CHECK(after.block == mark.block && after.used == mark.used);
+  shell_source_limits_restore(saved);
+  result = shell_arithmetic_analyze_scalar(expression, sizeof expression - 1,
+                                           NULL, NULL);
+  CHECK(result.result.supported && result.references && !result.result.known);
+  shell_source_structural_fail();
+  CHECK(!shell_arithmetic_analyze("", 0).supported);
+  CHECK(!shell_arithmetic_analyze_scalar("", 0, NULL, NULL).result.supported);
+  CHECK(!shell_arithmetic_substring_supported(":", 1));
+  shell_source_operation_end();
+
+  /* Neither whitespace nor radix-digit probing needs an exact cursor after
+   * failure. Preserve exact boundaries in their existing shared helper. */
+  char source[4098];
+  source[0] = '1';
+  for (size_t i = 1; i < sizeof source - 1; i += 2) {
+    source[i] = '\\';
+    source[i + 1] = '\n';
+  }
+  source[sizeof source - 1] = '2';
+  for (unsigned kind = 0; kind < 3; ++kind) {
+    if (kind == 2)
+      memset(source, '1', sizeof source);
+    const char *input = source + (kind == 0);
+    size_t length = sizeof source - (kind == 0);
+    SHELL_SOURCE_OPERATION_BEGIN(storage, input, length);
+    saved = shell_source_limits_save();
+    shell_source_work_limit(4);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    if (kind == 0)
+      CHECK(!shell_arithmetic_analyze(input, length).supported);
+    else if (kind == 1) {
+      shell_source_arithmetic_number_t number;
+      CHECK(!shell_source_scan_arithmetic_number(input, length, 0, &number));
+      CHECK(number.after == 1);
+    } else
+      CHECK(!shell_arithmetic_analyze_scalar(input, length, NULL, NULL)
+                 .result.supported);
+    CHECK(shell_source_work_exhausted());
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    CHECK(shellsplit_test_source_scan_work() <= 6);
+#endif
+    shell_source_limits_restore(saved);
+    if (kind == 0) {
+      shell_arithmetic_result_t value = shell_arithmetic_analyze(input, length);
+      CHECK(value.supported && value.known && value.value == 2);
+    } else if (kind == 1) {
+      shell_arithmetic_result_t value = shell_arithmetic_analyze(input, length);
+      CHECK(value.supported && value.known && value.value == 12);
+    } else {
+      result = shell_arithmetic_analyze_scalar(input, length, NULL, NULL);
+      CHECK(result.result.supported && !result.result.known);
+    }
+    shell_source_operation_end();
+  }
+}
+
 /* Tilde classification and the opaque-expansion fallback can complete their
  * lexical decision after exhausting work. Neither qualifies a supported
  * arithmetic operand unless the resource checks also succeed. */
@@ -12554,6 +12634,7 @@ static int run_source(int argc, char **argv) {
 #endif
   source_test_value_resource_cutoffs();
   source_test_program_resource_cutoffs();
+  source_arithmetic_proof_failures();
   source_conditional_arithmetic_cutoffs();
   source_arithmetic_resolver_scratch_failure();
   source_arithmetic_depth_status();
