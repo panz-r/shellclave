@@ -10,6 +10,7 @@
 /* Dependency construction needs a caller-owned workspace; the adapter lends
  * its test storage where the call passes default limits. */
 #include "depgraph_test_workspace.h"
+#include "shell_abstract.h"
 #include "shell_depgraph.h"
 #include "shell_processor.h"
 #include "shell_processor_internal.h"
@@ -719,6 +720,100 @@ static void test_continued_substitution_work_stops(void) {
   shellsplit_test_alloc_reset();
 }
 
+/* Replay the exact-length source views under every budget near the
+ * continued-opener failure, including the byte-admission-only walker. */
+static void test_abstraction_and_draft_work_stops(void) {
+  static const char *const scripts[] = {
+      "echo $\\\n(echo hi)",        "echo $\\\n(echo \303\251)",
+      "echo <\\\n(echo hi)",        "echo $(\\\n(1+2))",
+      "echo \"$X-$\\\n(echo hi)\"",
+  };
+  static shell_source_result_t draft;
+  for (size_t i = 0; i < sizeof(scripts) / sizeof(scripts[0]); ++i) {
+    size_t length = strlen(scripts[i]);
+    char *source = malloc(length);
+    if (!source) {
+      atomic("exact-length fixture allocation", false);
+      return;
+    }
+    memcpy(source, scripts[i], length);
+    shell_source_stack_mark_t mark = shell_source_stack_mark();
+    shell_source_record_mark_t records = shell_source_record_mark();
+    /* Sweep the whole short prefix instead of binding a test to an exact
+     * work-accounting implementation. ASan can detect an invalid read even
+     * if the final public return code happens to be correct. */
+    for (size_t budget = 0; budget <= 3200; ++budget) {
+      shell_abstract_command_t *abstraction = NULL;
+      shellsplit_test_alloc_reset();
+      shell_source_work_begin(length);
+      shell_source_work_limit(budget);
+      shell_abstract_status_t status =
+          shell_abstract_command_parse(source, length, &abstraction);
+      if (shell_source_work_exhausted())
+        atomic("abstraction work refusal is atomic",
+               status == SHELL_ABSTRACT_EOVERFLOW && !abstraction &&
+                   !shellsplit_test_alloc_after_resource_failure());
+      shell_source_work_end();
+      shell_abstract_command_free(abstraction);
+      check("abstraction", scripts[i], 0, mark, records);
+
+      shell_source_work_begin(length);
+      shell_source_work_limit(budget);
+      shell_source_status_t draft_status =
+          shell_parse_draft(source, length, NULL, &draft);
+      if (shell_source_work_exhausted())
+        atomic("draft work refusal", draft_status == SHELL_SOURCE_TRUNCATED);
+      shell_source_work_end();
+      check("draft", scripts[i], 0, mark, records);
+
+      if (i == 1) {
+        shell_source_operation_begin(source, length);
+        shell_source_work_limit(budget);
+        shell_source_status_t admission =
+            shell_source_bytes_status(source, length);
+        if (shell_source_work_exhausted())
+          atomic("byte-admission work refusal",
+                 admission == SHELL_SOURCE_TRUNCATED);
+        shell_source_operation_end();
+        check("byte admission", scripts[i], 0, mark, records);
+      }
+    }
+    free(source);
+  }
+  shellsplit_test_alloc_reset();
+}
+
+/* The failed construction is already determined at the first missing owned
+ * field; do not allocate another field or enter its detail decoder. */
+static void test_abstraction_stops_at_failed_allocation(void) {
+  static const char *const scripts[] = {
+      "echo /foo",      "echo /p/$X/q/$Y/z",  "echo $(echo hi)",
+      "echo \"$X-$Y\"", "echo a$(echo hi)$X", "echo /foo; echo /bar",
+  };
+  for (size_t i = 0; i < sizeof(scripts) / sizeof(scripts[0]); ++i) {
+    const char *source = scripts[i];
+    size_t length = strlen(source);
+    shell_abstract_command_t *out = NULL;
+    shellsplit_test_alloc_reset();
+    shell_abstract_status_t status =
+        shell_abstract_command_parse(source, length, &out);
+    size_t allocations = shellsplit_test_alloc_count();
+    atomic("abstraction allocation fixture",
+           status == SHELL_ABSTRACT_OK && out);
+    shell_abstract_command_free(out);
+    for (size_t fail = 1; fail <= allocations; ++fail) {
+      out = NULL;
+      shellsplit_test_alloc_fail_at(fail);
+      status = shell_abstract_command_parse(source, length, &out);
+      atomic("abstraction refuses at first failed allocation",
+             status == SHELL_ABSTRACT_ENOMEM && !out &&
+                 shellsplit_test_alloc_count() == fail);
+      shell_abstract_command_free(out);
+    }
+  }
+  shellsplit_test_alloc_reset();
+}
+
 /* A wide ordinary command list creates one stage per command. The collector
  * can grow its owned stage vector geometrically rather than once per stage. */
 static void test_anomaly_stage_vector_growth(void) {
@@ -1359,6 +1454,8 @@ int main(void) {
   test_graph_work_stop_precedence();
   test_descriptor_inventory_work_stop();
   test_continued_substitution_work_stops();
+  test_abstraction_and_draft_work_stops();
+  test_abstraction_stops_at_failed_allocation();
   test_anomaly_stage_vector_growth();
   test_group_io_allocation_budget();
   if (failures) {

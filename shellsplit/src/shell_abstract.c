@@ -862,6 +862,29 @@ static void free_abstract_element(shell_abstract_element_t *elem) {
   free(elem);
 }
 
+/* Own the basic fields before doing any further lexical or allocation work.
+ * In particular, do not inspect a fragment after its source copy failed. */
+static SHELL_NONNULL(2) shell_abstract_element_t *abstract_element_create(
+    shell_abstract_type_t type, const char *text, size_t length,
+    size_t position, size_t index) {
+  if (shell_source_resource_error() != SHELL_OK || length > SIZE_MAX - position)
+    return NULL;
+  shell_abstract_element_t *element = calloc(1, sizeof(*element));
+  if (!element)
+    return NULL;
+  element->type = type;
+  element->start = position;
+  element->end = position + length;
+  element->original = strndup(text, length);
+  if (element->original) {
+    element->abstraction = make_abstraction(type, index);
+    if (element->abstraction)
+      return element;
+  }
+  free_abstract_element(element);
+  return NULL;
+}
+
 /* A lexer token is a complete shell word, not necessarily one atomic
  * expansion. Preserve that distinction in abstraction output: `/var/$APP`
  * contains an absolute-path prefix and a variable, while still representing
@@ -963,20 +986,10 @@ static SHELL_NONNULL(1, 2, 4, 11) bool compound_abstract_append(
       !abstract_element_slot(builder))
     return false;
   size_t index = ++indices[type];
-  shell_abstract_element_t *element = calloc(1, sizeof(*element));
+  shell_abstract_element_t *element =
+      abstract_element_create(type, text, length, position, index);
   if (!element)
     return false;
-
-  element->type = type;
-  element->original = strndup(text, length);
-  element->abstraction = make_abstraction(type, index);
-  element->start = position;
-  element->end = position + length;
-  if (!element->original || !element->abstraction) {
-    free_abstract_element(element);
-    return false;
-  }
-
   if (type <= SHELL_ABSTRACT_SV) {
     shell_abstract_variable_info_t variable = {0};
     if (!abstract_variable_info(text, length, &variable)) {
@@ -1013,33 +1026,43 @@ static SHELL_NONNULL(1, 2, 4, 11) bool compound_abstract_append(
  * backtick, or quoted string span. Only the opener is inspected; the caller
  * owns the matching close. Content remains raw source, excluding delimiters
  * and any physical continuations between the opener's logical punctuation. */
-static SHELL_NONNULL(1) size_t
-    abstract_fragment_content_start(const char *text, size_t length) {
-  if (text[0] == '`' || text[0] == '\'' || text[0] == '"')
-    return 1;
-  size_t open = shell_source_logical_following(text, length, 0);
-  if (text[0] == '(' && text[open] == '(')
-    return open + 1;
-  if (text[0] == '$' && text[open] == '(') {
-    size_t next = shell_source_logical_following(text, length, open);
-    if (next < length && text[next] == '(')
-      open = next;
+static SHELL_NONNULL(1, 4, 5) bool abstract_fragment_content_span(
+    const char *text, size_t length, shell_abstract_type_t type, size_t *start,
+    size_t *end) {
+  if (length < 2 || shell_source_resource_error() != SHELL_OK)
+    return false;
+  size_t body = 1;
+  if (text[0] != '`' && text[0] != '\'' && text[0] != '"') {
+    size_t open = shell_source_logical_following(text, length, 0);
+    /* A refused logical lookahead returns length, not an opener. Check
+     * before inspecting the byte, even though the token was prevalidated. */
+    if (open >= length || shell_source_resource_error() != SHELL_OK)
+      return false;
+    if (text[0] == '$' && text[open] == '(') {
+      size_t next = shell_source_logical_following(text, length, open);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
+      if (next < length && text[next] == '(')
+        open = next;
+    }
+    SHELL_SOURCE_WORD_SCAN(open);
+    body = open + 1;
   }
-  SHELL_SOURCE_WORD_SCAN(open);
-  return open + 1;
-}
-
-/* A validated arithmetic fragment has two logical closing parentheses. Only
- * the physical continuation interval between them is visited here. */
-static SHELL_NONNULL(1) size_t
-    abstract_fragment_content_end(const char *text, size_t length,
-                                  shell_abstract_type_t type) {
-  if (type != SHELL_ABSTRACT_AR)
-    return length - 1;
-  size_t close =
-      shell_source_skip_inline_continuations_backward(text, length - 1);
-  SHELL_SOURCE_WORD_SCAN(length - close);
-  return close - 1;
+  size_t close = length - 1;
+  if (type == SHELL_ABSTRACT_AR) {
+    /* Arithmetic's logical closing pair may span a continuation. */
+    size_t before_second =
+        shell_source_skip_inline_continuations_backward(text, close);
+    SHELL_SOURCE_WORD_SCAN(length - before_second);
+    if (!before_second)
+      return false;
+    close = before_second - 1;
+  }
+  if (shell_source_resource_error() != SHELL_OK || body > close)
+    return false;
+  *start = body;
+  *end = close;
+  return true;
 }
 
 /* The balanced fragment's type is CS, AR, CT or STR. Its payload may be empty;
@@ -1056,9 +1079,8 @@ static SHELL_NONNULL(1) char *abstract_fragment_content_copy(
   }
   if (type == SHELL_ABSTRACT_STR)
     length = shell_source_skip_inline_continuations_backward(text, length);
-  size_t start = abstract_fragment_content_start(text, length);
-  size_t end = abstract_fragment_content_end(text, length, type);
-  if (shell_source_resource_error() != SHELL_OK)
+  size_t start, end;
+  if (!abstract_fragment_content_span(text, length, type, &start, &end))
     return NULL;
   return strndup(text + start, end - start);
 }
@@ -1072,18 +1094,13 @@ static SHELL_NONNULL(1, 2, 3, 7) bool compound_abstract_append_fragment(
   if (shell_source_resource_error() != SHELL_OK ||
       !abstract_element_slot(builder))
     return false;
-  shell_abstract_element_t *element = calloc(1, sizeof(*element));
+  shell_abstract_element_t *element =
+      abstract_element_create(type, text, length, position, ++*index);
   if (!element)
     return false;
-  element->type = type;
-  element->original = strndup(text, length);
-  element->abstraction = make_abstraction(element->type, ++*index);
-  element->start = position;
-  element->end = position + length;
   element->data.cmd_subst.content =
       abstract_fragment_content_copy(text, length, type);
-  if (!element->original || !element->abstraction ||
-      !element->data.cmd_subst.content) {
+  if (!element->data.cmd_subst.content) {
     free_abstract_element(element);
     return false;
   }
@@ -1860,20 +1877,12 @@ abstract_command_parse_impl(const char *command, size_t command_length,
         allocation_failed = true;
         break;
       }
-      // Create abstract element
-      shell_abstract_element_t *elem =
-          calloc(1, sizeof(shell_abstract_element_t));
+      shell_abstract_element_t *elem = abstract_element_create(
+          ab_type, tok->start, tok->length, tok->position, idx);
       if (!elem) {
         allocation_failed = true;
         break;
       }
-
-      elem->type = ab_type;
-      // Make a copy of the original token text (null-terminated)
-      elem->original = strndup(tok->start, tok->length);
-      elem->start = tok->position;
-      elem->end = tok->position + tok->length;
-      elem->abstraction = make_abstraction(ab_type, idx);
 
       // Extract type-specific data
       switch (ab_type) {

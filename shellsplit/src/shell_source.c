@@ -319,19 +319,16 @@ static SHELL_NONNULL(1, 2, 3) source_expansion_step_t
         walk->phase = SOURCE_EXPANSION_WALK_FAILED;
         return SOURCE_EXPANSION_STEP_FAILED;
       }
-      size_t body = start + 1, open = 0;
-      if (kind != SHELL_SOURCE_SUBST_BACKTICK) {
-        if (kind == SHELL_SOURCE_SUBST_COMMAND)
-          shell_source_dollar_parentheses_open(word, walk->length, start,
-                                               &open);
-        else
-          shell_source_process_substitution_open(word, walk->length, start,
-                                                 &open);
-        body = open + 1;
+      size_t body, body_length;
+      if (!shell_source_executable_body_span(word, walk->length, start, after,
+                                             kind, &body, &body_length)) {
+        collector->failure = SHELL_SOURCE_TRUNCATED;
+        walk->phase = SOURCE_EXPANSION_WALK_FAILED;
+        return SOURCE_EXPANSION_STEP_FAILED;
       }
       memset(&walk->child, 0, sizeof(walk->child));
       walk->child.base = walk->base + body;
-      walk->child_length = after - body - 1;
+      walk->child_length = body_length;
       walk->child_end = kind == SHELL_SOURCE_SUBST_BACKTICK
                             ? SHELL_SOURCE_END_BACKTICK
                             : SHELL_SOURCE_END_PARENTHESIZED;

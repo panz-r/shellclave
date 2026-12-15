@@ -253,19 +253,15 @@ static admission_task_step_t admission_word_step(admission_word_task_t *task,
     if (kind == SHELL_SOURCE_EXPANSION_ARITHMETIC ||
         kind == SHELL_SOURCE_EXPANSION_SUBSTRING)
       continue;
-    size_t body = start + 1, open = 0;
-    if (kind != SHELL_SOURCE_SUBST_BACKTICK) {
-      if (kind == SHELL_SOURCE_SUBST_COMMAND)
-        shell_source_dollar_parentheses_open(task->word, task->length, start,
-                                             &open);
-      else
-        shell_source_process_substitution_open(task->word, task->length, start,
-                                               &open);
-      body = open + 1;
+    size_t body, body_length;
+    if (!shell_source_executable_body_span(task->word, task->length, start,
+                                           after, kind, &body, &body_length)) {
+      task->task.status = SHELL_SOURCE_TRUNCATED;
+      return ADMISSION_TASK_DONE;
     }
     task->task.child_status = SHELL_SOURCE_COMPLETE;
     if (!admission_push_source(current, &task->task, task->word + body,
-                               after - body - 1, task->task.depth + 1)) {
+                               body_length, task->task.depth + 1)) {
       task->task.status = SHELL_SOURCE_TRUNCATED;
       return ADMISSION_TASK_DONE;
     }
