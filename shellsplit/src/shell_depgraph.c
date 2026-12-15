@@ -25755,7 +25755,13 @@ static SHELL_NONNULL(1) shell_test_literal_inverse_t
       char members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
       size_t count =
           shell_scalar_pattern_atoms(r->pattern, r->pattern_length, atoms);
-      if (!shell_scalar_pattern_finite_literals(atoms, count, members))
+      /* A single character atom supports a necessary output-alphabet
+       * proof even when its complete member inventory is too large or
+       * character-sensitive. The inverse itself may still fail. */
+      bool single_global = r->mode == SHELL_SCALAR_REPLACE_ALL && count == 1 &&
+                           (atoms[0].kind == '[' || atoms[0].kind == '?');
+      if (!single_global &&
+          !shell_scalar_pattern_finite_literals(atoms, count, members))
         return inverse;
       inverse.mode = r->mode == SHELL_SCALAR_REPLACE_FIRST
                          ? SHELL_TEST_INVERSE_SET_FIRST_REPLACE

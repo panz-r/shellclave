@@ -2066,7 +2066,7 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * capacity or work failure abandons the proof. General wildcard inverses
  * remain unsupported. An empty anchored replacement has at most one
  * preimage, obtained by stripping the inserted edge; there is no unchanged
- * target alternative. A global single-byte literal/positive-set replacement
+ * target alternative. A global single-character replacement
  * can exclude an output containing a consumed member not emitted by the
  * replacement, including deletion with an otherwise unbounded inverse.
  * A longest trim of ASCII literals, stars and explicit positive ASCII
