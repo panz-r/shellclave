@@ -316,10 +316,12 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
   }
   if (!continuation && (!arithmetic || length > SHELL_SCALAR_OPERAND_BYTES))
     return true;
-  /* A decimal could affect the lexical proof of a later tilde or a bracket
-   * range. Leave these combinations to a future fragment-aware proof. */
-  bool project =
-      arithmetic && !memchr(text, '~', length) && !memchr(text, '[', length);
+  /* Never expose a tilde prefix by projecting arithmetic. In an operand
+   * containing a bracket introducer admit only digit-only results: a
+   * computed minus could introduce a range delimiter. The role-specific
+   * grammar still rejects active ranges and other unsupported sets. */
+  bool bracket = memchr(text, '[', length) != NULL;
+  bool project = arithmetic && !memchr(text, '~', length);
   if (!continuation && !project)
     return true;
   bool changed = false;
@@ -339,8 +341,10 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
     }
     if (project && quote != '\'' && text[i] == '$' && i + 2 < length &&
         text[i + 1] == '(' && text[i + 2] == '(') {
+      size_t first = used;
       if (!shell_scalar_constant_arithmetic_operand(text, length, &i, storage,
-                                                    &used))
+                                                    &used) ||
+          (bracket && storage[first] == '-'))
         return false;
       changed = true;
       continue;
