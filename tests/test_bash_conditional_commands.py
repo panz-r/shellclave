@@ -1124,7 +1124,7 @@ class ConditionalCommands(unittest.TestCase):
         for pattern in ('[--a]',
                         '[a--]',
                         '"$prefix"[a-]', '[' + 'a' * 63 + '-]',
-                        '[^[:unknown:]]', '[!é-a]',
+                        '[^[:unknown:]]', '[!é-a-z]',
                         '[!^[:unknown:]]', '[a!][',
                         '"$prefix"[a!]', '[' + 'a' * 63 + '!]', '[*?][', '[!ab][', '"$prefix"[!ab]',
                         '[]-a]', '[][:unknown:]]',
@@ -1135,7 +1135,7 @@ class ConditionalCommands(unittest.TestCase):
                         '"$value"[[]', '[[][',
                         '[[' + 'a' * 63 + ']',
                         '"$value"[]]', '[]][', '[]' + 'a' * 63 + ']',
-                        '[[:unknown:]]', '[[.ab.]]', '[[=ab=]]', '[*[:unknown:]]', '[a-é]',
+                        '[[:unknown:]]', '[[.ab.]]', '[[=ab=]]', '[*[:unknown:]]', '[a-é-z]',
                         'é[ab]', '[ab][', '"$prefix"[ab]', '@(a|b)[ab]',
                         '"$prefix"[*?]', '[' + '?' * 63 + '*]',
                         '[' + 'a' * 64 + ']', '[!' + 'a' * 63 + ']'):
@@ -1192,7 +1192,7 @@ class ConditionalCommands(unittest.TestCase):
                     self.assertIn(result.returncode, (0, 1))
                     if bound:
                         self.assertEqual(result.returncode == 0, bound == 2)
-        for pattern in ('[é-z]', '[z-é]', "[a-'é']", '[[.é.]]', '[[=é=]]',
+        for pattern in ('[é-ö-z]', '[z-é-ö]', "[a-'é'-z]", '[[.é.]]', '[[=é=]]',
                         'é[xy]', '[é]é', '["$value"é]', r"[$'\u00e9']",
                         r"[$'\xc3']", r"[$'\xc0\xaf']", r"[$'\xed\xa0\x80']",
                         r"[$'\xf4\x90\x80\x80']", r'[\é]',
@@ -1204,6 +1204,75 @@ class ConditionalCommands(unittest.TestCase):
         self.assertEqual(self.probe_result('[[ x == [é] ', '--status'), 1)
         self.assertEqual(self.probe_result('[[ x == [é] && x y ]]', '--status'), 2)
         self.assertEqual(self.probe_result("[[ x == [" + 'é' * 31 + "a] ]]", '--status'), 0)
+
+    def test_utf8_range_endpoints(self):
+        # In a byte locale the hyphen may bind individual endpoint bytes;
+        # a UTF-8 locale binds whole scalars. Neither can consume more than
+        # one unit per set. Do not infer range membership from either mode.
+        available = subprocess.run(['locale', '-a'], capture_output=True,
+                                   text=True, check=True, timeout=10).stdout.splitlines()
+        utf8 = next((name for name in available
+                     if 'utf8' in name.lower().replace('-', '')), None)
+        self.assertIsNotNone(utf8, 'install a UTF-8 locale for Bash conformance')
+        patterns = ('[à-ö]', '[é-z]', '[z-é]', "[a-'é']", "['é'-\"ö\"]",
+                    '[α-ω]', '[日-本]', '[😀-😃]', '[!ö-é]',
+                    r"[$'\xc3\xa0'-$'\xc3\xb6']", '[é-[.z.]]',
+                    '[[.space.]-é]', '[a-zé-ö[:digit:]_]', '[é-ö-]',
+                    r'[é-ö\-]', r'[é\-ö]')
+        for right in patterns:
+            for left, bound in (('a', 0), ('aa', 1), ("''", 1), ('é', 0)):
+                for operator, negate in (('==', ''), ('!=', ''), ('==', '! ')):
+                    source = f'[[ {negate}{left} {operator} {right} ]]'
+                    reverse = (operator == '!=') != bool(negate)
+                    expected = (3 - bound if reverse else bound) if bound else 0
+                    with self.subTest(source=source):
+                        self.assertEqual(self.probe_result(source, '--status'), 0)
+                        self.assertEqual(self.probe_result(source), expected)
+                        for locale in ('C', utf8):
+                            for setting in ('-s', '-u'):
+                                result = self.bash_result(
+                                    f'shopt {setting} globasciiranges; {source}',
+                                    locale=locale)
+                                self.assertIn(result.returncode, (0, 1))
+                                self.assertFalse(result.stderr)
+                                if expected:
+                                    self.assertEqual(result.returncode == 0, expected == 2)
+        source = '[[ é == [à-ö] ]]'
+        self.assertEqual(self.probe_result(source), 0)
+        self.assertEqual(self.bash_result(source, locale='C').returncode, 1)
+        self.assertEqual(self.bash_result(source, locale=utf8).returncode, 0)
+        # Keep adjacent sets and literal anchors precise, including long
+        # inputs and a subject equal to the bracket spelling itself.
+        for left, right, bound in (
+                ('é', '[à-ö]??', 1), ('éa', '[à-ö][a]', 0),
+                ('éx', '[à-ö][a]', 1), ('é', '[à-ö][a]', 1),
+                ('a' * 400 + 'z', '*[à-ö]z', 0),
+                ('a' * 400 + 'x', '*[à-ö]z', 1),
+                ('[à-ö]', '[à-ö]', 1), ('[é-z]', '[é-z]', 1),
+                ('[z-é]', '[z-é]', 1), ('x', '[!é-ö][!a]*', 1)):
+            source = f'[[ {shlex.quote(left)} == {right} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.probe_result(source), bound)
+                for locale in ('C', utf8):
+                    result = self.bash_result(source, locale=locale)
+                    self.assertIn(result.returncode, (0, 1))
+                    if bound:
+                        self.assertEqual(result.returncode == 0, bound == 2)
+        for pattern in ('[é-ö-z]', '[a-é-ö]', '[é-[:alpha:]]', '[é-[=a=]]',
+                        '[[:alpha:]-é]', '[é-[]', '[[.é.]]', '[[=é=]]',
+                        r"[a-$'\xc3']", r"[$'\xc3'-é]", r"[a-$'\xc0\xaf']",
+                        r"[a-$'\xed\xa0\x80']", r"[a-$'\xf4\x90\x80\x80']",
+                        r"[a-$'\u00e9']", r'[a-\é]', '[é-"$end"]'):
+            source = f'[[ x == {pattern} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(source, '--status'), 4)
+        self.assertEqual(self.probe_result('[[ x == [é-ö] ', '--status'), 1)
+        self.assertEqual(self.probe_result('[[ x == [é-ö] && x y ]]', '--status'), 2)
+        # Seven decoded bytes for [à-ö], plus 58 ASCII literals.
+        boundary = 'a' * 58 + '[à-ö]'
+        self.assertEqual(self.probe_result(f'[[ x == {boundary} ]]', '--status'), 0)
+        self.assertEqual(self.probe_result(f'[[ x == a{boundary} ]]', '--status'), 4)
 
     def test_printable_ascii_set_members(self):
         available = subprocess.run(['locale', '-a'], capture_output=True,

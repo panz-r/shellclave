@@ -7,6 +7,38 @@ static const struct {
   const char *source;
   int truth; /* 0 unknown, 1 false, 2 true. */
 } conditional_cases[] = {
+    /* A UTF-8 endpoint may span several bytes in C/POSIX. Both character
+     * modes still consume exactly one unit per range-bearing bracket set. */
+    {"[[ é == [à-ö] ]]", 0},
+    {"[[ x == [é-z] ]]", 0},
+    {"[[ x == [z-é] ]]", 0},
+    {"[[ x == [a-'é'] ]]", 0},
+    {"[[ x == ['é'-\"ö\"] ]]", 0},
+    {"[[ x == [α-ω] ]]", 0},
+    {"[[ x == [日-本] ]]", 0},
+    {"[[ x == [😀-😃] ]]", 0},
+    {"[[ x == [!ö-é] ]]", 0},
+    {"[[ x == [$'\\xc3\\xa0'-$'\\xc3\\xb6'] ]]", 0},
+    {"[[ x == [é-[.z.]] ]]", 0},
+    {"[[ x == [[.space.]-é] ]]", 0},
+    {"[[ x == [a-zé-ö[:digit:]_] ]]", 0},
+    {"[[ x == [!é-ö] ]]", 0},
+    {"[[ x == [é-ö-] ]]", 0},
+    {"[[ x == [é-ö\\-] ]]", 0},
+    {"[[ aa == [à-ö] ]]", 1},
+    {"[[ aa != [!à-ö] ]]", 2},
+    {"[[ ! aa == [α-ω] ]]", 2},
+    {"[[ '' == [!日-本] ]]", 1},
+    {"[[ é == [à-ö]? ]]", 0},
+    {"[[ é == [à-ö]?? ]]", 1},
+    {"[[ é == [à-ö][a] ]]", 1},
+    {"[[ éa == [à-ö][a] ]]", 0},
+    {"[[ éx == [à-ö][a] ]]", 1},
+    {"[[ x == [!é-ö][!a]* ]]", 1},
+    {"[[ aa == [é\\-ö] ]]", 1},
+    {"[[ $'\\xff' == [à-ö] ]]", 0},
+    {"[[ '[à-ö]' == '[à-ö]' ]]", 2},
+
     /* A UTF-8 set may select bytes or whole characters. Its upper bound
      * consumes exactly one unit, never the number of bytes in the set. */
     {"[[ é == [é] ]]", 0},
@@ -1172,9 +1204,22 @@ static const char *const conditional_invalid[] = {
     "[[ x # $(|)\n]]",
 };
 static const char *const conditional_unsupported[] = {
-    "[[ x == [é-z] ]]",
-    "[[ x == [z-é] ]]",
-    "[[ x == [a-'é'] ]]",
+    "[[ x == [é-ö-z] ]]",
+    "[[ x == [a-é-ö] ]]",
+    "[[ x == [é-[:alpha:]] ]]",
+    "[[ x == [é-[=a=]] ]]",
+    "[[ x == [[:alpha:]-é] ]]",
+    "[[ x == [é-[] ]]",
+    "[[ x == [a-$'\\xc3'] ]]",
+    "[[ x == [$'\\xc3'-é] ]]",
+    "[[ x == [a-$'\\xc3'\xa9] ]]",
+    "[[ x == [a-$'\\xc0\\xaf'] ]]",
+    "[[ x == [a-$'\\xed\\xa0\\x80'] ]]",
+    "[[ x == [a-$'\\xf4\\x90\\x80\\x80'] ]]",
+    "[[ x == [a-$'\\u00e9'] ]]",
+    "[[ x == [a-\\é] ]]",
+    "[[ x == [é-\"$end\"] ]]",
+
     "[[ x == [[.é.]] ]]",
     "[[ x == [[=é=]] ]]",
     "[[ x == [é]é ]]",
