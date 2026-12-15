@@ -2252,6 +2252,48 @@ static void test_interrupted_header_probes(void) {
   }
 }
 
+/* The original spelling alone may exceed the cap before workspace sizing,
+ * and original token copies count separately in the aggregate output. */
+static void test_transform_mandatory_output_preflight(void) {
+  static const struct {
+    const char *source;
+    size_t total;
+  } cases[] = {{"echo abc", 8}, {"echo '[['", 0}, {"echo '<<'", 0}};
+  for (size_t j = 0; j < sizeof(cases) / sizeof(*cases); ++j) {
+    const char *s = cases[j].source;
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    if (shell_tokenize_commands(s, strlen(s), &commands, &count) !=
+            SHELL_TOKENIZE_OK ||
+        count != 1) {
+      atomic("mandatory output fixture tokenized", false);
+      shell_commands_free(commands, count);
+      continue;
+    }
+    shell_transform_limits_t limits = {SIZE_MAX, cases[j].total};
+    for (size_t fail = 0; fail <= 1; ++fail) {
+      shellsplit_test_alloc_reset();
+      if (fail)
+        shellsplit_test_alloc_fail_at(fail);
+      shell_transformed_command_t *out = NULL;
+      shell_transform_status_t status =
+          shell_transform_command(commands, &limits, &out);
+      atomic("mandatory output cap precedes allocation",
+             status == SHELL_TRANSFORM_EOUTPUT_LIMIT && !out &&
+                 !shellsplit_test_alloc_count());
+      shell_transformed_command_free(out);
+    }
+    shellsplit_test_alloc_reset();
+    shell_transformed_command_t *out = NULL;
+    atomic("valid transform succeeds after cap refusal",
+           shell_transform_command(commands, NULL, &out) ==
+                   SHELL_TRANSFORM_OK &&
+               out && !strcmp(out->original_command, s));
+    shell_transformed_command_free(out);
+    shell_commands_free(commands, count);
+  }
+}
+
 int main(void) {
   build_arithmetic_nesting();
   build_conditional_nesting();
@@ -2288,6 +2330,7 @@ int main(void) {
   test_interrupted_word_and_array_probes();
   test_legacy_arithmetic_child_opener();
   test_interrupted_header_probes();
+  test_transform_mandatory_output_preflight();
   test_storage_work_refusal();
   test_anomaly_stage_vector_growth();
   test_group_io_allocation_budget();

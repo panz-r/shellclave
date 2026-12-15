@@ -366,19 +366,36 @@ static bool transform_word_has_arithmetic(const shell_token_t *token,
   return status == SHELL_SOURCE_SCAN_DONE && scan.has_arithmetic;
 }
 
+/* The original command and each original token are always returned, even
+ * when a replacement is needed. Their lengths give a cheap, unconditional
+ * lower bound before reserving lexical workspace or any output storage. */
 static shell_transform_status_t
-transform_command_body(const shell_command_t *cmd,
-                       const shell_transform_limits_t *limits,
-                       shell_transformed_command_t **transformed_cmd) {
-  *transformed_cmd = NULL;
-
+transform_command_preflight(const shell_command_t *cmd,
+                            const shell_transform_limits_t *limits) {
   size_t orig_length = cmd->end_pos - cmd->start_pos;
-  /* The original spelling alone is a lower bound on returned bytes. */
   if (limits && (orig_length > limits->max_string_bytes ||
                  orig_length > limits->max_total_bytes))
     return SHELL_TRANSFORM_EOUTPUT_LIMIT;
   if (cmd->token_count > SIZE_MAX / sizeof(shell_transformed_token_t))
     return SHELL_TRANSFORM_EOVERFLOW;
+  if (limits) {
+    size_t remaining = limits->max_total_bytes - orig_length;
+    for (size_t i = 0; i < cmd->token_count; ++i) {
+      size_t length = cmd->tokens[i].length;
+      if (length > limits->max_string_bytes || length > remaining)
+        return SHELL_TRANSFORM_EOUTPUT_LIMIT;
+      remaining -= length;
+    }
+  }
+  return SHELL_TRANSFORM_OK;
+}
+
+static shell_transform_status_t
+transform_command_body(const shell_command_t *cmd,
+                       const shell_transform_limits_t *limits,
+                       shell_transformed_command_t **transformed_cmd) {
+  *transformed_cmd = NULL;
+  size_t orig_length = cmd->end_pos - cmd->start_pos;
 
   if (transform_scan_exhausted())
     return SHELL_TRANSFORM_EOUTPUT_LIMIT;
@@ -582,6 +599,13 @@ shell_transform_command(const shell_command_t *cmd,
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
 
   *transformed_cmd = NULL;
+  /* Preserve an enclosing operation's already established resource failure. */
+  if (shell_source_operation_active() && transform_scan_exhausted())
+    return shell_source_allocation_failed() ? SHELL_TRANSFORM_ENOMEM
+                                            : SHELL_TRANSFORM_EOUTPUT_LIMIT;
+  shell_transform_status_t preflight = transform_command_preflight(cmd, limits);
+  if (preflight != SHELL_TRANSFORM_OK)
+    return preflight;
   const shell_token_t *first = &cmd->tokens[0];
   const char *source = first->start - (first->position - cmd->start_pos);
   size_t length = cmd->end_pos - cmd->start_pos;
