@@ -823,6 +823,10 @@ static SHELL_NONNULL(1) unsigned unfinished_parameter_metadata(
   size_t brace = shell_source_logical_following(input, end, start);
   if (shell_source_resource_error() != SHELL_OK || brace >= end)
     return 0;
+  /* The caller recognized an opener, but metadata uses its own charged
+   * replay. A stopped replay cannot supply a selector start. */
+  if (shell_source_resource_error() != SHELL_OK || brace >= end)
+    return 0;
   unsigned flags = 0;
   if ((requested & WORD_REGION_ESCAPED) && brace != start + 1)
     flags |= WORD_REGION_ESCAPED;
@@ -832,6 +836,8 @@ static SHELL_NONNULL(1) unsigned unfinished_parameter_metadata(
   bool indirect, length_operator;
   shell_source_parameter_status_t status = shell_source_skip_parameter_head(
       input, end, brace + 1, &head, &indirect, &length_operator);
+  if (shell_source_resource_error() != SHELL_OK)
+    return flags;
   if (shell_source_resource_error() != SHELL_OK)
     return 0;
   if ((requested & WORD_REGION_ESCAPED) &&

@@ -1173,9 +1173,10 @@ static inline SHELL_NONNULL(1, 2, 3) bool shell_source_decode_heredoc(
       shell_source_heredoc_ansi_t fragment = {&remove, 0, false, false, false};
       /* The declaration probe admitted this complete fragment; our visitor
        * cannot fail. Do not revalidate syntax in either measure or fill. */
-      (void)shell_source_decode_ansi_c_quote(
-          pending->word, pending->word_length, &position,
-          shell_source_heredoc_ansi_byte, &fragment);
+      if (!shell_source_decode_ansi_c_quote(
+              pending->word, pending->word_length, &position,
+              shell_source_heredoc_ansi_byte, &fragment))
+        break;
       if (!fragment.started) {
         if (fragment.have_first && fragment.first == '\'') {
           shell_source_heredoc_remove_byte('\\', &remove);
@@ -6538,11 +6539,13 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       scan->position = ansi_after;
       continue;
     }
+    size_t ansi_open;
     if (!scope->heredoc && !scope->in_single_quote && !scope->in_double_quote &&
         (scope->inherited_double_quote ||
          shell_source_heredoc_phase_reexpanded(scope->heredoc_phase)) &&
         !scope->ansi_end && c == '$' &&
-        shell_source_logical_next_is(input, length, position, '\'', NULL)) {
+        shell_source_logical_next_is(input, length, position, '\'',
+                                     &ansi_open)) {
       size_t ansi_after = position;
       shell_source_ansi_facts_t facts;
       if (!shell_source_decode_ansi_c_quote_impl(
@@ -6592,8 +6595,7 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       }
       scope->ansi_end = facts.value_end;
       scope->ansi_after = ansi_after;
-      scan->position =
-          shell_source_logical_following(input, length, position) + 1;
+      scan->position = ansi_open + 1;
       continue;
     }
     if (c == '\\' && !scope->in_single_quote && position + 1 < length) {
@@ -6703,10 +6705,12 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       scan->position = substitution_after;
       return SHELL_SOURCE_SCAN_FOUND;
     }
+    size_t brace;
     if (c == '$' &&
-        shell_source_logical_next_is(input, length, position, '{', NULL)) {
+        shell_source_logical_next_is(input, length, position, '{', &brace)) {
       shell_source_report_word_code(input, scan, position);
-      size_t brace = shell_source_logical_following(input, length, position);
+      if (shell_source_resource_error() != SHELL_OK)
+        return SHELL_SOURCE_SCAN_MALFORMED;
       size_t selector =
           shell_source_skip_escaped_line_endings(input, length, brace + 1);
       size_t head_after = 0;
