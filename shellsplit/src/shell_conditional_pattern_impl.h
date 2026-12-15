@@ -119,7 +119,7 @@ typedef struct {
   bool quoted[SHELL_SCALAR_PATTERN_BYTES];
   unsigned char members[SHELL_SCALAR_PATTERN_BYTES];
   shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
-  size_t length, count;
+  size_t length, count, after_last_close;
   bool has_locale_set; /* atoms overapproximate locale-dependent sets */
 } conditional_set_pattern_t;
 
@@ -131,6 +131,8 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
     return false;
   p->bytes[p->length] = byte;
   p->quoted[p->length++] = quoted;
+  if (!quoted && byte == ']')
+    p->after_last_close = p->length;
   return true;
 }
 
@@ -380,8 +382,13 @@ static SHELL_NONNULL(1, 4) size_t
  * their decoded bytes as exact literal atoms; the shared matcher groups
  * complete scalars in UTF-8 mode. Non-ASCII nested symbols remain unsupported.
  * The entire decoded RHS is bounded by the existing scalar-pattern limit.
- * Unmatched active '[' alongside a supported set remains outside this subset;
- * the preexisting no-set path still accepts standalone literal open brackets.
+ * An active '[' after the last active closing bracket cannot open a complete
+ * set. Admit it literally and continue scanning the tail for ordinary literals,
+ * stars and questions. A protected ']' cannot terminate this tail. Keep
+ * active hyphens and nested special openers in the unmatched tail outside
+ * this subset: their malformed range/subbracket paths are distinct from the
+ * simple missing-terminator fallback. Do not recover from a failed complete
+ * set compilation. The preexisting no-set path is unchanged.
  * Static only: comparison_rhs has already excluded dynamic syntax. */
 static SHELL_NONNULL(1, 3) bool conditional_set_compile(
     const char *word, size_t length, conditional_set_pattern_t *p) {
@@ -390,7 +397,7 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
                                              p, true) ||
       !shell_source_work_charge(p->length))
     return false;
-  bool has_set = false;
+  bool has_set = false, unmatched_tail = false;
   size_t member_count = 0;
   for (size_t i = 0; i < p->length; ++i) {
     unsigned char c = p->bytes[i];
@@ -406,10 +413,19 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
     }
     shell_scalar_pattern_atom_t atom = {.literal = c};
     if (!p->quoted[i]) {
+      if (unmatched_tail && c == '-')
+        return false;
       if (c == '*' || c == '?') {
         atom.kind = c;
         if (c == '*' && p->count && p->atoms[p->count - 1].kind == '*')
           continue;
+      } else if (c == '[' && i >= p->after_last_close) {
+        /* No later active closing bracket: this opener is literal. Do not
+         * reinterpret an unfinished nested POSIX construct as simple text. */
+        if (unmatched_tail && i + 1 < p->length && !p->quoted[i + 1] &&
+            strchr(":.=", p->bytes[i + 1]))
+          return false;
+        unmatched_tail = true;
       } else if (c == '[') {
         ++i;
         if (i < p->length && !p->quoted[i] &&

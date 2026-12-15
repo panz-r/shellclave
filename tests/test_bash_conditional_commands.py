@@ -1125,18 +1125,18 @@ class ConditionalCommands(unittest.TestCase):
                         '[a--]',
                         '"$prefix"[a-]', '[' + 'a' * 63 + '-]',
                         '[^[:unknown:]]', '[!é-a-z]',
-                        '[!^[:unknown:]]', '[a!][',
-                        '"$prefix"[a!]', '[' + 'a' * 63 + '!]', '[*?][', '[!ab][', '"$prefix"[!ab]',
+                        '[!^[:unknown:]]',
+                        '"$prefix"[a!]', '[' + 'a' * 63 + '!]', '"$prefix"[!ab]',
                         '[]-a]', '[][:unknown:]]',
                         '[a-[]', '[[-a]', '[a[:unknown:]]',
                         '[a[:]]', '[a[.ab.]]', '[a[=ab=]]', "[a['':unknown:]]",
                         '[a[\\\n.ab.]]', '[a[=]]',
                         '"$value"[.:=]', '[' + 'a' * 63 + ':]',
-                        '"$value"[[]', '[[][',
+                        '"$value"[[]',
                         '[[' + 'a' * 63 + ']',
-                        '"$value"[]]', '[]][', '[]' + 'a' * 63 + ']',
+                        '"$value"[]]', '[]' + 'a' * 63 + ']',
                         '[[:unknown:]]', '[[.ab.]]', '[[=ab=]]', '[*[:unknown:]]', '[a-é-z]',
-                        '[ab][', '"$prefix"[ab]', '@(a|b)[ab]',
+                        '"$prefix"[ab]', '@(a|b)[ab]',
                         '"$prefix"[*?]', '[' + '?' * 63 + '*]',
                         '[' + 'a' * 64 + ']', '[!' + 'a' * 63 + ']'):
             source = f'[[ a == {pattern} ]]'
@@ -1205,6 +1205,66 @@ class ConditionalCommands(unittest.TestCase):
         self.assertEqual(self.probe_result('[[ x == [é] && x y ]]', '--status'), 2)
         self.assertEqual(self.probe_result("[[ x == [" + 'é' * 31 + "a] ]]", '--status'), 0)
 
+    def test_unclosed_bracket_tail(self):
+        # No active closing bracket remains: the unmatched opener is literal,
+        # and the suffix still interprets active stars and question marks.
+        available = subprocess.run(['locale', '-a'], capture_output=True,
+                                   text=True, check=True, timeout=10).stdout.splitlines()
+        utf8 = next((name for name in available
+                     if 'utf8' in name.lower().replace('-', '')), None)
+        self.assertIsNotNone(utf8, 'install a UTF-8 locale for Bash conformance')
+        cases = (
+            ('a[', '[ab][', True, True), ('a', '[ab][', False, False),
+            ('b[abc', '[ab][abc', True, True), ('b[abd', '[ab][abc', False, False),
+            ('[[', '[[][', True, True), ('][', '[]][', True, True),
+            ('![', '[a!][', True, True), ('?[', '[*?][', True, True),
+            ('a[', '[!ab][', False, False), ('x[', '[!ab][', True, True),
+            ('x[', '[xy][', True, True), ('a[[', '[ab][[', True, True),
+            ('a[!x', '[ab][!x', True, True), ('a[^', '[ab][^', True, True),
+            ('a[abc]', r'[ab][abc\]', True, True),
+            ('a[abc-', r'[ab][abc\-', True, True),
+            ('a[?', r'[ab][\?', True, True), ('a[x', '[ab][?', True, True),
+            ('a[', '[ab][?', False, False), ('a[', '[ab][*', True, True),
+            ('a[xyz', '[ab][*', True, True), ('a[xyz', '*[ab][*z', True, True),
+            ('x[xyz', '*[ab][*z', False, False),
+            ('a[é', '[ab][?', False, True), ('a[é', '[ab][??', True, False),
+            ('a[é', '[ab][???', False, False), ('a[é', '[ab][é', True, True),
+            ('éa[', 'é[ab][', True, True), ('a[', "[ab]''[", True, True),
+            ('a[', '[ab][\\\n', True, True),
+            ('a[$|]', "[ab]['$|]'", True, True),
+            ('x[', '[[:alpha:]][', True, True), ('x', '[[:alpha:]][', False, False),
+            ('x-z[', '[[:alpha:]]-z[', True, True),
+            ('a[' + 'x' * 60, '[ab][' + 'x' * 60, True, True),
+        )
+        cases += tuple(('a' * (n - 1) + last, '*[ab][', last == '[', last == '[')
+                       for n in (255, 256, 401) for last in ('[', ']'))
+        for left, right, byte, character in cases:
+            expected = 0 if byte != character else 2 if byte else 1
+            if '[[:alpha:]]' in right and expected == 2:
+                expected = 0  # Locale-dependent set membership is only a may-match.
+            for operator, negate in (('==', ''), ('!=', ''), ('==', '! ')):
+                source = f"[[ {negate}'{left}' {operator} {right} ]]"
+                reverse = (operator == '!=') != bool(negate)
+                truth = (3 - expected if reverse else expected) if expected else 0
+                with self.subTest(source=source):
+                    self.assertEqual(self.probe_result(source, '--status'), 0)
+                    self.assertEqual(self.probe_result(source), truth)
+                    for locale, actual in (('C', byte), (utf8, character)):
+                        result = self.bash_result(source, locale=locale)
+                        self.assertEqual(result.returncode, 0 if actual != reverse else 1)
+                        self.assertFalse(result.stderr)
+        # Do not infer fallback semantics for an incomplete range, a nested
+        # special opener, a later active closing bracket, or dynamic RHS data.
+        for pattern in ('[ab][a-', '[ab][a-b', '[ab][[:', '[ab][[.a',
+                        '[ab][[=a', '[ab][]', '[ab][a-b-c]', '[ab]["$value"',
+                        r"[ab][$'\xff'", '[ab][' + 'x' * 61):
+            source = f'[[ x == {pattern} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(source, '--status'), 4)
+        self.assertEqual(self.probe_result('[[ x == [ab][ ', '--status'), 1)
+        self.assertEqual(self.probe_result('[[ x == [ab][ && x y ]]', '--status'), 2)
+
     def test_utf8_bracket_outer_literals(self):
         # Outer UTF-8 literals compare exactly in both modes. Keep ASCII
         # set membership precise; width-sensitive atoms may still disagree.
@@ -1257,7 +1317,7 @@ class ConditionalCommands(unittest.TestCase):
                         self.assertFalse(result.stderr)
         for pattern in (r"$'\xc3'[ab]", r"[ab]$'\xff'", r"$'\xc0\xaf'[ab]",
                         r"[ab]$'\xed\xa0\x80'", r"$'\xf4\x90\x80\x80'[ab]",
-                        r'[ab]\é', r"$'\u00e9'[ab]", 'é[ab]$value', 'é[ab][',
+                        r'[ab]\é', r"$'\u00e9'[ab]", 'é[ab]$value',
                         'é' * 31 + '[a]x'):
             source = f'[[ x == {pattern} ]]'
             with self.subTest(source=source):
