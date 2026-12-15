@@ -3714,6 +3714,18 @@ static void conditional_check_bracket_patterns(void) {
     shell_conditional_truth_t truth;
     bool reached;
   } cases[] = {
+      {"[[ b == [[.a.]-[.z.]] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ b == [[.a.]-[.z.]] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ bb == [[.a.]-[.z.]] ]] && cat <reached", SHELL_CONDITIONAL_FALSE,
+       false},
+      {"[[ bb != [![.a.]-[.z.]] ]] || cat <reached", SHELL_CONDITIONAL_TRUE,
+       false},
+      {"[[ b == [[.a.]-[.z.]] && -n $(cat <reached) ]]",
+       SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ bb == [[.a.]-[.z.]] && -n $(cat <reached) ]]",
+       SHELL_CONDITIONAL_FALSE, false},
       {"[[ ' ' == [[.space.]] ]] && cat <reached", SHELL_CONDITIONAL_TRUE,
        true},
       {"[[ x == [[.space.]] ]] && cat <reached", SHELL_CONDITIONAL_FALSE,
@@ -3982,6 +3994,12 @@ static void conditional_check_bracket_patterns(void) {
       CHECK(graph->edges[e].type != SHELL_EDGE_FILE_TEST);
   }
   conditional_parse(
+      "if [[ b == [[.a.]-[.z.]] ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && reads_file("right"));
+  conditional_parse(
+      "if [[ bb == [[.a.]-[.z.]] ]]; then cat <left; else cat <right; fi");
+  CHECK(!reads_file("left") && reads_file("right"));
+  conditional_parse(
       "if [[ ' ' == [[.space.]] ]]; then cat <left; else cat <right; fi");
   CHECK(reads_file("left") && !reads_file("right"));
   conditional_parse(
@@ -4202,6 +4220,10 @@ static void conditional_check_bracket_patterns(void) {
     const char *value, *pattern;
     shell_conditional_truth_t truth;
   } members[] = {
+      {"1:b,", "[[.a.]-[.z.]]", SHELL_CONDITIONAL_UNKNOWN},
+      {"2:bb,", "[[.a.]-[.z.]]", SHELL_CONDITIONAL_FALSE},
+      {"0:,", "[![.tab.]-[.newline.]]", SHELL_CONDITIONAL_FALSE},
+      {NULL, "[[.space.]-z]", SHELL_CONDITIONAL_UNKNOWN},
       {"1: ,", "[[.space.]]", SHELL_CONDITIONAL_TRUE},
       {"1:s,", "[[.space.]]", SHELL_CONDITIONAL_FALSE},
       {"1:\t,", "[[.tab.]]", SHELL_CONDITIONAL_TRUE},
@@ -4343,6 +4365,23 @@ static void conditional_check_bracket_patterns(void) {
       }
       CHECK(reads == 1);
     }
+  }
+  conditional_current =
+      "[[ \"$(cat <input)\" == [[.a.]-[.z.]] ]] && cat <candidate";
+  for (unsigned possible = 0; possible < 2; ++possible) {
+    resolver = (conditional_comparison_resolver_t){
+        .values = {possible ? "1:b," : "2:bb,"}};
+    CHECK(shell_dep_graph_parse_resolved(
+              conditional_current, strlen(conditional_current), "/workspace",
+              &limits, graph, resolve_comparison, &resolver,
+              NULL) == SHELL_DEP_OK);
+    CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+    const shell_dep_cmd_t *cmd =
+        &graph->nodes[conditional_condition_node()].cmd;
+    CHECK(cmd->conditional_truth == (possible ? SHELL_CONDITIONAL_UNKNOWN
+                                              : SHELL_CONDITIONAL_FALSE) &&
+          !cmd->conditional_unresolved);
+    CHECK(reads_file("input") && reads_file("candidate") == (possible != 0));
   }
   conditional_current =
       "[[ \"$(cat <input)\" == [[.tab.]] ]] && cat <candidate";
@@ -4489,10 +4528,16 @@ static void conditional_check_bracket_patterns(void) {
     }
   }
   const char *const static_sets[] = {
-      "[[ a == [a-zA-Z0-9_/] ]]",       "[[ a == [a-zA-Z0-9_/:[:alpha:]] ]]",
-      "[[ 5 == [$'\\x30'-$'\\x39'] ]]", "[[ _ == [A-z] ]]",
-      "[[ '|' == [z-\\|] ]]",           "[[ ' ' == [' '-!] ]]",
-      "[[ ']' == [']'-z] ]]",           "[[ '\\' == [A-'\\'] ]]"};
+      "[[ a == [[.dollar-sign.]-[.vertical-line.]] ]]",
+      "[[ a == [[.left-parenthesis.]-[.slash.]] ]]",
+      "[[ a == [a-zA-Z0-9_/] ]]",
+      "[[ a == [a-zA-Z0-9_/:[:alpha:]] ]]",
+      "[[ 5 == [$'\\x30'-$'\\x39'] ]]",
+      "[[ _ == [A-z] ]]",
+      "[[ '|' == [z-\\|] ]]",
+      "[[ ' ' == [' '-!] ]]",
+      "[[ ']' == [']'-z] ]]",
+      "[[ '\\' == [A-'\\'] ]]"};
   for (size_t i = 0; i < sizeof(static_sets) / sizeof(*static_sets); ++i) {
     conditional_parse(static_sets[i]);
     CHECK(
@@ -4536,28 +4581,50 @@ static void conditional_check_bracket_patterns(void) {
 
   /* The graph validator uses the same proof model, including unknown static
    * results that do not imply an expansion obligation. */
-  const char *const uncertain[] = {
-      "[[ éa == ?[ab] ]]",          "[[ éa != ??[ab] ]]",
-      "[[ $'\\xff' == [ab] ]]",     "[[ é == [!ab] ]]",
-      "[[ é != ?[^ab] ]]",          "[[ $'\\xff' == [^ab] ]]",
-      "[[ é- == ?[a-] ]]",          "[[ é == [!-] ]]",
-      "[[ 'é?' == ?[*?] ]]",        "[[ é == [!*?] ]]",
-      "[[ 'é!' == ?[a!] ]]",        "[[ é == [!!] ]]",
-      "[[ 'é]' == ?[]] ]]",         "[[ é == [!]] ]]",
-      "[[ 'é[' == ?[[] ]]",         "[[ é == [![] ]]",
-      "[[ 'é:' == ?[.:=] ]]",       "[[ é == [!:=.] ]]",
-      "[[ 'é/' == ?[/] ]]",         "[[ é == [!/] ]]",
-      "[[ a == [a-z] ]]",           "[[ a != [^a-z] ]]",
-      "[[ é == [0-9]? ]]",          "[[ é == [![.space.]] ]]",
-      "[[ 'é ' == ?[[.space.]] ]]", "[[ x == [[:alpha:][.space.]] ]]",
-      "[[ é == [![.a.]] ]]",        "[[ éa == ?[[.a.]] ]]",
-      "[[ a == [[.a.][=b=]] ]]",    "[[ a == [[=a=]] ]]",
-      "[[ a != [![=a=]] ]]",        "[[ é == [[=a=]]? ]]",
-      "[[ a == [[:alpha:]] ]]",     "[[ a != [![:alpha:][:digit:]] ]]",
-      "[[ é == [[:alpha:]]? ]]",    "[[ _ == [a-zA-Z0-9_] ]]",
-      "[[ a != [^a-z0-9_] ]]",      "[[ b == ['a'-'z'] ]]",
-      "[[ _ == [A-z] ]]",           "[[ / == [.-:] ]]",
-      "[[ ']' == [']'-z] ]]",       "[[ x == ['-'-A] ]]"};
+  const char *const uncertain[] = {"[[ éa == ?[ab] ]]",
+                                   "[[ éa != ??[ab] ]]",
+                                   "[[ $'\\xff' == [ab] ]]",
+                                   "[[ é == [!ab] ]]",
+                                   "[[ é != ?[^ab] ]]",
+                                   "[[ $'\\xff' == [^ab] ]]",
+                                   "[[ é- == ?[a-] ]]",
+                                   "[[ é == [!-] ]]",
+                                   "[[ 'é?' == ?[*?] ]]",
+                                   "[[ é == [!*?] ]]",
+                                   "[[ 'é!' == ?[a!] ]]",
+                                   "[[ é == [!!] ]]",
+                                   "[[ 'é]' == ?[]] ]]",
+                                   "[[ é == [!]] ]]",
+                                   "[[ 'é[' == ?[[] ]]",
+                                   "[[ é == [![] ]]",
+                                   "[[ 'é:' == ?[.:=] ]]",
+                                   "[[ é == [!:=.] ]]",
+                                   "[[ 'é/' == ?[/] ]]",
+                                   "[[ é == [!/] ]]",
+                                   "[[ a == [a-z] ]]",
+                                   "[[ a != [^a-z] ]]",
+                                   "[[ é == [0-9]? ]]",
+                                   "[[ b == [[.a.]-[.z.]] ]]",
+                                   "[[ x == [[.space.]-[.DEL.]] ]]",
+                                   "[[ é == [![.space.]] ]]",
+                                   "[[ 'é ' == ?[[.space.]] ]]",
+                                   "[[ x == [[:alpha:][.space.]] ]]",
+                                   "[[ é == [![.a.]] ]]",
+                                   "[[ éa == ?[[.a.]] ]]",
+                                   "[[ a == [[.a.][=b=]] ]]",
+                                   "[[ a == [[=a=]] ]]",
+                                   "[[ a != [![=a=]] ]]",
+                                   "[[ é == [[=a=]]? ]]",
+                                   "[[ a == [[:alpha:]] ]]",
+                                   "[[ a != [![:alpha:][:digit:]] ]]",
+                                   "[[ é == [[:alpha:]]? ]]",
+                                   "[[ _ == [a-zA-Z0-9_] ]]",
+                                   "[[ a != [^a-z0-9_] ]]",
+                                   "[[ b == ['a'-'z'] ]]",
+                                   "[[ _ == [A-z] ]]",
+                                   "[[ / == [.-:] ]]",
+                                   "[[ ']' == [']'-z] ]]",
+                                   "[[ x == ['-'-A] ]]"};
   for (size_t i = 0; i < sizeof(uncertain) / sizeof(*uncertain); ++i) {
     conditional_parse(uncertain[i]);
     shell_dep_cmd_t *cmd = &graph->nodes[conditional_condition_node()].cmd;
@@ -5127,6 +5194,8 @@ static void conditional_check_patterns(void) {
       {"[[ x != [A-'\\'] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ '/' == [.-:] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
       {"[[ '|' != [z-\\|] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
+      {"[[ b == [[.a.]-[.z.]] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
+      {"[[ b != [a-[.z.]] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ ' ' == [[.space.]] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
       {"[[ x != [![.tab.]] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ '[[.space.]]' == '[[.space.]]' ]]", SHELL_CONDITIONAL_STRING_EQUAL},
@@ -5744,6 +5813,9 @@ static int run_conditional(int argc, char **argv) {
   conditional_check_question_patterns();
   conditional_check_star_question_patterns();
   conditional_check_bracket_patterns();
+  conditional_check_locale_set("[[.a.]-[.z.]]", sizeof("[[.a.]-[.z.]]") - 1);
+  conditional_check_locale_set("[[.tab.]-[.newline.]]",
+                               sizeof("[[.tab.]-[.newline.]]") - 1);
   conditional_check_locale_set("[[:alpha:][.space.]]",
                                sizeof("[[:alpha:][.space.]]") - 1);
   conditional_check_locale_set("[[:alpha:][.a.]]",
