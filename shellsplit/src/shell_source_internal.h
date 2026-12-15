@@ -764,7 +764,10 @@ static inline SHELL_NONNULL(2) bool shell_source_ansi_syntax_byte(
 static inline SHELL_NONNULL(1) bool shell_source_ansi_quote_has_encoded_syntax(
     const char *text, size_t start, size_t after, size_t value_end,
     bool isolated) {
-  size_t body_start = shell_source_logical_following(text, after, start) + 1;
+  size_t quote = shell_source_logical_following(text, after, start);
+  if (shell_source_work_exhausted())
+    return false;
+  size_t body_start = quote + 1;
   size_t raw_double_quotes = 0;
   for (size_t i = body_start; i < value_end; i++) {
     SHELL_SOURCE_WORD_SCAN(1);
@@ -810,6 +813,10 @@ static inline SHELL_NONNULL(1) bool shell_source_ansi_quote_has_encoded_syntax(
     position = slashes;
     if (slash_count % 2 == 0)
       continue;
+    if (position == value_end) {
+      shell_source_structural_fail();
+      return false;
+    }
     if (text[position] == '\'' || text[position] == '"')
       return true;
     shell_source_ansi_syntax_byte_t decoded = {0, 0};
@@ -2194,7 +2201,10 @@ static inline SHELL_NONNULL(4) shell_source_scan_step_t
                 kind == SHELL_SCAN_PATTERN_WORD;
     bool prefix = kind == SHELL_SCAN_PREFIX;
     bool counts_depth = shell_source_scan_counts_depth(kind);
-    if (arithmetic_nesting > SHELL_SOURCE_MAX_ARITHMETIC_NESTING) {
+    if (shell_source_work_exhausted()) {
+      /* The parentheses cache key itself requires lexical lookahead. A
+       * refused key probe cannot authorize a hit, even on a warm cache. */
+    } else if (arithmetic_nesting > SHELL_SOURCE_MAX_ARITHMETIC_NESTING) {
       shell_source_scan_refuse();
     } else if (word && position == length) {
       boundary = position;
@@ -2542,7 +2552,8 @@ static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
     size_t second;
     if (!shell_source_logical_next_is(input, length, frame->start, '(',
                                       &second))
-      return SHELL_SCAN_NO_ARITHMETIC;
+      return shell_source_work_exhausted() ? SHELL_SCAN_INCOMPLETE
+                                           : SHELL_SCAN_NO_ARITHMETIC;
     size_t end;
     if (shell_source_index_get(input, length, second,
                                SHELL_SOURCE_INDEX_ARITHMETIC_BODY, &end,
@@ -2701,9 +2712,16 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
                                     size_t start, size_t *content,
                                     size_t *content_end, size_t *after) {
   size_t second;
-  if (start >= length || input[start] != '(' ||
-      !shell_source_logical_next_is(input, length, start, '(', &second))
+  if (start >= length || input[start] != '(')
     return SHELL_ARITHMETIC_FRAME_NONE;
+  if (!shell_source_logical_next_is(input, length, start, '(', &second)) {
+    if (!shell_source_work_exhausted())
+      return SHELL_ARITHMETIC_FRAME_NONE;
+    /* The opener is unresolved; there is no established content span.
+     * INCOMPLETE owns the received tail, with an empty content view. */
+    *content = *content_end = *after = length;
+    return SHELL_ARITHMETIC_FRAME_INCOMPLETE;
+  }
   *content = second + 1;
   *content_end = *after = length;
   size_t boundary;
@@ -3230,8 +3248,12 @@ static inline SHELL_NONNULL(1) size_t
     if (close < length && input[close] == ')')
       body = shell_source_skip_inline_continuations(input, length, close + 1);
   }
-  return shell_source_compound_command_start(input, length, body) ? body
-                                                                  : length;
+  /* An interrupted empty-declarator probe does not establish a subshell
+   * body at its first parenthesis. */
+  if (shell_source_work_exhausted())
+    return length;
+  bool compound = shell_source_compound_command_start(input, length, body);
+  return compound && !shell_source_work_exhausted() ? body : length;
 }
 
 /* The keyword spelling has a name and optional empty declarator. This
@@ -9407,14 +9429,27 @@ static inline SHELL_NONNULL(1, 2) shell_source_wrapper_step_t
   if (word_length == 0)
     return SHELL_SOURCE_WRAPPER_NONEXECUTING;
   *state = (shell_source_wrapper_state_t){.exec_persistent = true};
-  if (shell_source_word_has_dynamic_syntax(word, word_length))
+  if (shell_source_word_has_dynamic_syntax(word, word_length) ||
+      shell_source_resource_error() != SHELL_OK)
     return SHELL_SOURCE_WRAPPER_DYNAMIC_TARGET;
   state->kind = shell_source_wrapper_kind(word, word_length);
+  if (shell_source_resource_error() != SHELL_OK) {
+    state->kind = SHELL_SOURCE_WRAPPER_NONE;
+    return SHELL_SOURCE_WRAPPER_DYNAMIC_TARGET;
+  }
   if (state->kind == SHELL_SOURCE_WRAPPER_NONE)
     return SHELL_SOURCE_WRAPPER_STATIC_TARGET;
   state->options = true;
   state->exec_persistent = state->kind == SHELL_SOURCE_WRAPPER_COMMAND;
   return SHELL_SOURCE_WRAPPER_MORE;
+}
+
+/* Resource refusal leaves the target unresolved, not proven static or
+ * nonexecuting. The enclosing operation retains the resource error. */
+static inline SHELL_NONNULL(1) shell_source_wrapper_step_t
+    shell_source_wrapper_unresolved(shell_source_wrapper_state_t *state) {
+  state->kind = SHELL_SOURCE_WRAPPER_NONE;
+  return SHELL_SOURCE_WRAPPER_DYNAMIC_TARGET;
 }
 
 /* Required initialized live state and immutable source span. Empty words or
@@ -9424,23 +9459,30 @@ static inline SHELL_NONNULL(1, 2) shell_source_wrapper_step_t
                                  const char *word, size_t word_length) {
   if (state->kind == SHELL_SOURCE_WRAPPER_NONE || word_length == 0)
     return SHELL_SOURCE_WRAPPER_NONEXECUTING;
-  if (shell_source_argument_has_dynamic_syntax(word, word_length)) {
-    state->kind = SHELL_SOURCE_WRAPPER_NONE;
-    return SHELL_SOURCE_WRAPPER_DYNAMIC_TARGET;
-  }
-  if (state->options &&
-      shell_source_word_static_equals(word, word_length, "--")) {
+  if (shell_source_argument_has_dynamic_syntax(word, word_length) ||
+      shell_source_resource_error() != SHELL_OK)
+    return shell_source_wrapper_unresolved(state);
+  bool end_options = state->options &&
+                     shell_source_word_static_equals(word, word_length, "--");
+  if (shell_source_resource_error() != SHELL_OK)
+    return shell_source_wrapper_unresolved(state);
+  if (end_options) {
     state->options = false;
     return SHELL_SOURCE_WRAPPER_MORE;
   }
-  if (state->options &&
-      shell_source_word_static_starts_dash(word, word_length)) {
+  bool option_prefix =
+      state->options && shell_source_word_static_starts_dash(word, word_length);
+  if (shell_source_resource_error() != SHELL_OK)
+    return shell_source_wrapper_unresolved(state);
+  if (option_prefix) {
     if (state->kind != SHELL_SOURCE_WRAPPER_COMMAND) {
       state->kind = SHELL_SOURCE_WRAPPER_NONE;
       return SHELL_SOURCE_WRAPPER_NONEXECUTING;
     }
     shell_source_command_option_t option =
         shell_source_classify_command_option(word, word_length);
+    if (shell_source_resource_error() != SHELL_OK)
+      return shell_source_wrapper_unresolved(state);
     if (option == SHELL_SOURCE_COMMAND_OPTION_EXECUTES)
       return SHELL_SOURCE_WRAPPER_MORE;
     state->kind = SHELL_SOURCE_WRAPPER_NONE;
@@ -9449,6 +9491,8 @@ static inline SHELL_NONNULL(1, 2) shell_source_wrapper_step_t
 
   shell_source_wrapper_kind_t nested =
       shell_source_wrapper_kind(word, word_length);
+  if (shell_source_resource_error() != SHELL_OK)
+    return shell_source_wrapper_unresolved(state);
   if (nested != SHELL_SOURCE_WRAPPER_NONE) {
     state->kind = nested;
     state->options = true;
