@@ -210,6 +210,7 @@ bool shell_dep_doc_file_identity_from_decoded(
     shell_dep_file_identity_t *identity) SHELL_NONNULL(1, 2, 3, 5, 7);
 
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+bool shellsplit_test_composed_emission_contract(void);
 /* Exercise descriptor and CWD analysis with a zero- or two-binding plan.
  * Workspace is exclusively borrowed as for the other route contracts below. */
 bool shellsplit_test_for_flow_contract(void *workspace, const char *source,
