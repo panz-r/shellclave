@@ -52,14 +52,13 @@ static SHELL_NONNULL(1, 3) uint32_t
     dep_presence_writer(dep_route_journal_t *journal, dep_fd_ref_t name,
                         const char *operation) {
   dep_presence_writer_t key = {.operation = operation, .name = name};
-  uint32_t candidate = journal->arena->presence_writer_count + 1, match = 0;
-  journal->arena->presence_writer_root =
-      shell_avl_insert(journal->arena->presence_writer_index,
-                       journal->arena->presence_writer_root, candidate,
-                       DEP_PRESENCE_WRITER_CAPACITY,
-                       dep_presence_writer_compare, journal, &key, &match);
+  uint32_t candidate = journal->arena->presence_writer_count + 1;
+  uint32_t match = dep_avl_intern(journal->arena->presence_writer_index,
+                                  &journal->arena->presence_writer_root,
+                                  candidate, DEP_PRESENCE_WRITER_CAPACITY,
+                                  dep_presence_writer_compare, journal, &key);
   if (match == candidate) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX);
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX);
     journal->arena->presence_writers[journal->arena->presence_writer_count++] =
         key;
   }
