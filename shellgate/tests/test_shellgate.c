@@ -4049,6 +4049,133 @@ TEST(conditional_named_equivalence_contract) {
   sg_gate_free(gate);
 }
 
+TEST(conditional_utf8_set_contract) {
+  sg_gate_t *gate = gate_with_rules((const char *[]){"printf *"}, 1);
+  ASSERT(gate != NULL);
+  ASSERT_SG_OK(sg_gate_set_stop_mode(gate, SG_EVAL_ALL));
+  sg_result_t result;
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, SHELL_FEAT_GLOBS));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ é == [éö] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_STR(result.deny_reason, "glob pattern not allowed");
+  ASSERT_SG_OK(eval_cmd(gate, "[[ éa == é[ab] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_STR(result.deny_reason, "glob pattern not allowed");
+  ASSERT_SG_OK(eval_cmd(gate, "[[ 'é[ab]' == 'é[ab]' ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ é == [à-ö] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_STR(result.deny_reason, "glob pattern not allowed");
+  ASSERT_SG_OK(eval_cmd(gate, "[[ '[à-ö]' == '[à-ö]' ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ '[éö]' == '[éö]' ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW);
+  ASSERT_SG_OK(sg_gate_set_reject_mask(
+      gate, SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL | SHELL_FEAT_PROCESS_SUB |
+                SHELL_FEAT_EXTGLOB | SHELL_FEAT_PIPELINE));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ é == [éö] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && !result.subcommand_count &&
+         !result.unresolved_expansion_flags &&
+         !result.has_dynamic_substitution_io);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ é == [à-ö] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && !result.subcommand_count &&
+         !result.unresolved_expansion_flags &&
+         !result.has_dynamic_substitution_io);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ 'é$' == é['$|'] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && !result.subcommand_count &&
+         !result.unresolved_expansion_flags &&
+         !result.has_dynamic_substitution_io);
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, 0));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ $value == [éö] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         result.unresolved_expansion_flags ==
+             SG_EXPANSION_UNRESOLVED_CONDITION);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ $value == [à-ö] ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         result.unresolved_expansion_flags ==
+             SG_EXPANSION_UNRESOLVED_CONDITION);
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, true, "blocked", false));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ éaé == ?[ab]é && -n $(blocked) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1 &&
+         result.has_dynamic_substitution_io &&
+         (result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ éaé == ?[ab]é || -n $(blocked) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
+  ASSERT_SG_OK(
+      eval_cmd(gate, "[[ öa == é[ab] && -n $(printf skipped) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.has_dynamic_substitution_io &&
+         !result.unresolved_expansion_flags &&
+         !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
+  ASSERT_SG_OK(
+      sg_gate_set_expand_word_netargv(gate, conditional_value, "3:éa,"));
+  ASSERT_SG_OK(
+      eval_cmd(gate, "[[ $value == é[ab] && -n $(blocked) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
+  ASSERT_SG_OK(
+      sg_gate_set_expand_word_netargv(gate, conditional_value, "3:öa,"));
+  ASSERT_SG_OK(
+      eval_cmd(gate, "[[ $value == é[ab] && -n $(printf skipped) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.has_dynamic_substitution_io &&
+         !result.unresolved_expansion_flags);
+  ASSERT_SG_OK(sg_gate_set_expand_word_netargv(gate, NULL, NULL));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ é == [à-ö] && -n $(blocked) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1 &&
+         result.has_dynamic_substitution_io &&
+         (result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ é == [à-ö] || -n $(blocked) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
+  ASSERT_SG_OK(
+      eval_cmd(gate, "[[ aa == [à-ö] && -n $(printf skipped) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.has_dynamic_substitution_io &&
+         !result.unresolved_expansion_flags &&
+         !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ é == [éö] && -n $(blocked) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1 &&
+         result.has_dynamic_substitution_io &&
+         (result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ é == [éö] || -n $(blocked) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
+  ASSERT_SG_OK(
+      eval_cmd(gate, "[[ aa == [éö] && -n $(printf skipped) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.has_dynamic_substitution_io &&
+         !result.unresolved_expansion_flags &&
+         !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
+  ASSERT_SG_OK(
+      sg_gate_set_expand_word_netargv(gate, conditional_value, "2:aa,"));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ $value == [!日本] && -n $(printf skipped) ]]",
+                        &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.has_dynamic_substitution_io &&
+         !result.unresolved_expansion_flags);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ $value == [!α-ω] && -n $(printf skipped) ]]",
+                        &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.has_dynamic_substitution_io &&
+         !result.unresolved_expansion_flags);
+  ASSERT_SG_OK(
+      sg_gate_set_expand_word_netargv(gate, conditional_value, "2:é,"));
+  ASSERT_SG_OK(
+      eval_cmd(gate, "[[ $value == [à-ö] && -n $(blocked) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
+  ASSERT_SG_OK(
+      eval_cmd(gate, "[[ $value == [éö] && -n $(blocked) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
+  ASSERT_SG_OK(sg_gate_set_expand_word_netargv(gate, NULL, NULL));
+  ASSERT(eval_cmd(gate, "[[ x == [é-ö-z] ]]", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ x == [a-$'\\xc3'] ]]", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ x == [é-[:alpha:]] ]]", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ x == [$'\\xc3'] ]]", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ x == [$'\\u00e9'] ]]", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ x == $'\\xc3'[ab] ]]", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ x == [ab]$'\\xff' ]]", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ x == é[ab]$value ]]", &result) == SG_ERR_PARSE);
+  sg_gate_free(gate);
+}
+
 TEST(conditional_string_contract) {
   sg_gate_t *gate = gate_with_rules((const char *[]){"printf *"}, 1);
   ASSERT(gate != NULL);
@@ -9214,6 +9341,7 @@ int main(int argc, char **argv) {
   RUN(conditional_named_collating_symbol_contract);
   RUN(conditional_collating_range_contract);
   RUN(conditional_named_equivalence_contract);
+  RUN(conditional_utf8_set_contract);
   RUN(conditional_string_contract);
   RUN(dynamic_substitution_flow_contract);
   RUN(expansion_phases_survive_failed_setup);
