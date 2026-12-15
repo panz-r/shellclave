@@ -539,18 +539,19 @@ typedef struct {
    * negation. PATTERN_MATCH and PATTERN_NOT_MATCH use static RHS patterns
    * with active stars and question marks, or explicit non-NUL ASCII bracket
    * sets in an ASCII RHS of at most 65 decoded bytes. A set may contain
-   * ranges with ASCII-byte-ascending printable endpoints (excluding '[',
-   * ']', '-' and '\'), an unprotected hyphen and endpoints protected as
-   * required by the word grammar, alongside literal members
-   * and unprotected named character classes, optionally
-   * negated. Supported class names are alnum, alpha, ascii, blank, cntrl,
+   * ranges with ASCII-byte-ascending printable endpoints, an unprotected
+   * range hyphen and protected structural endpoints ('[', ']', '-' and '\').
+   * Shell word delimiters must also be protected. Ranges may occur alongside
+   * literal members and unprotected named character classes, in optionally
+   * negated sets. Supported class names are alnum, alpha, ascii, blank, cntrl,
    * digit, graph, lower, print, punct, space, upper, word and xdigit.
    * Chained ranges sharing an endpoint, byte-descending ranges, ranges with
-   * structural or nonprintable endpoints, unknown class names, collating
-   * symbols and equivalence classes are unsupported. Range- or class-bearing
-   * patterns can prove non-match only if replacing each such set with one
-   * unconstrained character cannot match in either executor character mode;
-   * locale membership, collation and globasciiranges are not assumed.
+   * unprotected structural or nonprintable endpoints, unknown class names,
+   * collating symbols and equivalence classes are unsupported. Range- or
+   * class-bearing patterns can prove non-match only if replacing each such
+   * set with one unconstrained character cannot match in either executor
+   * character mode; locale membership, collation and globasciiranges are
+   * not assumed.
    * Control members (including DEL) must be quoted or escaped.
    * Source-byte admission is unchanged.
    * Word delimiters and syntax characters must be protected as required by

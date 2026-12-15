@@ -1285,6 +1285,19 @@ class ConditionalCommands(unittest.TestCase):
         selected = next((name for name in utf8
                          if not name.lower().startswith('c.')), utf8[0])
         cases = (
+            ("'['", "[A-'[']", 0), ("']'", "[A-']']", 0),
+            (r"'\'", r"[A-'\']", 0), ("'-'", "['-'-A]", 0),
+            ('x', "[']'-z]", 0), ("']'", "['['-']']", 0),
+            ("'-'", "['-'-'-']", 0), ('x', r'[\[-z]', 0),
+            ('x', r'[!\]-z]', 0), ('x', r"[$'\x5c'-z]", 0),
+            ('x', "[A-'['[:alpha:]'!'-'-']", 0),
+            ('aa', "[']'-z]", 1), ('aa', "[!A-']']", 1),
+            ("''", "[^'-'-A]", 1), ('é', "['['-']']?", 0),
+            ('é', "['['-']']??", 1), ("']'", r"[']'\-z]", 2),
+            ('a', r"[']'\-z]", 1),
+            ('a' * 400 + 'z', "*[']'-z]z", 0),
+            ('a' * 400 + 'x', "*[']'-z]z", 1),
+            ('a', 'a' * 60 + "[']'-z]", 1),
             ('/', '[.-:]', 0), ('_', '[A-_]', 0), ('x', '[_-z]', 0),
             ("'?'", '[/-@]', 0), ("'!'", "['!'-'/']", 0),
             ("' '", "[' '-!]", 0), ("'|'", r'[z-\|]', 0),
@@ -1367,8 +1380,9 @@ class ConditionalCommands(unittest.TestCase):
                                     self.assertEqual(result.returncode == 0,
                                                      truth == 2)
         for right in ('[z-a]', '[Z-0]', "['z'-a]", "[a-'Z']", '[a-zZ-A]',
-                      '[:-.]', '[.-:-@]', "[A-']']", "[A-'[']",
-                      r"[A-'\']", r"[' '-$'\x7f']", "[' '-\"$end\"]",
+                      '[:-.]', '[.-:-@]', '[A-[]', '[]-z]', '[--z]',
+                      "[']'-'[']", "['-'-A-z]", "[A-']'[:unknown:]]",
+                      r"[' '-$'\x7f']", "[' '-\"$end\"]",
                       'a' * 61 + r'[z-\|]', '[0-A-z]', '[A-z[:unknown:]]',
                       'a' * 61 + "['0'-'z']", '[a-b-c]', '[a-z0-9-3]',
                       "['a'-'b'-'c']", "[a-z'Z'-'A']", r"[$'\t'-'z']",
@@ -1382,6 +1396,13 @@ class ConditionalCommands(unittest.TestCase):
         # Verify the newly admitted syntax is actually a set with ranges,
         # not a literal string or a sequence of multiple character atoms.
         for left, right, matches in (
+                ("'['", "[A-'[']", True), ("']'", "[A-']']", True),
+                (r"'\'", r"[A-'\']", True), ("'-'", "['-'-A]", True),
+                ('x', "[']'-z]", True), ('A', "[']'-z]", False),
+                (r"'\'", "['['-']']", True), ('a', "['['-']']", False),
+                ("'-'", "['-'-'-']", True), ('A', "['-'-'-']", False),
+                ('x', r'[\[-z]', True), ('x', r'[!\]-z]', False),
+                ('x', r"[$'\x5c'-z]", True),
                 ('/', '[.-:]', True), ('A', '[.-:]', False),
                 ('_', '[A-_]', True), ('x', '[_-z]', True),
                 ("'?'", '[/-@]', True), ("'!'", "['!'-'/']", True),
@@ -1420,8 +1441,6 @@ class ConditionalCommands(unittest.TestCase):
         # Every admitted endpoint, including protected shell delimiters and
         # negation markers. A range is a single atom even with equal endpoints.
         for byte in range(32, 127):
-            if chr(byte) in '[]-\\':
-                continue
             endpoint = rf"$'\x{byte:02x}'"
             right = f'[{endpoint}-{endpoint}]'
             for left, status, truth in ((endpoint, 0, 0),
