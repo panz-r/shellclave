@@ -1801,6 +1801,16 @@ static SHELL_NONNULL(1, 2,
                                                         fact)))
               return false;
           }
+          /* This allocation selected a free place. A conservative mark
+           * belonging to a save on a different path cannot become live
+           * just because this pipe made the place occupied. */
+          dep_route_set_t scratch =
+              dep_fd_raw_fact(&branch, journal, fd, DEP_FD_ACCESS_SCRATCH);
+          if ((scratch.count || scratch.truncated) &&
+              !dep_route_state_store_access(&branch, journal, fd,
+                                            DEP_FD_ACCESS_SCRATCH,
+                                            (dep_route_set_t){.ready = true}))
+            return false;
           dep_route_set_t selected = {.ready = true};
           dep_route_set_set(
               &selected,
@@ -2082,7 +2092,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo_one(
     if (may_be_live &&
         !dep_route_set_add(&saved, (dep_fd_route_t){DEP_ROUTE_ALIAS, undo_key}))
       return false;
-    if ((may_be_free || optional) && !dep_fd_add_free_saves(&binding, &saved))
+    if ((may_be_free && !dep_fd_add_free_saves(&binding, &saved)) ||
+        (optional &&
+         !dep_route_set_add(&saved,
+                            (dep_fd_route_t){DEP_ROUTE_ABSENT, UINT32_MAX})))
       return false;
     if (!dep_route_state_store_access(&before, journal,
                                       dep_fd_numeric(undo_key),
@@ -2121,6 +2134,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo_one(
     dep_route_state_t unsaved = before;
     dep_route_set_t absent = {.ready = true};
     if (!dep_fd_add_free_saves(&binding, &absent) ||
+        (optional &&
+         !dep_route_set_add(&absent,
+                            (dep_fd_route_t){DEP_ROUTE_ABSENT, UINT32_MAX})) ||
         !dep_route_state_store_access(&unsaved, journal,
                                       dep_fd_numeric(undo_key),
                                       DEP_FD_ACCESS_SAVED, absent))
@@ -2223,10 +2239,11 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo_one(
         return false;
       for (uint32_t access = DEP_FD_ACCESS_READ;
            access <= DEP_FD_ACCESS_BINDING; access <<= 1) {
-        dep_route_set_t routes = access == DEP_FD_ACCESS_BINDING
-                                     ? live
-                                     : dep_fd_raw_fact(&before, journal, target,
-                                                       (dep_fd_access_t)access);
+        dep_route_set_t routes =
+            access == DEP_FD_ACCESS_BINDING
+                ? live
+                : dep_fd_raw_fact(&occupied, journal, target,
+                                  (dep_fd_access_t)access);
         if (!dep_route_state_store_access(&saved, journal, holder,
                                           (dep_fd_access_t)access, routes))
           return false;
@@ -2272,10 +2289,11 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo_one(
        * descriptor facts independently of that relation. */
       for (uint32_t access = DEP_FD_ACCESS_READ;
            access <= DEP_FD_ACCESS_BINDING; access <<= 1) {
-        dep_route_set_t routes = access == DEP_FD_ACCESS_BINDING
-                                     ? live
-                                     : dep_fd_raw_fact(&before, journal, target,
-                                                       (dep_fd_access_t)access);
+        dep_route_set_t routes =
+            access == DEP_FD_ACCESS_BINDING
+                ? live
+                : dep_fd_raw_fact(&occupied, journal, target,
+                                  (dep_fd_access_t)access);
         if (!dep_route_state_store_allocated(&saved, journal, scratch,
                                              (dep_fd_access_t)access, routes))
           return false;
@@ -2674,6 +2692,8 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
           for (uint32_t route = 0; route < prior.count; route++)
             if (!dep_route_set_add(&installed, prior.routes[route]))
               return false;
+          installed.truncated |= prior.truncated;
+          complete = complete && !installed.truncated;
         }
         if (!dep_route_state_store_binding(
                 &after, changes, fd, (dep_fd_access_t)access, installed,
@@ -2703,6 +2723,8 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
           for (uint32_t route = 0; route < prior.count; route++)
             if (!dep_route_set_add(&installed, prior.routes[route]))
               return false;
+          installed.truncated |= prior.truncated;
+          complete = complete && !installed.truncated;
         }
         if (!dep_route_state_store_binding(
                 &after, changes, fd, DEP_FD_ACCESS_BINDING, installed,
@@ -3234,6 +3256,27 @@ static SHELL_NONNULL(1,
                                       (dep_route_set_t){.ready = true});
 }
 
+/* A possible place can retain other saves; remove just this save's mark. */
+static SHELL_NONNULL(1, 2) bool dep_fd_remove_save_mark(
+    dep_route_state_t *state, dep_route_journal_t *journal, uint32_t place,
+    uint32_t undo_key) {
+  dep_fd_ref_t fd = dep_fd_numeric(place);
+  dep_route_set_t marks =
+      dep_fd_raw_fact(state, journal, fd, DEP_FD_ACCESS_SCRATCH);
+  dep_route_set_t kept = {.ready = true, .truncated = marks.truncated};
+  bool marked = false;
+  for (uint32_t i = 0; i < marks.count; i++) {
+    if (marks.routes[i].kind == DEP_ROUTE_ALIAS &&
+        marks.routes[i].value == undo_key) {
+      marked = true;
+      continue;
+    }
+    (void)dep_route_set_add(&kept, marks.routes[i]);
+  }
+  return !marked || dep_route_state_store_access(state, journal, fd,
+                                                 DEP_FD_ACCESS_SCRATCH, kept);
+}
+
 /* source selects one ownership version. Undo saves are singleton aliases,
  * ABSENT for a no-save path, or empty for an unreached operation. Allocation
  * keys retire only their setup metadata, preserving the allocated descriptor.
@@ -3285,24 +3328,43 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_retire_operation(
   dep_route_set_t identity = dep_fd_raw_fact(
       state, journal, dep_fd_numeric(undo_key), DEP_FD_ACCESS_SELECTOR);
   if (identity.count == 4) {
-    uint64_t candidates = dep_slot_places(&identity).candidates;
-    for (; candidates; candidates &= candidates - 1) {
-      dep_fd_ref_t place = dep_fd_numeric(shell_fd_lowest(candidates));
-      dep_route_set_t marks =
-          dep_fd_raw_fact(state, journal, place, DEP_FD_ACCESS_SCRATCH);
-      dep_route_set_t kept = {.ready = true};
-      bool marked = false;
-      for (uint32_t i = 0; i < marks.count; i++) {
-        if (marks.routes[i].kind == DEP_ROUTE_ALIAS &&
-            marks.routes[i].value == undo_key) {
-          marked = true;
-          continue;
-        }
-        (void)dep_route_set_add(&kept, marks.routes[i]);
-      }
-      if (marked && !dep_route_state_store_access(state, journal, place,
-                                                  DEP_FD_ACCESS_SCRATCH, kept))
+    shell_fd_allocation_t places = dep_slot_places(&identity);
+    for (uint64_t candidates = places.candidates; candidates;
+         candidates &= candidates - 1)
+      if (!dep_fd_remove_save_mark(state, journal, shell_fd_lowest(candidates),
+                                   undo_key))
         return false;
+    /* The mask describes only fds below 64. Every concrete tail mark is
+     * in the observation inventory; the search may also have reused a
+     * private slot from the immutable entry's available set. Clear those
+     * marks too, without walking the descriptor map or earlier commands. */
+    if (places.tail) {
+      uint32_t lo = 0, hi = journal->observable_fd_count;
+      while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (journal->observable_fds[mid] < 64)
+          lo = mid + 1;
+        else
+          hi = mid;
+      }
+      for (; lo < journal->observable_fd_count; ++lo)
+        if (!dep_fd_remove_save_mark(state, journal,
+                                     journal->observable_fds[lo], undo_key))
+          return false;
+    }
+    dep_route_set_t entries = dep_fd_raw_fact(
+        source, journal, dep_fd_numeric(undo_key), DEP_FD_ACCESS_UNDO_ENTRY);
+    for (uint32_t e = 0; e < entries.count; ++e) {
+      dep_route_set_t available = dep_fd_raw_root_fact(
+          entries.routes[e].value, journal, dep_fd_numeric(SHELL_DEP_FD_NONE),
+          DEP_FD_ACCESS_AVAILABLE);
+      for (uint32_t i = 0; i < available.count; ++i)
+        if (available.routes[i].kind == DEP_ROUTE_ALIAS &&
+            available.routes[i].value > SHELL_DEP_FD_MAX &&
+            available.routes[i].value != undo_key &&
+            !dep_fd_remove_save_mark(state, journal, available.routes[i].value,
+                                     undo_key))
+          return false;
     }
   }
   if (!dep_selector_retire(state, journal, undo_key))
@@ -10582,6 +10644,26 @@ bool shellsplit_test_allocation_rank_contract(void *workspace, unsigned test) {
   dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
   j->next_selector = &((dep_route_workspace_t *)workspace)->next_selector;
   dep_route_state_t state = {0};
+  if (test < 2) {
+    /* A move may omit its source save because its destination was closed,
+     * even if its source was definitely open. */
+    j->scratch_observable = test != 0;
+    j->observable_fds[0] = 10;
+    j->observable_fd_count = 1;
+    dep_fd_op_t close = {.kind = DEP_FD_OP_CLOSE,
+                         .fd = 1,
+                         .pos = 8,
+                         .undo_observable = test != 0};
+    if (!dep_prepare_numeric_undo_one(&state, j, &close, &close, 1,
+                                      DEP_ALLOCATION_MOVE_UNDO, true))
+      return false;
+    uint32_t key = dep_undo_slot(j, &close, DEP_ALLOCATION_MOVE_UNDO, false);
+    dep_route_set_t saved =
+        dep_fd_raw_fact(&state, j, dep_fd_numeric(key), DEP_FD_ACCESS_SAVED);
+    return !saved.truncated && saved.count == 2 &&
+           dep_route_set_contains(
+               &saved, (dep_fd_route_t){DEP_ROUTE_ABSENT, UINT32_MAX});
+  }
   if (test == 2) {
     /* Each entry path has exactly one free low descriptor. Proving fd 3
      * live cannot introduce a path where all ten are live. */
@@ -10709,6 +10791,187 @@ bool shellsplit_test_allocation_rank_contract(void *workspace, unsigned test) {
     }
     return (test == 5 || fourteen) && !choices.places.tail &&
            !shell_fd_occupancy_feasible(&choices.tail_domain);
+  }
+  if (test == 7) {
+    /* Force a real symbolic save away from fd 11 before allocating the
+     * process end there. Its old conservative mark cannot become live. */
+    j->scratch_observable = true;
+    j->observable_fds[0] = 10;
+    j->observable_fds[1] = 11;
+    j->observable_fd_count = 2;
+    dep_route_state_t occupied = {0};
+    if (!dep_test_store_word(&occupied, j, 10, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_INHERITED, UINT32_MAX) ||
+        !dep_fd_join(&state, &occupied, j))
+      return false;
+    for (uint32_t fd = 3; fd < 64; ++fd)
+      if ((fd < 10 || fd >= 13) &&
+          !dep_test_store_word(&state, j, fd, DEP_FD_ACCESS_BINDING,
+                               DEP_ROUTE_INHERITED, UINT32_MAX))
+        return false;
+    dep_fd_op_t input = {.kind = DEP_FD_OP_DOCUMENT,
+                         .fd = 0,
+                         .pos = 4,
+                         .edge_index = 12,
+                         .access = DEP_FD_ACCESS_READ,
+                         .resets_descriptor = true,
+                         .undo_observable = true};
+    if (!dep_route_state_apply(&state, j, &input, 1, true, NULL))
+      return false;
+    uint32_t key = dep_undo_slot(j, &input, DEP_ALLOCATION_TARGET_UNDO, false);
+    if (!dep_test_has_route(&state, j, 11, DEP_FD_ACCESS_SCRATCH,
+                            DEP_ROUTE_ALIAS, key))
+      return false;
+    bool possible;
+    if (!dep_fd_assume_binding(&state, j, 10, &possible, false) || !possible ||
+        !dep_fd_assume_binding(&state, j, 11, &possible, true) || !possible ||
+        !dep_fd_assume_binding(&state, j, 12, &possible, false) || !possible)
+      return false;
+    dep_fd_op_t pipe = {.kind = DEP_FD_OP_PROCESS,
+                        .fd_name = "pipe",
+                        .pos = 16,
+                        .access = DEP_FD_ACCESS_READ,
+                        .edge_index = 21};
+    if (!dep_process_open(&state, j, &pipe))
+      return false;
+    return dep_test_fact_is(&state, j, 11, DEP_FD_ACCESS_READ,
+                            DEP_ROUTE_DYNAMIC, 21) &&
+           !dep_fd_raw_fact(&state, j, dep_fd_numeric(11),
+                            DEP_FD_ACCESS_SCRATCH)
+                .count;
+  }
+  if (test == 8) {
+    /* A target's closed path never creates a live save. Its closed byte
+     * routes must not be copied to the symbolic holder on the live path. */
+    j->scratch_observable = true;
+    j->observable_fds[0] = 11;
+    j->observable_fds[1] = 12;
+    j->observable_fd_count = 2;
+    dep_route_state_t live = {0};
+    if (!dep_test_store_word(&live, j, 10, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_INHERITED, UINT32_MAX) ||
+        !dep_test_store_word(&live, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                             11) ||
+        !dep_fd_join(&state, &live, j))
+      return false;
+    dep_route_state_t occupied = state;
+    if (!dep_test_store_word(&occupied, j, 11, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_INHERITED, UINT32_MAX) ||
+        !dep_fd_join(&state, &occupied, j) ||
+        !dep_test_store_word(&state, j, 12, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_CLOSED, UINT32_MAX))
+      return false;
+    shell_fd_partition_t partition = dep_fd_domain(&state, j);
+    if (!dep_fd_domain_store(&state, j, &partition))
+      return false;
+    dep_fd_op_t op = {
+        .kind = DEP_FD_OP_CLOSE, .fd = 10, .pos = 4, .undo_observable = true};
+    if (!dep_prepare_numeric_undo_one(&state, j, &op, &op, 1,
+                                      DEP_ALLOCATION_TARGET_UNDO, false))
+      return false;
+    uint32_t key = dep_undo_slot(j, &op, DEP_ALLOCATION_TARGET_UNDO, false);
+    dep_route_set_t saved =
+        dep_fd_raw_fact(&state, j, dep_fd_numeric(key), DEP_FD_ACCESS_SAVED);
+    dep_route_set_t routes =
+        dep_fd_raw_fact(&state, j, dep_fd_numeric(key), DEP_FD_ACCESS_WRITE);
+    return dep_route_set_contains(&saved,
+                                  (dep_fd_route_t){DEP_ROUTE_ALIAS, key}) &&
+           dep_route_set_contains(&routes,
+                                  (dep_fd_route_t){DEP_ROUTE_DOC, 11}) &&
+           !dep_route_set_contains(
+               &routes, (dep_fd_route_t){DEP_ROUTE_CLOSED, UINT32_MAX});
+  }
+  if (test == 9) {
+    /* Force a symbolic save to select fd 64 or 65. Retirement must remove
+     * both alias marks, not only the ones in the below-64 bitmask. */
+    j->scratch_observable = true;
+    j->observable_fds[0] = 64;
+    j->observable_fds[1] = 65;
+    j->observable_fd_count = 2;
+    for (uint32_t fd = 10; fd < 64; ++fd)
+      if (!dep_test_store_word(&state, j, fd, DEP_FD_ACCESS_BINDING,
+                               DEP_ROUTE_INHERITED, UINT32_MAX))
+        return false;
+    dep_route_state_t live = state;
+    if (!dep_test_store_word(&live, j, 64, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_INHERITED, UINT32_MAX) ||
+        !dep_fd_join(&state, &live, j) ||
+        !dep_test_store_word(&state, j, 65, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_CLOSED, UINT32_MAX))
+      return false;
+    dep_fd_op_t op = {.kind = DEP_FD_OP_DUP,
+                      .fd = 1,
+                      .target_fd = 0,
+                      .pos = 4,
+                      .undo_observable = true};
+    if (!dep_prepare_numeric_undo_one(&state, j, &op, &op, 1,
+                                      DEP_ALLOCATION_TARGET_UNDO, false))
+      return false;
+    uint32_t key = dep_undo_slot(j, &op, DEP_ALLOCATION_TARGET_UNDO, false);
+    if (!dep_test_has_route(&state, j, 64, DEP_FD_ACCESS_SCRATCH,
+                            DEP_ROUTE_ALIAS, key) ||
+        !dep_test_has_route(&state, j, 65, DEP_FD_ACCESS_SCRATCH,
+                            DEP_ROUTE_ALIAS, key) ||
+        dep_fd_unwind_key(&state, j, key, false, DEP_UNDO_DONE) !=
+            DEP_UNDO_DONE)
+      return false;
+    return !dep_test_has_route(&state, j, 64, DEP_FD_ACCESS_SCRATCH,
+                               DEP_ROUTE_ALIAS, key) &&
+           !dep_test_has_route(&state, j, 65, DEP_FD_ACCESS_SCRATCH,
+                               DEP_ROUTE_ALIAS, key);
+  }
+  if (test == 10) {
+    /* A weak close must not turn a bounded/incomplete prior byte-route
+     * set into a complete one simply because CLOSED was already present. */
+    j->named_closes = true;
+    j->observable_fds[0] = 10;
+    j->observable_fds[1] = 11;
+    j->observable_fd_count = 2;
+    dep_route_state_t live = {0};
+    if (!dep_test_store_word(&live, j, 10, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_INHERITED, UINT32_MAX) ||
+        !dep_fd_join(&state, &live, j) ||
+        !dep_test_store_word(&state, j, 11, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_CLOSED, UINT32_MAX))
+      return false;
+    dep_fd_op_t named = {.kind = DEP_FD_OP_DOCUMENT,
+                         .fd = SHELL_DEP_FD_NAMED,
+                         .fd_name = "f",
+                         .fd_name_len = 1,
+                         .pos = 4,
+                         .access = DEP_FD_ACCESS_WRITE,
+                         .edge_index = 11,
+                         .resets_descriptor = true,
+                         .undo_mode = DEP_UNDO_CHILD};
+    if (!dep_route_state_apply(&state, j, &named, 1, false, NULL))
+      return false;
+    dep_fd_ref_t name = {
+        .value = SHELL_DEP_FD_NAMED, .name = "f", .name_len = 1};
+    dep_route_set_t slots =
+        dep_fd_raw_fact(&state, j, name, DEP_FD_ACCESS_BINDING);
+    if (slots.count != 2)
+      return false;
+    dep_route_set_t incomplete = {.ready = true};
+    dep_route_set_set(&incomplete,
+                      (dep_fd_route_t){DEP_ROUTE_CLOSED, UINT32_MAX});
+    for (uint32_t i = 1; i < SHELL_DEP_TIME_MAX_EXTERNAL_FDS; ++i)
+      if (!dep_route_set_add(&incomplete, (dep_fd_route_t){DEP_ROUTE_DOC, i}))
+        return false;
+    if (dep_route_set_add(&incomplete, (dep_fd_route_t){DEP_ROUTE_DOC, 999}) ||
+        !incomplete.truncated ||
+        !dep_route_state_store_access(&state, j, dep_fd_numeric(10),
+                                      DEP_FD_ACCESS_WRITE, incomplete))
+      return false;
+    dep_fd_op_t close = {.kind = DEP_FD_OP_CLOSE,
+                         .fd = SHELL_DEP_FD_NAMED,
+                         .fd_name = "f",
+                         .fd_name_len = 1,
+                         .pos = 8,
+                         .undo_mode = DEP_UNDO_CHILD};
+    if (!dep_route_state_apply_one(&state, j, &close, 1, NULL, NULL, NULL))
+      return true; /* Rejecting an incomplete graph is sound. */
+    return dep_fd_raw_fact(&state, j, dep_fd_numeric(10), DEP_FD_ACCESS_WRITE)
+        .truncated;
   }
   return false;
 }
