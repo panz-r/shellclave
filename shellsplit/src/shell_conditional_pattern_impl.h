@@ -129,9 +129,11 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
   return true;
 }
 
-/* Admit a positive, nonempty list of ASCII letters, digits or underscores,
- * not ranges, negation, nested bracket constructs or locale classes. Quoted
- * members in that alphabet have the same meaning. The entire decoded RHS
+/* Admit a nonempty list of ASCII letters, digits or underscores, optionally
+ * complemented by one active leading '!' or '^'. Quoted negation markers
+ * are not operators (and punctuation members remain outside this subset).
+ * No ranges, nested bracket constructs or locale classes. Quoted members
+ * in the admitted alphabet have the same meaning. The entire decoded RHS
  * is ASCII and bounded by the existing scalar-pattern limit. Unmatched
  * active '[' alongside a supported set remains outside this subset; the
  * preexisting no-set path still accepts standalone literal open brackets.
@@ -153,7 +155,13 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
         if (c == '*' && p->count && p->atoms[p->count - 1].kind == '*')
           continue;
       } else if (c == '[') {
-        size_t first = ++i;
+        ++i;
+        if (i < p->length && !p->quoted[i] &&
+            (p->bytes[i] == '!' || p->bytes[i] == '^')) {
+          atom.negate = true;
+          ++i;
+        }
+        size_t first = i;
         while (i < p->length &&
                (shell_ascii_alnum(p->bytes[i]) || p->bytes[i] == '_'))
           ++i;
