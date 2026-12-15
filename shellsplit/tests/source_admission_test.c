@@ -23,6 +23,7 @@
 #include "../src/shell_conditional_internal.h"
 #include "../src/shell_depgraph_internal.h"
 #include "../src/shell_expand_internal.h"
+#include "../src/shell_fast_range_internal.h"
 #include "../src/shell_pipeline_internal.h"
 #include "../src/shell_processor_internal.h"
 #include "../src/shell_scalar_pattern_internal.h"
@@ -5796,6 +5797,42 @@ static void source_tokenizer_work_cutoffs(void) {
       if (found)
         CHECK(token.start == source && token.length == length);
     }
+  }
+  free(source);
+}
+
+/* Range trimming may run after other lexical work has already consumed most
+ * of the operation's allowance. Neither whitespace nor escape parity may
+ * require an unbounded walk, or publish a partially trimmed boundary. */
+static void source_fast_range_trim_cutoffs(void) {
+  const uint32_t length = 65536;
+  char *source = malloc(length);
+  CHECK(source);
+  for (unsigned kind = 0; kind < 4; ++kind) {
+    memset(source, kind >= 2 ? '\\' : ' ', length);
+    if (kind >= 2)
+      source[length - 1] = kind == 2 ? ' ' : '\n';
+    for (size_t budget = 0; budget <= 65; budget += budget == 0 ? 1 : 16) {
+      shell_source_work_begin(length);
+      shell_source_work_limit(budget);
+      shellsplit_test_source_scan_reset();
+      uint32_t boundary = kind == 0
+                              ? shell_fast_range_trim_start(source, 0, length)
+                              : shell_fast_range_trim_end(source, 0, length);
+      CHECK(shell_source_work_exhausted());
+      CHECK(boundary == (kind == 0 ? 0u : length));
+      CHECK(shellsplit_test_source_scan_work() <= budget + 1);
+      shell_source_work_end();
+    }
+    shell_source_work_begin(length);
+    uint32_t boundary = kind == 0
+                            ? shell_fast_range_trim_start(source, 0, length)
+                            : shell_fast_range_trim_end(source, 0, length);
+    CHECK(!shell_source_work_exhausted());
+    CHECK(boundary == (kind == 0 || kind == 2 ? length
+                       : kind == 3            ? length - 2
+                                              : 0u));
+    shell_source_work_end();
   }
   free(source);
 }
@@ -13397,6 +13434,7 @@ static int run_source(int argc, char **argv) {
 #endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   source_tokenizer_work_cutoffs();
+  source_fast_range_trim_cutoffs();
   source_bulk_lexical_probe_cutoffs();
   source_tokenizer_bulk_probe_cutoffs();
   source_late_lexical_probe_cutoffs();
