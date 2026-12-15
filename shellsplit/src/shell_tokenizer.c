@@ -3100,7 +3100,7 @@ static SHELL_NONNULL(1, 4) shell_error_t
     // Track regular parentheses () for subshell detection
     // But not inside arithmetic $(( )) or process substitution <( )
     // Only track when NOT inside arithmetic expansion
-    if (arith_depth == 0) {
+    if (arith_depth == 0 && !closes_arithmetic) {
       if (c == '(' && !function_paren) {
         /* Extglob alternatives and array values are words, not command
          * groups. Their interior may contain spaces, pipes, or parentheses,
