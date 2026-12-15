@@ -243,8 +243,9 @@ typedef struct {
  * and UTF-8 character modes. Zero/one-star work is linear; interior searches
  * may be quadratic and are charged to the source work allowance. Bounded
  * explicit ASCII bracket patterns use the shared scalar matcher, comparing
- * full matches in both character modes. Never executes expansion or
- * allocates a heap. */
+ * full matches in both character modes. Simple range sets use unconstrained
+ * character atoms as an upper bound and establish only impossible matches.
+ * Never executes expansion or allocates a heap. */
 bool shell_conditional_evaluate(const char *source,
                                 const shell_conditional_primary_t *condition,
                                 const shell_conditional_value_t values[2],

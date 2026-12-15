@@ -116,6 +116,7 @@ typedef struct {
   bool quoted[SHELL_SCALAR_PATTERN_BYTES];
   shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
   size_t length, count;
+  bool has_range; /* atoms describe a superset if any range is present */
 } conditional_set_pattern_t;
 
 static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
@@ -129,6 +130,14 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
   return true;
 }
 
+/* Only a single ascending range of unprotected ASCII digits, lowercase
+ * letters or uppercase letters is admitted within a range-bearing set.
+ * Collation is not modeled; the byte order here selects syntax, not truth. */
+static bool conditional_range_endpoints(unsigned char lo, unsigned char hi) {
+  return lo <= hi && ((lo >= '0' && hi <= '9') || (lo >= 'A' && hi <= 'Z') ||
+                      (lo >= 'a' && hi <= 'z'));
+}
+
 /* Admit a nonempty list of printable ASCII members, optionally complemented
  * by one active leading '!' or '^'. Only an unprotected marker as the first
  * decoded byte after '[' is consumed as negation. A protected leading marker
@@ -136,8 +145,12 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
  * are members even when unquoted; only the outer pattern uses them as
  * wildcards. A hyphen is literal when protected or at either edge of the member
  * list (after any negation marker). An active interior hyphen can introduce a
- * locale-dependent range and is outside this subset. A closing bracket is a
- * member when protected or first in the member list (after any negation);
+ * locale-dependent range. Admit only a sole unprotected ascending ASCII
+ * digit or same-case letter range, optionally negated. Project either form
+ * to one unconstrained character for a may-match proof; never interpret
+ * endpoints as literal set members. Mixed member/range lists remain outside
+ * the subset. A closing bracket is a member when protected or first in the
+ * member list (after any negation);
  * every later unprotected closing bracket terminates the set. An opening
  * bracket inside the member list is literal unless followed by an active
  * ':', '.' or '=' (with both bytes unprotected), which can start a nested
@@ -174,6 +187,18 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
             (p->bytes[i] == '!' || p->bytes[i] == '^')) {
           atom.negate = true;
           ++i;
+        }
+        /* A complete simple range has exactly three unprotected bytes
+         * followed by its active closing bracket. Quote provenance is
+         * checked on decoded bytes, including the endpoints. */
+        if (p->length - i >= 4 && !p->quoted[i] && !p->quoted[i + 1] &&
+            !p->quoted[i + 2] && !p->quoted[i + 3] && p->bytes[i + 1] == '-' &&
+            p->bytes[i + 3] == ']' &&
+            conditional_range_endpoints(p->bytes[i], p->bytes[i + 2])) {
+          p->atoms[p->count++] = (shell_scalar_pattern_atom_t){.kind = '?'};
+          p->has_range = has_set = true;
+          i += 3;
+          continue;
         }
         size_t first = i;
         while (i < p->length) {
@@ -674,7 +699,9 @@ static SHELL_NONNULL(1,
 /* Compare the complete subject, not a removable prefix. The shared scalar
  * matcher reports whether the longest matching prefix consumes all input.
  * It owns the bounded matching work in both character modes. As for '?',
- * malformed UTF-8 or differing answers do not establish a proof. */
+ * malformed UTF-8 or differing answers do not establish a proof. For a
+ * range-bearing pattern the projected atoms overapproximate matches: only
+ * rejection in both character modes establishes non-match. */
 static SHELL_NONNULL(1, 2, 3) bool evaluate_sets(
     const conditional_set_pattern_t *sets,
     const shell_conditional_value_t *subject, bool *matched) {
@@ -691,7 +718,15 @@ static SHELL_NONNULL(1, 2, 3) bool evaluate_sets(
   length = subject->length;
   if (!shell_scalar_pattern_match(sets->atoms, sets->count, true, true, true,
                                   &data, &length, &characters) ||
-      shell_source_resource_error() != SHELL_OK || bytes != characters)
+      shell_source_resource_error() != SHELL_OK)
+    return false;
+  if (sets->has_range) {
+    if (bytes || characters)
+      return false;
+    *matched = false;
+    return true;
+  }
+  if (bytes != characters)
     return false;
   *matched = bytes;
   return true;

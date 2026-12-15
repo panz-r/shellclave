@@ -12643,7 +12643,21 @@ static bool round7_conditional_bracket_pattern(void) {
   source = "[[ x == [xy] ";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
         SHELL_SOURCE_INCOMPLETE);
-  CHECK(round7_unmodeled_rhs("[[ x == a[x-y] ]]",
+  const char *const ranges[] = {"[[ x == a[x-y] ]]", "[[ x == a[!x-y] ]]",
+                                "[[ x == [A-Z][0-9] ]]",
+                                "echo $([[ x == [a-z] ]])"};
+  for (size_t i = 0; i < sizeof(ranges) / sizeof(*ranges); ++i) {
+    source = ranges[i];
+    CHECK(check_case_lexical_features(
+        source, SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS, SHELL_FEAT_EXTGLOB,
+        1, 0));
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+  }
+  source = "[[ x == [a-z] ";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
+  CHECK(round7_unmodeled_rhs("[[ x == [z-a] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
   source = "[[ x == a[!xy] ]]";
@@ -12659,7 +12673,7 @@ static bool round7_conditional_bracket_pattern(void) {
   source = "[[ x == [!xy] ";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
         SHELL_SOURCE_INCOMPLETE);
-  CHECK(round7_unmodeled_rhs("[[ x == a[!x-y] ]]",
+  CHECK(round7_unmodeled_rhs("[[ x == a[!y-x] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
   CHECK(round7_unmodeled_rhs("[[ x == a['!'x-y] ]]",
