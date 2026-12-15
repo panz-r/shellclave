@@ -2074,6 +2074,8 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * extend any successful removal into that output. The only possible
  * input is then the unchanged target, and only if no anchored nonempty
  * match removes part of it. Other targets need a different proof.
+ * For ASCII wildcard replacements, no unchanged run before the first
+ * match or between global matches may contain a complete match.
  * A positive-width zero-offset slice has an exact input preimage when
  * the output's byte count is shorter than its character width. A slice
  * excludes nonempty targets of incompatible character width using the
