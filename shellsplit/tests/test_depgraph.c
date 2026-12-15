@@ -23411,6 +23411,138 @@ TEST(sair_global_set_deletion_language_proofs) {
   pass_count++;
 }
 
+/* A complete deletion needs a full match or a concatenation of matches,
+ * even when a pattern has variable width or sensitive character atoms.
+ * Prove only disjointness of necessary languages, not greedy coverage. */
+TEST(sair_wildcard_deletion_language_partitions) {
+  shell_dep_limits_t limits[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS];
+  shell_dep_entry_partition_t *cases =
+      calloc(SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS, sizeof(*cases));
+  ASSERT(cases != NULL);
+  size_t workspace_bytes, source_bytes;
+  ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
+  ASSERT(shell_source_workspace_size(4096, &source_bytes));
+  workspace_bytes += 2 * source_bytes;
+  size_t alignment = shell_dep_workspace_alignment();
+  workspace_bytes = (workspace_bytes + alignment - 1) / alignment * alignment;
+  for (size_t j = 0; j < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++j) {
+    limits[j] = SHELL_DEP_LIMITS_DEFAULT;
+    limits[j].workspace = aligned_alloc(alignment, workspace_bytes);
+    limits[j].workspace_size = workspace_bytes;
+    ASSERT(limits[j].workspace != NULL);
+  }
+  static const struct {
+    const char *expression;
+    const char *empty_input; /* Additional nonempty preimage, if any. */
+  } examples[] = {
+      {"${x//a*/}${x//b*/}", NULL},
+      {"${x//a?/}${x//b?/}", NULL},
+      {"${x//[!a]/}${x//a/}", NULL},
+      {"${x//[!ab]/}${x//[ab]/}", NULL},
+      {"${x/a*/}${x/b*/}", NULL},
+      {"${x/a?/}${x/b?/}", NULL},
+      {"${x/%a*/}${x/%b*/}", NULL},
+      {"${x//a?b/}${x:2}", NULL},
+      {"${x//a*b/}${x:1}", NULL},
+      {"${x//?a/}${x//?b/}", NULL},
+      {"${x//*a/}${x//*b/}", NULL},
+      {"${x//[!a]/}${x//[!b]/}${x//[ab]/}", NULL},
+      {"${x//a*/}${x:1}", "a"},
+      {"${x/a*/}${x:1}", "a"},
+      /* Do not discard a common finite input of a repeated language:
+       * abaabb can be segmented into two a*b matches, even though
+       * the actual matcher may choose one longer match. */
+      {"${x//a*b/}${x#abaabb}", "abaabb"},
+  };
+  const char *samples[] = {NULL, "",    "a",   "b",    "ab",
+                           "ba", "bb",  "abc", "baaa", "abaabb",
+                           "aa", "aab", "a b", "*",    "q"};
+  for (size_t i = 0; i < sizeof(examples) / sizeof(*examples); ++i) {
+    for (unsigned case_word = 0; case_word < 2; ++case_word) {
+      char body[256], source[384];
+      if (case_word)
+        snprintf(body, sizeof(body),
+                 "case \"%s\" in '') cat p/yes;; "
+                 "*) cat p/no;; esac",
+                 examples[i].expression);
+      else
+        snprintf(body, sizeof(body),
+                 "if test -z \"%s\"; then cat p/yes; "
+                 "else cat p/no; fi",
+                 examples[i].expression);
+      snprintf(source, sizeof(source),
+               "if test -v x; then %s; "
+               "else cat p/no; fi",
+               body);
+      size_t count = 0;
+      ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+                 source, strlen(source), "/tmp", limits, NULL, 0, "x", 1, cases,
+                 &count) == SHELL_DEP_OK);
+      bool extra = examples[i].empty_input != NULL;
+      ASSERT(count == 3u + extra);
+      ASSERT(cases[0].facts[0].kind == SHELL_DEP_SCALAR_EXACT &&
+             !cases[0].facts[0].value);
+      ASSERT(cases[1].facts[0].kind == SHELL_DEP_SCALAR_EXACT &&
+             cases[1].facts[0].value && !cases[1].facts[0].value_len);
+      if (extra) {
+        ASSERT(cases[2].facts[0].kind == SHELL_DEP_SCALAR_EXACT);
+        ASSERT_STRN_EQ(cases[2].facts[0].value, cases[2].facts[0].value_len,
+                       examples[i].empty_input);
+        ASSERT(cases[3].facts[0].kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES);
+        ASSERT_STRN_EQ(cases[3].facts[0].value, cases[3].facts[0].value_len,
+                       examples[i].empty_input);
+      } else {
+        ASSERT(cases[2].facts[0].kind == SHELL_DEP_SCALAR_NONEMPTY);
+      }
+      for (size_t j = 0; j < count; ++j) {
+        bool yes = j > 0 && j + 1 < count;
+        ASSERT(shell_dep_graph_validate(&cases[j].graph).valid);
+        ASSERT((find_file_doc(&cases[j].graph, "p/yes") >= 0) == yes);
+        ASSERT((find_file_doc(&cases[j].graph, "p/no") >= 0) == !yes);
+      }
+      check_sair_partition_samples(source, cases, count, samples,
+                                   sizeof(samples) / sizeof(*samples));
+      /* No presence guard: the absent entry case cannot be dropped. */
+      ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+                 body, strlen(body), "/tmp", limits, NULL, 0, "x", 1, cases,
+                 &count) == SHELL_DEP_EUNMODELED);
+      ASSERT(!count);
+    }
+  }
+  const char *overlap[] = {
+      "if test -v x; then if test -z \"${x//a*/}${x//a/}\"; then cat p/yes; "
+      "else cat p/no; fi; else cat p/no; fi",
+      "if test -v x; then if test -z \"${x//a?/}${x:2}\"; then cat p/yes; "
+      "else cat p/no; fi; else cat p/no; fi",
+      "if test -v x; then if test -z \"${x//[!a]/}${x:1}\"; then cat p/yes; "
+      "else cat p/no; fi; else cat p/no; fi",
+  };
+  for (size_t i = 0; i < sizeof(overlap) / sizeof(*overlap); ++i) {
+    size_t count = 0;
+    ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+               overlap[i], strlen(overlap[i]), "/tmp", limits, NULL, 0, "x", 1,
+               cases, &count) == SHELL_DEP_EUNMODELED);
+    ASSERT(!count);
+    for (size_t j = 0; j < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++j)
+      ASSERT(!cases[j].graph.node_count &&
+             !cases[j].graph.sair_operation_count);
+  }
+  shell_dep_entry_scalar_t facts[] = {
+      {.name = "x", .name_len = 1, .kind = SHELL_DEP_SCALAR_NONEMPTY},
+      {.name = "y", .name_len = 1, .kind = SHELL_DEP_SCALAR_NONEMPTY}};
+  const char *different = "if test -n \"${x//a*/}${y//b*/}\"; then cat p/yes; "
+                          "else cat p/no; fi";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             different, strlen(different), "/tmp", &limits[0], facts, 2,
+             &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(!graph.node_count && !graph.sair_operation_count);
+  for (size_t j = 0; j < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++j)
+    free(limits[j].workspace);
+  free(cases);
+  pass_count++;
+}
+
 TEST(case_selector_scalar_only_work) {
   size_t workspace_bytes;
   ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
@@ -29585,6 +29717,7 @@ int main(int argc, char **argv) {
   RUN(sair_finite_set_replacement_partitions);
   RUN(sair_set_inverse_exclusion_replay);
   RUN(sair_global_set_deletion_language_proofs);
+  RUN(sair_wildcard_deletion_language_partitions);
   RUN(case_selector_scalar_only_work);
   RUN(case_selector_lexical_reuse);
   RUN(dynamic_iteration_snapshot_equality_work);

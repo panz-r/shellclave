@@ -25037,29 +25037,31 @@ static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
       !p->replacement.pattern_length)
     return false;
   if (p->replacement.wildcard) {
-    if (p->replacement.mode == SHELL_SCALAR_REPLACE_ALL &&
-        dep_for_value_is_ascii(p->replacement.pattern,
-                               p->replacement.pattern_length)) {
-      /* A global deletion can erase every byte only as a concatenation
-       * of complete matches. Use fixed-width ASCII literals and positive
-       * sets here; no nullable, character-sensitive or high-byte atoms. */
-      shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
-      size_t count = shell_scalar_pattern_atoms(
-          p->replacement.pattern, p->replacement.pattern_length, atoms);
-      bool fixed = count != 0;
-      for (size_t i = 0; i < count; ++i)
-        fixed &= !atoms[i].kind || (atoms[i].kind == '[' && !atoms[i].negate);
-      if (fixed && shell_source_work_charge(count)) {
-        out->pattern = (shell_dep_scalar_literal_t){
-            p->replacement.pattern, (uint32_t)p->replacement.pattern_length};
-        out->repeated = true;
+    bool repeated = p->replacement.mode == SHELL_SCALAR_REPLACE_ALL;
+    if (!repeated) {
+      shell_test_literal_inverse_t inverse = dep_partial_literal_inverse(p);
+      if (inverse.mode &&
+          shell_test_literal_preimages(&inverse, "", 0, &out->finite) &&
+          out->finite.count)
         return true;
-      }
+      out->finite = (shell_test_preimages_t){0};
     }
-    shell_test_literal_inverse_t inverse = dep_partial_literal_inverse(p);
-    return inverse.mode &&
-           shell_test_literal_preimages(&inverse, "", 0, &out->finite) &&
-           out->finite.count;
+    /* Erasing a nonempty value requires a full match for a single
+     * deletion, or a concatenation of nonempty matches for global
+     * deletion. This is only a necessary language: the actual greedy
+     * search and locale-dependent matching may erase fewer inputs.
+     * The byte-lifted machine handles ASCII literals, stars, sets and
+     * character-sensitive atoms; high literal runs remain restricted. */
+    if (p->replacement.pattern_length > SHELL_SCALAR_PATTERN_BYTES ||
+        !dep_for_value_is_ascii(p->replacement.pattern,
+                                p->replacement.pattern_length))
+      return false;
+    out->pattern = (shell_dep_scalar_literal_t){
+        p->replacement.pattern, (uint32_t)p->replacement.pattern_length};
+    out->repeated = repeated;
+    out->prefix = true;
+    out->longest = true; /* Full match is necessary, not shortest trim. */
+    return !shell_source_work_exhausted();
   }
   out->literal = (shell_dep_scalar_literal_t){
       p->replacement.pattern, (uint32_t)p->replacement.pattern_length};
@@ -25073,8 +25075,12 @@ static bool dep_partial_empty_input(const dep_loop_parameter_t *p,
 static SHELL_NONNULL(1) uint64_t
     dep_empty_language_step(const dep_case_machine_t *m, uint64_t states,
                             unsigned ch, bool repeated) {
-  if (repeated && (states & m->accept))
-    states |= m->start;
+  if (repeated && (states & m->accept)) {
+    /* A fresh match can begin with a nullable star. Restart with its
+     * epsilon closure, not just the raw start bit. */
+    states |=
+        (m->start & m->stars) ? dep_case_machine_close(m, m->start) : m->start;
+  }
   uint64_t next = (states & m->stars) | ((states & m->matches[ch - 1]) << 1);
   if (ch == DEP_CASE_MACHINE_ALPHABET)
     next |= states & m->other_loops;
@@ -25235,19 +25241,44 @@ static bool dep_empty_input_contains(const dep_empty_input_t *input,
     size_t count = shell_scalar_pattern_atoms(input->pattern.value,
                                               input->pattern.value_len, atoms);
     if (input->repeated) {
-      /* Only the fixed-width ASCII global-deletion grammar sets both
-       * pattern and repeated. Test complete blocks, not one trim. */
-      if (value.value_len % count)
-        return false;
+      /* Retain the cheap fixed-width ASCII path. Other patterns need
+       * a machine for a concatenation of matches of variable widths. */
+      bool fixed = count != 0;
+      for (size_t j = 0; j < count; ++j)
+        fixed &= !atoms[j].kind || (atoms[j].kind == '[' && !atoms[j].negate);
+      if (!shell_source_work_charge(count))
+        return true;
+      if (fixed) {
+        if (value.value_len % count)
+          return false;
+        for (size_t j = 0; j < value.value_len; ++j) {
+          const shell_scalar_pattern_atom_t *a = &atoms[j % count];
+          if (!shell_source_work_charge(a->set_length + 1u))
+            return true;
+          if (!shell_scalar_pattern_atom_matches(a,
+                                                 (unsigned char)value.value[j]))
+            return false;
+        }
+        return true;
+      }
+      /* On ASCII subjects the byte-language machine recognizes the
+       * concatenation of complete matches, including variable widths.
+       * Do not interpret failure to construct it as disjointness. */
+      dep_case_machine_t m = {0};
+      if (!dep_case_machine_add(&m, atoms, count, true))
+        return true;
+      uint64_t states = dep_case_machine_close(&m, m.start);
       for (size_t j = 0; j < value.value_len; ++j) {
-        const shell_scalar_pattern_atom_t *a = &atoms[j % count];
-        if (!shell_source_work_charge(a->set_length + 1u))
+        unsigned ch = (unsigned char)value.value[j];
+        if (!ch)
+          return true; /* Ordinary scalar facts cannot contain NUL. */
+        states = dep_empty_language_step(&m, states, ch, true);
+        if (shell_source_work_exhausted())
           return true;
-        if (!shell_scalar_pattern_atom_matches(a,
-                                               (unsigned char)value.value[j]))
+        if (!states)
           return false;
       }
-      return true;
+      return (states & m.accept) != 0;
     }
     const char *bytes = value.value;
     size_t length = value.value_len;
