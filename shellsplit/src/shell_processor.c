@@ -546,6 +546,13 @@ shell_process_status_t
 shell_process_validate_supported_source(const char *command_line,
                                         size_t command_length,
                                         shell_parse_result_t *parsed) {
+  /* The strict result stores 32-bit source positions. Reject an impossible
+   * extent before byte admission can spend work scanning it. */
+  if (!command_length || command_length > UINT32_MAX) {
+    if (parsed)
+      memset(parsed, 0, sizeof(*parsed));
+    return SHELL_PROCESS_EINPUT;
+  }
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
 
   SHELL_SOURCE_OPERATION_BEGIN(inline_storage, command_line, command_length);

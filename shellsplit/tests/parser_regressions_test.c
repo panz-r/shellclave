@@ -1186,9 +1186,16 @@ static bool structured_source_length_preflight(void) {
 #ifdef MAP_NORESERVE
   flags |= MAP_NORESERVE;
 #endif
-  char *source = mmap(NULL, length, PROT_READ, flags, -1, 0);
+  char *source = mmap(NULL, length, PROT_READ | PROT_WRITE, flags, -1, 0);
   if (source == MAP_FAILED) {
     /* The address-space grant is optional on constrained test runners. */
+    return true;
+  }
+  /* Keep the first bytes admissible: an immediate NUL would let the byte
+   * validator reject the input for the wrong reason before its work stop. */
+  memset(source, 'x', 64);
+  if (mprotect(source, length, PROT_READ) != 0) {
+    munmap(source, length);
     return true;
   }
   shell_processed_commands_t processed = {0};
@@ -1199,7 +1206,7 @@ static bool structured_source_length_preflight(void) {
   size_t count = 0;
   bool features = false;
   bool ok = true;
-  for (unsigned api = 0; api < 6; ++api) {
+  for (unsigned api = 0; api < 7; ++api) {
     shell_source_work_begin(length);
     shell_source_work_limit(16);
     if (api == 0)
@@ -1219,9 +1226,14 @@ static bool structured_source_length_preflight(void) {
     else if (api == 4)
       ok &= shell_abstract_command_parse(source, length, &abstracted) ==
             SHELL_ABSTRACT_EINPUT;
-    else
+    else if (api == 5)
       ok &= shell_dep_graph_parse(source, length, NULL, NULL, &graph) ==
             SHELL_DEP_EINPUT;
+    else {
+      shell_parse_result_t strict = {0};
+      ok &= shell_process_validate_supported_source(source, length, &strict) ==
+            SHELL_PROCESS_EINPUT;
+    }
     ok &= !shell_source_work_exhausted();
     shell_source_work_end();
     ok &= !processed.commands && !processed.command_count && !stages.commands &&

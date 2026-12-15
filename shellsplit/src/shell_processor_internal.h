@@ -133,8 +133,10 @@ void shell_anomaly_stages_free(shell_anomaly_stages_t *stages);
 
 /* Validate that complete source is representable by Shellsplit's semantic
  * command model. `parsed` is optional; when supplied it receives the strict
- * fast-parser result used for validation. Valid source with no command range
- * (whitespace, comments, escaped line endings) returns SHELL_PROCESS_BLANK, so
+ * fast-parser result used for validation. Empty or unrepresentable source
+ * lengths return EINPUT before source traversal. Valid source with no command
+ * range (whitespace, comments, escaped line endings) returns
+ * SHELL_PROCESS_BLANK, so
  * SHELL_PROCESS_OK guarantees at least one range. The flat API uses this model
  * for complete compound groups, then retains its intentionally tolerant
  * lexical fallback for incomplete parenthesized input. */
