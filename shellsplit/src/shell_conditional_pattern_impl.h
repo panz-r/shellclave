@@ -130,12 +130,12 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
   return true;
 }
 
-/* Admit ascending ranges of decoded ASCII digits, lowercase letters
- * or uppercase letters, including protected endpoints.
- * Collation is not modeled; the byte order here selects syntax, not truth. */
+/* Admit ASCII-byte-ascending ranges of decoded alphanumeric endpoints,
+ * including protected endpoints and ranges crossing digit/letter or case
+ * boundaries. The byte order selects syntax, not truth: executor collation
+ * can change membership, including characters between the endpoints. */
 static bool conditional_range_endpoints(unsigned char lo, unsigned char hi) {
-  return lo <= hi && ((lo >= '0' && hi <= '9') || (lo >= 'A' && hi <= 'Z') ||
-                      (lo >= 'a' && hi <= 'z'));
+  return lo <= hi && shell_ascii_alnum(lo) && shell_ascii_alnum(hi);
 }
 
 /* start is an active inner "[:" opener. Accept only complete, unprotected
@@ -169,7 +169,7 @@ static SHELL_NONNULL(1) size_t
  * wildcards. A hyphen is literal when protected or at either edge of the member
  * list (after any negation marker). An active interior hyphen can introduce a
  * locale-dependent range. Admit nonoverlapping three-byte ranges with
- * ascending ASCII digit or same-case letter endpoints (protected or not),
+ * ASCII-byte-ascending alphanumeric endpoints (protected or not),
  * interspersed with ordinary members. The hyphen itself must be unprotected.
  * A range consumes both endpoints; a chained interior hyphen without a new
  * left endpoint is unsupported. Project the entire
@@ -250,8 +250,8 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
           /* Consume one complete range, not a series of overlapping
            * endpoints. A terminal active hyphen belongs to the literal
            * member path. The endpoint predicate also excludes nested
-           * bracket syntax and non-ASCII endpoints. Quoting an alphanumeric
-           * endpoint does not protect the intervening range operator. */
+           * bracket syntax and non-alphanumeric endpoints. Quoting an
+           * alphanumeric endpoint does not protect the range operator. */
           if (p->length - i >= 3 && p->bytes[i + 1] == '-' &&
               !p->quoted[i + 1] &&
               !(p->bytes[i + 2] == ']' && !p->quoted[i + 2])) {

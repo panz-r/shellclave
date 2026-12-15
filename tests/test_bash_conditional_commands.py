@@ -1285,6 +1285,16 @@ class ConditionalCommands(unittest.TestCase):
         selected = next((name for name in utf8
                          if not name.lower().startswith('c.')), utf8[0])
         cases = (
+            ('a', '[A-z]', 0), ('_', '[A-z]', 0), ('5', '[0-Z]', 0),
+            ('Z', '[0-z]', 0), ('a', "['A'-'z']", 0),
+            ('5', r"[$'\x30'-$'\x5a']", 0), ('x', '[a-z0-A]', 0),
+            ('x', '[[:alpha:]0-Z_]', 0), ('aa', '[A-z]', 1),
+            ("''", '[!A-z]', 1), ('aa', '[^0-z]', 1),
+            ('é', '[A-z]?', 0), ('é', '[A-z]??', 1),
+            ('a5', '[A-z][0-Z]', 0), ('aa.txt', '[A-z].txt', 1),
+            ('a' * 400 + 'z', '*[0-z]z', 0),
+            ('a' * 400 + 'x', '*[0-z]z', 1),
+            ('a', 'a' * 60 + "['0'-'z']", 1),
             ('b', "['a'-z]", 0), ('b', "[a-'z']", 0),
             ('b', "['a'-'z']", 0), ('b', '["a"-"z"]', 0),
             ('b', r'[\a-\z]', 0), ('5', r"[$'\x30'-$'\x39']", 0),
@@ -1345,8 +1355,9 @@ class ConditionalCommands(unittest.TestCase):
                                 if truth:
                                     self.assertEqual(result.returncode == 0,
                                                      truth == 2)
-        for right in ('[z-a]', '[A-z]', "['z'-a]", "[a-'Z']", '[a-zZ-A]',
-                      '[a-z0-A]', '[a-b-c]', '[a-z0-9-3]',
+        for right in ('[z-a]', '[Z-0]', "['z'-a]", "[a-'Z']", '[a-zZ-A]',
+                      '[A-_]', '[_-z]', '[0-A-z]', '[A-z[:unknown:]]',
+                      'a' * 61 + "['0'-'z']", '[a-b-c]', '[a-z0-9-3]',
                       "['a'-'b'-'c']", "[a-z'Z'-'A']", r"[$'\t'-'z']",
                       'a' * 61 + r"[$'\x61'-$'\x7a']", "['a'-\"$end\"]", '[a-z[:unknown:]]', '[a-z[.a.]]', '[a-z[=a=]]',
                       '[[:unknown:]]', '"$prefix"[a-z]', 'a' * 61 + '[a-z]',
@@ -1358,6 +1369,12 @@ class ConditionalCommands(unittest.TestCase):
         # Verify the newly admitted syntax is actually a set with ranges,
         # not a literal string or a sequence of multiple character atoms.
         for left, right, matches in (
+                ('_', '[A-z]', True), ('0', '[A-z]', False),
+                ('5', '[0-Z]', True), ('a', '[0-Z]', False),
+                ('a', '[0-z]', True), ("'!'", '[0-z]', False),
+                ('_', '[!A-z]', False), ('0', '[!A-z]', True),
+                ('_', "['A'-'z']", True), ('5', r"[$'\x30'-$'\x5a']", True),
+                ('_', '[a-z0-A]', False), ('5', '[a-z0-A]', True),
                 ('b', "['a'-'z']", True), ("'-'", "['a'-'z']", False),
                 ('b', r'[\a-\z]', True), ('5', r"[$'\x30'-$'\x39']", True),
                 ('a', r"[$'\x30'-$'\x39']", False),
