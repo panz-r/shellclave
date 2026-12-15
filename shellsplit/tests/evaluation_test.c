@@ -3760,6 +3760,21 @@ static void conditional_check_bracket_patterns(void) {
       {"[[ a == [ab] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
       {"[[ c == [ab] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
       {"[[ c == [ab] ]] || cat <reached", SHELL_CONDITIONAL_FALSE, true},
+      {"[[ $'\\t' == [$'\\t'] ]] && cat <reached", SHELL_CONDITIONAL_TRUE,
+       true},
+      {"[[ a == [$'\\n'] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
+      {"[[ $'\\n' == [$'\\n'] ]] || cat <reached", SHELL_CONDITIONAL_TRUE,
+       false},
+      {"[[ $'é\\t' == ?[$'\\t'] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ $'é\\t' == ?[$'\\t'] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ $'\\r' == [!$'\\r'] && -n $(cat <reached) ]]",
+       SHELL_CONDITIONAL_FALSE, false},
+      {"[[ $'\\n' == [$'\\n'] || -n $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE,
+       false},
+      {"[[ é == [!$'\\n'] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN,
+       true},
       {"[[ '/' == [/] ]] && cat <reached", SHELL_CONDITIONAL_TRUE, true},
       {"[[ x == [/@%] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
       {"[[ ' ' == [' '] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
@@ -4117,6 +4132,13 @@ static void conditional_check_bracket_patterns(void) {
       {"2:é,", "[!:=.]", SHELL_CONDITIONAL_UNKNOWN},
       {"2:a],", "[a['.']]", SHELL_CONDITIONAL_TRUE},
       {NULL, "[.:=]", SHELL_CONDITIONAL_UNKNOWN},
+      {"1:\t,", "[$'\\t']", SHELL_CONDITIONAL_TRUE},
+      {"1:\r,", "[!$'\\r']", SHELL_CONDITIONAL_FALSE},
+      {"1:\001,", "[$'\\x01']", SHELL_CONDITIONAL_TRUE},
+      {"1:\177,", "[$'\\x7f']", SHELL_CONDITIONAL_TRUE},
+      {"1:a,", "[$'\\n']", SHELL_CONDITIONAL_FALSE},
+      {"3:é\t,", "?[$'\\t']", SHELL_CONDITIONAL_UNKNOWN},
+      {NULL, "[$'\\n']", SHELL_CONDITIONAL_UNKNOWN},
       {"1:/,", "[/@%]", SHELL_CONDITIONAL_TRUE},
       {"1: ,", "[' ']", SHELL_CONDITIONAL_TRUE},
       {"1: ,", "[!' ']", SHELL_CONDITIONAL_FALSE},
@@ -4210,6 +4232,18 @@ static void conditional_check_bracket_patterns(void) {
 
   conditional_current = "[[ \"$(cat <input)\" == [!' '] ]] && cat <unreachable";
   resolver = (conditional_comparison_resolver_t){.values = {"1: ,"}};
+  CHECK(shell_dep_graph_parse_resolved(
+            conditional_current, strlen(conditional_current), "/workspace",
+            &limits, graph, resolve_comparison, &resolver,
+            NULL) == SHELL_DEP_OK);
+  CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_FALSE);
+  CHECK(reads_file("input") && !reads_file("unreachable"));
+
+  conditional_current =
+      "[[ \"$(cat <input)\" == [!$'\\t'] ]] && cat <unreachable";
+  resolver = (conditional_comparison_resolver_t){.values = {"1:\t,"}};
   CHECK(shell_dep_graph_parse_resolved(
             conditional_current, strlen(conditional_current), "/workspace",
             &limits, graph, resolve_comparison, &resolver,
@@ -4631,6 +4665,39 @@ static void conditional_check_bracket_patterns(void) {
         SHELL_CONDITIONAL_TRUE);
   CHECK(reads_file("candidate"));
 
+  strcpy(source, "[[ $'\\t' == [");
+  offset = strlen(source);
+  memset(source + offset, 'a', 62);
+  offset += 62;
+  strcpy(source + offset, "$'\\t'] ]]");
+  conditional_parse(source);
+  shell_dep_cmd_t *control = &graph->nodes[conditional_condition_node()].cmd;
+  CHECK(control->conditional_truth == SHELL_CONDITIONAL_TRUE);
+  control->conditional_truth = SHELL_CONDITIONAL_FALSE;
+  CHECK(!shell_dep_graph_validate(graph).valid);
+  control->conditional_truth = SHELL_CONDITIONAL_TRUE;
+  CHECK(shell_dep_graph_validate(graph).valid);
+  strcpy(source + offset, "a$'\\t'] ]]");
+  CHECK(shell_parse_draft(source, strlen(source), NULL, conditional_draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
+  CHECK(shell_dep_graph_parse(source, strlen(source), "/workspace", &limits,
+                              graph) == SHELL_DEP_EPARSE);
+  CHECK(!graph->node_count && !graph->edge_count);
+
+  /* Exercise the shared long-subject path with a control at the boundary. */
+  strcpy(source, "[[ '");
+  memset(source + 4, 'a', 400);
+  strcpy(source + 404, "' == *[$'\\t'] ]] && cat <candidate");
+  conditional_parse(source);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_FALSE);
+  CHECK(!reads_file("candidate"));
+  source[403] = '\t';
+  conditional_parse(source);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_TRUE);
+  CHECK(reads_file("candidate"));
+
   /* Interrupt the proof itself, rather than only the outer source scan.
    * Both successful and unsuccessful matches must leave the caller's
    * output untouched when the matching budget runs out. */
@@ -4649,6 +4716,7 @@ static void conditional_check_bracket_patterns(void) {
       "[[ \"$value\" == *[!c[]?*[^ab[] ]]",
       "[[ \"$value\" == *[a.:=]?*[c:=] ]]",
       "[[ \"$value\" == *[!:=.]?*[^ab=] ]]",
+      "[[ \"$value\" == *[a$'\\t']?*[c$'\\n'] ]]",
       "[[ \"$value\" == *[a/]?*[c' '] ]]",
       "[[ \"$value\" == *[!/' ']?*[^ab/] ]]",
   };

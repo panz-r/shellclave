@@ -1203,7 +1203,7 @@ class ConditionalCommands(unittest.TestCase):
                 for negate in ('', '! '):
                     check(left, right, byte, character, operator, negate)
 
-        for right in (r"[$'\t']", r"[$'\n']", r"[$'\x7f']", r'[a-\/]',
+        for right in (r'[a-\/]',
                       '[/-@]', '[a[:unknown:]]', '[a[.a.]]', '[a[=a=]]',
                       '[a[=]]', '[@(x|y)]', '["$value"/]', '[$(printf a)/]',
                       '[' + 'a' * 63 + "' ']"):
@@ -1214,6 +1214,65 @@ class ConditionalCommands(unittest.TestCase):
         for source in ("[[ ' ' == [ ] ]]", "[[ '|' == [|] ]]"):
             self.assertTrue(self.bash_result(source, syntax=True).stderr)
             self.assertEqual(self.probe_result(source, '--status'), 2)
+
+    def test_control_ascii_set_members(self):
+        available = subprocess.run(['locale', '-a'], capture_output=True,
+                                   text=True, check=True, timeout=10).stdout.splitlines()
+        utf8 = next((name for name in available
+                     if 'utf8' in name.lower().replace('-', '')), None)
+        self.assertIsNotNone(utf8, 'install a UTF-8 locale for Bash conformance')
+
+        def check(left, right, byte, character, operator='==', negate=''):
+            source = f'[[ {negate}{left} {operator} {right} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.probe_result(source, '--status'), 0)
+                truths = [(match != (operator == '!=')) != bool(negate)
+                          for match in (byte, character)]
+                expected = (2 if truths[0] else 1) if byte == character else 0
+                self.assertEqual(self.probe_result(source), expected)
+                for locale, truth in zip(('C', utf8), truths):
+                    result = self.bash_result(source, locale=locale)
+                    self.assertEqual(result.returncode, 0 if truth else 1)
+                    self.assertFalse(result.stderr)
+
+        # All non-NUL ASCII controls, including Bash's internal sentinel
+        # byte values 0x01 and 0x7f. Quote provenance must survive decoding.
+        for byte in (*range(1, 0x20), 0x7f):
+            member = f"$'\\x{byte:02x}'"
+            for negation, match in (('', True), ('!', False)):
+                pattern = '[' + negation + member + ']'
+                check(member, pattern, match, match)
+                check('a', pattern, not match, not match)
+            check(member + member, '[' + member + ']', False, False)
+
+        cases = (
+            (r"$'\t'", r"[$'\t\n\r']", True, True),
+            (r"$'\n'", "['\n']", True, True),
+            (r"$'\t'", "['\t']", True, True),
+            (r"$'\r'", r"[$'\r'-]", True, True),
+            (r"$'\n'", r"[!$'\t\n\r']", False, False),
+            ("''", r"[!$'\t']", False, False),
+            ('é', r"[!$'\t']", False, True),
+            (r"$'é\t'", r"?[$'\t']", False, True),
+            (r"$'é\t'", r"*[$'\t']", True, True),
+            (r"$'\t\n'", r"[$'\t\n'][$'\t\n']", True, True),
+            ('a' * 400 + r"$'\t'", r"*[$'\t']", True, True),
+            ('a' * 400, r"*[$'\t']", False, False),
+            ('a' * 400 + r"$'\n'", r"*[a$'\t']?*[$'\n']", True, True),
+            ('a' * 400, r"*[a$'\t']?*[$'\n']", False, False),
+            (r"$'\t'", '[' + 'a' * 62 + r"$'\t']", True, True),
+        )
+        for left, right, byte, character in cases:
+            for operator in ('=', '==', '!='):
+                for negate in ('', '! '):
+                    check(left, right, byte, character, operator, negate)
+
+        for right in (r"[$'\xff']", r"[$'\t'-z]", r"[a-$'\n']",
+                      '[' + 'a' * 63 + r"$'\t']", r'''[$'\t'"$value"]'''):
+            source = f'[[ a == {right} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(source, '--status'), 4)
 
     def test_simple_ascii_ranges(self):
         available = subprocess.run(['locale', '-a'], capture_output=True,
