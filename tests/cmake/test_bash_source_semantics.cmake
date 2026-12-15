@@ -122,6 +122,13 @@ E\
 OF
 printf X)
 test "$actual" = $'alpha\nX'
+actual=$(cat <<'EOF'
+alpha
+E\
+OF
+EOF
+printf X)
+test "$actual" = $'alpha\nE\\\nOF\nX'
 actual=$(cat <<E'O'\F
 alpha
 EOF
