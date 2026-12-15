@@ -3797,6 +3797,96 @@ static void source_builtin_projection_cutoffs(void) {
   }
 }
 
+/* Ordinary, escaped and ANSI-C bytes have the same visitor-rejection
+ * contract. The long-span probes may stop, unlike exact-boundary scans. */
+static bool source_builtin_reject_byte(unsigned char byte, void *context) {
+  (void)byte;
+  ++*(unsigned *)context;
+  return false;
+}
+
+static void source_builtin_visitor_rejection(void) {
+  static const char *const words[] = {"abc", "\\abc", "'abc'", "$'abc'"};
+  for (size_t i = 0; i < sizeof words / sizeof *words; ++i) {
+    unsigned calls = 0;
+    size_t length = strlen(words[i]);
+    shell_source_operation_begin(words[i], length);
+    CHECK(!shell_builtin_visit_single_word(
+        words[i], length, source_builtin_reject_byte,
+        source_builtin_projection_dynamic, &calls));
+    CHECK(calls == 1 && shell_source_resource_error() == SHELL_OK);
+    shell_source_operation_end();
+  }
+}
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+static void source_builtin_long_projection_cutoffs(void) {
+  static const struct {
+    const char *prefix, *suffix;
+  } spans[] = {{"<(", ")x"}, {"<(", ")x"}, {"${", "x}"}, {"", "<()"},
+               {"$'", "x'"}, {"$", "'x'"}, {"$", "'x'"}, {"", "x"},
+               {"${x", "}"}, {"$", "'x'"}};
+  for (unsigned mode = 0; mode < sizeof spans / sizeof *spans; ++mode) {
+    char word[4096];
+    size_t length = strlen(spans[mode].prefix);
+    memcpy(word, spans[mode].prefix, length);
+    for (unsigned i = 0; i < 2000; ++i) {
+      word[length++] = mode < 2 ? ' ' : '\\';
+      word[length++] = mode < 2 ? ' ' : '\n';
+    }
+    memcpy(word + length, spans[mode].suffix, strlen(spans[mode].suffix));
+    length += strlen(spans[mode].suffix);
+    for (unsigned limited = 0; limited < 2; ++limited) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, word, length);
+      if (limited)
+        shell_source_work_limit(4);
+      shellsplit_test_source_scan_reset();
+      size_t after = SIZE_MAX;
+      bool result = false;
+      switch (mode) {
+      case 0:
+      case 9:
+        result = shell_builtin_visit_word_impl(
+            word, length, source_builtin_projection_byte,
+            source_builtin_projection_dynamic, NULL, true,
+            source_builtin_projection_process);
+        break;
+      case 1:
+      case 7:
+        result = shell_builtin_word_guarantees_argument(word, length);
+        break;
+      case 2:
+      case 8:
+        result = shell_builtin_parameter_is_scalar(word, length);
+        break;
+      case 3:
+        result = shell_source_word_is_elided(word, length);
+        break;
+      case 4:
+      case 5:
+        result =
+            shell_source_skip_complete_ansi_c_quote(word, length, 0, &after);
+        CHECK(after == (limited ? SIZE_MAX : length));
+        break;
+      case 6:
+        after = 0;
+        result = shell_source_decode_ansi_c_word(
+            word, length, &after, source_builtin_projection_byte, NULL);
+        CHECK(after == (limited ? 0 : length));
+        break;
+      }
+      CHECK(result == !limited);
+      CHECK(shell_source_resource_error() ==
+            (limited ? SHELL_ETRUNC : SHELL_OK));
+      if (limited)
+        CHECK(shellsplit_test_source_scan_work() <= 6);
+      shell_source_operation_end();
+    }
+  }
+}
+#endif
+
 /* Quote facts and literal extglob endpoints borrow no scratch. A nested
  * heredoc still needs temporary records during either inspection. */
 static void source_heredoc_lookup_scratch_lifetimes(void) {
@@ -13256,6 +13346,10 @@ static int run_source(int argc, char **argv) {
   source_heredoc_recognition_cutoffs();
   source_builtin_cardinality_cutoffs();
   source_builtin_projection_cutoffs();
+  source_builtin_visitor_rejection();
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  source_builtin_long_projection_cutoffs();
+#endif
   source_heredoc_lookup_scratch_lifetimes();
   source_literal_heredoc_prepare_rollback();
   source_flat_heredoc_prepare_rollback();

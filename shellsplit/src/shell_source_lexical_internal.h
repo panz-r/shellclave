@@ -418,6 +418,23 @@ static inline bool shell_source_logical_next_is(const char *input,
   return logical < length && input[logical] == expected;
 }
 
+/* A caller that can abandon its result uses bounded logical lookahead. On
+ * resource failure next is not published; exact-boundary users keep using
+ * shell_source_logical_next_is(). */
+static inline SHELL_NONNULL(1) bool shell_source_logical_next_is_cancellable(
+    const char *input, size_t length, size_t position, char expected,
+    size_t *next) {
+  if (position >= length || shell_source_resource_error() != SHELL_OK)
+    return false;
+  size_t logical = shell_source_skip_escaped_line_endings_cancellable(
+      input, length, position + 1);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  if (next)
+    *next = logical;
+  return logical < length && input[logical] == expected;
+}
+
 /* `$$` is the process-ID special parameter and owns both bytes. A scanner that
  * steps over a lone `$` must consume the pair together: stepping over only the
  * first byte lets the second open `${`, `$(` or `$((`, which Bash never starts
