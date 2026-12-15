@@ -1130,13 +1130,13 @@ class ConditionalCommands(unittest.TestCase):
                         '"$prefix"[a!]', '[' + 'a' * 63 + '!]', '[!?-*]', '[*z-a?]', '[*?][', '[!ab][', '"$prefix"[!ab]',
                         '[]-a]', r'[a-\]]', "[a-']']", '[][:unknown:]]',
                         '[a-[]', '[[-a]', r'[a-\[]', '[a[:unknown:]]',
-                        '[a[:]]', '[a[.a.]]', '[a[=ab=]]', "[a['':unknown:]]",
-                        '[a[\\\n.a.]]', '[a[=]]', '[:-.]', '[!-z-a=]',
+                        '[a[:]]', '[a[.ab.]]', '[a[=ab=]]', "[a['':unknown:]]",
+                        '[a[\\\n.ab.]]', '[a[=]]', '[:-.]', '[!-z-a=]',
                         '"$value"[.:=]', '[' + 'a' * 63 + ':]',
                         '"$value"[[]', '[[][',
                         '[[' + 'a' * 63 + ']',
                         '"$value"[]]', '[]][', '[]' + 'a' * 63 + ']',
-                        '[[:unknown:]]', '[[.a.]]', '[[=ab=]]', '[*[:unknown:]]', '[éa]',
+                        '[[:unknown:]]', '[[.ab.]]', '[[=ab=]]', '[*[:unknown:]]', '[éa]',
                         'é[ab]', '[ab][', '"$prefix"[ab]', '@(a|b)[ab]',
                         '"$prefix"[*?]', '[' + '?' * 63 + '*]',
                         '[' + 'a' * 64 + ']', '[!' + 'a' * 63 + ']'):
@@ -1204,7 +1204,7 @@ class ConditionalCommands(unittest.TestCase):
                     check(left, right, byte, character, operator, negate)
 
         for right in (r'[a-\/]',
-                      '[@-/]', '[a[:unknown:]]', '[a[.a.]]', '[a[=ab=]]',
+                      '[@-/]', '[a[:unknown:]]', '[a[.ab.]]', '[a[=ab=]]',
                       '[a[=]]', '[@(x|y)]', '["$value"/]', '[$(printf a)/]',
                       '[' + 'a' * 63 + "' ']"):
             source = f'[[ a == {right} ]]'
@@ -1400,7 +1400,7 @@ class ConditionalCommands(unittest.TestCase):
                       'a' * 61 + "['0'-'z']", '[a-b-c]', '[a-z0-9-3]',
                       "['a'-'b'-'c']", "[a-z'Z'-'A']", r"[$'\r'-$'\t']",
                       r"[$'\t'-$'\r'-z]",
-                      'a' * 61 + r"[$'\x61'-$'\x7a']", "['a'-\"$end\"]", '[a-z[:unknown:]]', '[a-z[.a.]]', '[a-z[=ab=]]',
+                      'a' * 61 + r"[$'\x61'-$'\x7a']", "['a'-\"$end\"]", '[a-z[:unknown:]]', '[a-z[.ab.]]', '[a-z[=ab=]]',
                       '[[:unknown:]]', '"$prefix"[a-z]', 'a' * 61 + '[a-z]',
                       'a' * 54 + '[a-zA-Z0-9_]'):
             source = f'[[ a == {right} ]]'
@@ -1563,7 +1563,7 @@ class ConditionalCommands(unittest.TestCase):
         for right in ('[[:unknown:]]', '[[:Alpha:]]', "[[:'alpha':]]",
                       r'[[:alpha\:]]', '[[:alpha:]', '[[:alpha:]x',
                       '[[:alpha:]-z]', '[a-[:alpha:]]', '[[:alpha:][:unknown:]]',
-                      '[[:alpha:][.a.]]', '[[:alpha:][=ab=]]',
+                      '[[:alpha:][.ab.]]', '[[:alpha:][=ab=]]',
                       '"$prefix"[[:alpha:]]', 'a' * 55 + '[[:alpha:]]'):
             source = f'[[ a == {right} ]]'
             with self.subTest(source=source):
@@ -1637,7 +1637,7 @@ class ConditionalCommands(unittest.TestCase):
         for right in ('[[=ab=]]', '[[==]]', '[[=.=]]', '[[=é=]]',
                       "[[='a'=]]", r'[[=a\=]]', '[[=a=]', '[[=a=]x',
                       '[[=a=]-z]', '[a-[=b=]]', '[[:alpha:][=ab=]]',
-                      '[[.a.]]', '"$prefix"[[=a=]]', 'a' * 59 + '[[=a=]]'):
+                      '[[.ab.]]', '"$prefix"[[=a=]]', 'a' * 59 + '[[=a=]]'):
             source = f'[[ a == {right} ]]'
             with self.subTest(source=source):
                 self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
@@ -1645,6 +1645,97 @@ class ConditionalCommands(unittest.TestCase):
         self.assertEqual(self.probe_result('[[ a == [[=a=]] ', '--status'), 1)
         self.assertEqual(self.probe_result('[[ a == [[=a=]] && x y ]]', '--status'), 2)
         self.assertEqual(self.probe_result(r"[[ $'\xff' == [[=a=]] ]]"), 0)
+
+    def test_ascii_collating_symbols(self):
+        available = subprocess.run(['locale', '-a'], capture_output=True,
+                                   text=True, check=True, timeout=10).stdout.splitlines()
+        utf8 = [name for name in available
+                if 'utf8' in name.lower().replace('-', '')]
+        self.assertTrue(utf8, 'install a UTF-8 locale for Bash conformance')
+        selected = next((name for name in utf8
+                         if not name.lower().startswith('c.')), utf8[0])
+        # Bash resolves a single ASCII alphanumeric collating symbol to a
+        # character, not an equivalence class. With nocasematch disabled,
+        # standalone symbols use exact membership in either character mode.
+        for symbol in '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz':
+            for left, right, matches in (
+                    (symbol, f'[[.{symbol}.]]', True),
+                    ('1' if symbol == '0' else '0', f'[[.{symbol}.]]', False),
+                    (symbol, f'[![.{symbol}.]]', False)):
+                source = f'[[ {left} == {right} ]]'
+                with self.subTest(source=source):
+                    self.assertEqual(self.probe_result(source, '--status'), 0)
+                    self.assertEqual(self.probe_result(source), 2 if matches else 1)
+                    for locale in ('C', selected):
+                        result = self.bash_result(source, locale=locale)
+                        self.assertEqual(result.returncode, 0 if matches else 1)
+                        self.assertFalse(result.stderr)
+        # Test compaction, adjacent sets, literal punctuation versus
+        # structural syntax, and the two character-width interpretations.
+        cases = (
+            ('a', '[[.a.]]', True, True), ('A', '[[.a.]]', False, False),
+            ("'.'", '[[.a.]]', False, False), ("'['", '[[.a.]]', False, False),
+            ("']'", '[[.a.]]', False, False), ('b', '[a[.b.]]', True, True),
+            ('x', '[[.a.]x]', True, True), ('b', '[[.a.][.b.]]', True, True),
+            ("'.'", "['[.a.]']", True, True), ("']'", "['[.a.]']", True, True),
+            ("'-'", "[[.a.]'-'z]", True, True),
+            ('ab', '[[.a.]][[.b.]]', True, True),
+            ('aa', '[[.a.]][[.b.]]', False, False),
+            ('ac', '[[.a.]][bc]', True, True), ('ca', '[bc][[.a.]]', True, True),
+            ("'-'", '[[.a.]-]', True, True), ("'-'", '[-[.a.]]', True, True),
+            ("']'", '[][.a.]]', True, True), ('a', "[[.a''.]]", True, True),
+            ('a', '[[.a\\\n.]]', True, True),
+            ("''", '[![.a.]]', False, False), ('é', '[[.a.]]', False, False),
+            ('é', '[![.a.]]', False, True), ('éa', '?[[.a.]]', False, True),
+            ('éa', '*[[.a.]]', True, True), ('éa', '*[[.b.]]', False, False),
+            ('a' * 400 + 'b', '*[[.b.]]', True, True),
+            ('a' * 400 + 'x', '*[[.b.]]', False, False),
+            ('b', '[' + '[.a.]' * 12 + "'b'cd]", True, True),
+        )
+        for left, right, byte, character in cases:
+            for operator in ('=', '==', '!='):
+                for negate in ('', '! '):
+                    source = f'[[ {negate}{left} {operator} {right} ]]'
+                    with self.subTest(source=source):
+                        self.assertEqual(self.probe_result(source, '--status'), 0)
+                        reverse = (operator == '!=') != bool(negate)
+                        expected = (2 if byte != reverse else 1) if byte == character else 0
+                        self.assertEqual(self.probe_result(source), expected)
+                        for locale, matches in (('C', byte), (selected, character)):
+                            result = self.bash_result(source, locale=locale)
+                            self.assertEqual(result.returncode, 0 if matches != reverse else 1)
+                            self.assertFalse(result.stderr)
+        # A collating symbol does not make an otherwise locale-dependent set
+        # exact. Retain the existing upper-bound semantics for mixed sets.
+        for left, right, truth in (
+                ('a', '[a-z[.a.]]', 0), ('aa', '[a-z[.a.]]', 1),
+                ('a', '[[:alpha:][.a.]]', 0), ('aa', '[[:alpha:][.a.]]', 1),
+                ('a', '[[.a.][=b=]]', 0), ('aa', '[[.a.][=b=]]', 1),
+                ('ax', '[[:alpha:]b[.a.]][[.z.]]', 1),
+                ('az', '[[:alpha:]b[.a.]][[.z.]]', 0),
+                ('xa', '[[.z.]][[:alpha:]b[.a.]]', 1)):
+            source = f'[[ {left} == {right} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.probe_result(source, '--status'), 0)
+                self.assertEqual(self.probe_result(source), truth)
+                for locale in ('C', selected):
+                    result = self.bash_result(source, locale=locale)
+                    self.assertIn(result.returncode, (0, 1))
+                    self.assertFalse(result.stderr)
+                    if truth:
+                        self.assertEqual(result.returncode, 1)
+        for right in ('[[.ab.]]', '[[.space.]]', '[[..]]', '[[.é.]]',
+                      "[[.'a'.]]", r'[[.a\.]]', '[[.a.]', '[[.a.]x',
+                      '[[.a.]-z]', '[a-[.b.]]', '"$prefix"[[.a.]]',
+                      '[' + '[.a.]' * 12 + 'bcde]'):
+            source = f'[[ a == {right} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(source, '--status'), 4)
+        self.assertEqual(self.probe_result('[[ a == [[.a.]] ', '--status'), 1)
+        self.assertEqual(self.probe_result('[[ a == [[.a.]] && x y ]]', '--status'), 2)
+        self.assertEqual(self.probe_result(r"[[ $'\xff' == [[.a.]] ]]"), 0)
+        self.assertEqual(self.probe_result("[[ '[[.a.]]' == '[[.a.]]' ]]"), 2)
 
     def test_equivalence_class_following_bracket_boundary(self):
         # Bash 5.3 fixed the failed equivalence-class path to stop at the

@@ -109,11 +109,14 @@ static SHELL_NONNULL(3) bool admit_pattern_byte(unsigned char byte, bool quoted,
 
 /* The existing bounded scalar matcher also supports explicit ASCII sets.
  * Keep the unbounded literal/star/question fast paths independent of this
- * subset. Projection owns both quote provenance and the storage borrowed by
- * the set atoms; no pointers escape admission or evaluation. */
+ * subset. Projection owns both quote provenance and the compact member
+ * storage borrowed by the set atoms; no pointers escape admission or
+ * evaluation. Every member occupies at least one decoded RHS byte, so the
+ * member pool needs no more capacity than the decoded RHS. */
 typedef struct {
   unsigned char bytes[SHELL_SCALAR_PATTERN_BYTES];
   bool quoted[SHELL_SCALAR_PATTERN_BYTES];
+  unsigned char members[SHELL_SCALAR_PATTERN_BYTES];
   shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
   size_t length, count;
   bool has_locale_set; /* atoms overapproximate locale-dependent sets */
@@ -161,18 +164,21 @@ static SHELL_NONNULL(1) size_t
   return 0;
 }
 
-/* start is an active inner "[=" opener. Restrict equivalence symbols to
- * a single unprotected ASCII alphanumeric byte and require an active "=]".
- * Like character classes, equivalence membership belongs to the executor.
- * Longer named collating elements and other spellings remain unsupported.
- * The reference Bash 5.3 closes the set even after an unsuccessful
- * equivalence match; the preceding 5.2 matcher could consume later atoms. */
+/* start is an active inner "[=" or "[." opener. Restrict both symbols to
+ * a single unprotected ASCII alphanumeric byte with matching active closing
+ * delimiters. Bash 5.3's collating-symbol lookup maps these to the same
+ * character; as standalone members (not range endpoints) they compare by
+ * character equality with nocasematch disabled. Equivalence membership,
+ * in contrast, belongs to the executor. Longer named collating elements
+ * and other spellings remain unsupported. The reference Bash 5.3 closes
+ * the set even after an unsuccessful equivalence match; the preceding 5.2
+ * matcher could consume later atoms. */
 static SHELL_NONNULL(1) size_t
-    conditional_equivalence_end(const conditional_set_pattern_t *p,
-                                size_t start) {
+    conditional_single_symbol_end(const conditional_set_pattern_t *p,
+                                  size_t start, unsigned char marker) {
   if (p->length - start < 5 || !shell_ascii_alnum(p->bytes[start + 2]) ||
       p->quoted[start + 2] || p->quoted[start + 3] || p->quoted[start + 4] ||
-      p->bytes[start + 3] != '=' || p->bytes[start + 4] != ']')
+      p->bytes[start + 3] != marker || p->bytes[start + 4] != ']')
     return 0;
   return start + 5;
 }
@@ -198,10 +204,11 @@ static SHELL_NONNULL(1) size_t
  * bracket inside the member list is literal unless followed by an active
  * ':', '.' or '=' (with both bytes unprotected), which can start a nested
  * POSIX character class, collating symbol or equivalence class. Accept
- * complete named classes and single ASCII alphanumeric equivalence classes
- * alongside ordinary members and ranges, but not collating symbols or
- * incomplete nested openers. Those punctuation bytes are otherwise literal
- * members.
+ * complete named classes, single ASCII alphanumeric equivalence classes
+ * and single ASCII alphanumeric collating symbols alongside ordinary members
+ * and ranges. Collating symbols are standalone literal members, not range
+ * endpoints. Other symbol spellings and incomplete nested openers remain
+ * unsupported. Those punctuation bytes are otherwise literal members.
  * Shell word delimiters and syntax characters must be protected by the
  * existing word grammar; control members (including DEL) must be protected.
  * Source-byte admission is unchanged.
@@ -219,6 +226,7 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
       !shell_source_work_charge(p->length))
     return false;
   bool has_set = false;
+  size_t member_count = 0;
   for (size_t i = 0; i < p->length; ++i) {
     unsigned char c = p->bytes[i];
     shell_scalar_pattern_atom_t atom = {.literal = c};
@@ -234,7 +242,7 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
           atom.negate = true;
           ++i;
         }
-        size_t first = i;
+        size_t first = i, member_start = member_count;
         bool locale_dependent = false;
         while (i < p->length) {
           unsigned char member = p->bytes[i];
@@ -246,14 +254,18 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
           if (member == '[' && !p->quoted[i] && i + 1 < p->length &&
               !p->quoted[i + 1]) {
             unsigned char marker = p->bytes[i + 1];
-            if (marker == '.')
-              return false;
-            if (marker == ':' || marker == '=') {
-              size_t after = marker == ':' ? conditional_class_end(p, i)
-                                           : conditional_equivalence_end(p, i);
+            if (marker == ':' || marker == '=' || marker == '.') {
+              size_t after = marker == ':'
+                                 ? conditional_class_end(p, i)
+                                 : conditional_single_symbol_end(p, i, marker);
               if (!after)
                 return false;
-              locale_dependent = true;
+              if (marker == '.')
+                p->members[member_count++] = p->bytes[i + 2];
+              else
+                locale_dependent = true;
+              /* A following active hyphen is checked as an ordinary
+               * member: only a terminal one is allowed here. */
               i = after;
               continue;
             }
@@ -282,6 +294,7 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
             i += 3;
             continue;
           }
+          p->members[member_count++] = member;
           ++i;
         }
         if (i == first || i == p->length || p->quoted[i] || p->bytes[i] != ']')
@@ -291,8 +304,8 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
           p->has_locale_set = true;
         } else {
           atom.kind = '[';
-          atom.set = (const char *)p->bytes + first;
-          atom.set_length = i - first;
+          atom.set = (const char *)p->members + member_start;
+          atom.set_length = member_count - member_start;
         }
         has_set = true;
       } else if (c == '(' || c == ')')
