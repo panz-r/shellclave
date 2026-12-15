@@ -792,6 +792,91 @@ static SHELL_NONNULL(1) bool test_global_inverse_walk(
   return !shell_source_work_exhausted();
 }
 
+/* A successful nondeleting substitution emits its complete replacement
+ * as a contiguous byte span. For an anchored substitution that span
+ * must be at the corresponding edge. An output lacking such a span
+ * has at most one preimage: the unchanged target. Replay the pattern
+ * only on ASCII targets, where both locale interpretations agree.
+ * Non-ASCII targets remain necessary candidates. */
+static bool
+test_set_replacement_unchanged(const shell_test_literal_inverse_t *inverse,
+                               const shell_scalar_pattern_atom_t *atoms,
+                               size_t count, const char *target, size_t length,
+                               shell_test_preimages_t *out, bool *decided) {
+  *decided = false;
+  size_t r = inverse->replacement.value_len;
+  if (!r)
+    return true;
+  bool prefix = inverse->mode == SHELL_TEST_INVERSE_SET_PREFIX_REPLACE;
+  bool suffix = inverse->mode == SHELL_TEST_INVERSE_SET_SUFFIX_REPLACE;
+  if (r <= length) {
+    size_t last = length - r;
+    for (size_t i = suffix ? last : 0; i <= (prefix ? 0 : last); ++i) {
+      if (!shell_source_work_charge(r + 1u))
+        return false;
+      if (test_span_equal(target + i, inverse->replacement.value, r))
+        return true;
+    }
+  }
+  *decided = true;
+  for (size_t i = 0; i < length; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if ((unsigned char)target[i] >= 128)
+      return test_preimage_add(out, target, length);
+  }
+  /* The wildcard grammar excludes the special all-star substitution
+   * from this inverse. Every remaining match consumes nonempty input. */
+  for (size_t i = 0; i < length; ++i) {
+    const char *rest = target + (suffix ? 0 : i);
+    size_t before = suffix ? length : length - i, remaining = before;
+    if (!shell_scalar_pattern_match(atoms, count, !suffix, true, false, &rest,
+                                    &remaining, NULL))
+      return false;
+    if (remaining < before)
+      return true; /* It would have emitted a missing replacement. */
+    if (prefix || suffix)
+      break;
+  }
+  return test_preimage_add(out, target, length) &&
+         !shell_source_work_exhausted();
+}
+
+/* For global single-character matching, output is a concatenation of
+ * unchanged nonmatching units and whole replacement strings. Lift this
+ * language to bytes, allowing ANY high byte as an unchanged unit: that
+ * overapproximation avoids assuming a character segmentation of malformed
+ * input, or of output assembled from several input units. A matched ASCII
+ * byte cannot be copied. Test reachability of output byte boundaries,
+ * rather than merely checking the alphabet of the output. */
+static bool
+test_global_character_output_possible(const shell_scalar_pattern_atom_t *atom,
+                                      shell_dep_scalar_literal_t replacement,
+                                      const char *target, size_t length,
+                                      bool *possible) {
+  bool reachable[SHELL_TEST_INVERSE_BYTES + 1u] = {true};
+  size_t r = replacement.value_len;
+  for (size_t i = 0; i < length; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if (!reachable[i])
+      continue;
+    unsigned char c = (unsigned char)target[i];
+    if (!shell_source_work_charge(atom->set_length + 1u))
+      return false;
+    if (c >= 128 || !shell_scalar_pattern_atom_matches(atom, c))
+      reachable[i + 1u] = true;
+    if (r && r <= length - i) {
+      if (!shell_source_work_charge(r))
+        return false;
+      if (test_span_equal(target + i, replacement.value, r))
+        reachable[i + r] = true;
+    }
+  }
+  *possible = reachable[length];
+  return !shell_source_work_exhausted();
+}
+
 bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
                                   const char *target, size_t length,
                                   shell_test_preimages_t *out) {
@@ -889,26 +974,20 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
     size_t width =
         shell_scalar_pattern_atoms(inverse->pattern.value, pattern, atoms);
     if (width == 1 && (atoms[0].kind == '[' || atoms[0].kind == '?')) {
-      /* Every matching ASCII byte is a complete character in both
-       * admitted modes and is consumed by a global one-character match.
-       * It can appear in the output only as replacement data. This
-       * necessary alphabet proof does not enumerate the pattern language,
-       * and deliberately says nothing about high-byte character units. */
-      for (size_t j = 0; j < length; ++j) {
-        unsigned char c = (unsigned char)target[j];
-        if (!shell_source_work_charge(atoms[0].set_length + 1u))
-          return false;
-        if (c >= 128 || !shell_scalar_pattern_atom_matches(&atoms[0], c))
-          continue;
-        if (!shell_source_work_charge(replacement + 1u))
-          return false;
-        if (!replacement || !memchr(inverse->replacement.value, c, replacement))
-          return true;
-      }
+      bool possible;
+      if (!test_global_character_output_possible(atoms, inverse->replacement,
+                                                 target, length, &possible))
+        return false;
+      if (!possible)
+        return true;
     }
     size_t count = shell_scalar_pattern_finite_literals(atoms, width, members);
-    if (!count || !width)
-      return false;
+    if (!count || !width) {
+      bool decided;
+      return test_set_replacement_unchanged(inverse, atoms, width, target,
+                                            length, out, &decided) &&
+             decided && !shell_source_work_exhausted();
+    }
     if (!replacement)
       return false; /* Possible outputs can have unbounded preimages. */
     test_global_inverse_t search = {.inverse = inverse,
@@ -937,8 +1016,12 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
     size_t width =
         shell_scalar_pattern_atoms(inverse->pattern.value, pattern, atoms);
     size_t count = shell_scalar_pattern_finite_literals(atoms, width, storage);
-    if (!count || !width)
-      return false;
+    if (!count || !width) {
+      bool decided;
+      return test_set_replacement_unchanged(inverse, atoms, width, target,
+                                            length, out, &decided) &&
+             decided && !shell_source_work_exhausted();
+    }
     const char *members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
     for (size_t j = 0; j < count; ++j)
       members[j] = storage[j];

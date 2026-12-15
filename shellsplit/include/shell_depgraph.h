@@ -2063,12 +2063,12 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * to reject candidates that select the wrong match. Global inversion
  * enumerates unchanged bytes and each complete matching member together,
  * then replays the union's nonoverlapping matching rule where safe. Any
- * capacity or work failure abandons the proof. General wildcard inverses
- * remain unsupported. An empty anchored replacement has at most one
- * preimage, obtained by stripping the inserted edge; there is no unchanged
- * target alternative. A global single-character replacement
- * can exclude an output containing a consumed member not emitted by the
- * replacement, including deletion with an otherwise unbounded inverse.
+ * capacity or work failure abandons the proof. An empty anchored pattern
+ * inserts at the edge and has no unchanged-target alternative. If the
+ * complete replacement cannot occur at a legal output position, only the
+ * unchanged target can be a preimage. Global replacement of a question mark
+ * or an explicit set requires a tiling by complete replacements and
+ * unchanged nonmatching bytes. High bytes may remain unchanged.
  * A longest trim of ASCII literals, stars and explicit positive ASCII
  * sets may invert a nonempty output when its fixed free-end portion could
  * extend any successful removal into that output. The only possible
