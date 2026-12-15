@@ -17205,11 +17205,52 @@ static bool remaining_array_word_metadata(void) {
   return true;
 }
 
+/* Removing physical line continuations must not change the lexical type
+ * of a literal exclamation mark after a redirect or ordinary argument. */
+static bool literal_negator_logical_boundary(void) {
+  static const struct {
+    const char *source;
+    shell_token_type_t type;
+  } cases[] = {
+      {"echo >!", SHELL_TOKEN_ARGUMENT},
+      {"echo > !", SHELL_TOKEN_ARGUMENT},
+      {"echo >\\\n!", SHELL_TOKEN_ARGUMENT},
+      {"echo <<<!", SHELL_TOKEN_ARGUMENT},
+      {"echo <<<\\\n!", SHELL_TOKEN_ARGUMENT},
+      {"echo <!", SHELL_TOKEN_ARGUMENT},
+      {"echo &>!", SHELL_TOKEN_ARGUMENT},
+      {"echo >&-!", SHELL_TOKEN_ARGUMENT},
+      {"echo >&-\\\n!", SHELL_TOKEN_ARGUMENT},
+      {"echo !", SHELL_TOKEN_ARGUMENT},
+      {"!>f", SHELL_TOKEN_PIPE_NEGATE},
+      {"!\\\n>f", SHELL_TOKEN_PIPE_NEGATE},
+      {"! echo", SHELL_TOKEN_PIPE_NEGATE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, length, NULL));
+    bool found = false;
+    while (shell_tokenizer_next(&state, &token)) {
+      if (token.length == 1 && token.start[0] == '!') {
+        CHECK(!found && token.type == cases[i].type && !token.is_quoted &&
+              !token.is_escaped);
+        found = true;
+      }
+    }
+    CHECK(found && state.position == length);
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"literal negator logical boundary", literal_negator_logical_boundary},
       {"shared token traits", shared_token_traits},
       {"shared quote and variable scans", shared_quote_and_variable_scans},
       {"shared heredoc operator boundary", shared_heredoc_operator_boundary},
