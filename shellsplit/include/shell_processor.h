@@ -284,7 +284,8 @@ shell_process_command(const char *command_line, size_t command_length,
  * SHELL_PROCESS_EPARSE as described above.
  * Valid blank source (whitespace, comments, escaped line endings) has no
  * command record and returns SHELL_PROCESS_BLANK, not a parse error.
- * Zero-length input returns SHELL_PROCESS_EINPUT.
+ * Zero-length input or a length above UINT32_MAX returns
+ * SHELL_PROCESS_EINPUT before source traversal.
  * The result owns all returned storage and is cleared on failure or blank. */
 shell_process_status_t
 shell_process_commands(const char *command_line, size_t command_length,

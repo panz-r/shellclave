@@ -35,7 +35,9 @@ extern "C" {
  * and ;;&, and active legacy backtick bodies requiring escape-layer removal
  * return SHELL_PROCESS_EPARSE; see shell_depgraph.h for the supported-source
  * contract.
- * Exceeding SHELL_MAX_SUBCOMMANDS returns SHELL_PROCESS_EOUTPUT_LIMIT even
+ * A zero source length or length above UINT32_MAX returns EINPUT before
+ * source traversal. Exceeding SHELL_MAX_SUBCOMMANDS returns
+ * SHELL_PROCESS_EOUTPUT_LIMIT even
  * without limits. A nonzero max_group_io_ops checks source group I/O even
  * though group metadata is not returned.
  * `sequence` must be empty (initialized to {0} or released with
