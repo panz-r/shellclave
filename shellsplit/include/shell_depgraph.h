@@ -538,11 +538,12 @@ typedef struct {
    * executor collation, with false proved only for equal valid text before
    * negation. PATTERN_MATCH and PATTERN_NOT_MATCH use static RHS patterns
    * with active stars and question marks, or explicit ASCII bracket sets
-   * of letters, digits and underscores, optionally negated by an active
-   * leading ! or ^, in an ASCII RHS of at most 65 decoded bytes (no ranges
-   * or locale classes). Question marks and sets consume one executor
-   * character; truth is unknown when byte and UTF-8 matching disagree or
-   * a decoded span is malformed UTF-8 on those character-sensitive paths.
+   * of letters, digits, underscores and protected or edge-position hyphens,
+   * optionally negated by an active leading ! or ^, in an ASCII RHS of at
+   * most 65 decoded bytes (no active ranges or locale classes). Question
+   * marks and sets consume one executor character; truth is unknown when
+   * byte and UTF-8 matching disagree or a decoded span is malformed UTF-8
+   * on those character-sensitive paths.
    * VARIABLE_SET queries
    * scalar presence from execution state, independently of string length or
    * descriptor access;

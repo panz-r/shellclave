@@ -961,6 +961,26 @@ class ConditionalCommands(unittest.TestCase):
             ('a' * 253 + 'é', '*[!ab][^ab]', True, False),
             ('a' * 255 + 'é', '*[!ab][^ab]', True, False),
             ('c', '[!' + 'a' * 62 + ']', True, True),
+            ("'-'", '[-]', True, True), ("'-'", '[--]', True, True),
+            ("'-'", '[-ab]', True, True), ("'-'", '[ab-]', True, True),
+            ('a', '[-a-]', True, True), ('b', '[-a-]', False, False),
+            ("'-'", "[a'-'z]", True, True), ('b', "[a'-'z]", False, False),
+            ("'-'", '[a"-"z]', True, True), ('b', '[a"-"z]', False, False),
+            ("'-'", r'[a\-z]', True, True), ('b', r'[a\-z]', False, False),
+            ("'-'", "[a$'\\x2d'z]", True, True),
+            ('b', "[a$'\\x2d'z]", False, False),
+            ("'-'", "[a-'']", True, True), ("'-'", '[a-\\\n]', True, True),
+            ("'-'", '[a"-"-]', True, True), ("'-'", '[-"-"]', True, True),
+            ("'-'", '[!a-]', False, False), ("'-'", '[^-a]', False, False),
+            ("'-'", "[!a'-'z]", False, False), ('b', "[!a'-'z]", True, True),
+            ("''", '[!-]', False, False), ('é', '[!-]', False, True),
+            ('é-', '?[a-]', False, True), ('é-', '*[a-]', True, True),
+            ('é-', '*[^a-]', False, False),
+            ("'-a-z'", '[-a]*[z-]', True, True),
+            ('a' * 400 + '-', '*[a-]?*[c-]', True, True),
+            ('a' * 400, '*[a-]?*[c-]', False, False),
+            ('é' * 200 + '-', '*[a-]', True, True),
+            ("'-'", '[' + 'a' * 62 + "-'']", True, True),
         )
         for left, right, byte, character in cases:
             for operator in ('=', '==', '!='):
@@ -976,11 +996,14 @@ class ConditionalCommands(unittest.TestCase):
                             result = self.bash_result(source, locale=locale)
                             self.assertEqual(result.returncode, 0 if truth else 1)
                             self.assertFalse(result.stderr)
-        for pattern in ('[ab]', '[!ab]', '[^ab]'):
+        for pattern in ('[ab]', '[!ab]', '[^ab]', '[a-]', '[!-]'):
             source = f"[[ $'\\xff' == {pattern} ]]"
             self.assertEqual(self.probe_result(source, '--status'), 0)
             self.assertEqual(self.probe_result(source), 0)
-        for pattern in ('[a-z]', '[!a-z]', '[^[:alpha:]]', '[!éa]',
+        for pattern in ('[a-z]', '[!a-z]', '[-a-z]', '[a-z-]', '[--a]',
+                        '[a--]', '[a-"-"]', "[!a-'-']", "[a-''z]", '[a-\\\nz]',
+                        '"$prefix"[a-]', '[' + 'a' * 63 + '-]',
+                        '[^[:alpha:]]', '[!éa]',
                         "['!'ab]", r'[\^ab]', "[$'!'ab]", '[!!ab]', '[!^ab]',
                         '[a!b]', '[!x?]', '[!ab][', '"$prefix"[!ab]',
                         '[[:alpha:]]', '[[.a.]]', '[[=a=]]', '[x?]', '[éa]',
