@@ -632,6 +632,8 @@ static SHELL_NONNULL(1) fast_case_feature_span_t
  * that prefix, not quoted source elsewhere in the containing command. */
 static SHELL_NONNULL(1, 4) void detect_file_substitution_feature(
     const char *input, size_t length, size_t body_start, uint32_t *features) {
+  if (body_start > length || shell_source_resource_error() != SHELL_OK)
+    return;
   size_t start, end;
   if (shell_source_file_substitution(input + body_start, length - body_start,
                                      &start, &end))
@@ -669,10 +671,12 @@ static SHELL_NONNULL(1, 5) void detect_expansion_features(
   while (shell_source_next_executable_substitution(input, length, &scan, &start,
                                                    &end, &kind) ==
          SHELL_SOURCE_SCAN_FOUND) {
-    size_t body_start = start + 1;
+    size_t body_start, body_length;
+    if (!shell_source_executable_body_span(input, length, start, end, kind,
+                                           &body_start, &body_length))
+      return;
     if (kind == SHELL_SOURCE_SUBST_COMMAND) {
       *features |= SHELL_FEAT_SUBSHELL;
-      body_start = shell_source_logical_following(input, length, start) + 1;
       detect_file_substitution_feature(input, end - 1, body_start, features);
     } else if (kind == SHELL_SOURCE_SUBST_BACKTICK) {
       *features |= SHELL_FEAT_SUBSHELL;
@@ -682,12 +686,10 @@ static SHELL_NONNULL(1, 5) void detect_expansion_features(
           features);
     } else {
       *features |= SHELL_FEAT_PROCESS_SUB;
-      body_start = shell_source_logical_following(input, length, start) + 1;
     }
-    if (end > body_start + 1)
-      detect_features(input, (uint32_t)body_start,
-                      (uint32_t)(end - body_start - 1), features, true,
-                      FAST_FEATURE_COMMAND_BODY);
+    if (body_length)
+      detect_features(input, (uint32_t)body_start, (uint32_t)body_length,
+                      features, true, FAST_FEATURE_COMMAND_BODY);
   }
   if (scan.has_variables || scan.has_arithmetic_variables)
     *features |= SHELL_FEAT_VARS;
@@ -1278,7 +1280,11 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
           continue;
         } else {
           *features |= SHELL_FEAT_SUBSHELL;
-          content_start = shell_source_logical_following(p, len, i) + 1;
+          size_t content_length;
+          if (!shell_source_executable_body_span(
+                  p, len, i, after, SHELL_SOURCE_SUBST_COMMAND, &content_start,
+                  &content_length))
+            return;
           detect_file_substitution_feature(p, after - 1, content_start,
                                            features);
         }

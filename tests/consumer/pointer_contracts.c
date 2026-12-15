@@ -211,16 +211,16 @@ void pointer_contracts(sg_gate_t *gate, st_policy_t *policy) {
 #elif TEST_BAD == 55
   (void)shell_parse_prevalidated("echo", 4, NULL, NULL);
 #elif TEST_BAD == 56
-  const char *content;
-  anomaly_substitution_content(NULL, 4, 0, 4, SHELL_SOURCE_SUBST_COMMAND,
-                               &content, &start);
+  size_t content;
+  (void)shell_source_executable_body_span(
+      NULL, 4, 0, 4, SHELL_SOURCE_SUBST_COMMAND, &content, &start);
 #elif TEST_BAD == 57
-  anomaly_substitution_content("$(x)", 4, 0, 4, SHELL_SOURCE_SUBST_COMMAND,
-                               NULL, &start);
+  (void)shell_source_executable_body_span(
+      "$(x)", 4, 0, 4, SHELL_SOURCE_SUBST_COMMAND, NULL, &start);
 #elif TEST_BAD == 58
-  const char *content;
-  anomaly_substitution_content("$(x)", 4, 0, 4, SHELL_SOURCE_SUBST_COMMAND,
-                               &content, NULL);
+  size_t content;
+  (void)shell_source_executable_body_span(
+      "$(x)", 4, 0, 4, SHELL_SOURCE_SUBST_COMMAND, &content, NULL);
 #elif TEST_BAD == 59
   (void)shell_source_match_plain_word(NULL, 0, 0, "time", 4, &after);
 #elif TEST_BAD == 60

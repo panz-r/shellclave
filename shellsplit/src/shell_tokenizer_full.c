@@ -6902,12 +6902,13 @@ static SHELL_NONNULL(1, 3) bool scan_expansion_features(
     if (kind == SHELL_SOURCE_SUBST_COMMAND ||
         kind == SHELL_SOURCE_SUBST_BACKTICK)
       *features |= SHELL_FEAT_SUBSHELL;
-    size_t body = kind == SHELL_SOURCE_SUBST_BACKTICK
-                      ? start + 1
-                      : shell_source_logical_following(text, length, start) + 1;
-    if (after > body + 1) {
+    size_t body, body_length;
+    if (!shell_source_executable_body_span(text, length, start, after, kind,
+                                           &body, &body_length))
+      return false;
+    if (body_length) {
       *features |=
-          shell_tokenizer_active_body_features(text + body, after - body - 1);
+          shell_tokenizer_active_body_features(text + body, body_length);
     }
   }
   if (status == SHELL_SOURCE_SCAN_DONE ||
