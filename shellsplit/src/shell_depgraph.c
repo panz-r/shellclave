@@ -23268,8 +23268,20 @@ static SHELL_NONNULL(1, 2) bool dep_for_replacement_field_is_inert(
 /* A plan uses only bounded scratch storage (for decoded continuations), and
  * can use the published scalar assignments at the graph validation boundary
  * without trusting cached argument bytes. */
+static shell_dep_error_t dep_composition_status(shell_dep_error_t status) {
+  if (shell_source_allocation_failed())
+    return SHELL_DEP_EWORKSPACE;
+  if (shell_source_work_exhausted())
+    return SHELL_DEP_ETRUNC;
+  if (shell_source_scratch_exhausted())
+    return SHELL_DEP_EWORKSPACE;
+  if (shell_source_structural_exhausted())
+    return SHELL_DEP_ETRUNC;
+  return status;
+}
+
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
-    dep_for_plan_scalar_composition_mode(
+    dep_for_plan_scalar_composition_mode_impl(
         const dep_token_t *word, const dep_loop_variable_view_t *variables,
         bool default_ifs, bool case_word, dep_loop_composition_t *plan,
         dep_word_mode_t mode) {
@@ -23548,6 +23560,18 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
 }
 
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
+    dep_for_plan_scalar_composition_mode(
+        const dep_token_t *word, const dep_loop_variable_view_t *variables,
+        bool default_ifs, bool case_word, dep_loop_composition_t *plan,
+        dep_word_mode_t mode) {
+  shell_dep_error_t status = dep_composition_status(SHELL_DEP_OK);
+  if (status != SHELL_DEP_OK)
+    return status;
+  return dep_composition_status(dep_for_plan_scalar_composition_mode_impl(
+      word, variables, default_ifs, case_word, plan, mode));
+}
+
+static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     dep_for_plan_scalar_composition_base(
         const dep_token_t *word, const dep_loop_variable_view_t *variables,
         bool default_ifs, bool case_word, dep_loop_composition_t *plan) {
@@ -23570,22 +23594,52 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
                                          plan);
 }
 
-static SHELL_NONNULL(1, 2, 3) void dep_for_emit_composed_field(
-    const dep_token_t *word, const dep_loop_composition_t *plan,
-    dep_loop_emit_bytes_t emit, void *context) {
+/* Each successful plan establishes the exact writable payload extent.
+ * Bound every emitted fragment before passing it to a destination or a
+ * validation visitor, and never publish a partially emitted value. */
+typedef struct {
+  dep_loop_emit_bytes_t emit;
+  void *context;
+  size_t remaining;
+  bool failed;
+} dep_composition_sink_t;
+
+static SHELL_NONNULL(1, 3) void dep_composition_emit_bytes(const char *bytes,
+                                                           size_t length,
+                                                           void *context) {
+  dep_composition_sink_t *sink = context;
+  if (sink->failed || length > sink->remaining) {
+    sink->failed = true;
+    return;
+  }
+  if (length)
+    sink->emit(bytes, length, sink->context);
+  sink->remaining -= length;
+}
+
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    dep_for_emit_composed_field(const dep_token_t *word,
+                                const dep_loop_composition_t *plan,
+                                dep_loop_emit_bytes_t emit, void *context) {
+  shell_dep_error_t status = dep_composition_status(SHELL_DEP_OK);
+  if (status != SHELL_DEP_OK)
+    return status;
+  dep_composition_sink_t sink = {emit, context, plan->payload, false};
   size_t cursor = 0, length = 0;
   char quote = 0;
   bool quoted_word = false;
   for (size_t i = 0; i < plan->count; ++i) {
     const shell_word_fragment_view_t *fragment = &plan->fragments[i];
-    (void)dep_for_decode_composition_literals(
-        word->start, cursor, fragment->start, &quote, &quoted_word, &length,
-        emit, context, plan->case_word);
+    if (!dep_for_decode_composition_literals(
+            word->start, cursor, fragment->start, &quote, &quoted_word, &length,
+            dep_composition_emit_bytes, &sink, plan->case_word) ||
+        sink.failed)
+      return dep_composition_status(SHELL_DEP_EPARSE);
     if (fragment->kind == SHELL_WORD_FRAGMENT_ANSI_C) {
-      dep_loop_ansi_projection_t projection = {.emit = emit,
-                                               .context = context};
-      if (!dep_loop_ansi_fragment(word, fragment, &projection))
-        return;
+      dep_loop_ansi_projection_t projection = {
+          .emit = dep_composition_emit_bytes, .context = &sink};
+      if (!dep_loop_ansi_fragment(word, fragment, &projection) || sink.failed)
+        return dep_composition_status(SHELL_DEP_EPARSE);
       cursor = fragment->after;
       continue;
     }
@@ -23593,16 +23647,24 @@ static SHELL_NONNULL(1, 2, 3) void dep_for_emit_composed_field(
     size_t consumed = 0;
     for (size_t j = 0; j < r->count; ++j) {
       size_t at = plan->match_offsets[r->first_match + j];
-      emit(plan->values[i] + consumed, at - consumed, context);
-      emit(r->replacement, r->replacement_length, context);
+      dep_composition_emit_bytes(plan->values[i] + consumed, at - consumed,
+                                 &sink);
+      dep_composition_emit_bytes(r->replacement, r->replacement_length, &sink);
       consumed = at + plan->match_lengths[r->first_match + j];
     }
-    emit(plan->values[i] + consumed, plan->lengths[i] - consumed, context);
+    if (consumed < plan->lengths[i])
+      dep_composition_emit_bytes(plan->values[i] + consumed,
+                                 plan->lengths[i] - consumed, &sink);
+    if (sink.failed)
+      return dep_composition_status(SHELL_DEP_EPARSE);
     cursor = fragment->after;
   }
-  (void)dep_for_decode_composition_literals(word->start, cursor, word->len,
-                                            &quote, &quoted_word, &length, emit,
-                                            context, plan->case_word);
+  if (!dep_for_decode_composition_literals(
+          word->start, cursor, word->len, &quote, &quoted_word, &length,
+          dep_composition_emit_bytes, &sink, plan->case_word) ||
+      sink.failed || sink.remaining || quote)
+    return dep_composition_status(SHELL_DEP_EPARSE);
+  return dep_composition_status(SHELL_DEP_OK);
 }
 
 static SHELL_NONNULL(1, 3) void dep_for_copy_composed_field_bytes(
@@ -23708,8 +23770,10 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_word_locale_plans(
         !shell_source_work_charge(plan->payload))
       return false;
     char *out = values->bytes[mode];
-    dep_for_emit_composed_field(word, plan, dep_for_copy_composed_field_bytes,
-                                &out);
+    if (dep_for_emit_composed_field(word, plan,
+                                    dep_for_copy_composed_field_bytes,
+                                    &out) != SHELL_DEP_OK)
+      return false;
     values->lengths[mode] = (uint16_t)plan->payload;
   }
   return !shell_source_work_exhausted();
@@ -23839,8 +23903,10 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_for_category_values(
       return;
     }
     char *write = values->bytes[k];
-    dep_for_emit_composed_field(word, &plan, dep_for_copy_composed_field_bytes,
-                                &write);
+    if (dep_for_emit_composed_field(word, &plan,
+                                    dep_for_copy_composed_field_bytes,
+                                    &write) != SHELL_DEP_OK)
+      return;
     values->lengths[k] = (uint16_t)plan.payload;
     values->states |= 1u << k;
     if (plan.payload)
@@ -23879,8 +23945,10 @@ static SHELL_NONNULL(1, 2, 3, 6) bool dep_for_category_locale_values(
       }
       unsigned slot = shell_test_category_slot(values, k, m != 0);
       char *write = values->bytes[slot];
-      dep_for_emit_composed_field(word, &plan,
-                                  dep_for_copy_composed_field_bytes, &write);
+      if (dep_for_emit_composed_field(word, &plan,
+                                      dep_for_copy_composed_field_bytes,
+                                      &write) != SHELL_DEP_OK)
+        return false;
       values->lengths[slot] = (uint16_t)plan.payload;
       nonempty &= plan.payload != 0;
       shell_source_scratch_release(mark);
@@ -24089,18 +24157,24 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   const char *borrowed =
       require_frame ? NULL : dep_for_borrow_composed_field(&plan, variables);
   if (borrowed) {
+    size_t mark = shell_source_scratch_mark();
     shell_dep_word_value_t *entry = shell_source_scratch_take_array(
         1, sizeof(*entry), _Alignof(shell_dep_word_value_t));
     if (!entry)
-      return SHELL_DEP_EWORKSPACE;
+      return dep_composition_status(SHELL_DEP_EWORKSPACE);
     *entry = (shell_dep_word_value_t){.count = 1,
                                       .first = borrowed,
                                       .first_length = plan.payload,
                                       .resolved = true,
                                       .dynamic = true};
-    *value = entry;
     dep_loop_remember_argument(cache, word, default_ifs, plan.count,
                                plan.identities, plan.slots, entry);
+    status = dep_composition_status(SHELL_DEP_OK);
+    if (status != SHELL_DEP_OK) {
+      shell_source_scratch_release(mark);
+      return status;
+    }
+    *value = entry;
     return SHELL_DEP_OK;
   }
   dep_loop_cached_word_t *cached = NULL;
@@ -24118,16 +24192,20 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
       cached = &cache->words[match - 1];
       if (match != candidate) {
         if (!require_frame || cached->value->netargv) {
-          *value = cached->value;
+          const shell_dep_word_value_t *hit = cached->value;
           dep_loop_remember_argument(cache, word, default_ifs, plan.count,
-                                     plan.identities, plan.slots, *value);
+                                     plan.identities, plan.slots, hit);
+          status = dep_composition_status(SHELL_DEP_OK);
+          if (status != SHELL_DEP_OK)
+            return status;
+          *value = hit;
           return SHELL_DEP_OK;
         }
       } else {
         uintptr_t *stored = shell_source_scratch_take_array(
             plan.count, sizeof(*stored), _Alignof(uintptr_t));
         if (!stored)
-          return SHELL_DEP_EWORKSPACE;
+          return dep_composition_status(SHELL_DEP_EWORKSPACE);
         memcpy(stored, plan.identities, plan.count * sizeof(*stored));
         cached->key = lookup.key;
         cached->key.bindings = stored;
@@ -24136,35 +24214,94 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
       }
     }
   }
+  size_t mark = shell_source_scratch_mark();
   shell_dep_word_value_t *entry = shell_source_scratch_take_array(
       1, sizeof(*entry), _Alignof(shell_dep_word_value_t));
   if (!entry)
-    return SHELL_DEP_EWORKSPACE;
+    return dep_composition_status(SHELL_DEP_EWORKSPACE);
   shell_dep_error_t error;
   if (require_frame && cached && cached->value &&
       cached->value->loop_frame_reserved) {
     error = dep_for_frame_raw_word(cached->value, entry);
-    if (error != SHELL_DEP_OK)
-      return error;
+    if (error != SHELL_DEP_OK) {
+      shell_source_scratch_release(mark);
+      return dep_composition_status(error);
+    }
   } else {
     char *bytes;
     error = require_frame
                 ? dep_for_allocate_word_record(plan.payload, entry, &bytes)
                 : dep_for_allocate_raw_word(plan.payload, entry, &bytes);
-    if (error != SHELL_DEP_OK)
-      return error;
-    dep_for_emit_composed_field(word, &plan, dep_for_copy_composed_field_bytes,
-                                &bytes);
+    if (error != SHELL_DEP_OK) {
+      shell_source_scratch_release(mark);
+      return dep_composition_status(error);
+    }
+    error = dep_for_emit_composed_field(
+        word, &plan, dep_for_copy_composed_field_bytes, &bytes);
+    if (error != SHELL_DEP_OK) {
+      shell_source_scratch_release(mark);
+      return dep_composition_status(error);
+    }
     if (require_frame)
       entry->loop_plain = dep_for_measure_display(entry);
+  }
+  dep_loop_remember_argument(cache, word, default_ifs, plan.count,
+                             plan.identities, plan.slots, entry);
+  status = dep_composition_status(SHELL_DEP_OK);
+  if (status != SHELL_DEP_OK) {
+    shell_source_scratch_release(mark);
+    return status;
   }
   if (cached)
     cached->value = entry;
   *value = entry;
-  dep_loop_remember_argument(cache, word, default_ifs, plan.count,
-                             plan.identities, plan.slots, entry);
   return SHELL_DEP_OK;
 }
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* Exercise real plans under every cutoff, including the second ANSI-C
+ * decoding pass. A failed operation must not expose a framed payload. */
+bool shellsplit_test_composed_emission_contract(void) {
+  static const char word[] = "$'abcdef'";
+  dep_token_t token = {word, sizeof(word) - 1};
+  dep_loop_variable_view_t variables = {0};
+  bool complete = false, failed = false;
+  for (size_t budget = 0; budget < 512; ++budget) {
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    if (SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, word, token.len) !=
+        SHELL_OK)
+      return false;
+    size_t mark = shell_source_scratch_mark();
+    shell_source_work_limit(budget);
+    const shell_dep_word_value_t *out = NULL;
+    shell_dep_error_t status = dep_for_resolve_composed_argument(
+        &token, &variables, true, NULL, true, &out);
+    bool ok;
+    if (shell_source_work_exhausted()) {
+      failed = true;
+      ok = status == SHELL_DEP_ETRUNC && !out &&
+           mark == shell_source_scratch_mark();
+    } else {
+      complete = true;
+      ok = status == SHELL_DEP_OK && out && out->first_length == 6 &&
+           !memcmp(out->first, "abcdef", 6) && out->netargv &&
+           out->length == 9 && !memcmp(out->netargv, "6:abcdef,", 9);
+    }
+    if (!ok)
+      fprintf(stderr,
+              "composition cutoff %zu: status=%d work=%d "
+              "scratch=%zu/%zu out=%p\n",
+              budget, status, shell_source_work_exhausted(),
+              shell_source_scratch_mark(), mark, (void *)out);
+    shell_source_operation_end();
+    if (!ok)
+      return false;
+    if (complete)
+      break;
+  }
+  return complete && failed;
+}
+#endif
 
 /* A cache belongs to one lowering operation on immutable source. A single
  * parameter is keyed by its retained scalar span and decoded affixes;
@@ -26443,8 +26580,10 @@ static SHELL_NONNULL(1, 2, 3, 5) void dep_partial_category_affixes(
       char bytes[SHELL_TEST_CATEGORY_AFFIX_BYTES], *write = bytes;
       if (!shell_source_work_charge(plan.payload))
         return;
-      dep_for_emit_composed_field(&token, &plan,
-                                  dep_for_copy_composed_field_bytes, &write);
+      if (dep_for_emit_composed_field(&token, &plan,
+                                      dep_for_copy_composed_field_bytes,
+                                      &write) != SHELL_DEP_OK)
+        return;
       dep_partial_append_affix(&a, middle, bytes, plan.payload);
     } else {
       /* Do not borrow plan-local decimal buffers or category bindings. A
@@ -26587,8 +26726,10 @@ static SHELL_NONNULL(1, 3, 5, 6, 7) bool dep_partial_one_open_parts(
       if (plan.payload > sizeof(bytes) ||
           !shell_source_work_charge(plan.payload))
         return false;
-      dep_for_emit_composed_field(&token, &plan,
-                                  dep_for_copy_composed_field_bytes, &write);
+      if (dep_for_emit_composed_field(&token, &plan,
+                                      dep_for_copy_composed_field_bytes,
+                                      &write) != SHELL_DEP_OK)
+        return false;
       /* Preserve the predicate's existing protected-data boundary. An
        * ANSI-C slot spelling a test operator is not admitted by this
        * new single-open path, even if a particular argv count is safe. */
@@ -26675,8 +26816,10 @@ static SHELL_NONNULL(1, 3, 5, 6, 7, 8) bool dep_partial_resolved_repeat_parts(
       if (plan.payload > sizeof(data) ||
           !shell_source_work_charge(plan.payload))
         return false;
-      dep_for_emit_composed_field(&token, &plan,
-                                  dep_for_copy_composed_field_bytes, &write);
+      if (dep_for_emit_composed_field(&token, &plan,
+                                      dep_for_copy_composed_field_bytes,
+                                      &write) != SHELL_DEP_OK)
+        return false;
       dep_partial_append_affix(&slot, false, data, plan.payload);
     } else {
       if (status != SHELL_DEP_EPARSE || !parsed || (key && !selected) ||
@@ -26931,8 +27074,10 @@ static SHELL_NONNULL(1, 2, 4) bool dep_partial_locale_affixes(
       char bytes[SHELL_TEST_CATEGORY_AFFIX_BYTES], *write = bytes;
       if (!shell_source_work_charge(plan.payload))
         return false;
-      dep_for_emit_composed_field(&token, &plan,
-                                  dep_for_copy_composed_field_bytes, &write);
+      if (dep_for_emit_composed_field(&token, &plan,
+                                      dep_for_copy_composed_field_bytes,
+                                      &write) != SHELL_DEP_OK)
+        return false;
       dep_partial_append_affix(&a, middle, bytes, plan.payload);
     } else {
       if (status == SHELL_DEP_OK) {
@@ -26998,8 +27143,10 @@ static SHELL_NONNULL(1, 2, 3, 5) bool dep_partial_category_projected_values(
             !shell_source_work_charge(plan.payload))
           return false;
         char *write = values->bytes[slot];
-        dep_for_emit_composed_field(word, &plan,
-                                    dep_for_copy_composed_field_bytes, &write);
+        if (dep_for_emit_composed_field(word, &plan,
+                                        dep_for_copy_composed_field_bytes,
+                                        &write) != SHELL_DEP_OK)
+          return false;
         values->lengths[slot] = (uint16_t)plan.payload;
         values->mode_states |= 1u << slot;
         nonempty &= plan.payload != 0;
@@ -27349,8 +27496,10 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_dep_error_t
           break;
         }
         char *write = data;
-        dep_for_emit_composed_field(word, &plan,
-                                    dep_for_copy_composed_field_bytes, &write);
+        status = dep_for_emit_composed_field(
+            word, &plan, dep_for_copy_composed_field_bytes, &write);
+        if (status != SHELL_DEP_OK)
+          break;
         if (shell_test_static_roles(data, plan.payload)) {
           status = SHELL_DEP_EUNMODELED;
           break;
@@ -32650,13 +32799,18 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       if (!shell_source_work_charge(plan.payload))
         return SHELL_DEP_ETRUNC;
       DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_SELECTOR_MATERIALIZATION);
+      size_t mark = shell_source_scratch_mark();
       char *storage =
           shell_source_scratch_take(plan.payload ? plan.payload : 1);
       if (!storage)
         return SHELL_DEP_EWORKSPACE;
       char *out = storage;
-      dep_for_emit_composed_field(&word, &plan,
-                                  dep_for_copy_composed_field_bytes, &out);
+      status = dep_for_emit_composed_field(
+          &word, &plan, dep_for_copy_composed_field_bytes, &out);
+      if (status != SHELL_DEP_OK) {
+        shell_source_scratch_release(mark);
+        return status;
+      }
       bytes = storage;
     }
     selector->value = bytes;
@@ -35736,8 +35890,10 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
     if (plan.payload <= sizeof(bytes) &&
         shell_source_work_charge(plan.payload)) {
       char *write = bytes;
-      dep_for_emit_composed_field(&word, &plan,
-                                  dep_for_copy_composed_field_bytes, &write);
+      if (dep_for_emit_composed_field(&word, &plan,
+                                      dep_for_copy_composed_field_bytes,
+                                      &write) != SHELL_DEP_OK)
+        return;
       dep_discover_equality_bytes(dynamic, other->source, other->length, bytes,
                                   plan.payload, discovery, case_word);
     }
@@ -36127,8 +36283,9 @@ static SHELL_NONNULL(1, 2, 6, 8, 9) shell_dep_error_t
                 shell_source_work_charge(plan.payload);
         if (known) {
           char *write = bytes;
-          dep_for_emit_composed_field(
-              &word, &plan, dep_for_copy_composed_field_bytes, &write);
+          known = dep_for_emit_composed_field(&word, &plan,
+                                              dep_for_copy_composed_field_bytes,
+                                              &write) == SHELL_DEP_OK;
           length = plan.payload;
         }
       } else {
@@ -41002,8 +41159,13 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
         break;
       }
       dep_lowered_path_match_t field = {.doc = doc, .matches = true};
-      dep_for_emit_composed_field(&token, &plan,
-                                  dep_match_lowered_path_fragment, &field);
+      if (dep_for_emit_composed_field(&token, &plan,
+                                      dep_match_lowered_path_fragment,
+                                      &field) != SHELL_DEP_OK) {
+        dep_validation_error(r, "CMD node %u: incomplete lowered argument %u",
+                             i, w);
+        break;
+      }
       bool exhausted = shell_source_scratch_exhausted();
       shell_source_workspace_end(&scope);
       if (exhausted) {
@@ -41136,7 +41298,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) bool dep_sair_validate_value(
   if (dep_for_plan_scalar_composition(&word, variables, true, case_word,
                                       &plan) != SHELL_DEP_OK)
     return false;
-  dep_for_emit_composed_field(&word, &plan, dep_sair_validate_fragment, &check);
+  if (dep_for_emit_composed_field(&word, &plan, dep_sair_validate_fragment,
+                                  &check) != SHELL_DEP_OK)
+    return false;
   if (!check.matches || check.position != op->value_len ||
       shell_source_work_exhausted())
     return false;

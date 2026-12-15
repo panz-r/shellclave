@@ -12380,6 +12380,9 @@ static int run_source(int argc, char **argv) {
   case_graph_dispatch();
   case_work_limit();
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_composed_emission_contract());
+#endif
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   source_raw_token_cutoffs();
 #endif
   source_prevalidated_resource_boundaries();
