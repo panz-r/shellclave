@@ -3714,6 +3714,19 @@ static void conditional_check_bracket_patterns(void) {
     shell_conditional_truth_t truth;
     bool reached;
   } cases[] = {
+      {"[[ _ == [a-zA-Z0-9_] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ _ == [a-zA-Z0-9_] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ aa == [a-zA-Z0-9_] ]] && cat <reached", SHELL_CONDITIONAL_FALSE,
+       false},
+      {"[[ aa != [!a-z0-9] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
+      {"[[ é == [a-z_]? ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ é == [a-z_]?? ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
+      {"[[ a == [a-z_] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ aa == [a-z_] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_FALSE,
+       false},
       {"[[ a == [a-z] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
       {"[[ a == [a-z] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
       {"[[ a == [^a-z] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
@@ -3852,6 +3865,12 @@ static void conditional_check_bracket_patterns(void) {
     for (unsigned e = 0; e < graph->edge_count; ++e)
       CHECK(graph->edges[e].type != SHELL_EDGE_FILE_TEST);
   }
+  conditional_parse(
+      "if [[ _ == [a-zA-Z0-9_] ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && reads_file("right"));
+  conditional_parse(
+      "if [[ aa == [a-zA-Z0-9_] ]]; then cat <left; else cat <right; fi");
+  CHECK(!reads_file("left") && reads_file("right"));
   conditional_parse("if [[ a == [a-z] ]]; then cat <left; else cat <right; fi");
   CHECK(reads_file("left") && reads_file("right"));
   conditional_parse(
@@ -4037,6 +4056,10 @@ static void conditional_check_bracket_patterns(void) {
     const char *value, *pattern;
     shell_conditional_truth_t truth;
   } members[] = {
+      {"1:_,", "[a-zA-Z0-9_]", SHELL_CONDITIONAL_UNKNOWN},
+      {"2:aa,", "[a-zA-Z0-9_]", SHELL_CONDITIONAL_FALSE},
+      {"0:,", "[!a-z0-9]", SHELL_CONDITIONAL_FALSE},
+      {NULL, "[a-zA-Z0-9_]", SHELL_CONDITIONAL_UNKNOWN},
       {"1:a,", "[a-z]", SHELL_CONDITIONAL_UNKNOWN},
       {"1:Z,", "[a-z]", SHELL_CONDITIONAL_UNKNOWN},
       {"2:aa,", "[a-z]", SHELL_CONDITIONAL_FALSE},
@@ -4172,7 +4195,8 @@ static void conditional_check_bracket_patterns(void) {
 
   /* A resolved subject can exclude a match by shape, but its producer
    * remains a dependency. A possible range match retains both paths. */
-  conditional_current = "[[ \"$(cat <input)\" == [a-z] ]] && cat <candidate";
+  conditional_current =
+      "[[ \"$(cat <input)\" == [a-zA-Z0-9_] ]] && cat <candidate";
   for (unsigned possible = 0; possible < 2; ++possible) {
     resolver = (conditional_comparison_resolver_t){
         .values = {possible ? "1:a," : "2:aa,"}};
@@ -4188,7 +4212,7 @@ static void conditional_check_bracket_patterns(void) {
           !cmd->conditional_unresolved);
     CHECK(reads_file("input") && reads_file("candidate") == (possible != 0));
   }
-  conditional_parse("[[ a == [a-z] ]]");
+  conditional_parse("[[ a == [a-zA-Z0-9_/] ]]");
   for (unsigned e = 0; e < graph->edge_count; ++e) {
     CHECK(graph->edges[e].type != SHELL_EDGE_ENV);
     CHECK(graph->edges[e].type != SHELL_EDGE_SUBST);
@@ -4222,14 +4246,15 @@ static void conditional_check_bracket_patterns(void) {
   /* The graph validator uses the same proof model, including unknown static
    * results that do not imply an expansion obligation. */
   const char *const uncertain[] = {
-      "[[ éa == ?[ab] ]]",  "[[ éa != ??[ab] ]]",   "[[ $'\\xff' == [ab] ]]",
-      "[[ é == [!ab] ]]",   "[[ é != ?[^ab] ]]",    "[[ $'\\xff' == [^ab] ]]",
-      "[[ é- == ?[a-] ]]",  "[[ é == [!-] ]]",      "[[ 'é?' == ?[*?] ]]",
-      "[[ é == [!*?] ]]",   "[[ 'é!' == ?[a!] ]]",  "[[ é == [!!] ]]",
-      "[[ 'é]' == ?[]] ]]", "[[ é == [!]] ]]",      "[[ 'é[' == ?[[] ]]",
-      "[[ é == [![] ]]",    "[[ 'é:' == ?[.:=] ]]", "[[ é == [!:=.] ]]",
-      "[[ 'é/' == ?[/] ]]", "[[ é == [!/] ]]",      "[[ a == [a-z] ]]",
-      "[[ a != [^a-z] ]]",  "[[ é == [0-9]? ]]"};
+      "[[ éa == ?[ab] ]]",    "[[ éa != ??[ab] ]]",   "[[ $'\\xff' == [ab] ]]",
+      "[[ é == [!ab] ]]",     "[[ é != ?[^ab] ]]",    "[[ $'\\xff' == [^ab] ]]",
+      "[[ é- == ?[a-] ]]",    "[[ é == [!-] ]]",      "[[ 'é?' == ?[*?] ]]",
+      "[[ é == [!*?] ]]",     "[[ 'é!' == ?[a!] ]]",  "[[ é == [!!] ]]",
+      "[[ 'é]' == ?[]] ]]",   "[[ é == [!]] ]]",      "[[ 'é[' == ?[[] ]]",
+      "[[ é == [![] ]]",      "[[ 'é:' == ?[.:=] ]]", "[[ é == [!:=.] ]]",
+      "[[ 'é/' == ?[/] ]]",   "[[ é == [!/] ]]",      "[[ a == [a-z] ]]",
+      "[[ a != [^a-z] ]]",    "[[ é == [0-9]? ]]",    "[[ _ == [a-zA-Z0-9_] ]]",
+      "[[ a != [^a-z0-9_] ]]"};
   for (size_t i = 0; i < sizeof(uncertain) / sizeof(*uncertain); ++i) {
     conditional_parse(uncertain[i]);
     shell_dep_cmd_t *cmd = &graph->nodes[conditional_condition_node()].cmd;
@@ -4600,7 +4625,7 @@ static void conditional_check_bracket_patterns(void) {
 }
 
 static void conditional_check_ranges(void) {
-  conditional_parse("[[ aa == [a-z] ]]");
+  conditional_parse("[[ aa == [a-zA-Z0-9_] ]]");
   shell_dep_cmd_t *cmd = &graph->nodes[conditional_condition_node()].cmd;
   CHECK(cmd->conditional_truth == SHELL_CONDITIONAL_FALSE);
   cmd->conditional_truth = SHELL_CONDITIONAL_TRUE;
@@ -4611,15 +4636,15 @@ static void conditional_check_ranges(void) {
   char source[512] = "[[ 'a' == ";
   size_t offset = strlen(source);
   /* The decoded RHS bound includes both range syntax and outer literals. */
-  for (unsigned i = 0; i < 60; ++i) {
+  for (unsigned i = 0; i < 53; ++i) {
     memcpy(source + offset, "'a'", 3);
     offset += 3;
   }
-  strcpy(source + offset, "[a-z] ]]");
+  strcpy(source + offset, "[a-zA-Z0-9_] ]]");
   conditional_parse(source);
   CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
         SHELL_CONDITIONAL_FALSE);
-  strcpy(source + offset, "a[a-z] ]]");
+  strcpy(source + offset, "a[a-zA-Z0-9_] ]]");
   CHECK(shell_parse_draft(source, strlen(source), NULL, conditional_draft) ==
         SHELL_SOURCE_UNSUPPORTED);
   CHECK(shell_dep_graph_parse(source, strlen(source), "/workspace", &limits,
@@ -4630,7 +4655,7 @@ static void conditional_check_ranges(void) {
    * while the range consumes any single character in the upper bound. */
   strcpy(source, "[[ '");
   memset(source + 4, 'a', 400);
-  strcpy(source + 404, "' == *[a-z]z ]] && cat <candidate");
+  strcpy(source + 404, "' == *[a-zA-Z0-9_]z ]] && cat <candidate");
   size_t length = strlen(source);
   for (unsigned possible = 0; possible < 2; ++possible) {
     source[403] = possible ? 'z' : 'a';
@@ -4658,7 +4683,7 @@ static void conditional_check_ranges(void) {
 
   /* Direct evaluator cutoffs: an interrupted may-match search must not
    * publish a non-match proof, and a completed possible match stays unknown. */
-  const char expression[] = "[[ \"$value\" == *[a-z]z ]]";
+  const char expression[] = "[[ \"$value\" == *[a-zA-Z0-9_]z ]]";
   conditional_current = expression;
   shell_conditional_t parsed =
       shell_conditional_parse(expression, sizeof(expression) - 1, 0);

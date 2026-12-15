@@ -18649,7 +18649,7 @@ TEST(unsupported_conditional_lexical_identity) {
       "[[ x =~ y ]]",
       "[[ x =~ y || case ]]",
       "[[ x =~ y && while ]]",
-      "[[ x == [a-z?] || if ]]",
+      "[[ x == [z-a?] || if ]]",
       "[[ -v \"$name\" || case ]]",
       "[[ -R $name || case ]]",
       "[[ x =\\\n~ y || case ]]",

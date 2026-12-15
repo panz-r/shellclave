@@ -130,8 +130,8 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
   return true;
 }
 
-/* Only a single ascending range of unprotected ASCII digits, lowercase
- * letters or uppercase letters is admitted within a range-bearing set.
+/* Admit ascending ranges of unprotected ASCII digits, lowercase letters
+ * or uppercase letters.
  * Collation is not modeled; the byte order here selects syntax, not truth. */
 static bool conditional_range_endpoints(unsigned char lo, unsigned char hi) {
   return lo <= hi && ((lo >= '0' && hi <= '9') || (lo >= 'A' && hi <= 'Z') ||
@@ -145,12 +145,13 @@ static bool conditional_range_endpoints(unsigned char lo, unsigned char hi) {
  * are members even when unquoted; only the outer pattern uses them as
  * wildcards. A hyphen is literal when protected or at either edge of the member
  * list (after any negation marker). An active interior hyphen can introduce a
- * locale-dependent range. Admit only a sole unprotected ascending ASCII
- * digit or same-case letter range, optionally negated. Project either form
- * to one unconstrained character for a may-match proof; never interpret
- * endpoints as literal set members. Mixed member/range lists remain outside
- * the subset. A closing bracket is a member when protected or first in the
- * member list (after any negation);
+ * locale-dependent range. Admit nonoverlapping three-byte ranges with
+ * unprotected ascending ASCII digit or same-case letter endpoints, interspersed
+ * with ordinary members. A range consumes both endpoints; a chained interior
+ * hyphen without a new left endpoint is unsupported. Project the entire
+ * range-bearing set (including any negation) to one unconstrained character
+ * for a may-match proof. A closing bracket is a member when protected or
+ * first in the member list (after any negation);
  * every later unprotected closing bracket terminates the set. An opening
  * bracket inside the member list is literal unless followed by an active
  * ':', '.' or '=' (with both bytes unprotected), which can start a nested
@@ -188,19 +189,8 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
           atom.negate = true;
           ++i;
         }
-        /* A complete simple range has exactly three unprotected bytes
-         * followed by its active closing bracket. Quote provenance is
-         * checked on decoded bytes, including the endpoints. */
-        if (p->length - i >= 4 && !p->quoted[i] && !p->quoted[i + 1] &&
-            !p->quoted[i + 2] && !p->quoted[i + 3] && p->bytes[i + 1] == '-' &&
-            p->bytes[i + 3] == ']' &&
-            conditional_range_endpoints(p->bytes[i], p->bytes[i + 2])) {
-          p->atoms[p->count++] = (shell_scalar_pattern_atom_t){.kind = '?'};
-          p->has_range = has_set = true;
-          i += 3;
-          continue;
-        }
         size_t first = i;
+        bool ranged = false;
         while (i < p->length) {
           unsigned char member = p->bytes[i];
           if (member == ']' && (p->quoted[i] || i == first)) {
@@ -222,13 +212,32 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
             return false;
           if (!p->quoted[i] && strchr(" |&;<>()\\", member))
             return false;
+          /* Consume one complete range, not a series of overlapping
+           * endpoints. A terminal active hyphen belongs to the literal
+           * member path. The endpoint predicate also excludes nested
+           * bracket syntax and protected or non-ASCII endpoints. */
+          if (p->length - i >= 3 && p->bytes[i + 1] == '-' &&
+              !p->quoted[i + 1] &&
+              !(p->bytes[i + 2] == ']' && !p->quoted[i + 2])) {
+            if (p->quoted[i] || p->quoted[i + 2] ||
+                !conditional_range_endpoints(member, p->bytes[i + 2]))
+              return false;
+            ranged = true;
+            i += 3;
+            continue;
+          }
           ++i;
         }
         if (i == first || i == p->length || p->quoted[i] || p->bytes[i] != ']')
           return false;
-        atom.kind = '[';
-        atom.set = (const char *)p->bytes + first;
-        atom.set_length = i - first;
+        if (ranged) {
+          atom = (shell_scalar_pattern_atom_t){.kind = '?'};
+          p->has_range = true;
+        } else {
+          atom.kind = '[';
+          atom.set = (const char *)p->bytes + first;
+          atom.set_length = i - first;
+        }
         has_set = true;
       } else if (c == '(' || c == ')')
         return false;
