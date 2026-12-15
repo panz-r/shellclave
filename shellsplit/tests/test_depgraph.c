@@ -23239,6 +23239,34 @@ TEST(sair_finite_set_replacement_partitions) {
       ASSERT(!cases[j].graph.node_count &&
              !cases[j].graph.sair_operation_count);
   }
+  /* A finite intersection may refine a globally deleting transform even
+   * when its own preimage is infinite. Repeated matches of bb must not
+   * be checked as though there was only one matching block. */
+  const char *languages[] = {
+      "if test -v x; then if test -n \"${x//[ab]/}${x:1}\"; "
+      "then cat p/yes; else cat p/no; fi; else cat p/no; fi",
+      "if test -v x; then if test -n \"${x//[ab]/}${x#bb}\"; "
+      "then cat p/yes; else cat p/no; fi; else cat p/no; fi",
+  };
+  for (size_t i = 0; i < sizeof(languages) / sizeof(*languages); ++i) {
+    size_t count = 0;
+    ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+               languages[i], strlen(languages[i]), "/tmp", limits, NULL, 0, "x",
+               1, cases, &count) == SHELL_DEP_OK);
+    ASSERT(count == (i ? 4u : 5u));
+    for (size_t j = 0; j < count; ++j) {
+      ASSERT(shell_dep_graph_validate(&cases[j].graph).valid);
+      ASSERT((find_file_doc(&cases[j].graph, "p/yes") >= 0) ==
+             (j + 1 == count));
+      ASSERT((find_file_doc(&cases[j].graph, "p/no") >= 0) == (j + 1 != count));
+    }
+    ASSERT_STRN_EQ(cases[2].facts[0].value, cases[2].facts[0].value_len,
+                   i ? "bb" : "a");
+    if (!i)
+      ASSERT_STRN_EQ(cases[3].facts[0].value, cases[3].facts[0].value_len, "b");
+    check_sair_partition_samples(languages[i], cases, count, samples,
+                                 sizeof(samples) / sizeof(*samples));
+  }
   for (size_t j = 0; j < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++j)
     free(limits[j].workspace);
   free(cases);
@@ -23296,6 +23324,88 @@ TEST(sair_set_inverse_exclusion_replay) {
     ASSERT(shell_dep_graph_parse_with_abstract_predicates(
                source, strlen(source), "/tmp", &limits, &fact, 1, &graph) ==
            SHELL_DEP_EUNMODELED);
+    ASSERT(!graph.node_count && !graph.sair_operation_count);
+  }
+  pass_count++;
+}
+
+/* The empty preimage of a fixed-width global deletion is a positive
+ * repetition language on the nonempty input domain. Intersections must
+ * account for every fragment, every repetition and the scalar's identity. */
+TEST(sair_global_set_deletion_language_proofs) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_graph_t graph;
+  shell_dep_entry_scalar_t fact = {
+      .name = "x", .name_len = 1, .kind = SHELL_DEP_SCALAR_NONEMPTY};
+  const char *forms[] = {
+      "${x//[ab]/}${x//[cd]/}",   "${x//[ab]/}${x//[bc]/}${x//[ac]/}",
+      "${x//[ab]/}${x#c}",        "${x//[ab][cd]/}${x:1}",
+      "${x//[ab][cd]/}${x#c}",    "${x//[ab][cd]/}${x//[ab]/}",
+      "${x//[ab]z/}${x//[cd]z/}",
+  };
+  const char *samples[] = {"a",   "b",   "c",  "d",    "aa",   "ab",
+                           "bc",  "ac",  "bd", "acbd", "azbz", "czdz",
+                           "abc", "a b", "é",  "*"};
+  for (size_t i = 0; i < sizeof(forms) / sizeof(*forms); ++i) {
+    char source[256];
+    for (unsigned case_word = 0; case_word < 2; ++case_word) {
+      if (case_word)
+        snprintf(source, sizeof(source),
+                 "case \"%s\" in '') cat p/no;; "
+                 "*) cat p/yes;; esac",
+                 forms[i]);
+      else
+        snprintf(source, sizeof(source),
+                 "if test -n \"%s\"; then cat p/yes; "
+                 "else cat p/no; fi",
+                 forms[i]);
+      ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+                 source, strlen(source), "/tmp", &limits, &fact, 1, &graph) ==
+             SHELL_DEP_OK);
+      ASSERT(shell_dep_graph_validate(&graph).valid);
+      ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+             find_file_doc(&graph, "p/no") < 0);
+      bool nonempty = false;
+      for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+        if (graph.sair_operations[j].kind == SHELL_SAIR_VALUE_COMPOSITION)
+          nonempty |=
+              graph.sair_operations[j].value_kind == SHELL_SAIR_VALUE_NONEMPTY;
+      ASSERT(nonempty);
+      for (size_t j = 0; j < sizeof(samples) / sizeof(*samples); ++j) {
+        shell_dep_entry_scalar_t exact = {.name = "x",
+                                          .name_len = 1,
+                                          .value = samples[j],
+                                          .value_len =
+                                              (uint32_t)strlen(samples[j])};
+        ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+                   source, strlen(source), "/tmp", &limits, &exact, 1,
+                   &graph) == SHELL_DEP_OK);
+        ASSERT(shell_dep_graph_validate(&graph).valid);
+        ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+               find_file_doc(&graph, "p/no") < 0);
+      }
+      /* Empty or absent entry values cannot inherit the nonempty proof. */
+      ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+                 source, strlen(source), "/tmp", &limits, NULL, 0, &graph) ==
+             SHELL_DEP_EUNMODELED);
+      ASSERT(!graph.node_count && !graph.sair_operation_count);
+    }
+  }
+  const char *overlap[] = {
+      "if test -n \"${x//[ab]/}${x//[bc]/}\"; then cat p/yes; else cat p/no; "
+      "fi",
+      "if test -n \"${x//[ab]/}${x//a/}\"; then cat p/yes; else cat p/no; fi",
+      "if test -n \"${x//[ab]/}${x#bb}\"; then cat p/yes; else cat p/no; fi",
+      "if test -n \"${x//[ab]/}${y//[cd]/}\"; then cat p/yes; else cat p/no; "
+      "fi",
+  };
+  shell_dep_entry_scalar_t facts[] = {
+      fact, {.name = "y", .name_len = 1, .kind = SHELL_DEP_SCALAR_NONEMPTY}};
+  for (size_t i = 0; i < sizeof(overlap) / sizeof(*overlap); ++i) {
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               overlap[i], strlen(overlap[i]), "/tmp", &limits, facts, 2,
+               &graph) == SHELL_DEP_EUNMODELED);
     ASSERT(!graph.node_count && !graph.sair_operation_count);
   }
   pass_count++;
@@ -29474,6 +29584,7 @@ int main(int argc, char **argv) {
   RUN(sair_protected_punctuation_entry_partitions);
   RUN(sair_finite_set_replacement_partitions);
   RUN(sair_set_inverse_exclusion_replay);
+  RUN(sair_global_set_deletion_language_proofs);
   RUN(case_selector_scalar_only_work);
   RUN(case_selector_lexical_reuse);
   RUN(dynamic_iteration_snapshot_equality_work);

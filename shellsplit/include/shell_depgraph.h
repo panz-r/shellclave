@@ -1958,11 +1958,13 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * literal single/anchored removals require the whole literal, fixed-width
  * finite trims require membership in their complete finite pattern language,
  * and global literal deletions require positive repetitions of the removed
- * literal. Different generators with no common positive repetition cannot both
+ * literal. Global deletions of fixed-width ASCII literal/positive-set
+ * patterns require a positive concatenation of complete pattern matches.
+ * Different generators with no common positive repetition cannot both
  * erase the same nonempty scalar. For other wildcard trims, matching the entire
  * input is necessary for empty output. A finite input candidate can be checked
- * with the actual shortest/longest trim rule. Two symbolic trim languages, or a
- * symbolic trim and a positive literal repetition, can be proved disjoint by a
+ * with the actual shortest/longest trim rule or the repeated fixed-width
+ * pattern. Symbolic trim and repetition languages can be proved disjoint by a
  * bounded product of pattern automata over byte classes. Sensitive atoms
  * conservatively allow extra non-ASCII bytes: matching and substring
  * character segmentation need not agree on malformed multibyte input.
