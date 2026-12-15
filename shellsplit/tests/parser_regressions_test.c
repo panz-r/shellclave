@@ -12776,6 +12776,34 @@ static bool round7_conditional_bracket_pattern(void) {
   CHECK(round7_unmodeled_rhs("[[ x == [a[:alpha:]] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
+  const char *const punctuation_members[] = {
+      "[[ . == [.] ]]",          "[[ : == [a.:=] ]]",   "[[ = != [!:=.] ]]",
+      "[[ : == [\\[:a] ]]",      "[[ . == [[\".\"] ]]", "[[ = == [$'\\x3d'] ]]",
+      "echo $([[ . == [.:=] ]])"};
+  for (size_t i = 0;
+       i < sizeof(punctuation_members) / sizeof(*punctuation_members); ++i) {
+    source = punctuation_members[i];
+    CHECK(check_case_lexical_features(
+        source, SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS, SHELL_FEAT_EXTGLOB,
+        1, 0));
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+  }
+  source = "[[ . == [.:=] ";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
+  CHECK(round7_unmodeled_rhs("[[ x == [a['':alpha:]] ]]",
+                             SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+                             SHELL_FEAT_EXTGLOB));
+  CHECK(round7_unmodeled_rhs("[[ x == [a[\\\n.a.]] ]]",
+                             SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+                             SHELL_FEAT_EXTGLOB));
+  CHECK(round7_unmodeled_rhs("[[ x == [a[=a=]] ]]",
+                             SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+                             SHELL_FEAT_EXTGLOB));
+  source = "case x in [.:=]) :;; esac";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
   /* Conditional admission does not broaden the separate case subset. */
   source = "case x in [[]) :;; esac";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==

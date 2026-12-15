@@ -545,8 +545,9 @@ typedef struct {
    * leading and subsequent markers are literal members. A closing bracket
    * is a member when protected or first in the member list after any
    * negation; later unprotected closing brackets terminate the set. Opening
-   * brackets inside sets are literal members; nested POSIX constructs remain
-   * excluded (':', '.' and '=' are not admitted set members).
+   * brackets, ':', '.' and '=' inside sets are literal members, except that
+   * an unprotected inner '[' followed by an unprotected ':', '.' or '='
+   * is outside the subset (potential nested POSIX construct).
    * Question marks outside sets and sets themselves consume one executor
    * character; truth is unknown when byte and UTF-8 matching disagree or a
    * decoded span is malformed UTF-8 on those character-sensitive paths.
