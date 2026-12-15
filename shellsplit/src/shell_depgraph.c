@@ -47251,3 +47251,145 @@ done:
   return ok;
 }
 #endif
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* Exercise failed joins over real interned route states, not fabricated IDs. */
+bool shellsplit_test_route_join_cutoff_contract(void) {
+  static const char source[] = "echo x >a; echo y >b";
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source - 1);
+  dep_route_workspace_t *w = calloc(1, sizeof(*w));
+  bool ok = w != NULL;
+  if (!w)
+    goto done;
+  dep_test_fresh_workspace(w);
+  dep_route_journal_t *j = &w->journal;
+  dep_route_state_t a = {0}, b = {0}, c = {0}, d = {0};
+  if (!dep_test_store_word(&a, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 11) ||
+      !dep_test_store_word(&b, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 12) ||
+      !dep_test_store_word(&a, j, 70, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 11) ||
+      !dep_test_store_word(&b, j, 70, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 12)) {
+    ok = false;
+    goto done;
+  }
+  c = a;
+  d = b;
+  if (!dep_test_store_word(&c, j, 0, DEP_FD_ACCESS_READ_ARGUMENT,
+                           DEP_ROUTE_ALIAS, 10) ||
+      !dep_test_store_word(&d, j, 0, DEP_FD_ACCESS_READ_ARGUMENT,
+                           DEP_ROUTE_ALIAS, 11)) {
+    ok = false;
+    goto done;
+  }
+  shell_source_limits_t saved = shell_source_limits_save();
+#define JOIN_CHECK(label, expr)                                                \
+  do {                                                                         \
+    if (!(expr)) {                                                             \
+      fprintf(stderr, "route join: %s\n", label);                              \
+      ok = false;                                                              \
+    }                                                                          \
+  } while (0)
+#define STRUCTURAL()                                                           \
+  do {                                                                         \
+    shell_source_limits_restore(saved);                                        \
+    shell_source_structural_fail();                                            \
+  } while (0)
+  uint32_t root = 0;
+  JOIN_CHECK("incompatible union leaves output unchanged",
+             !dep_fd_union_roots(j, c.root, d.root, DEP_UNION_FACTS, &root) &&
+                 root == 0);
+  shell_source_limits_restore(saved);
+  JOIN_CHECK("incompatible union retry",
+             !dep_fd_union_roots(j, c.root, d.root, DEP_UNION_FACTS, &root));
+  unsigned failed = 0, success = 0, partial = 0, exact_partial = 0;
+  for (size_t budget = 0; budget < 512; ++budget) {
+    shell_source_limits_restore(saved);
+    shell_pmap_memo_clear(&j->arena->maps);
+    shell_source_work_limit(budget);
+    root = 0;
+    bool result = dep_fd_force_join_roots(j, a.root, b.root, &root);
+    if (shell_source_resource_error() != SHELL_OK) {
+      ++failed;
+      partial += result || root != 0;
+    } else {
+      success += result;
+    }
+    shell_source_limits_restore(saved);
+    shell_pmap_memo_clear(&j->arena->maps);
+    shell_source_work_limit(budget);
+    bool apart = true;
+    result = dep_fd_exact_roots(j, a.root, b.root, false, &apart);
+    if (shell_source_resource_error() != SHELL_OK)
+      exact_partial += result || !apart;
+  }
+  if (partial || exact_partial)
+    fprintf(stderr, "route join: partial root %u, partial verdict %u\n",
+            partial, exact_partial);
+  JOIN_CHECK("two-phase join failure atomicity", failed && success && !partial);
+  JOIN_CHECK("exactness failure atomicity", !exact_partial);
+  shell_source_limits_restore(saved);
+  dep_route_state_t warm = a;
+  bool apart = false;
+  if (!dep_fd_merge_root(&warm, j, b.root, &apart)) {
+    ok = false;
+    goto done;
+  }
+  STRUCTURAL();
+  dep_route_state_t candidate = a;
+  bool verdict = false;
+  JOIN_CHECK("cached merge after failure",
+             !dep_fd_merge_root(&candidate, j, b.root, &verdict) &&
+                 candidate.root == a.root && !verdict);
+  STRUCTURAL();
+  root = 0;
+  JOIN_CHECK("identical root join after failure",
+             !dep_fd_force_join_roots(j, a.root, a.root, &root) && !root);
+  STRUCTURAL();
+  candidate = a;
+  JOIN_CHECK("equal-root merge after failure",
+             !dep_fd_merge_root(&candidate, j, a.root, &verdict));
+  STRUCTURAL();
+  candidate = a;
+  JOIN_CHECK("same-root factor after failure",
+             !dep_fd_factor_origins(&candidate, j, a.root, &verdict));
+  STRUCTURAL();
+  candidate = a;
+  JOIN_CHECK("widen fast path after failure", !dep_fd_widen(&candidate, j));
+  STRUCTURAL();
+  candidate = a;
+  JOIN_CHECK("merge classes after failure",
+             !dep_fd_merge(&candidate, &a, j) && candidate.root == a.root);
+  STRUCTURAL();
+  candidate = a;
+  JOIN_CHECK(
+      "no-redirect publication after failure",
+      !dep_route_state_publish(&candidate, j, &b, NULL, 0, false, NULL) &&
+          candidate.root == a.root);
+  STRUCTURAL();
+  dep_fd_flow_t flow = {0};
+  JOIN_CHECK("first outcome after failure",
+             !dep_fd_add(&flow, 0, a, j) && !flow.mask);
+  shell_source_limits_restore(saved);
+  flow = (dep_fd_flow_t){0};
+  JOIN_CHECK("outcome setup", dep_fd_add(&flow, 0, a, j));
+  STRUCTURAL();
+  candidate = b;
+  JOIN_CHECK("selected outcome after failure",
+             !dep_fd_select(&flow, DEP_STATUS_MAY_SUCCEED, j, &candidate) &&
+                 candidate.root == b.root);
+  shell_source_limits_restore(saved);
+  candidate = a;
+  JOIN_CHECK("healthy merge retry",
+             dep_fd_merge_root(&candidate, j, b.root, &verdict) &&
+                 candidate.root == warm.root && verdict == apart);
+  JOIN_CHECK("healthy outcome selection",
+             dep_fd_select(&flow, DEP_STATUS_MAY_SUCCEED, j, &candidate) &&
+                 candidate.root == a.root);
+#undef STRUCTURAL
+#undef JOIN_CHECK
+done:
+  free(w);
+  shell_source_operation_end();
+  return ok;
+}
+#endif

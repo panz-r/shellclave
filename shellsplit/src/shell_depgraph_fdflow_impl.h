@@ -4074,15 +4074,20 @@ static SHELL_NONNULL(1, 2, 3) bool dep_route_state_publish(
     const dep_route_state_t *executed_state, const dep_fd_op_t *ops,
     uint32_t op_count, bool descriptor_exec,
     const dep_domain_collection_t *collection) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   dep_route_state_t entry = *route_state;
   if (op_count == 0) {
     /* No descriptor setup needs undoing. In particular a builtin evaluated
      * one path of a correlated entry: its continuation is that path, not all
      * of the owner's original alternatives. Argument captures are private
      * journal facts; scalar mutations/restoration are published below. */
-    *route_state = *executed_state;
-    dep_route_state_inherit(route_state, &entry);
-    return !route_state->truncated;
+    dep_route_state_t published = *executed_state;
+    dep_route_state_inherit(&published, &entry);
+    if (published.truncated)
+      return false;
+    *route_state = published;
+    return true;
   }
   dep_route_state_t published = {0};
   dep_domain_collection_t pins = {.roots = {&entry, executed_state, &published},
@@ -4137,8 +4142,10 @@ static SHELL_NONNULL(1, 2, 3) bool dep_route_state_publish(
   }
   dep_route_state_inherit(&published, &entry);
   dep_route_state_inherit(&published, executed_state);
+  if (published.truncated || shell_source_resource_error() != SHELL_OK)
+    return false;
   *route_state = published;
-  return !route_state->truncated;
+  return true;
 }
 
 /* Apply one prepared undo frame. Variables keep their physical associations;
@@ -5095,15 +5102,21 @@ static bool dep_fd_union_roots(dep_route_journal_t *journal, uint32_t left,
                       tag == DEP_UNION_NAMED_DYNAMIC ? DEP_ROUTE_DYNAMIC
                                                      : DEP_ROUTE_INHERITED,
                       false, tag == DEP_UNION_FAILURE_FACTS};
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  uint32_t candidate;
   bool built = shell_pmap_union(&journal->arena->maps, left, right,
-                                dep_fd_union_leaf, &u, out, false, tag);
+                                dep_fd_union_leaf, &u, &candidate, false, tag);
   if (u.failed) {
     /* The leaf's failure is out of band, so the pool recorded the unions it
      * completed as if they had succeeded. Drop them. */
     shell_pmap_memo_clear(&journal->arena->maps);
     return false;
   }
-  return built;
+  if (!built || shell_source_resource_error() != SHELL_OK)
+    return false;
+  *out = candidate;
+  return true;
 }
 
 /* The occupancy fact joining part of the two versions' process domains; l and
@@ -5243,12 +5256,19 @@ static bool dep_fd_force_context_keys(dep_route_journal_t *journal,
 static SHELL_NONNULL(1, 4) bool dep_fd_join_tagged_roots(
     dep_route_journal_t *journal, uint32_t left, uint32_t right, uint32_t *out,
     unsigned tag) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (left == right) {
     *out = left;
     return true;
   }
-  return dep_fd_union_roots(journal, left, right, tag, out) &&
-         dep_fd_force_context_keys(journal, left, right, out);
+  uint32_t candidate;
+  if (!dep_fd_union_roots(journal, left, right, tag, &candidate) ||
+      !dep_fd_force_context_keys(journal, left, right, &candidate) ||
+      shell_source_resource_error() != SHELL_OK)
+    return false;
+  *out = candidate;
+  return true;
 }
 
 static bool dep_fd_force_join_roots(dep_route_journal_t *journal, uint32_t left,
@@ -5595,15 +5615,18 @@ static bool dep_fd_exact_context_key(void *context, dep_fd_ref_t fd,
  * pool full, and a memo too small only ever refuses. */
 static bool dep_fd_exact_roots(dep_route_journal_t *journal, uint32_t left,
                                uint32_t right, bool origins, bool *apart) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   dep_fd_exact_t exact = {journal, DEP_ROUTE_INHERITED, NULL, false};
   uint32_t bits;
   if (!shell_pmap_fold(&journal->arena->maps, left, right, dep_fd_exact_leaf,
                        &exact, &bits, true, DEP_FOLD_FACTS) ||
-      exact.failed)
+      exact.failed || shell_source_resource_error() != SHELL_OK)
     return false;
-  *apart = bits & DEP_EXACT_APART;
-  if (*apart)
+  if (bits & DEP_EXACT_APART) {
+    *apart = true;
     return true;
+  }
   dep_fd_merge_relation_t relation = {.origins = origins};
   dep_fd_context_walk_t walk = {journal, {left, right}, &relation};
   bool complete = dep_route_map_diff(
@@ -5612,7 +5635,8 @@ static bool dep_fd_exact_roots(dep_route_journal_t *journal, uint32_t left,
       dep_fd_exact_context_key, &walk);
   /* The visitor can stop on a proved distinction; an exhausted walk cannot
    * establish that the remaining keys agree. */
-  if (shell_source_work_exhausted() || (!complete && !relation.apart))
+  if (shell_source_resource_error() != SHELL_OK ||
+      (!complete && !relation.apart))
     return false;
   if (!relation.apart && (bits & DEP_EXACT_CONTEXT)) {
     exact.roots = &walk.roots;
@@ -5624,6 +5648,8 @@ static bool dep_fd_exact_roots(dep_route_journal_t *journal, uint32_t left,
       return false;
     relation.apart = more & DEP_EXACT_APART;
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   *apart = relation.apart;
   return true;
 }
@@ -5645,6 +5671,8 @@ static SHELL_NONNULL(1, 2,
                                                dep_route_journal_t *journal,
                                                uint32_t source_root,
                                                bool *apart) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (destination->root == source_root) {
     DEP_TRACE(SHELLSPLIT_TRACE_MERGE, 0);
     return true;
@@ -5664,16 +5692,18 @@ static SHELL_NONNULL(1, 2,
     destination->root = cached->result;
     return true;
   }
-  if (!dep_fd_exact_roots(journal, left_root, source_root, false, apart))
+  bool distinct;
+  uint32_t candidate = left_root;
+  if (!dep_fd_exact_roots(journal, left_root, source_root, false, &distinct) ||
+      (!distinct &&
+       !dep_fd_force_join_roots(journal, left_root, source_root, &candidate)))
     return false;
-  if (!*apart && !dep_fd_force_join_roots(journal, left_root, source_root,
-                                          &destination->root))
-    return false;
-  DEP_TRACE(SHELLSPLIT_TRACE_MERGE, *apart ? 3 : 4);
+  DEP_TRACE(SHELLSPLIT_TRACE_MERGE, distinct ? 3 : 4);
   /* UINT32_MAX caches an unfactorable association, not a journal root. */
-  *cached =
-      (dep_route_join_t){low, high, *apart ? UINT32_MAX : destination->root,
-                         journal->arena->join_epoch};
+  *cached = (dep_route_join_t){low, high, distinct ? UINT32_MAX : candidate,
+                               journal->arena->join_epoch};
+  destination->root = candidate;
+  *apart = distinct;
   return true;
 }
 
@@ -5684,13 +5714,18 @@ static SHELL_NONNULL(1, 2,
 static SHELL_NONNULL(1, 2, 4) bool dep_fd_factor_origins(
     dep_route_state_t *destination, dep_route_journal_t *journal,
     uint32_t source_root, bool *apart) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (destination->root == source_root)
     return true;
   uint32_t left_root = destination->root;
-  if (!dep_fd_exact_roots(journal, left_root, source_root, true, apart))
+  bool distinct;
+  if (!dep_fd_exact_roots(journal, left_root, source_root, true, &distinct) ||
+      (!distinct && !dep_fd_force_join_roots(journal, left_root, source_root,
+                                             &destination->root)))
     return false;
-  return *apart || dep_fd_force_join_roots(journal, left_root, source_root,
-                                           &destination->root);
+  *apart = distinct;
+  return true;
 }
 
 /* The outcomes of one operation, joined per inherited low-interval case, as
@@ -5724,7 +5759,8 @@ static SHELL_NONNULL(1, 2) bool dep_fd_join_root(dep_route_state_t *destination,
 static SHELL_NONNULL(1, 2, 3) bool dep_fd_join_versions(
     dep_route_state_t *destination, const dep_route_state_t *source,
     dep_route_journal_t *journal, unsigned tag) {
-  if (destination->truncated || source->truncated)
+  if (destination->truncated || source->truncated ||
+      shell_source_resource_error() != SHELL_OK)
     return false;
   dep_route_state_t joined = dep_route_state_single(destination->root);
   for (unsigned side = 0; side < 2; side++) {
@@ -5736,6 +5772,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_join_versions(
                                     tag))
         return false;
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   dep_route_state_inherit(&joined, destination);
   dep_route_state_inherit(&joined, source);
   *destination = joined;
@@ -5796,13 +5834,19 @@ enum { DEP_ROUTE_MERGE_WINDOW = 4, DEP_ROUTE_MERGE_BUDGET = 256 };
 
 static SHELL_NONNULL(1, 2) bool dep_fd_widen(dep_route_state_t *state,
                                              dep_route_journal_t *journal) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   uint32_t count = dep_route_state_count(state);
   if (count <= DEP_ROUTE_VERSION_LIMIT)
     return true;
   uint32_t roots[DEP_ROUTE_STATE_CAPACITY], n = 0, root;
   dep_route_iterator_t iterator = dep_route_iterator(state);
-  while (dep_route_next(&iterator, journal, &root))
+  while (dep_route_next(&iterator, journal, &root)) {
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     roots[n++] = root;
+  }
+  uint32_t widenings = 0;
   while (n > DEP_ROUTE_VERSION_LIMIT) {
     uint32_t best_low = 0, best_high = 0;
     bool tried[DEP_ROUTE_STATE_CAPACITY][DEP_ROUTE_MERGE_WINDOW] = {{false}};
@@ -5813,6 +5857,8 @@ static SHELL_NONNULL(1, 2) bool dep_fd_widen(dep_route_state_t *state,
         for (uint32_t high = low + 1;
              high < n && high <= low + DEP_ROUTE_MERGE_WINDOW; high++) {
           DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_ALTERNATIVES);
+          if (shell_source_resource_error() != SHELL_OK)
+            return false;
           bool *attempted = &tried[low][high - low - 1];
           if (*attempted)
             continue;
@@ -5820,7 +5866,7 @@ static SHELL_NONNULL(1, 2) bool dep_fd_widen(dep_route_state_t *state,
           if (!last &&
               !shell_pmap_diff_within(&journal->arena->maps, roots[low],
                                       roots[high], budget, &differing)) {
-            if (shell_source_work_exhausted())
+            if (shell_source_resource_error() != SHELL_OK)
               return false;
             continue;
           }
@@ -5834,14 +5880,14 @@ static SHELL_NONNULL(1, 2) bool dep_fd_widen(dep_route_state_t *state,
             best_high = high;
             break;
           }
-          if (shell_source_work_exhausted())
+          if (shell_source_resource_error() != SHELL_OK)
             return false;
         }
       if (last && !best_high)
         return false;
     }
     DEP_TRACE(SHELLSPLIT_TRACE_WIDEN, 1);
-    journal->widenings++;
+    widenings++;
     roots[best_low] = joined.root;
     memmove(&roots[best_high], &roots[best_high + 1],
             (n - best_high - 1) * sizeof(roots[0]));
@@ -5850,6 +5896,8 @@ static SHELL_NONNULL(1, 2) bool dep_fd_widen(dep_route_state_t *state,
      * otherwise we can perform an additional lossy widening needlessly. */
     for (uint32_t i = 0; i < n; ++i) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_ALTERNATIVES);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
       if (i != best_low && roots[i] == joined.root) {
         memmove(&roots[i], &roots[i + 1], (n - i - 1) * sizeof(roots[0]));
         --n;
@@ -5865,18 +5913,28 @@ static SHELL_NONNULL(1, 2) bool dep_fd_widen(dep_route_state_t *state,
       return false;
   }
   widened.truncated = state->truncated || widened.truncated;
+  if (widened.truncated || shell_source_resource_error() != SHELL_OK)
+    return false;
   *state = widened;
-  return !state->truncated;
+  journal->widenings += widenings;
+  return true;
 }
 
 /* Merge the classes, then bound the versions they keep. */
 static SHELL_NONNULL(1, 2, 3) bool dep_fd_merge(dep_route_state_t *destination,
                                                 const dep_route_state_t *source,
                                                 dep_route_journal_t *journal) {
-  if (destination->truncated || source->truncated)
+  if (destination->truncated || source->truncated ||
+      shell_source_resource_error() != SHELL_OK)
     return false;
-  return dep_fd_merge_classes(destination, source, journal) &&
-         dep_fd_widen(destination, journal);
+  /* Both class merging and widening are fallible. Keep the last complete
+   * destination visible until both have succeeded. */
+  dep_route_state_t candidate = *destination;
+  if (!dep_fd_merge_classes(&candidate, source, journal) ||
+      !dep_fd_widen(&candidate, journal))
+    return false;
+  *destination = candidate;
+  return true;
 }
 
 /* A path which has not needed a symbolic relation still contributes all of
@@ -5918,6 +5976,8 @@ static SHELL_NONNULL(1, 4) bool dep_fd_add(dep_fd_flow_t *flow,
                                            unsigned outcome,
                                            dep_route_state_t state,
                                            dep_route_journal_t *journal) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   uint8_t bit = (uint8_t)(1u << outcome);
   if (flow->mask & bit) {
     /* A terminated path (exit, replacement or abort) reaches no later
@@ -5952,18 +6012,21 @@ static SHELL_NONNULL(1, 3, 4) bool dep_fd_select(const dep_fd_flow_t *flow,
                                                  uint8_t mask,
                                                  dep_route_journal_t *journal,
                                                  dep_route_state_t *selected) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   bool found = false;
-  *selected = (dep_route_state_t){0};
+  dep_route_state_t candidate = {0};
   for (unsigned i = 0; i < 5; i++)
     if (flow->mask & mask & (1u << i)) {
       if (found) {
-        if (!dep_fd_merge(selected, &flow->state[i], journal))
+        if (!dep_fd_merge(&candidate, &flow->state[i], journal))
           return false;
       } else {
-        *selected = flow->state[i];
+        candidate = flow->state[i];
         found = true;
       }
     }
+  *selected = candidate;
   return true;
 }
 
