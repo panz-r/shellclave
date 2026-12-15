@@ -63,7 +63,9 @@ shell_processed_commands_parse(const char *command_line, size_t command_length,
  * byte domain, syntax and supported semantics once; collection constructs
  * borrowed nested body records without revalidating their descendants. Resource
  * limits and allocation failures remain checked during construction. Source
- * storage stays immutable until return. */
+ * storage stays immutable until return. The collector supplies at most
+ * SHELL_MAX_SUBCOMMANDS entries. Renderers borrow this unchanged count and
+ * the corresponding commands array. */
 typedef struct {
   shell_command_t *commands;
   size_t count;

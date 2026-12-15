@@ -2691,6 +2691,9 @@ build_typed_stages(const shell_anomaly_stages_t *stages,
                    shell_netstring_buffer_t *command,
                    shell_netstring_buffer_t *type, size_t *subcommand_count) {
   *subcommand_count = 0;
+  _Static_assert(SHELL_MAX_SUBCOMMANDS <= DEP_EXECUTION_EVENT_CAPACITY &&
+                     DEP_SCRIPT_UNROLL_LIMIT <= DEP_EXECUTION_EVENT_CAPACITY,
+                 "stage measurements must cover both collection limits");
   size_t raw_lengths[DEP_EXECUTION_EVENT_CAPACITY];
   size_t inner_lengths[DEP_EXECUTION_EVENT_CAPACITY];
   size_t stage_count = stages->count;
