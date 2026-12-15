@@ -6,6 +6,7 @@
 #include "shell_pipeline_internal.h"
 #include "shell_processor_internal.h"
 #include "shell_semantics_internal.h"
+#include "shell_sort_internal.h"
 #include "shell_source_admission_internal.h"
 #include "shell_source_internal.h"
 #include "shell_token_regions_internal.h"
@@ -2378,8 +2379,8 @@ static SHELL_NONNULL(1, 4, 6) shell_process_status_t
       }
     }
     if (result->group_io_op_count > 1)
-      qsort(result->group_io_ops, result->group_io_op_count,
-            sizeof(*result->group_io_ops), compare_group_io_ops);
+      shell_sort_inplace(result->group_io_ops, result->group_io_op_count,
+                         sizeof(*result->group_io_ops), compare_group_io_ops);
   }
 
   size_t total_output = 0;
