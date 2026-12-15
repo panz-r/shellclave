@@ -47,7 +47,7 @@ typedef struct {
   size_t length, run, max_run, capacity;
   size_t first_star, last_star;
   shell_source_glob_scan_t brackets;
-  size_t stars, star_index;
+  size_t stars;
   bool has_question, previous_star;
 } pattern_builder_t;
 
@@ -74,11 +74,8 @@ static SHELL_NONNULL(3) bool pattern_byte(unsigned char byte, bool quoted,
   if (star) {
     if (!builder->stars)
       builder->first_star = builder->length;
+    ++builder->stars;
     builder->last_star = builder->length;
-  }
-  if (star) {
-    builder->stars++;
-    builder->star_index = builder->length;
   }
   builder->length++;
   builder->previous_star = star;
@@ -336,11 +333,6 @@ static SHELL_NONNULL(1, 5) bool comparison_rhs(
   if (!shell_source_visit_quoted_word(s + p, end - p, admit_pattern_byte,
                                       &builder))
     return false;
-  /* With questions, allow at most one effective star. Its two anchored
-   * runs have fixed character widths; separated stars would require
-   * searching for an interior run containing questions. */
-  if (builder.stars > 1 && builder.has_question)
-    return false;
   if (builder.stars || builder.has_question)
     *predicate = *predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL
                      ? SHELL_CONDITIONAL_PATTERN_NOT_MATCH
@@ -425,8 +417,8 @@ static SHELL_NONNULL(1, 7) bool match_pattern(const pattern_unit_t *units,
   return true;
 }
 
-/* A pattern containing questions has fixed-width runs on either side of
- * its optional star. In UTF-8 mode every literal run must itself be valid,
+/* A pattern containing questions has fixed-width star-separated runs.
+ * In UTF-8 mode every literal run must itself be valid,
  * so each successful literal run leaves the cursor on a character boundary.
  * Do not assume character semantics for malformed pattern or subject bytes. */
 static SHELL_NONNULL(1) bool question_pattern_valid_utf8(
@@ -492,37 +484,74 @@ static SHELL_NONNULL(1, 7) bool match_question_run(
   return true;
 }
 
-/* star is count for a fixed-width pattern or the sole active star's index.
- * Match the prefix first and the suffix in the remaining span. The star
- * consumes exactly the intervening bytes (possibly none). For UTF-8, each
- * successful anchored run ends on a character boundary. */
+/* first and last are count for a fixed-width pattern, otherwise the first
+ * and last active star indices. Reserve disjoint anchored ends first. Every
+ * interior run has a fixed width in the chosen character mode, so its
+ * earliest occurrence also ends earliest and leaves the largest remaining
+ * span for subsequent runs. No previously matched run needs reconsideration.
+ * Candidate starts advance by whole characters in UTF-8 mode. Candidate
+ * comparisons charge match_question_run's work budget; a difficult interior
+ * search can cost O(subject bytes * pattern bytes), but cannot backtrack
+ * exponentially or exceed the enclosing source operation's work allowance.
+ * Zero/one-star patterns still use only their linear anchored matches. */
 static SHELL_NONNULL(1) bool match_questions(const pattern_unit_t *units,
-                                             size_t count, size_t star,
-                                             const char *data, size_t length,
-                                             bool utf8) {
-  size_t prefix, suffix;
-  if (!match_question_run(units, star, data, length, utf8, false, &prefix))
+                                             size_t count, size_t first,
+                                             size_t last, const char *data,
+                                             size_t length, bool utf8) {
+  size_t cursor, suffix;
+  if (!match_question_run(units, first, data, length, utf8, false, &cursor))
     return false;
-  if (star == count)
-    return prefix == length;
-  return match_question_run(units + star + 1, count - star - 1,
-                            prefix ? data + prefix : data, length - prefix,
-                            utf8, true, &suffix);
+  if (first == count)
+    return cursor == length;
+  if (!match_question_run(units + last + 1, count - last - 1,
+                          cursor ? data + cursor : data, length - cursor, utf8,
+                          true, &suffix))
+    return false;
+  size_t stop = length - suffix;
+  for (size_t run = first + 1; run < last;) {
+    size_t end = run;
+    while (units[end].wildcard != '*') {
+      if (!shell_source_work_charge(1))
+        return false;
+      ++end;
+    }
+    size_t width = end - run;
+    /* Adjacent stars have collapsed, so every interior run consumes at
+     * least one unit. Its projected byte count is a lower bound on the
+     * bytes consumed in either character mode. */
+    for (;;) {
+      if (width > stop - cursor || !shell_source_work_charge(1))
+        return false;
+      size_t consumed;
+      if (match_question_run(units + run, width, data + cursor, stop - cursor,
+                             utf8, false, &consumed)) {
+        cursor += consumed;
+        break;
+      }
+      if (shell_source_work_exhausted())
+        return false;
+      cursor +=
+          utf8 ? shell_scalar_utf8_width(data + cursor, stop - cursor) : 1;
+    }
+    run = end + 1;
+  }
+  return true;
 }
 
 /* The executor can use C/POSIX or any UTF-8 locale. Return a proof only
  * when both admitted character modes agree. Neither mode consults the host
  * locale. A malformed span is outside this proof domain, not a parse error. */
-static SHELL_NONNULL(1, 6) bool evaluate_questions(const pattern_unit_t *units,
-                                                   size_t count, size_t star,
-                                                   const char *data,
-                                                   size_t length,
-                                                   bool *matched) {
+static SHELL_NONNULL(1,
+                     7) bool evaluate_questions(const pattern_unit_t *units,
+                                                size_t count, size_t first,
+                                                size_t last, const char *data,
+                                                size_t length, bool *matched) {
   if (!question_pattern_valid_utf8(units, count) ||
       (length && !shell_scalar_valid_literal_utf8(data, length)))
     return false;
-  bool bytes = match_questions(units, count, star, data, length, false);
-  bool characters = match_questions(units, count, star, data, length, true);
+  bool bytes = match_questions(units, count, first, last, data, length, false);
+  bool characters =
+      match_questions(units, count, first, last, data, length, true);
   if (shell_source_resource_error() != SHELL_OK || bytes != characters)
     return false;
   *matched = bytes;
@@ -562,7 +591,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool evaluate_pattern(
   }
   if (build.has_question)
     return evaluate_questions(units, build.length,
-                              build.stars ? build.star_index : build.length,
+                              build.stars ? build.first_star : build.length,
+                              build.stars ? build.last_star : build.length,
                               subject.data, subject.length, matched);
   size_t *prefix = shell_source_scratch_take_array(
       build.max_run, sizeof(size_t), _Alignof(size_t));

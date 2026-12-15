@@ -238,9 +238,11 @@ typedef struct {
  * cannot establish truth and remains observable through the enclosing source
  * operation. Uses operation scratch for one static value,
  * releasing it before return. Static star patterns use projected units and a
- * KMP prefix table with linear matching work. Question patterns with zero
- * or one effective star compare anchored runs in byte and UTF-8 character
- * modes with linear work. Never executes expansion or allocates a heap. */
+ * KMP prefix table with linear matching work. Patterns containing questions
+ * compare anchored runs and search for the earliest interior runs in byte
+ * and UTF-8 character modes. Zero/one-star work is linear; interior searches
+ * may be quadratic and are charged to the source work allowance. Never
+ * executes expansion or allocates a heap. */
 bool shell_conditional_evaluate(const char *source,
                                 const shell_conditional_primary_t *condition,
                                 const shell_conditional_value_t values[2],

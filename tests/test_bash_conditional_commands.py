@@ -572,7 +572,7 @@ class ConditionalCommands(unittest.TestCase):
                 self.assertNotEqual(self.bash_result(source, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(source, "--status"), 2)
         for source in ('[[ x == $value ]]', '[[ x == "${value}"* ]]',
-                       '[[ x == *?* ]]', '[[ x == [xy] ]]',
+                       '[[ x == [xy] ]]',
                        '[[ x == @(x|y) ]]', '[[ x == *(x) ]]',
                        '[[ x == ~/* ]]'):
             with self.subTest(source=source):
@@ -824,12 +824,12 @@ class ConditionalCommands(unittest.TestCase):
                 result = self.bash_result(source, locale=locale)
                 self.assertIn(result.returncode, (0, 1))
                 self.assertFalse(result.stderr)
-        for source in ('[[ x == *?* ]]', '[[ x == ?*x* ]]', '[[ x == ?(x) ]]',
+        for source in ('[[ x == ?(x) ]]',
                        '[[ x == [x?] ]]', '[[ x == "$prefix"? ]]'):
             self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
             self.assertEqual(self.probe_result(source, '--status'), 4)
 
-    def test_single_star_question_patterns(self):
+    def test_star_question_patterns(self):
         available = subprocess.run(['locale', '-a'], capture_output=True,
                                    text=True, check=True, timeout=10).stdout.splitlines()
         utf8 = next((name for name in available
@@ -838,6 +838,23 @@ class ConditionalCommands(unittest.TestCase):
         self.assertEqual(self.bash_result(
             "value=$'\\xc3\\xa9'; [[ ${#value} == 1 ]]", locale=utf8).returncode, 0)
         cases = (
+            ("''", '*?*', False, False), ('x', '*?*', True, True),
+            ('x', '?*x*', False, False), ('ab', '?*?*', True, True),
+            ('a', '*?*?*', False, False), ('ab', '*?*?*', True, True),
+            ('aaaaabz', '*a?b*z', True, True), ('aaaaacz', '*a?b*z', False, False),
+            ('ababa', '*a?*ba', True, True), ('aba', '*a?*ba', False, False),
+            ('aXXbYYYcd', 'a*?b*?c*d', True, True),
+            ('aXXbYYYce', 'a*?b*?c*d', False, False),
+            ("'a?b*'", r"*'?'?*\*", True, True),
+            ('abcd', "*''*?*''*?*", True, True),
+            ('abcd', '*?*\\\n*?*', True, True),
+            ("$'a/\\n'", '*?*?*?*', True, True),
+            ('é', '*?*?*', True, False), ('é', '*?*', True, True),
+            ('é', '*?*?*?*', False, False), ('éa', '*?*?a*', True, False),
+            ('日本', '*日?*', True, True), ('日本', '*?日*', False, False),
+            ('日本', '*?本*', True, True), ('é日x', '*?日*?*', True, True),
+            ('éx', '*??x*', True, False), ('😀x', '*?*??x*', True, False),
+            ('é', '*?*?*?*', True, False),
             ("''", '?*', False, False), ("''", '*?', False, False),
             ('x', '?*', True, True), ('x', '*?', True, True),
             ('x', '?*?', False, False), ('xx', '?*?', True, True),
@@ -877,11 +894,11 @@ class ConditionalCommands(unittest.TestCase):
                             result = self.bash_result(source, locale=locale)
                             self.assertEqual(result.returncode, 0 if truth else 1)
                             self.assertFalse(result.stderr)
-        for source in ("[[ $'\\xff' == *? ]]", "[[ é == *$'\\xc3'? ]]"):
+        for source in ("[[ $'\\xff' == *? ]]", "[[ é == *$'\\xc3'? ]]",
+                       "[[ $'\\xff' == *?* ]]", "[[ é == *$'\\xc3'?* ]]"):
             self.assertEqual(self.probe_result(source, '--status'), 0)
             self.assertEqual(self.probe_result(source), 0)
-        for source in ('[[ x == *?* ]]', '[[ x == ?*x* ]]',
-                       '[[ x == ?*(x) ]]', '[[ x == [x?]* ]]',
+        for source in ('[[ x == ?*(x) ]]', '[[ x == [x?]* ]]',
                        '[[ x == "$prefix"?* ]]'):
             self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
             self.assertEqual(self.probe_result(source, '--status'), 4)
@@ -1071,7 +1088,7 @@ class ConditionalCommands(unittest.TestCase):
                 completed = prefix + "(printf x) == x ]]" if "!" not in prefix else prefix + "(printf x) ]]"
                 self.assertEqual(self.bash_result(completed, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(completed, "--status"), 0)
-        for source in ("[[ x == *?* ]]", "[[ x =~ y ]]", "[[ -R $name ]]"):
+        for source in ("[[ x == [x?] ]]", "[[ x =~ y ]]", "[[ -R $name ]]"):
             with self.subTest(source=source):
                 self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(source, "--status"), 4)
