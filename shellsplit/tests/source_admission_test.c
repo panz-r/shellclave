@@ -24,6 +24,7 @@
 #include "../src/shell_depgraph_internal.h"
 #include "../src/shell_expand_internal.h"
 #include "../src/shell_fast_range_internal.h"
+#include "../src/shell_keywords_internal.h"
 #include "../src/shell_pipeline_internal.h"
 #include "../src/shell_processor_internal.h"
 #include "../src/shell_scalar_pattern_internal.h"
@@ -6550,6 +6551,150 @@ static void source_redirect_refusal_cutoffs(void) {
       CHECK(ok && redirect.type == SHELL_TOKEN_REDIRECT_BOTH_APPEND &&
             redirect.operator_end == sizeof(source) - 2);
     shell_source_work_end();
+  }
+}
+
+/* Exhaustion is not a lexical observation. Sweep the entire range of
+ * allowances around each helper's actual successful scan, checking that a
+ * refusal neither publishes a positive fact nor advances an output cursor. */
+static void source_lexical_fact_refusal_cutoffs(void) {
+  enum {
+    PENDING_KEYWORD,
+    GLOB,
+    ARRAY_ASSIGNMENT,
+    IDENTIFIER,
+    PARAMETER_OPERATOR,
+    ARRAY_ELEMENT,
+    FILE_SUBSTITUTION,
+    REDIRECT_EXTENT,
+    COMPOUND_TAIL,
+    REDIRECT_LIST
+  };
+  static const struct {
+    const char *source;
+    int mode, expected;
+    size_t a, b;
+  } cases[] = {
+      {"th\\\n\\\nX", PENDING_KEYWORD, 0, SIZE_MAX, SIZE_MAX},
+      {"th\\\n\\\n", PENDING_KEYWORD, 1, SIZE_MAX, SIZE_MAX},
+      {"[abc]", GLOB, 1, 5, SIZE_MAX},
+      {"[[:x]a", GLOB, 1, 5, SIZE_MAX},
+      {"a[1]=\\\n\\\n(x)", ARRAY_ASSIGNMENT, ARRAY_WORD_COMPOUND, 9, SIZE_MAX},
+      {"a[1]=\\\n\\\nx", ARRAY_ASSIGNMENT, ARRAY_WORD_INDEXED, 5, SIZE_MAX},
+      {"foo\\\n\\\nbar", IDENTIFIER, 1, 10, SIZE_MAX},
+      {":\\\n\\\n-x", PARAMETER_OPERATOR, 1, 6, SIZE_MAX},
+      {"#\\\n\\\n#x", PARAMETER_OPERATOR, 1, 6, SIZE_MAX},
+      {"[abc]=x", ARRAY_ELEMENT, 1, 7, 7},
+      {"abc", ARRAY_ELEMENT, 1, 3, 3},
+      {"[abc", ARRAY_ELEMENT, 1, 4, 4},
+      {"<x;", FILE_SUBSTITUTION, 1, 1, 2},
+      {"<x ;", FILE_SUBSTITUTION, 1, 1, 2},
+      {"<x ;notempty", FILE_SUBSTITUTION, 0, SIZE_MAX, SIZE_MAX},
+      {">\\\n\\\nfile", REDIRECT_EXTENT, 1, 9, SIZE_MAX},
+      {">foo", REDIRECT_EXTENT, 1, 4, SIZE_MAX},
+      {">\"", REDIRECT_EXTENT, 1, 2, SIZE_MAX},
+      {" >foo | bar", COMPOUND_TAIL, 1, 5, 8},
+      {" | \\\n\\\nbar", COMPOUND_TAIL, 1, 0, 7},
+      {">x \\\n\\\n", REDIRECT_LIST, 1, SIZE_MAX, SIZE_MAX},
+      {">x \\\n\\\nnotredirect", REDIRECT_LIST, 0, SIZE_MAX, SIZE_MAX},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    bool refused = false, finished = false;
+    for (size_t budget = 0; budget < 64; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+      shell_source_work_limit(budget);
+      size_t a = SIZE_MAX, b = SIZE_MAX;
+      int result = 0;
+      bool escape = false;
+      shell_source_array_elements_t elements = {0};
+      shell_source_array_element_t element = {
+          .start = SIZE_MAX, .value = SIZE_MAX, .end = SIZE_MAX};
+      shell_source_compound_tail_t tail = {0};
+      switch (cases[i].mode) {
+      case PENDING_KEYWORD:
+        result = shell_source_pending_list_keyword(
+            source, length, 0, SHELL_RANGE_ROLE_CONDITION, false, &escape);
+        CHECK(!escape);
+        break;
+      case GLOB: {
+        shell_source_glob_probe_t probe =
+            shell_source_probe_glob_bracket(source, length, 0);
+        result = probe.complete;
+        a = probe.after;
+        break;
+      }
+      case ARRAY_ASSIGNMENT:
+        result =
+            shell_tokenizer_array_assignment_probe(source, length, 0, true, &a);
+        break;
+      case IDENTIFIER:
+        a = shell_source_prefix_identifier_end(source, length, 0);
+        result = a != 0;
+        break;
+      case PARAMETER_OPERATOR:
+        result = shell_source_parameter_word_operator(source, length, 0, &a);
+        break;
+      case ARRAY_ELEMENT:
+        result = shell_source_next_array_element(source, length, &elements,
+                                                 &element);
+        a = element.end;
+        b = elements.position;
+        break;
+      case FILE_SUBSTITUTION:
+        result = shell_source_file_substitution(source, length, &a, &b);
+        break;
+      case REDIRECT_EXTENT:
+        a = shell_source_skip_redirect(source, 0, length);
+        result = a != 0;
+        break;
+      case COMPOUND_TAIL:
+        tail = shell_source_parse_compound_tail(source, length, 0);
+        result = tail.has_pipeline;
+        a = tail.redirect_end;
+        b = tail.next_stage;
+        break;
+      case REDIRECT_LIST:
+        result = shell_source_redirect_list_before_group(source, 0, length);
+        break;
+      }
+      if (shell_source_work_exhausted()) {
+        CHECK(!result);
+        switch (cases[i].mode) {
+        case GLOB:
+          CHECK(a == length);
+          break;
+        case IDENTIFIER:
+        case REDIRECT_EXTENT:
+          CHECK(a == 0);
+          break;
+        case ARRAY_ELEMENT:
+          CHECK(!elements.position && element.start == SIZE_MAX &&
+                element.value == SIZE_MAX && element.end == SIZE_MAX);
+          break;
+        case COMPOUND_TAIL:
+          CHECK(!a && !b && tail.pipe_mode == SHELL_PIPE_MODE_NONE);
+          break;
+        default:
+          CHECK(a == SIZE_MAX && b == SIZE_MAX);
+          break;
+        }
+        refused = true;
+      } else {
+        CHECK(shell_source_resource_error() == SHELL_OK);
+        CHECK(result == cases[i].expected && a == cases[i].a &&
+              b == cases[i].b);
+        if (cases[i].mode == ARRAY_ELEMENT)
+          CHECK(element.word == (strcmp(source, "[abc") != 0));
+        if (cases[i].mode == COMPOUND_TAIL)
+          CHECK(tail.pipe_mode == SHELL_PIPE_MODE_STDOUT);
+        finished = true;
+      }
+      shell_source_operation_end();
+    }
+    CHECK(refused && finished);
   }
 }
 
@@ -13543,6 +13688,7 @@ static int run_source(int argc, char **argv) {
   source_parameter_span_cutoffs();
   source_arithmetic_span_cutoffs();
   source_redirect_refusal_cutoffs();
+  source_lexical_fact_refusal_cutoffs();
   size_t case_work = case_matching_work(512, 64);
   CHECK(case_work && case_matching_work(2048, 256) < 6 * case_work);
   size_t mixed_work = mixed_case_join_work(6);
