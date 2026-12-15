@@ -2409,7 +2409,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo_one(
       if (!dep_allocation_select(&saved, journal, domain, low))
         return false;
       dep_fd_ref_t holder = dep_fd_numeric(undo_key);
-      dep_route_set_t undo = {0}, mark = {0};
+      dep_route_set_t undo = {0}, mark = {0}, ownership = {0};
+      dep_route_set_set(&ownership,
+                        (dep_fd_route_t){DEP_ROUTE_INHERITED, undo_key});
       dep_route_set_set(&undo, (dep_fd_route_t){DEP_ROUTE_ALIAS, undo_key});
       if (!dep_route_state_store_access(
               &saved, journal, holder, DEP_FD_ACCESS_SELECTOR,
@@ -2429,7 +2431,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo_one(
       if (!dep_route_state_store_access(&saved, journal, holder,
                                         DEP_FD_ACCESS_SAVED, undo) ||
           !dep_route_state_store_access(&saved, journal, holder,
-                                        DEP_FD_ACCESS_SCRATCH, live))
+                                        DEP_FD_ACCESS_SCRATCH, ownership))
         return false;
       journal->save_marks = true;
       for (uint32_t slot = 0; slot < slots.count; slot++) {
@@ -3160,7 +3162,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_undo_indirect(
       return false;
   }
   uint32_t selector = dep_allocation_selector(journal, key);
-  dep_route_set_t undo = {0};
+  dep_route_set_t undo = {0}, ownership = {0};
+  dep_route_set_set(&ownership, (dep_fd_route_t){DEP_ROUTE_INHERITED, key});
   dep_route_set_set(&undo, (dep_fd_route_t){DEP_ROUTE_ALIAS, key});
   /* Indirection changes the physical representation of a save, not the
    * alternatives on which no save was made. Keep their failed-open causes. */
@@ -3175,7 +3178,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_undo_indirect(
       !dep_route_state_store_access(state, journal, holder, DEP_FD_ACCESS_SAVED,
                                     undo) ||
       !dep_route_state_store_access(state, journal, holder,
-                                    DEP_FD_ACCESS_SCRATCH, live))
+                                    DEP_FD_ACCESS_SCRATCH, ownership))
     return false;
   journal->save_marks = true;
   for (uint32_t i = 0; i < saved.count; i++) {
@@ -6960,10 +6963,10 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_save_added(
   for (uint32_t i = 0; i < current.count; i++) {
     /* A dup of a scratch descriptor inherits its close-on-exec property,
      * not the undo registration. Closing that copy cannot destroy the
-     * original save. Actual physical saves carry their operation key. */
+     * original save. Actual saves, concrete or symbolic, carry their
+     * operation key. */
     if (current.routes[i].kind == DEP_ROUTE_ABSENT ||
-        (fd.value <= SHELL_DEP_FD_MAX &&
-         current.routes[i].kind == DEP_ROUTE_INHERITED &&
+        (current.routes[i].kind == DEP_ROUTE_INHERITED &&
          current.routes[i].value == UINT32_MAX))
       continue;
     bool held = false;
@@ -12616,6 +12619,75 @@ bool shellsplit_test_private_refinement_contract(void *workspace) {
   if (!dep_fd_assume_binding(&state, j, key, &possible, false) || !possible)
     return false;
   return !dep_fd_occupancy(&state, j, 11).may_be_occupied;
+}
+
+/* Closing a private scratch copy does not destroy its source's undo save. */
+bool shellsplit_test_private_copy_contract(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  j->next_selector = &((dep_route_workspace_t *)workspace)->next_selector;
+  j->scratch_observable = true;
+  j->observable_fds[0] = 10;
+  j->observable_fd_count = 1;
+  j->named_closes = true;
+  dep_route_state_t shell = {0}, state = shell;
+  dep_fd_op_t outer = {.kind = DEP_FD_OP_DUP,
+                       .fd = 1,
+                       .target_fd = 0,
+                       .pos = 4,
+                       .undo_observable = true,
+                       .undo_mode = DEP_UNDO_COMPOUND};
+  if (!dep_prepare_numeric_undo_one(&state, j, &outer, &outer, 1,
+                                    DEP_ALLOCATION_TARGET_UNDO, false))
+    return false;
+  uint32_t key = dep_undo_slot(j, &outer, DEP_ALLOCATION_TARGET_UNDO, false);
+  if (!dep_test_fact_is(&state, j, key, DEP_FD_ACCESS_SAVED, DEP_ROUTE_ALIAS,
+                        10))
+    return false;
+  dep_route_state_t other = state;
+  dep_fd_op_t occupy = {.kind = DEP_FD_OP_DUP,
+                        .fd = 11,
+                        .target_fd = 1,
+                        .pos = 8,
+                        .undo_mode = DEP_UNDO_CHILD};
+  if (!dep_route_state_apply_one(&other, j, &occupy, 1, NULL, NULL, NULL) ||
+      !dep_fd_join(&state, &other, j) ||
+      !dep_test_store_word(&state, j, 12, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_CLOSED, UINT32_MAX))
+    return false;
+  dep_fd_op_t copy = {.kind = DEP_FD_OP_DUP,
+                      .fd = SHELL_DEP_FD_NAMED,
+                      .fd_name = "f",
+                      .fd_name_len = 1,
+                      .target_fd = 10,
+                      .pos = 12,
+                      .resets_descriptor = true,
+                      .undo_mode = DEP_UNDO_CHILD};
+  if (!dep_route_state_apply(&state, j, &copy, 1, false, NULL))
+    return false;
+  dep_fd_ref_t name = {.value = SHELL_DEP_FD_NAMED, .name = "f", .name_len = 1};
+  dep_route_set_t ids = dep_fd_raw_fact(&state, j, name, DEP_FD_ACCESS_BINDING);
+  if (ids.count != 1 || ids.routes[0].kind != DEP_ROUTE_ALIAS ||
+      ids.routes[0].value <= SHELL_DEP_FD_MAX)
+    return false;
+  dep_route_set_t scratch = dep_fd_raw_fact(
+      &state, j, dep_fd_numeric(ids.routes[0].value), DEP_FD_ACCESS_SCRATCH);
+  if (!dep_scratch_definite(&scratch))
+    return false;
+  copy.kind = DEP_FD_OP_CLOSE;
+  copy.resets_descriptor = false;
+  copy.undo_mode = DEP_UNDO_COMMAND;
+  copy.pos = 16;
+  if (!dep_fd_exec_contract_holds(&copy, &state, &state, &shell, j) ||
+      !dep_fd_save_added(&state, &shell, j, dep_fd_numeric(10)))
+    return false;
+
+  /* The private holder of a real symbolic save is not an ordinary copy. */
+  dep_test_fresh_workspace(workspace);
+  j->next_selector = &((dep_route_workspace_t *)workspace)->next_selector;
+  state = shell;
+  return dep_test_live_alias_save(&state, j, 10, &key) &&
+         dep_fd_save_added(&state, &shell, j, dep_fd_numeric(key));
 }
 
 #endif

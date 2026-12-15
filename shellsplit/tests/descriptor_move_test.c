@@ -1973,6 +1973,7 @@ int main(void) {
     }
   }
   CHECK(shellsplit_test_private_refinement_contract(limits.workspace));
+  CHECK(shellsplit_test_private_copy_contract(limits.workspace));
   CHECK(shellsplit_test_conditional_save_join_contract(limits.workspace));
   CHECK(shellsplit_test_shared_guard_cleanup_contract(limits.workspace));
   CHECK(shellsplit_test_indirect_retirement_contract(limits.workspace));
