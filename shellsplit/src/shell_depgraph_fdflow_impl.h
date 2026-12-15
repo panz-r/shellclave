@@ -2482,8 +2482,39 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
         if (binding.count == 1 && binding.routes[0].kind == DEP_ROUTE_ALIAS)
           source = dep_fd_numeric(binding.routes[0].value);
       }
-      copied_scratch =
+      dep_route_set_t source_scratch =
           dep_fd_raw_fact(&after, changes, source, DEP_FD_ACCESS_SCRATCH);
+      bool possible_scratch = dep_scratch_possible(&source_scratch);
+      bool definite_scratch = dep_scratch_definite(&source_scratch);
+      if (source.value == SHELL_DEP_FD_NAMED) {
+        dep_route_set_t binding =
+            dep_fd_raw_fact(&after, changes, source, DEP_FD_ACCESS_BINDING);
+        bool aliases = false, ordinary = binding.truncated;
+        for (uint32_t slot = 0; slot < binding.count; slot++) {
+          if (binding.routes[slot].kind != DEP_ROUTE_ALIAS) {
+            ordinary = true;
+            continue;
+          }
+          aliases = true;
+          dep_route_set_t scratch = dep_fd_raw_fact(
+              &after, changes, dep_fd_numeric(binding.routes[slot].value),
+              DEP_FD_ACCESS_SCRATCH);
+          possible_scratch |= dep_scratch_possible(&scratch);
+          ordinary |= !dep_scratch_definite(&scratch);
+        }
+        if (aliases)
+          definite_scratch = !ordinary;
+      }
+      /* Copy the close-on-exec property, not the identity of the physical
+       * save. Subsequent writes to the duplicate cannot change that save. */
+      if (possible_scratch) {
+        dep_route_set_set(&copied_scratch,
+                          (dep_fd_route_t){DEP_ROUTE_INHERITED, UINT32_MAX});
+        if (!definite_scratch &&
+            !dep_route_set_add(&copied_scratch,
+                               (dep_fd_route_t){DEP_ROUTE_ABSENT, UINT32_MAX}))
+          return false;
+      }
       for (unsigned direction = 0; direction < 2; direction++) {
         dep_route_set_t source_routes =
             dep_fd_fact(&after, changes, source,
@@ -2503,11 +2534,12 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
                         (dep_fd_route_t){DEP_ROUTE_UNAVAILABLE, UINT32_MAX});
       for (uint32_t access = DEP_FD_ACCESS_READ; access <= DEP_FD_ACCESS_WRITE;
            access <<= 1)
-        if (!dep_route_state_store_access(
+        if (!dep_route_state_store_binding(
                 &after, changes,
                 named && !indirect ? target
                                    : dep_fd_numeric(slots.routes[0].value),
-                (dep_fd_access_t)access, unavailable))
+                (dep_fd_access_t)access, unavailable, NULL, allocated != NULL,
+                false))
           return false;
     }
 
@@ -2749,7 +2781,7 @@ static SHELL_NONNULL(1, 2) bool dep_fd_op_may_allocate(
  * registered no undo. */
 static SHELL_NONNULL(1, 2, 3) bool dep_fd_undo_indirect(
     dep_route_state_t *state, dep_route_journal_t *journal,
-    const dep_route_state_t *entry, uint32_t key) {
+    const dep_route_state_t *entry, uint32_t key, bool sole_save) {
   if (key == SHELL_DEP_FD_NONE)
     return true;
   dep_fd_ref_t holder = dep_fd_numeric(key);
@@ -2827,6 +2859,21 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_undo_indirect(
       continue;
     /* The place keeps the scratch identity it had at entry; this save is
      * only possibly on it. */
+    /* For a single numeric undo, the selected save is the only change to
+     * its candidate places. Its byte/binding facts now live on holder;
+     * put back the original own snapshots, not the joined copies of the
+     * save. This changes neither the chosen occupancy nor another save.
+     * Moves and named closes can have overlapping undo registrations and
+     * cannot use this single-save restoration. */
+    if (sole_save)
+      for (uint32_t access = DEP_FD_ACCESS_READ;
+           access <= DEP_FD_ACCESS_BINDING; access <<= 1)
+        if (!dep_route_map_put(journal, &state->root, dep_fd_numeric(place),
+                               (dep_fd_access_t)access,
+                               dep_route_root_snapshot(
+                                   entry->root, journal, dep_fd_numeric(place),
+                                   (dep_fd_access_t)access)))
+          return false;
     dep_route_set_t mark = dep_fd_raw_fact(
         entry, journal, dep_fd_numeric(place), DEP_FD_ACCESS_SCRATCH);
     if (!dep_route_set_add(&mark, (dep_fd_route_t){DEP_ROUTE_ALIAS, key}) ||
@@ -3037,15 +3084,16 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply(
         if (!have_choice[origin])
           continue;
         if (origin_views[origin] > 1 &&
-            (!dep_fd_undo_indirect(&chosen[origin], changes, &entry,
-                                   dep_undo_slot(changes, op,
-                                                 DEP_ALLOCATION_TARGET_UNDO,
-                                                 false)) ||
+            (!dep_fd_undo_indirect(
+                 &chosen[origin], changes, &entry,
+                 dep_undo_slot(changes, op, DEP_ALLOCATION_TARGET_UNDO, false),
+                 op->kind != DEP_FD_OP_MOVE && op->fd != SHELL_DEP_FD_NAMED) ||
              (op->kind == DEP_FD_OP_MOVE && !dep_fd_op_numeric_self_dup(op) &&
               !dep_fd_undo_indirect(&chosen[origin], changes, &entry,
                                     dep_undo_slot(changes, &source_close,
                                                   DEP_ALLOCATION_MOVE_UNDO,
-                                                  false)))))
+                                                  false),
+                                    false))))
           return false;
         if (!dep_route_state_join_version(&next, &have_next, &chosen[origin],
                                           changes))
@@ -8234,7 +8282,7 @@ bool shellsplit_test_indirect_absent_contract(void *workspace) {
       !dep_test_store_word(&right, j, key, DEP_FD_ACCESS_SAVED, DEP_ROUTE_ALIAS,
                            11) ||
       !dep_fd_join(&left, &right, j) || !dep_fd_join(&left, &unsaved, j) ||
-      !dep_fd_undo_indirect(&left, j, &entry, key))
+      !dep_fd_undo_indirect(&left, j, &entry, key, true))
     return false;
   dep_route_set_t saved =
       dep_fd_raw_fact(&left, j, dep_fd_numeric(key), DEP_FD_ACCESS_SAVED);
@@ -8824,8 +8872,7 @@ bool shellsplit_test_weak_retire_contract(void *workspace) {
 bool shellsplit_test_weak_named_close_contract(void *workspace, unsigned test) {
   dep_test_fresh_workspace(workspace);
   dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
-  uint32_t selector = 0;
-  j->next_selector = &selector;
+  j->next_selector = &((dep_route_workspace_t *)workspace)->next_selector;
   j->scratch_observable = true;
   j->named_closes = true;
   j->observable_fds[0] = 10;
@@ -8837,6 +8884,20 @@ bool shellsplit_test_weak_named_close_contract(void *workspace, unsigned test) {
                            11) ||
       !dep_fd_join(&state, &occupied, j))
     return false;
+  if (test >= 5) {
+    j->observable_fds[1] = 11;
+    j->observable_fd_count = 2;
+    for (uint32_t fd = 3; fd < 10; fd++)
+      if (!dep_test_store_word(&state, j, fd, DEP_FD_ACCESS_BINDING,
+                               DEP_ROUTE_INHERITED, UINT32_MAX))
+        return false;
+  }
+  if (test >= 7) {
+    for (uint32_t fd = 13; fd < 64; fd++)
+      if (!dep_test_store_word(&state, j, fd, DEP_FD_ACCESS_BINDING,
+                               DEP_ROUTE_INHERITED, UINT32_MAX))
+        return false;
+  }
   dep_fd_op_t input = {.kind = DEP_FD_OP_DOCUMENT,
                        .fd = 0,
                        .pos = 4,
@@ -8861,7 +8922,7 @@ bool shellsplit_test_weak_named_close_contract(void *workspace, unsigned test) {
                        .access = DEP_FD_ACCESS_BOTH,
                        .undo_mode = DEP_UNDO_CHILD};
   if (!dep_route_state_apply(&state, j, &input, 1, true, NULL) ||
-      !dep_route_state_apply(&state, j, &named, 1, false, NULL))
+      (test < 5 && !dep_route_state_apply(&state, j, &named, 1, false, NULL)))
     return false;
   uint32_t key = dep_undo_slot(j, &input, DEP_ALLOCATION_TARGET_UNDO, false);
   dep_fd_ref_t name = {.value = SHELL_DEP_FD_NAMED, .name = "f", .name_len = 1};
@@ -8869,6 +8930,89 @@ bool shellsplit_test_weak_named_close_contract(void *workspace, unsigned test) {
   dep_route_set_t marks =
       dep_fd_raw_fact(&state, j, dep_fd_numeric(10), DEP_FD_ACCESS_SCRATCH);
   dep_fd_route_t save = {DEP_ROUTE_ALIAS, key};
+  if (test >= 5) {
+    /* With the low interval full, the file-open temporary can consume 10
+     * or 11 before saving fd 0 at the next free descriptor. The save may
+     * occupy 11, and 11 may also be free when the save occupies 12. */
+    dep_fd_ref_t place = dep_fd_numeric(11);
+    dep_route_set_t binding =
+        dep_fd_raw_fact(&state, j, place, DEP_FD_ACCESS_BINDING);
+    marks = dep_fd_raw_fact(&state, j, place, DEP_FD_ACCESS_SCRATCH);
+    if (!dep_route_set_contains(&marks, save) ||
+        !dep_route_set_contains(
+            &binding, (dep_fd_route_t){DEP_ROUTE_CLOSED, UINT32_MAX}) ||
+        !dep_test_fact_is(&state, j, key, DEP_FD_ACCESS_WRITE,
+                          DEP_ROUTE_INHERITED, 0) ||
+        !dep_test_fact_is(&state, j, key, DEP_FD_ACCESS_BINDING,
+                          DEP_ROUTE_INHERITED, UINT32_MAX))
+      return false;
+    if (test >= 7) {
+      dep_fd_op_t pipe = {.kind = DEP_FD_OP_PROCESS,
+                          .fd_name = "pipe",
+                          .pos = 16,
+                          .access = DEP_FD_ACCESS_READ,
+                          .edge_index = 21};
+      if (!dep_process_open(&state, j, &pipe) ||
+          dep_route_root_snapshot(dep_process_owned_root(&state, j), j, place,
+                                  DEP_FD_ACCESS_PROCESS_OWNED) !=
+              DEP_OWNED_MAYBE ||
+          !dep_test_fact_is(&state, j, key, DEP_FD_ACCESS_WRITE,
+                            DEP_ROUTE_INHERITED, 0))
+        return false;
+      if (test == 7) {
+        if (!dep_process_cleanup(&state, j))
+          return false;
+      } else {
+        shell_source_stack_mark_t mark = shell_source_stack_mark();
+        dep_process_route_map_t map;
+        if (!dep_process_route_map_allocate(&map, 1, 1, 8)) {
+          shell_source_stack_rewind(mark);
+          return false;
+        }
+        map.first[0] = 1;
+        map.track[0] = true;
+        map.entries[0] = (dep_process_route_t){
+            .position = pipe.pos, .source = pipe.fd_name, .temporary = true};
+        dep_parse_context_t context = {.process_routes = &map};
+        bool held = dep_process_close_owner(&state, j, &context, 0);
+        shell_source_stack_rewind(mark);
+        if (!held)
+          return false;
+      }
+      dep_route_set_t after =
+          dep_fd_raw_fact(&state, j, dep_fd_numeric(key), DEP_FD_ACCESS_WRITE);
+      return !after.truncated &&
+             !dep_route_set_contains(
+                 &after, (dep_fd_route_t){DEP_ROUTE_UNAVAILABLE, UINT32_MAX}) &&
+             dep_route_set_contains(&after,
+                                    (dep_fd_route_t){DEP_ROUTE_INHERITED, 0});
+    }
+    if (test == 6) {
+      uint32_t cause = dep_open_cause_intern(j, "open");
+      bool bailed = false;
+      if (cause == UINT32_MAX ||
+          !dep_failure_mark_target(&state, j, place, &cause, 1, &bailed) ||
+          bailed ||
+          !dep_test_has_route(&state, j, 11, DEP_FD_ACCESS_BINDING,
+                              DEP_ROUTE_CLOSED, cause))
+        return false;
+      return dep_test_fact_is(&state, j, key, DEP_FD_ACCESS_BINDING,
+                              DEP_ROUTE_INHERITED, UINT32_MAX);
+    }
+    dep_fd_op_t next = input;
+    next.fd = 11;
+    next.pos = 16;
+    return dep_prepare_numeric_undo_one(&state, j, &next, &next, 1,
+                                        DEP_ALLOCATION_TARGET_UNDO, false) &&
+           dep_test_fact_is(&state, j, key, DEP_FD_ACCESS_WRITE,
+                            DEP_ROUTE_INHERITED, 0);
+  }
+  if (test == 4) {
+    dep_route_set_t after =
+        dep_fd_raw_fact(&state, j, dep_fd_numeric(key), DEP_FD_ACCESS_WRITE);
+    return after.count == 1 && after.routes[0].kind == DEP_ROUTE_INHERITED &&
+           after.routes[0].value == 0;
+  }
   if (test >= 2) {
     /* The move uses the same allocation alternatives. Test child setup to
      * isolate source-close behavior from undo registration. Case 3 also
@@ -8918,6 +9062,173 @@ bool shellsplit_test_weak_named_close_contract(void *workspace, unsigned test) {
   }
   return (test == 1 || test == 2) && !marks.truncated &&
          dep_route_set_contains(&marks, save) && !dep_scratch_definite(&marks);
+}
+
+/* Joining concrete save locations must move the save out of each physical
+ * place's own facts: retiring the symbolic holder must not leave copies. */
+bool shellsplit_test_indirect_retirement_contract(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  j->next_selector = &((dep_route_workspace_t *)workspace)->next_selector;
+  j->scratch_observable = true;
+  j->observable_fds[0] = 10;
+  j->observable_fds[1] = 11;
+  j->observable_fd_count = 2;
+  dep_route_state_t a = {0}, b;
+  dep_fd_op_t op = {
+      .kind = DEP_FD_OP_DOCUMENT, .fd = 3, .pos = 8, .undo_observable = true};
+  if (!dep_test_store_word(&a, j, 3, DEP_FD_ACCESS_BINDING, DEP_ROUTE_INHERITED,
+                           UINT32_MAX) ||
+      !dep_test_store_word(&a, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 11) ||
+      !dep_test_store_word(&a, j, 10, DEP_FD_ACCESS_BINDING, DEP_ROUTE_CLOSED,
+                           UINT32_MAX) ||
+      !dep_test_store_word(&a, j, 11, DEP_FD_ACCESS_BINDING, DEP_ROUTE_CLOSED,
+                           UINT32_MAX))
+    return false;
+  b = a;
+  if (!dep_test_store_word(&b, j, 10, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_INHERITED, UINT32_MAX))
+    return false;
+  dep_route_state_t entry = a;
+  if (!dep_fd_join(&entry, &b, j) ||
+      !dep_prepare_numeric_undo_one(&a, j, &op, &op, 1,
+                                    DEP_ALLOCATION_TARGET_UNDO, false) ||
+      !dep_prepare_numeric_undo_one(&b, j, &op, &op, 1,
+                                    DEP_ALLOCATION_TARGET_UNDO, false))
+    return false;
+  uint32_t key = dep_undo_slot(j, &op, DEP_ALLOCATION_TARGET_UNDO, false);
+  if (!dep_test_fact_is(&a, j, key, DEP_FD_ACCESS_SAVED, DEP_ROUTE_ALIAS, 10) ||
+      !dep_test_fact_is(&b, j, key, DEP_FD_ACCESS_SAVED, DEP_ROUTE_ALIAS, 11) ||
+      !dep_fd_join(&a, &b, j) ||
+      !dep_fd_undo_indirect(&a, j, &entry, key, true) ||
+      !dep_test_has_route(&a, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 11) ||
+      !dep_test_has_route(&a, j, 11, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 11) ||
+      dep_fd_unwind_key(&a, j, key, false, DEP_UNDO_DONE) != DEP_UNDO_DONE)
+    return false;
+  return !dep_test_has_route(&a, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                             11) &&
+         !dep_test_has_route(&a, j, 11, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 11);
+}
+
+/* A duplicate may inherit close-on-exec, but does not become the numeric
+ * location of the original undo save. */
+bool shellsplit_test_scratch_copy_contract(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  j->next_selector = &((dep_route_workspace_t *)workspace)->next_selector;
+  j->scratch_observable = true;
+  j->observable_fds[0] = 10;
+  j->observable_fd_count = 1;
+  dep_route_state_t state = {0}, occupied = {0};
+  dep_fd_op_t outer = {
+      .kind = DEP_FD_OP_DOCUMENT, .fd = 1, .pos = 4, .undo_observable = true};
+  dep_fd_op_t copy = {.kind = DEP_FD_OP_DUP,
+                      .fd = 3,
+                      .target_fd = 10,
+                      .pos = 8,
+                      .undo_mode = DEP_UNDO_CHILD};
+  dep_fd_op_t replace = {.kind = DEP_FD_OP_DOCUMENT,
+                         .fd = 3,
+                         .pos = 12,
+                         .edge_index = 21,
+                         .access = DEP_FD_ACCESS_WRITE,
+                         .resets_descriptor = true,
+                         .undo_mode = DEP_UNDO_CHILD};
+  if (!dep_test_store_word(&occupied, j, 10, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_INHERITED, UINT32_MAX) ||
+      !dep_fd_join(&state, &occupied, j) ||
+      !dep_prepare_numeric_undo_one(&state, j, &outer, &outer, 1,
+                                    DEP_ALLOCATION_TARGET_UNDO, false))
+    return false;
+  uint32_t key = dep_undo_slot(j, &outer, DEP_ALLOCATION_TARGET_UNDO, false);
+  dep_route_set_t marks =
+      dep_fd_raw_fact(&state, j, dep_fd_numeric(10), DEP_FD_ACCESS_SCRATCH);
+  if (!dep_route_set_contains(&marks, (dep_fd_route_t){DEP_ROUTE_ALIAS, key}) ||
+      !dep_test_fact_is(&state, j, key, DEP_FD_ACCESS_WRITE,
+                        DEP_ROUTE_INHERITED, 1) ||
+      !dep_route_state_apply_one(&state, j, &copy, 1, NULL, NULL, NULL))
+    return false;
+  marks = dep_fd_raw_fact(&state, j, dep_fd_numeric(3), DEP_FD_ACCESS_SCRATCH);
+  if (!dep_scratch_possible(&marks) || dep_scratch_definite(&marks) ||
+      !dep_route_state_apply_one(&state, j, &replace, 1, NULL, NULL, NULL))
+    return false;
+  return dep_test_fact_is(&state, j, key, DEP_FD_ACCESS_WRITE,
+                          DEP_ROUTE_INHERITED, 1);
+}
+
+/* A descriptor variable can refer to several physical places. Duplicating it
+ * must retain close-on-exec if all selected places are scratch descriptors. */
+bool shellsplit_test_named_scratch_copy_contract(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  j->next_selector = &((dep_route_workspace_t *)workspace)->next_selector;
+  j->scratch_observable = true;
+  j->named_closes = true;
+  j->observable_fds[0] = 10;
+  j->observable_fds[1] = 11;
+  j->observable_fds[2] = 21;
+  j->observable_fd_count = 3;
+  dep_route_state_t state = {0}, occupied = {0};
+  dep_fd_op_t named = {.kind = DEP_FD_OP_DOCUMENT,
+                       .fd = SHELL_DEP_FD_NAMED,
+                       .fd_name = "f",
+                       .fd_name_len = 1,
+                       .pos = 4,
+                       .edge_index = 13,
+                       .access = DEP_FD_ACCESS_WRITE,
+                       .resets_descriptor = true,
+                       .undo_mode = DEP_UNDO_CHILD};
+  dep_fd_op_t scratch = {.kind = DEP_FD_OP_DUP,
+                         .fd = 0,
+                         .target_fd = 20,
+                         .pos = 8,
+                         .undo_observable = true};
+  if (!dep_test_store_word(&occupied, j, 10, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_INHERITED, UINT32_MAX) ||
+      !dep_fd_join(&state, &occupied, j) ||
+      !dep_test_store_word(&state, j, 11, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_CLOSED, UINT32_MAX) ||
+      !dep_test_store_word(&state, j, 20, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_INHERITED, UINT32_MAX) ||
+      !dep_test_store_word(&state, j, 21, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_CLOSED, UINT32_MAX) ||
+      !dep_route_state_apply(&state, j, &named, 1, false, NULL) ||
+      !dep_prepare_numeric_undo_one(&state, j, &scratch, &scratch, 1,
+                                    DEP_ALLOCATION_TARGET_UNDO, false))
+    return false;
+  dep_fd_ref_t name = {.value = SHELL_DEP_FD_NAMED, .name = "f", .name_len = 1};
+  dep_route_set_t slots =
+      dep_fd_raw_fact(&state, j, name, DEP_FD_ACCESS_BINDING);
+  dep_route_set_t mark =
+      dep_fd_raw_fact(&state, j, dep_fd_numeric(21), DEP_FD_ACCESS_SCRATCH);
+  if (slots.count != 2 || !dep_scratch_definite(&mark) ||
+      !dep_route_set_contains(&slots, (dep_fd_route_t){DEP_ROUTE_ALIAS, 10}) ||
+      !dep_route_set_contains(&slots, (dep_fd_route_t){DEP_ROUTE_ALIAS, 11}))
+    return false;
+  for (uint32_t fd = 10; fd <= 11; fd++) {
+    dep_fd_op_t copy = {.kind = DEP_FD_OP_DUP,
+                        .fd = fd,
+                        .target_fd = 21,
+                        .pos = 12 + fd,
+                        .undo_mode = DEP_UNDO_CHILD};
+    if (!dep_route_state_apply_one(&state, j, &copy, 1, NULL, NULL, NULL))
+      return false;
+    mark =
+        dep_fd_raw_fact(&state, j, dep_fd_numeric(fd), DEP_FD_ACCESS_SCRATCH);
+    if (!dep_scratch_definite(&mark))
+      return false;
+  }
+  dep_fd_op_t copy = {.kind = DEP_FD_OP_DUP,
+                      .fd = 3,
+                      .target_fd = SHELL_DEP_FD_NAMED,
+                      .target_fd_name = "f",
+                      .target_fd_name_len = 1,
+                      .pos = 30,
+                      .undo_mode = DEP_UNDO_CHILD};
+  if (!dep_route_state_apply_one(&state, j, &copy, 1, NULL, NULL, NULL))
+    return false;
+  mark = dep_fd_raw_fact(&state, j, dep_fd_numeric(3), DEP_FD_ACCESS_SCRATCH);
+  return dep_scratch_definite(&mark);
 }
 
 /* A parent end can be overwritten before cleanup. If its numeric place is
@@ -9533,8 +9844,7 @@ bool shellsplit_test_named_publication_versions_contract(void *workspace) {
 bool shellsplit_test_indirect_free_place_contract(void *workspace) {
   dep_test_fresh_workspace(workspace);
   dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
-  uint32_t selector = 0;
-  j->next_selector = &selector;
+  j->next_selector = &((dep_route_workspace_t *)workspace)->next_selector;
   dep_route_state_t entry = {0};
   if (!dep_test_store_word(&entry, j, 3, DEP_FD_ACCESS_BINDING,
                            DEP_ROUTE_INHERITED, UINT32_MAX) ||
@@ -9562,7 +9872,8 @@ bool shellsplit_test_indirect_free_place_contract(void *workspace) {
                            DEP_ROUTE_INHERITED, UINT32_MAX) ||
       !dep_test_store_word(&b, j, 11, DEP_FD_ACCESS_BINDING,
                            DEP_ROUTE_INHERITED, UINT32_MAX) ||
-      !dep_fd_join(&a, &b, j) || !dep_fd_undo_indirect(&a, j, &entry, key) ||
+      !dep_fd_join(&a, &b, j) ||
+      !dep_fd_undo_indirect(&a, j, &entry, key, true) ||
       !dep_test_has_route(&a, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 11))
     return false;
   shell_fd_occupancy_t domain = dep_fd_occupancy_masks(&a, j);

@@ -340,6 +340,11 @@ bool shellsplit_test_partial_scratch_retirement_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_weak_named_close_contract(void *workspace, unsigned test)
     SHELL_NONNULL(1);
+bool shellsplit_test_indirect_retirement_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_named_scratch_copy_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_scratch_copy_contract(void *workspace) SHELL_NONNULL(1);
 bool shellsplit_test_weak_retire_contract(void *workspace) SHELL_NONNULL(1);
 bool shellsplit_test_process_scratch_close_contract(void *workspace)
     SHELL_NONNULL(1);
