@@ -591,7 +591,7 @@ class ConditionalCommands(unittest.TestCase):
                 self.assertNotEqual(self.bash_result(source, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(source, "--status"), 2)
         for source in ('[[ x == $value ]]', '[[ x == "${value}"* ]]',
-                       '[[ x == [x-y] ]]',
+                       '[[ x == [y-x] ]]',
                        '[[ x == @(x|y) ]]', '[[ x == *(x) ]]',
                        '[[ x == ~/* ]]'):
             with self.subTest(source=source):
@@ -1122,8 +1122,8 @@ class ConditionalCommands(unittest.TestCase):
             source = f"[[ $'\\xff' == {pattern} ]]"
             self.assertEqual(self.probe_result(source, '--status'), 0)
             self.assertEqual(self.probe_result(source), 0)
-        for pattern in ('[a-z]', '[!a-z]', '[-a-z]', '[a-z-]', '[--a]',
-                        '[a--]', '[a-"-"]', "[!a-'-']", "[a-''z]", '[a-\\\nz]',
+        for pattern in ('[z-a]', '[!z-a]', '[-a-z]', '[a-z-]', '[--a]',
+                        '[a--]', '[a-"-"]', "[!a-'-']", "[a-''Z]", '[z-\\\na]',
                         '"$prefix"[a-]', '[' + 'a' * 63 + '-]',
                         '[^[:alpha:]]', '[!éa]',
                         "['!'a-z]", '[!a-^]', '[!^[:alpha:]]', '[a!][',
@@ -1215,6 +1215,64 @@ class ConditionalCommands(unittest.TestCase):
             self.assertTrue(self.bash_result(source, syntax=True).stderr)
             self.assertEqual(self.probe_result(source, '--status'), 2)
 
+    def test_simple_ascii_ranges(self):
+        available = subprocess.run(['locale', '-a'], capture_output=True,
+                                   text=True, check=True, timeout=10).stdout.splitlines()
+        utf8 = [name for name in available
+                if 'utf8' in name.lower().replace('-', '')]
+        self.assertTrue(utf8, 'install a UTF-8 locale for Bash conformance')
+        # Prefer an installed non-C collation when available. Neither the
+        # local collation nor globasciiranges is fixed by the frontend.
+        selected = next((name for name in utf8
+                         if not name.lower().startswith('c.')), utf8[0])
+        cases = (
+            ('a', '[a-z]', 0), ('Z', '[a-z]', 0), ('1', '[0-9]', 0),
+            ('A', '[A-Z]', 0), ('a', '[a-a]', 0), ('a', '[!a-z]', 0),
+            ('x', '[^a-z]', 0), ('aa', '[a-z]', 1), ("''", '[!a-z]', 1),
+            ('file1.txt', 'file[0-9].txt', 0),
+            ('file12.txt', 'file[0-9].txt', 1),
+            ('file1.log', 'file[0-9].txt', 1),
+            ('A1', '[A-Z][0-9]', 0), ('A11', '[A-Z][0-9]', 1),
+            ('a2', '[ab][0-9]', 0), ('x2', '[ab][0-9]', 1),
+            ('ab2', '*[a-z][0-9]', 0), ('abc', '*[a-z][0-9]', 0),
+            ('é', '[a-z]', 0), ('é', '[a-z]?', 0), ('é', '[a-z]??', 1),
+            ('éé', '[a-z]', 1), ('é1', '[a-z][0-9]', 0),
+            ('a', "[a-''z]", 0), ('a', '[a-\\\nz]', 0),
+            ('b', r'[a\-z]', 1), ('b', "[a'-'z]", 1),
+            ('a' * 400 + 'z', '*[a-z]z', 0),
+            ('a' * 400 + 'x', '*[a-z]z', 1),
+            ('a', 'a' * 60 + '[a-z]', 1),
+        )
+        for left, right, bound in cases:
+            for operator in ('=', '==', '!='):
+                for negate in ('', '! '):
+                    source = f'[[ {negate}{left} {operator} {right} ]]'
+                    with self.subTest(source=source):
+                        self.assertEqual(self.probe_result(source, '--status'), 0)
+                        truth = ((3 - bound if (operator == '!=') != bool(negate)
+                                  else bound) if bound else 0)
+                        self.assertEqual(self.probe_result(source), truth)
+                        for locale in ('C', selected):
+                            for opt in ('-s', '-u'):
+                                result = self.bash_result(
+                                    f'shopt {opt} globasciiranges; {source}',
+                                    locale=locale)
+                                self.assertIn(result.returncode, (0, 1))
+                                self.assertFalse(result.stderr)
+                                if truth:
+                                    self.assertEqual(result.returncode == 0,
+                                                     truth == 2)
+        for right in ('[z-a]', '[A-z]', "['a'-z]", "[a-'z']", '[a-zA-Z]',
+                      '[-a-z]', '[a-z-]', '[a-b-c]', '[a-z][0-9x]',
+                      '[[:alpha:]]', '"$prefix"[a-z]', 'a' * 61 + '[a-z]'):
+            source = f'[[ a == {right} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(source, '--status'), 4)
+        self.assertEqual(self.probe_result('[[ a == [a-z] ', '--status'), 1)
+        self.assertEqual(self.probe_result('[[ a == [a-z] && x y ]]', '--status'), 2)
+        self.assertEqual(self.probe_result(r"[[ $'\xff' == [a-z] ]]"), 0)
+
     def test_literal_open_brackets(self):
         for source, truth in (
                 ("[[ 'x[' == x[ ]]", True),
@@ -1229,7 +1287,7 @@ class ConditionalCommands(unittest.TestCase):
                 self.assertEqual(self.probe_result(source, '--status'), 0)
                 self.assertEqual(self.probe_result(source), 2 if truth else 1)
 
-        for source in ("[[ a == [a-z] ]]", "[[ a == [[:alpha:]] ]]"):
+        for source in ("[[ a == [a-z0-9] ]]", "[[ a == [[:alpha:]] ]]"):
             with self.subTest(source=source):
                 self.assertEqual(self.bash_result(source).returncode, 0)
                 self.assertEqual(self.probe_result(source, '--status'), 4)
