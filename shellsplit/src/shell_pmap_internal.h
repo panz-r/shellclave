@@ -49,11 +49,11 @@
  * amount of context beyond the two subtrees takes that context as its tag;
  * unions with different tags share the table without ever sharing an entry.
  *
- * Failure. An operation that would exceed capacity returns false and leaves
- * every published root valid; nodes it already created stay interned and are
- * reclaimed by rollback() or a collection. Callers that must not fail
- * preflight shell_pmap_available() against SHELL_PMAP_UPDATE_NODES per
- * update. */
+ * Failure. An update that would exceed capacity or the work budget returns
+ * false and leaves every published root valid; nodes it already created stay
+ * interned and are reclaimed by rollback() or a collection. Callers that
+ * must not fail for node capacity preflight shell_pmap_available() against
+ * SHELL_PMAP_UPDATE_NODES per update. */
 
 /* Tests may count structural steps to check the cost bounds above. */
 #ifndef SHELL_PMAP_WORK
@@ -357,6 +357,8 @@ static SHELL_NONNULL(1, 2) inline bool shell_pmap_set(shell_pmap_pool_t *pool,
                                                       uint32_t value,
                                                       uint8_t summary) {
   SHELL_PMAP_WORK();
+  if (!SHELL_PMAP_CHARGE(0))
+    return false;
   uint32_t current = *root;
   if (!current) {
     uint32_t leaf = shell_pmap_leaf(pool, key, value, summary);
@@ -403,6 +405,8 @@ static SHELL_NONNULL(1, 2) inline bool shell_pmap_erase(shell_pmap_pool_t *pool,
                                                         uint32_t *root,
                                                         uint64_t key) {
   SHELL_PMAP_WORK();
+  if (!SHELL_PMAP_CHARGE(0))
+    return false;
   uint32_t current = *root;
   if (!current)
     return true;
@@ -449,7 +453,9 @@ static SHELL_NONNULL(1) inline uint32_t
   return 0;
 }
 
-/* visit returns false to stop; the walk then returns false. */
+/* visit returns false to stop; the walk then returns false. A failed work
+ * charge also stops these walks. Collection and exact lookup remain
+ * noncancellable: neither may mistake an incomplete walk for absence. */
 typedef bool (*shell_pmap_visit_t)(void *context, uint64_t key, uint32_t value,
                                    uint8_t summary);
 
@@ -458,13 +464,16 @@ static SHELL_NONNULL(1, 4) inline bool shell_pmap_each_summary(
     const shell_pmap_pool_t *pool, uint32_t root, uint8_t mask,
     shell_pmap_visit_t visit, void *context) {
   if (!root)
-    return true;
+    return SHELL_PMAP_CHARGE(0);
   SHELL_PMAP_WORK();
+  if (!SHELL_PMAP_CHARGE(0))
+    return false;
   const shell_pmap_node_t *node = shell_pmap_node(pool, root);
   if (!(node->summary & mask))
     return true;
   if (node->bit == SHELL_PMAP_LEAF)
-    return visit(context, node->key, node->u.value, node->summary);
+    return visit(context, node->key, node->u.value, node->summary) &&
+           SHELL_PMAP_CHARGE(0);
   return shell_pmap_each_summary(pool, node->u.child.left, mask, visit,
                                  context) &&
          shell_pmap_each_summary(pool, node->u.child.right, mask, visit,
@@ -476,11 +485,14 @@ static SHELL_NONNULL(1, 3) inline bool shell_pmap_each(
     const shell_pmap_pool_t *pool, uint32_t root, shell_pmap_visit_t visit,
     void *context) {
   if (!root)
-    return true;
+    return SHELL_PMAP_CHARGE(0);
   SHELL_PMAP_WORK();
+  if (!SHELL_PMAP_CHARGE(0))
+    return false;
   const shell_pmap_node_t *node = shell_pmap_node(pool, root);
   if (node->bit == SHELL_PMAP_LEAF)
-    return visit(context, node->key, node->u.value, node->summary);
+    return visit(context, node->key, node->u.value, node->summary) &&
+           SHELL_PMAP_CHARGE(0);
   return shell_pmap_each(pool, node->u.child.left, visit, context) &&
          shell_pmap_each(pool, node->u.child.right, visit, context);
 }
@@ -533,6 +545,8 @@ static SHELL_NONNULL(1, 4) inline bool shell_pmap_diff(
     const shell_pmap_pool_t *pool, uint32_t left, uint32_t right,
     shell_pmap_diff_visit_t visit, void *context) {
   SHELL_PMAP_WORK();
+  if (!SHELL_PMAP_CHARGE(0))
+    return false;
   if (left == right)
     return true;
   if (!left)
@@ -545,7 +559,8 @@ static SHELL_NONNULL(1, 4) inline bool shell_pmap_diff(
   const shell_pmap_node_t *ln = shell_pmap_node(pool, left);
   const shell_pmap_node_t *rn = shell_pmap_node(pool, right);
   if (lb < 0 && rb < 0 && lp == rp)
-    return visit(context, lp, SHELL_PMAP_BOTH, ln->u.value, rn->u.value);
+    return visit(context, lp, SHELL_PMAP_BOTH, ln->u.value, rn->u.value) &&
+           SHELL_PMAP_CHARGE(0);
   if (lb == rb && lp == rp)
     return shell_pmap_diff(pool, ln->u.child.left, rn->u.child.left, visit,
                            context) &&
@@ -773,7 +788,11 @@ static inline bool shell_pmap_union_find(const shell_pmap_union_t *u,
 static inline bool shell_pmap_union_put(const shell_pmap_union_t *u,
                                         uint32_t left, uint32_t right,
                                         uint32_t result) {
-  return u->nomemo || shell_pmap_memo_put(u->pool, left, right, u->tag, result);
+  /* A combiner can exhaust the work allowance even when its fallback value
+   * needs no new node. Never memoize or publish that incomplete result. */
+  return SHELL_PMAP_CHARGE(0) &&
+         (u->nomemo ||
+          shell_pmap_memo_put(u->pool, left, right, u->tag, result));
 }
 
 /* A trie only one side has: its keys joined with the absent side, which is the
@@ -796,6 +815,9 @@ static SHELL_NONNULL(1,
     *out = cached;
     return true;
   }
+  /* A failed memo probe can mean exhaustion, not a cache miss. */
+  if (!SHELL_PMAP_CHARGE(0))
+    return false;
   SHELL_PMAP_FRESH();
   shell_pmap_node_t node = *shell_pmap_node(pool, id);
   uint32_t result;
@@ -850,6 +872,9 @@ static SHELL_NONNULL(1, 4) bool shell_pmap_union_pair(
     *out = cached;
     return true;
   }
+  /* A failed memo probe can mean exhaustion, not a cache miss. */
+  if (!SHELL_PMAP_CHARGE(0))
+    return false;
   SHELL_PMAP_FRESH();
   uint64_t lp, rp;
   int lb = shell_pmap_span(pool, left, &lp);
@@ -941,7 +966,7 @@ static SHELL_NONNULL(1, 4, 6) inline bool shell_pmap_union(
  * tag, and the cost is that of a union: the node pairs on which the maps
  * differ, less the pairs the memo already holds. Without it, fn may read
  * whatever it needs and the cost is those node pairs. A fold creates no node;
- * with memoize it fails, leaving *bits unspecified, when the memo is full. */
+ * it fails on work exhaustion, or with memoize when the memo is full. */
 static SHELL_NONNULL(1, 4, 6) inline bool shell_pmap_fold(
     shell_pmap_pool_t *pool, uint32_t left, uint32_t right,
     shell_pmap_union_fn fn, void *context, uint32_t *bits, bool memoize,
@@ -953,7 +978,8 @@ static SHELL_NONNULL(1, 4, 6) inline bool shell_pmap_fold(
 /* Whether left and right differ in at most limit keys; *count is the number
  * seen, at most limit + 1, since the walk stops there. Costs
  * O((limit + 1)·W), so candidates can be compared without paying for a long
- * difference. */
+ * difference. False also means work exhaustion, in which case the partial
+ * count cannot establish the bound. */
 typedef struct {
   uint32_t count, limit;
 } shell_pmap_bounded_t;
@@ -970,9 +996,10 @@ static SHELL_NONNULL(1, 5) inline bool shell_pmap_diff_within(
     const shell_pmap_pool_t *pool, uint32_t left, uint32_t right,
     uint32_t limit, uint32_t *count) {
   shell_pmap_bounded_t bounded = {0, limit};
-  (void)shell_pmap_diff(pool, left, right, shell_pmap_bounded_visit, &bounded);
+  bool complete =
+      shell_pmap_diff(pool, left, right, shell_pmap_bounded_visit, &bounded);
   *count = bounded.count;
-  return bounded.count <= limit;
+  return complete && bounded.count <= limit;
 }
 
 #endif
