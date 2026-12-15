@@ -111,6 +111,19 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) uint32_t
   return match;
 }
 
+/* Translate a failed preparation into the graph API's resource categories. */
+static shell_dep_error_t dep_resource_status(shell_dep_error_t status) {
+  if (shell_source_allocation_failed())
+    return SHELL_DEP_EWORKSPACE;
+  if (shell_source_work_exhausted())
+    return SHELL_DEP_ETRUNC;
+  if (shell_source_scratch_exhausted())
+    return SHELL_DEP_EWORKSPACE;
+  if (shell_source_structural_exhausted())
+    return SHELL_DEP_ETRUNC;
+  return status;
+}
+
 /* --- NAME HELPERS --- */
 
 static const char *dep_edge_names[] = {
@@ -7001,19 +7014,23 @@ static SHELL_NONNULL(2, 4, 5) bool dep_add_prepared_process_operations(
     uint32_t owner, const dep_process_route_map_t *process_routes,
     uint32_t *cursor, dep_fd_op_t *ops, uint32_t *op_count,
     uint32_t op_capacity) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  uint32_t count = *op_count, last = cursor ? *cursor : 0;
   uint32_t route = cursor && *cursor != 0
                        ? process_routes->entries[*cursor - 1].next
                        : process_routes->first[owner];
   for (; route != 0; route = process_routes->entries[route - 1].next) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_ROUTES);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     const dep_process_route_t *binding = &process_routes->entries[route - 1];
-    if (cursor)
-      *cursor = route;
+    last = route;
     if (binding->temporary && !process_routes->track[owner])
       continue;
-    if (*op_count == op_capacity)
+    if (count >= op_capacity)
       return false;
-    ops[(*op_count)++] = (dep_fd_op_t){
+    ops[count++] = (dep_fd_op_t){
         binding->position,
         binding->temporary ? DEP_FD_OP_PROCESS : DEP_FD_OP_DYNAMIC,
         binding->fd.value,
@@ -7035,6 +7052,11 @@ static SHELL_NONNULL(2, 4, 5) bool dep_add_prepared_process_operations(
         process_routes->observed_low[owner],
         0};
   }
+  /* Only the newly written tail is provisional. The caller's existing
+   * operations and replay cursor remain usable if this append fails. */
+  *op_count = count;
+  if (cursor)
+    *cursor = last;
   return true;
 }
 
@@ -7587,35 +7609,44 @@ static SHELL_NONNULL(1,
   return dep_prefix_assignment_compare_word(context, index, key, false);
 }
 
-static SHELL_NONNULL(1, 2) void dep_prefix_assignment_insert(
+static SHELL_NONNULL(1, 2) bool dep_prefix_assignment_insert(
     dep_prefix_assignment_set_t *assignments, const dep_token_t *name,
     bool append) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  /* A linked name must already have its complete registry classification.
+   * Classification is resource-sensitive, unlike record publication. */
+  uint8_t variable = shell_builtin_name_index(name->start, name->len);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   uint32_t candidate = assignments->count + 1;
-  uint32_t match = 0;
-  assignments->root = shell_avl_insert(
-      assignments->index, assignments->root, candidate, SHELL_DEP_MAX_TOKENS,
-      dep_prefix_assignment_compare, assignments, name, &match);
+  uint32_t match = dep_avl_intern(
+      assignments->index, &assignments->root, candidate, SHELL_DEP_MAX_TOKENS,
+      dep_prefix_assignment_compare, assignments, name);
+  if (!match)
+    return false;
   if (match == candidate) {
-    dep_variable_token_t *inserted = &assignments->names[assignments->count++];
-    inserted->start = name->start;
-    inserted->len = name->len;
-    inserted->variable = shell_builtin_name_index(name->start, name->len);
-    inserted->append = append;
-    if (inserted->variable)
-      assignments->special[assignments->special_count++] =
-          assignments->count - 1;
+    assignments->names[assignments->count++] =
+        (dep_variable_token_t){name->start, name->len, variable, append};
+    if (variable)
+      assignments->special[assignments->special_count++] = candidate - 1;
   } else {
     assignments->names[match - 1].append |= append;
   }
+  return true;
 }
 
 static SHELL_NONNULL(1, 2) bool dep_prefix_assignment_contains_kind(
     const dep_prefix_assignment_set_t *assignments, const dep_token_t *name,
     bool assignment) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   uint32_t root = assignments->root;
   while (root) {
     int order = dep_prefix_assignment_compare_word(assignments, root - 1, name,
                                                    assignment);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (!order)
       return true;
     root = order > 0 ? assignments->index[root - 1].left
@@ -7632,15 +7663,22 @@ static SHELL_NONNULL(1, 2) bool dep_prefix_assignment_contains(
 /* Resolve only explicit mutation targets, once during owner preparation.
  * The indexed inventory lends its already-isolated identifier; later journal
  * versions need neither decoded strings nor another source lookup. */
-static SHELL_NONNULL(1, 2) void dep_prepare_observed_effect(
+static SHELL_NONNULL(1, 2) bool dep_prepare_observed_effect(
     dep_named_effect_t *effect, const dep_read_observations_t *observations) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (effect->kind == DEP_NAMED_EFFECT_OPAQUE_WRITE ||
       effect->kind == DEP_NAMED_EFFECT_OPAQUE_UNSET)
-    return;
-  effect->variable = dep_named_effect_variable(effect);
+    return true;
+  uint8_t variable = dep_named_effect_variable(effect);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  uint32_t observation = 0;
   uint32_t root = observations->root;
   while (root) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     dep_fd_ref_t ref = observations->entries[root - 1].fd;
     int order = -1;
     if (ref.value == SHELL_DEP_FD_NAMED) {
@@ -7665,13 +7703,18 @@ static SHELL_NONNULL(1, 2) void dep_prepare_observed_effect(
                                           &target.name_position, &trailing))
         order = 1;
     }
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     if (!order) {
-      effect->observation = root;
+      observation = root;
       break;
     }
     root = order > 0 ? observations->index[root - 1].left
                      : observations->index[root - 1].right;
   }
+  effect->variable = variable;
+  effect->observation = observation;
+  return true;
 }
 
 static void dep_read_projection_parameter(const char *word, size_t length,
@@ -7697,9 +7740,13 @@ static SHELL_NONNULL(2) bool dep_read_projection_byte(unsigned char byte,
 static SHELL_NONNULL(1, 2) uint32_t
     dep_read_projection_key(const dep_token_t *word,
                             const dep_read_observations_t *observations) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return 0;
   uint32_t root = observations->root;
   while (root) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
+    if (shell_source_resource_error() != SHELL_OK)
+      return 0;
     dep_fd_ref_t ref = observations->entries[root - 1].fd;
     int order = -1;
     if (ref.value == SHELL_DEP_FD_NAMED) {
@@ -7714,6 +7761,8 @@ static SHELL_NONNULL(1, 2) uint32_t
                                           &target.name_position, &trailing))
         order = 1;
     }
+    if (shell_source_resource_error() != SHELL_OK)
+      return 0;
     if (!order)
       return root;
     root = order > 0 ? observations->index[root - 1].left
@@ -8036,7 +8085,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_prepare(
   plan->operation = builtin->start;
   plan->default_effect = (dep_named_effect_t){.token = {"REPLY", 5},
                                               .kind = DEP_NAMED_EFFECT_TOKEN};
-  dep_prepare_observed_effect(&plan->default_effect, observations);
+  if (!dep_prepare_observed_effect(&plan->default_effect, observations))
+    return;
   shell_builtin_read_t roles = {.writing = SHELL_READ_OPTIONS};
   bool dynamic_target = false;
   for (uint32_t i = effective + 1; i < tokens->count; i++) {
@@ -8103,8 +8153,9 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_prepare(
          word->number_value != SHELL_READ_VALUE_INVALID) ||
         ((phases & SHELL_READ_OPTIONS) && scan.operand_kind == SHELL_READ_FD &&
          word->payload_value != SHELL_READ_VALUE_INVALID);
-    if (word->variable == SHELL_BUILTIN_VARIABLE_STATIC)
-      dep_prepare_observed_effect(&word->effect, observations);
+    if (word->variable == SHELL_BUILTIN_VARIABLE_STATIC &&
+        !dep_prepare_observed_effect(&word->effect, observations))
+      return;
     if (projected && scan.parameter && !scan.multiple_parameters &&
         (!word->may_fd || !word->parameter_suffix || scan.number_scalar ||
          scan.payload_scalar)) {
@@ -8123,6 +8174,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_prepare(
             shell_builtin_variable_index(&scan.literal_target);
         if (scan.literal_count && !scan.target_invalid) {
           uint32_t key = dep_read_projection_key(token, observations);
+          if (shell_source_resource_error() != SHELL_OK)
+            return;
           word->empty_effect.observation = key;
           if (key) {
             dep_fd_ref_t name = observations->entries[key - 1].fd;
@@ -8189,7 +8242,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
       break;
     }
     dep_token_t name = {word->start, (uint32_t)assignment.name_end};
-    dep_prefix_assignment_insert(prefix_assignments, &name, assignment.append);
+    if (!dep_prefix_assignment_insert(prefix_assignments, &name,
+                                      assignment.append)) {
+      if (shell_source_resource_error() == SHELL_OK)
+        shell_source_structural_fail();
+      return;
+    }
     if (token < readonly_stop) {
       null_mutations->effects[null_mutations->count++] =
           (dep_named_effect_t){.token = name,
@@ -9013,6 +9071,8 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
           context->range_cd_writes[context->node_range[owner]],
           context->range_cd_failure_writes[context->node_range[owner]],
           source->argv_presence);
+      if (shell_source_resource_error() != SHELL_OK)
+        return dep_resource_status(SHELL_DEP_ETRUNC);
       source->mutations.operation = source->null_mutations.operation =
           source->tokens.count ? source->tokens.tokens[0].start : NULL;
       uint32_t event = context->node_group[owner] != UINT32_MAX
@@ -9029,16 +9089,20 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
       source->mutations.scope = source->null_mutations.scope =
           (uint8_t)(enclosing + 1);
       for (uint32_t i = 0; i < source->mutations.count; i++)
-        dep_prepare_observed_effect(
-            &source->mutations.effects[i],
-            &context->workspace->journal.read_observations);
+        if (!dep_prepare_observed_effect(
+                &source->mutations.effects[i],
+                &context->workspace->journal.read_observations))
+          return dep_resource_status(SHELL_DEP_ETRUNC);
       for (uint32_t i = 0; i < source->null_mutations.count; i++)
-        dep_prepare_observed_effect(
-            &source->null_mutations.effects[i],
-            &context->workspace->journal.read_observations);
+        if (!dep_prepare_observed_effect(
+                &source->null_mutations.effects[i],
+                &context->workspace->journal.read_observations))
+          return dep_resource_status(SHELL_DEP_ETRUNC);
       dep_read_prepare(&source->read, &source->tokens,
                        &source->prefix_assignments,
                        &context->workspace->journal.read_observations);
+      if (shell_source_resource_error() != SHELL_OK)
+        return dep_resource_status(SHELL_DEP_ETRUNC);
       if (graph->nodes[owner].cmd.kind == SHELL_COMMAND_CONDITIONAL) {
         shell_conditional_t condition = shell_conditional_parse(
             context->cmd, context->cmd_len,
@@ -9078,6 +9142,8 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
           (source->ops[op].kind == DEP_FD_OP_CLOSE ||
            (source->ops[op].kind == DEP_FD_OP_DUP &&
             source->ops[op].access == DEP_FD_ACCESS_READ));
+    if (shell_source_resource_error() != SHELL_OK)
+      return dep_resource_status(SHELL_DEP_ETRUNC);
     source->prepared = true;
   }
   uint32_t cursor = source->edge_cursor
@@ -9129,7 +9195,7 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
           owner, context->process_routes, &source->process_route_cursor,
           source->ops, &source->op_count,
           sizeof(source->ops) / sizeof(source->ops[0])))
-    return SHELL_DEP_ETRUNC;
+    return dep_resource_status(SHELL_DEP_ETRUNC);
   if (source->op_count != prepared_count) {
     dep_prepare_fd_operation_resets(
         source->ops + prepared_count, source->op_count - prepared_count,
@@ -14513,8 +14579,9 @@ shell_dep_error_t shell_dep_for_walk(const char *source,
       .count = 1,
       .effects = {{.kind = DEP_NAMED_EFFECT_TOKEN,
                    .token = {plan->name, (uint32_t)plan->name_length}}}};
-  dep_prepare_observed_effect(&assignment.effects[0],
-                              &journal->read_observations);
+  if (!dep_prepare_observed_effect(&assignment.effects[0],
+                                   &journal->read_observations))
+    return dep_resource_status(SHELL_DEP_ETRUNC);
   for (size_t i = 0; i < plan->binding_count; ++i) {
     for (unsigned outcome = 2; outcome < 5; ++outcome)
       if ((active.fd.mask & (1u << outcome)) &&
@@ -18167,10 +18234,13 @@ static SHELL_NONNULL(1) bool dep_append_process_route_event(
     uint32_t position, bool input, dep_fd_ref_t fd) {
   /* Each parent-facing edge has at most one temporary creation and one
    * redirect installation, bounded by twice the graph edge capacity. */
-  if (routes->count == routes->entry_capacity)
+  if (routes->count >= routes->entry_capacity ||
+      shell_source_resource_error() != SHELL_OK)
+    return false;
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_ROUTES);
+  if (shell_source_resource_error() != SHELL_OK)
     return false;
   uint32_t slot = ++routes->count;
-  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_ROUTES);
   routes->entries[slot - 1] = (dep_process_route_t){
       .position = position,
       .edge = edge,
@@ -18778,9 +18848,13 @@ static SHELL_NONNULL(1, 3) int dep_process_guard_compare(const void *context,
 
 static SHELL_NONNULL(1, 2) const dep_process_guard_t *dep_process_guard_find(
     const dep_process_route_map_t *map, const char *source) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return NULL;
   uint32_t cursor = map->guard_root;
   while (cursor) {
     int order = dep_process_guard_compare(map, cursor - 1, source);
+    if (shell_source_resource_error() != SHELL_OK)
+      return NULL;
     if (!order)
       return &map->guards[cursor - 1];
     cursor = order > 0 ? map->guard_index[cursor - 1].left
@@ -18797,53 +18871,78 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_process_word_guard(
     const shell_source_substitution_scan_t *scan,
     const dep_process_guard_t **guard, bool process,
     const dep_process_guard_t *inherited) {
-  *guard = inherited;
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  const dep_process_guard_t *prepared = inherited;
   const shell_source_expansion_scope_t *scope = &scan->scope;
   const shell_source_expansion_scope_t *pending[SHELL_MAX_SUBCOMMANDS + 1];
   uint32_t count = 0, cursor = scan->scope_count;
   while (scope->guard_start) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING);
-    *guard = dep_process_guard_find(map, word->start + scope->guard_start - 1);
-    if (*guard)
+    prepared =
+        dep_process_guard_find(map, word->start + scope->guard_start - 1);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+    if (prepared)
       break;
     pending[count++] = scope;
     size_t parent = scope->guard_parent;
     if (!parent) {
-      *guard = inherited;
+      prepared = inherited;
       break;
     }
-    *guard = dep_process_guard_find(map, word->start + parent - 1);
-    if (*guard)
+    prepared = dep_process_guard_find(map, word->start + parent - 1);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+    if (prepared)
       break;
-    while (scan->scopes[--cursor].guard_start != parent) {
+    /* The scanner retains the ancestor scope. Bound the backward walk
+     * defensively so a missing parent cannot underflow the stack index. */
+    while (cursor && scan->scopes[cursor - 1].guard_start != parent) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_ROUTES);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
+      --cursor;
     }
-    scope = &scan->scopes[cursor];
+    if (!cursor) {
+      shell_source_structural_fail();
+      return false;
+    }
+    scope = &scan->scopes[--cursor];
   }
   while (count) {
     scope = pending[--count];
     const char *source = word->start + scope->guard_start - 1;
-    uint32_t candidate = map->guard_count + 1, match = 0;
+    uint32_t candidate = map->guard_count + 1;
     if (candidate > map->guard_capacity)
       return false;
-    map->guard_root = shell_avl_insert(
-        map->guard_index, map->guard_root, candidate, map->guard_capacity,
-        dep_process_guard_compare, map, source, &match);
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING);
+    uint32_t match = dep_avl_intern(map->guard_index, &map->guard_root,
+                                    candidate, map->guard_capacity,
+                                    dep_process_guard_compare, map, source);
     if (!match)
       return false;
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING);
-    map->guards[map->guard_count++] = (dep_process_guard_t){
-        .source = source,
-        .parent = *guard,
-        .depth = *guard ? (*guard)->depth + 1 : 1,
-    };
-    *guard = &map->guards[match - 1];
+    if (match == candidate)
+      map->guards[map->guard_count++] = (dep_process_guard_t){
+          .source = source,
+          .parent = prepared,
+          .depth = prepared ? prepared->depth + 1 : 1,
+      };
+    prepared = &map->guards[match - 1];
   }
-  for (const dep_process_guard_t *current = process ? *guard : NULL;
-       current && !current->observed; current = current->parent) {
+  /* Reserve the complete observation walk before changing any flags.
+   * Successfully interned ancestors are valid immutable cache entries even
+   * when a later insertion or this final walk cannot finish. */
+  const dep_process_guard_t *end = process ? prepared : NULL;
+  for (; end && !end->observed; end = end->parent) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+  }
+  for (const dep_process_guard_t *current = process ? prepared : NULL;
+       current != end; current = current->parent)
     map->guards[current - map->guards].observed = true;
-  }
+  *guard = prepared;
   return true;
 }
 
@@ -19214,7 +19313,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7, 12, 13, 14) shell_dep_error_t
                 (subshell.start[0] == '<' || subshell.start[0] == '>') &&
                 !shell_source_empty_process_word(subshell.start, subshell.len),
             inherited_guard))
-      return SHELL_DEP_ETRUNC;
+      return dep_resource_status(SHELL_DEP_ETRUNC);
     guarded |= guard != inherited_guard;
     uint8_t substitution_status = DEP_EXPANSION_INCOMING;
     shell_source_stack_mark_t child_mark = shell_source_stack_mark();
@@ -23982,15 +24081,7 @@ static SHELL_NONNULL(1, 2) bool dep_for_replacement_field_is_inert(
  * can use the published scalar assignments at the graph validation boundary
  * without trusting cached argument bytes. */
 static shell_dep_error_t dep_composition_status(shell_dep_error_t status) {
-  if (shell_source_allocation_failed())
-    return SHELL_DEP_EWORKSPACE;
-  if (shell_source_work_exhausted())
-    return SHELL_DEP_ETRUNC;
-  if (shell_source_scratch_exhausted())
-    return SHELL_DEP_EWORKSPACE;
-  if (shell_source_structural_exhausted())
-    return SHELL_DEP_ETRUNC;
-  return status;
+  return dep_resource_status(status);
 }
 
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
@@ -47389,6 +47480,178 @@ bool shellsplit_test_route_join_cutoff_contract(void) {
 #undef JOIN_CHECK
 done:
   free(w);
+  shell_source_operation_end();
+  return ok;
+}
+#endif
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* Exercise source-derived prefix names, expansion guards and deferred ops. */
+bool shellsplit_test_preparation_cutoff_contract(void) {
+  static const char source[] = "x=1 RAN\\\nDOM=2 echo ${x:-$(echo hi)}";
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source - 1);
+  bool ok = true;
+#define PREP_CHECK(label, expr)                                                \
+  do {                                                                         \
+    if (!(expr)) {                                                             \
+      fprintf(stderr, "preparation: %s\n", label);                             \
+      ok = false;                                                              \
+    }                                                                          \
+  } while (0)
+  const dep_token_t x = {source, 1}, special = {source + 4, 8};
+  dep_prefix_assignment_set_t prefixes = {0};
+  dep_prefix_assignment_insert(&prefixes, &x, false);
+  shell_source_limits_t saved = shell_source_limits_save();
+  shell_source_work_limit(0);
+  dep_prefix_assignment_insert(&prefixes, &special, false);
+  PREP_CHECK("prefix insertion after failure",
+             prefixes.count == 1 && prefixes.special_count == 0);
+  shell_source_limits_restore(saved);
+  prefixes = (dep_prefix_assignment_set_t){0};
+  dep_prefix_assignment_insert(&prefixes, &x, false);
+  shell_source_work_limit(0);
+  dep_prefix_assignment_insert(&prefixes, &x, true);
+  PREP_CHECK("prefix append after failure",
+             prefixes.count == 1 && !prefixes.names[0].append);
+  shell_source_limits_restore(saved);
+  shell_source_structural_fail();
+  PREP_CHECK("prefix lookup after failure",
+             !dep_prefix_assignment_contains(&prefixes, &x));
+  shell_source_limits_restore(saved);
+  unsigned bad_special = 0;
+  for (size_t budget = 0; budget < 96; ++budget) {
+    prefixes = (dep_prefix_assignment_set_t){0};
+    shell_source_limits_restore(saved);
+    shell_source_work_limit(budget);
+    dep_prefix_assignment_insert(&prefixes, &special, false);
+    if (shell_source_resource_error() != SHELL_OK && prefixes.count)
+      ++bad_special;
+  }
+  PREP_CHECK("prefix classification before insertion", !bad_special);
+  shell_source_limits_restore(saved);
+  prefixes = (dep_prefix_assignment_set_t){0};
+  dep_prefix_assignment_insert(&prefixes, &special, false);
+  uint8_t variable = shell_builtin_name_index("RANDOM", 6);
+  PREP_CHECK("special prefix retry",
+             variable && prefixes.count == 1 && prefixes.special_count == 1 &&
+                 prefixes.names[0].variable == variable &&
+                 prefixes.special[0] == 0 &&
+                 dep_prefix_assignment_contains(&prefixes, &special));
+  dep_prefix_assignment_insert(&prefixes, &special, true);
+  PREP_CHECK("prefix append retry",
+             prefixes.count == 1 && prefixes.names[0].append);
+
+  dep_read_observations_t *reads = calloc(1, sizeof(*reads));
+  if (!reads) {
+    ok = false;
+    goto done;
+  }
+  dep_fd_ref_t name = {.name = special.start,
+                       .name_len = special.len,
+                       .value = SHELL_DEP_FD_NAMED};
+  PREP_CHECK("observation setup",
+             dep_read_observe(reads, name, DEP_READ_OBSERVE_IDENTITY));
+  dep_named_effect_t effect = {.token = special,
+                               .kind = DEP_NAMED_EFFECT_TOKEN};
+  dep_prepare_observed_effect(&effect, reads);
+  const uint32_t observation = effect.observation;
+  PREP_CHECK("effect setup", effect.variable == variable && observation);
+  shell_source_structural_fail();
+  dep_prepare_observed_effect(&effect, reads);
+  PREP_CHECK("effect metadata after failure",
+             effect.variable == variable && effect.observation == observation);
+  PREP_CHECK("literal projection after failure",
+             !dep_read_projection_key(&special, reads));
+  shell_source_limits_restore(saved);
+  dep_prepare_observed_effect(&effect, reads);
+  PREP_CHECK("effect retry",
+             effect.variable == variable && effect.observation == observation);
+  free(reads);
+
+  dep_process_route_t entries[3] = {0};
+  dep_process_guard_t guards[4] = {0};
+  shell_avl_node_t index[4] = {0};
+  uint32_t first = 0, last = 0;
+  bool track = true;
+  uint16_t observed_low = 0;
+  dep_process_route_map_t map = {.entries = entries,
+                                 .guards = guards,
+                                 .guard_index = index,
+                                 .guard_capacity = 4,
+                                 .entry_capacity = 3,
+                                 .first = &first,
+                                 .last = &last,
+                                 .track = &track,
+                                 .observed_low = &observed_low};
+  shell_source_work_limit(0);
+  PREP_CHECK(
+      "process event after failure",
+      !dep_append_process_route_event(&map, 0, 0, 0, true, dep_fd_numeric(3)) &&
+          !map.count && !first && !last);
+  shell_source_limits_restore(saved);
+  map.count = first = last = 0;
+  PREP_CHECK(
+      "process event setup",
+      dep_append_process_route_event(&map, 0, 0, 0, true, dep_fd_numeric(3)) &&
+          dep_append_process_route_event(&map, 1, 0, 2, false,
+                                         dep_fd_numeric(4)));
+  dep_fd_op_t ops[3] = {{.pos = 99, .fd = 9}};
+  uint32_t cursor = 0, count = 1;
+  PREP_CHECK(
+      "process op capacity failure",
+      !dep_add_prepared_process_operations(0, &map, &cursor, ops, &count, 2) &&
+          !cursor && count == 1 && ops[0].pos == 99 && ops[0].fd == 9);
+  cursor = 0;
+  count = 1;
+  shell_source_work_limit(1);
+  PREP_CHECK(
+      "process op work failure",
+      !dep_add_prepared_process_operations(0, &map, &cursor, ops, &count, 3) &&
+          !cursor && count == 1 && ops[0].fd == 9);
+  shell_source_limits_restore(saved);
+  cursor = 0;
+  count = 1;
+  PREP_CHECK(
+      "process op retry",
+      dep_add_prepared_process_operations(0, &map, &cursor, ops, &count, 3) &&
+          cursor == 2 && count == 3 && ops[0].fd == 9 && ops[1].fd == 3 &&
+          ops[2].fd == 4);
+  PREP_CHECK("no duplicate replay", dep_add_prepared_process_operations(
+                                        0, &map, &cursor, ops, &count, 3) &&
+                                        cursor == 2 && count == 3);
+
+  const char *word_start = strstr(source, "${");
+  dep_token_t word = {word_start, (uint32_t)strlen(word_start)}, fragment = {0};
+  shell_source_substitution_scan_t scan = {0};
+  PREP_CHECK("guard scanner fixture",
+             dep_next_word_substitution(&word, &scan, &fragment) ==
+                     SHELL_SOURCE_SCAN_FOUND &&
+                 scan.scope.guard_start);
+  const dep_process_guard_t *guard = NULL;
+  shell_source_work_limit(0);
+  PREP_CHECK("guard insertion after failure",
+             !dep_process_word_guard(&map, &word, &scan, &guard, true, NULL) &&
+                 !guard && !map.guard_count);
+  shell_source_limits_restore(saved);
+  map.guard_count = map.guard_root = 0;
+  PREP_CHECK("guard setup",
+             dep_process_word_guard(&map, &word, &scan, &guard, false, NULL) &&
+                 guard && !guard->observed);
+  const dep_process_guard_t *existing = guard;
+  if (existing) {
+    /* Model a later process-use of this same scanner-retained guard. */
+    shell_source_work_limit(0);
+    PREP_CHECK(
+        "guard cached observation after failure",
+        !dep_process_word_guard(&map, &word, &scan, &guard, true, NULL) &&
+            !existing->observed && guard == existing);
+    shell_source_limits_restore(saved);
+    PREP_CHECK("guard cached observation retry",
+               dep_process_word_guard(&map, &word, &scan, &guard, true, NULL) &&
+                   guard == existing && existing->observed);
+  }
+#undef PREP_CHECK
+done:
   shell_source_operation_end();
   return ok;
 }
