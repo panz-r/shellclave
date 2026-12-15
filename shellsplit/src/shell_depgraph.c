@@ -8765,8 +8765,9 @@ static SHELL_NONNULL(1, 2, 4) bool dep_owner_observes_undo(
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FD_OPERATIONS);
     if (ops[i].fd == SHELL_DEP_FD_NAMED || ops[i].kind == DEP_FD_OP_MOVE ||
         (dep_fd_op_copies(ops[i].kind) &&
-         ops[i].target_fd >= DEP_BASH_VARREDIR_MIN_FD &&
-         ops[i].target_fd <= SHELL_DEP_FD_MAX))
+         (ops[i].target_fd == SHELL_DEP_FD_NAMED ||
+          (ops[i].target_fd >= DEP_BASH_VARREDIR_MIN_FD &&
+           ops[i].target_fd <= SHELL_DEP_FD_MAX))))
       return true;
   }
   for (uint32_t i = 0; i < tokens->count; i++) {

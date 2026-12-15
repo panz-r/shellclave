@@ -1456,10 +1456,18 @@ static SHELL_NONNULL(1, 2,
       return true;
   }
   dep_fd_ref_t place = dep_fd_numeric(fd);
-  if (!stored && !dep_route_state_store_binding(state, journal, place,
-                                                DEP_FD_ACCESS_BINDING, fact,
-                                                NULL, true, false))
-    return false;
+  if (!stored) {
+    /* A private identity may still name several physical places. A proof
+     * about that identity is not a write to all of those places: in
+     * particular, it cannot revive a candidate already proved free. */
+    bool private_slot = fd > SHELL_DEP_FD_MAX && fd < SHELL_DEP_FD_NAMED;
+    if (!(private_slot ? dep_route_state_append_one(state, journal, place,
+                                                    DEP_FD_ACCESS_BINDING, fact)
+                       : dep_route_state_store_binding(
+                             state, journal, place, DEP_FD_ACCESS_BINDING, fact,
+                             NULL, true, false)))
+      return false;
+  }
   /* Restrict the own facts without copying an indirect holder's routes into
    * the place. Even with a numeric domain, old routes must not reappear when
    * a new symbolic save occupies this place. A free place owns no save. */
@@ -2147,9 +2155,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo_one(
                                          DEP_FD_ACCESS_SELECTOR)
                              .count;
   bool observable = op->undo_observable &&
-                    (symbolic_target || (journal->scratch_observable &&
-                                         journal->observable_fd_count &&
-                                         op->fd <= SHELL_DEP_FD_MAX));
+                    (symbolic_target ||
+                     (journal->scratch_observable &&
+                      (journal->observable_fd_count || journal->named_closes) &&
+                      op->fd <= SHELL_DEP_FD_MAX));
   dep_fd_ref_t target = dep_fd_numeric(op->fd);
   dep_route_set_t binding =
       dep_fd_fact(state, journal, target, DEP_FD_ACCESS_BINDING);
@@ -3348,17 +3357,17 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply(
         }
         /* A view has one low-interval case. With every low descriptor open,
          * the save's temporary resource open consumes the first high slot. */
-        uint32_t undo_rank = effective.fd != SHELL_DEP_FD_NAMED &&
-                                     effective.resets_descriptor &&
-                                     effective.undo_mode != DEP_UNDO_CHILD &&
-                                     (effective.kind == DEP_FD_OP_DOCUMENT ||
-                                      effective.kind == DEP_FD_OP_DYNAMIC) &&
-                                     (effective.undo_observable ||
-                                      dep_route_state_correlated(&current)) &&
-                                     changes->observable_fd_count &&
-                                     dep_fd_low_modes(&one, changes) == 2
-                                 ? 2
-                                 : 1;
+        uint32_t undo_rank =
+            effective.fd != SHELL_DEP_FD_NAMED && effective.resets_descriptor &&
+                    effective.undo_mode != DEP_UNDO_CHILD &&
+                    (effective.kind == DEP_FD_OP_DOCUMENT ||
+                     effective.kind == DEP_FD_OP_DYNAMIC) &&
+                    (effective.undo_observable ||
+                     dep_route_state_correlated(&current)) &&
+                    (changes->observable_fd_count || changes->named_closes) &&
+                    dep_fd_low_modes(&one, changes) == 2
+                ? 2
+                : 1;
         bool identity = effective.kind == DEP_FD_OP_IDENTITY;
         if (!identity && effective.fd != SHELL_DEP_FD_NAMED &&
             !dep_prepare_numeric_undo(&one, changes, &effective, op, undo_rank,
@@ -6943,7 +6952,13 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_save_added(
   dep_route_set_t before =
       dep_fd_raw_fact(earlier, journal, fd, DEP_FD_ACCESS_SCRATCH);
   for (uint32_t i = 0; i < current.count; i++) {
-    if (current.routes[i].kind == DEP_ROUTE_ABSENT)
+    /* A dup of a scratch descriptor inherits its close-on-exec property,
+     * not the undo registration. Closing that copy cannot destroy the
+     * original save. Actual physical saves carry their operation key. */
+    if (current.routes[i].kind == DEP_ROUTE_ABSENT ||
+        (fd.value <= SHELL_DEP_FD_MAX &&
+         current.routes[i].kind == DEP_ROUTE_INHERITED &&
+         current.routes[i].value == UINT32_MAX))
       continue;
     bool held = false;
     for (uint32_t j = 0; !held && j < before.count; j++)
@@ -6953,6 +6968,29 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_save_added(
       return true;
   }
   return false;
+}
+
+/* A named close (including the source close of a move) closes the
+ * physical descriptor selected by the variable, not the name itself. */
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_fd_exec_close_safe(
+    const dep_route_state_t *state, const dep_route_state_t *entry,
+    const dep_route_state_t *shell, const dep_route_journal_t *journal,
+    dep_fd_ref_t fd, uint32_t except) {
+  if (fd.value != SHELL_DEP_FD_NAMED)
+    return fd.value == except || fd.value < DEP_BASH_VARREDIR_MIN_FD ||
+           fd.value > SHELL_DEP_FD_MAX ||
+           !dep_fd_save_added(entry, shell, journal, fd);
+  dep_route_set_t slots =
+      dep_fd_raw_fact(state, journal, fd, DEP_FD_ACCESS_BINDING);
+  if (slots.truncated)
+    return false;
+  for (uint32_t i = 0; i < slots.count; i++)
+    if (slots.routes[i].kind == DEP_ROUTE_ALIAS &&
+        slots.routes[i].value != except &&
+        dep_fd_save_added(entry, shell, journal,
+                          dep_fd_numeric(slots.routes[i].value)))
+      return false;
+  return true;
 }
 
 /* The descriptor contract (SHELL_DEP_EUNMODELED) of a descriptor-only
@@ -6971,14 +7009,26 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_fd_exec_contract_holds(
     const dep_fd_op_t *op, const dep_route_state_t *state,
     const dep_route_state_t *entry, const dep_route_state_t *shell,
     const dep_route_journal_t *journal) {
-  if (op->fd == SHELL_DEP_FD_NAMED || op->fd < DEP_BASH_VARREDIR_MIN_FD ||
-      op->fd > SHELL_DEP_FD_MAX || op->paired_open ||
-      op->kind == DEP_FD_OP_IDENTITY || dep_fd_op_numeric_self_dup(op))
+  if (op->kind == DEP_FD_OP_IDENTITY || dep_fd_op_numeric_self_dup(op))
     return true;
-  dep_fd_ref_t fd = dep_fd_numeric(op->fd);
-  return op->kind == DEP_FD_OP_CLOSE
-             ? !dep_fd_save_added(entry, shell, journal, fd)
-             : !dep_fd_save_added(state, entry, journal, fd);
+  if (op->kind == DEP_FD_OP_MOVE &&
+      !dep_fd_exec_close_safe(
+          state, entry, shell, journal,
+          (dep_fd_ref_t){.name = op->target_fd_name,
+                         .value = op->target_fd,
+                         .name_len = op->target_fd_name_len},
+          op->fd == SHELL_DEP_FD_NAMED ? SHELL_DEP_FD_NONE : op->fd))
+    return false;
+  if (op->kind == DEP_FD_OP_CLOSE)
+    return dep_fd_exec_close_safe(state, entry, shell, journal,
+                                  (dep_fd_ref_t){.name = op->fd_name,
+                                                 .value = op->fd,
+                                                 .name_len = op->fd_name_len},
+                                  SHELL_DEP_FD_NONE);
+  if (op->fd == SHELL_DEP_FD_NAMED || op->fd < DEP_BASH_VARREDIR_MIN_FD ||
+      op->fd > SHELL_DEP_FD_MAX || op->paired_open)
+    return true;
+  return !dep_fd_save_added(state, entry, journal, dep_fd_numeric(op->fd));
 }
 
 /* Join one changed capability/proof slot. Callers already know which prepared
@@ -12542,6 +12592,24 @@ bool shellsplit_test_conditional_save_join_contract(void *workspace) {
   return dep_fd_unwind_key(&a, j, key, false, DEP_UNDO_DONE) == DEP_UNDO_DONE &&
          dep_test_has_route(&a, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 77) &&
          !dep_test_has_route(&a, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 77);
+}
+
+/* A proof about a symbolic descriptor must not open another possible place. */
+bool shellsplit_test_private_refinement_contract(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  uint32_t key;
+  j->next_selector = &((dep_route_workspace_t *)workspace)->next_selector;
+  dep_route_state_t state = {0};
+  if (!dep_test_live_alias_save(&state, j, 10, &key))
+    return false;
+  bool possible;
+  if (!dep_fd_assume_binding(&state, j, 11, &possible, true) || !possible ||
+      dep_fd_occupancy(&state, j, 11).may_be_occupied)
+    return false;
+  if (!dep_fd_assume_binding(&state, j, key, &possible, false) || !possible)
+    return false;
+  return !dep_fd_occupancy(&state, j, 11).may_be_occupied;
 }
 
 #endif
