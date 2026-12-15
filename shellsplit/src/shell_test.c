@@ -3018,10 +3018,12 @@ unsigned shell_test_evaluate(const shell_test_program_t *program,
 void shell_test_observe_files(const shell_test_program_t *program,
                               shell_test_file_observer_t observer,
                               void *context) {
-  if (program->proven_error)
+  if (program->proven_error || shell_source_resource_error() != SHELL_OK)
     return;
   if (program->uncertain) {
     for (size_t i = 0; i < program->word_count; ++i) {
+      if (shell_source_resource_error() != SHELL_OK)
+        return;
       shell_test_roles_t roles =
           program->operand_roles[i] & SHELL_TEST_FILE_ROLES;
       if (roles)
@@ -3036,6 +3038,8 @@ void shell_test_observe_files(const shell_test_program_t *program,
   size_t count = 0;
   stack[count++] = program->root;
   while (count) {
+    if (shell_source_resource_error() != SHELL_OK)
+      return;
     shell_test_node_t n = program->nodes[stack[--count]];
     if (n.operation >= TEST_FILE_EXISTS &&
         n.operation < TEST_FILE_EXISTS + SHELL_FILE_PREDICATE_COUNT)
@@ -3055,19 +3059,24 @@ void shell_test_observe_files(const shell_test_program_t *program,
 void shell_test_observe_comparisons(const shell_test_program_t *program,
                                     shell_test_comparison_observer_t observer,
                                     void *context) {
-  if (program->proven_error)
+  if (program->proven_error || shell_source_resource_error() != SHELL_OK)
     return;
   if (program->uncertain) {
-    for (size_t i = 1; i + 1 < program->word_count; ++i)
+    for (size_t i = 1; i + 1 < program->word_count; ++i) {
+      if (shell_source_resource_error() != SHELL_OK)
+        return;
       if (program->file_comparisons[i])
         observer(&program->words[i - 1], &program->words[i + 1],
                  program->file_comparisons[i], context);
+    }
     return;
   }
   uint16_t stack[SHELL_DEP_MAX_TOKENS * 2 + 2];
   size_t count = 1;
   stack[0] = program->root;
   while (count) {
+    if (shell_source_resource_error() != SHELL_OK)
+      return;
     shell_test_node_t n = program->nodes[stack[--count]];
     if (n.operation >= TEST_FILE_NEWER && n.operation <= TEST_FILE_SAME)
       observer(&program->words[n.left], &program->words[n.right],
@@ -3090,6 +3099,8 @@ void shell_test_observe_string_equalities(
   if (!shell_test_is_pure_scalar(program))
     return;
   for (uint16_t i = 0; i < program->count; ++i) {
+    if (shell_source_resource_error() != SHELL_OK)
+      return;
     shell_test_node_t n = program->nodes[i];
     if (n.operation == TEST_EQUAL || n.operation == TEST_NOT_EQUAL)
       observer(&program->words[n.left], &program->words[n.right], context);
@@ -3102,6 +3113,8 @@ void shell_test_observe_string_nullness(
   if (!shell_test_is_pure_scalar(program))
     return;
   for (uint16_t i = 0; i < program->count; ++i) {
+    if (shell_source_resource_error() != SHELL_OK)
+      return;
     shell_test_node_t n = program->nodes[i];
     if (n.operation == TEST_NONEMPTY || n.operation == TEST_EMPTY)
       observer(&program->words[n.left], context);
@@ -3111,10 +3124,12 @@ void shell_test_observe_string_nullness(
 void shell_test_observe_presence(const shell_test_program_t *program,
                                  shell_test_presence_observer_t observer,
                                  void *context) {
-  if (program->proven_error)
+  if (program->proven_error || shell_source_resource_error() != SHELL_OK)
     return;
   if (program->uncertain) {
     for (size_t i = 0; i < program->word_count; ++i) {
+      if (shell_source_resource_error() != SHELL_OK)
+        return;
       const shell_test_value_t *word = &program->words[i];
       if ((program->operand_roles[i] & SHELL_TEST_LOOKUP) && word->known &&
           shell_word_scalar_name(word->value, word->value_length))
@@ -3126,6 +3141,8 @@ void shell_test_observe_presence(const shell_test_program_t *program,
   unsigned count = 1;
   pending[0] = program->root;
   while (count) {
+    if (shell_source_resource_error() != SHELL_OK)
+      return;
     shell_test_node_t n = program->nodes[pending[--count]];
     if (n.operation == TEST_PRESENT) {
       const shell_test_value_t *v = &program->words[n.left];
@@ -3145,6 +3162,8 @@ bool shell_test_require(const shell_test_program_t *program, unsigned desired,
                         void *context) {
   unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
   unsigned all = evaluate(program, lookup, context, results, 0, NULL, NULL);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (!(all & desired))
     return true;
   if (desired == SHELL_TEST_FALSE && (all & SHELL_TEST_ERROR_RESULT))
@@ -3157,6 +3176,8 @@ bool shell_test_require(const shell_test_program_t *program, unsigned desired,
   pending[0].node = program->root;
   pending[0].wanted = desired;
   while (count) {
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     unsigned index = pending[--count].node, wanted = pending[count].wanted;
     shell_test_node_t n = program->nodes[index];
     if (n.operation == TEST_PRESENT) {
@@ -3181,5 +3202,5 @@ bool shell_test_require(const shell_test_program_t *program, unsigned desired,
       }
     }
   }
-  return true;
+  return shell_source_resource_error() == SHELL_OK;
 }
