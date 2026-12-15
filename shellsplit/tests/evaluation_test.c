@@ -5251,6 +5251,137 @@ static void conditional_check_bracket_patterns(void) {
   }
 }
 
+/* Exercise both forms of the missing-terminator boundary with actual
+ * captured operands, not only static conditional truth. */
+static void conditional_check_initial_close_tail(void) {
+  static const struct {
+    const char *source;
+    const char *value;
+    shell_conditional_truth_t truth;
+  } cases[] = {
+      {"[[ \"$(cat <input)\" == [ab][] ]] && cat <candidate", "3:a[],",
+       SHELL_CONDITIONAL_TRUE},
+      {"[[ \"$(cat <input)\" == [ab][!] ]] && cat <candidate", "2:a!,",
+       SHELL_CONDITIONAL_FALSE},
+      {"[[ \"$(cat <input)\" == [ab][^]? ]] && cat <candidate", "6:a[^]é,",
+       SHELL_CONDITIONAL_UNKNOWN},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    conditional_current = cases[i].source;
+    conditional_comparison_resolver_t resolver = {.values = {cases[i].value}};
+    CHECK(shell_dep_graph_parse_resolved(
+              conditional_current, strlen(conditional_current), "/workspace",
+              &limits, graph, resolve_comparison, &resolver,
+              NULL) == SHELL_DEP_OK);
+    CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+    const shell_dep_cmd_t *cmd =
+        &graph->nodes[conditional_condition_node()].cmd;
+    CHECK(cmd->conditional_truth == cases[i].truth &&
+          !cmd->conditional_unresolved);
+    CHECK(reads_file("input") &&
+          reads_file("candidate") ==
+              (cases[i].truth != SHELL_CONDITIONAL_FALSE));
+  }
+  conditional_current = "[[ $value == [ab][!] ]] && cat <candidate";
+  for (unsigned resolved = 0; resolved < 2; ++resolved) {
+    conditional_comparison_resolver_t resolver = {.values = {"2:a!,"},
+                                                  .unresolved = {!resolved}};
+    uint8_t unresolved[SHELL_DEP_MAX_NODES];
+    CHECK(shell_dep_graph_parse_resolved(
+              conditional_current, strlen(conditional_current), "/workspace",
+              &limits, graph, resolve_comparison, &resolver,
+              unresolved) == SHELL_DEP_OK);
+    CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+    unsigned owner = conditional_condition_node();
+    const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+    CHECK(cmd->conditional_truth ==
+          (resolved ? SHELL_CONDITIONAL_FALSE : SHELL_CONDITIONAL_UNKNOWN));
+    CHECK(cmd->conditional_unresolved == !resolved && !unresolved[owner]);
+    CHECK(reads_file("candidate") == !resolved);
+    unsigned reads = 0;
+    for (unsigned e = 0; e < graph->edge_count; ++e) {
+      const shell_dep_edge_t *edge = &graph->edges[e];
+      if (edge->type == SHELL_EDGE_ENV && edge->to == owner &&
+          edge->flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+        CHECK(shell_dep_doc_env_name_equals(&graph->nodes[edge->from].doc,
+                                            "value", 5));
+        ++reads;
+      }
+    }
+    CHECK(reads == 1);
+  }
+  conditional_parse("[[ 'a[]' == [ab][] ]]");
+  shell_dep_cmd_t *cmd = &graph->nodes[conditional_condition_node()].cmd;
+  CHECK(cmd->conditional_truth == SHELL_CONDITIONAL_TRUE);
+  cmd->conditional_truth = SHELL_CONDITIONAL_FALSE;
+  CHECK(!shell_dep_graph_validate(graph).valid);
+  cmd->conditional_truth = SHELL_CONDITIONAL_TRUE;
+  CHECK(shell_dep_graph_validate(graph).valid);
+}
+
+static void conditional_check_unclosed_set_tail(void) {
+  static const struct {
+    const char *value;
+    shell_conditional_truth_t truth;
+  } values[] = {{"2:a[,", SHELL_CONDITIONAL_TRUE},
+                {"2:x[,", SHELL_CONDITIONAL_FALSE},
+                {"1:a,", SHELL_CONDITIONAL_FALSE}};
+  conditional_current = "[[ \"$(cat <input)\" == [ab][ ]] && cat <candidate";
+  for (size_t i = 0; i < sizeof(values) / sizeof(*values); ++i) {
+    conditional_comparison_resolver_t resolver = {.values = {values[i].value}};
+    CHECK(shell_dep_graph_parse_resolved(
+              conditional_current, strlen(conditional_current), "/workspace",
+              &limits, graph, resolve_comparison, &resolver,
+              NULL) == SHELL_DEP_OK);
+    CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+    const shell_dep_cmd_t *cmd =
+        &graph->nodes[conditional_condition_node()].cmd;
+    CHECK(cmd->conditional_truth == values[i].truth &&
+          !cmd->conditional_unresolved);
+    CHECK(reads_file("input") &&
+          reads_file("candidate") ==
+              (values[i].truth == SHELL_CONDITIONAL_TRUE));
+  }
+  /* A variable subject retains its ENV_READ even when the operand resolves;
+   * neither the static pattern nor its unmatched opener requests pathname IO.
+   */
+  conditional_current = "[[ $value == [ab][ ]] && cat <candidate";
+  for (unsigned resolved = 0; resolved < 2; ++resolved) {
+    conditional_comparison_resolver_t resolver = {.values = {"2:x[,"},
+                                                  .unresolved = {!resolved}};
+    uint8_t unresolved[SHELL_DEP_MAX_NODES];
+    CHECK(shell_dep_graph_parse_resolved(
+              conditional_current, strlen(conditional_current), "/workspace",
+              &limits, graph, resolve_comparison, &resolver,
+              unresolved) == SHELL_DEP_OK);
+    CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+    unsigned owner = conditional_condition_node();
+    const shell_dep_cmd_t *condition = &graph->nodes[owner].cmd;
+    CHECK(condition->conditional_truth ==
+          (resolved ? SHELL_CONDITIONAL_FALSE : SHELL_CONDITIONAL_UNKNOWN));
+    CHECK(condition->conditional_unresolved == !resolved && !unresolved[owner]);
+    CHECK(reads_file("candidate") == !resolved);
+    unsigned reads = 0;
+    for (unsigned e = 0; e < graph->edge_count; ++e) {
+      const shell_dep_edge_t *edge = &graph->edges[e];
+      if (edge->type == SHELL_EDGE_ENV && edge->to == owner &&
+          edge->flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+        CHECK(shell_dep_doc_env_name_equals(&graph->nodes[edge->from].doc,
+                                            "value", 5));
+        ++reads;
+      }
+    }
+    CHECK(reads == 1);
+  }
+  conditional_parse("[[ 'a[' == [ab][ ]]");
+  shell_dep_cmd_t *cmd = &graph->nodes[conditional_condition_node()].cmd;
+  CHECK(cmd->conditional_truth == SHELL_CONDITIONAL_TRUE);
+  cmd->conditional_truth = SHELL_CONDITIONAL_FALSE;
+  CHECK(!shell_dep_graph_validate(graph).valid);
+  cmd->conditional_truth = SHELL_CONDITIONAL_TRUE;
+  CHECK(shell_dep_graph_validate(graph).valid);
+}
+
 static void conditional_check_utf8_outer_literals(void) {
   /* Resolved static RHSs never become path expansions. Preserve the subject
    * producer even after a definite non-match proves the continuation dead. */
@@ -6137,6 +6268,8 @@ static int run_conditional(int argc, char **argv) {
   conditional_check_star_question_patterns();
   conditional_check_bracket_patterns();
   conditional_check_utf8_outer_literals();
+  conditional_check_unclosed_set_tail();
+  conditional_check_initial_close_tail();
   conditional_check_locale_set("[à-ö]", sizeof("[à-ö]") - 1);
   conditional_check_locale_set("[!😀-😃]", sizeof("[!😀-😃]") - 1);
   conditional_check_locale_set("[$'\\xc3\\xa0'-$'\\xc3\\xb6']",
