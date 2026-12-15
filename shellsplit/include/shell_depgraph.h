@@ -540,11 +540,15 @@ typedef struct {
    * with active stars and question marks, or explicit printable ASCII bracket
    * sets in an ASCII RHS of at most 65 decoded bytes. A set may contain
    * unprotected ascending ASCII digit or same-case letter ranges alongside
-   * literal members, optionally negated. Chained ranges sharing an endpoint,
-   * cross-category or descending ranges and locale classes are unsupported.
-   * Range-bearing patterns can prove non-match only if replacing
-   * each ranged set with one unconstrained character cannot match in either
-   * executor character mode; collation and globasciiranges are not assumed.
+   * literal members and unprotected named character classes, optionally
+   * negated. Supported class names are alnum, alpha, ascii, blank, cntrl,
+   * digit, graph, lower, print, punct, space, upper, word and xdigit.
+   * Chained ranges sharing an endpoint, cross-category or descending ranges,
+   * unknown class names, collating symbols and equivalence classes are
+   * unsupported. Range- or class-bearing patterns can prove non-match only
+   * if replacing each such set with one unconstrained character cannot match
+   * in either executor character mode; locale membership, collation and
+   * globasciiranges are not assumed.
    * Word delimiters and syntax characters must be protected as required by
    * the word grammar; decoded backslashes are literal members. Outside a
    * supported range, hyphens must be protected or at a member-list edge.
@@ -555,7 +559,8 @@ typedef struct {
    * negation; later unprotected closing brackets terminate the set. Opening
    * brackets, ':', '.' and '=' inside sets are literal members, except that
    * an unprotected inner '[' followed by an unprotected ':', '.' or '='
-   * is outside the subset (potential nested POSIX construct).
+   * introduces a nested construct; only complete supported character
+   * classes with unprotected decoded spelling are admitted.
    * Question marks outside sets and sets themselves consume one executor
    * character; truth is unknown when byte and UTF-8 matching disagree or a
    * decoded span is malformed UTF-8 on those character-sensitive paths.

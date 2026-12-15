@@ -116,7 +116,7 @@ typedef struct {
   bool quoted[SHELL_SCALAR_PATTERN_BYTES];
   shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
   size_t length, count;
-  bool has_range; /* atoms describe a superset if any range is present */
+  bool has_locale_set; /* atoms describe a superset for ranges or classes */
 } conditional_set_pattern_t;
 
 static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
@@ -138,6 +138,29 @@ static bool conditional_range_endpoints(unsigned char lo, unsigned char hi) {
                       (lo >= 'a' && hi <= 'z'));
 }
 
+/* start is an active inner "[:" opener. Accept only complete, unprotected
+ * names from Bash's character class namespace. Return the decoded offset
+ * after ":]", or zero for an unsupported name or framing. Class membership
+ * is not evaluated here: LC_CTYPE belongs to the executor. */
+static SHELL_NONNULL(1) size_t
+    conditional_class_end(const conditional_set_pattern_t *p, size_t start) {
+  static const char *const names[] = {
+      "alnum", "alpha", "ascii", "blank", "cntrl", "digit", "graph",
+      "lower", "print", "punct", "space", "upper", "word",  "xdigit"};
+  size_t name = start + 2, i = name;
+  while (i < p->length && !p->quoted[i] && p->bytes[i] >= 'a' &&
+         p->bytes[i] <= 'z')
+    ++i;
+  if (p->length - i < 2 || p->quoted[i] || p->quoted[i + 1] ||
+      p->bytes[i] != ':' || p->bytes[i + 1] != ']')
+    return 0;
+  for (size_t j = 0; j < sizeof(names) / sizeof(*names); ++j)
+    if (strlen(names[j]) == i - name &&
+        !memcmp(p->bytes + name, names[j], i - name))
+      return i + 2;
+  return 0;
+}
+
 /* Admit a nonempty list of printable ASCII members, optionally complemented
  * by one active leading '!' or '^'. Only an unprotected marker as the first
  * decoded byte after '[' is consumed as negation. A protected leading marker
@@ -149,15 +172,16 @@ static bool conditional_range_endpoints(unsigned char lo, unsigned char hi) {
  * unprotected ascending ASCII digit or same-case letter endpoints, interspersed
  * with ordinary members. A range consumes both endpoints; a chained interior
  * hyphen without a new left endpoint is unsupported. Project the entire
- * range-bearing set (including any negation) to one unconstrained character
- * for a may-match proof. A closing bracket is a member when protected or
- * first in the member list (after any negation);
- * every later unprotected closing bracket terminates the set. An opening
+ * range- or class-bearing set (including any negation) to one unconstrained
+ * character for a may-match proof. A closing bracket is a member when
+ * protected or first in the member list (after any negation); every later
+ * unprotected closing bracket terminates the set. An opening
  * bracket inside the member list is literal unless followed by an active
  * ':', '.' or '=' (with both bytes unprotected), which can start a nested
- * POSIX character class, collating symbol or equivalence class. Those
- * punctuation bytes are otherwise literal members. Reject even incomplete
- * nested openers rather than attempting to interpret their contents.
+ * POSIX character class, collating symbol or equivalence class. Accept
+ * complete named classes alongside ordinary members and ranges, but not
+ * collating symbols, equivalence classes or incomplete nested openers. Those
+ * punctuation bytes are otherwise literal members.
  * Shell word delimiters and syntax characters must be protected by the
  * existing word grammar; admit printable members only after decoding.
  * Do not interpret a decoded backslash as a second escape operator.
@@ -190,19 +214,26 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
           ++i;
         }
         size_t first = i;
-        bool ranged = false;
+        bool locale_dependent = false;
         while (i < p->length) {
           unsigned char member = p->bytes[i];
           if (member == ']' && (p->quoted[i] || i == first)) {
             ++i;
             continue;
           }
-          if (member == ':' || member == '.' || member == '=') {
-            if (i > first && p->bytes[i - 1] == '[' && !p->quoted[i - 1] &&
-                !p->quoted[i])
+          if (member == '[' && !p->quoted[i] && i + 1 < p->length &&
+              !p->quoted[i + 1]) {
+            unsigned char marker = p->bytes[i + 1];
+            if (marker == '.' || marker == '=')
               return false;
-            ++i;
-            continue;
+            if (marker == ':') {
+              size_t after = conditional_class_end(p, i);
+              if (!after)
+                return false;
+              locale_dependent = true;
+              i = after;
+              continue;
+            }
           }
           if (member == ']' || member < 0x20 || member > 0x7e)
             break;
@@ -222,7 +253,7 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
             if (p->quoted[i] || p->quoted[i + 2] ||
                 !conditional_range_endpoints(member, p->bytes[i + 2]))
               return false;
-            ranged = true;
+            locale_dependent = true;
             i += 3;
             continue;
           }
@@ -230,9 +261,9 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
         }
         if (i == first || i == p->length || p->quoted[i] || p->bytes[i] != ']')
           return false;
-        if (ranged) {
+        if (locale_dependent) {
           atom = (shell_scalar_pattern_atom_t){.kind = '?'};
-          p->has_range = true;
+          p->has_locale_set = true;
         } else {
           atom.kind = '[';
           atom.set = (const char *)p->bytes + first;
@@ -709,8 +740,8 @@ static SHELL_NONNULL(1,
  * matcher reports whether the longest matching prefix consumes all input.
  * It owns the bounded matching work in both character modes. As for '?',
  * malformed UTF-8 or differing answers do not establish a proof. For a
- * range-bearing pattern the projected atoms overapproximate matches: only
- * rejection in both character modes establishes non-match. */
+ * range- or class-bearing pattern the projected atoms overapproximate
+ * matches: only rejection in both character modes establishes non-match. */
 static SHELL_NONNULL(1, 2, 3) bool evaluate_sets(
     const conditional_set_pattern_t *sets,
     const shell_conditional_value_t *subject, bool *matched) {
@@ -729,7 +760,7 @@ static SHELL_NONNULL(1, 2, 3) bool evaluate_sets(
                                   &data, &length, &characters) ||
       shell_source_resource_error() != SHELL_OK)
     return false;
-  if (sets->has_range) {
+  if (sets->has_locale_set) {
     if (bytes || characters)
       return false;
     *matched = false;
