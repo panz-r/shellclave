@@ -129,8 +129,7 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
   return true;
 }
 
-/* Admit a nonempty list of ASCII letters, digits, underscores, literal
- * '*', '?', '!' and '^' members or literal hyphens, optionally complemented
+/* Admit a nonempty list of printable ASCII members, optionally complemented
  * by one active leading '!' or '^'. Only an unprotected marker as the first
  * decoded byte after '[' is consumed as negation. A protected leading marker
  * or any subsequent marker is a member. Stars and question marks inside a set
@@ -145,7 +144,9 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
  * POSIX character class, collating symbol or equivalence class. Those
  * punctuation bytes are otherwise literal members. Reject even incomplete
  * nested openers rather than attempting to interpret their contents.
- * Other punctuation members remain excluded.
+ * Shell word delimiters and syntax characters must be protected by the
+ * existing word grammar; admit printable members only after decoding.
+ * Do not interpret a decoded backslash as a second escape operator.
  * The entire decoded RHS is ASCII and bounded by the existing scalar-pattern
  * limit.
  * Unmatched active '[' alongside a supported set remains outside this subset;
@@ -188,15 +189,14 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
             ++i;
             continue;
           }
-          if (!shell_ascii_alnum(member) && member != '_' && member != '*' &&
-              member != '?' && member != '!' && member != '^' &&
-              member != '[') {
-            if (member != '-' ||
-                (!p->quoted[i] && i != first &&
-                 !(i + 1 < p->length && p->bytes[i + 1] == ']' &&
-                   !p->quoted[i + 1])))
-              break;
-          }
+          if (member == ']' || member < 0x20 || member > 0x7e)
+            break;
+          if (member == '-' && !p->quoted[i] && i != first &&
+              !(i + 1 < p->length && p->bytes[i + 1] == ']' &&
+                !p->quoted[i + 1]))
+            return false;
+          if (!p->quoted[i] && strchr(" |&;<>()\\", member))
+            return false;
           ++i;
         }
         if (i == first || i == p->length || p->quoted[i] || p->bytes[i] != ']')

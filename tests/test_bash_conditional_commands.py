@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import select
 import shlex
 import socket
 import subprocess
@@ -10,6 +11,20 @@ import unittest
 
 
 class ConditionalCommands(unittest.TestCase):
+    def setUp(self):
+        self.batch = subprocess.Popen([*self.probe, "--batch"],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(self.close_probe)
+
+    def close_probe(self):
+        with self.batch:
+            self.batch.stdin.close()
+            try:
+                self.assertEqual(self.batch.wait(timeout=10), 0)
+            except subprocess.TimeoutExpired:
+                self.batch.kill()
+                raise
+
     def bash_result(self, source, syntax=False, locale="C"):
         environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale,
                            HOME="/model-home")
@@ -21,9 +36,13 @@ class ConditionalCommands(unittest.TestCase):
             capture_output=True, timeout=10)
 
     def probe_result(self, source, mode="--truth"):
-        result = subprocess.run([*self.probe, mode, source],
-                                capture_output=True, check=True, timeout=10)
-        return int(result.stdout)
+        # Sources may contain newlines. Only NUL delimits a request.
+        self.batch.stdin.write(os.fsencode(mode + "\n" + source) + b"\0")
+        self.batch.stdin.flush()
+        if not select.select([self.batch.stdout], [], [], 10)[0]:
+            self.batch.kill()
+            self.fail(f"probe timed out for {mode} {source!r}")
+        return int(self.batch.stdout.readline())
 
     def test_numeric_predicates(self):
         pairs = (("2", "2"), ("-2", "1"), ("010", "8"),
@@ -1125,6 +1144,76 @@ class ConditionalCommands(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(source, '--status'), 4)
+
+    def test_printable_ascii_set_members(self):
+        available = subprocess.run(['locale', '-a'], capture_output=True,
+                                   text=True, check=True, timeout=10).stdout.splitlines()
+        utf8 = next((name for name in available
+                     if 'utf8' in name.lower().replace('-', '')), None)
+        self.assertIsNotNone(utf8, 'install a UTF-8 locale for Bash conformance')
+
+        def check(left, right, byte, character, operator='==', negate=''):
+            source = f'[[ {negate}{left} {operator} {right} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.probe_result(source, '--status'), 0)
+                truths = [(match != (operator == '!=')) != bool(negate)
+                          for match in (byte, character)]
+                expected = (2 if truths[0] else 1) if byte == character else 0
+                self.assertEqual(self.probe_result(source), expected)
+                for locale, truth in zip(('C', utf8), truths):
+                    result = self.bash_result(source, locale=locale)
+                    self.assertEqual(result.returncode, 0 if truth else 1)
+                    self.assertFalse(result.stderr)
+
+        # All printable ASCII bytes, with quote provenance rather than a
+        # second pattern-escape pass. Test both membership and complement.
+        for byte in range(0x20, 0x7f):
+            member = f"$'\\x{byte:02x}'"
+            other = 'b' if byte == ord('a') else 'a'
+            for negation, match in (('', True), ('!', False)):
+                pattern = '[' + negation + member + ']'
+                check(member, pattern, match, match)
+                check(other, pattern, not match, not match)
+
+        cases = (
+            ("'/'", '[/]', True, True), ('x', '[/@%+,#~]', False, False),
+            ("'@'", '[/@%+,#~]', True, True), ("'#'", '[#]', True, True),
+            ("'~'", '[~]', True, True), ("'/'", '[!/]', False, False),
+            ("' '", "[' ']", True, True), ("' '", r'[\ ]', True, True),
+            ("' '", "[!'/ ']", False, False), ("''", "[!'/ ']", False, False),
+            (r"'\'", r"['\']", True, True), (r"'\'", r'[\\]', True, True),
+            ("'-'", r"['\'-]", True, True), ('x', r"['\'-]", False, False),
+            ("'$'", r'[\$]', True, True), ("'$'", '[$]', True, True),
+            ("'`'", r'[\`]', True, True), ("'('", r'[\(]', True, True),
+            ("')'", r'[\)]', True, True), ("'|'", r'[\|]', True, True),
+            ("'&'", "['&']", True, True), ("';'", "[';']", True, True),
+            ("'<'", "['<>']", True, True), ('\'"\'', r'[\"]', True, True),
+            (r"$'\x27'", r"[\']", True, True),
+            ("'$'", "['$(']", True, True), ('x', "['$(x)']", True, True),
+            ('a', "['@('a')']", True, True), ('z', "['@('a')']", False, False),
+            ("'/tmp/a'", '*[/]*', True, True), ('tmp', '*[/]*', False, False),
+            ("'é/'", '?[/]', False, True), ("'é/'", '*[/]', True, True),
+            ('é', '[!/]', False, True), ('é', '[/]', False, False),
+            ("'" + 'a' * 400 + " '", "*[/' ']", True, True),
+            ('a' * 400, "*[/' ']", False, False),
+            ("' '", '[' + 'a' * 62 + "' ']", True, True),
+        )
+        for left, right, byte, character in cases:
+            for operator in ('=', '==', '!='):
+                for negate in ('', '! '):
+                    check(left, right, byte, character, operator, negate)
+
+        for right in (r"[$'\t']", r"[$'\n']", r"[$'\x7f']", r'[a-\/]',
+                      '[/-@]', '[a[:alpha:]]', '[a[.a.]]', '[a[=a=]]',
+                      '[a[=]]', '[@(x|y)]', '["$value"/]', '[$(printf a)/]',
+                      '[' + 'a' * 63 + "' ']"):
+            source = f'[[ a == {right} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(source, '--status'), 4)
+        for source in ("[[ ' ' == [ ] ]]", "[[ '|' == [|] ]]"):
+            self.assertTrue(self.bash_result(source, syntax=True).stderr)
+            self.assertEqual(self.probe_result(source, '--status'), 2)
 
     def test_literal_open_brackets(self):
         for source, truth in (

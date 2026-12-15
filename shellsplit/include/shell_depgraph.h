@@ -537,13 +537,14 @@ typedef struct {
    * NOT_EQUAL compare literal strings; STRING_LESS and STRING_GREATER use
    * executor collation, with false proved only for equal valid text before
    * negation. PATTERN_MATCH and PATTERN_NOT_MATCH use static RHS patterns
-   * with active stars and question marks, or explicit ASCII bracket sets
-   * of letters, digits, underscores, literal *, ?, ! and ^ members, and
-   * protected or edge-position hyphens, in an ASCII RHS of at most 65 decoded
-   * bytes (no active ranges or locale classes). An unprotected ! or ^ as
-   * the first decoded byte after the opening bracket negates a set; protected
-   * leading and subsequent markers are literal members. A closing bracket
-   * is a member when protected or first in the member list after any
+   * with active stars and question marks, or explicit printable ASCII bracket
+   * sets in an ASCII RHS of at most 65 decoded bytes (no active ranges or
+   * locale classes). Word delimiters and syntax characters must be protected
+   * as required by the word grammar; decoded backslashes are literal members.
+   * Hyphens must be protected or at a member-list edge. An unprotected ! or ^
+   * as the first decoded byte after the opening bracket negates a set;
+   * protected leading and subsequent markers are literal members. A closing
+   * bracket is a member when protected or first in the member list after any
    * negation; later unprotected closing brackets terminate the set. Opening
    * brackets, ':', '.' and '=' inside sets are literal members, except that
    * an unprotected inner '[' followed by an unprotected ':', '.' or '='
