@@ -2055,8 +2055,8 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * replay filters only ASCII-pattern or strictly valid UTF-8 candidates;
  * otherwise retain every necessary candidate. Global inversion rechecks
  * nonoverlapping match order where replay is valid and has a 4096-visit
- * cap. Single finite positive-set replacement inverses conservatively union
- * the literal-member inverses. Nondeleting global finite-set inversion
+ * cap. First and anchored replacements replay the entire finite set
+ * to reject candidates that select the wrong match. Global inversion
  * enumerates unchanged bytes and each complete matching member together,
  * then replays the union's nonoverlapping matching rule where safe. Any
  * capacity or work failure abandons the proof. General wildcard inverses

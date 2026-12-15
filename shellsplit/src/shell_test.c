@@ -678,6 +678,37 @@ static SHELL_NONNULL(2) bool test_inverse_replayable(bool high_pattern,
   return !high_pattern || shell_scalar_valid_literal_utf8(bytes, length);
 }
 
+static bool test_inverse_member_at(const char *const *members, size_t count,
+                                   size_t width, const char *input) {
+  for (size_t j = 0; j < count; ++j) {
+    if (!shell_source_work_charge(width))
+      return false;
+    if (!memcmp(input, members[j], width))
+      return true;
+  }
+  return false;
+}
+
+static size_t test_inverse_set_match(unsigned mode, const char *const *members,
+                                     size_t count, size_t width,
+                                     const char *input, size_t length) {
+  if (width > length)
+    return SIZE_MAX;
+  size_t last = length - width;
+  size_t at = mode == SHELL_TEST_INVERSE_SET_SUFFIX_REPLACE ? last : 0;
+  if (mode == SHELL_TEST_INVERSE_SET_PREFIX_REPLACE)
+    last = 0;
+  for (; at <= last; ++at) {
+    if (!shell_source_work_charge(1))
+      return SIZE_MAX;
+    if (test_inverse_member_at(members, count, width, input + at))
+      return at;
+    if (shell_source_work_exhausted())
+      return SIZE_MAX;
+  }
+  return SIZE_MAX;
+}
+
 /* A global nondeleting literal or finite-set substitution maps each input
  * segment either to one unchanged byte or to the complete replacement.
  * Enumerate both possibilities, then replay greedy nonoverlapping matching
@@ -851,49 +882,6 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
            !shell_source_work_exhausted();
   }
   if (inverse->mode == SHELL_TEST_INVERSE_SET_GLOBAL_REPLACE) {
-    /* Fixed-width positive sets have one complete bounded member inventory.
-     * A nondeleting replacement emits either an unchanged byte or the
-     * replacement for one of those members. Enumerate these segmentations,
-     * replay the union's greedy matches where byte replay is valid, and
-     * retain malformed candidates conservatively. */
-    shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
-    char members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
-    size_t width =
-        shell_scalar_pattern_atoms(inverse->pattern.value, pattern, atoms);
-    size_t count = shell_scalar_pattern_finite_literals(atoms, width, members);
-    if (!width || !count)
-      return false;
-    if (width == 1) {
-      /* Every occurrence of a member byte is consumed. A member not
-       * emitted by the replacement cannot occur anywhere in the output,
-       * even if infinitely many deleted inputs otherwise exist. */
-      for (size_t i = 0; i < count; ++i)
-        if ((!replacement ||
-             !memchr(inverse->replacement.value, members[i][0], replacement)) &&
-            memchr(target, members[i][0], length))
-          return !shell_source_work_exhausted();
-    }
-    if (!replacement)
-      return false;
-    test_global_inverse_t search = {.inverse = inverse,
-                                    .target = target,
-                                    .length = length,
-                                    .out = out,
-                                    .high_pattern = high_pattern,
-                                    .member_count = count,
-                                    .width = width};
-    for (size_t j = 0; j < count; ++j)
-      search.members[j] = members[j];
-    return test_global_inverse_walk(&search, 0, 0);
-  }
-  if (inverse->mode == SHELL_TEST_INVERSE_SET_FIRST_REPLACE ||
-      inverse->mode == SHELL_TEST_INVERSE_SET_PREFIX_REPLACE ||
-      inverse->mode == SHELL_TEST_INVERSE_SET_SUFFIX_REPLACE) {
-    /* If a finite positive pattern selects member M, replacing M alone
-     * at the same anchoring/first-match rule also produces the target.
-     * Union the necessary literal preimages; extra candidates are safe,
-     * but a truncated union would not be. Global heterogeneous matches
-     * are not covered by this argument. */
     if (!pattern)
       return false;
     shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
@@ -903,22 +891,87 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
     size_t count = shell_scalar_pattern_finite_literals(atoms, width, members);
     if (!count || !width)
       return false;
-    for (size_t i = 0; i < count; ++i) {
-      shell_test_literal_inverse_t member = *inverse;
-      member.mode = inverse->mode == SHELL_TEST_INVERSE_SET_FIRST_REPLACE
-                        ? SHELL_TEST_INVERSE_FIRST
-                    : inverse->mode == SHELL_TEST_INVERSE_SET_PREFIX_REPLACE
-                        ? SHELL_TEST_INVERSE_PREFIX
-                        : SHELL_TEST_INVERSE_SUFFIX;
-      member.pattern =
-          (shell_dep_scalar_literal_t){members[i], (uint32_t)width};
-      shell_test_preimages_t inputs;
-      if (!shell_test_literal_preimages(&member, target, length, &inputs))
-        return false;
-      out->empty |= inputs.empty;
-      for (size_t j = 0; j < inputs.count; ++j)
-        if (!test_preimage_add(out, inputs.bytes[j], inputs.lengths[j]))
+    if (width == 1) {
+      /* Every occurrence of each ASCII member is consumed. A member can
+       * occur in the output only if the replacement itself contains it.
+       * This also proves impossible outputs for deleting substitutions. */
+      for (size_t j = 0; j < count; ++j) {
+        if (!shell_source_work_charge(length + replacement + 1u))
           return false;
+        if ((!replacement ||
+             !memchr(inverse->replacement.value, members[j][0], replacement)) &&
+            memchr(target, members[j][0], length))
+          return true;
+      }
+    }
+    if (!replacement)
+      return false; /* Possible outputs can have unbounded preimages. */
+    test_global_inverse_t search = {.inverse = inverse,
+                                    .target = target,
+                                    .length = length,
+                                    .out = out,
+                                    .member_count = count,
+                                    .width = width,
+                                    .high_pattern = high_pattern};
+    for (size_t j = 0; j < count; ++j)
+      search.members[j] = members[j];
+    return test_global_inverse_walk(&search, 0, 0);
+  }
+  if (inverse->mode == SHELL_TEST_INVERSE_SET_FIRST_REPLACE ||
+      inverse->mode == SHELL_TEST_INVERSE_SET_PREFIX_REPLACE ||
+      inverse->mode == SHELL_TEST_INVERSE_SET_SUFFIX_REPLACE) {
+    /* Invert a single match of any member, but retain only candidates
+     * consistent with the first/anchored match of the entire pattern.
+     * Per-member replay alone would retain candidates whose earlier match
+     * belongs to a different member and could exhaust the exclusion cap.
+     * On malformed UTF-8 candidates keep the necessary superset. */
+    if (!pattern)
+      return false;
+    shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+    char storage[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
+    size_t width =
+        shell_scalar_pattern_atoms(inverse->pattern.value, pattern, atoms);
+    size_t count = shell_scalar_pattern_finite_literals(atoms, width, storage);
+    if (!count || !width)
+      return false;
+    const char *members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
+    for (size_t j = 0; j < count; ++j)
+      members[j] = storage[j];
+    if ((!test_inverse_replayable(high_pattern, target, length) ||
+         test_inverse_set_match(inverse->mode, members, count, width, target,
+                                length) == SIZE_MAX) &&
+        !test_preimage_add(out, target, length))
+      return false;
+    if (replacement <= length) {
+      size_t last = length - replacement;
+      size_t at =
+          inverse->mode == SHELL_TEST_INVERSE_SET_SUFFIX_REPLACE ? last : 0;
+      if (inverse->mode == SHELL_TEST_INVERSE_SET_PREFIX_REPLACE)
+        last = 0;
+      char bytes[SHELL_TEST_INVERSE_BYTES];
+      for (; at <= last; ++at) {
+        if (!shell_source_work_charge(replacement + 1u))
+          return false;
+        if (replacement &&
+            memcmp(target + at, inverse->replacement.value, replacement))
+          continue;
+        size_t size = length - replacement + width;
+        if (size > sizeof(bytes) || !shell_source_work_charge(size + 1u))
+          return false;
+        memcpy(bytes, target, at);
+        memcpy(bytes + at + width, target + at + replacement,
+               length - at - replacement);
+        for (size_t j = 0; j < count; ++j) {
+          if (!shell_source_work_charge(width))
+            return false;
+          memcpy(bytes + at, members[j], width);
+          if ((!test_inverse_replayable(high_pattern, bytes, size) ||
+               test_inverse_set_match(inverse->mode, members, count, width,
+                                      bytes, size) == at) &&
+              !test_preimage_add(out, bytes, size))
+            return false;
+        }
+      }
     }
     return !shell_source_work_exhausted();
   }

@@ -25666,8 +25666,8 @@ static bool dep_partial_trim_excluded(const dep_loop_parameter_t *p,
   return !shell_source_work_exhausted();
 }
 
-/* A finite positive-set replacement can use the union of single-member
- * preimages. Global replacements can select different members at each hit. */
+/* Finite positive-set replacements enumerate necessary single-member or
+ * global member-sequence preimages and replay the complete pattern. */
 static SHELL_NONNULL(1) shell_test_literal_inverse_t
     dep_partial_literal_inverse(const dep_loop_parameter_t *p) {
   shell_test_literal_inverse_t inverse = {0};
