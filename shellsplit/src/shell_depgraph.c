@@ -5570,6 +5570,13 @@ typedef struct {
  * document. The three standard descriptors come on top; the capacity holds
  * all of them. */
 enum { DEP_OWNER_USE_CAPACITY = SHELL_DEP_MAX_TOKENS * 3 + 3 };
+/* Build one owner's ordered set without shifting its entire suffix on each
+ * insertion. The scratch index is reused by every owner. */
+typedef struct {
+  dep_owner_use_t records[DEP_OWNER_USE_CAPACITY];
+  shell_avl_node_t links[DEP_OWNER_USE_CAPACITY];
+  uint32_t root, count;
+} dep_owner_use_builder_t;
 
 /* Live construction state is separate from final-resolution scratch, but is
  * part of the same evaluation workspace. Tables retain scope/owner entries and
@@ -6121,6 +6128,7 @@ struct dep_route_workspace {
    * descriptors among them. */
   dep_owner_use_t owner_uses[SHELL_DEP_MAX_NODES][DEP_OWNER_USE_CAPACITY];
   uint16_t owner_use_count[SHELL_DEP_MAX_NODES];
+  dep_owner_use_builder_t owner_use_builder;
   uint8_t route_standard_mask[SHELL_DEP_MAX_NODES];
   /* Recognized read bodies publish their selected input separately. A group
    * only needs generic input exposure for an opaque descendant body. */
@@ -7131,40 +7139,53 @@ static SHELL_NONNULL(1, 2) bool dep_owner_use_present(
           dep_route_state_stores(state, journal, fd, DEP_FD_ACCESS_BINDING));
 }
 
+static int dep_owner_use_compare(const void *context, uint32_t index,
+                                 const void *key) {
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_USE_INDEX);
+  const dep_owner_use_t *records = context;
+  uint32_t fd = *(const uint32_t *)key, existing = records[index].fd;
+  return (existing > fd) - (existing < fd);
+}
+
 /* Record that owner uses fd, with the halves its latest redirection
  * assigned (access), or with none when touched is false. state is the owner's
  * final local state. */
-static SHELL_NONNULL(1, 3, 4) void dep_owner_use(
+static SHELL_NONNULL(1, 3, 4) bool dep_owner_use(
     dep_route_workspace_t *workspace, uint32_t owner,
     const dep_route_state_t *state, const dep_route_journal_t *journal,
     uint32_t fd, dep_fd_access_t access, bool touched) {
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_STREAMS);
   if (fd > SHELL_DEP_FD_MAX ||
       !dep_owner_use_present(state, journal, dep_fd_numeric(fd)))
-    return;
-  dep_owner_use_t *uses = workspace->owner_uses[owner];
-  uint32_t count = workspace->owner_use_count[owner], low = 0, high = count;
-  while (low < high) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_USE_INDEX);
-    uint32_t middle = low + (high - low) / 2;
-    if (uses[middle].fd < fd)
-      low = middle + 1;
-    else
-      high = middle;
-  }
-  if (low < count)
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_USE_INDEX);
-  if (low == count || uses[low].fd != fd) {
-    for (uint32_t moved = low; moved < count; ++moved)
-      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_USE_INDEX);
-    memmove(uses + low + 1, uses + low, (count - low) * sizeof(uses[0]));
-    uses[low] = (dep_owner_use_t){fd, 0};
-    workspace->owner_use_count[owner]++;
+    return true;
+  dep_owner_use_builder_t *builder = &workspace->owner_use_builder;
+  uint32_t candidate = builder->count + 1, match = 0;
+  builder->root = shell_avl_insert(
+      builder->links, builder->root, candidate, DEP_OWNER_USE_CAPACITY,
+      dep_owner_use_compare, builder->records, &fd, &match);
+  if (!match)
+    return false;
+  if (match == candidate) {
+    builder->records[builder->count++] = (dep_owner_use_t){fd, 0};
     if (fd <= 2)
       workspace->route_standard_mask[owner] |= (uint8_t)(1u << fd);
   }
   if (touched)
-    uses[low].touched = (uint8_t)access;
+    builder->records[match - 1].touched = (uint8_t)access;
+  return true;
+}
+
+/* Flatten once in ascending descriptor order, retaining the original
+ * deterministic publication order and the latest explicit touch. */
+static void dep_owner_use_emit(const dep_owner_use_builder_t *builder,
+                               uint32_t root, dep_owner_use_t **out) {
+  if (!root)
+    return;
+  const shell_avl_node_t *node = &builder->links[root - 1];
+  dep_owner_use_emit(builder, node->left, out);
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_USE_INDEX);
+  *(*out)++ = builder->records[root - 1];
+  dep_owner_use_emit(builder, node->right, out);
 }
 
 /* A direct `&&` successor runs in the same shell, but an ordinary redirect is
@@ -16115,14 +16136,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
      * removes a previous explicit use; a named allocation never adds one just
      * because its backing slot happens to have that numeric identity. Uses
      * are recorded against the owner's final local state. */
+    workspace->owner_use_builder.root = workspace->owner_use_builder.count = 0;
     const dep_route_journal_t *use_journal = &workspace->journal;
     for (uint32_t op = 0; op < reached_op_count; op++) {
       const dep_fd_op_t *item = ops + op;
-      if (item->fd <= SHELL_DEP_FD_MAX)
-        dep_owner_use(
-            workspace, owner, &local_route_state, use_journal, item->fd,
-            item->kind == DEP_FD_OP_CLOSE ? 0 : DEP_FD_ACCESS_BOTH, true);
-      else if (item->kind == DEP_FD_OP_CLOSE) {
+      if (item->fd <= SHELL_DEP_FD_MAX) {
+        if (!dep_owner_use(
+                workspace, owner, &local_route_state, use_journal, item->fd,
+                item->kind == DEP_FD_OP_CLOSE ? 0 : DEP_FD_ACCESS_BOTH, true))
+          return SHELL_DEP_ETRUNC;
+      } else if (item->kind == DEP_FD_OP_CLOSE) {
         uint32_t allocation = dep_allocation_slot(&workspace->journal, item);
         if (allocation == SHELL_DEP_FD_NONE)
           return SHELL_DEP_ETRUNC;
@@ -16133,18 +16156,26 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
             &workspace->journal.arena->snapshots[saved->closed_slots - 1];
         /* A close of one of several places removes none of their uses: each
          * keeps it on the paths where the descriptor was elsewhere. */
-        if (slots->count == 1 && slots->routes[0].kind == DEP_ROUTE_ALIAS)
-          dep_owner_use(workspace, owner, &local_route_state, use_journal,
-                        slots->routes[0].value, 0, true);
+        if (slots->count == 1 && slots->routes[0].kind == DEP_ROUTE_ALIAS &&
+            !dep_owner_use(workspace, owner, &local_route_state, use_journal,
+                           slots->routes[0].value, 0, true))
+          return SHELL_DEP_ETRUNC;
       }
       if (item->kind == DEP_FD_OP_MOVE && !dep_fd_op_numeric_self_dup(item) &&
-          item->target_fd <= SHELL_DEP_FD_MAX)
-        dep_owner_use(workspace, owner, &local_route_state, use_journal,
-                      item->target_fd, 0, true);
+          item->target_fd <= SHELL_DEP_FD_MAX &&
+          !dep_owner_use(workspace, owner, &local_route_state, use_journal,
+                         item->target_fd, 0, true))
+        return SHELL_DEP_ETRUNC;
     }
     for (uint32_t fd = 0; fd < 3; fd++)
-      dep_owner_use(workspace, owner, &local_route_state, use_journal, fd, 0,
-                    false);
+      if (!dep_owner_use(workspace, owner, &local_route_state, use_journal, fd,
+                         0, false))
+        return SHELL_DEP_ETRUNC;
+    dep_owner_use_t *ordered_uses = workspace->owner_uses[owner];
+    dep_owner_use_emit(&workspace->owner_use_builder,
+                       workspace->owner_use_builder.root, &ordered_uses);
+    workspace->owner_use_count[owner] =
+        (uint16_t)workspace->owner_use_builder.count;
     workspace->owner_local_state[owner] = local_route_state;
     if (graph->nodes[owner].type == SHELL_NODE_GROUP &&
         !dep_redirect_frame_aliases(
