@@ -546,8 +546,12 @@ void *shell_source_stack_push(size_t size, size_t alignment) {
      * next block: consecutive large frames would double the reservation at
      * each level even when the requested frame size stays constant. */
     size_t capacity = source_block_capacity(size);
-    if (!capacity)
-      goto exhausted;
+    if (!capacity) {
+      /* No allocation was attempted: the requested page-rounded block
+       * cannot be represented, which is a capacity refusal, not ENOMEM. */
+      shell_source_structural_fail();
+      return NULL;
+    }
     shell_source_stack_block_t *grown;
     if (*next) {
       grown = realloc(*next, sizeof(*grown) + capacity);
@@ -629,8 +633,12 @@ void *shell_source_record_push(size_t size, size_t alignment) {
       block ? &block->next : &source_operation.record_blocks;
   if (!*link || size > (*link)->capacity) {
     size_t capacity = source_block_capacity(size);
-    if (!capacity)
-      goto exhausted;
+    if (!capacity) {
+      /* No allocation was attempted: the requested page-rounded block
+       * cannot be represented, which is a capacity refusal, not ENOMEM. */
+      shell_source_structural_fail();
+      return NULL;
+    }
     shell_source_stack_block_t *fresh = malloc(sizeof(*fresh) + capacity);
     if (!fresh)
       goto exhausted;
