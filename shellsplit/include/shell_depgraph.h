@@ -1825,14 +1825,15 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * escapes and physical continuations inside those fragments are excluded.
  * Mixed trim and replacement patterns may contain protected literal
  * fragments (including strictly valid UTF-8 literal runs), active
- * stars/questions and complete admitted unquoted ASCII bracket sets.
- * Protected glob initiators project to singleton sets; the proof template
- * is bounded to 65 bytes. Quotes/escapes within active bracket sets,
- * locale-dependent ranges and empty quote fragments in mixed wildcard
- * replacement patterns remain unsupported. Quoted empty literal replacement
- * patterns follow the existing empty-pattern rules. Wildcard replacement
- * selects the longest match at the first viable position (or the longest
- * anchored match). Global nonnullable matches are disjoint and inserted
+ * stars/questions and explicit ASCII bracket sets. Normalize protected
+ * set members when the bounded grammar can represent them. Protected glob
+ * initiators outside sets become singleton sets. The proof template is
+ * bounded to 65 bytes. Active ranges, locale classes, non-ASCII members
+ * and empty mixed set fragments remain unsupported, as do empty quote
+ * fragments in mixed wildcard replacement patterns. Quoted empty literal
+ * replacement patterns follow the existing empty-pattern rules. Wildcard
+ * replacement selects the longest match at the first viable position (or the
+ * longest anchored match). Global nonnullable matches are disjoint and inserted
  * bytes are not rescanned. An all-star pattern replaces a present scalar
  * once, even when empty or known only to be present. Stars with exactly
  * one question mark replace the entire nonempty scalar once and leave an
