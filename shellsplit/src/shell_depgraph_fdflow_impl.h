@@ -3093,10 +3093,12 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_undo_indirect(
                                      ? dep_slot_places(&identity)
                                      : (shell_fd_allocation_t){0, false};
   uint32_t direct = 0;
-  bool indirect = false;
+  bool indirect = false, no_save = false;
   for (uint32_t i = 0; i < saved.count; i++) {
-    if (saved.routes[i].kind != DEP_ROUTE_ALIAS)
+    if (saved.routes[i].kind != DEP_ROUTE_ALIAS) {
+      no_save = true;
       continue;
+    }
     uint32_t place = saved.routes[i].value;
     if (place == key) {
       indirect = true;
@@ -3108,7 +3110,9 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_undo_indirect(
         places.tail = true;
     }
   }
-  if (!direct || direct + indirect < 2)
+  /* A save/no-save join has the same lifetime problem as a join of
+   * two concrete locations. Keep the saved routes off the physical slot. */
+  if (!direct || (direct + indirect < 2 && !(sole_save && no_save)))
     return true;
   dep_route_set_t target =
       dep_fd_raw_fact(state, journal, holder, DEP_FD_ACCESS_UNDO_TARGET);
@@ -12494,6 +12498,50 @@ bool shellsplit_test_shared_guard_cleanup_contract(void *workspace) {
               dep_test_shared_guard_cleanup(workspace, &map);
   shell_source_stack_rewind(mark);
   return held;
+}
+
+/* Exercise a save/no-save join across separately prepared versions. */
+bool shellsplit_test_conditional_save_join_contract(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  j->next_selector = &((dep_route_workspace_t *)workspace)->next_selector;
+  j->scratch_observable = true;
+  j->observable_fds[0] = 10;
+  j->observable_fds[1] = 11;
+  j->observable_fd_count = 2;
+  dep_route_state_t a = {0}, b = {0};
+  if (!dep_test_store_word(&a, j, 3, DEP_FD_ACCESS_BINDING, DEP_ROUTE_INHERITED,
+                           UINT32_MAX) ||
+      !dep_test_store_word(&a, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 77) ||
+      !dep_test_store_word(&a, j, 3, DEP_FD_ACCESS_READ, DEP_ROUTE_UNAVAILABLE,
+                           UINT32_MAX))
+    return false;
+  dep_route_state_t entry = a;
+  if (!dep_fd_join(&entry, &b, j))
+    return false;
+  dep_fd_op_t op = {.kind = DEP_FD_OP_DOCUMENT,
+                    .fd = 3,
+                    .pos = 4,
+                    .edge_index = 78,
+                    .undo_mode = DEP_UNDO_COMPOUND,
+                    .undo_observable = true,
+                    .access = DEP_FD_ACCESS_WRITE,
+                    .resets_descriptor = true};
+  if (!dep_prepare_numeric_undo_one(&a, j, &op, &op, 1,
+                                    DEP_ALLOCATION_TARGET_UNDO, false) ||
+      !dep_prepare_numeric_undo_one(&b, j, &op, &op, 1,
+                                    DEP_ALLOCATION_TARGET_UNDO, false))
+    return false;
+  uint32_t key = dep_undo_slot(j, &op, DEP_ALLOCATION_TARGET_UNDO, false);
+  if (!dep_test_fact_is(&a, j, key, DEP_FD_ACCESS_SAVED, DEP_ROUTE_ALIAS, 10) ||
+      !dep_route_state_apply_one(&a, j, &op, 1, NULL, NULL, NULL) ||
+      !dep_route_state_apply_one(&b, j, &op, 1, NULL, NULL, NULL) ||
+      !dep_fd_join(&a, &b, j) ||
+      !dep_fd_undo_indirect(&a, j, &entry, key, true))
+    return false;
+  return dep_fd_unwind_key(&a, j, key, false, DEP_UNDO_DONE) == DEP_UNDO_DONE &&
+         dep_test_has_route(&a, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 77) &&
+         !dep_test_has_route(&a, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 77);
 }
 
 #endif
