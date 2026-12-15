@@ -291,7 +291,8 @@ shell_error_t shell_source_resource_error(void);
  * the current traversal, at or below its current top. A nested walk rewinds
  * before returning, including on failure. A lexical scope can end with frames
  * still live. Allocation failure returns NULL and is sticky during an active
- * source operation. */
+ * source operation. Unrepresentable block sizes are structural refusals,
+ * without an allocation attempt. */
 shell_source_stack_mark_t shell_source_stack_mark(void);
 void *shell_source_stack_push(size_t size, size_t alignment);
 void shell_source_stack_rewind(shell_source_stack_mark_t mark);

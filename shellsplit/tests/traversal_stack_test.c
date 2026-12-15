@@ -1056,6 +1056,35 @@ static void test_heredoc_dash_token_bounds(void) {
   }
 }
 
+static void test_unrepresentable_storage_requests(void) {
+  for (unsigned record = 0; record < 2; ++record) {
+    shell_source_operation_begin("x", 1);
+    shell_source_stack_mark_t frames = shell_source_stack_mark();
+    shell_source_record_mark_t records = shell_source_record_walk();
+    shellsplit_test_alloc_reset();
+    void *p = record ? shell_source_record_push(SIZE_MAX, 16)
+                     : shell_source_stack_push(SIZE_MAX, 16);
+    atomic("unrepresentable block is a capacity refusal",
+           !p && shell_source_resource_error() == SHELL_ETRUNC &&
+               shellsplit_test_alloc_count() == 0);
+    check("unrepresentable block", "x", 0, frames, records);
+    shell_source_stack_rewind(frames);
+    shell_source_record_release(records);
+    shell_source_operation_end();
+    shellsplit_test_alloc_reset();
+  }
+}
+
+static void test_scratch_array_overflow(void) {
+  shell_source_operation_begin("x", 1);
+  size_t mark = shell_source_scratch_mark();
+  atomic("unrepresentable array preserves scratch",
+         !shell_source_scratch_take_array(SIZE_MAX, 2, 2) &&
+             shell_source_scratch_mark() == mark &&
+             shell_source_resource_error() == SHELL_ETRUNC);
+  shell_source_operation_end();
+}
+
 static void test_storage_work_refusal(void) {
   /* Without inline frames, a push needs its own heap block. The work stop
    * must win even if that block's allocation would also fail. Records are
@@ -1726,6 +1755,8 @@ int main(void) {
   test_flat_heredoc_preparation_atomicity();
   test_declaration_and_operand_refusals();
   test_heredoc_dash_token_bounds();
+  test_unrepresentable_storage_requests();
+  test_scratch_array_overflow();
   test_storage_work_refusal();
   test_anomaly_stage_vector_growth();
   test_group_io_allocation_budget();
