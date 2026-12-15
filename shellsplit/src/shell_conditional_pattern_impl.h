@@ -169,8 +169,7 @@ static SHELL_NONNULL(1) size_t
  * delimiters. Bash 5.3's collating-symbol lookup maps these to the same
  * character; as standalone members (not range endpoints) they compare by
  * character equality with nocasematch disabled. Equivalence membership,
- * in contrast, belongs to the executor. Longer named collating elements
- * and other spellings remain unsupported. The reference Bash 5.3 closes
+ * in contrast, belongs to the executor. The reference Bash 5.3 closes
  * the set even after an unsuccessful equivalence match; the preceding 5.2
  * matcher could consume later atoms. */
 static SHELL_NONNULL(1) size_t
@@ -181,6 +180,137 @@ static SHELL_NONNULL(1) size_t
       p->bytes[start + 3] != marker || p->bytes[start + 4] != ']')
     return 0;
   return start + 5;
+}
+
+/* Standalone collating symbols may also name a portable ASCII character.
+ * Bash's fixed ASCII collating-name namespace includes aliases; lookup is
+ * independent of LC_COLLATE. Admit only complete unprotected names mapping
+ * to non-NUL bytes, not arbitrary locale-defined names or named equivalence
+ * classes. On success, write the one literal member and return the decoded
+ * offset after ".]". The bounded decoded RHS limits the name scan and pool.
+ * The range path must not reinterpret a projected structural character. */
+static SHELL_NONNULL(1, 3) size_t
+    conditional_collating_end(const conditional_set_pattern_t *p, size_t start,
+                              unsigned char *member) {
+  size_t after = conditional_single_symbol_end(p, start, '.');
+  if (after) {
+    *member = p->bytes[start + 2];
+    return after;
+  }
+  static const struct {
+    const char *name;
+    unsigned char byte;
+  } named[] = {
+      {"ACK", 0x06},
+      {"BS", 0x08},
+      {"CAN", 0x18},
+      {"CR", 0x0d},
+      {"DC1", 0x11},
+      {"DC2", 0x12},
+      {"DC3", 0x13},
+      {"DC4", 0x14},
+      {"DEL", 0x7f},
+      {"DLE", 0x10},
+      {"EM", 0x19},
+      {"ENQ", 0x05},
+      {"EOT", 0x04},
+      {"ESC", 0x1b},
+      {"ETB", 0x17},
+      {"ETX", 0x03},
+      {"FF", 0x0c},
+      {"FS", 0x1c},
+      {"GS", 0x1d},
+      {"HT", 0x09},
+      {"IS1", 0x1f},
+      {"IS2", 0x1e},
+      {"IS3", 0x1d},
+      {"IS4", 0x1c},
+      {"LF", 0x0a},
+      {"NAK", 0x15},
+      {"RS", 0x1e},
+      {"SI", 0x0f},
+      {"SO", 0x0e},
+      {"SOH", 0x01},
+      {"STX", 0x02},
+      {"SUB", 0x1a},
+      {"SYN", 0x16},
+      {"US", 0x1f},
+      {"VT", 0x0b},
+      {"alert", 0x07},
+      {"ampersand", 0x26},
+      {"apostrophe", 0x27},
+      {"asterisk", 0x2a},
+      {"backslash", 0x5c},
+      {"backspace", 0x08},
+      {"carriage-return", 0x0d},
+      {"circumflex", 0x5e},
+      {"circumflex-accent", 0x5e},
+      {"colon", 0x3a},
+      {"comma", 0x2c},
+      {"commercial-at", 0x40},
+      {"dash", 0x2d},
+      {"dollar-sign", 0x24},
+      {"eight", 0x38},
+      {"equals-sign", 0x3d},
+      {"exclamation-mark", 0x21},
+      {"five", 0x35},
+      {"form-feed", 0x0c},
+      {"four", 0x34},
+      {"full-stop", 0x2e},
+      {"grave-accent", 0x60},
+      {"greater-than-sign", 0x3e},
+      {"hyphen", 0x2d},
+      {"hyphen-minus", 0x2d},
+      {"left-brace", 0x7b},
+      {"left-curly-bracket", 0x7b},
+      {"left-parenthesis", 0x28},
+      {"left-square-bracket", 0x5b},
+      {"less-than-sign", 0x3c},
+      {"minus", 0x2d},
+      {"newline", 0x0a},
+      {"nine", 0x39},
+      {"number-sign", 0x23},
+      {"one", 0x31},
+      {"percent-sign", 0x25},
+      {"period", 0x2e},
+      {"plus-sign", 0x2b},
+      {"question-mark", 0x3f},
+      {"quotation-mark", 0x22},
+      {"reverse-solidus", 0x5c},
+      {"right-brace", 0x7d},
+      {"right-curly-bracket", 0x7d},
+      {"right-parenthesis", 0x29},
+      {"right-square-bracket", 0x5d},
+      {"semicolon", 0x3b},
+      {"seven", 0x37},
+      {"six", 0x36},
+      {"slash", 0x2f},
+      {"solidus", 0x2f},
+      {"space", 0x20},
+      {"tab", 0x09},
+      {"three", 0x33},
+      {"tilde", 0x7e},
+      {"two", 0x32},
+      {"underscore", 0x5f},
+      {"vertical-line", 0x7c},
+      {"vertical-tab", 0x0b},
+      {"zero", 0x30},
+  };
+  size_t name = start + 2, i = name;
+  while (i < p->length && !p->quoted[i] &&
+         (shell_ascii_alnum(p->bytes[i]) || p->bytes[i] == '-'))
+    ++i;
+  if (p->length - i < 2 || p->quoted[i] || p->quoted[i + 1] ||
+      p->bytes[i] != '.' || p->bytes[i + 1] != ']')
+    return 0;
+  for (size_t j = 0; j < sizeof(named) / sizeof(*named); ++j) {
+    if (strlen(named[j].name) == i - name &&
+        !memcmp(p->bytes + name, named[j].name, i - name)) {
+      *member = named[j].byte;
+      return i + 2;
+    }
+  }
+  return 0;
 }
 
 /* Admit a nonempty list of non-NUL ASCII members, optionally complemented
@@ -205,10 +335,11 @@ static SHELL_NONNULL(1) size_t
  * ':', '.' or '=' (with both bytes unprotected), which can start a nested
  * POSIX character class, collating symbol or equivalence class. Accept
  * complete named classes, single ASCII alphanumeric equivalence classes
- * and single ASCII alphanumeric collating symbols alongside ordinary members
- * and ranges. Collating symbols are standalone literal members, not range
- * endpoints. Other symbol spellings and incomplete nested openers remain
- * unsupported. Those punctuation bytes are otherwise literal members.
+ * and standalone ASCII alphanumeric or supported named ASCII collating
+ * symbols alongside ordinary members and ranges. Collating symbols are
+ * literal members, not range endpoints. Other spellings and incomplete
+ * nested openers remain unsupported. Those punctuation bytes are otherwise
+ * literal members.
  * Shell word delimiters and syntax characters must be protected by the
  * existing word grammar; control members (including DEL) must be protected.
  * Source-byte admission is unchanged.
@@ -255,13 +386,14 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
               !p->quoted[i + 1]) {
             unsigned char marker = p->bytes[i + 1];
             if (marker == ':' || marker == '=' || marker == '.') {
-              size_t after = marker == ':'
-                                 ? conditional_class_end(p, i)
+              size_t after = marker == ':' ? conditional_class_end(p, i)
+                             : marker == '.'
+                                 ? conditional_collating_end(p, i, &member)
                                  : conditional_single_symbol_end(p, i, marker);
               if (!after)
                 return false;
               if (marker == '.')
-                p->members[member_count++] = p->bytes[i + 2];
+                p->members[member_count++] = member;
               else
                 locale_dependent = true;
               /* A following active hyphen is checked as an ordinary
