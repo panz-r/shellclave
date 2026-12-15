@@ -6784,6 +6784,77 @@ static void source_fragment_refusal_and_retry(void) {
   }
 }
 
+/* Refusing the continuation-aware process opener must not consume its
+ * first byte. Restoring an allowance must expose the same complete child. */
+static void source_process_fragment_retry(void) {
+  static const char *const cases[] = {
+      "<\\\n(x)", ">\\\n(x)", "<\\\n\\\n(x)", ">\\\n\\\n(x)", "<(x)", ">(x)",
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i];
+    size_t length = strlen(source);
+    bool refused = false, completed = false;
+    for (size_t budget = 0; budget < 64; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+      shell_source_limits_t saved = shell_source_limits_save();
+      shell_source_work_limit(budget);
+      shell_word_fragment_scan_t scan = {0};
+      shell_word_fragment_view_t view = {.start = SIZE_MAX};
+      bool ok = shell_source_next_word_fragment(source, length, &scan, &view);
+      if (shell_source_work_exhausted()) {
+        CHECK(!ok && scan.position == 0 && view.start == SIZE_MAX);
+        refused = true;
+        shell_source_limits_restore(saved);
+        CHECK(shell_source_next_word_fragment(source, length, &scan, &view));
+      } else {
+        CHECK(ok);
+        completed = true;
+      }
+      CHECK(!shell_source_work_exhausted() && scan.position == length);
+      CHECK(view.kind == SHELL_WORD_FRAGMENT_PROCESS && view.start == 0 &&
+            view.after == length);
+      shell_source_operation_end();
+    }
+    CHECK(refused && completed);
+  }
+}
+
+/* The replacement separator is outside the pattern's literal/nested
+ * fragments. This tests framing only, not admission of encoded pattern
+ * syntax as a supported parameter operation. */
+static void source_replacement_quote_ownership(void) {
+  static const struct {
+    const char *source;
+    size_t expected;
+  } cases[] = {
+      {"$'a\\'/b'/*", 9}, {"$'a\\'/b'", 8}, {"$\\\n'a\\'/b'/*", 11},
+      {"$'a\\'/b", 7},    {"$'a/b'/*", 7},  {"'a/b'/*", 6},
+      {"\"a/b\"/*", 6},   {"a\\/b/*", 5},   {"$(a/b)/*", 7},
+      {"<(a/b)/*", 7},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    bool refused = false, completed = false;
+    for (size_t budget = 0; budget < 64; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+      shell_source_work_limit(budget);
+      size_t after = shell_source_replacement_start(source, length);
+      if (shell_source_work_exhausted()) {
+        CHECK(after == length);
+        refused = true;
+      } else {
+        CHECK(after == cases[i].expected);
+        completed = true;
+      }
+      shell_source_operation_end();
+    }
+    CHECK(refused && completed);
+  }
+}
+
 /* Exhaustion is not a lexical observation. Sweep the entire range of
  * allowances around each helper's actual successful scan, checking that a
  * refusal neither publishes a positive fact nor advances an output cursor. */
@@ -14063,6 +14134,8 @@ static int run_source(int argc, char **argv) {
   source_operator_and_pattern_transition_cutoffs();
   source_fragment_kind_boundaries();
   source_fragment_refusal_and_retry();
+  source_process_fragment_retry();
+  source_replacement_quote_ownership();
   source_late_boundary_refusals();
   source_sizing_probe_reuse();
   size_t case_work = case_matching_work(512, 64);
