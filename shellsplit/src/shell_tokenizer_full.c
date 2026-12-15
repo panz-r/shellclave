@@ -6691,6 +6691,15 @@ bool shell_tokenizer_complete_syntax_valid(const char *input,
   return shell_tokenizer_syntax_status(input, input_length, true) == SHELL_OK;
 }
 
+/* Project shared parser failures into the allocating tokenizer's status
+ * domain. Direct allocation failures are already reported by its callers. */
+static shell_tokenize_status_t tokenizer_resource_status(void) {
+  shell_error_t resource = shell_source_resource_error();
+  return resource == SHELL_ENOMEM   ? SHELL_TOKENIZE_ENOMEM
+         : resource == SHELL_ETRUNC ? SHELL_TOKENIZE_EOVERFLOW
+                                    : SHELL_TOKENIZE_OK;
+}
+
 /* The census is a reservation hint. Grow geometrically on underestimates
  * rather than copying all previous records for each extra slot. Every slot
  * remains initialized so all failure paths can release owned token buffers. */
@@ -6723,6 +6732,11 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_tokenize_status_t
                                const shell_tokenizer_state_t *state,
                                size_t start, uint32_t negation_count,
                                shell_pipeline_time_mode_t time_mode) {
+  /* Lookahead and feature scans in the fill pass can exhaust source work
+   * after the iterator emitted a token. Do not allocate a successor then. */
+  shell_tokenize_status_t resource = tokenizer_resource_status();
+  if (resource != SHELL_TOKENIZE_OK)
+    return resource;
   shell_token_t *tokens = malloc(FULL_INITIAL_TOKEN_CAPACITY * sizeof(*tokens));
   if (!tokens)
     return SHELL_TOKENIZE_ENOMEM;
@@ -7010,7 +7024,8 @@ static SHELL_NONNULL(1) void note_pathname_features(
   shell_lex_word_iterator_init(&words, command);
   shell_lex_word_view_t word;
   bool here_string = false;
-  while (!command->has_globs && shell_lex_word_next(&words, &word)) {
+  while (!command->has_globs && shell_source_resource_error() == SHELL_OK &&
+         shell_lex_word_next(&words, &word)) {
     if (word.role == SHELL_LEX_ROLE_SYNTAX) {
       here_string = word.span.type == SHELL_TOKEN_HERESTRING;
       continue;
@@ -7289,15 +7304,6 @@ static bool full_function_declarator_punctuation(const char *input,
     return false;
   *closer = end;
   return true;
-}
-
-/* Project shared parser failures into the allocating tokenizer's status
- * domain. Direct allocation failures are already reported by its callers. */
-static shell_tokenize_status_t tokenizer_resource_status(void) {
-  shell_error_t resource = shell_source_resource_error();
-  return resource == SHELL_ENOMEM   ? SHELL_TOKENIZE_ENOMEM
-         : resource == SHELL_ETRUNC ? SHELL_TOKENIZE_EOVERFLOW
-                                    : SHELL_TOKENIZE_OK;
 }
 
 /* Both census-only results and populated records obey the same diagnostic
@@ -8051,6 +8057,12 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
     }
 
     if (current_cmd->token_count >= token_capacity) {
+      resource = tokenizer_resource_status();
+      if (resource != SHELL_TOKENIZE_OK) {
+        shell_commands_free(*commands, current_command + 1);
+        *commands = NULL;
+        return resource;
+      }
       if (token_capacity > SIZE_MAX / 2 ||
           token_capacity * 2 > SIZE_MAX / sizeof(shell_token_t)) {
         shell_commands_free(*commands, current_command + 1);
@@ -8266,6 +8278,8 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
     for (size_t i = 0; i < count; i++) {
       note_pathname_features(&(*commands)[i],
                              (saw_loop || saw_coproc) ? &loop_cursor : NULL);
+      if (shell_source_resource_error() != SHELL_OK)
+        break;
       (*commands)[i].has_loops = saw_loop;
       (*commands)[i].has_conditionals = saw_conditional;
       (*commands)[i].has_if = saw_if;
