@@ -140,9 +140,12 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
  * locale-dependent range and is outside this subset. A closing bracket is a
  * member when protected or first in the member list (after any negation);
  * every later unprotected closing bracket terminates the set. An opening
- * bracket inside the member list is literal; the excluded ':', '.' and '='
- * members also exclude nested POSIX character classes, collating symbols and
- * equivalence classes. Other punctuation members remain excluded.
+ * bracket inside the member list is literal unless followed by an active
+ * ':', '.' or '=' (with both bytes unprotected), which can start a nested
+ * POSIX character class, collating symbol or equivalence class. Those
+ * punctuation bytes are otherwise literal members. Reject even incomplete
+ * nested openers rather than attempting to interpret their contents.
+ * Other punctuation members remain excluded.
  * The entire decoded RHS is ASCII and bounded by the existing scalar-pattern
  * limit.
  * Unmatched active '[' alongside a supported set remains outside this subset;
@@ -175,6 +178,13 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
         while (i < p->length) {
           unsigned char member = p->bytes[i];
           if (member == ']' && (p->quoted[i] || i == first)) {
+            ++i;
+            continue;
+          }
+          if (member == ':' || member == '.' || member == '=') {
+            if (i > first && p->bytes[i - 1] == '[' && !p->quoted[i - 1] &&
+                !p->quoted[i])
+              return false;
             ++i;
             continue;
           }
