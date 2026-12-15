@@ -1681,23 +1681,48 @@ static SHELL_NONNULL(1, 2) bool range_is_executable(
          shell_execution_document(&parsed->cmds[range_index]);
 }
 
+/* Both the metadata producer and the budget-only visitor need the same
+ * source-ordered operations. Counting does not require an owned vector.
+ * limit is an actual remaining capacity (including zero); SIZE_MAX denotes
+ * the unbounded public configuration. */
+typedef struct {
+  shell_processed_commands_t *result;
+  size_t count, capacity, limit;
+  uint32_t last_source_end;
+} group_redirect_sink_t;
+
 static shell_process_status_t
-append_group_io_op(shell_processed_commands_t *result,
-                   const shell_group_io_op_t *op, size_t max_group_io_ops) {
+append_group_io_op(group_redirect_sink_t *sink, const shell_group_io_op_t *op) {
   shell_process_status_t resource = process_complete_status(SHELL_PROCESS_OK);
   if (resource != SHELL_PROCESS_OK)
     return resource;
-  if (max_group_io_ops && result->group_io_op_count >= max_group_io_ops)
+  if (sink->count >= sink->limit)
     return SHELL_PROCESS_EOUTPUT_LIMIT;
-  if (result->group_io_op_count == SIZE_MAX / sizeof(*result->group_io_ops))
-    return SHELL_PROCESS_EOVERFLOW;
-  size_t count = result->group_io_op_count + 1;
-  shell_group_io_op_t *ops =
-      realloc(result->group_io_ops, count * sizeof(*result->group_io_ops));
-  if (!ops)
-    return SHELL_PROCESS_ENOMEM;
-  result->group_io_ops = ops;
-  result->group_io_ops[result->group_io_op_count++] = *op;
+  if (sink->result) {
+    shell_processed_commands_t *result = sink->result;
+    if (sink->count == sink->capacity) {
+      size_t maximum = SIZE_MAX / sizeof(*result->group_io_ops);
+      if (sink->capacity == maximum)
+        return SHELL_PROCESS_EOVERFLOW;
+      if (maximum > sink->limit)
+        maximum = sink->limit;
+      size_t next = sink->capacity == 0             ? 8
+                    : sink->capacity <= maximum / 2 ? sink->capacity * 2
+                                                    : maximum;
+      if (next > maximum)
+        next = maximum;
+      shell_group_io_op_t *ops =
+          realloc(result->group_io_ops, next * sizeof(*ops));
+      if (!ops)
+        return SHELL_PROCESS_ENOMEM;
+      result->group_io_ops = ops;
+      sink->capacity = next;
+    }
+    result->group_io_ops[sink->count] = *op;
+    result->group_io_op_count = sink->count + 1;
+  }
+  ++sink->count;
+  sink->last_source_end = op->source_end;
   return SHELL_PROCESS_OK;
 }
 
@@ -1965,26 +1990,11 @@ shell_process_visit_redirects(const char *input, uint32_t start, uint32_t end,
       input, start, end, group_index, lexical, visitor, context, found));
 }
 
-typedef struct {
-  shell_processed_commands_t *result;
-  size_t limit;
-} group_redirect_sink_t;
-
 static SHELL_NONNULL(1, 2, 3) shell_process_status_t
     group_redirect_append(void *context, const shell_group_io_op_t *op,
                           const shell_redirect_word_t *word) {
   (void)word;
-  group_redirect_sink_t *sink = context;
-  return append_group_io_op(sink->result, op, sink->limit);
-}
-
-static shell_process_status_t
-scan_group_redirects(const char *input, uint32_t start, uint32_t end,
-                     uint16_t group_index, shell_processed_commands_t *result,
-                     size_t max_group_io_ops, bool *found) {
-  group_redirect_sink_t sink = {result, max_group_io_ops};
-  return shell_process_visit_redirects(input, start, end, group_index, false,
-                                       group_redirect_append, &sink, found);
+  return append_group_io_op(context, op);
 }
 
 static int compare_group_io_ops(const void *left, const void *right) {
@@ -2019,10 +2029,11 @@ static int compare_group_io_ops(const void *left, const void *right) {
   return 0;
 }
 
-static shell_process_status_t
-append_group_relation(shell_processed_commands_t *result, uint16_t group_index,
-                      shell_group_io_kind_t kind, uint32_t source_start,
-                      uint32_t source_end, size_t max_group_io_ops) {
+static shell_process_status_t append_group_relation(group_redirect_sink_t *sink,
+                                                    uint16_t group_index,
+                                                    shell_group_io_kind_t kind,
+                                                    uint32_t source_start,
+                                                    uint32_t source_end) {
   const shell_group_io_op_t op = {
       .group_index = group_index,
       .source_start = source_start,
@@ -2033,31 +2044,31 @@ append_group_relation(shell_processed_commands_t *result, uint16_t group_index,
       .target_fd = SHELL_PROCESS_FD_NONE,
       .kind = kind,
   };
-  return append_group_io_op(result, &op, max_group_io_ops);
+  return append_group_io_op(sink, &op);
 }
 
 static shell_process_status_t
 scan_group_io(const char *input, uint32_t length, const shell_group_t *group,
               const shell_pipeline_index_t *pipeline, uint16_t group_index,
-              shell_processed_commands_t *result, size_t max_group_io_ops) {
+              group_redirect_sink_t *sink) {
   if (pipeline->group_connector[group_index] == SHELL_TYPE_PIPELINE) {
-    shell_process_status_t status = append_group_relation(
-        result, group_index, SHELL_GROUP_IO_PIPE_INPUT,
-        pipeline->group_connector_start[group_index],
-        pipeline->group_connector_end[group_index], max_group_io_ops);
+    shell_process_status_t status =
+        append_group_relation(sink, group_index, SHELL_GROUP_IO_PIPE_INPUT,
+                              pipeline->group_connector_start[group_index],
+                              pipeline->group_connector_end[group_index]);
     if (status != SHELL_PROCESS_OK)
       return status;
   }
   uint32_t after = (uint32_t)shell_source_skip_inline_continuations(
       input, length, group->end);
   bool found = false;
-  shell_process_status_t status = scan_group_redirects(
-      input, after, length, group_index, result, max_group_io_ops, &found);
+  shell_process_status_t status =
+      shell_process_visit_redirects(input, after, length, group_index, false,
+                                    group_redirect_append, sink, &found);
   if (status != SHELL_PROCESS_OK && (found || status != SHELL_PROCESS_EPARSE))
     return status;
   if (status == SHELL_PROCESS_OK && found) {
-    size_t last = result->group_io_op_count - 1;
-    after = result->group_io_ops[last].source_end;
+    after = sink->last_source_end;
     after =
         (uint32_t)shell_source_skip_inline_continuations(input, length, after);
   }
@@ -2070,10 +2081,10 @@ scan_group_io(const char *input, uint32_t length, const shell_group_t *group,
     if (!pipe_stderr)
       pipe_after = after + 1;
     status =
-        append_group_relation(result, group_index,
+        append_group_relation(sink, group_index,
                               pipe_stderr ? SHELL_GROUP_IO_PIPE_OUTPUT_STDERR
                                           : SHELL_GROUP_IO_PIPE_OUTPUT,
-                              after, (uint32_t)pipe_after, max_group_io_ops);
+                              after, (uint32_t)pipe_after);
     if (status != SHELL_PROCESS_OK)
       return status;
     after = (uint32_t)pipe_after;
@@ -2081,15 +2092,14 @@ scan_group_io(const char *input, uint32_t length, const shell_group_t *group,
   bool logical_and =
       shell_source_match_logical_punctuation(input, length, after, "&&", NULL);
   if (after < length && input[after] == '&' && !logical_and)
-    return append_group_relation(result, group_index, SHELL_GROUP_IO_BACKGROUND,
-                                 after, after + 1, max_group_io_ops);
+    return append_group_relation(sink, group_index, SHELL_GROUP_IO_BACKGROUND,
+                                 after, after + 1);
   return process_complete_status(SHELL_PROCESS_OK);
 }
 
 /* Charge only the immediate body's group metadata, never descendant
  * substitution bodies: the collector visits those separately. A non-NULL
- * budget may already be exhausted. Construction still uses a nonzero cap in
- * that case because scan_group_io interprets zero as unbounded. */
+ * budget may already be exhausted. The count-only sink honors zero directly. */
 static SHELL_NONNULL(1, 3) shell_process_status_t
     consume_group_io_budget(const char *command_line, size_t command_length,
                             size_t *remaining, bool prevalidated) {
@@ -2112,26 +2122,20 @@ static SHELL_NONNULL(1, 3) shell_process_status_t
 static SHELL_NONNULL(1, 3, 4) shell_process_status_t
     charge_group_io(const char *command_line, uint32_t command_length,
                     const shell_parse_result_t *parsed, size_t *remaining) {
-  shell_processed_commands_t result = {0};
+  group_redirect_sink_t sink = {.limit = *remaining};
   shell_pipeline_index_t pipeline;
   shell_pipeline_index_build(command_line, command_length, parsed, &pipeline);
   shell_process_status_t resource = process_complete_status(SHELL_PROCESS_OK);
   if (resource != SHELL_PROCESS_OK)
     return resource;
   for (uint32_t i = 0; i < parsed->group_count; i++) {
-    shell_process_status_t status = scan_group_io(
-        command_line, command_length, &parsed->groups[i], &pipeline,
-        (uint16_t)i, &result, *remaining != 0 ? *remaining : 1);
-    if (status != SHELL_PROCESS_OK) {
-      shell_processed_commands_free(&result);
+    shell_process_status_t status =
+        scan_group_io(command_line, command_length, &parsed->groups[i],
+                      &pipeline, (uint16_t)i, &sink);
+    if (status != SHELL_PROCESS_OK)
       return status;
-    }
   }
-  size_t count = result.group_io_op_count;
-  shell_processed_commands_free(&result);
-  if (count > *remaining)
-    return SHELL_PROCESS_EOUTPUT_LIMIT;
-  *remaining -= count;
+  *remaining -= sink.count;
   return SHELL_PROCESS_OK;
 }
 
@@ -2348,6 +2352,11 @@ static SHELL_NONNULL(1, 4, 6) shell_process_status_t
       return SHELL_PROCESS_ENOMEM;
     }
     result->group_count = parsed->group_count;
+    group_redirect_sink_t sink = {
+        .result = result,
+        .limit = limits && limits->max_group_io_ops ? limits->max_group_io_ops
+                                                    : SIZE_MAX,
+    };
     for (uint32_t i = 0; i < parsed->group_count; i++) {
       PROCESS_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_GROUP_REMAP);
       const shell_group_t *source = &parsed->groups[i];
@@ -2357,9 +2366,9 @@ static SHELL_NONNULL(1, 4, 6) shell_process_status_t
       uint32_t last = first + source->command_count;
       group->first_command = retained_prefix[first];
       group->command_count = retained_prefix[last] - retained_prefix[first];
-      shell_process_status_t status = scan_group_io(
-          command_line, (uint32_t)command_length, source, &execution.pipeline,
-          (uint16_t)i, result, limits ? limits->max_group_io_ops : 0);
+      shell_process_status_t status =
+          scan_group_io(command_line, (uint32_t)command_length, source,
+                        &execution.pipeline, (uint16_t)i, &sink);
       if (status != SHELL_PROCESS_OK) {
         shell_processed_commands_free(result);
         return status;
