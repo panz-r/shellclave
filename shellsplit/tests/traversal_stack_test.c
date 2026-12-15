@@ -526,6 +526,59 @@ static void test_tokenizer_output_allocation_failures(void) {
   shellsplit_test_alloc_reset();
 }
 
+/* Work exhaustion can happen during fill-pass lookahead, not only while
+ * counting records. Sweep the cutoffs rather than tying the test to today's
+ * scanner charges. An allocation failure before a work stop remains ENOMEM;
+ * no new allocation is needed once the stop has been detected. */
+static void test_tokenizer_work_stops_before_successor_allocation(void) {
+  static const char *sources[] = {
+      "{ :; } >f; echo end",
+      "echo a b c d e f g h i j k l m n o p q r s t u v w x y z; echo end",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    const char *source = sources[i];
+    size_t length = strlen(source);
+    bool finished = false;
+    for (size_t budget = 0; budget < 8192; ++budget) {
+      shell_command_t *commands = NULL;
+      size_t count = 0;
+      shellsplit_test_alloc_reset();
+      shell_source_work_begin(length);
+      shell_source_work_limit(budget);
+      shell_tokenize_status_t status =
+          shell_tokenize_commands(source, length, &commands, &count);
+      finished = !shell_source_work_exhausted();
+      size_t after = shellsplit_test_alloc_after_resource_failure();
+      size_t allocations = shellsplit_test_alloc_count();
+      shell_source_work_end();
+      atomic("tokenizer stops allocating at a work limit", !after);
+      atomic("tokenizer work-limit result",
+             finished
+                 ? status == SHELL_TOKENIZE_OK && count == 2
+                 : status == SHELL_TOKENIZE_EOVERFLOW && !commands && !count);
+      shell_commands_free(commands, count);
+      if (!finished) {
+        /* An allocation just past the last pre-stop allocation must not
+         * change EOVERFLOW into ENOMEM. */
+        shellsplit_test_alloc_fail_at(allocations - after + 1);
+        shell_source_work_begin(length);
+        shell_source_work_limit(budget);
+        commands = NULL;
+        count = 0;
+        status = shell_tokenize_commands(source, length, &commands, &count);
+        atomic("tokenizer work-limit precedence",
+               status == SHELL_TOKENIZE_EOVERFLOW && !commands && !count);
+        shell_source_work_end();
+        shell_commands_free(commands, count);
+      }
+      if (finished)
+        break;
+    }
+    atomic("tokenizer work sweep reaches completion", finished);
+  }
+  shellsplit_test_alloc_reset();
+}
+
 static void test_allocation_failures_are_atomic(void) {
   const char *source = arithmetic_nesting;
   size_t length = strlen(source);
@@ -1057,6 +1110,7 @@ int main(void) {
   test_loop_anomaly_allocation_failures();
   test_allocation_failures_are_atomic();
   test_tokenizer_output_allocation_failures();
+  test_tokenizer_work_stops_before_successor_allocation();
   if (failures) {
     fprintf(stderr, "%u traversal stack checks failed\n", failures);
     return EXIT_FAILURE;
