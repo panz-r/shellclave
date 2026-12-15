@@ -1323,8 +1323,10 @@ truncated:
 }
 
 /* current_offset references an installed pool entry. rel is a decoded nonempty
- * static path; relative targets require a known incoming directory.
- * effective_size is the validated pool bound. */
+ * static path that passed cwd_operand_may_fallback. In particular a parent
+ * component cannot cancel a preceding name on the relative-child path.
+ * Relative targets require a known incoming directory. effective_size is
+ * the validated pool bound. */
 static SHELL_NONNULL(1, 2, 4, 6) uint32_t
     cwd_resolve_dedup(shell_dep_graph_t *g, dep_cwd_index_t *index,
                       uint32_t current_offset, const char *rel,

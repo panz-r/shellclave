@@ -1252,6 +1252,7 @@ TEST(cwd_matrix) {
       {"cd /tmp//nested/../final && ls", "/home/user", NULL},
       {"cd .. && pwd", ".", ".."},
       {"cd ../../foo && pwd", ".", NULL},
+      {"cd ./a/../.. && pwd", "/foo", NULL},
       {"cd ./a/../.. && pwd", ".", NULL},
       {"cd ./a/.. && pwd", ".", NULL},
       {"ls", ".", "."},
