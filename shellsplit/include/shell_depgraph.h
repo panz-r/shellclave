@@ -539,14 +539,14 @@ typedef struct {
    * negation. PATTERN_MATCH and PATTERN_NOT_MATCH use static RHS patterns
    * with active stars and question marks, or explicit non-NUL ASCII bracket
    * sets in an ASCII RHS of at most 65 decoded bytes. A set may contain
-   * ascending ASCII digit or same-case letter ranges with an unprotected
+   * ranges with ASCII-byte-ascending alphanumeric endpoints, an unprotected
    * hyphen and optionally protected endpoints, alongside literal members
    * and unprotected named character classes, optionally
    * negated. Supported class names are alnum, alpha, ascii, blank, cntrl,
    * digit, graph, lower, print, punct, space, upper, word and xdigit.
-   * Chained ranges sharing an endpoint, cross-category or descending ranges,
-   * unknown class names, collating symbols and equivalence classes are
-   * unsupported. Range- or class-bearing patterns can prove non-match only
+   * Chained ranges sharing an endpoint, byte-descending or non-alphanumeric
+   * ranges, unknown class names, collating symbols and equivalence classes
+   * are unsupported. Range- or class-bearing patterns can prove non-match only
    * if replacing each such set with one unconstrained character cannot match
    * in either executor character mode; locale membership, collation and
    * globasciiranges are not assumed.
