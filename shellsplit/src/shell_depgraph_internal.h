@@ -344,6 +344,8 @@ bool shellsplit_test_live_alias_contract(void *workspace, unsigned test)
     SHELL_NONNULL(1);
 bool shellsplit_test_private_reuse_contract(void *workspace, unsigned test)
     SHELL_NONNULL(1);
+bool shellsplit_test_slot_restriction_contract(void *workspace, unsigned test)
+    SHELL_NONNULL(1);
 bool shellsplit_test_allocation_rank_contract(void *workspace, unsigned test)
     SHELL_NONNULL(1);
 bool shellsplit_test_indirect_retirement_contract(void *workspace)
