@@ -6870,11 +6870,22 @@ static bool token_is_expandable_word(shell_token_type_t type) {
          type == SHELL_TOKEN_VARIABLE_QUOTED || type == SHELL_TOKEN_ARITHMETIC;
 }
 
-/* The features of the expansions in a span of source. */
-typedef struct {
-  bool subshells, variables, arithmetic, globs, background, groups;
-  uint32_t controls;
-} expansion_features_t;
+/* Shared bit projections for executable children, compound arrays and
+ * deferred document bodies. Active extglobs count as pathname patterns here;
+ * literal conditional pattern syntax is excluded by the active-body walk. */
+#define FULL_CONTROL_FEATURES                                                  \
+  (SHELL_FEAT_LOOPS | SHELL_FEAT_CONDITIONALS | SHELL_FEAT_IF | SHELL_FEAT_CASE)
+
+static SHELL_NONNULL(1) void note_command_features(shell_command_t *command,
+                                                   uint32_t features) {
+  command->has_subshells |= (features & SHELL_FEAT_SUBSHELL) != 0;
+  command->has_variables |= (features & SHELL_FEAT_VARS) != 0;
+  command->has_arithmetic |= (features & SHELL_FEAT_ARITH) != 0;
+  command->has_globs |=
+      (features & (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) != 0;
+  command->has_background |= (features & SHELL_FEAT_BACKGROUND) != 0;
+  command->has_groups |= (features & SHELL_FEAT_GROUP) != 0;
+}
 
 /* Scan the quote-aware expansions of text[0..length) in the given scope and
  * collect their features. Report executable child features as found. For
@@ -6883,7 +6894,7 @@ typedef struct {
  * reporting those flags. Returns whether the scan completed. text spans length
  * bytes; features starts zeroed. */
 static SHELL_NONNULL(1, 3) bool scan_expansion_features(
-    const char *text, size_t length, expansion_features_t *features,
+    const char *text, size_t length, uint32_t *features,
     shell_source_expansion_scope_t scope) {
   shell_source_substitution_scan_t scan = {
       .scope = scope, .diagnostic_opaque_ansi_operand = true};
@@ -6893,29 +6904,23 @@ static SHELL_NONNULL(1, 3) bool scan_expansion_features(
   while ((status = shell_source_next_executable_substitution(
               text, length, &scan, &start, &after, &kind)) ==
          SHELL_SOURCE_SCAN_FOUND) {
-    features->subshells |= kind == SHELL_SOURCE_SUBST_COMMAND ||
-                           kind == SHELL_SOURCE_SUBST_BACKTICK;
+    if (kind == SHELL_SOURCE_SUBST_COMMAND ||
+        kind == SHELL_SOURCE_SUBST_BACKTICK)
+      *features |= SHELL_FEAT_SUBSHELL;
     size_t body = kind == SHELL_SOURCE_SUBST_BACKTICK
                       ? start + 1
                       : shell_source_logical_following(text, length, start) + 1;
     if (after > body + 1) {
-      uint32_t child =
+      *features |=
           shell_tokenizer_active_body_features(text + body, after - body - 1);
-      features->controls |=
-          child & (SHELL_FEAT_LOOPS | SHELL_FEAT_CONDITIONALS | SHELL_FEAT_IF |
-                   SHELL_FEAT_CASE);
-      features->variables |= (child & SHELL_FEAT_VARS) != 0;
-      features->arithmetic |= (child & SHELL_FEAT_ARITH) != 0;
-      features->subshells |= (child & SHELL_FEAT_SUBSHELL) != 0;
-      features->globs |= (child & (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) != 0;
-      features->background |= (child & SHELL_FEAT_BACKGROUND) != 0;
-      features->groups |= (child & SHELL_FEAT_GROUP) != 0;
     }
   }
   if (status == SHELL_SOURCE_SCAN_DONE ||
       (scope.heredoc && status == SHELL_SOURCE_SCAN_INCOMPLETE)) {
-    features->variables |= scan.has_variables || scan.has_arithmetic_variables;
-    features->arithmetic |= scan.has_arithmetic;
+    if (scan.has_variables || scan.has_arithmetic_variables)
+      *features |= SHELL_FEAT_VARS;
+    if (scan.has_arithmetic)
+      *features |= SHELL_FEAT_ARITH;
   }
   return status == SHELL_SOURCE_SCAN_DONE;
 }
@@ -6927,18 +6932,13 @@ static SHELL_NONNULL(1, 2, 5) bool note_expansions(shell_command_t *command,
                                                    size_t length,
                                                    bool arithmetic_body,
                                                    uint32_t *controls) {
-  expansion_features_t features = {0};
+  uint32_t features = 0;
   bool complete = scan_expansion_features(
       text, length, &features,
       (shell_source_expansion_scope_t){.arithmetic_scope = arithmetic_body,
                                        .suppress_process = arithmetic_body});
-  command->has_subshells |= features.subshells;
-  command->has_variables |= features.variables;
-  command->has_arithmetic |= features.arithmetic;
-  command->has_globs |= features.globs;
-  command->has_background |= features.background;
-  command->has_groups |= features.groups;
-  *controls |= features.controls;
+  note_command_features(command, features);
+  *controls |= features & FULL_CONTROL_FEATURES;
   return complete;
 }
 
@@ -6953,15 +6953,8 @@ static SHELL_NONNULL(1, 2,
      * a single word: that would give comments quote and expansion semantics. */
     uint32_t features =
         shell_tokenizer_active_body_features(token->start, token->length);
-    command->has_subshells |= (features & SHELL_FEAT_SUBSHELL) != 0;
-    command->has_variables |= (features & SHELL_FEAT_VARS) != 0;
-    command->has_arithmetic |= (features & SHELL_FEAT_ARITH) != 0;
-    command->has_globs |=
-        (features & (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) != 0;
-    command->has_background |= (features & SHELL_FEAT_BACKGROUND) != 0;
-    command->has_groups |= (features & SHELL_FEAT_GROUP) != 0;
-    *controls |= features & (SHELL_FEAT_LOOPS | SHELL_FEAT_CONDITIONALS |
-                             SHELL_FEAT_IF | SHELL_FEAT_CASE);
+    note_command_features(command, features);
+    *controls |= features & FULL_CONTROL_FEATURES;
     return;
   }
   if (note_expansions(command, token->start, token->length, false, controls))
@@ -7067,10 +7060,10 @@ static SHELL_NONNULL(1) void note_pathname_features(
  * not from sequence controls. */
 static SHELL_NONNULL(1) uint32_t
     word_control_features(const char *text, size_t length) {
-  expansion_features_t features = {0};
+  uint32_t features = 0;
   (void)scan_expansion_features(text, length, &features,
                                 (shell_source_expansion_scope_t){0});
-  return features.controls;
+  return features & FULL_CONTROL_FEATURES;
 }
 
 /* Diagnostic recovery keeps reserved words inside an unfinished case body as
@@ -7153,7 +7146,7 @@ static SHELL_NONNULL(1, 3, 4, 5) bool full_if_keyword_syntax(
  * are data for the list grammar, so their features reach the command that
  * declared them. */
 typedef struct {
-  expansion_features_t features[SHELL_SOURCE_MAX_PENDING_HEREDOCS];
+  uint32_t features[SHELL_SOURCE_MAX_PENDING_HEREDOCS];
   size_t count;
 } heredoc_body_features_t;
 
@@ -7163,7 +7156,7 @@ static bool note_heredoc_body_features(const char *input, size_t body_start,
   heredoc_body_features_t *notes = context;
   if (notes->count == SHELL_SOURCE_MAX_PENDING_HEREDOCS)
     return false;
-  expansion_features_t features = {0};
+  uint32_t features = 0;
   if (!delimiter_quoted)
     (void)scan_expansion_features(
         input + body_start, body_length, &features,
@@ -7671,7 +7664,7 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
       group_tail_active = false;
       detached_tail_active = false;
     }
-    const expansion_features_t *heredoc_body = NULL;
+    uint32_t heredoc_features = 0;
     if (token.type == SHELL_TOKEN_HEREDOC) {
       /* The first declaration of a line frames every body of that line. */
       size_t operator_position = 0;
@@ -7689,8 +7682,8 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
           heredoc_notes_after = after;
       }
       if (heredoc_notes_used < heredoc_notes.count) {
-        heredoc_body = &heredoc_notes.features[heredoc_notes_used];
-        nested_controls |= heredoc_body->controls;
+        heredoc_features = heredoc_notes.features[heredoc_notes_used];
+        nested_controls |= heredoc_features & FULL_CONTROL_FEATURES;
       }
       heredoc_notes_used++;
     }
@@ -8133,14 +8126,7 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
       current_cmd->has_subshells = true;
       break;
     case SHELL_TOKEN_HEREDOC:
-      if (heredoc_body) {
-        current_cmd->has_subshells |= heredoc_body->subshells;
-        current_cmd->has_variables |= heredoc_body->variables;
-        current_cmd->has_arithmetic |= heredoc_body->arithmetic;
-        current_cmd->has_globs |= heredoc_body->globs;
-        current_cmd->has_background |= heredoc_body->background;
-        current_cmd->has_groups |= heredoc_body->groups;
-      }
+      note_command_features(current_cmd, heredoc_features);
       break;
     case SHELL_TOKEN_GROUP_START:
     case SHELL_TOKEN_GROUP_END:
