@@ -5257,6 +5257,88 @@ static void conditional_check_utf8_outer_literals(void) {
   CHECK(!shell_dep_graph_validate(graph).valid);
   cmd->conditional_truth = SHELL_CONDITIONAL_TRUE;
   CHECK(shell_dep_graph_validate(graph).valid);
+
+  /* 31 two-byte scalars plus a three-byte set are exactly 65 decoded
+   * bytes. Quotes are not charged to the decoded limit. */
+  char source[1024];
+  strcpy(source, "[[ x == ");
+  size_t offset = strlen(source);
+  for (unsigned i = 0; i < 31; ++i) {
+    memcpy(source + offset, "'é'", sizeof("'é'") - 1);
+    offset += sizeof("'é'") - 1;
+  }
+  strcpy(source + offset, "[a] ]]");
+  conditional_parse(source);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_FALSE);
+  strcpy(source + offset, "[a]x ]]");
+  CHECK(shell_parse_draft(source, strlen(source), NULL, conditional_draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
+  CHECK(shell_dep_graph_parse(source, strlen(source), "/workspace", &limits,
+                              graph) == SHELL_DEP_EPARSE);
+  CHECK(!graph->node_count && !graph->edge_count);
+
+  /* Exercise either side of the bitset dispatch threshold. In particular,
+   * é and ö share their first byte, but not their complete encoding. */
+  for (size_t n = 255; n <= 256; ++n) {
+    for (unsigned match = 0; match < 2; ++match) {
+      strcpy(source, "[[ '");
+      memset(source + 4, 'a', n - 2);
+      snprintf(source + 4 + n - 2, sizeof(source) - (4 + n - 2),
+               "%s' == *[ab]é ]] && cat <candidate", match ? "é" : "ö");
+      conditional_parse(source);
+      CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+            (match ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE));
+      CHECK(reads_file("candidate") == (match != 0));
+    }
+  }
+  strcpy(source, "[[ '");
+  memset(source + 4, 'a', 400);
+  strcpy(source + 404, "é' == *[ab]é ]] && cat <candidate");
+  size_t length = strlen(source);
+  conditional_parse(source);
+  CHECK(reads_file("candidate"));
+  shell_source_operation_begin(source, length);
+  shell_source_work_limit(4 * length);
+  shell_dep_error_t status =
+      shell_dep_graph_parse(source, length, "/workspace", &limits, graph);
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  CHECK(status == SHELL_DEP_ETRUNC && exhausted);
+  CHECK(!graph->node_count && !graph->edge_count);
+  CHECK(shell_dep_graph_validate(graph).valid);
+  conditional_parse(source);
+  CHECK(reads_file("candidate"));
+
+  /* Interrupt the actual shared matcher with a resolved long subject.
+   * Incomplete matching must not publish either kind of proof. */
+  const char *expression = "[[ \"$value\" == *[ab]é ]]";
+  size_t expression_length = strlen(expression);
+  conditional_current = expression;
+  shell_conditional_t parsed =
+      shell_conditional_parse(expression, expression_length, 0);
+  CHECK(parsed.frame == SHELL_CONDITIONAL_COMPLETE && parsed.count == 1);
+  char value[402];
+  memset(value, 'a', 400);
+  shell_conditional_value_t captured[2] = {{value, sizeof(value), true}, {0}};
+  for (unsigned match = 0; match < 2; ++match) {
+    memcpy(value + 400, match ? "é" : "ö", 2);
+    bool saw_limit = false, saw_proof = false;
+    for (size_t budget = 256; budget <= 32768; budget *= 2) {
+      shell_source_operation_begin(expression, expression_length);
+      shell_source_work_limit(budget);
+      bool truth = !match;
+      bool known = shell_conditional_evaluate(
+          expression, &parsed.nodes[parsed.root].primary, captured, &truth);
+      bool limited = shell_source_work_exhausted();
+      shell_source_operation_end();
+      CHECK(known ? !limited && truth == (match != 0)
+                  : limited && truth == (match == 0));
+      saw_limit |= limited;
+      saw_proof |= known;
+    }
+    CHECK(saw_limit && saw_proof);
+  }
 }
 
 static void conditional_check_locale_set(const char *pattern,
