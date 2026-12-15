@@ -1883,6 +1883,37 @@ static void test_expansion_cache_refusal_and_layout(void) {
   free(workspace);
 }
 
+static void test_transform_original_budget_preflight(void) {
+  static const char source[] = "echo abc";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  if (shell_tokenize_commands(source, sizeof(source) - 1, &commands, &count) !=
+          SHELL_TOKENIZE_OK ||
+      count != 1) {
+    atomic("transform fixture", false);
+    shell_commands_free(commands, count);
+    return;
+  }
+  shell_transform_limits_t limits = {SIZE_MAX, 0};
+  shell_transformed_command_t *result = NULL;
+  shellsplit_test_alloc_reset();
+  shell_transform_status_t status =
+      shell_transform_command(commands, &limits, &result);
+  atomic("impossible original budget avoids construction",
+         status == SHELL_TRANSFORM_EOUTPUT_LIMIT && !result &&
+             !shellsplit_test_alloc_count());
+  shell_transformed_command_free(result);
+  result = NULL;
+  shellsplit_test_alloc_fail_at(1);
+  status = shell_transform_command(commands, &limits, &result);
+  atomic("impossible original budget precedes allocation failure",
+         status == SHELL_TRANSFORM_EOUTPUT_LIMIT && !result &&
+             !shellsplit_test_alloc_count());
+  shell_transformed_command_free(result);
+  shellsplit_test_alloc_reset();
+  shell_commands_free(commands, count);
+}
+
 int main(void) {
   build_arithmetic_nesting();
   build_conditional_nesting();
@@ -1915,6 +1946,7 @@ int main(void) {
   test_scratch_array_overflow();
   test_interrupted_redirect_and_process_probes();
   test_expansion_cache_refusal_and_layout();
+  test_transform_original_budget_preflight();
   test_storage_work_refusal();
   test_anomaly_stage_vector_growth();
   test_group_io_allocation_budget();

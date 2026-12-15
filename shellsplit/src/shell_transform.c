@@ -36,6 +36,11 @@ static SHELL_NONNULL(1, 2, 3) shell_transform_status_t
   size_t variable_start = 0, variable_after = 0;
   while (shell_source_next_variable_expansion(
       text, length, &scan, &variable_start, &variable_after)) {
+    if (literal_start > variable_start || variable_start >= variable_after ||
+        variable_after > length) {
+      shell_source_structural_fail();
+      return SHELL_TRANSFORM_EOUTPUT_LIMIT;
+    }
     size_t literal_length = variable_start - literal_start;
     if (literal_length > SIZE_MAX - output_length ||
         strlen(VAR_PLACEHOLDER) > SIZE_MAX - output_length - literal_length)
@@ -63,6 +68,11 @@ static SHELL_NONNULL(1, 2, 3) shell_transform_status_t
   scan = (shell_source_variable_scan_t){0};
   while (shell_source_next_variable_expansion(
       text, length, &scan, &variable_start, &variable_after)) {
+    if (literal_start > variable_start || variable_start >= variable_after ||
+        variable_after > length) {
+      shell_source_structural_fail();
+      goto exhausted;
+    }
     size_t literal_length = variable_start - literal_start;
     size_t placeholder_length = strlen(VAR_PLACEHOLDER);
     if (literal_length > output_length - written ||
@@ -196,6 +206,8 @@ static SHELL_NONNULL(1, 4, 6) bool transform_fragment_display_write(
                 shell_source_next_word_fragment(text, length, &scan, &fragment);
   for (size_t i = 0; i < length; i++) {
     if (opaque && i == fragment.start) {
+      if (fragment.after <= i || fragment.after > length)
+        return false;
       if (replace_variables && fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER) {
         size_t count = strlen(VAR_PLACEHOLDER);
         if (count > capacity - written)
@@ -210,6 +222,8 @@ static SHELL_NONNULL(1, 4, 6) bool transform_fragment_display_write(
             return false;
           destination[written++] = '$';
           i = shell_source_skip_escaped_line_endings(text, length, i + 1);
+          if (transform_scan_exhausted() || i >= fragment.after)
+            return false;
         }
         size_t count = fragment.after - i;
         if (count > capacity - written)
@@ -359,7 +373,9 @@ transform_command_body(const shell_command_t *cmd,
   *transformed_cmd = NULL;
 
   size_t orig_length = cmd->end_pos - cmd->start_pos;
-  if (limits && orig_length > limits->max_string_bytes)
+  /* The original spelling alone is a lower bound on returned bytes. */
+  if (limits && (orig_length > limits->max_string_bytes ||
+                 orig_length > limits->max_total_bytes))
     return SHELL_TRANSFORM_EOUTPUT_LIMIT;
   if (cmd->token_count > SIZE_MAX / sizeof(shell_transformed_token_t))
     return SHELL_TRANSFORM_EOVERFLOW;
@@ -631,8 +647,13 @@ static SHELL_NONNULL(1, 4, 5) shell_transform_status_t
   size_t success_count = 0;
   size_t total_output = 0;
   for (size_t i = 0; i < cmd_count; i++) {
-    shell_transform_status_t status =
-        shell_transform_command(&cmds[i], limits, &tcmds[i]);
+    shell_transform_limits_t remaining;
+    if (limits) {
+      remaining = *limits;
+      remaining.max_total_bytes -= total_output;
+    }
+    shell_transform_status_t status = shell_transform_command(
+        &cmds[i], limits ? &remaining : NULL, &tcmds[i]);
     if (status == SHELL_TRANSFORM_OK) {
       size_t command_output = 0;
       /* The successful single-command transform published an owned object.
