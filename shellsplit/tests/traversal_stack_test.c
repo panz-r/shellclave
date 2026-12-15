@@ -2294,6 +2294,104 @@ static void test_transform_mandatory_output_preflight(void) {
   }
 }
 
+/* An interrupted case/coprocess lookahead must not establish a grammar
+ * decision. These tests use fresh operations at each work boundary. */
+static void test_interrupted_case_and_coproc_headers(void) {
+  static const char *const keywords[] = {"in\\\nx", "in<\\\n(x)", "i\\\nn\\\n",
+                                         "in\\\n", "in\\\n<"};
+  static const char *const arms[] = {"esac\\\nx", "es\\\nac", "(  x)",
+                                     "(\\\nx)", "  x)"};
+  static const char *const patterns[] = {"x|\\\ny)", "x|  y)", "x<\\\n",
+                                         "x<\\\n(y)"};
+  static const char *const coprocs[] = {"name a[1]\\\nx", "name a[1]\\\n+=x",
+                                        "name a[1]\\\n", "name a[1]+\\\n=x"};
+  for (size_t budget = 0; budget < 300; ++budget) {
+    for (size_t i = 0; i < sizeof(keywords) / sizeof(*keywords); ++i) {
+      const char *s = keywords[i];
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      shell_source_case_header_t header = {.end = strlen(s)};
+      shell_source_case_header_status_t status =
+          shell_source_case_read_in(s, strlen(s), 0, &header);
+      if (shell_source_work_exhausted())
+        atomic("interrupted in probe is not a syntax decision",
+               status == SHELL_SOURCE_CASE_INCOMPLETE &&
+                   header.end == strlen(s));
+      shell_source_operation_end();
+    }
+    for (size_t i = 0; i < sizeof(arms) / sizeof(*arms); ++i) {
+      const char *s = arms[i];
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      shell_source_case_arm_t arm;
+      shell_source_case_arm_boundary_t status =
+          shell_source_case_arm_begin(s, strlen(s), 0, &arm);
+      if (shell_source_work_exhausted())
+        atomic("interrupted case arm cannot request a pattern",
+               status == SHELL_SOURCE_CASE_ARM_INCOMPLETE);
+      shell_source_operation_end();
+    }
+    for (size_t i = 0; i < sizeof(patterns) / sizeof(*patterns); ++i) {
+      const char *s = patterns[i];
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      shell_source_case_arm_t arm = {.end = strlen(s)};
+      size_t next = 0;
+      shell_source_case_arm_boundary_t status =
+          shell_source_case_pattern_end(s, strlen(s), 0, 1, &arm, &next);
+      if (shell_source_work_exhausted())
+        atomic("interrupted alternative cannot publish next pattern",
+               status == SHELL_SOURCE_CASE_ARM_INCOMPLETE && next == SIZE_MAX &&
+                   arm.end == strlen(s));
+      shell_source_operation_end();
+    }
+    for (size_t i = 0; i < sizeof(coprocs) / sizeof(*coprocs); ++i) {
+      const char *s = coprocs[i];
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      size_t start = shell_source_coproc_body_after_name(s, strlen(s), 0, 4);
+      if (shell_source_work_exhausted())
+        atomic("refused coprocess header does not establish a body", !start);
+      shell_source_operation_end();
+    }
+  }
+  const char *s = "i\\\nn ";
+  shell_source_operation_begin(s, strlen(s));
+  shell_source_case_header_t header = {0};
+  atomic("completed in keyword remains recognized",
+         shell_source_case_read_in(s, strlen(s), 0, &header) ==
+                 SHELL_SOURCE_CASE_COMPLETE &&
+             header.end == 4);
+  shell_source_operation_end();
+  s = "in\\\nx";
+  shell_source_operation_begin(s, strlen(s));
+  atomic("genuinely invalid in keyword remains invalid",
+         shell_source_case_read_in(s, strlen(s), 0, &header) ==
+             SHELL_SOURCE_CASE_INVALID);
+  shell_source_operation_end();
+  s = "(  x)";
+  shell_source_operation_begin(s, strlen(s));
+  shell_source_case_arm_t arm;
+  atomic("ordinary case arm retains first pattern",
+         shell_source_case_arm_begin(s, strlen(s), 0, &arm) ==
+                 SHELL_SOURCE_CASE_ARM_UNFRAMED &&
+             arm.patterns_start == 3);
+  shell_source_operation_end();
+  s = "x|\\\ny)";
+  shell_source_operation_begin(s, strlen(s));
+  size_t next;
+  atomic("ordinary alternative retains next pattern",
+         shell_source_case_pattern_end(s, strlen(s), 0, 1, &arm, &next) ==
+                 SHELL_SOURCE_CASE_ARM_UNFRAMED &&
+             next == 4);
+  shell_source_operation_end();
+  s = "name a[1]\\\n=x";
+  shell_source_operation_begin(s, strlen(s));
+  atomic("valid contextual coprocess operand remains recognized",
+         shell_source_coproc_body_after_name(s, strlen(s), 0, 4) == 5);
+  shell_source_operation_end();
+}
+
 int main(void) {
   build_arithmetic_nesting();
   build_conditional_nesting();
@@ -2331,6 +2429,7 @@ int main(void) {
   test_legacy_arithmetic_child_opener();
   test_interrupted_header_probes();
   test_transform_mandatory_output_preflight();
+  test_interrupted_case_and_coproc_headers();
   test_storage_work_refusal();
   test_anomaly_stage_vector_growth();
   test_group_io_allocation_budget();
