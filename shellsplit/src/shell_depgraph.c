@@ -17279,6 +17279,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
         dep_route_set_t choices = dep_route_state_get_access(
             &alternatives, &workspace->journal, dep_fd_numeric(item->fd),
             (dep_fd_access_t)access);
+        if (choices.truncated)
+          graph->status |= SHELL_DEP_STATUS_TRUNCATED;
         for (uint32_t choice = 0; choice < choices.count; choice++)
           if (dep_find_local_pipe_index(workspace, choices.routes[choice]) ==
                   pipe &&
