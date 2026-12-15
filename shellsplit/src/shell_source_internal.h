@@ -135,6 +135,8 @@ static SHELL_NONNULL(1) inline bool shell_source_match_pipeline_negator(
       return false;
     }
   }
+  if (shell_source_work_exhausted())
+    return false;
   if (after)
     *after = position + 1;
   return true;
@@ -1081,6 +1083,8 @@ shell_source_probe_heredoc_delimiter_prefix(
     return SHELL_HEREDOC_WORD_INCOMPLETE;
   if (array_fd)
     return SHELL_HEREDOC_WORD_MISSING;
+  if (shell_source_resource_error() != SHELL_OK)
+    return SHELL_HEREDOC_WORD_INCOMPLETE;
   pending->word = input + start;
   pending->word_length = cursor - start;
   *position = cursor;
@@ -2948,6 +2952,9 @@ static inline SHELL_NONNULL(1, 5) shell_source_case_header_status_t
     header->selector_end = length;
     return SHELL_SOURCE_CASE_INCOMPLETE;
   }
+  /* A structural depth refusal may be retried at a shallower level. */
+  if (shell_source_work_exhausted())
+    return SHELL_SOURCE_CASE_INCOMPLETE;
   if (end == position)
     return SHELL_SOURCE_CASE_INVALID;
   header->selector_end = end;
@@ -3057,7 +3064,8 @@ static inline SHELL_NONNULL(1, 4) shell_source_case_arm_boundary_t
   /* On incomplete framing retain the received pattern span for child
    * syntax inspection; a missing ')' does not hide a closed substitution. */
   *arm = (shell_source_case_arm_t){start, patterns, length};
-  return SHELL_SOURCE_CASE_ARM_UNFRAMED;
+  return shell_source_work_exhausted() ? SHELL_SOURCE_CASE_ARM_INCOMPLETE
+                                       : SHELL_SOURCE_CASE_ARM_UNFRAMED;
 }
 
 static inline SHELL_NONNULL(1, 5, 6) shell_source_case_arm_boundary_t
@@ -3068,7 +3076,8 @@ static inline SHELL_NONNULL(1, 5, 6) shell_source_case_arm_boundary_t
   /* A final < or > can still start or continue a pattern word as a
    * process substitution. Inspect the raw word boundary before skipping
    * blanks: only an adjacent opener can continue a nonempty pattern. */
-  if (shell_source_pending_process_opener(input, length, end))
+  if (shell_source_pending_process_opener(input, length, end) ||
+      shell_source_work_exhausted())
     return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
   if (end == position)
     return SHELL_SOURCE_CASE_ARM_UNFRAMED;
@@ -3081,7 +3090,11 @@ static inline SHELL_NONNULL(1, 5, 6) shell_source_case_arm_boundary_t
     return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
   if (input[position] != '|')
     return SHELL_SOURCE_CASE_ARM_UNFRAMED;
-  *next = shell_source_skip_inline_continuations(input, length, position + 1);
+  size_t following =
+      shell_source_skip_inline_continuations(input, length, position + 1);
+  if (shell_source_work_exhausted())
+    return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
+  *next = following;
   return SHELL_SOURCE_CASE_ARM_UNFRAMED;
 }
 
@@ -3190,6 +3203,8 @@ static inline SHELL_NONNULL(1) size_t
         shell_source_skip_escaped_line_endings(input, length, prefix_end);
     if (prefix_end < length && input[prefix_end] == '+')
       prefix_end = shell_source_logical_following(input, length, prefix_end);
+    if (shell_source_work_exhausted())
+      return start;
     if (indexed)
       return body;
     if (prefix_end < length && input[prefix_end] == '=') {
@@ -5769,87 +5784,6 @@ static inline bool shell_source_word_is_process_substitution(const char *input,
          !shell_source_work_exhausted();
 }
 
-/* Detect an unquoted process substitution in one raw shell word. A redirect
- * pathname may concatenate a process-substitution expansion with literal text
- * (for example, `prefix<(producer)`), so checking only a whole-word `<(...)`
- * spelling would leave an unsupported descriptor route partially modeled.
- * Quoted and escaped spellings do not trigger this predicate. This broader
- * unsupported-syntax check must not be used to infer a direct stream route. */
-static inline bool shell_source_word_has_process_substitution(const char *input,
-                                                              size_t length) {
-  if (!input)
-    return false;
-  size_t position = 0;
-  while (position < length) {
-    char c = input[position];
-    if (c == '\\') {
-      if (position + 1 >= length)
-        return false;
-      size_t continued =
-          shell_source_skip_escaped_line_endings(input, length, position);
-      if (continued != position) {
-        position = continued;
-        continue;
-      }
-      position += 2;
-      continue;
-    }
-    if (c == '\'' || c == '"' || c == '`') {
-      size_t after = 0;
-      if (!shell_source_skip_complete_quoted_text(input, length, position, c,
-                                                  &after))
-        return false;
-      position = after;
-      continue;
-    }
-    size_t pid_after = 0;
-    if (shell_source_skip_pid_parameter(input, length, position, &pid_after)) {
-      position = pid_after;
-      continue;
-    }
-    if (c == '$' &&
-        shell_source_logical_next_is(input, length, position, '{', NULL)) {
-      size_t after = 0;
-      if (!shell_source_skip_parameter_expansion(input, length, position,
-                                                 &after))
-        return false;
-      position = after;
-      continue;
-    }
-    size_t extglob_after = 0;
-    if (shell_source_skip_extglob(input, length, position, &extglob_after)) {
-      position = extglob_after;
-      continue;
-    }
-    if (c == '$' &&
-        shell_source_dollar_arithmetic_open(input, length, position, NULL)) {
-      size_t after = 0;
-      if (!shell_source_frame_dollar_parens(input, length, position, &after,
-                                            NULL))
-        return false;
-      position = after;
-      continue;
-    }
-    size_t open = 0;
-    if ((c == '<' || c == '>') && shell_source_process_substitution_open(
-                                      input, length, position, &open)) {
-      size_t after = 0;
-      return shell_source_find_balanced_parentheses(input, length, open,
-                                                    &after);
-    }
-    if (c == '$' &&
-        shell_source_dollar_parentheses_open(input, length, position, &open)) {
-      size_t after = 0;
-      if (!shell_source_find_balanced_parentheses(input, length, open, &after))
-        return false;
-      position = after;
-      continue;
-    }
-    position++;
-  }
-  return false;
-}
-
 /* Detect executable substitutions in one complete source word. Parameter
  * patterns establish ordinary-word parsing, inherited by nested operands up
  * to an explicit quote. A pattern-derived heredoc phase records both whether
@@ -8338,22 +8272,26 @@ static SHELL_NONNULL(1) inline bool shell_source_word_has_parameter_value_glob(
  * resolving those requires a different expansion contract, not a copy here. */
 static SHELL_NONNULL(1, 3, 4) inline bool shell_source_word_parameter_name(
     const char *input, size_t length, const char **name, size_t *name_length) {
-  if (length < 2 || input[0] != '$')
-    return false;
-  size_t after = 0;
-  if (!shell_source_skip_variable_expansion(input, length, 0, &after) ||
-      after != length)
+  if (length < 2 || input[0] != '$' ||
+      shell_source_resource_error() != SHELL_OK)
     return false;
   bool braced = input[1] == '{';
+  if (braced && (length < 4 || input[length - 1] != '}'))
+    return false;
   size_t start = braced ? 2 : 1;
   size_t end = braced ? length - 1 : length;
-  if (start == end)
-    return false;
   bool positional = shell_ascii_digit((unsigned char)input[start]) != 0;
+  /* An unbraced positional expansion owns exactly one digit. This matcher
+   * accepts only contiguous names, not an arbitrary parameter expansion. */
+  if (positional && !braced && end - start != 1)
+    return false;
   if (!positional &&
       !(shell_ascii_alpha((unsigned char)input[start]) || input[start] == '_'))
     return false;
   for (size_t position = start; position < end; position++) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     unsigned char byte = (unsigned char)input[position];
     if (positional ? !shell_ascii_digit(byte)
                    : !(shell_ascii_alnum(byte) || byte == '_'))
