@@ -7958,17 +7958,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) bool dep_failure_mark_opens(
                                 .name_len = ops[op].target_fd_name_len}
                : dep_fd_operation_target(ops + op),
           DEP_FD_ACCESS_BINDING);
+      if (source.truncated)
+        return true;
       for (uint32_t i = 0; i < source.count; i++) {
         dep_fd_route_t route = source.routes[i];
         if (route.kind != DEP_ROUTE_CLOSED &&
             route.kind != DEP_ROUTE_UNAVAILABLE &&
             route.kind != DEP_ROUTE_ABSENT)
           continue;
-        if (route.value == UINT32_MAX) {
-          if (copy)
-            continue;
+        if (route.value == UINT32_MAX)
           return true;
-        }
         if (cause_count == SHELL_DEP_TIME_MAX_EXTERNAL_FDS)
           return true;
         causes[cause_count++] = route.value;
@@ -10887,6 +10886,15 @@ static SHELL_NONNULL(1) bool dep_test_failed_proof_requirements(
     dep_route_state_t failed = {0}, completed = {0};
     if (!dep_failure_mark_opens(&failed, j, &completed, &op, 1, &context) ||
         j->open_cause_count != 1)
+      return false;
+    dep_fd_op_t ops[] = {{.kind = DEP_FD_OP_DUP, .fd = 3, .target_fd = 9}, op};
+    if (!dep_test_store_word(&failed, j, 9, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_CLOSED, UINT32_MAX) ||
+        !dep_test_store_word(&failed, j, 3, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_CLOSED, UINT32_MAX) ||
+        !dep_failure_mark_opens(&failed, j, &completed, ops, 2, &context) ||
+        !dep_test_fact_is(&failed, j, 3, DEP_FD_ACCESS_BINDING,
+                          DEP_ROUTE_CLOSED, UINT32_MAX))
       return false;
     dep_route_set_t fact = {.ready = true};
     dep_fd_route_t caused = {DEP_ROUTE_CLOSED, 0},
