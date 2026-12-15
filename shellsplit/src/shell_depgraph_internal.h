@@ -352,6 +352,7 @@ bool shellsplit_test_selector_reuse_contract(void *workspace, unsigned test)
     SHELL_NONNULL(1);
 bool shellsplit_test_private_refinement_contract(void *workspace)
     SHELL_NONNULL(1);
+bool shellsplit_test_private_copy_contract(void *workspace) SHELL_NONNULL(1);
 bool shellsplit_test_conditional_save_join_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_shared_guard_cleanup_contract(void *workspace)
