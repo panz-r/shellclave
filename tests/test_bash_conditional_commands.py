@@ -1206,14 +1206,30 @@ class ConditionalCommands(unittest.TestCase):
         self.assertEqual(self.probe_result("[[ x == [" + 'é' * 31 + "a] ]]", '--status'), 0)
 
     def test_unclosed_bracket_tail(self):
-        # No active closing bracket remains: the unmatched opener is literal,
-        # and the suffix still interprets active stars and question marks.
+        # No set terminator remains: a trailing opener is literal even if
+        # the last active closing bracket is its first member. The suffix
+        # still interprets active stars and question marks.
         available = subprocess.run(['locale', '-a'], capture_output=True,
                                    text=True, check=True, timeout=10).stdout.splitlines()
         utf8 = next((name for name in available
                      if 'utf8' in name.lower().replace('-', '')), None)
         self.assertIsNotNone(utf8, 'install a UTF-8 locale for Bash conformance')
         cases = (
+            ('a[]', '[ab][]', True, True), ('a]', '[ab][]', False, False),
+            ('a[!]', '[ab][!]', True, True), ('a!', '[ab][!]', False, False),
+            ('a[^]', '[ab][^]', True, True), ('a^', '[ab][^]', False, False),
+            ('b[]text', '[ab][]text', True, True), ('c[]text', '[ab][]text', False, False),
+            ('a[]x', '[ab][]*', True, True), ('a[^]x', '[ab][^]?', True, True),
+            ('a[^]', '[ab][^]?', False, False), ('a[]é', '[ab][]?', False, True),
+            ('a[]é', '[ab][]??', True, False), ('a[]é', '[ab][]???', False, False),
+            ('a[!]]', r'[ab][!]\]', True, True), ('a[]-', r'[ab][]\-', True, True),
+            ('a[][', '[ab][][', True, True), ('éa[]', 'é[ab][]', True, True),
+            ('a[!]', "[ab][''!''\\\n]", True, True), ('a[^]', "[ab][''^'']", True, True),
+            ('a]', '[ab][]]', True, True), ('a]', '[ab][!]]', False, False),
+            ('ax', '[ab][^]]', True, True), ('a!', "[ab]['!']", True, True),
+            ('a^', r'[ab][\^]', True, True), ('a[]', "[ab][']']", False, False),
+            ('a]', "[ab][']']", True, True),
+            ('a[]' + 'x' * 59, '[ab][]' + 'x' * 59, True, True),
             ('a[', '[ab][', True, True), ('a', '[ab][', False, False),
             ('b[abc', '[ab][abc', True, True), ('b[abd', '[ab][abc', False, False),
             ('[[', '[[][', True, True), ('][', '[]][', True, True),
@@ -1236,8 +1252,10 @@ class ConditionalCommands(unittest.TestCase):
             ('x-z[', '[[:alpha:]]-z[', True, True),
             ('a[' + 'x' * 60, '[ab][' + 'x' * 60, True, True),
         )
-        cases += tuple(('a' * (n - 1) + last, '*[ab][', last == '[', last == '[')
-                       for n in (255, 256, 401) for last in ('[', ']'))
+        cases += tuple(('a' * (n - len(tail)) + last, '*[ab]' + tail,
+                        last == tail, last == tail)
+                       for n in (255, 256, 401) for tail in ('[', '[]', '[!]', '[^]')
+                       for last in (tail, ']' + tail[1:]))
         for left, right, byte, character in cases:
             expected = 0 if byte != character else 2 if byte else 1
             if '[[:alpha:]]' in right and expected == 2:
@@ -1254,10 +1272,11 @@ class ConditionalCommands(unittest.TestCase):
                         self.assertEqual(result.returncode, 0 if actual != reverse else 1)
                         self.assertFalse(result.stderr)
         # Do not infer fallback semantics for an incomplete range, a nested
-        # special opener, a later active closing bracket, or dynamic RHS data.
+        # special opener, a failed complete set, or dynamic RHS data.
         for pattern in ('[ab][a-', '[ab][a-b', '[ab][[:', '[ab][[.a',
-                        '[ab][[=a', '[ab][]', '[ab][a-b-c]', '[ab]["$value"',
-                        r"[ab][$'\xff'", '[ab][' + 'x' * 61):
+                        '[ab][[=a', '[ab][]a-b', '[ab][!][[:', '[ab][^][[.a',
+                        '[ab][][a-b-c]', '[ab][a-b-c]', '[ab]["$value"',
+                        r"[ab][$'\xff'", '[ab][' + 'x' * 61, '[ab][]' + 'x' * 60):
             source = f'[[ x == {pattern} ]]'
             with self.subTest(source=source):
                 self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)

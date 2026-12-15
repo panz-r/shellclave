@@ -583,11 +583,13 @@ typedef struct {
    * an unprotected inner '[' followed by an unprotected ':', '.' or '='
    * introduces a nested construct; only complete supported character classes,
    * equivalence classes and collating symbols with unprotected decoded
-   * spelling are admitted. After the last active closing bracket, unmatched
-   * opening brackets are literal and subsequent active stars/questions retain
-   * their wildcard meaning. This trailing subset excludes active hyphens and
-   * incomplete nested special openers; failed complete-set compilation does
-   * not fall back to literal matching. The no-set path is unchanged.
+   * spelling are admitted. A trailing unmatched opener is literal if no
+   * active closing bracket follows it or the last active closing bracket
+   * is its first member (after optional negation). Subsequent active
+   * stars/questions retain their wildcard meaning. This subset excludes
+   * active hyphens and incomplete nested special openers; failed complete-set
+   * compilation does not fall back to literal matching. The no-set path is
+   * unchanged.
    * Question marks outside sets and sets themselves consume one executor
    * character; truth is unknown when byte and UTF-8 matching disagree or a
    * decoded span is malformed UTF-8 on those character-sensitive paths.

@@ -167,6 +167,21 @@ static SHELL_NONNULL(1) bool conditional_range_follows(
          !(p->bytes[after + 1] == ']' && !p->quoted[after + 1]);
 }
 
+/* start is an active outer '['. There is no set terminator if the last
+ * active closing bracket is before this opener or is its first member
+ * (after optional negation). Quote removal has already recorded provenance,
+ * so protected negation markers are ordinary members. */
+static SHELL_NONNULL(1) bool conditional_unclosed_opener(
+    const conditional_set_pattern_t *p, size_t start) {
+  if (start >= p->after_last_close)
+    return true;
+  size_t first = start + 1;
+  if (!p->quoted[first] && (p->bytes[first] == '!' || p->bytes[first] == '^'))
+    ++first;
+  /* after_last_close identifies an unprotected ']' by construction. */
+  return first + 1 == p->after_last_close;
+}
+
 /* start is an active inner "[:" opener. Accept only complete, unprotected
  * names from Bash's character class namespace. Return the decoded offset
  * after ":]", or zero for an unsupported name or framing. Class membership
@@ -382,14 +397,16 @@ static SHELL_NONNULL(1, 4) size_t
  * their decoded bytes as exact literal atoms; the shared matcher groups
  * complete scalars in UTF-8 mode. Non-ASCII nested symbols remain unsupported.
  * The entire decoded RHS is bounded by the existing scalar-pattern limit.
- * An active '[' after the last active closing bracket cannot open a complete
- * set. Admit it literally and continue scanning the tail for ordinary literals,
- * stars and questions. A protected ']' cannot terminate this tail. Keep
- * active hyphens and nested special openers in the unmatched tail outside
- * this subset: their malformed range/subbracket paths are distinct from the
- * simple missing-terminator fallback. Do not recover from a failed complete
- * set compilation. The preexisting no-set path is unchanged.
- * Static only: comparison_rhs has already excluded dynamic syntax. */
+ * An active '[' after the last active closing bracket, or whose first
+ * member (after optional negation) is the last active closing bracket,
+ * cannot open a complete set. Admit it literally and continue scanning the
+ * tail for ordinary literals, stars and questions. A protected ']' cannot
+ * terminate this tail. Keep active hyphens and nested special openers in
+ * the unmatched tail outside this subset: their malformed range/subbracket
+ * paths are distinct from the simple missing-terminator fallback. Do not
+ * recover from a failed complete set compilation. The preexisting no-set path
+ * is unchanged. Static only: comparison_rhs has already excluded dynamic
+ * syntax. */
 static SHELL_NONNULL(1, 3) bool conditional_set_compile(
     const char *word, size_t length, conditional_set_pattern_t *p) {
   *p = (conditional_set_pattern_t){0};
@@ -419,9 +436,9 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
         atom.kind = c;
         if (c == '*' && p->count && p->atoms[p->count - 1].kind == '*')
           continue;
-      } else if (c == '[' && i >= p->after_last_close) {
-        /* No later active closing bracket: this opener is literal. Do not
-         * reinterpret an unfinished nested POSIX construct as simple text. */
+      } else if (c == '[' && conditional_unclosed_opener(p, i)) {
+        /* No set terminator: this opener is literal. Do not reinterpret
+         * an unfinished nested POSIX construct as simple text. */
         if (unmatched_tail && i + 1 < p->length && !p->quoted[i + 1] &&
             strchr(":.=", p->bytes[i + 1]))
           return false;

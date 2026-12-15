@@ -244,7 +244,8 @@ typedef struct {
  * may be quadratic and are charged to the source work allowance. Bounded
  * bracket patterns use the shared scalar matcher, comparing
  * full matches in both character modes, with complete strict UTF-8 outer
- * literals compared exactly. Simple trailing unmatched opening brackets
+ * literals compared exactly. Simple trailing unmatched opening brackets,
+ * including [] and [!] / [^] without a later active closing bracket,
  * project to literal atoms; following active stars/questions remain wildcards.
  * ASCII-only patterns retain the bitset fast
  * path; high literal bytes use the bounded row matcher with work charged
