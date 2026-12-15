@@ -367,8 +367,12 @@ bool shell_dep_doc_env_name_equals(const shell_dep_doc_t *doc, const char *name,
 
 /* --- CWD RESOLUTION --- */
 
+/* Logical CWD callers may discard a partial path on resource failure.
+ * FILE identity rendering requires the exact normalized spelling. */
 static size_t dep_normalize_path(char *path, uint32_t len,
                                  bool collapse_parent) {
+  if (collapse_parent && shell_source_resource_error() != SHELL_OK)
+    return SIZE_MAX;
   if (len == 0)
     return 0;
   /* Bash's logical cd folds parent components. FILE operands must not: an
@@ -383,11 +387,15 @@ static size_t dep_normalize_path(char *path, uint32_t len,
   while (r < len) {
     while (r < len && path[r] == '/') {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+      if (collapse_parent && shell_source_work_exhausted())
+        return SIZE_MAX;
       r++;
     }
     uint32_t start = r;
     while (r < len && path[r] != '/') {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+      if (collapse_parent && shell_source_work_exhausted())
+        return SIZE_MAX;
       r++;
     }
     uint32_t component_len = r - start;
@@ -398,6 +406,8 @@ static size_t dep_normalize_path(char *path, uint32_t len,
       uint32_t previous = w;
       while (previous > (absolute ? 1u : 0u) && path[previous - 1] != '/') {
         DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+        if (shell_source_work_exhausted())
+          return SIZE_MAX;
         previous--;
       }
       bool previous_is_parent = w - previous == 2 && path[previous] == '.' &&
@@ -428,6 +438,8 @@ static size_t dep_normalize_path(char *path, uint32_t len,
 static SHELL_NONNULL(1, 3) size_t
     dep_normalize_long_cwd(const char *source, size_t length, char *out,
                            size_t capacity, bool source_work) {
+  if (source_work && shell_source_resource_error() != SHELL_OK)
+    return SIZE_MAX;
   bool absolute = length && source[0] == '/';
   size_t end = capacity - 1, parents = 0;
   out[end] = '\0';
@@ -436,6 +448,8 @@ static SHELL_NONNULL(1, 3) size_t
     while (position && source[position - 1] == '/') {
       if (source_work) {
         DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+        if (shell_source_work_exhausted())
+          return SIZE_MAX;
       }
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
       else
@@ -448,6 +462,8 @@ static SHELL_NONNULL(1, 3) size_t
     while (position && source[position - 1] != '/') {
       if (source_work) {
         DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+        if (shell_source_work_exhausted())
+          return SIZE_MAX;
       }
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
       else
@@ -534,7 +550,7 @@ static SHELL_NONNULL(1, 2, 6) bool dep_file_identity_plan(
    * capacity for a second slash that normalization would discard. */
   size_t prefix_len =
       path_absolute || cwd_len == 0 ? 0 : cwd_len + (cwd[cwd_len - 1] != '/');
-  if (prefix_len > SIZE_MAX - path_len - 1)
+  if (path_len >= SIZE_MAX - prefix_len)
     return false;
   size_t combined_len = prefix_len + path_len;
   if (combined_len > UINT32_MAX || combined_len + 1 > destination_size)
@@ -884,6 +900,7 @@ _Static_assert(SHELL_DEP_CWD_BUF_SIZE < UINT16_MAX,
 typedef struct {
   const shell_dep_cwd_buf_t *pool;
   const dep_cwd_index_t *index;
+  bool cancellable; /* false for mandatory removal of installed entries */
 } dep_cwd_index_view_t;
 
 /* Installed entries are contiguous and offsets are in insertion order. */
@@ -910,11 +927,18 @@ static SHELL_NONNULL(1, 3) int dep_cwd_index_compare(const void *context,
   const dep_cwd_key_t *key = pending;
   size_t bytes = dep_cwd_entry_bytes(view->pool, view->index, entry);
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+  /* On cancellation, stop at this existing node rather than descend to an
+   * empty link. The insertion caller checks the resource state before using
+   * the apparent match. Erasure always uses exact comparison. */
+  if (view->cancellable && shell_source_work_exhausted())
+    return 0;
   if (bytes != key->bytes)
     return bytes < key->bytes ? -1 : 1;
   const unsigned char *right = (const unsigned char *)key->path;
   for (;;) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+    if (view->cancellable && shell_source_work_exhausted())
+      return 0;
     if (*left != *right)
       return *left < *right ? -1 : 1;
     if (!*left)
@@ -931,14 +955,18 @@ static SHELL_NONNULL(1, 2, 4,
                                             dep_cwd_index_t *index,
                                             uint32_t capacity, const char *path,
                                             size_t bytes, uint32_t *offset) {
-  dep_cwd_index_view_t view = {pool, index};
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  dep_cwd_index_view_t view = {pool, index, true};
   uint32_t candidate = index->count + 1, match = 0;
   uint32_t limit = bytes <= capacity - pool->len ? DEP_CWD_INDEX_CAPACITY : 0;
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+  if (shell_source_work_exhausted())
+    return false;
   const dep_cwd_key_t key = {path, bytes};
   index->root = shell_avl_insert(index->links, index->root, candidate, limit,
                                  dep_cwd_index_compare, &view, &key, &match);
-  if (!match)
+  if (!match || shell_source_work_exhausted())
     return false;
   if (match == candidate) {
     index->parents[index->count] = 0;
@@ -982,10 +1010,14 @@ static SHELL_NONNULL(1, 2, 3) size_t
 static SHELL_NONNULL(1, 2, 5, 6, 7) bool dep_cwd_single_parent(
     shell_dep_cwd_buf_t *pool, dep_cwd_index_t *index, uint32_t current_offset,
     uint32_t capacity, char *path, uint32_t *status, uint32_t *target) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   const char *current = pool->data + current_offset;
   if (!current[0] || !strcmp(current, "."))
     return false;
   uint32_t lo = dep_cwd_offset_entry(index, current_offset);
+  if (shell_source_work_exhausted())
+    return false;
   if (index->parents[lo] == UINT16_MAX) {
     *status |= SHELL_DEP_STATUS_TRUNCATED;
     *target = current_offset;
@@ -1017,6 +1049,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) bool dep_cwd_single_parent(
       memcpy(path, current, length);
     path[length] = '\0';
     if (!dep_cwd_intern(pool, index, capacity, path, length + 1, target)) {
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
       index->parents[lo] = UINT16_MAX;
       *status |= SHELL_DEP_STATUS_TRUNCATED;
       *target = current_offset;
@@ -1050,6 +1084,8 @@ static SHELL_NONNULL(1, 3) int dep_cwd_ancestor_compare(const void *context,
   const dep_cwd_transition_key_t *key = pending;
   const dep_cwd_ancestor_t *right = &key->transition;
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+  if (shell_source_work_exhausted())
+    return 0;
   if (left->source != right->source)
     return left->source < right->source ? -1 : 1;
   bool suffix = (left->parents & DEP_CWD_SUFFIX_TAG) != 0;
@@ -1067,6 +1103,8 @@ static SHELL_NONNULL(1, 3) int dep_cwd_ancestor_compare(const void *context,
   const unsigned char *b = (const unsigned char *)key->suffix;
   for (uint32_t i = 0; i < length; ++i) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+    if (shell_source_work_exhausted())
+      return 0;
     if (a[i] != b[i])
       return a[i] < b[i] ? -1 : 1;
   }
@@ -1077,10 +1115,14 @@ static SHELL_NONNULL(1, 2, 3) uint32_t
     dep_cwd_transition_find(const shell_dep_cwd_buf_t *pool,
                             const dep_cwd_index_t *index,
                             const dep_cwd_transition_key_t *key) {
-  const dep_cwd_index_view_t view = {pool, index};
+  if (shell_source_resource_error() != SHELL_OK)
+    return 0;
+  const dep_cwd_index_view_t view = {pool, index, true};
   uint32_t cursor = index->ancestor_root;
   while (cursor) {
     int order = dep_cwd_ancestor_compare(&view, cursor - 1, key);
+    if (shell_source_work_exhausted())
+      return 0;
     if (!order)
       return cursor;
     cursor = order > 0 ? index->ancestor_links[cursor - 1].left
@@ -1092,7 +1134,9 @@ static SHELL_NONNULL(1, 2, 3) uint32_t
 static SHELL_NONNULL(1, 2, 3) void dep_cwd_transition_record(
     const shell_dep_cwd_buf_t *pool, dep_cwd_index_t *index,
     const dep_cwd_transition_key_t *key) {
-  const dep_cwd_index_view_t view = {pool, index};
+  if (shell_source_resource_error() != SHELL_OK)
+    return;
+  const dep_cwd_index_view_t view = {pool, index, true};
   uint32_t match = 0, candidate = index->ancestor_count + 1;
   index->ancestor_root = shell_avl_insert(
       index->ancestor_links, index->ancestor_root, candidate,
@@ -1108,6 +1152,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8) bool dep_cwd_multiple_parents(
   dep_cwd_transition_key_t key = {
       .transition = {.parents = parents, .source = (uint16_t)current_offset}};
   uint32_t cached_entry = dep_cwd_transition_find(pool, index, &key);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (cached_entry) {
     uint16_t cached = index->ancestors[cached_entry - 1].target;
     if (cached == UINT16_MAX) {
@@ -1120,6 +1166,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8) bool dep_cwd_multiple_parents(
   const char *current = pool->data + current_offset;
   bool absolute = current[0] == '/';
   size_t end = dep_cwd_installed_length(pool, index, current);
+  if (shell_source_work_exhausted())
+    return false;
   size_t base = absolute ? 1 : 0;
   for (uint32_t remaining = parents; remaining; --remaining) {
     if (end <= base) {
@@ -1146,13 +1194,20 @@ static SHELL_NONNULL(1, 2, 6, 7, 8) bool dep_cwd_multiple_parents(
   } else
     memcpy(path, current, end);
   path[end] = '\0';
-  if (!dep_cwd_intern(pool, index, capacity, path, end + 1, target)) {
+  uint32_t resolved;
+  if (!dep_cwd_intern(pool, index, capacity, path, end + 1, &resolved)) {
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
     key.transition.target = UINT16_MAX;
-    *status |= SHELL_DEP_STATUS_TRUNCATED;
-    *target = current_offset;
+    resolved = current_offset;
   } else
-    key.transition.target = (uint16_t)*target;
+    key.transition.target = (uint16_t)resolved;
   dep_cwd_transition_record(pool, index, &key);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  if (key.transition.target == UINT16_MAX)
+    *status |= SHELL_DEP_STATUS_TRUNCATED;
+  *target = resolved;
   return true;
 }
 
@@ -1164,6 +1219,8 @@ static SHELL_NONNULL(1, 2, 4, 6, 7) uint32_t
     dep_cwd_relative_child(shell_dep_graph_t *g, dep_cwd_index_t *index,
                            uint32_t current_offset, const char *rel,
                            uint32_t capacity, uint32_t *status, char *scratch) {
+  if (shell_source_resource_error() != SHELL_OK)
+    goto truncated;
   char *suffix = scratch;
   size_t rel_len = strlen(rel);
   size_t length;
@@ -1173,9 +1230,9 @@ static SHELL_NONNULL(1, 2, 4, 6, 7) uint32_t
   } else {
     length = dep_normalize_long_cwd(rel, rel_len, suffix,
                                     SHELL_DEP_CWD_BUF_SIZE, true);
-    if (length == SIZE_MAX)
-      goto truncated;
   }
+  if (length == SIZE_MAX)
+    goto truncated;
   if (length == 1 && suffix[0] == '.')
     return current_offset;
   dep_cwd_transition_key_t key = {
@@ -1183,10 +1240,14 @@ static SHELL_NONNULL(1, 2, 4, 6, 7) uint32_t
                      .source = (uint16_t)current_offset},
       .suffix = suffix};
   uint32_t cached = dep_cwd_transition_find(&g->cwd_buf, index, &key);
+  if (shell_source_resource_error() != SHELL_OK)
+    goto truncated;
   if (cached)
     return index->ancestors[cached - 1].target;
   const char *current = g->cwd_buf.data + current_offset;
   size_t prefix = dep_cwd_installed_length(&g->cwd_buf, index, current);
+  if (shell_source_work_exhausted())
+    goto truncated;
   if (prefix == 1 && current[0] == '.')
     prefix = 0;
   bool separator = prefix && current[prefix - 1] != '/';
@@ -1205,6 +1266,8 @@ static SHELL_NONNULL(1, 2, 4, 6, 7) uint32_t
   key.transition.target = (uint16_t)target;
   key.transition.parents |= (target + (uint32_t)suffix_start) << 16;
   dep_cwd_transition_record(&g->cwd_buf, index, &key);
+  if (shell_source_resource_error() != SHELL_OK)
+    goto truncated;
   return target;
 truncated:
   *status |= SHELL_DEP_STATUS_TRUNCATED;
@@ -1218,6 +1281,8 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
     cwd_resolve_dedup(shell_dep_graph_t *g, dep_cwd_index_t *index,
                       uint32_t current_offset, const char *rel,
                       uint32_t effective_size, uint32_t *status) {
+  if (shell_source_resource_error() != SHELL_OK)
+    goto truncated;
   char temp_path[2 * SHELL_DEP_CWD_BUF_SIZE];
   const char *current = rel[0] == '/' ? "" : g->cwd_buf.data + current_offset;
   /* Dot-only targets preserve an installed nonempty identity. A single
@@ -1226,6 +1291,8 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
     const char *p = rel;
     unsigned parents = 0;
     while (*p == '.') {
+      if (!shell_source_work_charge(1))
+        goto truncated;
       if (p[1] == '.' && (p[2] == '/' || p[2] == '\0')) {
         ++parents;
         p += 2;
@@ -1233,8 +1300,11 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
         ++p;
       else
         break;
-      while (*p == '/')
+      while (*p == '/') {
+        if (!shell_source_work_charge(1))
+          goto truncated;
         ++p;
+      }
       if (!*p) {
         uint32_t target;
         if (!current[0])
@@ -1248,6 +1318,8 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
                                &g->cwd_buf, index, current_offset, parents,
                                effective_size, temp_path, status, &target))
           return target;
+        if (shell_source_resource_error() != SHELL_OK)
+          goto truncated;
         break;
       }
     }
@@ -1257,6 +1329,8 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
   }
   size_t cur_len =
       rel[0] == '/' ? 0 : dep_cwd_installed_length(&g->cwd_buf, index, current);
+  if (shell_source_work_exhausted())
+    goto truncated;
   size_t rel_len = strlen(rel);
   bool separator = cur_len && current[cur_len - 1] != '/';
   size_t prefix_len = cur_len + separator;
@@ -1284,18 +1358,17 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
     norm_len = dep_normalize_long_cwd(combined, length, temp_path,
                                       SHELL_DEP_CWD_BUF_SIZE, true);
     shell_source_scratch_release(mark);
-    if (norm_len == SIZE_MAX) {
-      *status |= SHELL_DEP_STATUS_TRUNCATED;
-      return current_offset;
-    }
   }
+  if (norm_len == SIZE_MAX)
+    goto truncated;
   uint32_t offset;
   if (!dep_cwd_intern(&g->cwd_buf, index, effective_size, temp_path,
-                      norm_len + 1, &offset)) {
-    *status |= SHELL_DEP_STATUS_TRUNCATED;
-    return current_offset;
-  }
+                      norm_len + 1, &offset))
+    goto truncated;
   return offset;
+truncated:
+  *status |= SHELL_DEP_STATUS_TRUNCATED;
+  return current_offset;
 }
 
 /* --- LIGHTWEIGHT TOKENIZER --- */
@@ -2099,7 +2172,8 @@ static SHELL_NONNULL(1) bool dep_stdin_cwd_alias(
   const char *suffix = path;
   if (word->length <= DEP_WORD_HEAD) {
     memcpy(path, word->head, word->length);
-    dep_normalize_path(path, (uint32_t)word->length, true);
+    if (dep_normalize_path(path, (uint32_t)word->length, true) == SIZE_MAX)
+      return false;
   } else {
     /* Only parent-component replay needs the bounded head. The streaming
      * matcher recognizes arbitrarily long redundant slashes and dots, and
@@ -17118,7 +17192,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) bool dep_merge_cwd_pool(
     size_t bytes = dep_cwd_entry_bytes(child, child_index, entry);
     uint32_t target;
     if (!dep_cwd_intern(parent, index, capacity, path, bytes, &target)) {
-      dep_cwd_index_view_t view = {parent, index};
+      dep_cwd_index_view_t view = {parent, index, false};
       while (index->count > count) {
         uint32_t last = index->count - 1;
         size_t offset = index->offsets[last];
@@ -17134,6 +17208,242 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) bool dep_merge_cwd_pool(
   }
   return true;
 }
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* Exercise real installed CWD keys, including cache hits, capacity refusal,
+ * and rollback. Restoring limits here tests local storage contracts only. */
+bool shellsplit_test_cwd_cutoff_contract(void) {
+  static const char source[] = "cd directory";
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  if (SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, source, sizeof source - 1) !=
+      SHELL_OK)
+    return false;
+  shell_source_limits_t saved = shell_source_limits_save();
+  shell_dep_cwd_buf_t pool = {0}, child = {0};
+  dep_cwd_index_t index = {0}, child_index = {0};
+  char path[4097], normalized[4097];
+  memset(path, 'a', sizeof path - 1);
+  path[0] = '/';
+  path[sizeof path - 1] = '\0';
+  bool ok = true;
+#define CWD_CHECK(label, condition)                                            \
+  do {                                                                         \
+    if (!(condition)) {                                                        \
+      fprintf(stderr, "CWD cutoff: %s\n", label);                              \
+      ok = false;                                                              \
+    }                                                                          \
+  } while (0)
+  shellsplit_test_source_scan_reset();
+  shell_source_work_limit(4);
+  size_t n = dep_normalize_long_cwd(path, strlen(path), normalized,
+                                    sizeof normalized, true);
+  CWD_CHECK("long normalization",
+            n == SIZE_MAX && shell_source_work_exhausted() &&
+                shellsplit_test_metadata_work(
+                    SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION) <= 5);
+  shell_source_limits_restore(saved);
+  memcpy(normalized, path, sizeof path);
+  shellsplit_test_source_scan_reset();
+  shell_source_work_limit(4);
+  n = dep_normalize_path(normalized, sizeof path - 1, true);
+  CWD_CHECK("in-place normalization",
+            n == SIZE_MAX && shell_source_work_exhausted() &&
+                shellsplit_test_metadata_work(
+                    SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION) <= 5);
+  shell_source_limits_restore(saved);
+  uint32_t offset = UINT32_MAX;
+  shell_source_work_limit(0);
+  bool hit = dep_cwd_intern(&pool, &index, sizeof pool.data, "/a", 3, &offset);
+  CWD_CHECK("empty intern", !hit && !index.count && !index.root && !pool.len &&
+                                offset == UINT32_MAX &&
+                                shell_source_work_exhausted());
+  shell_source_limits_restore(saved);
+  memset(&index, 0, sizeof index);
+  pool.len = 0;
+  CWD_CHECK("install", dep_cwd_intern(&pool, &index, sizeof pool.data, path,
+                                      sizeof path, &offset) &&
+                           offset == 0);
+  size_t length = pool.len;
+  path[sizeof path - 2] = 'b';
+  offset = UINT32_MAX;
+  shellsplit_test_source_scan_reset();
+  shell_source_work_limit(4);
+  hit = dep_cwd_intern(&pool, &index, sizeof pool.data, path, sizeof path,
+                       &offset);
+  CWD_CHECK("intern comparison",
+            !hit && index.count == 1 && pool.len == length &&
+                offset == UINT32_MAX && shell_source_work_exhausted() &&
+                shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CWD_INDEX) <=
+                    5);
+  shell_source_limits_restore(saved);
+  path[sizeof path - 2] = 'a';
+  offset = UINT32_MAX;
+  shell_source_work_limit(0);
+  hit = dep_cwd_intern(&pool, &index, sizeof pool.data, path, sizeof path,
+                       &offset);
+  CWD_CHECK("intern hit", !hit && offset == UINT32_MAX);
+  shell_source_limits_restore(saved);
+
+  /* Use a small installed path for the parent and transition tests. */
+  memset(&index, 0, sizeof index);
+  pool.len = 0;
+  CWD_CHECK(
+      "install parent fixture",
+      dep_cwd_intern(&pool, &index, sizeof pool.data, "/a/b/c", 7, &offset) &&
+          offset == 0);
+  uint32_t status = 0, target = UINT32_MAX;
+  shell_source_work_limit(1);
+  hit = dep_cwd_single_parent(&pool, &index, 0, sizeof pool.data, normalized,
+                              &status, &target);
+  CWD_CHECK("single-parent preparation",
+            !hit && !index.parents[0] && index.count == 1 && pool.len == 7 &&
+                !status && target == UINT32_MAX);
+  shell_source_limits_restore(saved);
+  CWD_CHECK("single-parent retry",
+            dep_cwd_single_parent(&pool, &index, 0, sizeof pool.data,
+                                  normalized, &status, &target) &&
+                !strcmp(pool.data + target, "/a/b"));
+  target = UINT32_MAX;
+  shell_source_structural_fail();
+  hit = dep_cwd_single_parent(&pool, &index, 0, sizeof pool.data, normalized,
+                              &status, &target);
+  CWD_CHECK("single-parent hit", !hit && target == UINT32_MAX);
+  shell_source_limits_restore(saved);
+  target = UINT32_MAX;
+  shell_source_work_limit(0);
+  hit = dep_cwd_multiple_parents(&pool, &index, 0, 2, sizeof pool.data,
+                                 normalized, &status, &target);
+  CWD_CHECK("multi-parent preparation", !hit && !index.ancestor_count &&
+                                            index.count == 2 && !status &&
+                                            target == UINT32_MAX);
+  shell_source_limits_restore(saved);
+  CWD_CHECK("multi-parent retry",
+            dep_cwd_multiple_parents(&pool, &index, 0, 2, sizeof pool.data,
+                                     normalized, &status, &target) &&
+                !strcmp(pool.data + target, "/a"));
+  target = UINT32_MAX;
+  shell_source_structural_fail();
+  hit = dep_cwd_multiple_parents(&pool, &index, 0, 2, sizeof pool.data,
+                                 normalized, &status, &target);
+  CWD_CHECK("multi-parent hit", !hit && target == UINT32_MAX);
+  shell_source_limits_restore(saved);
+  dep_cwd_transition_key_t key = {
+      .transition = {.source = 0, .parents = 3, .target = 0}};
+  uint32_t count = index.ancestor_count;
+  shell_source_work_limit(0);
+  dep_cwd_transition_record(&pool, &index, &key);
+  CWD_CHECK("transition insertion", index.ancestor_count == count);
+  shell_source_limits_restore(saved);
+
+  CWD_CHECK("child fixture",
+            dep_cwd_intern(&child, &child_index, sizeof child.data, "/new", 5,
+                           &offset) &&
+                dep_cwd_intern(&child, &child_index, sizeof child.data,
+                               "/other", 7, &offset));
+  uint16_t offsets[SHELL_DEP_CWD_BUF_SIZE];
+  count = index.count;
+  length = pool.len;
+  bool partial = false, complete = false;
+  for (size_t budget = 0; budget < 128; ++budget) {
+    shell_dep_cwd_buf_t trial = pool;
+    dep_cwd_index_t trial_index = index;
+    shell_source_limits_restore(saved);
+    shell_source_work_limit(budget);
+    offsets[0] = offsets[5] = UINT16_MAX;
+    hit = dep_merge_cwd_pool(&trial, &trial_index, &child, &child_index,
+                             sizeof trial.data, offsets, NULL);
+    if (shell_source_work_exhausted()) {
+      bool rolled_back = !hit && trial_index.count == count &&
+                         trial.len == length &&
+                         !memcmp(trial.data, pool.data, length);
+      CWD_CHECK("failed join", rolled_back);
+      if (!rolled_back)
+        break;
+      /* The bytes outside the retained prefix may remain in the arena.
+       * They demonstrate that at least one failure followed insertion. */
+      partial |= !strcmp(trial.data + length, "/new");
+      shell_source_limits_restore(saved);
+      offsets[0] = offsets[5] = UINT16_MAX;
+      hit = dep_merge_cwd_pool(&trial, &trial_index, &child, &child_index,
+                               sizeof trial.data, offsets, NULL);
+      CWD_CHECK("join retry", hit);
+    } else
+      complete = true;
+    CWD_CHECK("joined paths", hit && trial_index.count == count + 2 &&
+                                  offsets[0] == length &&
+                                  offsets[5] == length + 5 &&
+                                  !strcmp(trial.data + offsets[0], "/new") &&
+                                  !strcmp(trial.data + offsets[5], "/other"));
+    if (complete)
+      break;
+  }
+  CWD_CHECK("partial join coverage", partial && complete);
+  shell_source_limits_restore(saved);
+
+  /* A capacity refusal is not a resource refusal. An existing key must
+   * still be discoverable in a full pool. */
+  offset = UINT32_MAX;
+  CWD_CHECK("full pool hit",
+            dep_cwd_intern(&pool, &index, pool.len, "/a/b/c", 7, &offset) &&
+                offset == 0);
+  offset = UINT32_MAX;
+  CWD_CHECK("full pool miss",
+            !dep_cwd_intern(&pool, &index, pool.len, "/new", 5, &offset) &&
+                offset == UINT32_MAX && index.count == count &&
+                pool.len == length &&
+                shell_source_resource_error() == SHELL_OK);
+
+  shell_dep_graph_t *graph = calloc(1, sizeof(*graph));
+  CWD_CHECK("graph fixture", graph != NULL);
+  if (graph) {
+    graph->cwd_buf = pool;
+    dep_cwd_index_t graph_index = index;
+    path[0] = '.';
+    memset(path + 1, '/', sizeof path - 2);
+    path[sizeof path - 1] = '\0';
+    status = 0;
+    shell_source_work_limit(4);
+    target = cwd_resolve_dedup(graph, &graph_index, 0, path, sizeof pool.data,
+                               &status);
+    CWD_CHECK("dot-only scan", target == 0 && shell_source_work_exhausted() &&
+                                   (status & SHELL_DEP_STATUS_TRUNCATED) &&
+                                   graph_index.count == count);
+    shell_source_limits_restore(saved);
+    status = 0;
+    CWD_CHECK("dot-only retry",
+              cwd_resolve_dedup(graph, &graph_index, 0, path, sizeof pool.data,
+                                &status) == 0 &&
+                  !status);
+
+    char scratch[2 * SHELL_DEP_CWD_BUF_SIZE];
+    shell_source_structural_fail();
+    target = dep_cwd_relative_child(graph, &graph_index, 0, "./child",
+                                    sizeof pool.data, &status, scratch);
+    CWD_CHECK("relative child failure",
+              target == 0 && (status & SHELL_DEP_STATUS_TRUNCATED) &&
+                  graph_index.count == count);
+    shell_source_limits_restore(saved);
+    status = 0;
+    target = dep_cwd_relative_child(graph, &graph_index, 0, "./child",
+                                    sizeof pool.data, &status, scratch);
+    CWD_CHECK("relative child retry",
+              !status && !strcmp(graph->cwd_buf.data + target, "/a/b/c/child"));
+
+    /* Exercise arithmetic only: do not supply a fictitious huge buffer to
+     * the public identity writer. */
+    shell_dep_doc_t doc = {.cwd_known = true, .cwd_offset = 0};
+    dep_file_identity_layout_t layout = {.combined_len = 123};
+    CWD_CHECK("identity size overflow",
+              !dep_file_identity_plan(graph, &doc, 'x', SIZE_MAX, SIZE_MAX,
+                                      &layout) &&
+                  layout.combined_len == 123);
+    free(graph);
+  }
+#undef CWD_CHECK
+  shell_source_operation_end();
+  return ok;
+}
+#endif
 
 static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
     shell_dep_graph_t *out, const shell_dep_graph_t *subgraph,
