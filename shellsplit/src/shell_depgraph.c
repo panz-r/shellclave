@@ -32621,6 +32621,9 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
                             const char *source, size_t start, size_t arm_end,
                             bool skipped,
                             const dep_case_cached_pattern_t **out) {
+  shell_dep_error_t resource = dep_composition_status(SHELL_DEP_OK);
+  if (resource != SHELL_DEP_OK)
+    return resource;
   if (!shell_source_work_charge(1))
     return SHELL_DEP_ETRUNC;
   for (size_t i = 0; i < DEP_CASE_PATTERN_CACHE_SIZE; ++i) {
@@ -32636,18 +32639,25 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   size_t end;
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_PATTERN_PREPARATION);
   if (!shell_source_skip_shell_word(source, arm_end, start, &end))
-    return SHELL_DEP_EUNMODELED;
+    return dep_composition_status(SHELL_DEP_EUNMODELED);
   shell_dep_error_t status = dep_sair_case_pattern(
       source, start, end, p->storage, &p->pattern, &p->catchall, &p->extended,
       p->atoms, &p->atom_count);
+  status = dep_composition_status(status);
   if (status != SHELL_DEP_OK) {
     if (!skipped || status != SHELL_DEP_EUNMODELED ||
         !dep_sair_skipped_case_pattern(source, start, end))
-      return status;
+      return dep_composition_status(status);
     /* A skipped spelling is never a compiled pattern for a later retest. */
     *p = (dep_case_cached_pattern_t){0};
   }
-  p->next = shell_source_skip_inline_continuations(source, arm_end, end);
+  size_t next = end;
+  if (!shell_source_scan_inline_continuations(source, arm_end, end, &next))
+    return dep_composition_status(SHELL_DEP_ETRUNC);
+  status = dep_composition_status(status);
+  if (status != SHELL_DEP_OK && status != SHELL_DEP_EUNMODELED)
+    return status;
+  p->next = next;
   p->start = start;
   p->spelling_length = end - start;
   p->arm_end = arm_end;
@@ -32655,6 +32665,51 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   *out = p;
   return SHELL_DEP_OK;
 }
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+bool shellsplit_test_case_pattern_cutoff_contract(void) {
+  char source[4098];
+  source[0] = 'x';
+  memset(source + 1, ' ', sizeof(source) - 2);
+  source[sizeof(source) - 1] = ')';
+  for (size_t budget = 0; budget < 128; ++budget) {
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    if (SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, source, sizeof(source)) !=
+        SHELL_OK)
+      return false;
+    dep_case_dispatch_cache_t cache = {0};
+    const dep_case_cached_pattern_t *out = NULL;
+    shell_source_work_limit(budget);
+    shellsplit_test_source_scan_reset();
+    shell_dep_error_t status =
+        dep_case_cached_pattern(&cache, source, 0, sizeof(source), false, &out);
+    bool ok = status == SHELL_DEP_ETRUNC && !out && !cache.patterns[0].ready &&
+              shell_source_work_exhausted() &&
+              shellsplit_test_source_scan_work() <= budget + 8;
+    shell_source_operation_end();
+    if (!ok)
+      return false;
+  }
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  if (SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, source, sizeof(source)) !=
+      SHELL_OK)
+    return false;
+  dep_case_dispatch_cache_t cache = {0};
+  const dep_case_cached_pattern_t *out = NULL;
+  bool ok = dep_case_cached_pattern(&cache, source, 0, sizeof(source), false,
+                                    &out) == SHELL_DEP_OK &&
+            out && out->ready && out->next == sizeof(source) - 1;
+  if (ok) {
+    shell_source_structural_fail();
+    out = NULL;
+    ok = dep_case_cached_pattern(&cache, source, 0, sizeof(source), false,
+                                 &out) == SHELL_DEP_ETRUNC &&
+         !out;
+  }
+  shell_source_operation_end();
+  return ok;
+}
+#endif
 
 /* The span inventory is source ordered. Index direct case arms once,
  * excluding nested compounds and arms belonging to other selectors. */
@@ -32721,13 +32776,16 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       return SHELL_DEP_ETRUNC;
     script->case_selectors[owner].dynamic = dynamic;
     if (!dynamic) {
+      size_t mark = shell_source_scratch_mark();
       char *storage = shell_source_scratch_take(word.len);
       if (!storage)
         return SHELL_DEP_EWORKSPACE;
       if (shell_process_write_word_value(word.start, word.len, storage,
-                                         word.len,
-                                         &selector->length) != SHELL_PROCESS_OK)
-        return SHELL_DEP_EUNMODELED;
+                                         word.len, &selector->length) !=
+          SHELL_PROCESS_OK) {
+        shell_source_scratch_release(mark);
+        return dep_composition_status(SHELL_DEP_EUNMODELED);
+      }
       script->case_selectors[owner].literal = storage;
       script->case_selectors[owner].length = selector->length;
     }

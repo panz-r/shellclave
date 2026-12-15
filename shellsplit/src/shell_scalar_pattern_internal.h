@@ -240,6 +240,8 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
     const shell_scalar_pattern_atom_t *atoms, size_t count, bool prefix,
     bool longest, bool utf8, const char **value, size_t *length,
     bool *full_match) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   /* A star next to a bracket set needs only a boundary match or a search
    * for a matching character. Negated sets also match non-ASCII units;
    * walk complete units in UTF-8 mode, including when searching backwards.
