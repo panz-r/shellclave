@@ -134,15 +134,17 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
   return true;
 }
 
-/* Range endpoints remain non-NUL ASCII. Controls, structural bytes and
- * shell delimiters must be protected, even when consumed as a right endpoint.
- */
+/* ASCII endpoints require protection for controls, structural bytes and
+ * shell delimiters, including when consumed as a right endpoint. */
 static bool conditional_ascii_range_endpoint(unsigned char byte, bool quoted) {
   return byte < 128 && (quoted || (byte > ' ' && byte <= '~' &&
                                    !strchr("[]-\\|&;<>()", byte)));
 }
 
-/* Return the width of one uniformly quoted UTF-8 scalar, or zero. */
+/* start is a non-ASCII decoded byte. A complete strict UTF-8 scalar with
+ * uniform quote provenance is a member or literal range endpoint. Its
+ * byte-mode interpretation can instead span multiple member/endpoint bytes;
+ * neither interpretation can consume a bracket delimiter within the scalar. */
 static SHELL_NONNULL(1) size_t
     conditional_utf8_literal_width(const conditional_set_pattern_t *p,
                                    size_t start) {
@@ -346,9 +348,9 @@ static SHELL_NONNULL(1, 4) size_t
  * interior hyphen can introduce a locale-dependent range. Bash checks endpoint
  * order in the effective executor collation; a range reversed in that order is
  * ignored without discarding other members. Admit nonoverlapping ranges with
- * non-NUL ASCII endpoints in either byte order, interspersed with ordinary
- * members. The range hyphen itself must be unprotected; control and structural
- * endpoints ('[',
+ * non-NUL ASCII or strict UTF-8 literal endpoints (or supported collating
+ * symbols) in either byte order, interspersed with ordinary members. The range
+ * hyphen itself must be unprotected; control and structural endpoints ('[',
  * ']', '-', and '\') must be protected, as must shell word delimiters. A range
  * consumes both endpoints; a chained interior hyphen without a new left
  * endpoint is unsupported. Project the entire locale-dependent set (including
@@ -372,8 +374,10 @@ static SHELL_NONNULL(1, 4) size_t
  * Literal non-ASCII members must be complete strict UTF-8 scalar encodings,
  * with uniform quote provenance within each encoding. C/POSIX may interpret
  * their bytes as distinct members, while UTF-8 interprets each scalar as a
- * member. Overapproximate any such set with one unconstrained character;
- * non-ASCII endpoints, nested symbols and outer literals remain unsupported.
+ * member. In a range, the adjacent endpoint bytes can likewise differ from
+ * the scalar endpoints used in a UTF-8 locale. Overapproximate the entire
+ * set with one unconstrained character; non-ASCII nested symbols and outer
+ * literals remain unsupported.
  * The entire decoded RHS is bounded by the existing scalar-pattern limit.
  * Unmatched active '[' alongside a supported set remains outside this subset;
  * the preexisting no-set path still accepts standalone literal open brackets.
@@ -410,15 +414,13 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
           unsigned char member = p->bytes[i];
           size_t after_member = i + 1;
           bool collating = false;
-          if (member >= 128) {
+          bool utf8_member = member >= 128;
+          if (utf8_member) {
             size_t width = conditional_utf8_literal_width(p, i);
             if (!width)
               return false;
-            i += width;
-            if (conditional_range_follows(p, i))
-              return false;
+            after_member = i + width;
             locale_dependent = true;
-            continue;
           }
           /* A protected closing bracket is an ordinary member and may
            * also be a range endpoint. An active initial closing bracket
@@ -445,7 +447,7 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
               }
             }
           }
-          if (!collating) {
+          if (!collating && !utf8_member) {
             if ((member < 0x20 || member == 0x7f) && !p->quoted[i])
               return false;
             if (member == '-' && !p->quoted[i] && i != first &&
@@ -462,11 +464,17 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
           if (conditional_range_follows(p, after_member)) {
             size_t right = after_member + 1, after_right = right + 1;
             unsigned char endpoint = p->bytes[right];
-            if (!collating &&
+            if (!collating && !utf8_member &&
                 !conditional_ascii_range_endpoint(member, p->quoted[i]))
               return false;
-            if (endpoint == '[' && !p->quoted[right] && right + 1 < p->length &&
-                !p->quoted[right + 1] && p->bytes[right + 1] == '.') {
+            if (endpoint >= 128) {
+              size_t width = conditional_utf8_literal_width(p, right);
+              if (!width)
+                return false;
+              after_right = right + width;
+            } else if (endpoint == '[' && !p->quoted[right] &&
+                       right + 1 < p->length && !p->quoted[right + 1] &&
+                       p->bytes[right + 1] == '.') {
               after_right = conditional_symbol_end(p, right, '.', &endpoint);
               if (!after_right)
                 return false;
@@ -477,7 +485,8 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
             i = after_right;
             continue;
           }
-          p->members[member_count++] = member;
+          if (!utf8_member)
+            p->members[member_count++] = member;
           i = after_member;
         }
         if (i == first || i == p->length || p->quoted[i] || p->bytes[i] != ']')

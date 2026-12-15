@@ -541,11 +541,11 @@ typedef struct {
    * at most 65 decoded bytes. Explicit members may be non-NUL ASCII or
    * complete strict UTF-8 scalar encodings with uniform protection within
    * each encoding. On the bracket-pattern path, non-ASCII bytes are admitted
-   * only as set members, not outer literals, range endpoints or nested symbols.
-   * Locale-dependent Unicode escape decoding and malformed UTF-8 in the pattern
-   * remain unsupported. A set may contain ranges with non-NUL ASCII endpoints
-   * in either byte order and an unprotected range hyphen. Control and
-   * structural endpoints (including
+   * as set members and literal range endpoints, not outer literals or nested
+   * symbols. Locale-dependent Unicode escape decoding and malformed UTF-8 in
+   * the pattern remain unsupported. A set may contain ranges with non-NUL
+   * ASCII or strict UTF-8 literal endpoints in either order and an unprotected
+   * range hyphen. Control and structural ASCII endpoints (including
    * '[', ']', '-' and '\') and shell word delimiters must be protected. Ranges
    * may occur alongside literal members, unprotected named character classes
    * and equivalence classes, in optionally negated sets. Collating symbols and

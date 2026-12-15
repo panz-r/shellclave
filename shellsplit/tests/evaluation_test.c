@@ -3753,6 +3753,14 @@ static void conditional_check_bracket_patterns(void) {
        true},
       {"[[ a == [[.a.][=b=]] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN,
        true},
+      {"[[ é == [à-ö] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ é == [à-ö] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ aa == [à-ö] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
+      {"[[ aa != [!à-ö] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
+      {"[[ é == [à-ö] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ aa == [α-ω] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_FALSE,
+       false},
       {"[[ é == [é] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
       {"[[ é == [é] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
       {"[[ aa == [é] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
@@ -4045,6 +4053,11 @@ static void conditional_check_bracket_patterns(void) {
   conditional_parse(
       "if [[ é == [![.a.]] ]]; then cat <left; else cat <right; fi");
   CHECK(reads_file("left") && reads_file("right"));
+  conditional_parse("if [[ é == [à-ö] ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && reads_file("right"));
+  conditional_parse(
+      "if [[ aa == [à-ö] ]]; then cat <left; else cat <right; fi");
+  CHECK(!reads_file("left") && reads_file("right"));
   conditional_parse("if [[ é == [é] ]]; then cat <left; else cat <right; fi");
   CHECK(reads_file("left") && reads_file("right"));
   conditional_parse("if [[ aa == [é] ]]; then cat <left; else cat <right; fi");
@@ -4541,15 +4554,25 @@ static void conditional_check_bracket_patterns(void) {
   /* A resolved subject can exclude a match by shape, but its producer
    * remains a dependency. A possible locale-dependent match retains both paths.
    */
-  const char *const locale_patterns[] = {
-      "[é]",          "[!日本]",
-      "[z-a]",        "[[.z.]-[.a.]]",
-      "[[=space=]]",  "[![=tab=][=newline=]]",
-      "[a-zA-Z0-9_]", "[[:alpha:][:digit:]_]",
-      "['a'-'z']",    "['0'-'z']",
-      "[.-:]",        "[z-\\|]",
-      "[']'-z]",      "[A-'\\']",
-      "[$'\\t'-z]",   "[' '-$'\\x7f']"};
+  const char *const locale_patterns[] = {"[à-ö]",
+                                         "[a-é]",
+                                         "[é-[.z.]]",
+                                         "[é]",
+                                         "[!日本]",
+                                         "[z-a]",
+                                         "[[.z.]-[.a.]]",
+                                         "[[=space=]]",
+                                         "[![=tab=][=newline=]]",
+                                         "[a-zA-Z0-9_]",
+                                         "[[:alpha:][:digit:]_]",
+                                         "['a'-'z']",
+                                         "['0'-'z']",
+                                         "[.-:]",
+                                         "[z-\\|]",
+                                         "[']'-z]",
+                                         "[A-'\\']",
+                                         "[$'\\t'-z]",
+                                         "[' '-$'\\x7f']"};
   for (size_t i = 0; i < sizeof(locale_patterns) / sizeof(*locale_patterns);
        ++i) {
     char expression[128];
@@ -4574,6 +4597,8 @@ static void conditional_check_bracket_patterns(void) {
     }
   }
   const char *const static_sets[] = {
+      "[[ é == [à-ö] ]]",
+      "[[ x == [[.dollar-sign.]-é] ]]",
       "[[ é == [é] ]]",
       "[[ x == [!日本] ]]",
       "[[ '$' == [[=dollar-sign=]] ]]",
@@ -4632,7 +4657,9 @@ static void conditional_check_bracket_patterns(void) {
 
   /* The graph validator uses the same proof model, including unknown static
    * results that do not imply an expansion obligation. */
-  const char *const uncertain[] = {"[[ é == [é] ]]",
+  const char *const uncertain[] = {"[[ é == [à-ö] ]]",
+                                   "[[ x != [!α-ω] ]]",
+                                   "[[ é == [é] ]]",
                                    "[[ x != [!日本] ]]",
                                    "[[ éa == ?[ab] ]]",
                                    "[[ éa != ??[ab] ]]",
@@ -5260,6 +5287,9 @@ static void conditional_check_patterns(void) {
       {"[[ a == [[:alpha:]] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
       {"[[ a != [![:alpha:]] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ '[[:alpha:]]' == '[[:alpha:]]' ]]", SHELL_CONDITIONAL_STRING_EQUAL},
+      {"[[ é == [à-ö] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
+      {"[[ x != [!α-ω] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
+      {"[[ '[à-ö]' == '[à-ö]' ]]", SHELL_CONDITIONAL_STRING_EQUAL},
       {"[[ é == [é] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
       {"[[ x != [!日本] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ '[é]' == '[é]' ]]", SHELL_CONDITIONAL_STRING_EQUAL},
@@ -5870,6 +5900,10 @@ static int run_conditional(int argc, char **argv) {
   conditional_check_question_patterns();
   conditional_check_star_question_patterns();
   conditional_check_bracket_patterns();
+  conditional_check_locale_set("[à-ö]", sizeof("[à-ö]") - 1);
+  conditional_check_locale_set("[!😀-😃]", sizeof("[!😀-😃]") - 1);
+  conditional_check_locale_set("[$'\\xc3\\xa0'-$'\\xc3\\xb6']",
+                               sizeof("[à-ö]") - 1);
   conditional_check_locale_set("[é]", sizeof("[é]") - 1);
   conditional_check_locale_set("[!日本]", sizeof("[!日本]") - 1);
   conditional_check_locale_set("[z-a]", sizeof("[z-a]") - 1);

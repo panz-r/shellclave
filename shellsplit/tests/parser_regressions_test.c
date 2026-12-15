@@ -12643,9 +12643,16 @@ static bool round7_conditional_bracket_pattern(void) {
   source = "[[ x == [xy] ";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
         SHELL_SOURCE_INCOMPLETE);
-  const char *const utf8_sets[] = {"[[ x == [éö] ]]", "[[ x != [!日本] ]]",
-                                   "[[ x == ['😀'] ]]", "[[ x == [a-zé] ]]",
-                                   "echo $([[ x == [é[:alpha:]] ]])"};
+  const char *const utf8_sets[] = {"[[ x == [éö] ]]",
+                                   "[[ x != [!日本] ]]",
+                                   "[[ x == ['😀'] ]]",
+                                   "[[ x == [a-zé] ]]",
+                                   "echo $([[ x == [é[:alpha:]] ]])",
+                                   "[[ x == [é-z] ]]",
+                                   "[[ x != [a-é] ]]",
+                                   "[[ x == [😀-😃] ]]",
+                                   "[[ x == [é-[.z.]] ]]",
+                                   "echo $([[ x == [α-ω] ]])"};
   for (size_t i = 0; i < sizeof(utf8_sets) / sizeof(*utf8_sets); ++i) {
     source = utf8_sets[i];
     CHECK(check_case_lexical_features(
@@ -12654,10 +12661,10 @@ static bool round7_conditional_bracket_pattern(void) {
     CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
           SHELL_SOURCE_COMPLETE);
   }
-  CHECK(round7_unmodeled_rhs("[[ x == [é-z] ]]",
+  CHECK(round7_unmodeled_rhs("[[ x == [é-ö-z] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
-  source = "[[ x == [é] ";
+  source = "[[ x == [é-ö] ";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
         SHELL_SOURCE_INCOMPLETE);
   const char *const ranges[] = {"[[ x == [Z-0] ]]",
