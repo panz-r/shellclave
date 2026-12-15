@@ -5837,6 +5837,57 @@ static void source_fast_range_trim_cutoffs(void) {
   free(source);
 }
 
+/* The persistent bracket index is prepared lazily. Neither of its passes
+ * may finish or publish a tail reservation after work refusal. Retry with
+ * restored limits, both for inline entries and for a caller-owned arena. */
+static void source_array_preparation_cutoffs(void) {
+  const size_t length = 65536;
+  char *source = malloc(length);
+  CHECK(source);
+  memset(source, 'x', length);
+  source[0] = source[length - 1] = '[';
+  static const size_t budgets[] = {0, 1, 63, 64, 65, 65536, 65537, 65600};
+  for (unsigned external = 0; external <= 1; ++external) {
+    max_align_t workspace[256];
+    for (size_t i = 0; i < sizeof(budgets) / sizeof(*budgets); ++i) {
+      shell_source_operation_begin(source, length);
+      shell_source_workspace_scope_t scope;
+      shell_source_workspace_begin(&scope, source, length,
+                                   external ? workspace : NULL,
+                                   external ? sizeof(workspace) : 0);
+      shell_source_limits_t before = shell_source_limits_save();
+      shell_source_suspension_t suspended;
+      shell_source_operation_suspend(&suspended);
+      size_t capacity = suspended.previous.workspace_size;
+      shell_source_operation_restore(&suspended);
+      shell_source_work_limit(budgets[i]);
+      shellsplit_test_source_scan_reset();
+      CHECK(!shell_source_array_boundary(source + length - 1));
+      CHECK(shell_source_resource_error() == SHELL_ETRUNC);
+      CHECK(shellsplit_test_source_scan_work() <= budgets[i] + 1);
+      shell_source_operation_suspend(&suspended);
+      CHECK(!suspended.previous.arrays.prepared &&
+            !suspended.previous.arrays.entries &&
+            suspended.previous.workspace_size == capacity);
+      shell_source_operation_restore(&suspended);
+      shell_source_limits_restore(before);
+      shell_source_array_boundary_t *first =
+          shell_source_array_boundary(source);
+      shell_source_array_boundary_t *last =
+          shell_source_array_boundary(source + length - 1);
+      CHECK(first && last && first != last && first->key == (uintptr_t)source &&
+            last->key == (uintptr_t)(source + length - 1));
+      CHECK(shell_source_resource_error() == SHELL_OK);
+      shell_source_work_limit(0);
+      CHECK(!shell_source_work_charge(1));
+      CHECK(!shell_source_array_boundary(source));
+      shell_source_workspace_end(&scope);
+      shell_source_operation_end();
+    }
+  }
+  free(source);
+}
+
 /* Shared low-level probes must obey a remaining work limit even when their
  * callers have already admitted the full, potentially much larger source.
  * Measure each probe directly so an early refusal in some other tokenizer
@@ -13435,6 +13486,7 @@ static int run_source(int argc, char **argv) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   source_tokenizer_work_cutoffs();
   source_fast_range_trim_cutoffs();
+  source_array_preparation_cutoffs();
   source_bulk_lexical_probe_cutoffs();
   source_tokenizer_bulk_probe_cutoffs();
   source_late_lexical_probe_cutoffs();
