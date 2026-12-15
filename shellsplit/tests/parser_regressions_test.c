@@ -12643,6 +12643,23 @@ static bool round7_conditional_bracket_pattern(void) {
   source = "[[ x == [xy] ";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
         SHELL_SOURCE_INCOMPLETE);
+  const char *const utf8_sets[] = {"[[ x == [éö] ]]", "[[ x != [!日本] ]]",
+                                   "[[ x == ['😀'] ]]", "[[ x == [a-zé] ]]",
+                                   "echo $([[ x == [é[:alpha:]] ]])"};
+  for (size_t i = 0; i < sizeof(utf8_sets) / sizeof(*utf8_sets); ++i) {
+    source = utf8_sets[i];
+    CHECK(check_case_lexical_features(
+        source, SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS, SHELL_FEAT_EXTGLOB,
+        1, 0));
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+  }
+  CHECK(round7_unmodeled_rhs("[[ x == [é-z] ]]",
+                             SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+                             SHELL_FEAT_EXTGLOB));
+  source = "[[ x == [é] ";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
   const char *const ranges[] = {"[[ x == [Z-0] ]]",
                                 "[[ x == [:-.] ]]",
                                 "[[ x == ['z'-'a'] ]]",
