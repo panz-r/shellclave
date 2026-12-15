@@ -242,13 +242,13 @@ typedef struct {
  * compare anchored runs and search for the earliest interior runs in byte
  * and UTF-8 character modes. Zero/one-star work is linear; interior searches
  * may be quadratic and are charged to the source work allowance. Bounded
- * explicit ASCII bracket patterns use the shared scalar matcher, comparing
+ * bracket patterns use the shared scalar matcher, comparing
  * full matches in both character modes. Standalone ASCII alphanumeric and
  * supported named ASCII collating symbols project to literal set members
  * except when used as range endpoints. Locale-dependent sets
  * (ranges, character classes and single-symbol or named equivalence classes)
- * use unconstrained character atoms as an upper bound and establish only
- * impossible matches.
+ * and sets containing literal UTF-8 members use unconstrained character
+ * atoms as an upper bound and establish only impossible matches.
  * Never executes expansion or allocates a heap. */
 bool shell_conditional_evaluate(const char *source,
                                 const shell_conditional_primary_t *condition,

@@ -1124,7 +1124,7 @@ class ConditionalCommands(unittest.TestCase):
         for pattern in ('[--a]',
                         '[a--]',
                         '"$prefix"[a-]', '[' + 'a' * 63 + '-]',
-                        '[^[:unknown:]]', '[!éa]',
+                        '[^[:unknown:]]', '[!é-a]',
                         '[!^[:unknown:]]', '[a!][',
                         '"$prefix"[a!]', '[' + 'a' * 63 + '!]', '[*?][', '[!ab][', '"$prefix"[!ab]',
                         '[]-a]', '[][:unknown:]]',
@@ -1135,7 +1135,7 @@ class ConditionalCommands(unittest.TestCase):
                         '"$value"[[]', '[[][',
                         '[[' + 'a' * 63 + ']',
                         '"$value"[]]', '[]][', '[]' + 'a' * 63 + ']',
-                        '[[:unknown:]]', '[[.ab.]]', '[[=ab=]]', '[*[:unknown:]]', '[éa]',
+                        '[[:unknown:]]', '[[.ab.]]', '[[=ab=]]', '[*[:unknown:]]', '[a-é]',
                         'é[ab]', '[ab][', '"$prefix"[ab]', '@(a|b)[ab]',
                         '"$prefix"[*?]', '[' + '?' * 63 + '*]',
                         '[' + 'a' * 64 + ']', '[!' + 'a' * 63 + ']'):
@@ -1143,6 +1143,67 @@ class ConditionalCommands(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(source, '--status'), 4)
+
+    def test_utf8_bracket_members(self):
+        # A non-ASCII member may be one scalar or several byte members.
+        # Upper-bound matching establishes only impossible matches in both
+        # modes. Keep ASCII anchors and other sets precise.
+        available = subprocess.run(['locale', '-a'], capture_output=True,
+                                   text=True, check=True, timeout=10).stdout.splitlines()
+        utf8 = next((name for name in available
+                     if 'utf8' in name.lower().replace('-', '')), None)
+        self.assertIsNotNone(utf8, 'install a UTF-8 locale for Bash conformance')
+        patterns = ('[é]', '[éö]', '[!éx]', '[日本]', '[😀]', "['é']", '["é"]',
+                    r"[$'\xc3\xa9']", '[é-]', '[-é]', r'[é\-a]', '[é[:alpha:]]',
+                    '[a-zé]', '[é[.space.]]', '[^日本]', '[é😀]')
+        for right in patterns:
+            for left, bound in (('a', 0), ('aa', 1), ("''", 1), ('é', 0)):
+                for operator, negate in (('==', ''), ('!=', ''), ('==', '! ')):
+                    source = f'[[ {negate}{left} {operator} {right} ]]'
+                    reverse = (operator == '!=') != bool(negate)
+                    expected = (3 - bound if reverse else bound) if bound else 0
+                    with self.subTest(source=source):
+                        self.assertEqual(self.probe_result(source, '--status'), 0)
+                        self.assertEqual(self.probe_result(source), expected)
+                        for locale in ('C', utf8):
+                            result = self.bash_result(source, locale=locale)
+                            self.assertIn(result.returncode, (0, 1))
+                            self.assertFalse(result.stderr)
+                            if expected:
+                                self.assertEqual(result.returncode == 0, expected == 2)
+        # Demonstrate actual character-mode disagreement, not just admission.
+        for source, byte, character in (
+                ('[[ é == [é] ]]', 1, 0), ('[[ 日 == [日本] ]]', 1, 0),
+                ('[[ é == [é]? ]]', 0, 1), ('[[ é == [!é] ]]', 1, 1)):
+            with self.subTest(source=source):
+                self.assertEqual(self.probe_result(source), 0)
+                self.assertEqual(self.bash_result(source, locale='C').returncode, byte)
+                self.assertEqual(self.bash_result(source, locale=utf8).returncode, character)
+        for left, right, bound in (
+                ('é', '[é]??', 1), ('éa', '[é][a]', 0), ('éx', '[é][a]', 1),
+                ('é', '[é][a]', 1), ('x', '[!é][!a]*', 1),
+                ('a' * 400 + 'z', '*[é]z', 0), ('a' * 400 + 'x', '*[é]z', 1),
+                ('日本', '*[日本]*', 0), ('a', '*[é]*', 0)):
+            source = f'[[ {left} == {right} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.probe_result(source), bound)
+                for locale in ('C', utf8):
+                    result = self.bash_result(source, locale=locale)
+                    self.assertIn(result.returncode, (0, 1))
+                    if bound:
+                        self.assertEqual(result.returncode == 0, bound == 2)
+        for pattern in ('[é-z]', '[z-é]', "[a-'é']", '[[.é.]]', '[[=é=]]',
+                        'é[xy]', '[é]é', '["$value"é]', r"[$'\u00e9']",
+                        r"[$'\xc3']", r"[$'\xc0\xaf']", r"[$'\xed\xa0\x80']",
+                        r"[$'\xf4\x90\x80\x80']", r'[\é]',
+                        '[' + 'é' * 32 + ']'):
+            source = f'[[ x == {pattern} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(source, '--status'), 4)
+        self.assertEqual(self.probe_result('[[ x == [é] ', '--status'), 1)
+        self.assertEqual(self.probe_result('[[ x == [é] && x y ]]', '--status'), 2)
+        self.assertEqual(self.probe_result("[[ x == [" + 'é' * 31 + "a] ]]", '--status'), 0)
 
     def test_printable_ascii_set_members(self):
         available = subprocess.run(['locale', '-a'], capture_output=True,

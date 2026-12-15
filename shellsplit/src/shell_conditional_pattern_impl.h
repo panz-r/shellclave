@@ -107,7 +107,8 @@ static SHELL_NONNULL(3) bool admit_pattern_byte(unsigned char byte, bool quoted,
   return pattern_byte(byte, quoted, context);
 }
 
-/* The existing bounded scalar matcher also supports explicit ASCII sets.
+/* The existing bounded scalar matcher supports explicit ASCII sets and
+ * upper-bound atoms for locale-sensitive sets.
  * Keep the unbounded literal/star/question fast paths independent of this
  * subset. Projection owns both quote provenance and the compact member
  * storage borrowed by the set atoms; no pointers escape admission or
@@ -125,7 +126,7 @@ typedef struct {
 static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
                                                   bool quoted, void *context) {
   conditional_set_pattern_t *p = context;
-  if (!byte || byte >= 128 || p->length == SHELL_SCALAR_PATTERN_BYTES ||
+  if (!byte || p->length == SHELL_SCALAR_PATTERN_BYTES ||
       !shell_source_work_charge(1))
     return false;
   p->bytes[p->length] = byte;
@@ -133,11 +134,33 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
   return true;
 }
 
-/* The decoded projection contains only non-NUL ASCII bytes. Controls,
- * structural bytes and shell delimiters must be protected, even when the
- * range consumes them as its right endpoint. */
-static bool conditional_range_endpoint(unsigned char byte, bool quoted) {
-  return quoted || (byte > ' ' && byte <= '~' && !strchr("[]-\\|&;<>()", byte));
+/* Range endpoints remain non-NUL ASCII. Controls, structural bytes and
+ * shell delimiters must be protected, even when consumed as a right endpoint.
+ */
+static bool conditional_ascii_range_endpoint(unsigned char byte, bool quoted) {
+  return byte < 128 && (quoted || (byte > ' ' && byte <= '~' &&
+                                   !strchr("[]-\\|&;<>()", byte)));
+}
+
+/* Return the width of one uniformly quoted UTF-8 scalar, or zero. */
+static SHELL_NONNULL(1) size_t
+    conditional_utf8_literal_width(const conditional_set_pattern_t *p,
+                                   size_t start) {
+  size_t width = shell_scalar_utf8_width((const char *)p->bytes + start,
+                                         p->length - start);
+  for (size_t j = 1; j < width; ++j)
+    if (p->quoted[start + j] != p->quoted[start])
+      return 0;
+  return width;
+}
+
+/* after is the decoded offset immediately following a complete member.
+ * An active nonterminal hyphen there introduces a range. */
+static SHELL_NONNULL(1) bool conditional_range_follows(
+    const conditional_set_pattern_t *p, size_t after) {
+  return p->length - after >= 2 && p->bytes[after] == '-' &&
+         !p->quoted[after] &&
+         !(p->bytes[after + 1] == ']' && !p->quoted[after + 1]);
 }
 
 /* start is an active inner "[:" opener. Accept only complete, unprotected
@@ -313,18 +336,19 @@ static SHELL_NONNULL(1, 4) size_t
   return 0;
 }
 
-/* Admit a nonempty list of non-NUL ASCII members, optionally complemented
- * by one active leading '!' or '^'. Only an unprotected marker as the first
- * decoded byte after '[' is consumed as negation. A protected leading marker
- * or any subsequent marker is a member. Stars and question marks inside a set
- * are members even when unquoted; only the outer pattern uses them as
- * wildcards. A hyphen is literal when protected or at either edge of the member
- * list (after any negation marker). An active interior hyphen can introduce a
- * locale-dependent range. Bash checks endpoint order in the effective
- * executor collation; a range reversed in that order is ignored without
- * discarding other members. Admit nonoverlapping ranges with non-NUL ASCII
- * endpoints in either byte order, interspersed with ordinary members. The range
- * hyphen itself must be unprotected; control and structural endpoints ('[',
+/* Admit a nonempty list of non-NUL ASCII or strict UTF-8 members,
+ * optionally complemented by one active leading '!' or '^'. Only an unprotected
+ * marker as the first decoded byte after '[' is consumed as negation. A
+ * protected leading marker or any subsequent marker is a member. Stars and
+ * question marks inside a set are members even when unquoted; only the outer
+ * pattern uses them as wildcards. A hyphen is literal when protected or at
+ * either edge of the member list (after any negation marker). An active
+ * interior hyphen can introduce a locale-dependent range. Bash checks endpoint
+ * order in the effective executor collation; a range reversed in that order is
+ * ignored without discarding other members. Admit nonoverlapping ranges with
+ * non-NUL ASCII endpoints in either byte order, interspersed with ordinary
+ * members. The range hyphen itself must be unprotected; control and structural
+ * endpoints ('[',
  * ']', '-', and '\') must be protected, as must shell word delimiters. A range
  * consumes both endpoints; a chained interior hyphen without a new left
  * endpoint is unsupported. Project the entire locale-dependent set (including
@@ -345,8 +369,12 @@ static SHELL_NONNULL(1, 4) size_t
  * existing word grammar; control members (including DEL) must be protected.
  * Source-byte admission is unchanged.
  * Do not interpret a decoded backslash as a second escape operator.
- * The entire decoded RHS is ASCII and bounded by the existing scalar-pattern
- * limit.
+ * Literal non-ASCII members must be complete strict UTF-8 scalar encodings,
+ * with uniform quote provenance within each encoding. C/POSIX may interpret
+ * their bytes as distinct members, while UTF-8 interprets each scalar as a
+ * member. Overapproximate any such set with one unconstrained character;
+ * non-ASCII endpoints, nested symbols and outer literals remain unsupported.
+ * The entire decoded RHS is bounded by the existing scalar-pattern limit.
  * Unmatched active '[' alongside a supported set remains outside this subset;
  * the preexisting no-set path still accepts standalone literal open brackets.
  * Static only: comparison_rhs has already excluded dynamic syntax. */
@@ -361,6 +389,8 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
   size_t member_count = 0;
   for (size_t i = 0; i < p->length; ++i) {
     unsigned char c = p->bytes[i];
+    if (c >= 128)
+      return false; /* The shared matcher receives only ASCII literals. */
     shell_scalar_pattern_atom_t atom = {.literal = c};
     if (!p->quoted[i]) {
       if (c == '*' || c == '?') {
@@ -380,6 +410,16 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
           unsigned char member = p->bytes[i];
           size_t after_member = i + 1;
           bool collating = false;
+          if (member >= 128) {
+            size_t width = conditional_utf8_literal_width(p, i);
+            if (!width)
+              return false;
+            i += width;
+            if (conditional_range_follows(p, i))
+              return false;
+            locale_dependent = true;
+            continue;
+          }
           /* A protected closing bracket is an ordinary member and may
            * also be a range endpoint. An active initial closing bracket
            * is a literal member only; subsequent active ones close the set. */
@@ -419,20 +459,19 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
            * A terminal active hyphen is literal. A projected punctuation or
            * control byte is never reinterpreted as a pattern operator.
            * Only an unprotected source hyphen introduces a range. */
-          if (p->length - after_member >= 2 && p->bytes[after_member] == '-' &&
-              !p->quoted[after_member] &&
-              !(p->bytes[after_member + 1] == ']' &&
-                !p->quoted[after_member + 1])) {
+          if (conditional_range_follows(p, after_member)) {
             size_t right = after_member + 1, after_right = right + 1;
             unsigned char endpoint = p->bytes[right];
-            if (!collating && !conditional_range_endpoint(member, p->quoted[i]))
+            if (!collating &&
+                !conditional_ascii_range_endpoint(member, p->quoted[i]))
               return false;
             if (endpoint == '[' && !p->quoted[right] && right + 1 < p->length &&
                 !p->quoted[right + 1] && p->bytes[right + 1] == '.') {
               after_right = conditional_symbol_end(p, right, '.', &endpoint);
               if (!after_right)
                 return false;
-            } else if (!conditional_range_endpoint(endpoint, p->quoted[right]))
+            } else if (!conditional_ascii_range_endpoint(endpoint,
+                                                         p->quoted[right]))
               return false;
             locale_dependent = true;
             i = after_right;
