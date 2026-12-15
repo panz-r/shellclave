@@ -2346,7 +2346,13 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo_one(
      * is only marked as possibly holding it. Reads of a marked place see the
      * save as well; disposal closes the key and clears the marks, so no place
      * keeps a copy of the saved descriptor afterwards. */
-    if (slots.count > 1) {
+    /* A conditional save at a single numeric place also needs an
+     * independent holder. A physical copy joined with the no-save branch
+     * cannot subsequently be removed without deleting that branch's facts. */
+    bool indirect_save =
+        slots.count > 1 || (have_result && slots.count == 1 &&
+                            slots.slots[0].value <= SHELL_DEP_FD_MAX);
+    if (indirect_save) {
       dep_route_state_t saved = occupied;
       shell_fd_occupancy_t domain = {0, 0};
       shell_fd_allocation_t places = slots.places;
@@ -2411,7 +2417,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo_one(
     /* Saved descriptors have the target's capabilities. The chosen slot is
      * live only in this version, so later allocation and cleanup retain the
      * same physical identity instead of an independent union of candidates. */
-    for (uint32_t slot = 0; slots.count == 1 && slot < slots.count; slot++) {
+    for (uint32_t slot = 0; !indirect_save && slot < slots.count; slot++) {
       dep_route_state_t saved = occupied;
       if (!dep_allocation_select_slot(&saved, journal, &slots, slot))
         return false;
@@ -3834,9 +3840,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_restore_unobserved(
   dep_route_state_t unrestored = *state;
   dep_fd_ref_t place = dep_fd_numeric(fd);
   dep_route_set_t scratch =
-      journal->save_marks
-          ? dep_fd_raw_fact(entry, journal, place, DEP_FD_ACCESS_SCRATCH)
-          : (dep_route_set_t){.ready = true};
+      dep_fd_raw_fact(entry, journal, place, DEP_FD_ACCESS_SCRATCH);
   if (scratch.truncated)
     return false;
   bool borrowed = false;
@@ -3870,8 +3874,10 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_restore_unobserved(
                               (dep_fd_access_t)access, fact, implicit_entry))
       return false;
   }
-  if (borrowed && !dep_route_state_store_access(state, journal, place,
-                                                DEP_FD_ACCESS_SCRATCH, scratch))
+  if ((scratch.count ||
+       dep_route_state_stores(state, journal, place, DEP_FD_ACCESS_SCRATCH)) &&
+      !dep_route_state_store_access(state, journal, place,
+                                    DEP_FD_ACCESS_SCRATCH, scratch))
     return false;
   return list != DEP_UNDO_MAYBE_STOPPED ||
          dep_fd_join(state, &unrestored, journal);
@@ -4230,7 +4236,7 @@ static SHELL_NONNULL(2) dep_route_set_t
     }
   }
   if ((marks.count || marks.truncated) && fd.value >= 64 &&
-      fd.value <= SHELL_DEP_FD_MAX) {
+      fd.value < SHELL_DEP_FD_NAMED) {
     dep_route_set_t binding =
         access == DEP_FD_ACCESS_BINDING
             ? own
@@ -4363,6 +4369,22 @@ static SHELL_NONNULL(2) dep_route_set_t
     dep_route_set_t result = {0};
     dep_route_set_set(&result, (dep_fd_route_t){DEP_ROUTE_DYNAMIC, UINT32_MAX});
     return result;
+  }
+  /* Occupancy supplied by an indirect save is not an inherited byte
+   * stream. With no own byte fact, its routes come from the holder below. */
+  if (proven_live && fd.value >= 3 && fd.value < 64 && journal->save_marks &&
+      (access == DEP_FD_ACCESS_READ || access == DEP_FD_ACCESS_WRITE)) {
+    uint32_t scratch =
+        dep_route_root_snapshot(root, journal, fd, DEP_FD_ACCESS_SCRATCH);
+    if (scratch) {
+      const dep_route_set_t *marks = &journal->arena->snapshots[scratch - 1];
+      for (uint32_t i = 0; i < marks->count; ++i)
+        if (marks->routes[i].kind == DEP_ROUTE_ALIAS &&
+            marks->routes[i].value != fd.value) {
+          proven_live = false;
+          break;
+        }
+    }
   }
   return dep_fd_default_fact(fd, access, proven_live);
 }
@@ -12029,6 +12051,126 @@ bool shellsplit_test_slot_restriction_contract(void *workspace, unsigned test) {
     return !dep_fd_force_fact(&u, dep_fd_numeric(key),
                               DEP_FD_ACCESS_PROCESS_SLOT, &a, &b, &out) ||
            out.truncated;
+  }
+  return false;
+}
+
+/* Exercise single-place conditional saves and allocation-owned routes. */
+bool shellsplit_test_conditional_holder_contract(void *workspace,
+                                                 unsigned test) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  j->next_selector = &((dep_route_workspace_t *)workspace)->next_selector;
+  dep_route_state_t state = {0};
+  uint32_t key;
+  if (test == 0) {
+    j->scratch_observable = true;
+    j->observable_fds[0] = 10;
+    j->observable_fd_count = 1;
+    dep_route_state_t live = {0};
+    if (!dep_test_store_word(&live, j, 3, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_INHERITED, UINT32_MAX) ||
+        !dep_test_store_word(&live, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                             77) ||
+        !dep_fd_join(&state, &live, j))
+      return false;
+    dep_fd_op_t op = {.kind = DEP_FD_OP_DOCUMENT,
+                      .fd = 3,
+                      .pos = 4,
+                      .undo_observable = true,
+                      .edge_index = 78,
+                      .access = DEP_FD_ACCESS_WRITE,
+                      .resets_descriptor = true};
+    if (!dep_prepare_numeric_undo_one(&state, j, &op, &op, 1,
+                                      DEP_ALLOCATION_TARGET_UNDO, false))
+      return false;
+    key = dep_undo_slot(j, &op, DEP_ALLOCATION_TARGET_UNDO, false);
+    if (key == SHELL_DEP_FD_NONE ||
+        !dep_test_has_route(&state, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                            77))
+      return false;
+    if (!dep_fd_retire_operation(&state, j, &state, key))
+      return false;
+    return !dep_test_has_route(&state, j, 10, DEP_FD_ACCESS_WRITE,
+                               DEP_ROUTE_DOC, 77);
+  }
+  if (test == 1) {
+    if (!dep_test_live_alias_save(&state, j, 10, &key))
+      return false;
+    bool possible;
+    if (!dep_fd_assume_binding(&state, j, 11, &possible, false) || !possible)
+      return false;
+    dep_route_set_t routes =
+        dep_fd_raw_fact(&state, j, dep_fd_numeric(11), DEP_FD_ACCESS_READ);
+    return dep_route_set_contains(&routes,
+                                  (dep_fd_route_t){DEP_ROUTE_INHERITED, 1}) &&
+           !dep_route_set_contains(&routes,
+                                   (dep_fd_route_t){DEP_ROUTE_INHERITED, 11});
+  }
+  if (test == 2) {
+    j->scratch_observable = true;
+    j->observable_fds[0] = 10;
+    j->observable_fds[1] = 12;
+    j->observable_fd_count = 2;
+    dep_fd_op_t outer = {.kind = DEP_FD_OP_DUP,
+                         .fd = 1,
+                         .target_fd = 0,
+                         .pos = 4,
+                         .undo_observable = true,
+                         .undo_mode = DEP_UNDO_COMPOUND};
+    if (!dep_prepare_numeric_undo_one(&state, j, &outer, &outer, 1,
+                                      DEP_ALLOCATION_TARGET_UNDO, false))
+      return false;
+    key = dep_undo_slot(j, &outer, DEP_ALLOCATION_TARGET_UNDO, false);
+    if (!dep_test_fact_is(&state, j, key, DEP_FD_ACCESS_SAVED, DEP_ROUTE_ALIAS,
+                          10))
+      return false;
+    dep_route_state_t entry = state;
+    dep_fd_op_t dup = {.kind = DEP_FD_OP_DUP,
+                       .fd = 12,
+                       .target_fd = 10,
+                       .pos = 8,
+                       .undo_mode = DEP_UNDO_COMMAND,
+                       .access = DEP_FD_ACCESS_BOTH};
+    if (!dep_route_state_apply(&state, j, &dup, 1, false, NULL) ||
+        dep_undo_slot(j, &dup, DEP_ALLOCATION_TARGET_UNDO, false) !=
+            SHELL_DEP_FD_NONE)
+      return false;
+    dep_route_set_t mark =
+        dep_fd_raw_fact(&state, j, dep_fd_numeric(12), DEP_FD_ACCESS_SCRATCH);
+    if (!dep_scratch_possible(&mark) ||
+        !dep_route_state_publish_one(&entry, j, &state, &dup, 1, false, NULL))
+      return false;
+    mark =
+        dep_fd_raw_fact(&entry, j, dep_fd_numeric(12), DEP_FD_ACCESS_SCRATCH);
+    return !dep_scratch_possible(&mark) &&
+           !dep_fd_occupancy(&entry, j, 12).may_be_occupied;
+  }
+  if (test == 3) {
+    uint32_t slot;
+    if (!dep_test_private_reuse_closed_alias(&state, j, &slot))
+      return false;
+    dep_fd_op_t save = {.kind = DEP_FD_OP_DUP,
+                        .fd = 1,
+                        .target_fd = 0,
+                        .pos = 12,
+                        .undo_observable = true};
+    if (!dep_prepare_numeric_undo_one(&state, j, &save, &save, 1,
+                                      DEP_ALLOCATION_TARGET_UNDO, false))
+      return false;
+    key = dep_undo_slot(j, &save, DEP_ALLOCATION_TARGET_UNDO, false);
+    if (!dep_test_has_route(&state, j, slot, DEP_FD_ACCESS_SCRATCH,
+                            DEP_ROUTE_ALIAS, key))
+      return false;
+    bool possible;
+    if (!dep_fd_assume_binding(&state, j, slot, &possible, false) || !possible)
+      return false;
+    dep_route_set_t routes =
+        dep_fd_raw_fact(&state, j, dep_fd_numeric(slot), DEP_FD_ACCESS_WRITE);
+    return dep_route_set_contains(&routes,
+                                  (dep_fd_route_t){DEP_ROUTE_INHERITED, 1}) &&
+           !dep_route_set_contains(
+               &routes, (dep_fd_route_t){DEP_ROUTE_CLOSED, UINT32_MAX});
   }
   return false;
 }

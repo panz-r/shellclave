@@ -1944,6 +1944,12 @@ int main(void) {
       return EXIT_FAILURE;
     }
   }
+  for (unsigned test = 0; test < 4; ++test) {
+    if (!shellsplit_test_conditional_holder_contract(limits.workspace, test)) {
+      fprintf(stderr, "conditional holder contract %u failed\n", test);
+      return EXIT_FAILURE;
+    }
+  }
   CHECK(shellsplit_test_indirect_retirement_contract(limits.workspace));
   CHECK(shellsplit_test_named_scratch_copy_contract(limits.workspace));
   CHECK(shellsplit_test_scratch_copy_contract(limits.workspace));
