@@ -1542,7 +1542,11 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       }
       goto ordinary_word;
     }
-    current_char = state->input[state->position];
+    /* A quote already contributed bytes to this word. Start-only probes
+     * (notably a bare pipeline negator) cannot claim its following suffix
+     * and discard that prefix. Finish the same word, as for an escaped
+     * prefix above. */
+    goto ordinary_word;
   }
 
   // Parse arithmetic expansion: `$((...))` first.
@@ -1703,15 +1707,10 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
   if (!state->in_quotes) {
     size_t after = 0;
     if (shell_source_extglob_unfinished(state->input, state->length,
-                                        state->position) &&
-        state->position == start_pos)
+                                        state->position))
       goto ordinary_word;
     if (shell_source_skip_extglob(state->input, state->length, state->position,
                                   &after)) {
-      /* After a quoted prefix the pattern continues that word, as in
-       * `"a"@(b)`; finish it from start_pos instead of restarting here. */
-      if (state->position != start_pos)
-        goto ordinary_word;
       token->type = SHELL_TOKEN_EXTGLOB;
       token->start = state->input + state->position;
       token->length = after - state->position;
@@ -1732,8 +1731,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
        shell_source_skip_escaped_line_endings(state->input, state->length,
                                               state->lexical_operand_end) ==
            state->position);
-  if (!state->in_quotes && !word_had_quotes && !pending_redirect_word &&
-      token_starts_word(state) &&
+  if (!state->in_quotes && !pending_redirect_word && token_starts_word(state) &&
       (state->lexical_prefix &
        (LEXICAL_ASSIGNMENT_ALLOWED | LEXICAL_DECLARATION_OPERANDS))) {
     size_t after = 0;
@@ -1796,8 +1794,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
                                         &word_subscript_after);
   }
 
-  if (!state->in_quotes && !word_had_quotes && current_char == '{' &&
-      token_starts_word(state)) {
+  if (!state->in_quotes && current_char == '{' && token_starts_word(state)) {
     size_t redirect = 0;
     if (shell_source_parse_named_fd_redirect_at_word_start(
             state->input, state->position, state->length, &redirect)) {
@@ -1942,8 +1939,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
 
   // An IO number must touch its operator. Whitespace leaves a numeric argv
   // word, and a physical newline starts a separate command.
-  if (!state->in_quotes && !word_had_quotes &&
-      shell_ascii_digit((unsigned char)current_char) &&
+  if (!state->in_quotes && shell_ascii_digit((unsigned char)current_char) &&
       token_starts_word(state)) {
     size_t check_pos = 0;
     uint32_t descriptor = 0;

@@ -5422,9 +5422,14 @@ static inline SHELL_NONNULL(3, 4) bool shell_source_next_word_fragment(
                           : SHELL_WORD_FRAGMENT_COMMAND;
       } else {
         size_t open;
-        if (!scan->quote && (c == '<' || c == '>') &&
-            shell_source_process_substitution_open(input, length, position,
-                                                   &open)) {
+        bool process = !scan->quote && (c == '<' || c == '>') &&
+                       shell_source_process_substitution_open(input, length,
+                                                              position, &open);
+        /* An interrupted opener probe is not a literal byte. Leave it at
+         * the frontier so a retry can still recognize the substitution. */
+        if (shell_source_resource_error() != SHELL_OK)
+          return false;
+        if (process) {
           if (!shell_source_find_balanced_parentheses(input, length, open,
                                                       &after))
             return false;
@@ -8174,6 +8179,21 @@ static SHELL_NONNULL(1) inline size_t
     }
     if (byte == '/' && !quote)
       return position + 1;
+    /* ANSI-C quotes own escaped apostrophes as well as ordinary quoted
+     * bytes. A slash after such an apostrophe is still pattern data. */
+    size_t ansi_quote;
+    if (!quote && byte == '$' &&
+        shell_source_logical_next_is(input, length, position, '\'',
+                                     &ansi_quote)) {
+      size_t after;
+      if (!shell_source_skip_ansi_c_quote_body(input, length, ansi_quote + 1,
+                                               &after))
+        return length;
+      position = after;
+      continue;
+    }
+    if (shell_source_work_exhausted())
+      return length;
     if (byte == '$' || byte == '`') {
       bool recognized = false;
       size_t after = 0;

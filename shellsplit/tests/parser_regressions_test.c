@@ -17323,12 +17323,90 @@ static bool literal_negator_logical_boundary(void) {
   return true;
 }
 
+/* Quoted prefixes start a word even when the next byte could be a pipeline
+ * negator at a fresh word boundary. Neither public tokenizer may discard it. */
+static bool quoted_negator_word_ownership(void) {
+  static const struct {
+    const char *source, *word;
+    unsigned negations;
+  } cases[] = {
+      {"\"a\"!", "\"a\"!", 0},
+      {"'a'! b", "'a'!", 0},
+      {"echo \"a\"!", "\"a\"!", 0},
+      {"echo >\"a\"!", "\"a\"!", 0},
+      {"\"\"!>f", "\"\"!", 0},
+      {"echo ''!", "''!", 0},
+      {"echo \"a\"!\\\n b", "\"a\"!", 0},
+      {"! \"a\"! b", "\"a\"!", 1},
+      {"echo x | \"a\"!", "\"a\"!", 0},
+      {"echo 'a'!; echo b", "'a'!", 0},
+      {"echo \"a\"!@(x)", "\"a\"!@(x)", 0},
+      {"echo \"a\"!''", "\"a\"!''", 0},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].source;
+    const char *word = strstr(source, cases[i].word);
+    CHECK(word != NULL);
+    size_t length = strlen(source), word_length = strlen(cases[i].word);
+    size_t position = (size_t)(word - source);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, length, NULL));
+    unsigned negations = 0;
+    bool found = false;
+    while (shell_tokenizer_next(&state, &token)) {
+      negations += token.type == SHELL_TOKEN_PIPE_NEGATE;
+      if (token.position == position) {
+        CHECK(!found && token.is_quoted &&
+              shell_token_type_is_word(token.type));
+        CHECK(token.start == word && token.length >= word_length);
+        CHECK(shell_source_skip_escaped_line_endings(
+                  source, token.position + token.length,
+                  token.position + word_length) ==
+              token.position + token.length);
+        found = true;
+      }
+    }
+    CHECK(found && negations == cases[i].negations && state.position == length);
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = true;
+    shell_parse_result_t result;
+    CHECK(shell_parse_fast(source, length, &limits, &result) == SHELL_OK);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    found = false;
+    negations = 0;
+    for (size_t j = 0; j < count; ++j) {
+      negations += commands[j].pipeline_negation_count;
+      for (size_t k = 0; k < commands[j].token_count; ++k) {
+        const shell_token_t *retained = &commands[j].tokens[k];
+        if (retained->position == position) {
+          CHECK(!found && retained->is_quoted &&
+                shell_token_type_is_word(retained->type));
+          CHECK(retained->start == word && retained->length >= word_length);
+          CHECK(shell_source_skip_escaped_line_endings(
+                    source, retained->position + retained->length,
+                    retained->position + word_length) ==
+                retained->position + retained->length);
+          found = true;
+        }
+      }
+    }
+    shell_commands_free(commands, count);
+    CHECK(found && negations == cases[i].negations);
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
       {"literal negator logical boundary", literal_negator_logical_boundary},
+      {"quoted negator word ownership", quoted_negator_word_ownership},
       {"shared token traits", shared_token_traits},
       {"shared quote and variable scans", shared_quote_and_variable_scans},
       {"unfinished ANSI word fragments", unfinished_ansi_word_fragments},
