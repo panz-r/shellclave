@@ -72,6 +72,8 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_decimal_index(
     return false;
   size_t n = 0;
   do {
+    if (!shell_source_work_charge(1))
+      return false;
     unsigned digit = (unsigned)(text[(*at)++] - '0');
     if (n > (UINT32_MAX - digit) / 10u)
       return false;
@@ -89,16 +91,25 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_decimal_index(
  * Whitespace disambiguates a signed offset; a length can have a direct sign. */
 static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_builtin_signed_index(
     const char *text, size_t end, size_t *at, size_t *value, bool *negative) {
-  while (*at < end && (text[*at] == ' ' || text[*at] == '\t'))
+  while (*at < end && (text[*at] == ' ' || text[*at] == '\t')) {
+    if (!shell_source_work_charge(1))
+      return false;
     ++*at;
+  }
   bool minus = *at < end && text[*at] == '-';
-  if (*at < end && (minus || text[*at] == '+'))
+  if (*at < end && (minus || text[*at] == '+')) {
+    if (!shell_source_work_charge(1))
+      return false;
     ++*at;
+  }
   if (!shell_builtin_decimal_index(text, end, at, value))
     return false;
   *negative = minus && *value != 0;
-  while (*at < end && (text[*at] == ' ' || text[*at] == '\t'))
+  while (*at < end && (text[*at] == ' ' || text[*at] == '\t')) {
+    if (!shell_source_work_charge(1))
+      return false;
     ++*at;
+  }
   return true;
 }
 
@@ -107,11 +118,11 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_builtin_signed_index(
  * The caller distinguishes the selection operators :-, :+, := and :?. */
 static inline SHELL_NONNULL(
     1, 4, 5, 6, 7,
-    8) bool shell_scalar_constant_substring(const char *text, size_t end,
-                                            size_t at, size_t *offset,
-                                            bool *negative_offset,
-                                            bool *bounded, size_t *limit,
-                                            bool *negative_limit) {
+    8) bool shell_scalar_constant_substring_impl(const char *text, size_t end,
+                                                 size_t at, size_t *offset,
+                                                 bool *negative_offset,
+                                                 bool *bounded, size_t *limit,
+                                                 bool *negative_limit) {
   size_t cursor = at;
   *bounded = false;
   *negative_limit = false;
@@ -125,6 +136,8 @@ static inline SHELL_NONNULL(
       return true;
     }
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   size_t split = at, depth = 0;
   for (; split < end; ++split) {
     if (!shell_source_work_charge(1))
@@ -182,6 +195,30 @@ static inline SHELL_NONNULL(
   return true;
 }
 
+/* A failed proof must not publish the fast path's partially decoded indices. */
+static inline SHELL_NONNULL(
+    1, 4, 5, 6, 7,
+    8) bool shell_scalar_constant_substring(const char *text, size_t end,
+                                            size_t at, size_t *offset,
+                                            bool *negative_offset,
+                                            bool *bounded, size_t *limit,
+                                            bool *negative_limit) {
+  size_t index = 0, count = 0;
+  bool negative = false, has_count = false, negative_count = false;
+  if (shell_source_resource_error() != SHELL_OK ||
+      !shell_scalar_constant_substring_impl(text, end, at, &index, &negative,
+                                            &has_count, &count,
+                                            &negative_count) ||
+      shell_source_resource_error() != SHELL_OK)
+    return false;
+  *offset = index;
+  *negative_offset = negative;
+  *bounded = has_count;
+  *limit = has_count ? count : 0;
+  *negative_limit = has_count && negative_count;
+  return true;
+}
+
 /* A tilde following an ordinary identifier byte cannot begin a tilde
  * prefix in these literal operands. In particular do not admit leading
  * tildes or tildes after assignment-shaped separators. */
@@ -197,7 +234,8 @@ static inline SHELL_NONNULL(1) bool shell_scalar_interior_tilde(
  * expansion introducers remain excluded. */
 static inline SHELL_NONNULL(1) bool shell_scalar_literal_selection_operand(
     const char *text, size_t length) {
-  if (!shell_source_work_charge(length))
+  if (shell_source_resource_error() != SHELL_OK ||
+      !shell_source_work_charge(length))
     return false;
   for (size_t i = 0; i < length; ++i) {
     unsigned char c = (unsigned char)text[i];
@@ -720,6 +758,9 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern_impl(
 
 static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
                                                               size_t length) {
+  if (shell_source_resource_error() != SHELL_OK ||
+      !shell_source_work_charge(length))
+    return false;
   return shell_scalar_trim_pattern_impl(text, length, false);
 }
 
@@ -993,7 +1034,7 @@ typedef struct {
  * empty anchored pattern inserts at that edge. Callers check field cardinality
  * on emitted bytes. Output spans borrow text or the corresponding caller-owned
  * buffer. */
-static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_parse_replacement(
+static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_parse_replacement_impl(
     const char *text, size_t length, shell_scalar_replacement_t *out,
     char pattern_storage[SHELL_SCALAR_OPERAND_BYTES],
     char replacement_storage[SHELL_SCALAR_OPERAND_BYTES]) {
@@ -1131,6 +1172,21 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_parse_replacement(
             out->replacement, at - (size_t)(out->replacement - text),
             SHELL_SCALAR_DATA_REPLACEMENT))
       return false;
+  return true;
+}
+
+static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_parse_replacement(
+    const char *text, size_t length, shell_scalar_replacement_t *out,
+    char pattern_storage[SHELL_SCALAR_OPERAND_BYTES],
+    char replacement_storage[SHELL_SCALAR_OPERAND_BYTES]) {
+  shell_scalar_replacement_t parsed;
+  if (shell_source_resource_error() != SHELL_OK ||
+      !shell_source_work_charge(length) ||
+      !shell_scalar_parse_replacement_impl(
+          text, length, &parsed, pattern_storage, replacement_storage) ||
+      shell_source_resource_error() != SHELL_OK)
+    return false;
+  *out = parsed;
   return true;
 }
 

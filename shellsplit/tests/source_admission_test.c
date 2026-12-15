@@ -1894,6 +1894,84 @@ static void source_long_utf8_patterns(void) {
   shell_source_operation_end();
 }
 
+/* Scalar admission can run during graph lowering with a partially spent
+ * budget. Its successful result must represent completed verification. */
+static void source_scalar_operand_cutoffs(void) {
+  char operand[4096];
+  for (unsigned kind = 0; kind < 5; ++kind) {
+    memset(operand, kind == 0 ? '0' : kind < 3 ? ' ' : 'a', sizeof(operand));
+    if (kind == 1)
+      operand[sizeof(operand) - 1] = '1';
+    else if (kind == 2)
+      operand[0] = '1';
+    else if (kind == 4) {
+      operand[0] = 'x';
+      operand[1] = '/';
+    }
+    size_t at = 0, index = 123, limit = 456;
+    bool negative = true, bounded = true, negative_limit = true;
+    shell_scalar_replacement_t replacement = {.pattern = operand,
+                                              .replacement_length = 99};
+    shell_source_operation_begin(operand, sizeof(operand));
+    shell_source_limits_t saved = shell_source_limits_save();
+    shell_source_work_limit(4);
+    if (kind == 0) {
+      CHECK(
+          !shell_builtin_decimal_index(operand, sizeof(operand), &at, &index) &&
+          at == 4 && index == 123);
+    } else if (kind < 3) {
+      CHECK(!shell_scalar_constant_substring(operand, sizeof(operand), 0,
+                                             &index, &negative, &bounded,
+                                             &limit, &negative_limit) &&
+            index == 123 && limit == 456 && negative && bounded &&
+            negative_limit);
+    } else if (kind == 3) {
+      CHECK(!shell_scalar_trim_pattern(operand, sizeof(operand)));
+    } else {
+      char pattern[SHELL_SCALAR_OPERAND_BYTES],
+          value[SHELL_SCALAR_OPERAND_BYTES];
+      CHECK(!shell_scalar_parse_replacement(operand, sizeof(operand),
+                                            &replacement, pattern, value) &&
+            replacement.pattern == operand &&
+            replacement.replacement_length == 99);
+    }
+    CHECK(shell_source_work_exhausted());
+    shell_source_limits_restore(saved);
+    if (kind == 1 || kind == 2) {
+      CHECK(shell_scalar_constant_substring(operand, sizeof(operand), 0, &index,
+                                            &negative, &bounded, &limit,
+                                            &negative_limit) &&
+            index == 1 && !negative && !bounded && !negative_limit);
+    } else if (kind == 3) {
+      CHECK(shell_scalar_trim_pattern(operand, sizeof(operand)));
+    } else if (kind == 4) {
+      char pattern[SHELL_SCALAR_OPERAND_BYTES],
+          value[SHELL_SCALAR_OPERAND_BYTES];
+      CHECK(shell_scalar_parse_replacement(operand, sizeof(operand),
+                                           &replacement, pattern, value) &&
+            replacement.pattern_length == 1 &&
+            replacement.replacement_length == sizeof(operand) - 2);
+    }
+    shell_source_operation_end();
+  }
+  static const char one[] = "1";
+  shell_source_operation_begin(one, 1);
+  shell_source_structural_fail();
+  size_t index = 123, limit = 456;
+  bool negative = true, bounded = true, negative_limit = true;
+  shell_scalar_replacement_t replacement = {.pattern = one,
+                                            .replacement_length = 99};
+  CHECK(!shell_scalar_constant_substring(one, 1, 0, &index, &negative, &bounded,
+                                         &limit, &negative_limit) &&
+        index == 123 && limit == 456 && negative && bounded && negative_limit);
+  CHECK(!shell_scalar_trim_pattern(one, 1));
+  CHECK(!shell_scalar_literal_selection_operand(one, 1));
+  char pattern[SHELL_SCALAR_OPERAND_BYTES], value[SHELL_SCALAR_OPERAND_BYTES];
+  CHECK(!shell_scalar_parse_replacement(one, 1, &replacement, pattern, value) &&
+        replacement.replacement_length == 99);
+  shell_source_operation_end();
+}
+
 static void case_graph_dispatch(void) {
   shell_dep_limits_t fixed = limits;
   CHECK(shell_dep_workspace_size(&fixed, &fixed.workspace_size));
@@ -12452,6 +12530,7 @@ static int run_source(int argc, char **argv) {
   case_graph_dispatch();
   case_work_limit();
   source_long_utf8_patterns();
+  source_scalar_operand_cutoffs();
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   CHECK(shellsplit_test_composed_emission_contract());
   CHECK(shellsplit_test_case_pattern_cutoff_contract());
