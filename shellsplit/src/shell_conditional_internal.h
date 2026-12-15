@@ -243,7 +243,10 @@ typedef struct {
  * and UTF-8 character modes. Zero/one-star work is linear; interior searches
  * may be quadratic and are charged to the source work allowance. Bounded
  * bracket patterns use the shared scalar matcher, comparing
- * full matches in both character modes. Standalone ASCII alphanumeric and
+ * full matches in both character modes, with complete strict UTF-8 outer
+ * literals compared exactly. ASCII-only patterns retain the bitset fast
+ * path; high literal bytes use the bounded row matcher with work charged
+ * per subject unit and pattern atom. Standalone ASCII alphanumeric and
  * supported named ASCII collating symbols project to literal set members
  * except when used as range endpoints. Locale-dependent sets
  * (ranges, character classes and single-symbol or named equivalence classes)

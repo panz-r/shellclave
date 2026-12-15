@@ -3714,6 +3714,20 @@ static void conditional_check_bracket_patterns(void) {
     shell_conditional_truth_t truth;
     bool reached;
   } cases[] = {
+      {"[[ éa == é[ab] ]] && cat <reached", SHELL_CONDITIONAL_TRUE, true},
+      {"[[ éa == é[ab] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
+      {"[[ öa == é[ab] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
+      {"[[ öa == é[ab] ]] || cat <reached", SHELL_CONDITIONAL_FALSE, true},
+      {"[[ éaé == ?[ab]é ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ éaé == ?[ab]é ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ éaé == ?[ab]é && -n $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ öa == é[ab] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_FALSE,
+       false},
+      {"[[ éa == é[ab] || -n $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE,
+       false},
+      {"[[ öa == é[[:alpha:]] ]] && cat <reached", SHELL_CONDITIONAL_FALSE,
+       false},
       {"[[ b == [[.a.]-[.z.]] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN,
        true},
       {"[[ b == [[.a.]-[.z.]] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN,
@@ -4029,6 +4043,15 @@ static void conditional_check_bracket_patterns(void) {
     for (unsigned e = 0; e < graph->edge_count; ++e)
       CHECK(graph->edges[e].type != SHELL_EDGE_FILE_TEST);
   }
+  conditional_parse(
+      "if [[ éa == é[ab] ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && !reads_file("right"));
+  conditional_parse(
+      "if [[ öa == é[ab] ]]; then cat <left; else cat <right; fi");
+  CHECK(!reads_file("left") && reads_file("right"));
+  conditional_parse(
+      "if [[ éaé == ?[ab]é ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && reads_file("right"));
   conditional_parse(
       "if [[ b == [[.a.]-[.z.]] ]]; then cat <left; else cat <right; fi");
   CHECK(reads_file("left") && reads_file("right"));
@@ -4630,7 +4653,11 @@ static void conditional_check_bracket_patterns(void) {
 
   /* Literal shell syntax and a slash pattern must not create dependencies
    * on substitutions, variables or pathnames. */
-  const char *const literal_only[] = {"[[ '$' == [[.dollar-sign.]] ]]",
+  const char *const literal_only[] = {"[[ éa == é[ab] ]]",
+                                      "[[ a日本 == [ab]日本 ]]",
+                                      "[[ 'é$' == é['$|'] ]]",
+                                      "[[ '/é/a' == /é/[ab] ]]",
+                                      "[[ '$' == [[.dollar-sign.]] ]]",
                                       "[[ '|' == [[.vertical-line.]] ]]",
                                       "[[ '(' == [[.left-parenthesis.]] ]]",
                                       "[[ '/' == [[.slash.]] ]]",
@@ -4657,7 +4684,10 @@ static void conditional_check_bracket_patterns(void) {
 
   /* The graph validator uses the same proof model, including unknown static
    * results that do not imply an expansion obligation. */
-  const char *const uncertain[] = {"[[ é == [à-ö] ]]",
+  const char *const uncertain[] = {"[[ éaé == ?[ab]é ]]",
+                                   "[[ éé == é[!ab] ]]",
+                                   "[[ éa == é[[:alpha:]] ]]",
+                                   "[[ é == [à-ö] ]]",
                                    "[[ x != [!α-ω] ]]",
                                    "[[ é == [é] ]]",
                                    "[[ x != [!日本] ]]",

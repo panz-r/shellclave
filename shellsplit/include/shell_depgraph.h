@@ -538,12 +538,12 @@ typedef struct {
    * executor collation, with false proved only for equal valid text before
    * negation. PATTERN_MATCH and PATTERN_NOT_MATCH use static RHS patterns
    * with active stars and question marks, or bracket sets in a static RHS of
-   * at most 65 decoded bytes. Explicit members may be non-NUL ASCII or
-   * complete strict UTF-8 scalar encodings with uniform protection within
-   * each encoding. On the bracket-pattern path, non-ASCII bytes are admitted
-   * as set members and literal range endpoints, not outer literals or nested
-   * symbols. Locale-dependent Unicode escape decoding and malformed UTF-8 in
-   * the pattern remain unsupported. A set may contain ranges with non-NUL
+   * at most 65 decoded bytes. Explicit members and outer literals may be
+   * non-NUL ASCII or complete strict UTF-8 scalar encodings with uniform
+   * protection within each encoding. Non-ASCII literal range endpoints
+   * are admitted, but non-ASCII nested symbols are not. Locale-dependent
+   * Unicode escape decoding and malformed UTF-8 in the pattern remain
+   * unsupported. A set may contain ranges with non-NUL
    * ASCII or strict UTF-8 literal endpoints in either order and an unprotected
    * range hyphen. Control and structural ASCII endpoints (including
    * '[', ']', '-' and '\') and shell word delimiters must be protected. Ranges

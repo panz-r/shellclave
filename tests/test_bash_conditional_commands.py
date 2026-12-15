@@ -1136,7 +1136,7 @@ class ConditionalCommands(unittest.TestCase):
                         '[[' + 'a' * 63 + ']',
                         '"$value"[]]', '[]][', '[]' + 'a' * 63 + ']',
                         '[[:unknown:]]', '[[.ab.]]', '[[=ab=]]', '[*[:unknown:]]', '[a-é-z]',
-                        'é[ab]', '[ab][', '"$prefix"[ab]', '@(a|b)[ab]',
+                        '[ab][', '"$prefix"[ab]', '@(a|b)[ab]',
                         '"$prefix"[*?]', '[' + '?' * 63 + '*]',
                         '[' + 'a' * 64 + ']', '[!' + 'a' * 63 + ']'):
             source = f'[[ a == {pattern} ]]'
@@ -1193,7 +1193,7 @@ class ConditionalCommands(unittest.TestCase):
                     if bound:
                         self.assertEqual(result.returncode == 0, bound == 2)
         for pattern in ('[é-ö-z]', '[z-é-ö]', "[a-'é'-z]", '[[.é.]]', '[[=é=]]',
-                        'é[xy]', '[é]é', '["$value"é]', r"[$'\u00e9']",
+                        '["$value"é]', r"[$'\u00e9']",
                         r"[$'\xc3']", r"[$'\xc0\xaf']", r"[$'\xed\xa0\x80']",
                         r"[$'\xf4\x90\x80\x80']", r'[\é]',
                         '[' + 'é' * 32 + ']'):
@@ -1204,6 +1204,67 @@ class ConditionalCommands(unittest.TestCase):
         self.assertEqual(self.probe_result('[[ x == [é] ', '--status'), 1)
         self.assertEqual(self.probe_result('[[ x == [é] && x y ]]', '--status'), 2)
         self.assertEqual(self.probe_result("[[ x == [" + 'é' * 31 + "a] ]]", '--status'), 0)
+
+    def test_utf8_bracket_outer_literals(self):
+        # Outer UTF-8 literals compare exactly in both modes. Keep ASCII
+        # set membership precise; width-sensitive atoms may still disagree.
+        available = subprocess.run(['locale', '-a'], capture_output=True,
+                                   text=True, check=True, timeout=10).stdout.splitlines()
+        utf8 = next((name for name in available
+                     if 'utf8' in name.lower().replace('-', '')), None)
+        self.assertIsNotNone(utf8, 'install a UTF-8 locale for Bash conformance')
+        cases = (
+            ('éa', 'é[ab]', True, True), ('öa', 'é[ab]', False, False),
+            ('éb', "'é'[ab]", True, True),
+            ('éb', r"$'\xc3\xa9'[ab]", True, True),
+            ('éb', r"$'\xc3'$'\xa9'[ab]", True, True),
+            ('a日本', '[ab]日本', True, True), ('a日本', '[ab]日木', False, False),
+            ('😀a😃', '😀[ab]😃', True, True), ('😀a😃', '😃[ab]😀', False, False),
+            ('éa', 'é[ab]', True, True), ('éa', 'é[ab]', False, False),
+            ("'é$'", "é['$|']", True, True), ("'é$|'", "é['$|']", False, False),
+            ('éa日本', '*é[ab]*日本', True, True), ('éa日本', '*ö[ab]*日本', False, False),
+            ('éaé', '?[ab]é', False, True), ('éaé', '??[ab]é', True, False),
+            ('éé', 'é[!ab]', False, True), ('éé', 'é[!ab]?', True, False),
+            ('éa', 'é[[:alpha:]]', True, True), ('öa', 'é[[:alpha:]]', False, False),
+            ('aö', '[é]é', False, False),
+        )
+        # Cover the boundary between the row and ASCII bitset algorithms.
+        cases += tuple(('a' * (n - 2) + last, '*[ab]é', last == 'é', last == 'é')
+                       for n in (255, 256, 400) for last in ('é', 'ö'))
+        cases += tuple((first + 'a' * 400, 'é[ab]*', first == 'é', first == 'é')
+                       for first in ('é', 'ö'))
+        cases += (('a' * 300 + '😀a😃' + 'b' * 300, '*😀[ab]😃*', True, True),
+                  ('a' * 300 + '😀a😀' + 'b' * 300, '*😀[ab]😃*', False, False),
+                  ('a' * 300 + 'éaé', '*?[ab]é', True, True),
+                  ('a' * 300 + 'xéaé', '*x?[ab]é', False, True),
+                  ('a' * 300 + 'xéaé', '*x??[ab]é', True, False),
+                  ('é' * 31 + 'a', "'é'" * 31 + '[a]', True, True))
+        for left, right, byte, character in cases:
+            # Locale-dependent set membership is still only an upper bound.
+            expected = 0 if byte != character else 2 if byte else 1
+            if right == 'é[[:alpha:]]' and expected == 2:
+                expected = 0
+            for operator, negate in (('==', ''), ('!=', ''), ('==', '! ')):
+                source = f'[[ {negate}{left} {operator} {right} ]]'
+                reverse = (operator == '!=') != bool(negate)
+                truth = (3 - expected if reverse else expected) if expected else 0
+                with self.subTest(source=source):
+                    self.assertEqual(self.probe_result(source, '--status'), 0)
+                    self.assertEqual(self.probe_result(source), truth)
+                    for locale, actual in (('C', byte), (utf8, character)):
+                        result = self.bash_result(source, locale=locale)
+                        self.assertEqual(result.returncode, 0 if actual != reverse else 1)
+                        self.assertFalse(result.stderr)
+        for pattern in (r"$'\xc3'[ab]", r"[ab]$'\xff'", r"$'\xc0\xaf'[ab]",
+                        r"[ab]$'\xed\xa0\x80'", r"$'\xf4\x90\x80\x80'[ab]",
+                        r'[ab]\é', r"$'\u00e9'[ab]", 'é[ab]$value', 'é[ab][',
+                        'é' * 31 + '[a]x'):
+            source = f'[[ x == {pattern} ]]'
+            with self.subTest(source=source):
+                self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(source, '--status'), 4)
+        self.assertEqual(self.probe_result('[[ x == é[ab] ', '--status'), 1)
+        self.assertEqual(self.probe_result('[[ x == é[ab] && x y ]]', '--status'), 2)
 
     def test_utf8_range_endpoints(self):
         # In a byte locale the hyphen may bind individual endpoint bytes;

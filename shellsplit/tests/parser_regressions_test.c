@@ -12652,7 +12652,12 @@ static bool round7_conditional_bracket_pattern(void) {
                                    "[[ x != [a-é] ]]",
                                    "[[ x == [😀-😃] ]]",
                                    "[[ x == [é-[.z.]] ]]",
-                                   "echo $([[ x == [α-ω] ]])"};
+                                   "echo $([[ x == [α-ω] ]])",
+                                   "[[ x == é[ab] ]]",
+                                   "[[ x == [ab]日本 ]]",
+                                   "[[ x != 😀[ab]😃 ]]",
+                                   "[[ x == $'\\xc3\\xa9'[ab] ]]",
+                                   "echo $([[ x == é[ab] ]])"};
   for (size_t i = 0; i < sizeof(utf8_sets) / sizeof(*utf8_sets); ++i) {
     source = utf8_sets[i];
     CHECK(check_case_lexical_features(

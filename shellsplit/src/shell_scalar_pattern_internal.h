@@ -127,9 +127,10 @@ static inline SHELL_NONNULL(1) bool shell_scalar_pattern_atom_matches(
 /* For long subjects, update the bounded NFA a machine word at a time.
  * Collapse adjacent stars, so a single epsilon shift closes every star.
  * A transition table contains one bit per matching atom and ASCII byte,
- * plus a shared class for every non-ASCII unit. The admitted literals and
- * explicit set members are ASCII. Negated sets and question marks contribute
- * a default bit; explicit members of negated sets toggle that bit off. */
+ * plus a shared class for every non-ASCII unit. This fast path requires
+ * ASCII literals and explicit set members. Negated sets and question marks
+ * contribute a default bit; explicit members of negated sets toggle that bit
+ * off. */
 typedef struct {
   uint64_t low, high;
 } shell_scalar_pattern_bits_t;
