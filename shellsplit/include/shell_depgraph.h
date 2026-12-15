@@ -539,16 +539,19 @@ typedef struct {
    * negation. PATTERN_MATCH and PATTERN_NOT_MATCH use static RHS patterns
    * with active stars and question marks, or explicit non-NUL ASCII bracket
    * sets in an ASCII RHS of at most 65 decoded bytes. A set may contain
-   * ranges with ASCII-byte-ascending non-NUL endpoints, an unprotected
+   * ranges with ASCII-byte-ascending non-NUL endpoints and an unprotected
    * range hyphen. Control and structural endpoints (including '[', ']', '-'
    * and '\') and shell word delimiters must be protected. Ranges may occur
    * alongside literal members, unprotected named character classes and
-   * unprotected single ASCII alphanumeric equivalence classes, in optionally
-   * negated sets. Supported class names are alnum, alpha, ascii, blank, cntrl,
-   * digit, graph, lower, print, punct, space, upper, word and xdigit.
+   * unprotected single ASCII alphanumeric equivalence classes and collating
+   * symbols, in optionally negated sets. A supported collating symbol is a
+   * literal character member, not a range endpoint. Supported class names
+   * are alnum, alpha, ascii, blank, cntrl, digit, graph, lower, print, punct,
+   * space, upper, word and xdigit.
    * Chained ranges sharing an endpoint, byte-descending ranges, ranges with
    * unprotected structural or control endpoints, unknown class names,
-   * collating symbols and other equivalence class spellings are unsupported.
+   * collating symbols as range endpoints and other collating/equivalence
+   * symbol spellings are unsupported.
    * Patterns with locale-dependent sets can prove non-match only if
    * replacing each such set with one unconstrained character cannot match
    * in either executor character mode; locale membership, collation and
@@ -565,8 +568,9 @@ typedef struct {
    * negation; later unprotected closing brackets terminate the set. Opening
    * brackets, ':', '.' and '=' inside sets are literal members, except that
    * an unprotected inner '[' followed by an unprotected ':', '.' or '='
-   * introduces a nested construct; only complete supported character and
-   * equivalence classes with unprotected decoded spelling are admitted.
+   * introduces a nested construct; only complete supported character classes,
+   * equivalence classes and collating symbols with unprotected decoded
+   * spelling are admitted.
    * Question marks outside sets and sets themselves consume one executor
    * character; truth is unknown when byte and UTF-8 matching disagree or a
    * decoded span is malformed UTF-8 on those character-sensitive paths.
