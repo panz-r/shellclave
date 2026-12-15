@@ -1040,7 +1040,7 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_store_binding(
      * a possibility. Do not copy the numeric place's unrelated prior routes
      * into the save when propagating a weak update. */
     if (changes->save_marks && !fresh && access <= DEP_FD_ACCESS_BINDING &&
-        fd.value <= SHELL_DEP_FD_MAX) {
+        fd.value < SHELL_DEP_FD_NAMED) {
       /* A conservative mark does not imply the save occupies a place
        * proved free before this physical operation. Use the entry root,
        * before a binding write makes that place occupied. */
@@ -1058,6 +1058,8 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_store_binding(
       }
       dep_route_set_t marks = mark ? changes->arena->snapshots[mark - 1]
                                    : (dep_route_set_t){.ready = true};
+      if (marks.truncated)
+        return false;
       for (uint32_t m = 0; m < marks.count; m++) {
         if (marks.routes[m].kind != DEP_ROUTE_ALIAS ||
             marks.routes[m].value == fd.value)
