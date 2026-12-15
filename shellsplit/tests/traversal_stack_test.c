@@ -719,6 +719,35 @@ static void test_continued_substitution_work_stops(void) {
   shellsplit_test_alloc_reset();
 }
 
+/* A wide ordinary command list creates one stage per command. The collector
+ * can grow its owned stage vector geometrically rather than once per stage. */
+static void test_anomaly_stage_vector_growth(void) {
+  enum { STAGES = 64 };
+  char source[STAGES * 3];
+  size_t length = 0;
+  for (size_t i = 0; i < STAGES; ++i) {
+    memcpy(source + length, ":; ", 3);
+    length += 3;
+  }
+  shell_anomaly_stages_t stages = {0};
+  shellsplit_test_alloc_reset();
+  shell_process_status_t status =
+      shell_anomaly_stages_parse(source, length, NULL, &stages);
+  size_t allocations = shellsplit_test_alloc_count();
+  atomic("wide anomaly vector grows geometrically",
+         status == SHELL_PROCESS_OK && stages.count == STAGES &&
+             allocations < STAGES + STAGES / 2);
+  shell_anomaly_stages_free(&stages);
+  for (size_t fail = 1; fail <= allocations; ++fail) {
+    shellsplit_test_alloc_fail_at(fail);
+    status = shell_anomaly_stages_parse(source, length, NULL, &stages);
+    atomic("wide anomaly vector allocation failure is atomic",
+           status == SHELL_PROCESS_ENOMEM && !stages.commands && !stages.count);
+    shell_anomaly_stages_free(&stages);
+  }
+  shellsplit_test_alloc_reset();
+}
+
 static void test_group_io_allocation_budget(void) {
   enum { REDIRECTS = 64 };
   char source[sizeof("{ :; }") + REDIRECTS * 3] = "{ :; }";
@@ -1330,6 +1359,7 @@ int main(void) {
   test_graph_work_stop_precedence();
   test_descriptor_inventory_work_stop();
   test_continued_substitution_work_stops();
+  test_anomaly_stage_vector_growth();
   test_group_io_allocation_budget();
   if (failures) {
     fprintf(stderr, "%u traversal stack checks failed\n", failures);

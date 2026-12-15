@@ -747,6 +747,7 @@ typedef struct {
   shell_anomaly_stages_t *stages;
   const shell_process_limits_t *limits;
   size_t group_io_remaining;
+  size_t stage_capacity;
   anomaly_stage_work_t *work;
   shell_process_status_t status;
 } shell_anomaly_stage_collect_t;
@@ -808,14 +809,20 @@ static SHELL_NONNULL(1, 2) bool anomaly_append_stage(
     collect->status = SHELL_PROCESS_EOUTPUT_LIMIT;
     return false;
   }
-  shell_command_t *grown = realloc(
-      collect->stages->commands, (collect->stages->count + 1) * sizeof(*grown));
-  if (!grown) {
-    collect->status = SHELL_PROCESS_ENOMEM;
-    return false;
+  if (collect->stages->count == collect->stage_capacity) {
+    size_t capacity = collect->stage_capacity ? collect->stage_capacity * 2 : 4;
+    if (capacity > SHELL_MAX_SUBCOMMANDS)
+      capacity = SHELL_MAX_SUBCOMMANDS;
+    shell_command_t *grown =
+        realloc(collect->stages->commands, capacity * sizeof(*grown));
+    if (!grown) {
+      collect->status = SHELL_PROCESS_ENOMEM;
+      return false;
+    }
+    collect->stages->commands = grown;
+    collect->stage_capacity = capacity;
   }
-  collect->stages->commands = grown;
-  grown[collect->stages->count++] = *command;
+  collect->stages->commands[collect->stages->count++] = *command;
   *command = (shell_command_t){0};
   return true;
 }
