@@ -130,13 +130,13 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
   return true;
 }
 
-/* Printable ASCII endpoints, excluding bytes with structural roles in
- * bracket expressions. A shell delimiter must be protected even when the
- * range consumes it as its right endpoint. Byte order selects syntax, not
- * truth: executor collation can change membership. */
+/* Printable ASCII endpoints. Structural bytes and shell delimiters must
+ * be protected, even when the range consumes them as its right endpoint.
+ * Byte order selects syntax, not truth: executor collation can change
+ * membership. */
 static bool conditional_range_endpoint(unsigned char byte, bool quoted) {
-  return byte >= ' ' && byte <= '~' && !strchr("[]-\\", byte) &&
-         (quoted || !strchr(" |&;<>()", byte));
+  return byte >= ' ' && byte <= '~' &&
+         (quoted || !strchr("[]-\\ |&;<>()", byte));
 }
 
 /* start is an active inner "[:" opener. Accept only complete, unprotected
@@ -170,9 +170,9 @@ static SHELL_NONNULL(1) size_t
  * wildcards. A hyphen is literal when protected or at either edge of the member
  * list (after any negation marker). An active interior hyphen can introduce a
  * locale-dependent range. Admit nonoverlapping three-byte ranges with
- * ASCII-byte-ascending printable endpoints, excluding '[', ']', '-', and
- * '\', interspersed with ordinary members. The hyphen itself must be
- * unprotected; endpoints obey the shell word grammar.
+ * ASCII-byte-ascending printable endpoints, interspersed with ordinary
+ * members. The range hyphen itself must be unprotected; structural endpoints
+ * ('[', ']', '-', and '\') must be protected, as must shell word delimiters.
  * A range consumes both endpoints; a chained interior hyphen without a new
  * left endpoint is unsupported. Project the entire
  * range- or class-bearing set (including any negation) to one unconstrained
@@ -221,10 +221,11 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
         bool locale_dependent = false;
         while (i < p->length) {
           unsigned char member = p->bytes[i];
-          if (member == ']' && (p->quoted[i] || i == first)) {
-            ++i;
-            continue;
-          }
+          /* A protected closing bracket is an ordinary member and may
+           * also be a range endpoint. An active initial closing bracket
+           * is a literal member only; subsequent active ones close the set. */
+          if (member == ']' && !p->quoted[i] && i != first)
+            break;
           if (member == '[' && !p->quoted[i] && i + 1 < p->length &&
               !p->quoted[i + 1]) {
             unsigned char marker = p->bytes[i + 1];
@@ -239,8 +240,6 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
               continue;
             }
           }
-          if (member == ']')
-            break;
           if ((member < 0x20 || member == 0x7f) && !p->quoted[i])
             return false;
           if (member == '-' && !p->quoted[i] && i != first &&
@@ -251,8 +250,8 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
             return false;
           /* Consume one complete range, not a series of overlapping
            * endpoints. A terminal active hyphen belongs to the literal
-           * member path. The endpoint predicate excludes structural bytes
-           * and controls, and requires protection for shell delimiters.
+           * member path. The endpoint predicate excludes controls and
+           * requires protection for structural bytes and shell delimiters.
            * Quoting an endpoint does not protect the range operator. */
           if (p->length - i >= 3 && p->bytes[i + 1] == '-' &&
               !p->quoted[i + 1] &&
