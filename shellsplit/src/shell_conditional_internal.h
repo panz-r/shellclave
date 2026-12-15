@@ -249,8 +249,9 @@ typedef struct {
  * project to literal atoms; following active stars/questions remain wildcards.
  * ASCII-only patterns retain the bitset fast
  * path; high literal bytes use the bounded row matcher with work charged
- * per subject unit and pattern atom. Standalone ASCII alphanumeric and
- * supported named ASCII collating symbols project to literal set members
+ * per subject unit and pattern atom. Standalone collating symbols with
+ * unprotected single ASCII alphanumeric or shell-word-safe punctuation
+ * content, or supported portable names, project to literal set members
  * except when used as range endpoints. Locale-dependent sets
  * (ranges, character classes and single-symbol or named equivalence classes)
  * and sets containing literal UTF-8 members use unconstrained character
