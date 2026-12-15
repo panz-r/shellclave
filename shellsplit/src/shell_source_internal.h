@@ -1930,13 +1930,21 @@ static inline SHELL_NONNULL(1, 5) bool shell_source_recover_arithmetic_frame(
  * when its stricter expansion probe fails. The expansion-event validator
  * checks that probe separately before admitting a complete child. Keep the
  * ordinary ambiguity decision and resource refusals unchanged. */
-static inline SHELL_NONNULL(1, 4) bool shell_source_skip_framed_dollar_parens(
-    const char *input, size_t length, size_t position, size_t *after) {
+static inline SHELL_NONNULL(1, 4) bool shell_source_frame_lexical_dollar_parens(
+    const char *input, size_t length, size_t position, size_t *after,
+    bool *arithmetic) {
   size_t epoch = shell_source_scan_limit_epoch;
-  if (shell_source_frame_dollar_parens(input, length, position, after, NULL))
+  if (shell_source_frame_dollar_parens(input, length, position, after,
+                                       arithmetic))
     return true;
   return shell_source_recover_arithmetic_frame(input, length, position, epoch,
                                                after);
+}
+
+static inline SHELL_NONNULL(1, 4) bool shell_source_skip_framed_dollar_parens(
+    const char *input, size_t length, size_t position, size_t *after) {
+  return shell_source_frame_lexical_dollar_parens(input, length, position,
+                                                  after, NULL);
 }
 
 typedef enum {
@@ -5160,12 +5168,20 @@ static inline bool shell_source_skip_parameter_expansion(const char *input,
  * (NULL only for length zero), position <= length, and both outputs are
  * required distinct writable storage. An empty span leaves outputs unchanged;
  * after is defined only for a complete recognized expansion. */
-static inline SHELL_NONNULL(4, 5) bool shell_source_skip_double_quote_expansion(
-    const char *input, size_t length, size_t position, bool *recognized,
-    size_t *after) {
+/* The optional arithmetic result describes the strict arithmetic match,
+ * not a recovered lexical frame or the subshell alternative. */
+static inline SHELL_NONNULL(
+    4, 5) bool shell_source_frame_double_quote_expansion(const char *input,
+                                                         size_t length,
+                                                         size_t position,
+                                                         bool *recognized,
+                                                         size_t *after,
+                                                         bool *arithmetic) {
   if (position >= length)
     return false;
   *recognized = false;
+  if (arithmetic)
+    *arithmetic = false;
   char c = input[position];
   if (c == '`') {
     *recognized = true;
@@ -5179,8 +5195,8 @@ static inline SHELL_NONNULL(4, 5) bool shell_source_skip_double_quote_expansion(
   }
   if (shell_source_dollar_arithmetic_open(input, length, position, NULL)) {
     *recognized = true;
-    return shell_source_skip_framed_dollar_parens(input, length, position,
-                                                  after);
+    return shell_source_frame_lexical_dollar_parens(input, length, position,
+                                                    after, arithmetic);
   }
   if (shell_source_logical_next_is(input, length, position, '{', NULL)) {
     *recognized = true;
@@ -5193,6 +5209,13 @@ static inline SHELL_NONNULL(4, 5) bool shell_source_skip_double_quote_expansion(
     return shell_source_find_balanced_parentheses(input, length, open, after);
   }
   return true;
+}
+
+static inline SHELL_NONNULL(4, 5) bool shell_source_skip_double_quote_expansion(
+    const char *input, size_t length, size_t position, bool *recognized,
+    size_t *after) {
+  return shell_source_frame_double_quote_expansion(input, length, position,
+                                                   recognized, after, NULL);
 }
 
 /* Same immutable/empty-span contract as the quote skippers. position <= length;
@@ -5349,20 +5372,14 @@ static inline SHELL_NONNULL(3, 4) bool shell_source_next_word_fragment(
         scan->position = after;
         continue;
       }
-      bool recognized = false;
+      bool recognized = false, arithmetic = false;
       if ((c == '$' || c == '`') &&
-          !shell_source_skip_double_quote_expansion(input, length, position,
-                                                    &recognized, &after))
+          !shell_source_frame_double_quote_expansion(
+              input, length, position, &recognized, &after, &arithmetic))
         return false;
       if (recognized) {
-        size_t arithmetic_after;
-        kind = c == '$' &&
-                       shell_source_dollar_arithmetic_open(input, length,
-                                                           position, NULL) &&
-                       shell_source_skip_arithmetic_expansion(
-                           input, length, position, &arithmetic_after)
-                   ? SHELL_WORD_FRAGMENT_ARITHMETIC
-                   : SHELL_WORD_FRAGMENT_COMMAND;
+        kind = arithmetic ? SHELL_WORD_FRAGMENT_ARITHMETIC
+                          : SHELL_WORD_FRAGMENT_COMMAND;
       } else {
         size_t open;
         if (!scan->quote && (c == '<' || c == '>') &&
@@ -5480,6 +5497,8 @@ static SHELL_NONNULL(1) inline bool shell_source_glob_state_step(
 static SHELL_NONNULL(1) inline bool shell_source_glob_scan_step(
     shell_source_glob_scan_t *scan, unsigned char byte, bool literal) {
   SHELL_SOURCE_WORD_SCAN(1);
+  if (shell_source_work_exhausted())
+    return false;
   if (scan->anchored_states)
     scan->anchored_complete |= shell_source_glob_state_step(
         &scan->anchored_states, byte, literal, false);
@@ -5494,7 +5513,7 @@ typedef struct {
 static SHELL_NONNULL(2) inline bool shell_source_glob_ansi_byte(
     unsigned char byte, void *context) {
   shell_source_glob_scan_step((shell_source_glob_scan_t *)context, byte, true);
-  return true;
+  return !shell_source_work_exhausted();
 }
 
 /* Shared bracket-member decoding for complete word classifiers and the
@@ -7857,6 +7876,8 @@ static SHELL_NONNULL(1) inline void shell_source_brace_scan_literal(
 static SHELL_NONNULL(1) inline bool shell_source_brace_scan_step(
     shell_source_brace_scan_t *scan, unsigned char byte, bool boundary) {
   SHELL_SOURCE_WORD_SCAN(1);
+  if (shell_source_work_exhausted())
+    return false;
   if (scan->depth == 1) {
     scan->root_sequence_marker |= scan->root_dots >= 2 && byte != '}';
     if (byte == '}' && !scan->root_comma && !scan->root_sequence_marker &&
@@ -9336,26 +9357,34 @@ static inline SHELL_NONNULL(1) size_t
  * prefix. Input is readable through length, with position < length. Removed
  * physical continuations can join punctuation; unrelated operators never join
  * it. Duplication targets and heredoc delimiters have their own lexical
- * scanners.
+ * scanners. Refusal returns END, the initial offset, and no duplication fact.
  */
 static SHELL_NONNULL(1, 4, 5) inline shell_token_type_t
     shell_source_redirect_operator(const char *input, size_t length,
                                    size_t position, size_t *after,
                                    bool *duplicate) {
+  *after = position;
+  *duplicate = false;
   char first = input[position];
   size_t second = shell_source_logical_following(input, length, position);
+  if (shell_source_resource_error() != SHELL_OK)
+    return SHELL_TOKEN_END;
   char next = second < length ? input[second] : '\0';
-  *after = position + 1;
-  *duplicate = false;
-  if (first == '&') {
-    *after = second + 1; /* Caller established &>. */
+  if (first == '&' || (first == '<' && next == '<')) {
+    /* Establish the full longest match before publishing any boundary. */
     size_t third = shell_source_logical_following(input, length, second);
-    if (third < length && input[third] == '>') {
-      *after = third + 1;
-      return SHELL_TOKEN_REDIRECT_BOTH_APPEND;
-    }
-    return SHELL_TOKEN_REDIRECT_BOTH;
+    if (shell_source_resource_error() != SHELL_OK)
+      return SHELL_TOKEN_END;
+    bool repeated = third < length && input[third] == '>';
+    if (first == '<')
+      repeated = third < length && input[third] == '<';
+    *after = repeated ? third + 1 : second + 1;
+    if (first == '&')
+      return repeated ? SHELL_TOKEN_REDIRECT_BOTH_APPEND
+                      : SHELL_TOKEN_REDIRECT_BOTH;
+    return repeated ? SHELL_TOKEN_HERESTRING : SHELL_TOKEN_HEREDOC;
   }
+  *after = position + 1;
   if (next == '&') {
     *after = second + 1;
     *duplicate = true;
@@ -9372,15 +9401,6 @@ static SHELL_NONNULL(1, 4, 5) inline shell_token_type_t
   if (next == '>') {
     *after = second + 1;
     return SHELL_TOKEN_REDIRECT_READ_WRITE;
-  }
-  if (next == '<') {
-    *after = second + 1;
-    size_t third = shell_source_logical_following(input, length, second);
-    if (third < length && input[third] == '<') {
-      *after = third + 1;
-      return SHELL_TOKEN_HERESTRING;
-    }
-    return SHELL_TOKEN_HEREDOC;
   }
   return SHELL_TOKEN_REDIRECT_IN;
 }

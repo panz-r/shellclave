@@ -6033,8 +6033,26 @@ static bool tokenizer_token_in_fast_range(const shell_parse_result_t &fast,
     ++range;
   if (range == fast.count || token.position < fast.cmds[range].start)
     return false;
-  return token.length <=
-         size_t(fast.cmds[range].start) + fast.cmds[range].len - token.position;
+  const size_t available =
+      size_t(fast.cmds[range].start) + fast.cmds[range].len - token.position;
+  if (token.length <= available)
+    return true;
+  /* Fast ranges trim escaped physical line endings at their end, but the
+   * lexical token retains those bytes. Permit exactly that discarded suffix
+   * (not arbitrary overlap) and still compare the entire retained token. */
+  if (!token.is_escaped || !token.start)
+    return false;
+  size_t end = token.length;
+  while (end >= 2 && token.start[end - 2] == '\\' &&
+         token.start[end - 1] == '\n') {
+    size_t slash = end - 2;
+    while (slash && token.start[slash - 1] == '\\')
+      --slash;
+    if (((end - 1 - slash) & 1u) == 0)
+      break;
+    end -= 2;
+  }
+  return end == available;
 }
 
 static int tokenizer_invariant_failure(const char *check, size_t position = 0) {
@@ -6861,6 +6879,8 @@ static bool tokenizer_case_coverage_oracle() {
                            sizeof(incomplete_outer_if) - 1) != 0)
     return false;
   const char *const retained_tails[] = {
+      "a\\\n && a | case x in esac &",
+      "a\\\n\\\n; case x in x) b;; esac",
       "case x in esac; (a) <<<\"$x\"",
       "case x in x) a ;; esac; { b; } >f",
       "case x in esac; (a) <<EOF\nbody\nEOF\n",

@@ -6554,6 +6554,125 @@ static void source_redirect_refusal_cutoffs(void) {
   }
 }
 
+/* The raw operator recognizer is also used after a previous prefix probe.
+ * Its own longest-match lookahead may now refuse. It must not publish the
+ * end sentinel plus one, nor claim a shorter operator on partial evidence. */
+static void source_operator_and_pattern_transition_cutoffs(void) {
+  static const struct {
+    const char *source;
+    shell_token_type_t type;
+    size_t after;
+    bool duplicate;
+  } redirects[] = {{"&\\\n>f", SHELL_TOKEN_REDIRECT_BOTH, 4, false},
+                   {"&>\\\n>f", SHELL_TOKEN_REDIRECT_BOTH_APPEND, 5, false},
+                   {"<\\\n<x", SHELL_TOKEN_HEREDOC, 4, false},
+                   {"<<\\\n<x", SHELL_TOKEN_HERESTRING, 5, false},
+                   {">\\\n&x", SHELL_TOKEN_REDIRECT_ERR, 4, true},
+                   {"<\\\n&x", SHELL_TOKEN_REDIRECT_IN, 4, true},
+                   {">\\\n|x", SHELL_TOKEN_REDIRECT_CLOBBER, 4, false},
+                   {"<\\\n>x", SHELL_TOKEN_REDIRECT_READ_WRITE, 4, false}};
+  for (size_t i = 0; i < sizeof redirects / sizeof *redirects; ++i) {
+    const char *source = redirects[i].source;
+    size_t length = strlen(source);
+    bool refused = false, completed = false;
+    for (size_t budget = 0; budget < 16; ++budget) {
+      shell_source_work_begin(length);
+      shell_source_work_limit(budget);
+      size_t after = SIZE_MAX;
+      bool duplicate = true;
+      shell_token_type_t type =
+          shell_source_redirect_operator(source, length, 0, &after, &duplicate);
+      if (shell_source_work_exhausted()) {
+        CHECK(type == SHELL_TOKEN_END && after == 0 && !duplicate);
+        refused = true;
+      } else {
+        CHECK(type == redirects[i].type && after == redirects[i].after &&
+              duplicate == redirects[i].duplicate);
+        completed = true;
+      }
+      shell_source_work_end();
+    }
+    CHECK(refused && completed);
+  }
+  /* Interrupted streaming transitions leave the current state intact. A
+   * restored allowance can retry the same byte and complete the pattern. */
+  const char bracket[] = "[a]", brace[] = "{a,b}";
+  for (unsigned mode = 0; mode < 3; ++mode) {
+    const char *source = mode == 2 ? brace : bracket;
+    size_t length = strlen(source);
+    for (size_t stop = 0; stop < length; ++stop) {
+      shell_source_work_begin(length);
+      shell_source_glob_scan_t glob = {0};
+      shell_source_brace_scan_t braces = {0};
+      for (size_t j = 0; j < stop; ++j) {
+        if (mode == 2)
+          CHECK(!shell_source_brace_scan_step(&braces, source[j], true));
+        else if (mode == 1)
+          CHECK(shell_source_glob_ansi_byte(source[j], &glob));
+        else
+          CHECK(!shell_source_glob_scan_step(&glob, source[j], false));
+      }
+      unsigned char saved_glob[sizeof glob], saved_braces[sizeof braces];
+      memcpy(saved_glob, &glob, sizeof glob);
+      memcpy(saved_braces, &braces, sizeof braces);
+      shell_source_limits_t saved = shell_source_limits_save();
+      shell_source_work_limit(0);
+      if (mode == 2)
+        CHECK(!shell_source_brace_scan_step(&braces, source[stop], true));
+      else if (mode == 1)
+        CHECK(!shell_source_glob_ansi_byte(source[stop], &glob));
+      else
+        CHECK(!shell_source_glob_scan_step(&glob, source[stop], false));
+      CHECK(shell_source_work_exhausted());
+      CHECK(memcmp(&glob, saved_glob, sizeof glob) == 0);
+      CHECK(memcmp(&braces, saved_braces, sizeof braces) == 0);
+      shell_source_limits_restore(saved);
+      for (size_t j = stop; j < length; ++j) {
+        if (mode == 2)
+          CHECK(shell_source_brace_scan_step(&braces, source[j], true) ==
+                (j + 1 == length));
+        else if (mode == 1)
+          CHECK(shell_source_glob_ansi_byte(source[j], &glob));
+        else
+          CHECK(shell_source_glob_scan_step(&glob, source[j], false) ==
+                (j + 1 == length));
+      }
+      CHECK(!shell_source_work_exhausted());
+      shell_source_work_end();
+    }
+  }
+}
+
+/* The word-fragment iterator must distinguish arithmetic, an ambiguous
+ * subshell alternative, and ordinary command substitutions without walking
+ * an arithmetic body a second time. */
+static void source_fragment_kind_boundaries(void) {
+  static const struct {
+    const char *source;
+    shell_word_fragment_kind_t kind;
+    size_t start, after;
+  } cases[] = {{"$((1 + 2))", SHELL_WORD_FRAGMENT_ARITHMETIC, 0, 10},
+               {"$((echo x); echo y)", SHELL_WORD_FRAGMENT_COMMAND, 0, 19},
+               {"$(echo x)", SHELL_WORD_FRAGMENT_COMMAND, 0, 9},
+               {"$\\\n((1))", SHELL_WORD_FRAGMENT_ARITHMETIC, 0, 8},
+               {"\"$((1))\"", SHELL_WORD_FRAGMENT_ARITHMETIC, 1, 7},
+               {"${x:-$((1))}", SHELL_WORD_FRAGMENT_PARAMETER, 0, 12}};
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+    shell_word_fragment_scan_t scan = {0};
+    shell_word_fragment_view_t view;
+    CHECK(shell_source_next_word_fragment(source, length, &scan, &view));
+    CHECK(view.kind == cases[i].kind && view.start == cases[i].start &&
+          view.after == cases[i].after);
+    CHECK(!shell_source_next_word_fragment(source, length, &scan, &view));
+    CHECK(!shell_source_work_exhausted());
+    shell_source_operation_end();
+  }
+}
+
 /* Exhaustion is not a lexical observation. Sweep the entire range of
  * allowances around each helper's actual successful scan, checking that a
  * refusal neither publishes a positive fact nor advances an output cursor. */
@@ -13830,6 +13949,8 @@ static int run_source(int argc, char **argv) {
   source_arithmetic_span_cutoffs();
   source_redirect_refusal_cutoffs();
   source_lexical_fact_refusal_cutoffs();
+  source_operator_and_pattern_transition_cutoffs();
+  source_fragment_kind_boundaries();
   source_late_boundary_refusals();
   source_sizing_probe_reuse();
   size_t case_work = case_matching_work(512, 64);

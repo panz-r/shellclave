@@ -501,8 +501,11 @@ static unsigned word_region_metadata_one(
     return 0;
   /* An array body has no backslash to find: its request is reduced by the
    * driver, which also owns the walk's stopping condition. */
-  if (!array_body && !shell_source_find_byte(input + start, '\\', end - start))
+  if (!array_body && (requested & WORD_REGION_ESCAPED) &&
+      !shell_source_find_byte(input + start, '\\', end - start))
     requested &= ~WORD_REGION_ESCAPED;
+  if (!requested || shell_source_resource_error() != SHELL_OK)
+    return 0;
   if (shell_source_work_exhausted())
     return 0;
   unsigned flags = 0;
@@ -656,7 +659,8 @@ static unsigned word_region_metadata_one(
         after = end;
       if (outer_quote)
         flags |= WORD_REGION_QUOTED;
-      if (shell_source_find_byte(input + pos, '\\', after - pos))
+      if ((requested & WORD_REGION_ESCAPED) &&
+          shell_source_find_byte(input + pos, '\\', after - pos))
         flags |= WORD_REGION_ESCAPED;
       pos = after;
       continue;
@@ -765,7 +769,8 @@ static unsigned word_region_metadata(const char *input, size_t start,
   /* The stopping condition uses the request an array body can still satisfy.
    * Without a backslash anywhere in it, no element can supply the escape. */
   unsigned required = requested;
-  if (array_body && !shell_source_find_byte(input + start, '\\', end - start))
+  if (array_body && (required & WORD_REGION_ESCAPED) &&
+      !shell_source_find_byte(input + start, '\\', end - start))
     required &= ~WORD_REGION_ESCAPED;
   unsigned flags = 0;
   while (pending && (flags & required) != required &&
@@ -813,7 +818,11 @@ static SHELL_NONNULL(1) unsigned unfinished_parameter_metadata(
       !shell_source_find_byte(input + start, '\'', end - start) &&
       !shell_source_find_byte(input + start, '"', end - start))
     requested &= ~WORD_REGION_QUOTED;
+  if (!requested || shell_source_resource_error() != SHELL_OK)
+    return 0;
   size_t brace = shell_source_logical_following(input, end, start);
+  if (shell_source_resource_error() != SHELL_OK || brace >= end)
+    return 0;
   unsigned flags = 0;
   if ((requested & WORD_REGION_ESCAPED) && brace != start + 1)
     flags |= WORD_REGION_ESCAPED;
@@ -823,6 +832,8 @@ static SHELL_NONNULL(1) unsigned unfinished_parameter_metadata(
   bool indirect, length_operator;
   shell_source_parameter_status_t status = shell_source_skip_parameter_head(
       input, end, brace + 1, &head, &indirect, &length_operator);
+  if (shell_source_resource_error() != SHELL_OK)
+    return 0;
   if ((requested & WORD_REGION_ESCAPED) &&
       shell_source_find_byte(input + brace + 1, '\\', head - brace - 1))
     flags |= WORD_REGION_ESCAPED;
@@ -874,13 +885,12 @@ static bool word_region_has_escape(const char *input, size_t start, size_t end,
 static bool parameter_operand_has_quote(const char *input, size_t start,
                                         size_t after, bool in_double,
                                         unsigned depth) {
-  if (depth >= SHELL_MAX_SUBCOMMANDS ||
+  if (input[start] != '$' || depth >= SHELL_MAX_SUBCOMMANDS ||
       (!shell_source_find_byte(input + start, '\'', after - start) &&
        !shell_source_find_byte(input + start, '"', after - start)))
     return false;
   size_t brace, op, operand;
-  if (input[start] != '$' ||
-      !shell_source_logical_next_is(input, after, start, '{', &brace) ||
+  if (!shell_source_logical_next_is(input, after, start, '{', &brace) ||
       !shell_source_skip_parameter_selector(input, after, brace + 1, &op) ||
       op >= after - 1 ||
       !shell_source_parameter_word_operator(input, after, op, &operand))
