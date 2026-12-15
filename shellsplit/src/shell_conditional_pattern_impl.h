@@ -129,12 +129,14 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
   return true;
 }
 
-/* Admit a nonempty list of ASCII letters, digits or underscores, optionally
- * complemented by one active leading '!' or '^'. Quoted negation markers
- * are not operators (and punctuation members remain outside this subset).
- * No ranges, nested bracket constructs or locale classes. Quoted members
- * in the admitted alphabet have the same meaning. The entire decoded RHS
- * is ASCII and bounded by the existing scalar-pattern limit. Unmatched
+/* Admit a nonempty list of ASCII letters, digits, underscores or literal
+ * hyphens, optionally complemented by one active leading '!' or '^'. A
+ * hyphen is literal when protected or at either edge of the member list
+ * (after any negation marker). An active interior hyphen can introduce a
+ * locale-dependent range and is outside this subset. Quoted negation
+ * markers, other punctuation members, nested constructs and locale classes
+ * remain excluded. The entire decoded RHS is ASCII and bounded by the
+ * existing scalar-pattern limit. Unmatched
  * active '[' alongside a supported set remains outside this subset; the
  * preexisting no-set path still accepts standalone literal open brackets.
  * Static only: comparison_rhs has already excluded dynamic syntax. */
@@ -162,9 +164,17 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
           ++i;
         }
         size_t first = i;
-        while (i < p->length &&
-               (shell_ascii_alnum(p->bytes[i]) || p->bytes[i] == '_'))
+        while (i < p->length) {
+          unsigned char member = p->bytes[i];
+          if (!shell_ascii_alnum(member) && member != '_') {
+            if (member != '-' ||
+                (!p->quoted[i] && i != first &&
+                 !(i + 1 < p->length && p->bytes[i + 1] == ']' &&
+                   !p->quoted[i + 1])))
+              break;
+          }
           ++i;
+        }
         if (i == first || i == p->length || p->quoted[i] || p->bytes[i] != ']')
           return false;
         atom.kind = '[';

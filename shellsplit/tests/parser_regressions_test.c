@@ -12674,6 +12674,26 @@ static bool round7_conditional_bracket_pattern(void) {
   CHECK(round7_unmodeled_rhs("[[ x == a['!'xy] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
+  const char *const hyphens[] = {"[[ '-' == [-xy] ]]", "[[ '-' != [^xy-] ]]",
+                                 "[[ '-' == [x\\-y] ]]",
+                                 "echo $([[ '-' == [x'-'y] ]])"};
+  for (size_t i = 0; i < sizeof(hyphens) / sizeof(*hyphens); ++i) {
+    source = hyphens[i];
+    CHECK(check_case_lexical_features(
+        source, SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS, SHELL_FEAT_EXTGLOB,
+        1, 0));
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+  }
+  source = "[[ '-' == [x-] ";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
+  CHECK(round7_unmodeled_rhs("[[ x == [-x-y] ]]",
+                             SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+                             SHELL_FEAT_EXTGLOB));
+  CHECK(round7_unmodeled_rhs("[[ x == [x-'-'] ]]",
+                             SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+                             SHELL_FEAT_EXTGLOB));
   return true;
 }
 
