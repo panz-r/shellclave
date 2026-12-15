@@ -25,6 +25,7 @@
 #include "../src/shell_expand_internal.h"
 #include "../src/shell_pipeline_internal.h"
 #include "../src/shell_processor_internal.h"
+#include "../src/shell_scalar_pattern_internal.h"
 #include "../src/shell_semantics_internal.h"
 #include "../src/shell_source_admission_internal.h"
 #include "../src/shell_source_draft_internal.h"
@@ -1820,6 +1821,77 @@ static size_t case_input_deliveries(const char *path) {
       deliveries++;
   }
   return deliveries;
+}
+
+/* Long scalar patterns with high literal bytes must not enter the ASCII
+ * transition table. Exercise both case dispatch and prefix/suffix trimming
+ * using exact borrowed input facts, not synthetic parser or graph state. */
+static void source_long_utf8_patterns(void) {
+  shellsplit_graph_fixture_t fixture;
+  CHECK(shellsplit_graph_fixture_init(&fixture, SHELLSPLIT_FIXTURE_RESOLVED,
+                                      1024, 0, false, 0));
+  char value[300];
+  shell_dep_entry_scalar_t fact = {
+      .name = "KEEP", .name_len = 4, .value = value};
+  const char *const forms[] = {
+      "case \"$KEEP\" in \xc3\xa9?*) cat p/expected;; *) cat p/other;; esac",
+      "case \"$KEEP\" in \xc3\xa9*x*) cat p/expected;; *) cat p/other;; esac",
+      ("case \"$KEEP\" in \"\xc3\xa9\"?*) cat p/expected;; *) cat p/other;; "
+       "esac")};
+  const char *const trims[] = {"for x in \"${KEEP#\xc3\xa9?*}\"; do :; done",
+                               "for x in \"${KEEP%*?\xc3\xa9}\"; do :; done"};
+  for (size_t n = 255; n <= 300; n += n == 255 ? 1 : 44) {
+    fact.value_len = (uint32_t)n;
+    memset(value, 'x', n);
+    memcpy(value, "\xc3\xa9", 2);
+    for (size_t i = 0; i < sizeof(forms) / sizeof(*forms); ++i) {
+      CHECK(shell_dep_graph_parse_with_abstract_predicates(
+                forms[i], strlen(forms[i]), "/workspace", &fixture.limits,
+                &fact, 1, &source_graph) == SHELL_DEP_OK);
+      CHECK(shell_dep_graph_validate(&source_graph).valid);
+      size_t expected = 0, other = 0;
+      for (uint32_t j = 0; j < source_graph.node_count; ++j) {
+        const shell_dep_node_t *node = &source_graph.nodes[j];
+        if (node->type != SHELL_NODE_DOC)
+          continue;
+        expected += node->doc.path_len == 10 &&
+                    !memcmp(node->doc.path, "p/expected", 10);
+        other +=
+            node->doc.path_len == 7 && !memcmp(node->doc.path, "p/other", 7);
+      }
+      CHECK(expected == 1 && other == 0);
+    }
+    for (size_t i = 0; i < sizeof(trims) / sizeof(*trims); ++i) {
+      memset(value, 'x', n);
+      memcpy(value + (i ? n - 2 : 0), "\xc3\xa9", 2);
+      CHECK(shell_dep_graph_parse_with_abstract_predicates(
+                trims[i], strlen(trims[i]), "/workspace", &fixture.limits,
+                &fact, 1, &source_graph) == SHELL_DEP_OK);
+      CHECK(shell_dep_graph_validate(&source_graph).valid &&
+            source_graph.scalar_assignment_count == 1 &&
+            source_graph.scalar_assignments[0].value_len == n - 3 &&
+            !memcmp(source_graph.scalar_assignments[0].value,
+                    value + (i ? 0 : 3), n - 3));
+    }
+  }
+  shellsplit_graph_fixture_destroy(&fixture);
+  /* The matcher is also a cancellable proof boundary. On failure it must
+   * leave the caller's span and match verdict unchanged. */
+  const char pattern[] = "a?*";
+  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  CHECK(shell_scalar_trim_pattern(pattern, sizeof(pattern) - 1));
+  size_t count =
+      shell_scalar_pattern_atoms(pattern, sizeof(pattern) - 1, atoms);
+  const char subject[] = "abc";
+  const char *remaining = subject;
+  size_t length = sizeof(subject) - 1;
+  bool full = false;
+  shell_source_operation_begin(subject, length);
+  shell_source_structural_fail();
+  CHECK(!shell_scalar_pattern_match(atoms, count, true, true, false, &remaining,
+                                    &length, &full) &&
+        remaining == subject && length == sizeof(subject) - 1 && !full);
+  shell_source_operation_end();
 }
 
 static void case_graph_dispatch(void) {
@@ -12379,8 +12451,10 @@ static int run_source(int argc, char **argv) {
   limits = fixture.limits;
   case_graph_dispatch();
   case_work_limit();
+  source_long_utf8_patterns();
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   CHECK(shellsplit_test_composed_emission_contract());
+  CHECK(shellsplit_test_case_pattern_cutoff_contract());
 #endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   source_raw_token_cutoffs();
