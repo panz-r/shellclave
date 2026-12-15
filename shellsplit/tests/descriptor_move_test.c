@@ -1920,7 +1920,7 @@ int main(void) {
   CHECK(shellsplit_test_weak_named_close_contract(limits.workspace, 7));
   CHECK(shellsplit_test_weak_named_close_contract(limits.workspace, 8));
   CHECK(shellsplit_test_process_scratch_close_contract(limits.workspace));
-  for (unsigned test = 2; test < 7; ++test) {
+  for (unsigned test = 0; test < 11; ++test) {
     if (!shellsplit_test_allocation_rank_contract(limits.workspace, test)) {
       fprintf(stderr, "allocation rank contract %u failed\n", test);
       return EXIT_FAILURE;
