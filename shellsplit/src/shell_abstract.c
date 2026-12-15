@@ -2221,7 +2221,8 @@ static SHELL_NONNULL(1, 2) char *abstract_expand_parameter(
   size_t length = 0;
   if (!ctx->parameters ||
       !ctx->parameters(elem->type, elem->data.var.name, ctx->parameters_context,
-                       &value, &length))
+                       &value, &length) ||
+      length == SIZE_MAX)
     return NULL;
   char *copy = malloc(length + 1);
   if (!copy)
