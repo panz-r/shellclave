@@ -10854,7 +10854,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_physical_self(
      * unset/reassignment invalidates that proof without closing the old FD. */
     dep_route_set_t slots =
         dep_fd_raw_fact(&one, journal, source, DEP_FD_ACCESS_BINDING);
-    if (slots.count != 1 || slots.routes[0].kind != DEP_ROUTE_ALIAS ||
+    if (slots.truncated || slots.count != 1 ||
+        slots.routes[0].kind != DEP_ROUTE_ALIAS ||
         slots.routes[0].value != op->fd)
       return false;
   }
@@ -10911,7 +10912,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_source_closed_locally(
     if (source.value == SHELL_DEP_FD_NAMED) {
       dep_route_set_t slots =
           dep_fd_raw_fact(&one, journal, source, DEP_FD_ACCESS_BINDING);
-      if (slots.count != 1 || slots.routes[0].kind != DEP_ROUTE_ALIAS)
+      if (slots.truncated || slots.count != 1 ||
+          slots.routes[0].kind != DEP_ROUTE_ALIAS)
         return false;
       source = dep_fd_numeric(slots.routes[0].value);
     }
