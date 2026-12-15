@@ -629,6 +629,9 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_visit_quoted_word_policy(
       position = after;
       continue;
     }
+    if (!quote && c == '$' &&
+        shell_source_logical_next_is(word, word_length, position, '"', NULL))
+      return false;
     if (quote == '\0' && c == '$' &&
         shell_source_logical_next_is(word, word_length, position, '\'', NULL)) {
       size_t ansi_after = position;

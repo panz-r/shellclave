@@ -145,6 +145,9 @@ static inline SHELL_NONNULL(1, 3) shell_process_status_t
       i = after;
       continue;
     }
+    if (!quote && c == '$' &&
+        shell_source_logical_next_is(text, length, i, '"', NULL))
+      return SHELL_PROCESS_EPARSE;
     if (quote == 0 && c == '$' &&
         shell_source_logical_next_is(text, length, i, '\'', NULL)) {
       size_t position = i;

@@ -3281,10 +3281,8 @@ static void tokenizer_test_modern_bash_syntax_contract(void) {
   test("ANSI-C non-ASCII Unicode requires an execution locale contract", valid);
 
   static const char *const locale_words[] = {
-      "$'\\u0080'",
-      "$'\\u00e9'",
-      "$'\\U0001f600'",
-      "$'\\U80000000'",
+      "$\"hello\"", "pre$\\\n\"hello\"post", "$'\\u0080'",
+      "$'\\u00e9'", "$'\\U0001f600'",        "$'\\U80000000'",
   };
   valid = true;
   for (size_t i = 0; i < sizeof(locale_words) / sizeof(locale_words[0]); i++) {

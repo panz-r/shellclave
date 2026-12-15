@@ -315,7 +315,8 @@ typedef bool (*shell_decoded_word_visitor_t)(unsigned char byte,
  * tokenization: callers must isolate the word before calling it. `visitor` may
  * be NULL to measure only. `decoded_length` is required and receives the
  * number of bytes delivered; when the visitor stops traversal it is the
- * delivered prefix length; on any other failure it is 0. Non-ASCII ANSI-C
+ * delivered prefix length; on any other failure it is 0. Locale translation
+ * quotes ($"...") return SHELL_PROCESS_EPARSE. Non-ASCII ANSI-C
  * Unicode escapes (`\u` / `\U`) return SHELL_PROCESS_EPARSE: their bytes depend
  * on the execution locale, which is not part of the supported shell contract.
  * ASCII Unicode and byte escapes remain supported; literal non-ASCII bytes are
