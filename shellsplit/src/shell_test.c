@@ -1045,10 +1045,9 @@ static SHELL_NONNULL(1, 4, 7) bool test_replacement_copy_runs_possible(
   return !shell_source_work_exhausted();
 }
 
-bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
-                                  const char *target, size_t length,
-                                  shell_test_preimages_t *out) {
-  *out = (shell_test_preimages_t){0};
+static SHELL_NONNULL(1, 2, 4) bool test_literal_preimages(
+    const shell_test_literal_inverse_t *inverse, const char *target,
+    size_t length, shell_test_preimages_t *out) {
   size_t pattern = inverse->pattern.value_len;
   size_t replacement = inverse->replacement.value_len;
   if (!inverse->mode || length > SHELL_TEST_INVERSE_BYTES ||
@@ -1379,6 +1378,22 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
   return !shell_source_work_exhausted();
 }
 
+/* An unsuccessful enumeration is not a finite inverse. Keep partial
+ * candidates private until the complete proof has succeeded. */
+bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
+                                  const char *target, size_t length,
+                                  shell_test_preimages_t *out) {
+  *out = (shell_test_preimages_t){0};
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  shell_test_preimages_t pending = {0};
+  if (!test_literal_preimages(inverse, target, length, &pending) ||
+      shell_source_resource_error() != SHELL_OK)
+    return false;
+  *out = pending;
+  return true;
+}
+
 static bool test_inverse_input_excluded(const shell_dep_entry_scalar_t *fact,
                                         shell_dep_scalar_literal_t input) {
   if (!fact)
@@ -1415,6 +1430,8 @@ static bool test_inverse_may_equal(const shell_test_abstract_constraint_t *c,
  * is needed. Failure under a work limit is not a disjointness proof. */
 bool shell_test_repeat_middle(const shell_test_repeat_t *repeat,
                               shell_dep_scalar_literal_t *middle) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   size_t length = middle->value_len;
   if (length < repeat->gap_bytes ||
       (length - repeat->gap_bytes) % repeat->count)
@@ -1431,8 +1448,10 @@ bool shell_test_repeat_middle(const shell_test_repeat_t *repeat,
       return false;
     at += width;
   }
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   middle->value_len = (uint32_t)width;
-  return !shell_source_work_exhausted();
+  return true;
 }
 
 /* Slots are literal bytes; occurrence positions share one unknown byte
@@ -1528,7 +1547,7 @@ void shell_test_word_equation(const shell_test_repeat_t *a,
                               shell_dep_scalar_literal_t bs,
                               shell_test_word_equation_t *out) {
   *out = (shell_test_word_equation_t){0};
-  if (!a->count || !b->count)
+  if (shell_source_resource_error() != SHELL_OK || !a->count || !b->count)
     return;
   size_t al = (size_t)ap.value_len + as.value_len + a->gap_bytes;
   size_t bl = (size_t)bp.value_len + bs.value_len + b->gap_bytes;
@@ -1798,12 +1817,15 @@ bool shell_test_locale_word(const shell_test_abstract_constraint_t *c,
                             bool utf8,
                             char bytes[SHELL_TEST_CATEGORY_VALUE_BYTES],
                             size_t *length) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
   if (c->locale_values) {
     unsigned mode = utf8 ? 1u : 0u;
-    *length = c->locale_values->lengths[mode];
-    if (!shell_source_work_charge(*length))
+    size_t n = c->locale_values->lengths[mode];
+    if (!shell_source_work_charge(n))
       return false;
-    memcpy(bytes, c->locale_values->bytes[mode], *length);
+    memcpy(bytes, c->locale_values->bytes[mode], n);
+    *length = n;
     return true;
   }
   const shell_test_repeat_t *r = &c->repeat;
@@ -2290,8 +2312,12 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
     unsigned *results, uint64_t nonempty,
     const shell_test_abstract_constraint_t *constraints,
     const test_length_order_t *order) {
+  if (shell_source_resource_error() != SHELL_OK)
+    return SHELL_TEST_ERROR_RESULT;
   for (unsigned i = 0; i < p->count; ++i) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return SHELL_TEST_ERROR_RESULT;
     shell_test_node_t n = p->nodes[i];
     unsigned result = 0;
     const shell_test_value_t *a =
@@ -2395,11 +2421,13 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
                                                  : SHELL_TEST_FALSE;
       break;
     }
-    case TEST_PRESENT:
-      result = a->known && shell_word_scalar_name(a->value, a->value_length)
-                   ? lookup(a->value, a->value_length, context)
-                   : 3u;
+    case TEST_PRESENT: {
+      bool name = a->known && shell_word_scalar_name(a->value, a->value_length);
+      if (shell_source_resource_error() != SHELL_OK)
+        return SHELL_TEST_ERROR_RESULT;
+      result = name ? lookup(a->value, a->value_length, context) : 3u;
       break;
+    }
 #define FILE_EVALUATE(kind, name, ordinal, spelling, alias)                    \
   case TEST_FILE_##kind:
       SHELL_FILE_PREDICATES(FILE_EVALUATE)
@@ -2481,6 +2509,8 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
       break;
     }
     }
+    if (shell_source_resource_error() != SHELL_OK)
+      return SHELL_TEST_ERROR_RESULT;
     results[i] = result;
   }
   return p->proven_error ? SHELL_TEST_ERROR_RESULT : results[p->root];
@@ -2503,7 +2533,8 @@ static bool pure_scalar_data(const shell_test_value_t *word) {
 
 static bool pure_scalar_program(const shell_test_program_t *program,
                                 uint64_t abstract, uint64_t numeric) {
-  if (program->uncertain || program->proven_error)
+  if (shell_source_resource_error() != SHELL_OK || program->uncertain ||
+      program->proven_error)
     return false;
   uint64_t used = 0;
   for (uint16_t i = 0; i < program->count; ++i) {
@@ -2562,7 +2593,7 @@ static bool pure_scalar_program(const shell_test_program_t *program,
       return false;
     }
   }
-  return used == abstract;
+  return used == abstract && shell_source_resource_error() == SHELL_OK;
 }
 
 uint64_t shell_test_numeric_operand_mask(const shell_test_program_t *program) {
@@ -2620,8 +2651,11 @@ static unsigned test_correlated_state_axis(test_correlated_state_t *state,
 static void test_correlated_state_collect(const char *name, size_t length,
                                           void *context) {
   test_correlated_state_t *state = context;
-  if (state->lookup(name, length, state->context) ==
-      (SHELL_TEST_FALSE | SHELL_TEST_TRUE))
+  if (shell_source_resource_error() != SHELL_OK)
+    return;
+  unsigned presence = state->lookup(name, length, state->context);
+  if (shell_source_resource_error() == SHELL_OK &&
+      presence == (SHELL_TEST_FALSE | SHELL_TEST_TRUE))
     test_correlated_state_axis(
         state, (shell_dep_scalar_literal_t){name, (uint32_t)length},
         SHELL_TEST_SCALAR_ANY);
@@ -2636,6 +2670,8 @@ static unsigned test_correlated_state_lookup(const char *name, size_t length,
       return state->axes[i].selected == SHELL_TEST_SCALAR_ABSENT
                  ? SHELL_TEST_FALSE
                  : SHELL_TEST_TRUE;
+  if (shell_source_resource_error() != SHELL_OK)
+    return SHELL_TEST_ERROR_RESULT;
   return state->lookup(name, length, state->context);
 }
 
@@ -2734,7 +2770,7 @@ static unsigned test_evaluate_length_order(
     comparisons += has_length;
   }
   /* A single comparison has already received the interval proof. */
-  if (!axes || comparisons < 2 || shell_source_work_exhausted())
+  if (!axes || comparisons < 2 || shell_source_resource_error() != SHELL_OK)
     return initial;
   for (unsigned i = 0; i < axes; ++i)
     if (!test_length_cut(cuts, &nc, ranges[i].low) ||
@@ -2786,7 +2822,7 @@ static unsigned test_evaluate_length_order(
     }
     outcomes |=
         evaluate(p, lookup, context, results, nonempty, constraints, &order);
-    if (shell_source_work_exhausted())
+    if (shell_source_resource_error() != SHELL_OK)
       return SHELL_TEST_ERROR_RESULT;
     if (outcomes != SHELL_TEST_TRUE && outcomes != SHELL_TEST_FALSE)
       return initial; /* No universal Boolean proof. */
@@ -2807,6 +2843,8 @@ static unsigned test_evaluate_correlated_states(
     return initial;
   test_correlated_state_t state = {.lookup = lookup, .context = context};
   shell_test_observe_presence(program, test_correlated_state_collect, &state);
+  if (shell_source_resource_error() != SHELL_OK)
+    return SHELL_TEST_ERROR_RESULT;
   /* Associate category-dependent operands with their scalar, even when
    * there is no explicit -v predicate. All choices remain abstract; a
    * selected category is not a representative string. */
@@ -2824,6 +2862,8 @@ static unsigned test_evaluate_correlated_states(
         grid_axis[w][i] =
             test_correlated_state_axis(&state, v->names[i], v->categories[i]);
     }
+  if (shell_source_resource_error() != SHELL_OK)
+    return SHELL_TEST_ERROR_RESULT;
   if (state.overflow || !state.count)
     return initial;
   unsigned outcomes = 0, combinations = 1;
@@ -2890,7 +2930,7 @@ static unsigned test_evaluate_correlated_states(
     outcomes |= test_evaluate_length_order(
         &selected_program, test_correlated_state_lookup, &state, results,
         selected_nonempty, constraints ? refined : NULL, selected_outcomes);
-    if (shell_source_work_exhausted())
+    if (shell_source_resource_error() != SHELL_OK)
       return SHELL_TEST_ERROR_RESULT;
     if (outcomes & SHELL_TEST_ERROR_RESULT || outcomes == 3u)
       return outcomes;
@@ -2912,7 +2952,8 @@ unsigned shell_test_evaluate_abstract(
     const shell_test_abstract_constraint_t *constraints,
     const shell_test_category_values_t *projections, shell_test_lookup_t lookup,
     void *context) {
-  if (!abstract || (nonempty & ~abstract) || (abstract >> program->word_count))
+  if (shell_source_resource_error() != SHELL_OK || !abstract ||
+      (nonempty & ~abstract) || (abstract >> program->word_count))
     return SHELL_TEST_ERROR_RESULT;
   /* Numeric operands need either complete category projections or a
    * proved integer range. A nonnumeric output in any feasible category
@@ -2959,7 +3000,8 @@ unsigned shell_test_evaluate_abstract(
     outcomes |= test_evaluate_correlated_states(&selected, nonempty,
                                                 constraints, projections,
                                                 lookup, context, mode != 0);
-    if (shell_source_work_exhausted() || (outcomes & SHELL_TEST_ERROR_RESULT))
+    if (shell_source_resource_error() != SHELL_OK ||
+        (outcomes & SHELL_TEST_ERROR_RESULT))
       return SHELL_TEST_ERROR_RESULT;
     if (outcomes == (SHELL_TEST_TRUE | SHELL_TEST_FALSE))
       break;
