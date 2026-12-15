@@ -22356,6 +22356,96 @@ TEST(sair_constant_arithmetic_entry_partition) {
   pass_count++;
 }
 
+/* The independent ARG replay needs a complete word arena, not the inline
+ * leaf buffer. It must not retain decoded operands across arguments or
+ * repeated visits. Include a resolved pathname in each command. */
+TEST(sair_argument_replay_reclaims_operand_scratch) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_graph_t graph;
+  shell_dep_entry_scalar_t fact = {
+      .name = "x", .name_len = 1, .value = "foo", .value_len = 3};
+  char source[4096];
+  for (unsigned loop = 0; loop < 2; ++loop) {
+    size_t at = 0;
+    if (loop)
+      at = (size_t)snprintf(source, sizeof(source),
+                            "for a in 1 2 3 4; do "
+                            "for y in 1 2 3 4; do ");
+    memcpy(source + at, "echo ", 5);
+    at += 5;
+    for (unsigned arg = 0; arg < 2; ++arg) {
+      source[at++] = '"';
+      if (arg == 0) {
+        memcpy(source + at, "p/", 2);
+        at += 2;
+      }
+      for (unsigned j = 0; j < (loop ? 4u : 1u); ++j) {
+        memcpy(source + at, "${x:-q\"", 7);
+        at += 7;
+        memset(source + at, 'q', 200);
+        at += 200;
+        memcpy(source + at, "\"}", 2);
+        at += 2;
+      }
+      source[at++] = '"';
+      source[at++] = ' ';
+    }
+    if (loop) {
+      memcpy(source + at, "; done; done", 12);
+      at += 12;
+    }
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               source, at, "/tmp", &limits, &fact, 1, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(find_resolved_file_value(&graph,
+                                    loop ? "p/foofoofoofoo" : "p/foo") >= 0);
+    size_t commands = 0;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+      commands +=
+          graph.sair_operations[j].kind == SHELL_SAIR_COMMAND_OCCURRENCE;
+    ASSERT(commands == (loop ? 16u : 1u));
+  }
+  pass_count++;
+}
+
+/* Three open entry axes generate up to 27 feasible categories. All
+ * retained projection bytes and nonempty bits outlive temporary plans. */
+TEST(sair_category_projection_reclaims_operand_scratch) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_entry_scalar_t fact = {
+      .name = "z", .name_len = 1, .value = "X", .value_len = 1};
+  char source[4096];
+  size_t at =
+      (size_t)snprintf(source, sizeof(source),
+                       "case \"${a+q\"a\"}${a-q\"a\"}${b+q\"a\"}${b-q\"a\"}"
+                       "${c+q\"a\"}${c-q\"a\"}");
+  for (unsigned j = 0; j < 10; ++j) {
+    memcpy(source + at, "${z:?q\"", 7);
+    at += 7;
+    memset(source + at, 'q', 120);
+    at += 120;
+    memcpy(source + at, "\"}", 2);
+    at += 2;
+  }
+  const char suffix[] = "\" in *) :;; esac";
+  memcpy(source + at, suffix, sizeof(suffix));
+  at += sizeof(suffix) - 1;
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             source, at, "/tmp", &limits, &fact, 1, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  bool nonempty = false;
+  for (uint32_t i = 0; i < graph.sair_operation_count; ++i)
+    if (graph.sair_operations[i].kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(graph.sair_operations[i].value_kind == SHELL_SAIR_VALUE_NONEMPTY);
+      nonempty = true;
+    }
+  ASSERT(nonempty);
+  pass_count++;
+}
+
 TEST(case_selector_scalar_only_work) {
   size_t workspace_bytes;
   ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
@@ -28518,6 +28608,8 @@ int main(int argc, char **argv) {
   RUN(sair_constant_arithmetic_parameter_operands);
   RUN(sair_constant_arithmetic_unknown_entry);
   RUN(sair_constant_arithmetic_entry_partition);
+  RUN(sair_argument_replay_reclaims_operand_scratch);
+  RUN(sair_category_projection_reclaims_operand_scratch);
   RUN(case_selector_scalar_only_work);
   RUN(case_selector_lexical_reuse);
   RUN(dynamic_iteration_snapshot_equality_work);
