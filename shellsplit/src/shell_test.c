@@ -888,22 +888,27 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
     char members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
     size_t width =
         shell_scalar_pattern_atoms(inverse->pattern.value, pattern, atoms);
-    size_t count = shell_scalar_pattern_finite_literals(atoms, width, members);
-    if (!count || !width)
-      return false;
-    if (width == 1) {
-      /* Every occurrence of each ASCII member is consumed. A member can
-       * occur in the output only if the replacement itself contains it.
-       * This also proves impossible outputs for deleting substitutions. */
-      for (size_t j = 0; j < count; ++j) {
-        if (!shell_source_work_charge(length + replacement + 1u))
+    if (width == 1 && (atoms[0].kind == '[' || atoms[0].kind == '?')) {
+      /* Every matching ASCII byte is a complete character in both
+       * admitted modes and is consumed by a global one-character match.
+       * It can appear in the output only as replacement data. This
+       * necessary alphabet proof does not enumerate the pattern language,
+       * and deliberately says nothing about high-byte character units. */
+      for (size_t j = 0; j < length; ++j) {
+        unsigned char c = (unsigned char)target[j];
+        if (!shell_source_work_charge(atoms[0].set_length + 1u))
           return false;
-        if ((!replacement ||
-             !memchr(inverse->replacement.value, members[j][0], replacement)) &&
-            memchr(target, members[j][0], length))
+        if (c >= 128 || !shell_scalar_pattern_atom_matches(&atoms[0], c))
+          continue;
+        if (!shell_source_work_charge(replacement + 1u))
+          return false;
+        if (!replacement || !memchr(inverse->replacement.value, c, replacement))
           return true;
       }
     }
+    size_t count = shell_scalar_pattern_finite_literals(atoms, width, members);
+    if (!count || !width)
+      return false;
     if (!replacement)
       return false; /* Possible outputs can have unbounded preimages. */
     test_global_inverse_t search = {.inverse = inverse,

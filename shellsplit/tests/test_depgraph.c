@@ -23543,6 +23543,100 @@ TEST(sair_wildcard_deletion_language_partitions) {
   pass_count++;
 }
 
+/* A global one-character match removes every matching ASCII byte of the
+ * input. An impossible output can be established without a finite set
+ * inventory. Do not extrapolate the proof to reintroduced or high bytes. */
+TEST(sair_global_character_output_exclusions) {
+  shell_dep_limits_t limits[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS];
+  shell_dep_entry_partition_t *cases =
+      calloc(SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS, sizeof(*cases));
+  ASSERT(cases != NULL);
+  size_t workspace_bytes, source_bytes;
+  ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
+  ASSERT(shell_source_workspace_size(4096, &source_bytes));
+  workspace_bytes += 2 * source_bytes;
+  size_t alignment = shell_dep_workspace_alignment();
+  workspace_bytes = (workspace_bytes + alignment - 1) / alignment * alignment;
+  for (size_t j = 0; j < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++j) {
+    limits[j] = SHELL_DEP_LIMITS_DEFAULT;
+    limits[j].workspace = aligned_alloc(alignment, workspace_bytes);
+    limits[j].workspace_size = workspace_bytes;
+    ASSERT(limits[j].workspace != NULL);
+  }
+  static const struct {
+    const char *expression, *target;
+  } examples[] = {
+      {"${x//[abcde]/q}", "c"},     {"${x//[abcdef]/}", "f"},
+      {"${x//[!ab]/q}", "c"},       {"${x//[^ab]/q}", "c"},
+      {"${x//?/q}", "a"},           {"${x//?/}", "a"},
+      {"${x//[!ab]/}", "c"},        {"${x//[abcde]/a}", "ac"},
+      {"${x//[abcdef]/[aa]}", "b"},
+  };
+  const char *samples[] = {NULL, "",   "a",   "b",   "c", "d",  "f",    "q",
+                           "ab", "aa", "abc", "a b", "*", "qq", "abcde"};
+  for (size_t i = 0; i < sizeof(examples) / sizeof(*examples); ++i) {
+    for (unsigned case_word = 0; case_word < 2; ++case_word) {
+      char body[256], source[384];
+      if (case_word)
+        snprintf(body, sizeof(body),
+                 "case \"%s\" in '%s') cat p/yes;; "
+                 "*) cat p/no;; esac",
+                 examples[i].expression, examples[i].target);
+      else
+        snprintf(body, sizeof(body),
+                 "if test \"%s\" = '%s'; then cat p/yes; "
+                 "else cat p/no; fi",
+                 examples[i].expression, examples[i].target);
+      snprintf(source, sizeof(source),
+               "if test -v x; then %s; "
+               "else cat p/no; fi",
+               body);
+      size_t count = 0;
+      ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+                 source, strlen(source), "/tmp", limits, NULL, 0, "x", 1, cases,
+                 &count) == SHELL_DEP_OK);
+      ASSERT(count == 3 && cases[2].facts[0].kind == SHELL_DEP_SCALAR_NONEMPTY);
+      for (size_t j = 0; j < count; ++j) {
+        ASSERT(shell_dep_graph_validate(&cases[j].graph).valid);
+        ASSERT(find_file_doc(&cases[j].graph, "p/yes") < 0 &&
+               find_file_doc(&cases[j].graph, "p/no") >= 0);
+      }
+      check_sair_partition_samples(source, cases, count, samples,
+                                   sizeof(samples) / sizeof(*samples));
+      ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+                 body, strlen(body), "/tmp", limits, NULL, 0, "x", 1, cases,
+                 &count) == SHELL_DEP_EUNMODELED);
+      ASSERT(!count);
+    }
+  }
+  const char *possible[] = {
+      "${x//[abcde]/a}",
+      "${x//[!ab]/a}",
+      "${x//?/a}",
+      "${x//[abcde]/}",
+  };
+  const char *targets[] = {"a", "a", "a", "z"};
+  for (size_t i = 0; i < sizeof(possible) / sizeof(*possible); ++i) {
+    char source[384];
+    snprintf(source, sizeof(source),
+             "if test -v x; then if test \"%s\" = '%s'; "
+             "then cat p/yes; else cat p/no; fi; else cat p/no; fi",
+             possible[i], targets[i]);
+    size_t count = 0;
+    ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+               source, strlen(source), "/tmp", limits, NULL, 0, "x", 1, cases,
+               &count) == SHELL_DEP_EUNMODELED);
+    ASSERT(!count);
+    for (size_t j = 0; j < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++j)
+      ASSERT(!cases[j].graph.node_count &&
+             !cases[j].graph.sair_operation_count);
+  }
+  for (size_t j = 0; j < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++j)
+    free(limits[j].workspace);
+  free(cases);
+  pass_count++;
+}
+
 TEST(case_selector_scalar_only_work) {
   size_t workspace_bytes;
   ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
@@ -29718,6 +29812,7 @@ int main(int argc, char **argv) {
   RUN(sair_set_inverse_exclusion_replay);
   RUN(sair_global_set_deletion_language_proofs);
   RUN(sair_wildcard_deletion_language_partitions);
+  RUN(sair_global_character_output_exclusions);
   RUN(case_selector_scalar_only_work);
   RUN(case_selector_lexical_reuse);
   RUN(dynamic_iteration_snapshot_equality_work);
