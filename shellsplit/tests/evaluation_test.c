@@ -3728,6 +3728,16 @@ static void conditional_check_bracket_patterns(void) {
        false},
       {"[[ aa != [![:space:]] || -n $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE,
        false},
+      {"[[ b == ['a'-'z'] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ b == ['a'-'z'] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ aa == ['a'-'z'] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
+      {"[[ aa != [!'a'-'z'] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
+      {"[[ b == [\\a-\\z] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ aa == [\\a-\\z] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_FALSE,
+       false},
+      {"[[ b == ['a'\\-'z'] ]] && cat <reached", SHELL_CONDITIONAL_FALSE,
+       false},
       {"[[ _ == [a-zA-Z0-9_] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN,
        true},
       {"[[ _ == [a-zA-Z0-9_] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN,
@@ -4097,6 +4107,11 @@ static void conditional_check_bracket_patterns(void) {
       {"2:é,", "[[:alpha:]]?", SHELL_CONDITIONAL_UNKNOWN},
       {"2:é,", "[[:alpha:]]??", SHELL_CONDITIONAL_FALSE},
       {NULL, "[[:alpha:]]", SHELL_CONDITIONAL_UNKNOWN},
+      {"1:b,", "['a'-'z']", SHELL_CONDITIONAL_UNKNOWN},
+      {"2:aa,", "['a'-'z']", SHELL_CONDITIONAL_FALSE},
+      {"0:,", "[!'a'-'z']", SHELL_CONDITIONAL_FALSE},
+      {"1:5,", "[$'\\x30'-$'\\x39']", SHELL_CONDITIONAL_UNKNOWN},
+      {NULL, "['a'-'z']", SHELL_CONDITIONAL_UNKNOWN},
       {"1:_,", "[a-zA-Z0-9_]", SHELL_CONDITIONAL_UNKNOWN},
       {"2:aa,", "[a-zA-Z0-9_]", SHELL_CONDITIONAL_FALSE},
       {"0:,", "[!a-z0-9]", SHELL_CONDITIONAL_FALSE},
@@ -4257,7 +4272,7 @@ static void conditional_check_bracket_patterns(void) {
    * remains a dependency. A possible locale-dependent match retains both paths.
    */
   const char *const locale_patterns[] = {"[a-zA-Z0-9_]",
-                                         "[[:alpha:][:digit:]_]"};
+                                         "[[:alpha:][:digit:]_]", "['a'-'z']"};
   for (size_t i = 0; i < sizeof(locale_patterns) / sizeof(*locale_patterns);
        ++i) {
     char expression[128];
@@ -4282,7 +4297,8 @@ static void conditional_check_bracket_patterns(void) {
     }
   }
   const char *const static_sets[] = {"[[ a == [a-zA-Z0-9_/] ]]",
-                                     "[[ a == [a-zA-Z0-9_/:[:alpha:]] ]]"};
+                                     "[[ a == [a-zA-Z0-9_/:[:alpha:]] ]]",
+                                     "[[ 5 == [$'\\x30'-$'\\x39'] ]]"};
   for (size_t i = 0; i < sizeof(static_sets) / sizeof(*static_sets); ++i) {
     conditional_parse(static_sets[i]);
     CHECK(
@@ -4347,7 +4363,8 @@ static void conditional_check_bracket_patterns(void) {
                                    "[[ a != [![:alpha:][:digit:]] ]]",
                                    "[[ é == [[:alpha:]]? ]]",
                                    "[[ _ == [a-zA-Z0-9_] ]]",
-                                   "[[ a != [^a-z0-9_] ]]"};
+                                   "[[ a != [^a-z0-9_] ]]",
+                                   "[[ b == ['a'-'z'] ]]"};
   for (size_t i = 0; i < sizeof(uncertain) / sizeof(*uncertain); ++i) {
     conditional_parse(uncertain[i]);
     shell_dep_cmd_t *cmd = &graph->nodes[conditional_condition_node()].cmd;
@@ -4751,7 +4768,8 @@ static void conditional_check_bracket_patterns(void) {
   }
 }
 
-static void conditional_check_locale_set(const char *pattern) {
+static void conditional_check_locale_set(const char *pattern,
+                                         size_t decoded_length) {
   char source[512];
   snprintf(source, sizeof(source), "[[ aa == %s ]]", pattern);
   conditional_parse(source);
@@ -4765,7 +4783,7 @@ static void conditional_check_locale_set(const char *pattern) {
   strcpy(source, "[[ 'a' == ");
   size_t offset = strlen(source);
   /* The decoded RHS bound includes nested class/range syntax and literals. */
-  for (size_t i = strlen(pattern); i < 65u; ++i) {
+  for (size_t i = decoded_length; i < 65u; ++i) {
     memcpy(source + offset, "'a'", 3);
     offset += 3;
   }
@@ -5466,8 +5484,10 @@ static int run_conditional(int argc, char **argv) {
   conditional_check_question_patterns();
   conditional_check_star_question_patterns();
   conditional_check_bracket_patterns();
-  conditional_check_locale_set("[a-zA-Z0-9_]");
-  conditional_check_locale_set("[[:alpha:][:digit:]_]");
+  conditional_check_locale_set("[a-zA-Z0-9_]", sizeof("[a-zA-Z0-9_]") - 1);
+  conditional_check_locale_set("[[:alpha:][:digit:]_]",
+                               sizeof("[[:alpha:][:digit:]_]") - 1);
+  conditional_check_locale_set("[$'\\x61'-$'\\x7a']", sizeof("[a-z]") - 1);
   conditional_check_token_prefixes();
   for (size_t i = 0;
        i < sizeof(conditional_cases) / sizeof(conditional_cases[0]); ++i) {

@@ -1285,6 +1285,16 @@ class ConditionalCommands(unittest.TestCase):
         selected = next((name for name in utf8
                          if not name.lower().startswith('c.')), utf8[0])
         cases = (
+            ('b', "['a'-z]", 0), ('b', "[a-'z']", 0),
+            ('b', "['a'-'z']", 0), ('b', '["a"-"z"]', 0),
+            ('b', r'[\a-\z]', 0), ('5', r"[$'\x30'-$'\x39']", 0),
+            ('5', r"[!$'\x30'-$'\x39']", 0),
+            ('aa', "['a'-'z']", 1), ('aa', "[!'a'-'z']", 1),
+            ("''", "[^'a'-'z']", 1), ('é', "['a'-'z']?", 0),
+            ('é', "['a'-'z']??", 1), ('a5', "['a'-'z'][\"0\"-\"9\"]", 0),
+            ('5', "[[:alpha:]'0'-'9'_]", 0),
+            ('a', 'a' * 60 + r"[$'\x61'-$'\x7a']", 1),
+            ('b', r"['a'\-'z']", 1),
             ('a', '[a-zA-Z0-9_]', 0), ('_', '[a-zA-Z0-9_]', 0),
             ('aa', '[a-zA-Z0-9_]', 1), ("''", '[!a-z0-9_]', 1),
             ('a', '[a-dx-z]', 0), ('x', '[a-bb-c]', 0),
@@ -1335,9 +1345,10 @@ class ConditionalCommands(unittest.TestCase):
                                 if truth:
                                     self.assertEqual(result.returncode == 0,
                                                      truth == 2)
-        for right in ('[z-a]', '[A-z]', "['a'-z]", "[a-'z']", '[a-zZ-A]',
+        for right in ('[z-a]', '[A-z]', "['z'-a]", "[a-'Z']", '[a-zZ-A]',
                       '[a-z0-A]', '[a-b-c]', '[a-z0-9-3]',
-                      "[a-zA-'Z']", '[a-z[:unknown:]]', '[a-z[.a.]]', '[a-z[=a=]]',
+                      "['a'-'b'-'c']", "[a-z'Z'-'A']", r"[$'\t'-'z']",
+                      'a' * 61 + r"[$'\x61'-$'\x7a']", "['a'-\"$end\"]", '[a-z[:unknown:]]', '[a-z[.a.]]', '[a-z[=a=]]',
                       '[[:unknown:]]', '"$prefix"[a-z]', 'a' * 61 + '[a-z]',
                       'a' * 54 + '[a-zA-Z0-9_]'):
             source = f'[[ a == {right} ]]'
@@ -1347,6 +1358,10 @@ class ConditionalCommands(unittest.TestCase):
         # Verify the newly admitted syntax is actually a set with ranges,
         # not a literal string or a sequence of multiple character atoms.
         for left, right, matches in (
+                ('b', "['a'-'z']", True), ("'-'", "['a'-'z']", False),
+                ('b', r'[\a-\z]', True), ('5', r"[$'\x30'-$'\x39']", True),
+                ('a', r"[$'\x30'-$'\x39']", False),
+                ('b', "[!'a'-'z']", False), ('5', "[!'a'-'z']", True),
                 ('x', '[a-dx-z]', True), ('e', '[a-dx-z]', False),
                 ('_', '[a-zA-Z0-9_]', True), ('.', '[a-zA-Z0-9_]', False),
                 ("'-'", '[-a-z]', True), ("'-'", '[a-z-]', True),
