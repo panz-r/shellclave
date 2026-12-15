@@ -36,6 +36,7 @@ static void byte_predicates(void) {
     bool alpha = memchr(upper, byte, 26) || memchr(lower, byte, 26);
     bool digit = memchr(digits, byte, 10) != NULL;
     CHECK(shell_ascii_alpha(byte) == alpha);
+    CHECK(shell_ascii_in(digits, byte) == digit);
     CHECK(shell_ascii_digit(byte) == digit);
     CHECK(shell_ascii_alnum(byte) == (alpha || digit));
     CHECK(shell_ascii_xdigit(byte) == (memchr(hex, byte, 22) != NULL));
