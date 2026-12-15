@@ -6043,25 +6043,45 @@ static int tokenizer_invariant_failure(const char *check, size_t position = 0) {
   return 1;
 }
 
-static bool tokenizer_token_in_omitted_compound_redirect(
-    const char *input, size_t length, const shell_parse_result_t &fast,
-    const shell_token_t &token, bool &stage_open) {
+enum class tokenizer_compound_redirect_projection { none, omitted, retained };
+
+struct tokenizer_compound_redirect_span {
+  size_t start, end;
+  bool retained, nonempty;
+};
+
+/* Frame each compound tail once, independently of the allocating records. */
+static std::vector<tokenizer_compound_redirect_span>
+tokenizer_compound_redirect_spans(const char *input, size_t length,
+                                  const shell_parse_result_t &fast) {
+  std::vector<tokenizer_compound_redirect_span> spans;
   for (uint32_t g = 0; g < fast.group_count; ++g) {
     const shell_group_t &group = fast.groups[g];
-    if (group.kind != SHELL_GROUP_CASE && group.command_count != 0)
-      continue;
-    size_t redirect_end =
-        fuzz_source_compound_redirect_end(input, length, group.end);
-    if (token.position >= group.end && token.position < redirect_end &&
-        token.length <= redirect_end - token.position) {
-      /* The compound owns these bytes rather than its flattened body record,
-       * but a redirect still completes the stage before the next separator.
-       * Empty compounds have no body record to receive that separator. */
-      stage_open = group.command_count != 0;
-      return true;
+    size_t end = fuzz_source_compound_redirect_end(input, length, group.end);
+    if (end > group.end)
+      spans.push_back(
+          {group.end, end,
+           group.kind != SHELL_GROUP_CASE && group.command_count != 0,
+           group.command_count != 0});
+  }
+  return spans;
+}
+
+static tokenizer_compound_redirect_projection tokenizer_compound_redirect_for(
+    const std::vector<tokenizer_compound_redirect_span> &spans,
+    const shell_token_t &token, bool &stage_open) {
+  for (const auto &span : spans) {
+    if (token.position >= span.start && token.position < span.end &&
+        token.length <= span.end - token.position) {
+      /* A case owns its redirects structurally. Other compounds retain
+       * theirs on the final body record, unless there is no such record. */
+      if (span.retained)
+        return tokenizer_compound_redirect_projection::retained;
+      stage_open = span.nonempty;
+      return tokenizer_compound_redirect_projection::omitted;
     }
   }
-  return false;
+  return tokenizer_compound_redirect_projection::none;
 }
 
 static bool tokenizer_case_arm_contains_token(const char *input, size_t length,
@@ -6074,7 +6094,7 @@ static bool tokenizer_case_arm_contains_token(const char *input, size_t length,
     if (token.position >= arm.body_start && token.position < arm.body_end &&
         token.length <= arm.body_end - token.position)
       return true;
-    if (token.position != arm.body_end ||
+    if (token.position != arm.body_end || arm.command_count == 0 ||
         arm.terminator == SHELL_CASE_END_IMPLICIT)
       continue;
     const char *spelling = arm.terminator == SHELL_CASE_END_BREAK ? ";;"
@@ -6164,6 +6184,8 @@ static bool tokenizer_matches_case_projection(
   };
   if (!tokenizer_records_valid(input, length, commands, command_count))
     return mismatch("invalid case record shape or borrow", 0);
+  const auto redirect_spans =
+      tokenizer_compound_redirect_spans(input, length, fast);
   std::vector<const shell_token_t *> expected;
   uint32_t range = 0;
   bool stage_open = false;
@@ -6172,8 +6194,9 @@ static bool tokenizer_matches_case_projection(
   for (const auto &token : iterated) {
     if (tokenizer_token_is_structural_prefix(token, structural_prefixes))
       continue;
-    if (tokenizer_token_in_omitted_compound_redirect(input, length, fast, token,
-                                                     stage_open))
+    auto redirect =
+        tokenizer_compound_redirect_for(redirect_spans, token, stage_open);
+    if (redirect == tokenizer_compound_redirect_projection::omitted)
       continue;
     tokenizer_case_projection projection =
         tokenizer_case_projection_for(input, length, fast, token);
@@ -6204,6 +6227,7 @@ static bool tokenizer_matches_case_projection(
     bool terminator = tokenizer_token_is_case_terminator(token);
     bool connector = tokenizer_token_is_list_operator(token);
     if (projection == tokenizer_case_projection::outside && !connector &&
+        redirect != tokenizer_compound_redirect_projection::retained &&
         !in_prefix && !(in_range && tokenizer_case_token_in_fast_range(token)))
       continue;
     /* A physical LF before the first body token is structural, as is an arm
@@ -6810,6 +6834,15 @@ static bool tokenizer_case_coverage_oracle() {
   if (test_tokenizer_state(incomplete_outer_if,
                            sizeof(incomplete_outer_if) - 1) != 0)
     return false;
+  const char *const retained_tails[] = {
+      "case x in esac; (a) <<<\"$x\"",
+      "case x in x) a ;; esac; { b; } >f",
+      "case x in esac; (a) <<EOF\nbody\nEOF\n",
+      "while case x in x) ;; esac; do b; done",
+  };
+  for (const char *tail : retained_tails)
+    if (test_tokenizer_state(tail, strlen(tail)) != 0)
+      return false;
   const char source[] = "case x in x) printf '%s' word ;\\\n; esac";
   const size_t length = sizeof(source) - 1;
   shell_limits_t limits = SHELL_LIMITS_DEFAULT;
@@ -6871,6 +6904,57 @@ static bool tokenizer_case_coverage_oracle() {
       record.token_count = missing.size();
       valid = valid && !tokenizer_matches_case_projection(source, length, fast,
                                                           iterated, &record, 1);
+    }
+  }
+  shell_commands_free(commands, count);
+  return valid;
+}
+
+/* A retained compound-tail document must not disappear merely because a
+ * different compound in the source is a case. Verify that the independent
+ * oracle still detects deletion of the operator and its operand. */
+static bool tokenizer_case_tail_coverage_oracle() {
+  const char source[] = "case x in esac; (a) <<<\"$x\"";
+  const size_t length = sizeof(source) - 1;
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  shell_parse_result_t fast = {};
+  if (shell_parse_fast(source, length, &limits, &fast) != SHELL_OK)
+    return false;
+  shell_tokenizer_state_t state = {};
+  if (!shell_tokenizer_init(&state, source, length, NULL))
+    return false;
+  std::vector<shell_token_t> iterated;
+  shell_token_t token = {};
+  while (shell_tokenizer_next(&state, &token))
+    iterated.push_back(token);
+  shell_command_t *commands = nullptr;
+  size_t count = 0;
+  if (shell_tokenize_commands(source, length, &commands, &count) !=
+      SHELL_TOKENIZE_OK)
+    return false;
+  bool valid = count == 1 &&
+               tokenizer_matches_case_projection(source, length, fast, iterated,
+                                                 commands, count);
+  if (valid) {
+    shell_command_t record = commands[0];
+    std::vector<shell_token_t> tokens(record.tokens,
+                                      record.tokens + record.token_count);
+    auto op = std::find_if(tokens.begin(), tokens.end(),
+                           [](const shell_token_t &item) {
+                             return item.type == SHELL_TOKEN_HERESTRING;
+                           });
+    valid = op != tokens.end() && op + 1 != tokens.end();
+    if (valid) {
+      size_t index = size_t(op - tokens.begin());
+      for (size_t erase : {index, index + 1}) {
+        std::vector<shell_token_t> missing = tokens;
+        missing.erase(missing.begin() + erase);
+        record.tokens = missing.data();
+        record.token_count = missing.size();
+        valid = valid && !tokenizer_matches_case_projection(
+                             source, length, fast, iterated, &record, 1);
+      }
     }
   }
   shell_commands_free(commands, count);
@@ -8537,6 +8621,7 @@ static void fixed_oracle_phase(const char *name) {
 /* Fixed sweeps belong to startup, not one fuzz input's timeout budget. */
 static void run_fixed_oracles() {
   if (!tokenizer_case_coverage_oracle() ||
+      !tokenizer_case_tail_coverage_oracle() ||
       !tokenizer_case_connector_coverage_oracle(
           "case x in x) printf x; echo y ;; esac") ||
       !tokenizer_case_connector_coverage_oracle(
