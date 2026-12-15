@@ -705,8 +705,9 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
 /* Project a bounded mixed trim pattern into the existing atom
  * grammar. Protected wildcard bytes become singleton positive sets;
  * active stars/questions and complete unquoted sets remain operators.
- * Do not interpret quotes/escapes inside an active set, or introduce
- * locale-dependent ranges. The projection is a proof template only. */
+ * Protected members of explicit ASCII sets are normalized without
+ * introducing locale-dependent ranges. The projection is a proof template
+ * only. */
 static inline SHELL_NONNULL(1, 2) bool shell_scalar_project_trim_byte(
     char storage[SHELL_SCALAR_OPERAND_BYTES], size_t *used, unsigned char c,
     bool protected_byte) {
@@ -726,6 +727,120 @@ static inline SHELL_NONNULL(1, 2) bool shell_scalar_project_trim_byte(
         (!protected_byte && (c == '*' || c == '?' || c == '~'))))
     return false;
   storage[(*used)++] = (char)c;
+  return true;
+}
+
+/* A protected member of an active set is still a member, not a quoted
+ * wildcard atom. Normalize only explicit ASCII sets. Keep range/class
+ * introducers out of the proof grammar, and order punctuation so the
+ * existing raw atom decoder cannot reinterpret it as syntax. */
+static inline SHELL_NONNULL(1, 3, 4, 5, 6) bool shell_scalar_project_trim_set(
+    const char *raw, size_t n, size_t *at,
+    char storage[SHELL_SCALAR_OPERAND_BYTES], size_t *used,
+    bool *protected_fragment) {
+  size_t i = *at + 1u, count = 0, quote_start = 0;
+  bool negate = i < n && (raw[i] == '!' || raw[i] == '^');
+  if (negate)
+    ++i;
+  unsigned char members[SHELL_SCALAR_PATTERN_BYTES];
+  bool protected_member[SHELL_SCALAR_PATTERN_BYTES];
+  char quote = 0;
+  bool mixed = false;
+  for (; i < n; ++i) {
+    unsigned char c = (unsigned char)raw[i];
+    if (!quote && c == '$' && i + 1 < n && raw[i + 1] == '\'') {
+      char literal[SHELL_SCALAR_OPERAND_BYTES];
+      size_t after = i, decoded;
+      if (!shell_scalar_ansi_operand(raw, n, &after, literal, &decoded) ||
+          decoded > SHELL_SCALAR_PATTERN_BYTES - count)
+        return false;
+      for (size_t j = 0; j < decoded; ++j) {
+        members[count] = (unsigned char)literal[j];
+        protected_member[count++] = true;
+      }
+      mixed = true;
+      i = after - 1;
+      continue;
+    }
+    bool protected_byte = quote != 0;
+    if (c == '\\' && quote != '\'') {
+      if (i + 1 == n ||
+          !(shell_scalar_operand_escape((unsigned char)raw[i + 1], quote,
+                                        SHELL_SCALAR_DATA_PATTERN) ||
+            (!quote && raw[i + 1] == '-')))
+        return false;
+      c = (unsigned char)raw[++i];
+      protected_byte = mixed = true;
+    } else if (quote && c == (unsigned char)quote) {
+      /* Empty protection markers have context-sensitive semantics. */
+      if (count == quote_start)
+        return false;
+      quote = 0;
+      continue;
+    } else if (!quote && (c == '\'' || c == '"')) {
+      quote = (char)c;
+      quote_start = count;
+      mixed = true;
+      continue;
+    } else if (!quote && c == ']' && count) {
+      break;
+    }
+    if (count == SHELL_SCALAR_PATTERN_BYTES)
+      return false;
+    members[count] = c;
+    protected_member[count++] = protected_byte;
+  }
+  if (i == n || quote || !count || !mixed)
+    return false;
+  bool seen[128] = {false};
+  for (size_t j = 0; j < count; ++j) {
+    unsigned char c = members[j];
+    if (!c || c >= 128 ||
+        !(shell_scalar_pattern_literal_byte(c) || strchr("*?[~", c)) ||
+        (!protected_member[j] &&
+         (c == '[' || (c == '-' && j && j + 1u < count))))
+      return false;
+    seen[c] = true;
+  }
+  /* A leading ] is a member. Put a hyphen at an edge; never synthesize
+   * [!...] or [^...] from a positive set of literal negation bytes. */
+  char set[SHELL_SCALAR_PATTERN_BYTES];
+  size_t length = 0;
+  if (seen[']'])
+    set[length++] = ']';
+  for (unsigned c = 1; c < 128; ++c)
+    if (seen[c] && !strchr("]-!^[", (int)c))
+      set[length++] = (char)c;
+  if (!negate && !length && (seen['!'] || seen['^'])) {
+    if (seen['-']) {
+      set[length++] = '-';
+      seen['-'] = false;
+    } else if (seen['[']) {
+      set[length++] = '[';
+      seen['['] = false;
+    } else {
+      /* No positive-set spelling exists in the raw grammar. */
+      return false;
+    }
+  }
+  if (seen['!'])
+    set[length++] = '!';
+  if (seen['^'])
+    set[length++] = '^';
+  if (seen['['])
+    set[length++] = '[';
+  if (seen['-'])
+    set[length++] = '-';
+  if (length + 2u + negate > SHELL_SCALAR_PATTERN_BYTES - *used)
+    return false;
+  storage[(*used)++] = '[';
+  if (negate)
+    storage[(*used)++] = '!';
+  memcpy(storage + *used, set, length);
+  *used += length;
+  storage[(*used)++] = ']';
+  *protected_fragment = true;
+  *at = i;
   return true;
 }
 
@@ -780,12 +895,15 @@ static inline SHELL_NONNULL(1, 2, 3) bool shell_scalar_mixed_trim_pattern(
         ++end;
       while (end < n && raw[end] != ']')
         ++end;
-      if (end == n || end - i + 1 > SHELL_SCALAR_PATTERN_BYTES - used ||
-          !shell_scalar_trim_pattern(raw + i, end - i + 1))
+      if (end < n && end - i + 1 <= SHELL_SCALAR_PATTERN_BYTES - used &&
+          shell_scalar_trim_pattern(raw + i, end - i + 1)) {
+        memcpy(storage + used, raw + i, end - i + 1);
+        used += end - i + 1;
+        i = end;
+      } else if (!shell_scalar_project_trim_set(raw, n, &i, storage, &used,
+                                                &protected_fragment)) {
         return false;
-      memcpy(storage + used, raw + i, end - i + 1);
-      used += end - i + 1;
-      i = end;
+      }
       active = true;
       continue;
     }
