@@ -1041,8 +1041,21 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_store_binding(
      * into the save when propagating a weak update. */
     if (changes->save_marks && !fresh && access <= DEP_FD_ACCESS_BINDING &&
         fd.value <= SHELL_DEP_FD_MAX) {
+      /* A conservative mark does not imply the save occupies a place
+       * proved free before this physical operation. Use the entry root,
+       * before a binding write makes that place occupied. */
       uint32_t mark =
           dep_route_state_snapshot(&one, changes, fd, DEP_FD_ACCESS_SCRATCH);
+      if (mark && fd.value < 64) {
+        uint32_t domain = dep_route_root_snapshot(
+            root, changes, dep_fd_numeric(DEP_DOMAIN_UNION),
+            DEP_FD_ACCESS_PROCESS_DOMAIN);
+        if (domain && changes->arena->snapshots[domain - 1].count &&
+            !(dep_domain_value(&changes->arena->snapshots[domain - 1])
+                  .may_occupied &
+              (UINT64_C(1) << fd.value)))
+          mark = 0;
+      }
       dep_route_set_t marks = mark ? changes->arena->snapshots[mark - 1]
                                    : (dep_route_set_t){.ready = true};
       for (uint32_t m = 0; m < marks.count; m++) {
@@ -1061,12 +1074,14 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_store_binding(
             places.candidates != UINT64_C(1) << fd.value) {
           uint32_t prior =
               dep_route_state_snapshot(&one, changes, holder, access);
-          if (prior)
-            for (uint32_t r = 0; r < changes->arena->snapshots[prior - 1].count;
-                 r++)
-              if (!dep_route_set_add(
-                      &held, changes->arena->snapshots[prior - 1].routes[r]))
+          if (prior) {
+            const dep_route_set_t *previous =
+                &changes->arena->snapshots[prior - 1];
+            held.truncated |= previous->truncated;
+            for (uint32_t r = 0; r < previous->count; r++)
+              if (!dep_route_set_add(&held, previous->routes[r]))
                 return false;
+          }
         }
         if (!dep_route_state_append_one(&one, changes, holder, access, held)) {
           state->truncated = true;
