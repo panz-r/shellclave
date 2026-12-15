@@ -542,10 +542,12 @@ typedef struct {
    * protected or edge-position hyphens, in an ASCII RHS of at most 65 decoded
    * bytes (no active ranges or locale classes). An unprotected ! or ^ as
    * the first decoded byte after the opening bracket negates a set; protected
-   * leading and subsequent markers are literal members. Question marks outside
-   * sets and sets themselves consume one executor character; truth is unknown
-   * when byte and UTF-8 matching disagree or a decoded span is malformed
-   * UTF-8 on those character-sensitive paths.
+   * leading and subsequent markers are literal members. A closing bracket
+   * is a member when protected or first in the member list after any
+   * negation; later unprotected closing brackets terminate the set.
+   * Question marks outside sets and sets themselves consume one executor
+   * character; truth is unknown when byte and UTF-8 matching disagree or a
+   * decoded span is malformed UTF-8 on those character-sensitive paths.
    * VARIABLE_SET queries
    * scalar presence from execution state, independently of string length or
    * descriptor access;
