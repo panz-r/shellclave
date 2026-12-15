@@ -2786,6 +2786,104 @@ static void conditional_check_nameref_predicate(void) {
   CHECK(!shell_dep_graph_validate(graph).valid);
 }
 
+static void conditional_check_positional_predicate(void) {
+  static const struct {
+    const char *source;
+    shell_conditional_truth_t truth;
+    bool reached, scalar_read, unresolved;
+  } cases[] = {
+      {"[[ -v 1 ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true, false,
+       false},
+      {"[[ -v 12 ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true, false,
+       false},
+      {"[[ -v 0 ]] && cat <reached", SHELL_CONDITIONAL_TRUE, true, false,
+       false},
+      {"[[ -v 0 ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false, false,
+       false},
+      {"[[ ! -v '00' ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false, false,
+       false},
+      {"[[ -v 1 || -v ref ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true,
+       true, false},
+      {"[[ -v 0 || -v ref ]] && cat <reached", SHELL_CONDITIONAL_TRUE, true,
+       false, false},
+      {"[[ -v 1 || x || -n $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE, false,
+       false, false},
+      {"[[ -v 1 && '' && -n $(cat <reached) ]]", SHELL_CONDITIONAL_FALSE, false,
+       false, false},
+      {"[[ -v 1 && -n $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN, true,
+       false, true},
+      {"[[ -v 0 || -n $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE, false, false,
+       false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    conditional_parse(cases[i].source);
+    unsigned owner = conditional_condition_node();
+    const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+    CHECK(cmd->conditional_truth == cases[i].truth);
+    CHECK(cmd->conditional_unresolved == cases[i].unresolved &&
+          !cmd->conditional_arithmetic_unresolved);
+    CHECK(reads_file("reached") == cases[i].reached);
+    unsigned reads = 0, substitutions = 0;
+    for (unsigned e = 0; e < graph->edge_count; ++e) {
+      const shell_dep_edge_t *edge = &graph->edges[e];
+      CHECK(edge->type != SHELL_EDGE_FILE_TEST);
+      substitutions += edge->type == SHELL_EDGE_SUBST;
+      if (edge->flags != SHELL_DEP_EDGE_FLAG_ENV_READ)
+        continue;
+      CHECK(edge->type == SHELL_EDGE_ENV && edge->to == owner);
+      CHECK(shell_dep_doc_env_name_equals(&graph->nodes[edge->from].doc, "ref",
+                                          3));
+      reads++;
+    }
+    CHECK(reads == cases[i].scalar_read);
+    CHECK((substitutions != 0) == cases[i].unresolved);
+  }
+  conditional_parse("if [[ -v 1 ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && reads_file("right"));
+  conditional_parse("if [[ -v 0 ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && !reads_file("right"));
+  /* Positional lookups must not establish presence of ordinary variables. */
+  conditional_parse("[[ -v 1 ]] && [[ ! -v ref ]] && cat <reached");
+  CHECK(reads_file("reached"));
+  conditional_parse("unset ref; [[ -v 1 && -v ref ]] && cat <reached");
+  CHECK(!reads_file("reached"));
+
+  static const char *const forms[] = {"[[ -v '1'\"2\" ]]", "[[ -v 0 ]]",
+                                      "[[ ! -v $'0\\0tail' ]]"};
+  for (unsigned i = 0; i < sizeof(forms) / sizeof(*forms); ++i) {
+    conditional_current = forms[i];
+    conditional_comparison_resolver_t resolver = {.unresolved = {true, true}};
+    uint8_t unresolved[SHELL_DEP_MAX_NODES];
+    CHECK(shell_dep_graph_parse_resolved(
+              conditional_current, strlen(conditional_current), "/workspace",
+              &limits, graph, resolve_comparison, &resolver,
+              unresolved) == SHELL_DEP_OK);
+    CHECK(!resolver.calls && shell_dep_graph_validate(graph).valid);
+    unsigned owner = conditional_condition_node();
+    shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+    shell_conditional_truth_t truth = i == 0   ? SHELL_CONDITIONAL_UNKNOWN
+                                      : i == 1 ? SHELL_CONDITIONAL_TRUE
+                                               : SHELL_CONDITIONAL_FALSE;
+    CHECK(cmd->conditional_predicate == SHELL_CONDITIONAL_POSITIONAL_SET &&
+          cmd->conditional_operand_count == 1 &&
+          cmd->conditional_truth == truth && !cmd->conditional_unresolved &&
+          !unresolved[owner]);
+    /* External graph validation must reject unproved or contradicted truth. */
+    for (unsigned forged = SHELL_CONDITIONAL_FALSE;
+         forged <= SHELL_CONDITIONAL_TRUE; ++forged) {
+      if (forged == (unsigned)truth)
+        continue;
+      cmd->conditional_truth = (shell_conditional_truth_t)forged;
+      CHECK(!shell_dep_graph_validate(graph).valid);
+    }
+    cmd->conditional_truth = truth;
+    cmd->conditional_unresolved = true;
+    CHECK(!shell_dep_graph_validate(graph).valid);
+    cmd->conditional_unresolved = false;
+    CHECK(shell_dep_graph_validate(graph).valid);
+  }
+}
+
 static void conditional_check_comparisons(void) {
   conditional_current = "[[ ! 'left' != \"right\" ]]";
   CHECK(shell_parse_draft(conditional_current, strlen(conditional_current),
@@ -3265,6 +3363,8 @@ static void conditional_check_patterns(void) {
       {"[[ x != x* ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ x == \"\"* ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
       {"[[ -v UID ]]", SHELL_CONDITIONAL_VARIABLE_SET},
+      {"[[ -v '1'2 ]]", SHELL_CONDITIONAL_POSITIONAL_SET},
+      {"[[ ! -v 0 ]]", SHELL_CONDITIONAL_POSITIONAL_SET},
       {"[[ -R 're'f ]]", SHELL_CONDITIONAL_VARIABLE_NAMEREF},
       {"[[ ! -R ref ]]", SHELL_CONDITIONAL_VARIABLE_NAMEREF},
       {"[[ -o nounset ]]", SHELL_CONDITIONAL_OPTION_SET},
@@ -3806,6 +3906,7 @@ static int run_conditional(int argc, char **argv) {
   conditional_check_ordering();
   conditional_check_option_predicate();
   conditional_check_nameref_predicate();
+  conditional_check_positional_predicate();
   conditional_check_grouped_draft_summaries();
   conditional_check_mixed_literal_comparisons();
   conditional_check_tilde_comparisons();
@@ -5554,7 +5655,7 @@ static int run_presence(int argc, char **argv) {
             e->from == 0 && e->source_fd != 2));
   }
   static const char *const unsupported[] = {
-      "[[ -v \"$name\" ]]", "[[ -v 1 ]]",
+      "[[ -v \"$name\" ]]", "[[ -v 1x ]]",
       "[[ -v 'a[0]' ]]",    "[[ -v 'a[$(printf marker)]' ]]",
       "[[ -R \"$name\" ]]", "[[ -R 'a[0]' ]]",
   };

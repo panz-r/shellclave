@@ -39158,10 +39158,10 @@ static SHELL_NONNULL(1, 2) bool dep_reparse_retained_conditional(
 }
 
 /* A literal primary with unknown filesystem, variable-presence, terminal
- * state, nameref attribute or collation still has a Boolean outcome. Unknown
- * arithmetic or an active word expansion can instead fail before the right
- * subtree is reached.
- * Only the former may justify a proof from a decisive right operand. */
+ * state, nameref attribute, positional presence or collation still has a
+ * Boolean outcome. Unknown arithmetic or an active word expansion can
+ * instead fail before the right subtree is reached. Only the former may
+ * justify a proof from a decisive right operand. */
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_compound_literal_primary(
     const shell_dep_cmd_t *cmd, const shell_condition_node_t *node, bool *truth,
     bool *total) {
@@ -39185,6 +39185,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_compound_literal_primary(
             primary.predicate <= SHELL_CONDITIONAL_FILE_SAME) ||
            primary.predicate == SHELL_CONDITIONAL_TERMINAL ||
            primary.predicate == SHELL_CONDITIONAL_OPTION_SET ||
+           primary.predicate == SHELL_CONDITIONAL_POSITIONAL_SET ||
            shell_conditional_order(primary.predicate) ||
            shell_conditional_name_query(primary.predicate);
   return known;
@@ -40790,15 +40791,17 @@ static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd) {
   shell_source_operation_suspend(&previous);
   shell_source_operation_begin(source, left + right);
   bool known = shell_conditional_evaluate(source, &primary, values, &truth);
-  /* A decoded literal terminal descriptor or option name can be unknown
-   * because its state belongs to the executor. A definite result in that case
-   * is not a proof from the retained expression. Dynamic operands may have
-   * been resolved by the callback; a scratch-limited proof is conservative. */
+  /* A decoded literal terminal descriptor, option name or positional index
+   * can be unknown because its state belongs to the executor. A definite
+   * result in that case is not a proof from the retained expression. Dynamic
+   * operands may have been resolved by the callback; a scratch-limited proof
+   * is conservative. */
   size_t decoded = 0;
   bool runtime_unary =
       !known &&
       (cmd->conditional_predicate == SHELL_CONDITIONAL_TERMINAL ||
-       cmd->conditional_predicate == SHELL_CONDITIONAL_OPTION_SET) &&
+       cmd->conditional_predicate == SHELL_CONDITIONAL_OPTION_SET ||
+       cmd->conditional_predicate == SHELL_CONDITIONAL_POSITIONAL_SET) &&
       !shell_conditional_word_dynamic(source, left) &&
       shell_process_measure_word_value(source, left, &decoded) ==
           SHELL_PROCESS_OK &&
@@ -44462,7 +44465,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
               &r, "CMD node %u: inconsistent binary string truth", i);
         if (n->cmd.conditional_operand_count == 1 &&
             (predicate == SHELL_CONDITIONAL_TERMINAL ||
-             predicate == SHELL_CONDITIONAL_OPTION_SET) &&
+             predicate == SHELL_CONDITIONAL_OPTION_SET ||
+             predicate == SHELL_CONDITIONAL_POSITIONAL_SET) &&
             !dep_static_conditional_truth_valid(&n->cmd))
           dep_validation_error(
               &r, "CMD node %u: inconsistent runtime unary truth", i);

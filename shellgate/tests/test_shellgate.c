@@ -2711,6 +2711,44 @@ TEST(conditional_nameref_contract) {
   sg_gate_free(gate);
 }
 
+TEST(conditional_positional_contract) {
+  sg_gate_t *gate = gate_with_rules((const char *[]){"printf *"}, 1);
+  ASSERT(gate != NULL);
+  ASSERT_SG_OK(sg_gate_set_stop_mode(gate, SG_EVAL_ALL));
+  sg_result_t result;
+  ASSERT_SG_OK(eval_cmd(gate, "[[ -v 1 ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_SG_OK(
+      sg_gate_set_reject_mask(gate, SHELL_FEAT_VARS | SHELL_FEAT_GLOBS));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ -v '1'2 ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && !result.subcommand_count &&
+         !result.unresolved_expansion_flags);
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, 0));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ ! -v 0 ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && !result.subcommand_count &&
+         !result.unresolved_expansion_flags);
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, true, "blocked", false));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ -v 1 ]] && blocked", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ -v 1 ]] || blocked", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ -v 1 && -n $(blocked) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 1 &&
+         result.has_dynamic_substitution_io &&
+         (result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
+  ASSERT_SG_OK(eval_cmd(gate, "[[ -v 0 || -n $(printf skipped) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.has_dynamic_substitution_io &&
+         !result.unresolved_expansion_flags &&
+         !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
+  ASSERT(eval_cmd(gate, "[[ -v $name ]]", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ -v '1[0]' ]]", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ -v 1x ]]", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ -R 1 ]]", &result) == SG_ERR_PARSE);
+  ASSERT(eval_cmd(gate, "[[ -v 1 && ]] ", &result) == SG_ERR_PARSE);
+  sg_gate_free(gate);
+}
+
 TEST(conditional_string_contract) {
   sg_gate_t *gate = gate_with_rules((const char *[]){"printf *"}, 1);
   ASSERT(gate != NULL);
@@ -7854,6 +7892,7 @@ int main(int argc, char **argv) {
   RUN(conditional_ordering_contract);
   RUN(conditional_option_contract);
   RUN(conditional_nameref_contract);
+  RUN(conditional_positional_contract);
   RUN(conditional_string_contract);
   RUN(dynamic_substitution_flow_contract);
   RUN(expansion_phases_survive_failed_setup);

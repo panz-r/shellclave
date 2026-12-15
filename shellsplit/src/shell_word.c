@@ -10,22 +10,34 @@
 #include <stdlib.h>
 
 typedef struct {
-  bool valid;
-  size_t length;
-} scalar_name_t;
-static SHELL_NONNULL(2) bool scalar_byte(unsigned char byte, void *context) {
-  scalar_name_t *name = context;
-  name->valid &= name->length++ ? shell_ascii_alnum(byte) || byte == '_'
-                                : shell_ascii_alpha(byte) || byte == '_';
+  shell_word_name_kind_t kind;
+  bool started;
+} static_name_t;
+static SHELL_NONNULL(2) bool name_byte(unsigned char byte, void *context) {
+  static_name_t *name = context;
+  if (!name->started) {
+    name->started = true;
+    if (shell_ascii_alpha(byte) || byte == '_')
+      name->kind = SHELL_WORD_NAME_SCALAR;
+    else if (shell_ascii_digit(byte))
+      name->kind = SHELL_WORD_NAME_POSITIONAL;
+  } else if ((name->kind == SHELL_WORD_NAME_SCALAR &&
+              !(shell_ascii_alnum(byte) || byte == '_')) ||
+             (name->kind == SHELL_WORD_NAME_POSITIONAL &&
+              !shell_ascii_digit(byte))) {
+    name->kind = SHELL_WORD_NAME_INVALID;
+  }
   return true;
 }
 
-bool shell_word_static_scalar(const char *word, size_t length) {
-  scalar_name_t name = {.valid = true};
-  return !shell_source_word_has_dynamic_syntax_in_context(
-             word, length, SHELL_SOURCE_WORD_CONDITIONAL) &&
-         shell_source_visit_decoded_word(word, length, scalar_byte, &name) &&
-         name.valid && name.length != 0;
+shell_word_name_kind_t shell_word_static_name_kind(const char *word,
+                                                   size_t length) {
+  static_name_t name = {0};
+  if (shell_source_word_has_dynamic_syntax_in_context(
+          word, length, SHELL_SOURCE_WORD_CONDITIONAL) ||
+      !shell_source_visit_decoded_word(word, length, name_byte, &name))
+    return SHELL_WORD_NAME_INVALID;
+  return name.kind;
 }
 
 static SHELL_NONNULL(1, 5) shell_process_status_t
