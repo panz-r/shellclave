@@ -6698,6 +6698,122 @@ static void source_lexical_fact_refusal_cutoffs(void) {
   }
 }
 
+/* A failed final boundary probe must not turn a tentative lexical fact into
+ * a successful one, or publish a speculative next-alternative offset. */
+static void source_late_boundary_refusals(void) {
+  enum { NEGATOR, DELIMITER, SELECTOR, COPROC, CASE_NEXT, PARAMETER_NAME };
+  static const struct {
+    const char *source;
+    int mode, result;
+    size_t offset;
+  } cases[] = {
+      {"!\\\n\\\nx", NEGATOR, 0, 0},
+      {"!\\\n\\\n", NEGATOR, 1, 1},
+      {"!<\\\n\\\n(x)", NEGATOR, 0, 0},
+      {"12>f", DELIMITER, SHELL_HEREDOC_WORD_MISSING, 0},
+      {"{fd}>f", DELIMITER, SHELL_HEREDOC_WORD_MISSING, 0},
+      {"{a[0]}>f", DELIMITER, SHELL_HEREDOC_WORD_MISSING, 0},
+      {"word>f", DELIMITER, SHELL_HEREDOC_WORD_COMPLETE, 4},
+      {"12<\\\n\\\nx", DELIMITER, SHELL_HEREDOC_WORD_MISSING, 0},
+      {"x<\\\n\\\nx", SELECTOR, SHELL_SOURCE_CASE_COMPLETE, 1},
+      {"x<\\\n\\\n", SELECTOR, SHELL_SOURCE_CASE_INCOMPLETE, 6},
+      {"name a[0]\\\n\\\n", COPROC, 1, 5},
+      {"name a[0]\\\n\\\n+=x", COPROC, 1, 5},
+      {"x | \\\n\\\nx", CASE_NEXT, SHELL_SOURCE_CASE_ARM_UNFRAMED, 8},
+      {"$abc", PARAMETER_NAME, 1, 3},
+      {"${abc}", PARAMETER_NAME, 1, 3},
+      {"${123}", PARAMETER_NAME, 1, 3},
+      {"$1", PARAMETER_NAME, 1, 1},
+      {"${_x1}", PARAMETER_NAME, 1, 3},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    bool refused = false, finished = false;
+    for (size_t budget = 0; budget < 64; ++budget) {
+      SHELL_SOURCE_INLINE_STORAGE(storage);
+      SHELL_SOURCE_OPERATION_BEGIN(storage, source, length);
+      shell_source_work_limit(budget);
+      size_t offset = SIZE_MAX;
+      int result = 0;
+      const char *name = NULL;
+      shell_source_pending_heredoc_t pending = {0};
+      shell_source_case_header_t header = {0};
+      shell_source_case_arm_t arm = {0};
+      switch (cases[i].mode) {
+      case NEGATOR:
+        result =
+            shell_source_match_pipeline_negator(source, length, 0, &offset);
+        break;
+      case DELIMITER:
+        offset = 0;
+        result = shell_source_probe_heredoc_delimiter(source, length, &offset,
+                                                      &pending);
+        break;
+      case SELECTOR:
+        result = shell_source_case_selector_end(source, length, 0, 1, &header);
+        offset = header.selector_end;
+        break;
+      case COPROC:
+        offset = shell_source_coproc_body_after_name(source, length, 0, 4);
+        result = offset != 0;
+        break;
+      case CASE_NEXT:
+        result =
+            shell_source_case_pattern_end(source, length, 0, 1, &arm, &offset);
+        break;
+      case PARAMETER_NAME:
+        result =
+            shell_source_word_parameter_name(source, length, &name, &offset);
+        break;
+      }
+      if (shell_source_work_exhausted()) {
+        switch (cases[i].mode) {
+        case NEGATOR:
+        case COPROC:
+          CHECK(!result && offset == 0);
+          break;
+        case DELIMITER:
+          CHECK(result == SHELL_HEREDOC_WORD_INCOMPLETE && offset == 0);
+          break;
+        case SELECTOR:
+          CHECK(result == SHELL_SOURCE_CASE_INCOMPLETE &&
+                !header.selector_complete);
+          break;
+        case CASE_NEXT:
+          CHECK(result == SHELL_SOURCE_CASE_ARM_INCOMPLETE &&
+                offset == SIZE_MAX);
+          break;
+        case PARAMETER_NAME:
+          CHECK(!result && !name && offset == SIZE_MAX);
+          break;
+        }
+        refused = true;
+      } else {
+        CHECK(shell_source_resource_error() == SHELL_OK);
+        CHECK(result == cases[i].result && offset == cases[i].offset);
+        if (cases[i].mode == PARAMETER_NAME)
+          CHECK(name == source + (source[1] == '{' ? 2 : 1));
+        finished = true;
+      }
+      shell_source_operation_end();
+    }
+    CHECK(refused && finished);
+  }
+  static const char *const invalid[] = {
+      "$",         "${}",        "${abc",   "$12",       "$?",
+      "$$",        "${!abc}",    "${#abc}", "${abc:-x}", "$a\\\nb",
+      "${a\\\nb}", "${abc}tail", "$a.b",    "${1x}",     "${abc[0]}",
+      "${@}",      "${abc}}",    "$abc}",   "$abc\\\n"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    const char *name = NULL;
+    size_t length = SIZE_MAX;
+    CHECK(!shell_source_word_parameter_name(invalid[i], strlen(invalid[i]),
+                                            &name, &length));
+    CHECK(!name && length == SIZE_MAX);
+  }
+}
+
 static size_t case_matching_work(size_t length, size_t alternatives) {
   char source[8192];
   char *cursor = source;
@@ -13689,6 +13805,7 @@ static int run_source(int argc, char **argv) {
   source_arithmetic_span_cutoffs();
   source_redirect_refusal_cutoffs();
   source_lexical_fact_refusal_cutoffs();
+  source_late_boundary_refusals();
   size_t case_work = case_matching_work(512, 64);
   CHECK(case_work && case_matching_work(2048, 256) < 6 * case_work);
   size_t mixed_work = mixed_case_join_work(6);
