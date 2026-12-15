@@ -23774,7 +23774,9 @@ TEST(sair_global_character_output_tiling) {
 }
 
 /* Global/first wildcard substitution cannot copy a complete match before
- * the selected replacement. */
+ * the selected replacement. Longest sensitive ASCII trims cannot leave
+ * a target into which the selected match could have extended. Check all
+ * three proofs through the public constructor and independent validator. */
 static void check_sair_wildcard_output_refinements(unsigned group) {
   static const struct {
     const char *expression, *target;
@@ -23802,6 +23804,21 @@ static void check_sair_wildcard_output_refinements(unsigned group) {
        "abq", false, 1},
       {"${x/a*b/q}", "aazbq", false, 1},
       {"${x/[!a]?/q}", "bbq", false, 1},
+      {"${x##a*?}", "z", true, 2},
+      {"${x##a*?}", "aa", false, 2},
+      {"${x##a*?}", "az", false, 2},
+      {"${x%%?*a}", "z", true, 2},
+      {"${x%%?*a}", "aa", false, 2},
+      {"${x##a*[!b]}", "z", true, 2},
+      {"${x##a*[!b]}", "ac", false, 2},
+      {"${x##a*[!b]}", "ab", true, 2},
+      {"${x%%[!b]*a}", "ca", false, 2},
+      {"${x##[!a]*?}", "bb", false, 2},
+      {"${x##[!a]*?}", "aa", true, 2},
+      {"${x##a?*}", "z", true, 2},
+      {"${x##a?*}", "aa", false, 2},
+      {"${x##a?*b}", "zzb", true, 2},
+      {"${x##a?*b}", "abbb", false, 2},
   };
   shell_dep_limits_t limits[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS];
   shell_dep_entry_partition_t *cases =
@@ -23894,6 +23911,12 @@ static void check_sair_wildcard_output_refinements(unsigned group) {
       {"${x/a?/q}", "qax", 1},
       {"${x/a?/q}", "zaq", 1},
       {"${x/a?/ax}", "axa", 1},
+      /* The fixed free-end portion does not occur in the target. */
+      {"${x##a*[!b]}", "b", 2},
+      {"${x##a?*b}", "z", 2},
+      /* Sensitive matches cannot assume high bytes are characters. */
+      {"${x##a*?}", "é", 2},
+      {"${x%%?*a}", "é", 2},
   };
   for (size_t i = 0; i < sizeof(possible) / sizeof(*possible); ++i) {
     if (possible[i].group != group)
@@ -23924,6 +23947,11 @@ TEST(sair_global_wildcard_copy_run_exclusion) {
 
 TEST(sair_first_wildcard_copy_run_exclusion) {
   check_sair_wildcard_output_refinements(1);
+  pass_count++;
+}
+
+TEST(sair_longest_sensitive_trim_ascii_target) {
+  check_sair_wildcard_output_refinements(2);
   pass_count++;
 }
 
@@ -30107,6 +30135,7 @@ int main(int argc, char **argv) {
   RUN(sair_global_character_output_tiling);
   RUN(sair_global_wildcard_copy_run_exclusion);
   RUN(sair_first_wildcard_copy_run_exclusion);
+  RUN(sair_longest_sensitive_trim_ascii_target);
   RUN(case_selector_scalar_only_work);
   RUN(case_selector_lexical_reuse);
   RUN(dynamic_iteration_snapshot_equality_work);

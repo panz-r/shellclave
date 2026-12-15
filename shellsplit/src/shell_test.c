@@ -992,7 +992,9 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
   }
   if (inverse->mode == SHELL_TEST_INVERSE_LONGEST_PREFIX ||
       inverse->mode == SHELL_TEST_INVERSE_LONGEST_SUFFIX) {
-    /* The pattern has a star and only character-insensitive ASCII atoms.
+    /* The pattern has a star and ASCII atoms. For character-sensitive
+     * atoms require an ASCII target, so the extending match below uses
+     * whole characters in both admitted locale modes.
      * After a successful removal, that star could absorb additional input
      * up to ANY occurrence of the fixed free-end portion in the remaining
      * value. Such a target cannot be the result of a nonempty longest
@@ -1006,6 +1008,16 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
     shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
     size_t count =
         shell_scalar_pattern_atoms(inverse->pattern.value, pattern, atoms);
+    bool sensitive = false;
+    for (size_t j = 0; j < count; ++j)
+      sensitive |= atoms[j].kind == '?' || atoms[j].negate;
+    if (sensitive) {
+      if (!shell_source_work_charge(length))
+        return false;
+      for (size_t i = 0; i < length; ++i)
+        if ((unsigned char)target[i] >= 128u)
+          return false;
+    }
     bool prefix = inverse->mode == SHELL_TEST_INVERSE_LONGEST_PREFIX;
     size_t fixed = 0;
     while (fixed < count &&
