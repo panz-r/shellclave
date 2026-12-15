@@ -247,12 +247,14 @@ static SHELL_NONNULL(1) shell_error_t
     if (shell_source_work_exhausted())
       goto work_exhausted;
     brackets += input[i] == '[';
-    conditional |= input[i] == '[' &&
-                   shell_source_logical_next_is(input, length, i, '[', NULL);
-    document |= input[i] == '<' &&
-                shell_source_logical_next_is(input, length, i, '<', NULL);
-    grouped |= shell_source_heredoc_fragment_open(input, length, i) ||
-               shell_source_process_substitution_open(input, length, i, NULL);
+    conditional = conditional ||
+                  (input[i] == '[' &&
+                   shell_source_logical_next_is(input, length, i, '[', NULL));
+    document =
+        document || (input[i] == '<' &&
+                     shell_source_logical_next_is(input, length, i, '<', NULL));
+    grouped = grouped || shell_source_heredoc_fragment_open(input, length, i) ||
+              shell_source_process_substitution_open(input, length, i, NULL);
   }
   if (shell_source_work_exhausted())
     goto work_exhausted;
