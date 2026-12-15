@@ -2777,15 +2777,17 @@ typedef struct {
 
 /* Required source is readable for length bytes. On success, number describes
  * the validated digits and a radix in [2, 64], suitable for value conversion.
- * On failure, after still marks a consumed digit prefix (at least the first
- * digit when present); digits/base are unspecified. Feature discovery may skip
- * that prefix to avoid retrying every suffix. Semantic consumers must reject
- * the failed spelling, rather than treating the prefix as a valid number.
+ * On failure, after marks the consumed prefix (at least the first byte
+ * when starting at a digit); digits/base are unspecified. Feature discovery
+ * may skip that prefix to avoid retrying every suffix. Resource refusal ends
+ * the scan; semantic consumers must reject the failed spelling rather than
+ * treating the prefix as a valid number.
  */
 static inline SHELL_NONNULL(1, 4) bool shell_source_scan_arithmetic_number(
     const char *input, size_t length, size_t position,
     shell_source_arithmetic_number_t *number) {
-  position = shell_source_skip_escaped_line_endings(input, length, position);
+  position = shell_source_skip_escaped_line_endings_cancellable(input, length,
+                                                                position);
   number->after = position;
   if (position >= length || !shell_ascii_digit((unsigned char)input[position]))
     return false;
@@ -2798,8 +2800,8 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_scan_arithmetic_number(
 
   /* Hexadecimal has priority over the leading-zero legacy-octal spelling. */
   if (first == '0') {
-    size_t prefix =
-        shell_source_skip_escaped_line_endings(input, length, position);
+    size_t prefix = shell_source_skip_escaped_line_endings_cancellable(
+        input, length, position);
     if (shell_source_work_exhausted())
       return false;
     if (prefix < length && (input[prefix] == 'x' || input[prefix] == 'X')) {
@@ -2808,8 +2810,8 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_scan_arithmetic_number(
       /* Bash accepts a prefix without digits as zero. */
       for (;;) {
         SHELL_SOURCE_WORD_SCAN(1);
-        size_t next =
-            shell_source_skip_escaped_line_endings(input, length, position);
+        size_t next = shell_source_skip_escaped_line_endings_cancellable(
+            input, length, position);
         if (shell_source_work_exhausted()) {
           number->after = position;
           return false;
@@ -2831,8 +2833,8 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_scan_arithmetic_number(
   bool legacy_octal = first == '0';
   for (;;) {
     SHELL_SOURCE_WORD_SCAN(1);
-    size_t next =
-        shell_source_skip_escaped_line_endings(input, length, position);
+    size_t next = shell_source_skip_escaped_line_endings_cancellable(
+        input, length, position);
     if (shell_source_work_exhausted()) {
       number->after = position;
       return false;
@@ -2852,7 +2854,8 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_scan_arithmetic_number(
   }
 
   number->after = position;
-  size_t hash = shell_source_skip_escaped_line_endings(input, length, position);
+  size_t hash = shell_source_skip_escaped_line_endings_cancellable(
+      input, length, position);
   if (shell_source_work_exhausted())
     return false;
   if (hash >= length || input[hash] != '#') {
@@ -2868,8 +2871,8 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_scan_arithmetic_number(
   size_t digits = 0;
   for (;;) {
     SHELL_SOURCE_WORD_SCAN(1);
-    size_t next =
-        shell_source_skip_escaped_line_endings(input, length, position);
+    size_t next = shell_source_skip_escaped_line_endings_cancellable(
+        input, length, position);
     if (shell_source_work_exhausted()) {
       number->after = position;
       return false;

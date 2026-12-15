@@ -61,13 +61,13 @@ static const struct {
  * Cursor and output storage are established by the arithmetic boundary. */
 static SHELL_NONNULL(1) void skip_space(arithmetic_parser_t *p) {
   for (;;) {
-    if (shell_source_work_exhausted()) {
+    if (!p->valid || shell_source_resource_error() != SHELL_OK) {
       p->valid = false;
       return;
     }
-    p->position = shell_source_skip_escaped_line_endings(p->source, p->length,
-                                                         p->position);
-    if (shell_source_work_exhausted()) {
+    p->position = shell_source_skip_escaped_line_endings_cancellable(
+        p->source, p->length, p->position);
+    if (shell_source_resource_error() != SHELL_OK) {
       p->valid = false;
       return;
     }
@@ -81,12 +81,16 @@ static SHELL_NONNULL(1) void skip_space(arithmetic_parser_t *p) {
 
 static SHELL_NONNULL(1, 2) bool match(arithmetic_parser_t *p,
                                       const char *text) {
+  if (!p->valid || shell_source_resource_error() != SHELL_OK) {
+    p->valid = false;
+    return false;
+  }
   size_t saved = p->position;
   for (size_t i = 0; text[i]; ++i) {
     SHELL_SOURCE_WORD_SCAN(1);
-    p->position = shell_source_skip_escaped_line_endings(p->source, p->length,
-                                                         p->position);
-    if (shell_source_work_exhausted()) {
+    p->position = shell_source_skip_escaped_line_endings_cancellable(
+        p->source, p->length, p->position);
+    if (shell_source_resource_error() != SHELL_OK) {
       p->position = saved;
       p->valid = false;
       return false;
@@ -124,8 +128,9 @@ static SHELL_NONNULL(1) arithmetic_value_t number(arithmetic_parser_t *p) {
   bool fits = true;
   for (size_t i = literal.digits; i < literal.after;) {
     SHELL_SOURCE_WORD_SCAN(1);
-    i = shell_source_skip_escaped_line_endings(p->source, literal.after, i);
-    if (shell_source_work_exhausted()) {
+    i = shell_source_skip_escaped_line_endings_cancellable(p->source,
+                                                           literal.after, i);
+    if (shell_source_resource_error() != SHELL_OK) {
       p->valid = false;
       return (arithmetic_value_t){0};
     }
@@ -247,7 +252,7 @@ static SHELL_NONNULL(1, 2) primary_kind_t
     size_t first = p->position;
     do {
       SHELL_SOURCE_WORD_SCAN(1);
-      if (shell_source_work_exhausted()) {
+      if (shell_source_resource_error() != SHELL_OK) {
         p->valid = false;
         return PRIMARY_VALUE;
       }
@@ -327,7 +332,7 @@ static SHELL_NONNULL(1) arithmetic_value_t
    * operator bytes. This preserves exact operator order without a stack. */
   for (size_t i = end; value.known && i > start;) {
     SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted()) {
+    if (shell_source_resource_error() != SHELL_OK) {
       p->valid = false;
       return (arithmetic_value_t){0};
     }
@@ -383,6 +388,10 @@ static SHELL_NONNULL(1, 2) void arithmetic_push(arithmetic_parser_t *p,
                                                 arithmetic_parse_kind_t kind,
                                                 size_t depth,
                                                 unsigned minimum) {
+  if (!p->valid || shell_source_resource_error() != SHELL_OK) {
+    p->valid = false;
+    return;
+  }
   if (depth > SHELL_MAX_SUBCOMMANDS) {
     shell_source_structural_fail();
     p->valid = false;
@@ -434,7 +443,7 @@ static SHELL_NONNULL(1) arithmetic_value_t parse_comma(arithmetic_parser_t *p) {
   arithmetic_value_t value = {0};
   bool evaluating = p->evaluating;
   arithmetic_push(p, &top, ARITHMETIC_COMMA, 1, 0);
-  while (top && p->valid) {
+  while (top && p->valid && shell_source_resource_error() == SHELL_OK) {
     arithmetic_frame_t *frame = top;
     size_t depth = frame->depth, selected;
     switch (frame->step) {
@@ -546,6 +555,8 @@ static SHELL_NONNULL(1) arithmetic_value_t parse_comma(arithmetic_parser_t *p) {
     shell_source_stack_rewind(frame->mark);
   }
   p->evaluating = evaluating;
+  if (shell_source_resource_error() != SHELL_OK)
+    p->valid = false;
   shell_source_stack_rewind(mark);
   return value;
 }
@@ -554,9 +565,12 @@ shell_arithmetic_result_t shell_arithmetic_analyze(const char *source,
                                                    size_t length) {
   arithmetic_parser_t p = {.source = source, .length = length, .valid = true};
   skip_space(&p);
-  arithmetic_value_t value = p.position == length ? known(0) : parse_comma(&p);
+  arithmetic_value_t value = !p.valid               ? (arithmetic_value_t){0}
+                             : p.position == length ? known(0)
+                                                    : parse_comma(&p);
   skip_space(&p);
-  bool supported = p.valid && p.position == length;
+  bool supported = p.valid && p.position == length &&
+                   shell_source_resource_error() == SHELL_OK;
   value.known = value.known && !p.uncertain_expansion;
   return (shell_arithmetic_result_t){supported, supported && value.known,
                                      supported && value.known ? value.value
@@ -569,11 +583,13 @@ shell_arithmetic_analyze_scalar(const char *source, size_t length,
                                 void *context) {
   /* Expanded values contain no shell lexical operations. In particular, a
    * protected dollar or backslash cannot acquire source semantics here. */
-  if (shell_source_find_byte(source, '$', length) ||
-      shell_source_work_exhausted() ||
-      shell_source_find_byte(source, '\\', length) ||
-      shell_source_work_exhausted())
+  if (shell_source_resource_error() != SHELL_OK)
     return (shell_arithmetic_scalar_result_t){0};
+  for (size_t i = 0; i < length; ++i) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted() || source[i] == '$' || source[i] == '\\')
+      return (shell_arithmetic_scalar_result_t){0};
+  }
   arithmetic_parser_t p = {.source = source,
                            .length = length,
                            .valid = true,
@@ -582,9 +598,12 @@ shell_arithmetic_analyze_scalar(const char *source, size_t length,
                            .visitor = visitor,
                            .context = context};
   skip_space(&p);
-  arithmetic_value_t value = p.position == length ? known(0) : parse_comma(&p);
+  arithmetic_value_t value = !p.valid               ? (arithmetic_value_t){0}
+                             : p.position == length ? known(0)
+                                                    : parse_comma(&p);
   skip_space(&p);
-  bool supported = p.valid && p.position == length;
+  bool supported = p.valid && p.position == length &&
+                   shell_source_resource_error() == SHELL_OK;
   bool proved =
       supported && value.known && !p.uncertain_expansion && !p.references;
   return (shell_arithmetic_scalar_result_t){
@@ -596,16 +615,17 @@ shell_arithmetic_analyze_scalar(const char *source, size_t length,
 bool shell_arithmetic_substring_supported(const char *source, size_t length) {
   arithmetic_parser_t p = {.source = source, .length = length, .valid = true};
   skip_space(&p);
-  if (p.position < length && source[p.position] != ':')
+  if (p.valid && p.position < length && source[p.position] != ':')
     (void)parse_comma(&p);
   skip_space(&p);
   if (p.valid && p.position < length) {
     if (!match(&p, ":"))
       return false;
     skip_space(&p);
-    if (p.position < length)
+    if (p.valid && p.position < length)
       (void)parse_comma(&p);
     skip_space(&p);
   }
-  return p.valid && p.position == length;
+  return p.valid && p.position == length &&
+         shell_source_resource_error() == SHELL_OK;
 }

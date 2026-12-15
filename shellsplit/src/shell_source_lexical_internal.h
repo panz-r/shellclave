@@ -335,6 +335,22 @@ static inline size_t shell_source_skip_escaped_line_endings(const char *input,
   return shell_source_work_exhausted() ? length : position;
 }
 
+/* A failed semantic probe may discard its cursor. Keep this separate from
+ * exact-boundary scans, whose callers may still require the full extent. */
+static inline SHELL_NONNULL(1) size_t
+    shell_source_skip_escaped_line_endings_cancellable(const char *input,
+                                                       size_t length,
+                                                       size_t position) {
+  while (position < length && length - position >= 2 &&
+         input[position] == '\\' && input[position + 1] == '\n') {
+    SHELL_SOURCE_PREFIX_SCAN(2);
+    if (shell_source_work_exhausted())
+      break;
+    position += 2;
+  }
+  return position;
+}
+
 /* Reverse counterpart for source ranges that end immediately after logical
  * punctuation.  It strips only physical continuations, never horizontal
  * whitespace, ordinary line breaks or a newline after an escaped backslash.
