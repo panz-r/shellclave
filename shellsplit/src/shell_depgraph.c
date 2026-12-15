@@ -25761,7 +25761,17 @@ static SHELL_NONNULL(1) shell_test_literal_inverse_t
        * without enumerating its members. Other inverses may still fail. */
       bool single_global = r->mode == SHELL_SCALAR_REPLACE_ALL && count == 1 &&
                            (atoms[0].kind == '[' || atoms[0].kind == '?');
-      if (!r->replacement_length && !single_global &&
+      bool anchored = r->mode == SHELL_SCALAR_REPLACE_PREFIX ||
+                      r->mode == SHELL_SCALAR_REPLACE_SUFFIX;
+      bool star = false;
+      for (size_t j = 0; j < count; ++j)
+        star |= atoms[j].kind == '*';
+      /* A forced edge gives a necessary placement/maximality proof even
+       * when the replacement is empty and the input language is infinite. */
+      bool edge_star =
+          count && star &&
+          (anchored || atoms[0].kind == '*' || atoms[count - 1u].kind == '*');
+      if (!r->replacement_length && !single_global && !edge_star &&
           !shell_scalar_pattern_finite_literals(atoms, count, members))
         return inverse;
       inverse.mode = r->mode == SHELL_SCALAR_REPLACE_FIRST

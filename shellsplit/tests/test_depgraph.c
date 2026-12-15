@@ -23736,7 +23736,7 @@ static void check_sair_replacement_output_partitions(bool tiling) {
     const char *expression, *target;
   } possible[] = {
       {"${x/a*/q}", "q"},           {"${x//a*/q}", "q"},
-      {"${x/#a*/q}", "qz"},         {"${x/%*a/q}", "zq"},
+      {"${x/#a*/q}", "q"},          {"${x/%*a/q}", "q"},
       {"${x/[abcde]/q}", "q"},      {"${x//[abcde]/ac}", "ac"},
       {"${x//?/xy}", "xy"},         {"${x//[!ab]/cd}", "cda"},
       {"${x//[abcde]/ab}", "abab"},
@@ -23819,6 +23819,35 @@ static void check_sair_wildcard_output_refinements(unsigned group) {
       {"${x##a?*}", "aa", false, 2},
       {"${x##a?*b}", "zzb", true, 2},
       {"${x##a?*b}", "abbb", false, 2},
+      /* Derived placement of the only replacement and maximality of
+       * the selected match. No finite inventory of matching inputs. */
+      {"${x//a*/q}", "qz", true, 3},
+      {"${x/a*/q}", "qz", true, 3},
+      {"${x//*a/q}", "zq", true, 3},
+      {"${x/*a/q}", "zq", true, 3},
+      {"${x//*a*/q}", "qz", true, 3},
+      {"${x/*a*/q}", "zq", true, 3},
+      {"${x/#a*/q}", "qz", true, 3},
+      {"${x/%*a/q}", "zq", true, 3},
+      {"${x//*a*/q}", "zqz", true, 3},
+      {"${x/#a*?/q}", "qz", true, 3},
+      {"${x/%?*a/q}", "zq", true, 3},
+      {"${x/#a*b/q}", "qzb", true, 3},
+      {"${x/%a*b/q}", "azq", true, 3},
+      {"${x/*a/q}", "qba", false, 3},
+      {"${x/a*/q}", "zqz", true, 3},
+      /* Empty replacement: an anchored/edge-star match cannot be
+       * invisible in an arbitrary interior gap of the target. */
+      {"${x//a*/}", "a", false, 4},
+      {"${x//*a/}", "a", false, 4},
+      {"${x//*a*/}", "z", true, 4},
+      {"${x//*a*/}", "a", false, 4},
+      {"${x/#a*/}", "a", false, 4},
+      {"${x/%*a/}", "a", false, 4},
+      {"${x/#a*?/}", "z", true, 4},
+      {"${x/%?*a/}", "z", true, 4},
+      {"${x//*a*b/}", "b", true, 4},
+      {"${x//a*b*/}", "a", true, 4},
   };
   shell_dep_limits_t limits[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS];
   shell_dep_entry_partition_t *cases =
@@ -23836,10 +23865,11 @@ static void check_sair_wildcard_output_refinements(unsigned group) {
     limits[j].workspace_size = workspace_bytes;
     ASSERT(limits[j].workspace != NULL);
   }
-  const char *samples[] = {NULL,    "",     "a",   "b",    "z",   "q",
-                           "aa",    "ab",   "az",  "bb",   "ba",  "ac",
-                           "ca",    "qax",  "aaq", "abqz", "zzb", "abbb",
-                           "aazbq", "axxb", "abc", "a b",  "*",   "xyaz"};
+  const char *samples[] = {
+      NULL,  "",     "a",     "b",    "z",   "q",   "aa",  "ab",
+      "az",  "bb",   "ba",    "ac",   "ca",  "qax", "aaq", "abqz",
+      "zzb", "abbb", "aazbq", "axxb", "abc", "a b", "*",   "xyaz",
+      "qz",  "zq",   "zqz",   "qzb",  "azq", "qba", "aqq"};
   for (size_t i = 0; i < sizeof(examples) / sizeof(*examples); ++i) {
     if (examples[i].group != group)
       continue;
@@ -23917,6 +23947,15 @@ static void check_sair_wildcard_output_refinements(unsigned group) {
       /* Sensitive matches cannot assume high bytes are characters. */
       {"${x##a*?}", "é", 2},
       {"${x%%?*a}", "é", 2},
+      /* Correctly placed replacements and genuinely unbounded inverses. */
+      {"${x//a*/q}", "zq", 3},
+      {"${x//*a/q}", "qz", 3},
+      {"${x/#a*b/q}", "qz", 3},
+      {"${x/%a*b/q}", "zq", 3},
+      {"${x//a*/}", "z", 4},
+      {"${x//*a/}", "z", 4},
+      {"${x/#a*b/}", "z", 4},
+      {"${x/%a*b/}", "z", 4},
   };
   for (size_t i = 0; i < sizeof(possible) / sizeof(*possible); ++i) {
     if (possible[i].group != group)
@@ -23952,6 +23991,150 @@ TEST(sair_first_wildcard_copy_run_exclusion) {
 
 TEST(sair_longest_sensitive_trim_ascii_target) {
   check_sair_wildcard_output_refinements(2);
+  pass_count++;
+}
+
+TEST(sair_greedy_replacement_edge_inverse) {
+  check_sair_wildcard_output_refinements(3);
+  pass_count++;
+}
+
+TEST(sair_greedy_deletion_edge_inverse) {
+  check_sair_wildcard_output_refinements(4);
+  pass_count++;
+}
+
+/* A single question with one or more stars matches every nonempty
+ * scalar in full, but cannot match the empty scalar. Keep that category
+ * distinction even for first, global and anchored substitutions. */
+TEST(sair_nonempty_full_match_replacement) {
+  const char *expressions[] = {"${x/?*/q}", "${x//*?/q}", "${x/#?*/q}",
+                               "${x/%*?/q}", "${x//**?**/q}"};
+  shell_dep_limits_t limits[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS];
+  shell_dep_entry_partition_t *cases =
+      calloc(SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS, sizeof(*cases));
+  ASSERT(cases != NULL);
+  size_t workspace_bytes, source_bytes;
+  ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
+  ASSERT(shell_source_workspace_size(4096, &source_bytes));
+  workspace_bytes += 2 * source_bytes;
+  size_t alignment = shell_dep_workspace_alignment();
+  workspace_bytes = (workspace_bytes + alignment - 1) / alignment * alignment;
+  for (size_t j = 0; j < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++j) {
+    limits[j] = SHELL_DEP_LIMITS_DEFAULT;
+    limits[j].workspace = aligned_alloc(alignment, workspace_bytes);
+    limits[j].workspace_size = workspace_bytes;
+    ASSERT(limits[j].workspace != NULL);
+  }
+  shell_dep_entry_scalar_t fact = {
+      .name = "x", .name_len = 1, .kind = SHELL_DEP_SCALAR_NONEMPTY};
+  shell_dep_graph_t graph;
+  const char *samples[] = {NULL, "",  "a",  "q",    "abc",  "a b",
+                           "*",  "é", "éa", "\xff", "\xc3", "\xc3\xa9\xff"};
+  for (size_t i = 0; i < sizeof(expressions) / sizeof(*expressions); ++i) {
+    char body[256], source[384];
+    snprintf(source, sizeof(source), "cat \"p/%s\"", expressions[i]);
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               source, strlen(source), "/tmp", &limits[0], &fact, 1, &graph) ==
+           SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    /* FILE.path retains physical source spelling. Its resolved value
+     * and file identity, not that spelling, establish the dependency. */
+    bool resolved = false;
+    for (uint32_t j = 0; j < graph.node_count; ++j) {
+      const shell_dep_node_t *node = &graph.nodes[j];
+      if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_FILE)
+        continue;
+      ASSERT(node->doc.flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH);
+      ASSERT_STRN_EQ(node->doc.value, node->doc.value_len, "p/q");
+      char identity[64];
+      shell_dep_file_identity_t info;
+      ASSERT(shell_dep_doc_file_identity_write(&graph, &node->doc, identity,
+                                               sizeof(identity), &info));
+      ASSERT(info.absolute);
+      ASSERT_STR_EQ(identity, "/tmp/p/q");
+      resolved = true;
+    }
+    ASSERT(resolved);
+    bool composed = false;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+      const shell_sair_operation_t *op = &graph.sair_operations[j];
+      if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+        continue;
+      ASSERT(op->value_kind == SHELL_SAIR_VALUE_EXACT);
+      ASSERT_STRN_EQ(op->value, op->value_len, "p/q");
+      composed = true;
+    }
+    ASSERT(composed);
+    for (unsigned case_word = 0; case_word < 2; ++case_word) {
+      if (case_word)
+        snprintf(body, sizeof(body),
+                 "case \"%s\" in q) cat p/yes;; "
+                 "*) cat p/no;; esac",
+                 expressions[i]);
+      else
+        snprintf(body, sizeof(body),
+                 "if test \"%s\" = q; then cat p/yes; "
+                 "else cat p/no; fi",
+                 expressions[i]);
+      snprintf(source, sizeof(source),
+               "if test -v x; then %s; "
+               "else cat p/no; fi",
+               body);
+      size_t count = 0;
+      ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+                 source, strlen(source), "/tmp", limits, NULL, 0, "x", 1, cases,
+                 &count) == SHELL_DEP_OK);
+      ASSERT(count == 3 && cases[2].facts[0].kind == SHELL_DEP_SCALAR_NONEMPTY);
+      for (size_t j = 0; j < count; ++j) {
+        ASSERT(shell_dep_graph_validate(&cases[j].graph).valid);
+        ASSERT((find_file_doc(&cases[j].graph, "p/yes") >= 0) == (j == 2));
+        ASSERT((find_file_doc(&cases[j].graph, "p/no") >= 0) == (j != 2));
+      }
+      check_sair_partition_samples(source, cases, count, samples,
+                                   sizeof(samples) / sizeof(*samples));
+      /* Omitted and PRESENT-only facts must not select q unconditionally. */
+      shell_dep_entry_scalar_t present = {
+          .name = "x", .name_len = 1, .kind = SHELL_DEP_SCALAR_PRESENT};
+      ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+                 body, strlen(body), "/tmp", &limits[0], &present, 1, &graph) ==
+             SHELL_DEP_EUNMODELED);
+      ASSERT(!graph.node_count && !graph.sair_operation_count);
+      ASSERT(shell_dep_graph_parse_abstract_entry_auto_partition(
+                 body, strlen(body), "/tmp", limits, NULL, 0, "x", 1, cases,
+                 &count) == SHELL_DEP_EUNMODELED);
+      ASSERT(!count);
+    }
+  }
+  /* Deleting full matches produce empty in both present categories. */
+  const char *deletions[] = {"${x/?*/}", "${x//*?/}", "${x/#?*/}", "${x/%*?/}",
+                             "${x//**?**/}"};
+  fact.kind = SHELL_DEP_SCALAR_PRESENT;
+  for (size_t i = 0; i < sizeof(deletions) / sizeof(*deletions); ++i) {
+    char source[128];
+    snprintf(source, sizeof(source),
+             "case \"%s\" in '') cat p/yes;; "
+             "*) cat p/no;; esac",
+             deletions[i]);
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               source, strlen(source), "/tmp", &limits[0], &fact, 1, &graph) ==
+           SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(find_file_doc(&graph, "p/yes") >= 0);
+    ASSERT(find_file_doc(&graph, "p/no") < 0);
+    bool composed = false;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+      const shell_sair_operation_t *op = &graph.sair_operations[j];
+      if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+        continue;
+      ASSERT(op->value_kind == SHELL_SAIR_VALUE_EXACT && !op->value_len);
+      composed = true;
+    }
+    ASSERT(composed);
+  }
+  for (size_t j = 0; j < SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS; ++j)
+    free(limits[j].workspace);
+  free(cases);
   pass_count++;
 }
 
@@ -30136,6 +30319,9 @@ int main(int argc, char **argv) {
   RUN(sair_global_wildcard_copy_run_exclusion);
   RUN(sair_first_wildcard_copy_run_exclusion);
   RUN(sair_longest_sensitive_trim_ascii_target);
+  RUN(sair_greedy_replacement_edge_inverse);
+  RUN(sair_greedy_deletion_edge_inverse);
+  RUN(sair_nonempty_full_match_replacement);
   RUN(case_selector_scalar_only_work);
   RUN(case_selector_lexical_reuse);
   RUN(dynamic_iteration_snapshot_equality_work);

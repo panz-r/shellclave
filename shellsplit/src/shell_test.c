@@ -792,12 +792,61 @@ static SHELL_NONNULL(1) bool test_global_inverse_walk(
   return !shell_source_work_exhausted();
 }
 
+/* Can a star absorb more input up to an occurrence of the fixed
+ * free-end portion? For longest prefix matching, inspect the atoms after
+ * the last star; for longest suffix (or an earlier start of a trailing-star
+ * match), inspect those before the first star. Callers establish character
+ * boundaries when any of these atoms is character-sensitive. */
+static SHELL_NONNULL(1, 4, 6) bool test_pattern_can_extend(
+    const shell_scalar_pattern_atom_t *atoms, size_t count, bool prefix,
+    const char *target, size_t length, bool *can_extend) {
+  *can_extend = false;
+  size_t fixed = 0;
+  while (fixed < count &&
+         atoms[prefix ? count - 1u - fixed : fixed].kind != '*')
+    ++fixed;
+  if (fixed == count || fixed > length)
+    return true;
+  for (size_t at = 0; at <= length - fixed; ++at) {
+    if (!shell_source_work_charge(1))
+      return false;
+    bool match = true;
+    for (size_t j = 0; j < fixed; ++j) {
+      const shell_scalar_pattern_atom_t *a =
+          &atoms[(prefix ? count - fixed : 0u) + j];
+      if (!shell_source_work_charge(a->set_length + 1u))
+        return false;
+      if (!shell_scalar_pattern_atom_matches(a,
+                                             (unsigned char)target[at + j])) {
+        match = false;
+        break;
+      }
+    }
+    if (match) {
+      *can_extend = true;
+      return true;
+    }
+  }
+  return true;
+}
+
 /* A successful nondeleting substitution emits its complete replacement
  * as a contiguous byte span. For an anchored substitution that span
- * must be at the corresponding edge. An output lacking such a span
- * has at most one preimage: the unchanged target. Replay the pattern
- * only on ASCII targets, where both locale interpretations agree.
- * Non-ASCII targets remain necessary candidates. */
+ * must be at the corresponding edge. A leading star in an unanchored
+ * pattern forces the first match to start at zero. Its longest match
+ * also precludes any subsequent match (the initial star could absorb
+ * the previous match and any intervening bytes). A trailing star
+ * consumes the whole suffix, so there is no subsequent match either.
+ * If both edges are forced, any match consumes the entire scalar.
+ *
+ * For one forced edge, the copied remainder cannot contain the fixed
+ * free-end portion of a star pattern: it would permit a longer prefix
+ * or suffix match, or an earlier start for an unanchored trailing-star
+ * pattern. This remains necessary even for deleting substitutions.
+ * Restrict that extension check to ASCII atoms and remainder bytes.
+ * An output impossible after a match has at most one preimage: the
+ * unchanged target. Replay only on ASCII targets; keep other targets
+ * as necessary candidates. */
 static bool
 test_set_replacement_unchanged(const shell_test_literal_inverse_t *inverse,
                                const shell_scalar_pattern_atom_t *atoms,
@@ -805,19 +854,61 @@ test_set_replacement_unchanged(const shell_test_literal_inverse_t *inverse,
                                shell_test_preimages_t *out, bool *decided) {
   *decided = false;
   size_t r = inverse->replacement.value_len;
-  if (!r)
-    return true;
-  bool prefix = inverse->mode == SHELL_TEST_INVERSE_SET_PREFIX_REPLACE;
-  bool suffix = inverse->mode == SHELL_TEST_INVERSE_SET_SUFFIX_REPLACE;
-  if (r <= length) {
+  bool anchored_prefix = inverse->mode == SHELL_TEST_INVERSE_SET_PREFIX_REPLACE;
+  bool anchored_suffix = inverse->mode == SHELL_TEST_INVERSE_SET_SUFFIX_REPLACE;
+  bool unanchored = !anchored_prefix && !anchored_suffix;
+  bool prefix =
+      anchored_prefix || (unanchored && count && atoms[0].kind == '*');
+  bool suffix =
+      anchored_suffix || (unanchored && count && atoms[count - 1u].kind == '*');
+  bool whole = count && ((prefix && atoms[count - 1u].kind == '*') ||
+                         (suffix && atoms[0].kind == '*'));
+  bool can_emit = false;
+  if (whole) {
+    can_emit =
+        r == length && test_span_equal(target, inverse->replacement.value, r);
+  } else if (prefix || suffix) {
+    if (r <= length) {
+      size_t at = prefix ? 0u : length - r;
+      can_emit = test_span_equal(target + at, inverse->replacement.value, r);
+      if (can_emit) {
+        /* An empty copied remainder imposes no maximality constraint. */
+        const char *rest = target + (prefix ? r : 0u);
+        size_t remaining = length - r;
+        bool ascii = remaining != 0;
+        for (size_t j = 0; j < count; ++j) {
+          if (!shell_source_work_charge(1))
+            return false;
+          ascii &= atoms[j].kind || atoms[j].literal < 128u;
+        }
+        if (!shell_source_work_charge(remaining))
+          return false;
+        for (size_t i = 0; i < remaining; ++i)
+          ascii &= (unsigned char)rest[i] < 128u;
+        bool extend;
+        if (ascii) {
+          if (!test_pattern_can_extend(atoms, count, prefix, rest, remaining,
+                                       &extend))
+            return false;
+          can_emit = !extend;
+        }
+      }
+    }
+  } else if (!r) {
+    return true; /* Invisible, unanchored matches do not constrain placement. */
+  } else if (r <= length) {
     size_t last = length - r;
-    for (size_t i = suffix ? last : 0; i <= (prefix ? 0 : last); ++i) {
+    for (size_t i = 0; i <= last; ++i) {
       if (!shell_source_work_charge(r + 1u))
         return false;
-      if (test_span_equal(target + i, inverse->replacement.value, r))
-        return true;
+      if (test_span_equal(target + i, inverse->replacement.value, r)) {
+        can_emit = true;
+        break;
+      }
     }
   }
+  if (can_emit)
+    return true;
   *decided = true;
   for (size_t i = 0; i < length; ++i) {
     if (!shell_source_work_charge(1))
@@ -826,16 +917,17 @@ test_set_replacement_unchanged(const shell_test_literal_inverse_t *inverse,
       return test_preimage_add(out, target, length);
   }
   /* The wildcard grammar excludes the special all-star substitution
-   * from this inverse. Every remaining match consumes nonempty input. */
+   * from this inverse. Every remaining match consumes nonempty input.
+   * Replay the original mode, not a derived placement constraint. */
   for (size_t i = 0; i < length; ++i) {
-    const char *rest = target + (suffix ? 0 : i);
-    size_t before = suffix ? length : length - i, remaining = before;
-    if (!shell_scalar_pattern_match(atoms, count, !suffix, true, false, &rest,
-                                    &remaining, NULL))
+    const char *rest = target + (anchored_suffix ? 0 : i);
+    size_t before = anchored_suffix ? length : length - i, remaining = before;
+    if (!shell_scalar_pattern_match(atoms, count, !anchored_suffix, true, false,
+                                    &rest, &remaining, NULL))
       return false;
     if (remaining < before)
-      return true; /* It would have emitted a missing replacement. */
-    if (prefix || suffix)
+      return true; /* A match cannot produce this target. */
+    if (!unanchored)
       break;
   }
   return test_preimage_add(out, target, length) &&
@@ -1019,32 +1111,10 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
           return false;
     }
     bool prefix = inverse->mode == SHELL_TEST_INVERSE_LONGEST_PREFIX;
-    size_t fixed = 0;
-    while (fixed < count &&
-           atoms[prefix ? count - 1u - fixed : fixed].kind != '*')
-      ++fixed;
-    if (fixed == count || fixed > length)
-      return false;
-    bool can_extend = false;
-    for (size_t at = 0; at <= length - fixed; ++at) {
-      bool match = true;
-      for (size_t j = 0; j < fixed; ++j) {
-        const shell_scalar_pattern_atom_t *a =
-            &atoms[(prefix ? count - fixed : 0u) + j];
-        if (!shell_source_work_charge(a->set_length + 1u))
-          return false;
-        if (!shell_scalar_pattern_atom_matches(a,
-                                               (unsigned char)target[at + j])) {
-          match = false;
-          break;
-        }
-      }
-      if (match) {
-        can_extend = true;
-        break;
-      }
-    }
-    if (!can_extend)
+    bool can_extend;
+    if (!test_pattern_can_extend(atoms, count, prefix, target, length,
+                                 &can_extend) ||
+        !can_extend)
       return false;
     const char *rest = target;
     size_t remaining = length;
