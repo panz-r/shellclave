@@ -5211,6 +5211,117 @@ static void source_pattern_classification_cutoffs(void) {
   }
 }
 
+/* Proof projection must not assume a UTF-8 executor for Unicode escapes.
+ * Lexical admission remains independent of this semantic restriction. */
+static void source_conditional_locale_proofs(void) {
+  static const struct {
+    const char *source;
+    bool known, truth;
+  } inputs[] = {{"[[ $'\\u00e9' == \xc3\xa9 ]]", false, false},
+                {"[[ $'\\u00e9' == \xc3\xa9* ]]", false, false},
+                {"[[ -n $'\\u00e9' ]]", false, false},
+                {"[[ $'\\u00e9' != \xc3\xa9 ]]", false, false},
+                {"[[ \xc3\xa9 == $'\\u00e9' ]]", false, false},
+                {"[[ \xc3\xa9 == $'\\u00e9'* ]]", false, false},
+                {"[[ $'\\u00e9' == $'\\xc3\\xa9' ]]", false, false},
+                {"[[ $'\\U000000e9' == $'\\u00e9' ]]", false, false},
+                {"[[ $'\\u0061' == a ]]", true, true},
+                {"[[ $'\\xc3\\xa9' == \xc3\xa9 ]]", true, true},
+                {"[[ \xc3\xa9 == \xc3\xa9* ]]", true, true},
+                {"[[ -n $'\\u0061' ]]", true, true},
+                {"[[ $'a\\0\\u00e9' == a ]]", true, true}};
+  for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+    const char *source = inputs[i].source;
+    size_t length = strlen(source);
+    CHECK(shell_source_operation_begin_owned(source, length));
+    shell_conditional_t condition = shell_conditional_parse(source, length, 0);
+    CHECK(condition.frame == SHELL_CONDITIONAL_COMPLETE &&
+          condition.count == 1);
+    shell_conditional_value_t unknown[2] = {0};
+    size_t mark = shell_source_scratch_mark();
+    for (unsigned initial = 0; initial < 2; ++initial) {
+      bool truth = initial != 0;
+      CHECK(shell_conditional_evaluate(source,
+                                       &condition.nodes[condition.root].primary,
+                                       unknown, &truth) == inputs[i].known);
+      CHECK(truth == (inputs[i].known ? inputs[i].truth : initial != 0));
+      CHECK(shell_source_scratch_mark() == mark);
+      CHECK(shell_source_resource_error() == SHELL_OK);
+    }
+    shell_source_operation_end();
+  }
+}
+
+/* Failed proofs must leave caller-owned inventories and bounds untouched. */
+static void source_scalar_proof_transactions(void) {
+  char value[4096];
+  memset(value, 'a', sizeof value);
+  memcpy(value + sizeof value - 2, "\xc3\xa9", 2);
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, value, sizeof value);
+  shell_source_limits_t saved = shell_source_limits_save();
+  shell_scalar_character_bounds_t bounds = {
+      .lower = 99, .prefix = 99, .suffix = 99};
+  shell_source_work_limit(sizeof value);
+  CHECK(!shell_scalar_character_bounds(value, sizeof value, &bounds));
+  CHECK(shell_source_work_exhausted());
+  CHECK(bounds.lower == 99 && bounds.prefix == 99 && bounds.suffix == 99 &&
+        !bounds.utf8_valid);
+  shell_source_limits_restore(saved);
+  shell_source_structural_fail();
+  CHECK(!shell_scalar_character_bounds(value, sizeof value, &bounds));
+  CHECK(bounds.lower == 99 && bounds.prefix == 99 && bounds.suffix == 99 &&
+        !bounds.utf8_valid);
+  shell_source_limits_restore(saved);
+  CHECK(shell_scalar_character_bounds(value, sizeof value, &bounds));
+  CHECK(bounds.lower == sizeof value - 1 && bounds.prefix == sizeof value - 2 &&
+        bounds.suffix == 0 && bounds.utf8_valid);
+  shell_source_operation_end();
+
+  const char pattern[] = "[ab][xy]";
+  CHECK(shell_scalar_trim_pattern(pattern, sizeof pattern - 1));
+  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  size_t count = shell_scalar_pattern_atoms(pattern, sizeof pattern - 1, atoms);
+  CHECK(count == 2);
+  for (size_t budget = 0; budget < 64; ++budget) {
+    SHELL_SOURCE_OPERATION_BEGIN(storage, pattern, sizeof pattern - 1);
+    if (budget == 63)
+      shell_source_structural_fail();
+    else
+      shell_source_work_limit(budget);
+    const char *members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS] = {0};
+    size_t used = shell_scalar_pattern_small_set(atoms, members);
+    if (!used) {
+      CHECK(shell_source_resource_error() != SHELL_OK);
+      for (size_t i = 0; i < SHELL_DEP_SCALAR_MAX_EXCLUSIONS; ++i)
+        CHECK(!members[i]);
+    } else {
+      CHECK(used == 2 && *members[0] == 'a' && *members[1] == 'b');
+      CHECK(shell_source_resource_error() == SHELL_OK);
+    }
+    shell_source_operation_end();
+    SHELL_SOURCE_OPERATION_BEGIN(storage, pattern, sizeof pattern - 1);
+    if (budget == 63)
+      shell_source_structural_fail();
+    else
+      shell_source_work_limit(budget);
+    char literals[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES] =
+        {{0}};
+    used = shell_scalar_pattern_finite_literals(atoms, count, literals);
+    if (!used) {
+      CHECK(shell_source_resource_error() != SHELL_OK);
+      for (size_t i = 0; i < SHELL_DEP_SCALAR_MAX_EXCLUSIONS; ++i)
+        CHECK(!literals[i][0] && !literals[i][1]);
+    } else {
+      CHECK(used == 4 && !memcmp(literals[0], "ax", 2) &&
+            !memcmp(literals[1], "bx", 2) && !memcmp(literals[2], "ay", 2) &&
+            !memcmp(literals[3], "by", 2));
+      CHECK(shell_source_resource_error() == SHELL_OK);
+    }
+    shell_source_operation_end();
+  }
+}
+
 static void source_case_resource_boundaries(void) {
   const char pattern[] = "a)";
   shell_source_operation_begin(pattern, sizeof pattern - 1);
@@ -13092,6 +13203,8 @@ static int run_source(int argc, char **argv) {
   source_foreign_inline_fact_lifetimes();
   source_pattern_classification_cutoffs();
   source_case_resource_boundaries();
+  source_conditional_locale_proofs();
+  source_scalar_proof_transactions();
   source_retained_feature_resource_cutoffs();
   source_test_chart_resource_cutoffs();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
