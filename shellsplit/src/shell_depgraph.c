@@ -47879,3 +47879,69 @@ done:
   return ok;
 }
 #endif
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* A captured descriptor replaces several facets at once. Failure must not
+ * leave a route that describes the new pipe with the old binding/ownership. */
+bool shellsplit_test_capture_transaction_contract(void) {
+  static const char source[] = "echo $(cat)";
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, source, sizeof source - 1);
+  dep_route_workspace_t *w = calloc(1, sizeof(*w));
+  bool ok = false;
+  if (!w)
+    goto done;
+  dep_test_fresh_workspace(w);
+  dep_route_journal_t *j = &w->journal;
+  dep_route_state_t entry = {0};
+  if (!dep_process_owned_set(&entry, j, dep_fd_numeric(1), true))
+    goto done;
+  uint32_t owned = dep_process_owned_root(&entry, j);
+  if (!owned)
+    goto done;
+  shell_source_limits_t saved = shell_source_limits_save();
+  unsigned partial[2] = {0}, failures[2] = {0}, successes[2] = {0};
+  for (size_t budget = 0; budget < 512; ++budget) {
+    for (unsigned mode = 0; mode < 2; ++mode) {
+      shell_source_limits_restore(saved);
+      shell_source_work_limit(budget);
+      dep_route_state_t candidate = entry;
+      bool result = mode ? dep_process_fork_parent(&candidate, j, owned)
+                         : dep_child_install_capture(&candidate, j, 1);
+      if (!result || shell_source_resource_error() != SHELL_OK) {
+        ++failures[mode];
+        partial[mode] += result || candidate.root != entry.root ||
+                         candidate.alternative_head != entry.alternative_head ||
+                         candidate.alternative_count != entry.alternative_count;
+      } else {
+        ++successes[mode];
+      }
+    }
+  }
+  shell_source_limits_restore(saved);
+  dep_route_state_t candidate = entry;
+  shell_source_structural_fail();
+  bool setup = dep_setup_begin(&candidate, j, DEP_UNDO_CHILD);
+  shell_source_limits_restore(saved);
+  dep_route_state_t empty = {0};
+  candidate = empty;
+  shell_source_structural_fail();
+  bool cleanup = dep_process_cleanup(&candidate, j);
+  shell_source_limits_restore(saved);
+  ok = failures[0] && failures[1] && successes[0] && successes[1] &&
+       !partial[0] && !partial[1] && !setup && !cleanup &&
+       dep_child_install_capture(&candidate, j, 1) &&
+       !dep_process_owned(&candidate, j, dep_fd_numeric(1));
+  if (!ok)
+    fprintf(
+        stderr,
+        "capture transaction: install failures=%u partial=%u success=%u; fork "
+        "failures=%u partial=%u success=%u; fixed setup=%d empty cleanup=%d\n",
+        failures[0], partial[0], successes[0], failures[1], partial[1],
+        successes[1], setup, cleanup);
+done:
+  free(w);
+  shell_source_operation_end();
+  return ok;
+}
+#endif
