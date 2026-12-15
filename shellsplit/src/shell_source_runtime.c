@@ -526,7 +526,7 @@ shell_source_stack_mark_t shell_source_stack_mark(void) {
 }
 
 void *shell_source_stack_push(size_t size, size_t alignment) {
-  if (shell_source_allocation_failed())
+  if (shell_source_allocation_failed() || shell_source_work_exhausted())
     return NULL;
   shell_source_stack_mark_t *top = &source_operation.stack_top;
   shell_source_stack_block_t *block = top->block;
@@ -597,6 +597,8 @@ struct word_region_metadata_task **shell_source_metadata_free_list(void) {
 }
 
 void *shell_source_record_push(size_t size, size_t alignment) {
+  /* Deferred syntax validation can record a later work refusal while
+   * retaining the error-ordering of already queued children. */
   if (shell_source_allocation_failed())
     return NULL;
   /* Above the frames, down from the end of the frame buffer. An operation
