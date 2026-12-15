@@ -2746,6 +2746,7 @@ bool shell_source_token_boundary(const char *input, size_t length,
     if (token.position + token.length > target)
       break;
   }
+  boundary = boundary && shell_source_resource_error() == SHELL_OK;
   shell_source_operation_end();
   return boundary;
 }

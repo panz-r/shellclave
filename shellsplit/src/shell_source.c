@@ -1409,18 +1409,14 @@ static SHELL_NONNULL(1, 2,
       }
       for (uint32_t id = old_docs; id < collector->heredoc_count; id++) {
         shell_source_heredoc_t *doc = &collector->heredocs[id];
-        size_t position = start;
-        while (position < redirect_end && source[position] != '<') {
-          SHELL_SOURCE_WORD_SCAN(1);
-          if (shell_source_work_exhausted()) {
+        shell_lex_redirect_t redirect;
+        if (!shell_source_redirect_at(source, start, redirect_end, &redirect) ||
+            redirect.type != SHELL_TOKEN_HEREDOC) {
+          if (shell_source_work_exhausted())
             collector->failure = SHELL_SOURCE_TRUNCATED;
-            return false;
-          }
-          position++;
+          return false;
         }
-        size_t operator_after = 0;
-        shell_source_match_logical_punctuation(source, length, position, "<<",
-                                               &operator_after);
+        size_t operator_after = redirect.operator_end;
         shell_source_pending_heredoc_t pending;
         /* The redirect visitor already established the operand span. A
          * failed delimiter parse leaves pending.word_length at received EOF,
@@ -1465,17 +1461,14 @@ static SHELL_NONNULL(1, 2,
       continue;
     }
     if (token.type == SHELL_TOKEN_HEREDOC) {
-      size_t op = start, after_operator;
-      while (op < length && source[op] != '<') {
-        SHELL_SOURCE_WORD_SCAN(1);
-        if (shell_source_work_exhausted()) {
+      shell_lex_redirect_t redirect;
+      if (!shell_source_redirect_at(source, start, length, &redirect) ||
+          redirect.type != SHELL_TOKEN_HEREDOC) {
+        if (shell_source_work_exhausted())
           collector->failure = SHELL_SOURCE_TRUNCATED;
-          return false;
-        }
-        op++;
+        return false;
       }
-      shell_source_match_logical_punctuation(source, length, op, "<<",
-                                             &after_operator);
+      size_t after_operator = redirect.operator_end;
       shell_source_pending_heredoc_t partial;
       shell_source_heredoc_word_status_t delimiter_status =
           shell_source_probe_heredoc_delimiter(source, length, &after_operator,

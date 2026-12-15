@@ -1224,6 +1224,8 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
           SHELL_SOURCE_WORD_SCAN(1);
           if (shell_source_work_exhausted())
             return;
+          if (shell_source_work_exhausted())
+            return;
           first++;
         }
         if (!has_array && first < content_end &&
@@ -3221,6 +3223,8 @@ static SHELL_NONNULL(1, 4) shell_error_t
       while (operand < cmd_len &&
              shell_source_space((unsigned char)cmd[operand])) {
         SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted())
+          return SHELL_ETRUNC;
         if (shell_source_work_exhausted())
           return SHELL_ETRUNC;
         operand++;
