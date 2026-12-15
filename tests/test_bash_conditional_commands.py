@@ -933,6 +933,34 @@ class ConditionalCommands(unittest.TestCase):
             ('é' * 200 + 'a', '*[ab]', True, True),
             ('é' * 200 + 'a', '*[ab]?*[cd]', False, False),
             ('a', '[' + 'a' * 63 + ']', True, True),
+            ('c', '[!ab]', True, True), ('a', '[!ab]', False, False),
+            ('c', '[^ab]', True, True), ('a', '[^ab]', False, False),
+            ("''", '[!ab]', False, False), ('ab', '[^ab]', False, False),
+            ('_', '[!a0_]', False, False), ("'!'", '[!ab]', True, True),
+            ('c', '[!"a"b]', True, True), ('c', "[^'a'b]", True, True),
+            ('c', "[''!ab]", True, True), ('c', "[!''ab]", True, True),
+            ('c', '[^a\\\nb]', True, True), ('c', r'[!\ab]', True, True),
+            ('c', "[!$'a'b]", True, True),
+            ("'a*b'", "[!c]'*'[^c]", True, True),
+            ('cab', '[!ab][ab]*', True, True), ('abc', '[!ab][ab]*', False, False),
+            ('acb', '*[!ab]*', True, True), ('aba', '*[^ab]*', False, False),
+            ('é', '[!ab]', False, True), ('é', '[!ab][^ab]', True, False),
+            ('é', '[!ab]*', True, True), ('é', '*[^ab]', True, True),
+            ('é', '*[!ab]*', True, True), ('é', '?[!ab]', True, False),
+            ('éa', '?[^ab]', False, False), ('éa', '[^ab][ab]', False, True),
+            ('éc', '?[^ab]', False, True), ('é', '[^ab][^ab][^ab]', False, False),
+            ('a' * 400 + 'c', '*[!c]?*[^ab]', True, True),
+            ('a' * 400, '*[!c]?*[^ab]', False, False),
+            ('é' * 200 + 'a', '*[^ab]', False, False),
+            ('é' * 200 + 'a', '[!ab]*', True, True),
+            ('é' * 200 + 'a', '*[!ab]*', True, True),
+            ('a' * 400, '[^ab]*', False, False),
+            ('a' * 400, '*[!ab]', False, False),
+            ('a' * 400, '*[^ab]*', False, False),
+            ('a' * 254 + 'é', '*[!ab][^ab]', True, False),
+            ('a' * 253 + 'é', '*[!ab][^ab]', True, False),
+            ('a' * 255 + 'é', '*[!ab][^ab]', True, False),
+            ('c', '[!' + 'a' * 62 + ']', True, True),
         )
         for left, right, byte, character in cases:
             for operator in ('=', '==', '!='):
@@ -948,12 +976,16 @@ class ConditionalCommands(unittest.TestCase):
                             result = self.bash_result(source, locale=locale)
                             self.assertEqual(result.returncode, 0 if truth else 1)
                             self.assertFalse(result.stderr)
-        source = "[[ $'\\xff' == [ab] ]]"
-        self.assertEqual(self.probe_result(source, '--status'), 0)
-        self.assertEqual(self.probe_result(source), 0)
-        for pattern in ('[a-z]', '[!ab]', '[^ab]', '[[:alpha:]]', '[[.a.]]',
-                        '[[=a=]]', '[x?]', '[éa]', 'é[ab]', '[ab][',
-                        '"$prefix"[ab]', '@(a|b)[ab]', '[' + 'a' * 64 + ']'):
+        for pattern in ('[ab]', '[!ab]', '[^ab]'):
+            source = f"[[ $'\\xff' == {pattern} ]]"
+            self.assertEqual(self.probe_result(source, '--status'), 0)
+            self.assertEqual(self.probe_result(source), 0)
+        for pattern in ('[a-z]', '[!a-z]', '[^[:alpha:]]', '[!éa]',
+                        "['!'ab]", r'[\^ab]', "[$'!'ab]", '[!!ab]', '[!^ab]',
+                        '[a!b]', '[!x?]', '[!ab][', '"$prefix"[!ab]',
+                        '[[:alpha:]]', '[[.a.]]', '[[=a=]]', '[x?]', '[éa]',
+                        'é[ab]', '[ab][', '"$prefix"[ab]', '@(a|b)[ab]',
+                        '[' + 'a' * 64 + ']', '[!' + 'a' * 63 + ']'):
             source = f'[[ a == {pattern} ]]'
             with self.subTest(source=source):
                 self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)

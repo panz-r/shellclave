@@ -3717,6 +3717,21 @@ static void conditional_check_bracket_patterns(void) {
       {"[[ a == [ab] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
       {"[[ c == [ab] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
       {"[[ c == [ab] ]] || cat <reached", SHELL_CONDITIONAL_FALSE, true},
+      {"[[ c == [!ab] ]] && cat <reached", SHELL_CONDITIONAL_TRUE, true},
+      {"[[ c == [!ab] ]] || cat <reached", SHELL_CONDITIONAL_TRUE, false},
+      {"[[ a == [^ab] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
+      {"[[ a == [^ab] ]] || cat <reached", SHELL_CONDITIONAL_FALSE, true},
+      {"[[ é == [!ab] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ é == [!ab] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
+      {"[[ c == [^ab] || -n $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE, false},
+      {"[[ a == [!ab] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_FALSE,
+       false},
+      {"[[ é == [^ab] || -n $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ é == [!ab] && -n $(cat <reached) ]]", SHELL_CONDITIONAL_UNKNOWN,
+       true},
+      {"[[ a != [!ab] ]] && cat <reached", SHELL_CONDITIONAL_TRUE, true},
+      {"[[ ! c == [^ab] ]] && cat <reached", SHELL_CONDITIONAL_FALSE, false},
       {"[[ éa == ?[ab] ]] && cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
       {"[[ éa == ?[ab] ]] || cat <reached", SHELL_CONDITIONAL_UNKNOWN, true},
       {"[[ a == [ab] || -n $(cat <reached) ]]", SHELL_CONDITIONAL_TRUE, false},
@@ -3740,55 +3755,69 @@ static void conditional_check_bracket_patterns(void) {
   CHECK(reads_file("left") && reads_file("right"));
   conditional_parse("if [[ a == [ab] ]]; then cat <left; else cat <right; fi");
   CHECK(reads_file("left") && !reads_file("right"));
+  conditional_parse("if [[ é == [^ab] ]]; then cat <left; else cat <right; fi");
+  CHECK(reads_file("left") && reads_file("right"));
+  conditional_parse("if [[ a == [!ab] ]]; then cat <left; else cat <right; fi");
+  CHECK(!reads_file("left") && reads_file("right"));
 
   static const struct {
     const char *value;
-    shell_conditional_truth_t truth;
-  } values[] = {{"2:xa,", SHELL_CONDITIONAL_TRUE},
-                {"2:xc,", SHELL_CONDITIONAL_FALSE},
-                {"1:a,", SHELL_CONDITIONAL_FALSE},
-                {"0:,", SHELL_CONDITIONAL_FALSE},
-                {"3:éa,", SHELL_CONDITIONAL_UNKNOWN},
-                {"2:\xff"
-                 "a,",
-                 SHELL_CONDITIONAL_UNKNOWN},
-                {NULL, SHELL_CONDITIONAL_UNKNOWN}};
+    shell_conditional_truth_t truth[2]; /* Positive / complemented set. */
+  } values[] = {
+      {"2:xa,", {SHELL_CONDITIONAL_TRUE, SHELL_CONDITIONAL_FALSE}},
+      {"2:xc,", {SHELL_CONDITIONAL_FALSE, SHELL_CONDITIONAL_TRUE}},
+      {"1:a,", {SHELL_CONDITIONAL_FALSE, SHELL_CONDITIONAL_FALSE}},
+      {"0:,", {SHELL_CONDITIONAL_FALSE, SHELL_CONDITIONAL_FALSE}},
+      {"3:éa,", {SHELL_CONDITIONAL_UNKNOWN, SHELL_CONDITIONAL_FALSE}},
+      {"3:éc,", {SHELL_CONDITIONAL_FALSE, SHELL_CONDITIONAL_UNKNOWN}},
+      {"2:é,", {SHELL_CONDITIONAL_FALSE, SHELL_CONDITIONAL_UNKNOWN}},
+      {"2:\xff"
+       "a,",
+       {SHELL_CONDITIONAL_UNKNOWN, SHELL_CONDITIONAL_UNKNOWN}},
+      {NULL, {SHELL_CONDITIONAL_UNKNOWN, SHELL_CONDITIONAL_UNKNOWN}},
+  };
+  static const char *const continuations[2][2] = {
+      {"[[ \"$value\" == ?[ab] ]] && cat <reached",
+       "[[ \"$value\" == ?[ab] ]] || cat <reached"},
+      {"[[ \"$value\" == ?[^ab] ]] && cat <reached",
+       "[[ \"$value\" == ?[^ab] ]] || cat <reached"},
+  };
   for (size_t i = 0; i < sizeof(values) / sizeof(*values); ++i)
-    for (unsigned failure = 0; failure < 2; ++failure) {
-      conditional_current = failure
-                                ? "[[ \"$value\" == ?[ab] ]] || cat <reached"
-                                : "[[ \"$value\" == ?[ab] ]] && cat <reached";
-      conditional_comparison_resolver_t resolver = {
-          .values = {values[i].value},
-          .words = {"\"$value\""},
-          .unresolved = {!values[i].value}};
-      uint8_t unresolved[SHELL_DEP_MAX_NODES];
-      CHECK(shell_dep_graph_parse_resolved(
-                conditional_current, strlen(conditional_current), "/workspace",
-                &limits, graph, resolve_comparison, &resolver,
-                unresolved) == SHELL_DEP_OK);
-      CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
-      unsigned owner = conditional_condition_node();
-      const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
-      CHECK(cmd->conditional_predicate == SHELL_CONDITIONAL_PATTERN_MATCH &&
-            cmd->conditional_truth == values[i].truth);
-      CHECK(cmd->conditional_unresolved == !values[i].value &&
-            !unresolved[owner]); /* Not a pathname expansion. */
-      CHECK(reads_file("reached") ==
-            (values[i].truth == SHELL_CONDITIONAL_UNKNOWN ||
-             (values[i].truth == SHELL_CONDITIONAL_TRUE) != (failure != 0)));
-      unsigned reads = 0;
-      for (unsigned e = 0; e < graph->edge_count; ++e) {
-        const shell_dep_edge_t *edge = &graph->edges[e];
-        if (edge->type == SHELL_EDGE_ENV && edge->to == owner &&
-            edge->flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
-          CHECK(shell_dep_doc_env_name_equals(&graph->nodes[edge->from].doc,
-                                              "value", 5));
-          reads++;
+    for (unsigned complement = 0; complement < 2; ++complement)
+      for (unsigned failure = 0; failure < 2; ++failure) {
+        conditional_current = continuations[complement][failure];
+        shell_conditional_truth_t truth = values[i].truth[complement];
+        conditional_comparison_resolver_t resolver = {
+            .values = {values[i].value},
+            .words = {"\"$value\""},
+            .unresolved = {!values[i].value}};
+        uint8_t unresolved[SHELL_DEP_MAX_NODES];
+        CHECK(shell_dep_graph_parse_resolved(
+                  conditional_current, strlen(conditional_current),
+                  "/workspace", &limits, graph, resolve_comparison, &resolver,
+                  unresolved) == SHELL_DEP_OK);
+        CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+        unsigned owner = conditional_condition_node();
+        const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+        CHECK(cmd->conditional_predicate == SHELL_CONDITIONAL_PATTERN_MATCH &&
+              cmd->conditional_truth == truth);
+        CHECK(cmd->conditional_unresolved == !values[i].value &&
+              !unresolved[owner]); /* Not a pathname expansion. */
+        CHECK(reads_file("reached") ==
+              (truth == SHELL_CONDITIONAL_UNKNOWN ||
+               (truth == SHELL_CONDITIONAL_TRUE) != (failure != 0)));
+        unsigned reads = 0;
+        for (unsigned e = 0; e < graph->edge_count; ++e) {
+          const shell_dep_edge_t *edge = &graph->edges[e];
+          if (edge->type == SHELL_EDGE_ENV && edge->to == owner &&
+              edge->flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+            CHECK(shell_dep_doc_env_name_equals(&graph->nodes[edge->from].doc,
+                                                "value", 5));
+            reads++;
+          }
         }
+        CHECK(reads == 1);
       }
-      CHECK(reads == 1);
-    }
   conditional_current = "[[ \"$(cat <input)\" == [ab] ]] && cat <unreachable";
   conditional_comparison_resolver_t resolver = {.values = {"1:c,"}};
   CHECK(shell_dep_graph_parse_resolved(
@@ -3799,11 +3828,33 @@ static void conditional_check_bracket_patterns(void) {
   CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
         SHELL_CONDITIONAL_FALSE);
   CHECK(reads_file("input") && !reads_file("unreachable"));
+  conditional_current = "[[ \"$(cat <input)\" == [!ab] ]] && cat <unreachable";
+  resolver = (conditional_comparison_resolver_t){.values = {"1:a,"}};
+  CHECK(shell_dep_graph_parse_resolved(
+            conditional_current, strlen(conditional_current), "/workspace",
+            &limits, graph, resolve_comparison, &resolver,
+            NULL) == SHELL_DEP_OK);
+  CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_FALSE);
+  CHECK(reads_file("input") && !reads_file("unreachable"));
+  conditional_current = "[[ \"$(cat <input)\" == [^ab] ]] && cat <reached";
+  resolver = (conditional_comparison_resolver_t){.values = {"2:é,"}};
+  CHECK(shell_dep_graph_parse_resolved(
+            conditional_current, strlen(conditional_current), "/workspace",
+            &limits, graph, resolve_comparison, &resolver,
+            NULL) == SHELL_DEP_OK);
+  CHECK(resolver.calls == 1 && shell_dep_graph_validate(graph).valid);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_UNKNOWN);
+  CHECK(!graph->nodes[conditional_condition_node()].cmd.conditional_unresolved);
+  CHECK(reads_file("input") && reads_file("reached"));
 
   /* The graph validator uses the same proof model, including unknown static
    * results that do not imply an expansion obligation. */
-  const char *const uncertain[] = {"[[ éa == ?[ab] ]]", "[[ éa != ??[ab] ]]",
-                                   "[[ $'\\xff' == [ab] ]]"};
+  const char *const uncertain[] = {
+      "[[ éa == ?[ab] ]]", "[[ éa != ??[ab] ]]", "[[ $'\\xff' == [ab] ]]",
+      "[[ é == [!ab] ]]",  "[[ é != ?[^ab] ]]",  "[[ $'\\xff' == [^ab] ]]"};
   for (size_t i = 0; i < sizeof(uncertain) / sizeof(*uncertain); ++i) {
     conditional_parse(uncertain[i]);
     shell_dep_cmd_t *cmd = &graph->nodes[conditional_condition_node()].cmd;
@@ -3826,6 +3877,23 @@ static void conditional_check_bracket_patterns(void) {
   char source[512] = "[[ a == [";
   size_t offset = strlen(source);
   for (unsigned i = 0; i < 63; ++i) {
+    memcpy(source + offset, "'a'", 3);
+    offset += 3;
+  }
+  strcpy(source + offset, "] ]]");
+  conditional_parse(source);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_TRUE);
+  strcpy(source + offset, "a] ]]");
+  CHECK(shell_parse_draft(source, strlen(source), NULL, conditional_draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
+  CHECK(shell_dep_graph_parse(source, strlen(source), "/workspace", &limits,
+                              graph) == SHELL_DEP_EPARSE);
+  CHECK(!graph->node_count && !graph->edge_count);
+
+  strcpy(source, "[[ c == [!");
+  offset = strlen(source);
+  for (unsigned i = 0; i < 62; ++i) {
     memcpy(source + offset, "'a'", 3);
     offset += 3;
   }
@@ -3866,34 +3934,63 @@ static void conditional_check_bracket_patterns(void) {
         SHELL_CONDITIONAL_TRUE);
   CHECK(reads_file("reached"));
 
+  source[402] = 'a';
+  strcpy(source + 403, " == *[!c]?*[^ab] ]] && cat <unreachable");
+  conditional_parse(source);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_FALSE);
+  CHECK(!reads_file("unreachable"));
+  length = strlen(source);
+  shell_source_operation_begin(source, length);
+  shell_source_work_limit(4 * length);
+  status = shell_dep_graph_parse(source, length, "/workspace", &limits, graph);
+  exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  CHECK(status == SHELL_DEP_ETRUNC && exhausted);
+  CHECK(!graph->node_count && !graph->edge_count);
+  CHECK(shell_dep_graph_validate(graph).valid);
+  source[402] = 'c';
+  strcpy(source + 403, " == *[!c]?*[^ab] ]] && cat <reached");
+  conditional_parse(source);
+  CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+        SHELL_CONDITIONAL_TRUE);
+  CHECK(reads_file("reached"));
+
   /* Interrupt the proof itself, rather than only the outer source scan.
    * Both successful and unsuccessful matches must leave the caller's
    * output untouched when the matching budget runs out. */
-  static const char expression[] = "[[ \"$value\" == *[ab]?*[cd] ]]";
-  conditional_current = expression;
-  shell_conditional_t parsed =
-      shell_conditional_parse(expression, sizeof(expression) - 1, 0);
-  CHECK(parsed.frame == SHELL_CONDITIONAL_COMPLETE && parsed.count == 1);
-  char value[400];
-  memset(value, 'a', sizeof(value));
-  shell_conditional_value_t captured[2] = {{value, sizeof(value), true}, {0}};
-  for (unsigned match = 0; match < 2; ++match) {
-    value[sizeof(value) - 1] = match ? 'c' : 'a';
-    bool saw_limit = false, saw_proof = false;
-    for (size_t budget = 256; budget <= 8192; budget *= 2) {
-      shell_source_operation_begin(expression, sizeof(expression) - 1);
-      shell_source_work_limit(budget);
-      bool truth = !match;
-      bool known = shell_conditional_evaluate(
-          expression, &parsed.nodes[parsed.root].primary, captured, &truth);
-      bool limited = shell_source_work_exhausted();
-      shell_source_operation_end();
-      CHECK(known ? !limited && truth == (match != 0)
-                  : limited && truth == (match == 0));
-      saw_limit |= limited;
-      saw_proof |= known;
+  static const char *const expressions[] = {
+      "[[ \"$value\" == *[ab]?*[cd] ]]",
+      "[[ \"$value\" == *[!c]?*[^ab] ]]",
+  };
+  for (size_t e = 0; e < sizeof(expressions) / sizeof(*expressions); ++e) {
+    const char *expression = expressions[e];
+    size_t expression_length = strlen(expression);
+    conditional_current = expression;
+    shell_conditional_t parsed =
+        shell_conditional_parse(expression, expression_length, 0);
+    CHECK(parsed.frame == SHELL_CONDITIONAL_COMPLETE && parsed.count == 1);
+    char value[400];
+    memset(value, 'a', sizeof(value));
+    shell_conditional_value_t captured[2] = {{value, sizeof(value), true}, {0}};
+    for (unsigned match = 0; match < 2; ++match) {
+      value[sizeof(value) - 1] = match ? 'c' : 'a';
+      bool saw_limit = false, saw_proof = false;
+      for (size_t budget = 256; budget <= 8192; budget *= 2) {
+        shell_source_operation_begin(expression, expression_length);
+        shell_source_work_limit(budget);
+        bool truth = !match;
+        bool known = shell_conditional_evaluate(
+            expression, &parsed.nodes[parsed.root].primary, captured, &truth);
+        bool limited = shell_source_work_exhausted();
+        shell_source_operation_end();
+        CHECK(known ? !limited && truth == (match != 0)
+                    : limited && truth == (match == 0));
+        saw_limit |= limited;
+        saw_proof |= known;
+      }
+      CHECK(saw_limit && saw_proof);
     }
-    CHECK(saw_limit && saw_proof);
   }
 }
 
@@ -3911,6 +4008,9 @@ static void conditional_check_patterns(void) {
       {"[[ x == [xy] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
       {"[[ x != [xy] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ '[xy]' == '[xy]' ]]", SHELL_CONDITIONAL_STRING_EQUAL},
+      {"[[ x == [!xy] ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
+      {"[[ x != [^xy] ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
+      {"[[ '[!xy]' == '[!xy]' ]]", SHELL_CONDITIONAL_STRING_EQUAL},
       {"[[ x == ? ]]", SHELL_CONDITIONAL_PATTERN_MATCH},
       {"[[ x != ? ]]", SHELL_CONDITIONAL_PATTERN_NOT_MATCH},
       {"[[ '?' == '?' ]]", SHELL_CONDITIONAL_STRING_EQUAL},
