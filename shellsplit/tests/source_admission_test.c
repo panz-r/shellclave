@@ -5322,6 +5322,79 @@ static void source_scalar_proof_transactions(void) {
   }
 }
 
+static void source_case_proof_transactions(void) {
+  const char star[] = "*";
+  unsigned char bytes[1];
+  shell_case_pattern_t pattern;
+  CHECK(shell_case_pattern_compile(star, 1, bytes, &pattern));
+  shell_source_operation_begin(star, 1);
+  shell_source_limits_t saved = shell_source_limits_save();
+  shell_source_structural_fail();
+  CHECK(!shell_case_pattern_matches(&pattern, "abc", 3));
+  shell_case_pattern_t unchanged = {.prefix_length = 99};
+  CHECK(!shell_case_pattern_compile(star, 1, bytes, &unchanged));
+  CHECK(unchanged.prefix_length == 99);
+  shell_source_limits_restore(saved);
+  CHECK(shell_case_pattern_matches(&pattern, "abc", 3));
+  shell_source_operation_end();
+
+  const char source[] = "case x in x) :;; y) :;; esac";
+  shell_parse_result_t parsed;
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  CHECK(shell_parse_fast(source, sizeof source - 1, &strict, &parsed) ==
+        SHELL_OK);
+  CHECK(parsed.group_count == 1 && parsed.groups[0].case_clause_count == 2);
+  bool finished = false;
+  for (size_t budget = 0; budget < 512; ++budget) {
+    shell_source_operation_begin(source, sizeof source - 1);
+    shell_source_work_limit(budget);
+    bool possible[2] = {false, true};
+    shell_case_dispatch_t dispatch = {77, true};
+    shell_error_t error = shell_case_select_arms(
+        source, &parsed, &parsed.groups[0], "x", 1, possible, &dispatch);
+    if (error == SHELL_OK) {
+      CHECK(possible[0] && !possible[1]);
+      CHECK(dispatch.choices == 1 && !dispatch.empty_success);
+      finished = true;
+    } else {
+      CHECK(error == SHELL_ETRUNC && shell_source_resource_error() != SHELL_OK);
+      CHECK(!possible[0] && possible[1]);
+      CHECK(dispatch.choices == 77 && dispatch.empty_success);
+    }
+    shell_source_operation_end();
+    if (finished)
+      break;
+  }
+  CHECK(finished);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  char clause[4100];
+  for (unsigned alternative = 0; alternative < 2; ++alternative) {
+    size_t prefix = alternative ? 2 : 1;
+    clause[0] = 'a';
+    if (alternative)
+      clause[1] = '|';
+    memset(clause + prefix, ' ', 4096);
+    size_t end = prefix + 4096;
+    if (alternative)
+      clause[end++] = 'b';
+    clause[end++] = ')';
+    for (size_t budget = 0; budget < 128; ++budget) {
+      shell_source_operation_begin(clause, end);
+      shell_source_work_limit(budget);
+      shellsplit_test_source_scan_reset();
+      CHECK(shell_case_clause_match(clause, 0, end, "a", 1) ==
+            SHELL_CASE_MATCH_LIMIT);
+      CHECK(shellsplit_test_source_scan_work() <= budget + 4);
+      shell_source_operation_end();
+    }
+    shell_source_operation_begin(clause, end);
+    CHECK(shell_case_clause_match(clause, 0, end, "a", 1) == SHELL_CASE_MATCH);
+    shell_source_operation_end();
+  }
+#endif
+}
+
 static void source_case_resource_boundaries(void) {
   const char pattern[] = "a)";
   shell_source_operation_begin(pattern, sizeof pattern - 1);
@@ -13205,6 +13278,7 @@ static int run_source(int argc, char **argv) {
   source_case_resource_boundaries();
   source_conditional_locale_proofs();
   source_scalar_proof_transactions();
+  source_case_proof_transactions();
   source_retained_feature_resource_cutoffs();
   source_test_chart_resource_cutoffs();
 #ifdef SHELLSPLIT_TEST_ALLOCATOR

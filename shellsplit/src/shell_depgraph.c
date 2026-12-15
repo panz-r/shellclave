@@ -19015,9 +19015,11 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
   shell_error_t parsed = shell_case_select_arms(
       context->cmd, context->fast, &context->fast->groups[group], subject,
       length, plan->possible + plan->arm_base[group], &plan->group[group]);
-  graph->nodes[owner].group.case_selector_unresolved = eligible && !subject;
-  graph->nodes[owner].group.case_selection_approximate =
-      eligible && plan->group[group].choices > 1;
+  if (parsed == SHELL_OK) {
+    graph->nodes[owner].group.case_selector_unresolved = eligible && !subject;
+    graph->nodes[owner].group.case_selection_approximate =
+        eligible && plan->group[group].choices > 1;
+  }
   shell_source_scratch_release(mark);
   return parsed == SHELL_OK       ? SHELL_DEP_OK
          : parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC

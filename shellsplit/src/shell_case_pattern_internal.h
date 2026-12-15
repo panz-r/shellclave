@@ -63,7 +63,7 @@ typedef struct {
  * has room for case_clause_count entries in source order. subject is NULL for
  * unknown, as above. Large patterns use operation-local scratch for
  * known-value matching. ETRUNC reports exhaustion and EPARSE reports
- * unsupported case syntax. */
+ * unsupported case syntax. On failure possible and dispatch are unchanged. */
 shell_error_t
 shell_case_select_arms(const char *source, const shell_parse_result_t *parsed,
                        const shell_group_t *group, const char *subject,
