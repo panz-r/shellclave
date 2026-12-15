@@ -12533,6 +12533,7 @@ static int run_source(int argc, char **argv) {
   source_scalar_operand_cutoffs();
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   CHECK(shellsplit_test_composed_emission_contract());
+  CHECK(shellsplit_test_loop_word_cache_cutoff_contract());
   CHECK(shellsplit_test_case_pattern_cutoff_contract());
 #endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
