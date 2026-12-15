@@ -258,6 +258,7 @@ typedef struct {
   uint32_t lengths[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
   char bytes[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_TEST_INVERSE_BYTES];
 } shell_test_preimages_t;
+/* Failure clears the inventory; no partial candidate set is published. */
 bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
                                   const char *target, size_t length,
                                   shell_test_preimages_t *out)
@@ -291,6 +292,7 @@ typedef struct {
   bool finite;
   shell_dep_scalar_literal_t alternate;
 } shell_test_repeat_t;
+/* On failure, leave the original span unchanged. */
 bool shell_test_repeat_middle(const shell_test_repeat_t *repeat,
                               shell_dep_scalar_literal_t *middle)
     SHELL_NONNULL(1, 2);
@@ -372,7 +374,8 @@ bool shell_test_abstract_integer(
 /* Render the complete admitted word for a fixed executor character mode.
  * Finite mode projections or length contributions of strictly valid exact
  * UTF-8 input qualify. The result is temporary proof storage, never a
- * published argv value. */
+ * published argv value. A failed projection leaves bytes and length
+ * unchanged. */
 bool shell_test_locale_word(const shell_test_abstract_constraint_t *constraint,
                             bool utf8,
                             char bytes[SHELL_TEST_CATEGORY_VALUE_BYTES],

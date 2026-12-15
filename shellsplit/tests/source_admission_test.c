@@ -2909,6 +2909,32 @@ static void source_failed_arithmetic_reference(const char *name, size_t length,
   shell_source_structural_fail();
 }
 
+static unsigned source_failed_test_lookup(const char *name, size_t length,
+                                          void *context) {
+  CHECK(length == 1 && (name[0] == 'a' || name[0] == 'b'));
+  ++*(unsigned *)context;
+  shell_source_structural_fail();
+  return SHELL_TEST_TRUE;
+}
+
+static unsigned source_unknown_test_lookup(const char *name, size_t length,
+                                           void *context) {
+  (void)name;
+  (void)length;
+  ++*(unsigned *)context;
+  return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+}
+
+/* The first evaluation visits both names; the next lookup belongs to
+ * correlation-axis collection. A failure there must stop later lookups. */
+static unsigned source_failed_correlation_lookup(const char *name,
+                                                 size_t length, void *context) {
+  CHECK(length == 1 && (name[0] == 'a' || name[0] == 'b'));
+  if (++*(unsigned *)context == 3)
+    shell_source_structural_fail();
+  return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+}
+
 static void source_arithmetic_proof_failures(void) {
   static const char expression[] = "a+b+c";
   SHELL_SOURCE_INLINE_STORAGE(storage);
@@ -2980,6 +3006,128 @@ static void source_arithmetic_proof_failures(void) {
     }
     shell_source_operation_end();
   }
+}
+
+static void source_test_proof_failures(void) {
+  static const char expression[] = "-n x";
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, expression, sizeof expression - 1);
+  shell_test_value_t values[2];
+  CHECK(shell_test_prepare_value(expression, 2, &values[0]));
+  CHECK(shell_test_prepare_value(expression + 3, 1, &values[1]));
+  shell_test_program_t program;
+  CHECK(shell_test_compile(values, 2, false, &program));
+  shell_source_limits_t saved = shell_source_limits_save();
+  shell_source_work_limit(0);
+  unsigned calls = 0;
+  CHECK(shell_test_evaluate(&program, source_unknown_test_lookup, &calls) ==
+        SHELL_TEST_ERROR_RESULT);
+  CHECK(!calls && shell_source_work_exhausted());
+  shell_source_limits_restore(saved);
+  CHECK(shell_test_evaluate(&program, source_unknown_test_lookup, &calls) ==
+        SHELL_TEST_TRUE);
+  shell_source_structural_fail();
+  CHECK(!shell_test_is_pure_scalar(&program));
+  CHECK(shell_test_evaluate_stable_scalars(&program, source_unknown_test_lookup,
+                                           &calls) == SHELL_TEST_ERROR_RESULT);
+  shell_source_operation_end();
+
+  static const char presence[] = "-v a -a -v b";
+  static const size_t offsets[] = {0, 3, 5, 8, 11};
+  static const size_t lengths[] = {2, 1, 2, 2, 1};
+  SHELL_SOURCE_OPERATION_BEGIN(storage, presence, sizeof presence - 1);
+  shell_test_value_t operands[5];
+  for (unsigned i = 0; i < 5; ++i)
+    CHECK(shell_test_prepare_value(presence + offsets[i], lengths[i],
+                                   &operands[i]));
+  CHECK(shell_test_compile(operands, 5, false, &program));
+  saved = shell_source_limits_save();
+  calls = 0;
+  CHECK(shell_test_evaluate(&program, source_failed_test_lookup, &calls) ==
+        SHELL_TEST_ERROR_RESULT);
+  CHECK(calls == 1 && shell_source_structural_exhausted());
+  shell_source_limits_restore(saved);
+  calls = 0;
+  CHECK(shell_test_evaluate(&program, source_unknown_test_lookup, &calls) ==
+        (SHELL_TEST_FALSE | SHELL_TEST_TRUE));
+  CHECK(calls == 2);
+  calls = 0;
+  CHECK(shell_test_evaluate_stable_scalars(&program,
+                                           source_failed_correlation_lookup,
+                                           &calls) == SHELL_TEST_ERROR_RESULT);
+  CHECK(calls == 3 && shell_source_structural_exhausted());
+  shell_source_operation_end();
+
+  static const char replacement[] = "${x/a/b}";
+  SHELL_SOURCE_OPERATION_BEGIN(storage, replacement, sizeof replacement - 1);
+  const shell_test_literal_inverse_t inverse = {
+      .mode = SHELL_TEST_INVERSE_FIRST,
+      .pattern = {replacement + 4, 1},
+      .replacement = {replacement + 6, 1}};
+  shell_test_preimages_t preimages;
+  /* bbbb has five preimages, exceeding the four-entry proof capacity. */
+  CHECK(!shell_test_literal_preimages(&inverse, "bbbb", 4, &preimages));
+  CHECK(!preimages.count && !preimages.empty);
+  bool finished = false;
+  saved = shell_source_limits_save();
+  for (size_t budget = 0; budget < 512; ++budget) {
+    shell_source_limits_restore(saved);
+    shell_source_work_limit(budget);
+    finished = shell_test_literal_preimages(&inverse, "bb", 2, &preimages);
+    CHECK(finished == (shell_source_resource_error() == SHELL_OK));
+    if (finished) {
+      CHECK(preimages.count == 3 && !preimages.empty);
+      break;
+    }
+    CHECK(!preimages.count && !preimages.empty);
+  }
+  CHECK(finished);
+  shell_source_limits_restore(saved);
+  shell_source_structural_fail();
+  CHECK(!shell_test_literal_preimages(&inverse, "b", 1, &preimages));
+  CHECK(!preimages.count && !preimages.empty);
+  shell_source_operation_end();
+
+  static const char repeated[] = "$x$x";
+  SHELL_SOURCE_OPERATION_BEGIN(storage, repeated, sizeof repeated - 1);
+  const shell_test_repeat_t repeat = {
+      .source = repeated, .starts = {0, 2}, .ends = {2, 4}, .count = 2};
+  shell_dep_scalar_literal_t middle = {"abab", 4};
+  shell_test_word_equation_t equation;
+  const shell_dep_scalar_literal_t empty = {0}, prefix = {"a", 1};
+  saved = shell_source_limits_save();
+  shell_source_structural_fail();
+  CHECK(!shell_test_repeat_middle(&repeat, &middle) && middle.value_len == 4);
+  shell_test_word_equation(&repeat, prefix, empty, &repeat, empty, empty,
+                           &equation);
+  CHECK(equation.kind == SHELL_TEST_EQUATION_UNKNOWN);
+  shell_source_limits_restore(saved);
+  CHECK(shell_test_repeat_middle(&repeat, &middle) && middle.value_len == 2);
+  shell_test_word_equation(&repeat, prefix, empty, &repeat, empty, empty,
+                           &equation);
+  CHECK(equation.kind == SHELL_TEST_EQUATION_DISJOINT);
+  shell_source_operation_end();
+
+  static const char length_word[] = "${#x}";
+  SHELL_SOURCE_OPERATION_BEGIN(storage, length_word, sizeof length_word - 1);
+  /* Exact byte and UTF-8 character counts of five two-byte characters. */
+  const shell_test_locale_values_t locale = {.lengths = {2, 1},
+                                             .bytes = {{'1', '0'}, {'5'}}};
+  const shell_test_abstract_constraint_t constraint = {.locale_values =
+                                                           &locale};
+  char bytes[SHELL_TEST_CATEGORY_VALUE_BYTES];
+  memset(bytes, '!', sizeof bytes);
+  size_t length = SIZE_MAX;
+  saved = shell_source_limits_save();
+  shell_source_work_limit(0);
+  CHECK(!shell_test_locale_word(&constraint, false, bytes, &length));
+  CHECK(length == SIZE_MAX && bytes[0] == '!');
+  shell_source_limits_restore(saved);
+  CHECK(shell_test_locale_word(&constraint, false, bytes, &length));
+  CHECK(length == 2 && !memcmp(bytes, "10", 2));
+  CHECK(shell_test_locale_word(&constraint, true, bytes, &length));
+  CHECK(length == 1 && bytes[0] == '5');
+  shell_source_operation_end();
 }
 
 /* Tilde classification and the opaque-expansion fallback can complete their
@@ -12635,6 +12783,7 @@ static int run_source(int argc, char **argv) {
   source_test_value_resource_cutoffs();
   source_test_program_resource_cutoffs();
   source_arithmetic_proof_failures();
+  source_test_proof_failures();
   source_conditional_arithmetic_cutoffs();
   source_arithmetic_resolver_scratch_failure();
   source_arithmetic_depth_status();
