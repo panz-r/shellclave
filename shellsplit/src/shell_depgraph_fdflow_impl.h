@@ -3657,10 +3657,14 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_retire_operation(
     }
     dep_route_set_t entries = dep_fd_raw_fact(
         source, journal, dep_fd_numeric(undo_key), DEP_FD_ACCESS_UNDO_ENTRY);
+    if (entries.truncated)
+      return false;
     for (uint32_t e = 0; e < entries.count; ++e) {
       dep_route_set_t available = dep_fd_raw_root_fact(
           entries.routes[e].value, journal, dep_fd_numeric(SHELL_DEP_FD_NONE),
           DEP_FD_ACCESS_AVAILABLE);
+      if (available.truncated)
+        return false;
       for (uint32_t i = 0; i < available.count; ++i)
         if (available.routes[i].kind == DEP_ROUTE_ALIAS &&
             available.routes[i].value > SHELL_DEP_FD_MAX &&
