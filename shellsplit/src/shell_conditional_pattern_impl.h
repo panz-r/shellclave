@@ -137,9 +137,12 @@ static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
  * are members even when unquoted; only the outer pattern uses them as
  * wildcards. A hyphen is literal when protected or at either edge of the member
  * list (after any negation marker). An active interior hyphen can introduce a
- * locale-dependent range and is outside this subset. Other punctuation
- * members, nested constructs and locale classes remain excluded. The entire
- * decoded RHS is ASCII and bounded by the existing scalar-pattern limit.
+ * locale-dependent range and is outside this subset. A closing bracket is a
+ * member when protected or first in the member list (after any negation);
+ * every later unprotected closing bracket terminates the set. Other
+ * punctuation members, nested constructs and locale classes remain excluded.
+ * The entire decoded RHS is ASCII and bounded by the existing scalar-pattern
+ * limit.
  * Unmatched active '[' alongside a supported set remains outside this subset;
  * the preexisting no-set path still accepts standalone literal open brackets.
  * Static only: comparison_rhs has already excluded dynamic syntax. */
@@ -169,6 +172,10 @@ static SHELL_NONNULL(1, 3) bool conditional_set_compile(
         size_t first = i;
         while (i < p->length) {
           unsigned char member = p->bytes[i];
+          if (member == ']' && (p->quoted[i] || i == first)) {
+            ++i;
+            continue;
+          }
           if (!shell_ascii_alnum(member) && member != '_' && member != '*' &&
               member != '?' && member != '!' && member != '^') {
             if (member != '-' ||
