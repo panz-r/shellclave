@@ -135,6 +135,9 @@ static SHELL_NONNULL(1) inline bool shell_source_match_pipeline_negator(
       return false;
     }
   }
+  /* A stopped continuation/process-opener probe is not a word boundary. */
+  if (shell_source_work_exhausted())
+    return false;
   if (shell_source_work_exhausted())
     return false;
   if (after)
@@ -2907,7 +2910,8 @@ static inline SHELL_NONNULL(1, 5) shell_source_case_header_status_t
     shell_source_case_selector_end(const char *input, size_t length,
                                    size_t position, size_t end,
                                    shell_source_case_header_t *header) {
-  if (shell_source_pending_process_opener(input, length, end)) {
+  if (shell_source_pending_process_opener(input, length, end) ||
+      shell_source_work_exhausted()) {
     header->selector_end = length;
     return SHELL_SOURCE_CASE_INCOMPLETE;
   }
@@ -5129,6 +5133,8 @@ static inline SHELL_NONNULL(
   if (position >= length)
     return false;
   *recognized = false;
+  if (shell_source_work_exhausted())
+    return false;
   if (arithmetic)
     *arithmetic = false;
   char c = input[position];

@@ -2141,6 +2141,117 @@ static void test_legacy_arithmetic_child_opener(void) {
   }
 }
 
+/* These helpers distinguish successful recognition (including a negative
+ * expansion classification) from resource refusal. Use fresh operations so
+ * previously cached boundaries cannot hide an interrupted lookahead. */
+static void test_interrupted_header_probes(void) {
+  static const char *const negators[] = {"!\\\nx", "!<\\\n(x)", "!>\\\n(x)"};
+  static const char *const expansions[] = {"$\\\n(x)", "$\\\n{a}", "$\\\n[1]",
+                                           "$\\\nfoo"};
+  static const char *const identifiers[] = {"a\\\nx", "a\\\n[1]"};
+  static const char *const selectors[] = {"x<\\\n", "x<\\\n(x)", "x>\\\n"};
+  static const char *const documents[] = {"<<EOF\nhi\nEOF\n", "<<EOF\nhi\nEO",
+                                          "<<EOF\nhi\nEOF"};
+  for (size_t budget = 0; budget < 300; ++budget) {
+    for (size_t j = 0; j < sizeof(negators) / sizeof(*negators); ++j) {
+      const char *s = negators[j];
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      size_t after = 0;
+      bool ok = shell_source_match_pipeline_negator(s, strlen(s), 0, &after);
+      if (shell_source_work_exhausted())
+        atomic("negator refusal leaves boundary unchanged", !ok && !after);
+      shell_source_operation_end();
+    }
+    for (size_t j = 0; j < sizeof(expansions) / sizeof(*expansions); ++j) {
+      const char *s = expansions[j];
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      size_t after = 0;
+      bool recognized = false;
+      bool ok = shell_source_skip_double_quote_expansion(s, strlen(s), 0,
+                                                         &recognized, &after);
+      if (shell_source_work_exhausted())
+        atomic("interrupted quoted opener is not ordinary text", !ok);
+      shell_source_operation_end();
+    }
+    for (size_t j = 0; j < sizeof(identifiers) / sizeof(*identifiers); ++j) {
+      const char *s = identifiers[j];
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      size_t end = shell_source_prefix_identifier_end(s, strlen(s), 0);
+      if (shell_source_work_exhausted())
+        atomic("identifier refusal returns initial position", end == 0);
+      shell_source_operation_end();
+    }
+    for (size_t j = 0; j < sizeof(selectors) / sizeof(*selectors); ++j) {
+      const char *s = selectors[j];
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      shell_source_case_header_t header = {0};
+      shell_source_case_header_status_t status =
+          shell_source_case_read_selector(s, strlen(s), 0, &header);
+      if (shell_source_work_exhausted())
+        atomic("interrupted case selector is not complete",
+               status != SHELL_SOURCE_CASE_COMPLETE &&
+                   !header.selector_complete);
+      shell_source_operation_end();
+    }
+    for (size_t j = 0; j < sizeof(documents) / sizeof(*documents); ++j) {
+      const char *s = documents[j];
+      shell_source_operation_begin(s, strlen(s));
+      shell_source_work_limit(budget);
+      size_t after = 0;
+      bool complete = false;
+      bool ok = shell_source_skip_heredoc_sequence(s, strlen(s), 0, &after,
+                                                   &complete);
+      if (shell_source_work_exhausted())
+        atomic("interrupted document framing is refused", !ok && !complete);
+      shell_source_operation_end();
+    }
+  }
+  /* Resource-free controls must still distinguish complete, incomplete, and
+   * negative recognition, rather than unconditionally refusing the fixture. */
+  const char *s = "!\\\n echo";
+  shell_source_operation_begin(s, strlen(s));
+  size_t after = 0;
+  atomic("ordinary pipeline negator remains recognized",
+         shell_source_match_pipeline_negator(s, strlen(s), 0, &after) &&
+             after == 1);
+  shell_source_operation_end();
+  s = expansions[3];
+  shell_source_operation_begin(s, strlen(s));
+  bool recognized = true;
+  atomic("ordinary dollar text remains a negative expansion match",
+         shell_source_skip_double_quote_expansion(s, strlen(s), 0, &recognized,
+                                                  &after) &&
+             !recognized);
+  shell_source_operation_end();
+  s = identifiers[1];
+  shell_source_operation_begin(s, strlen(s));
+  atomic("identifier retains its logical boundary",
+         shell_source_prefix_identifier_end(s, strlen(s), 0) == 3);
+  shell_source_operation_end();
+  s = "x in";
+  shell_source_operation_begin(s, strlen(s));
+  shell_source_case_header_t header = {0};
+  atomic("complete selector remains complete",
+         shell_source_case_read_selector(s, strlen(s), 0, &header) ==
+                 SHELL_SOURCE_CASE_COMPLETE &&
+             header.selector_complete && header.selector_end == 1);
+  shell_source_operation_end();
+  for (size_t j = 0; j < sizeof(documents) / sizeof(*documents); ++j) {
+    s = documents[j];
+    shell_source_operation_begin(s, strlen(s));
+    bool complete = false;
+    atomic("genuine received document framing retained",
+           shell_source_skip_heredoc_sequence(s, strlen(s), 0, &after,
+                                              &complete) &&
+               complete == (j != 1) && after == strlen(s));
+    shell_source_operation_end();
+  }
+}
+
 int main(void) {
   build_arithmetic_nesting();
   build_conditional_nesting();
@@ -2176,6 +2287,7 @@ int main(void) {
   test_transform_original_budget_preflight();
   test_interrupted_word_and_array_probes();
   test_legacy_arithmetic_child_opener();
+  test_interrupted_header_probes();
   test_storage_work_refusal();
   test_anomaly_stage_vector_growth();
   test_group_io_allocation_budget();
