@@ -6814,6 +6814,31 @@ static void source_late_boundary_refusals(void) {
   }
 }
 
+/* The conservative sizing pass still counts every raw bracket, but once a
+ * reservation category is known it need not repeatedly frame its opener. */
+static void source_sizing_probe_reuse(void) {
+  static const char piece[] = "'[\\\n[<\\\n<$\\\n(x)' ";
+  char source[5 + 32 * (sizeof(piece) - 1)];
+  memcpy(source, "echo ", 5);
+  for (size_t i = 0; i < 32; ++i)
+    memcpy(source + 5 + i * (sizeof(piece) - 1), piece, sizeof(piece) - 1);
+  size_t overhead = 0;
+  for (size_t count = 1; count <= 32; count *= 32) {
+    size_t length = 5 + count * (sizeof(piece) - 1);
+    shellsplit_test_source_scan_reset();
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    CHECK(SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, source, length) ==
+          SHELL_OK);
+    size_t work = shellsplit_test_source_scan_work();
+    shell_source_operation_end();
+    CHECK(work >= length);
+    if (count == 1)
+      overhead = work - length;
+    else
+      CHECK(work - length == overhead);
+  }
+}
+
 static size_t case_matching_work(size_t length, size_t alternatives) {
   char source[8192];
   char *cursor = source;
@@ -13806,6 +13831,7 @@ static int run_source(int argc, char **argv) {
   source_redirect_refusal_cutoffs();
   source_lexical_fact_refusal_cutoffs();
   source_late_boundary_refusals();
+  source_sizing_probe_reuse();
   size_t case_work = case_matching_work(512, 64);
   CHECK(case_work && case_matching_work(2048, 256) < 6 * case_work);
   size_t mixed_work = mixed_case_join_work(6);
