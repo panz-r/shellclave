@@ -41,9 +41,26 @@ with tempfile.TemporaryDirectory() as temporary:
             assert b"inside staging destination" in result.stderr
             assert seed.read_bytes() == b"original seed"
             assert all(p.is_symlink() for p in (alias, link_inside, indirect))
-    subprocess.run([sys.executable, str(helper), str(destination), str(outside)],
-                   check=True, timeout=10)
-    assert (destination / "outside").read_bytes() == outside.read_bytes()
+    for options in (["--check"], []):
+        result = subprocess.run([sys.executable, str(helper), *options,
+                                 str(destination), str(outside)],
+                                capture_output=True, timeout=10)
+        assert result.returncode != 0
+        assert seed.read_bytes() == b"original seed"
+    stage = root / "managed"
+    command = [sys.executable, str(helper), str(stage), str(outside)]
+    for _ in range(2):
+        subprocess.run(command, check=True, timeout=10)
+        assert (stage / "outside").read_bytes() == outside.read_bytes()
+    # A clean build may remove the staging directory and leave the marker.
+    (stage / "outside").unlink()
+    stage.rmdir()
+    subprocess.run(command, check=True, timeout=10)
+    assert (stage / "outside").read_bytes() == outside.read_bytes()
+    (stage / "outside").write_bytes(b"edited")
+    result = subprocess.run(command, capture_output=True, timeout=10)
+    assert result.returncode != 0
+    assert (stage / "outside").read_bytes() == b"edited"
 
 # No C/C++ toolchain or external library is needed by the staging recipe.
 with tempfile.TemporaryDirectory() as temporary:

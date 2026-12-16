@@ -2,9 +2,10 @@
 """Validate and stage the bounded, explicitly selected fuzz smoke corpus."""
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
-import shutil
+import tempfile
 import stat
 import sys
 
@@ -65,6 +66,58 @@ def source_uses_destination(path, destination):
     return False
 
 
+def corpus_digest(seeds):
+    digest = hashlib.sha256()
+    for name, data in sorted(seeds):
+        digest.update(os.fsencode(name) + b"\0")
+        digest.update(hashlib.sha256(data).digest())
+    return b"shellclave-seeds-v1:" + digest.digest()
+
+
+def stage_seeds(destination, seeds, check):
+    if destination.is_symlink():
+        raise ValueError(f"staging destination is a symlink: {destination}")
+    marker = destination.with_name(f".{destination.name}.shellclave-seeds")
+    previous = []
+    if destination.exists():
+        for entry in destination.iterdir():
+            if len(previous) == MAX_FILES or not stat.S_ISREG(entry.lstat().st_mode):
+                raise ValueError(f"unexpected staging entry: {entry}")
+            previous.append(entry)
+    # Keep the marker outside libFuzzer's input directory. A pre-marker
+    # build can adopt an existing corpus only if it already matches.
+    wanted = corpus_digest(seeds)
+    current = corpus_digest(read_seeds(previous)) if previous else None
+    if marker.is_symlink():
+        raise ValueError(f"invalid staging marker: {marker}")
+    if marker.exists():
+        if not marker.is_file() or marker.stat().st_size != len(wanted):
+            raise ValueError(f"invalid staging marker: {marker}")
+        recorded = marker.read_bytes()
+        if not recorded.startswith(b"shellclave-seeds-v1:"):
+            raise ValueError(f"invalid staging marker: {marker}")
+        if current is not None and current != recorded:
+            raise ValueError(f"staged corpus changed: {destination}")
+        if current == wanted:
+            return
+    elif current is not None and current != wanted:
+        raise ValueError(f"unmanaged staging destination: {destination}")
+    if check:
+        return
+
+    destination.mkdir(parents=True, exist_ok=True)
+    if current != wanted:
+        for entry in previous:
+            entry.unlink()
+        for name, data in seeds:
+            with (destination / name).open("xb") as output:
+                output.write(data)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
+        pending = Path(temp) / "digest"
+        pending.write_bytes(wanted)
+        pending.replace(marker)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
@@ -74,17 +127,12 @@ def main():
     try:
         destination = args.destination.resolve()
         for path in args.seeds:
-            # Staging replaces the entire destination directory. Never
+            # Staging replaces the previous corpus. Never
             # remove a selected source, including a symlink located there.
             if source_uses_destination(path, destination):
                 raise ValueError(f"smoke seed is inside staging destination: {path}")
         seeds = read_seeds(args.seeds)
-        if not args.check:
-            if args.destination.exists():
-                shutil.rmtree(args.destination)
-            args.destination.mkdir(parents=True)
-            for name, data in seeds:
-                (args.destination / name).write_bytes(data)
+        stage_seeds(args.destination, seeds, args.check)
     except (OSError, ValueError, RuntimeError) as error:
         print(f"smoke seed staging: {error}", file=sys.stderr)
         return 1
