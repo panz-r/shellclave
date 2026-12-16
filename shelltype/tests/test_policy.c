@@ -3408,7 +3408,7 @@ static int compact_test_nfa_any_binary_payloads(void) {
   return 1;
 }
 
-static int compact_test_nfa_lattice_transition_matrix(void) {
+static int compact_test_nfa_runtime_transition_matrix(void) {
   const char *path = "/tmp/shelltype-nfa-lattice.nfa";
   st_policy_ctx_t *context = st_policy_ctx_new();
   st_policy_t *policy = context ? st_policy_new(context) : NULL;
@@ -3426,7 +3426,7 @@ static int compact_test_nfa_lattice_transition_matrix(void) {
   st_nfa_render_opts_t options = {.category_mask = 1,
                                   .pattern_id_base = 1,
                                   .include_tags = true,
-                                  .identifier = "lattice-matrix"};
+                                  .identifier = "runtime-matrix"};
   ASSERT(st_policy_render_nfa(policy, path, &options) == ST_OK);
   compact_parsed_nfa_t nfa = {0};
   ASSERT(compact_parsed_nfa_load(path, &nfa));
@@ -3440,8 +3440,14 @@ static int compact_test_nfa_lattice_transition_matrix(void) {
                       st_type_symbol[command_type]) > 0);
       const char *matches[2] = {0};
       size_t count = compact_parsed_nfa_matches(&nfa, input, matches, 2);
-      bool expected = st_is_compatible((st_token_type_t)command_type,
-                                       (st_token_type_t)policy_type);
+      bool expected =
+          (command_type == ST_TYPE_HEXHASH && policy_type == ST_TYPE_NUMBER) ||
+          (command_type == ST_TYPE_IPADDR &&
+           (policy_type == ST_TYPE_IPV4 || policy_type == ST_TYPE_IPV6)) ||
+          (command_type == ST_TYPE_OPT && (policy_type == ST_TYPE_SHORTOPT ||
+                                           policy_type == ST_TYPE_LONGOPT)) ||
+          st_is_compatible((st_token_type_t)command_type,
+                           (st_token_type_t)policy_type);
       ASSERT(count == (expected ? 1u : 0u));
       if (expected)
         ASSERT(strcmp(matches[0], patterns[policy_type]) == 0);
@@ -3752,7 +3758,7 @@ static int run_compact(int argc, char **argv) {
   TEST(compact_test_nfa_binary_literal_rendering);
   TEST(compact_test_nfa_rejects_compounds);
   TEST(compact_test_nfa_any_binary_payloads);
-  TEST(compact_test_nfa_lattice_transition_matrix);
+  TEST(compact_test_nfa_runtime_transition_matrix);
   TEST(compact_test_nfa_same_prefix_metadata_cross_product);
   TEST(compact_test_nfa_allocation_failures);
   TEST(compact_test_nfa_tag_allocation_errors);
