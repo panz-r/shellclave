@@ -2668,9 +2668,10 @@ typedef struct {
   bool path_search;
 } dep_prior_startup_state_t;
 
-/* Bash's declare/typeset -l attribute transforms subsequent assignments to
- * lowercase. Retain the possibility without claiming that the declaration
- * was reached or that a later assignment definitely used the attribute. */
+/* Both -l and -c lowercase all letters in absolute paths because
+ * capitalization preserves the leading slash. Retain the possibility without
+ * claiming that the declaration was reached or that a later assignment
+ * definitely used the attribute. */
 static SHELL_NONNULL(1) bool dep_startup_lowercase_may_fd_zero(
     const dep_static_word_t *word) {
   if (word->length > DEP_WORD_HEAD)
@@ -3053,7 +3054,7 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
                     word.start, word.len, shell_builtin_declaration_option_byte,
                     &option) &&
                 option.option && option.valid && option.sign == '-' &&
-                option.lowercase_flag)
+                (option.lowercase_flag || option.capitalize_flag))
               lowercases = true;
             /* Dynamic dispatch can select printf or getopts, whose writes
              * may reach the outer binding even with a same-name prefix.
@@ -3180,6 +3181,7 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
       bool exports = export_builtin;
       bool disables_export = false, unexports = false, lowercases = false;
       bool removes_lowercase = false, global = false;
+      bool capitalizes = false, removes_capitalization = false;
       uint32_t first_operand = cmd->effective_command_token + 1;
       for (; first_operand < cmd->token_count; ++first_operand) {
         dep_token_t word = {cmd->tokens[first_operand],
@@ -3211,11 +3213,17 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
           unexports |= option.sign == '+';
         }
         /* Bash accumulates attribute additions and removals separately.
-         * Enabling uppercase also removes lowercase; removals win even
+         * Each case attribute removes both others. Removals win even
          * when a later flag requests the same attribute again. */
-        lowercases |= option.lowercase_flag && option.sign == '-';
-        removes_lowercase |= (option.lowercase_flag && option.sign == '+') ||
-                             (option.uppercase_flag && option.sign == '-');
+        bool enable = option.sign == '-';
+        lowercases |= option.lowercase_flag && enable;
+        capitalizes |= option.capitalize_flag && enable;
+        removes_lowercase |=
+            (option.lowercase_flag && !enable) ||
+            ((option.uppercase_flag || option.capitalize_flag) && enable);
+        removes_capitalization |=
+            (option.capitalize_flag && !enable) ||
+            ((option.uppercase_flag || option.lowercase_flag) && enable);
         global |= option.global;
       }
       if (disables_export)
@@ -3223,7 +3231,8 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
       for (uint32_t i = first_operand; i < cmd->token_count; ++i) {
         dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
         dep_stdin_note_export_word(&word, &state, exports, unexports,
-                                   lowercases && !removes_lowercase,
+                                   (lowercases && !removes_lowercase) ||
+                                       (capitalizes && !removes_capitalization),
                                    global || export_builtin, prefixes[node]);
       }
       continue;
