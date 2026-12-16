@@ -745,7 +745,10 @@ TEST(save_load_roundtrip) {
   while (binary_offset < valid_size && newlines < 2)
     if (valid[binary_offset++] == '\n')
       newlines++;
-  ASSERT(newlines == 2 && binary_offset < valid_size);
+  ASSERT(newlines == 2 && binary_offset + 17 <= valid_size);
+  /* Each one-byte command occurs five times. */
+  ASSERT(memcmp(valid + binary_offset + 1, "\004\0\0\0", 4) == 0);
+  ASSERT(memcmp(valid + binary_offset + 9, "\005\0\0\0\0\0\0\0", 8) == 0);
   const unsigned char *first_newline = memchr(valid, '\n', valid_size);
   ASSERT(first_newline != NULL);
   size_t header_end = (size_t)(first_newline - valid) + 1;
@@ -802,8 +805,7 @@ TEST(save_load_roundtrip) {
       data[binary_offset] = 2;
       break;
     case BAD_KEY_TERMINATOR: {
-      uint32_t key_length = 0;
-      memcpy(&key_length, data + binary_offset + 1, sizeof(key_length));
+      size_t key_length = data[binary_offset + 1];
       ASSERT(key_length > 0 && binary_offset + 5U + key_length <= size);
       data[binary_offset + 5U + key_length - 1U] = 'X';
       break;
@@ -812,8 +814,7 @@ TEST(save_load_roundtrip) {
       data[size - 1] = 'X';
       break;
     case BAD_COUNT: {
-      uint32_t key_length = 0;
-      memcpy(&key_length, data + binary_offset + 1, sizeof(key_length));
+      size_t key_length = data[binary_offset + 1];
       size_t count_offset = binary_offset + 5U + key_length;
       ASSERT(count_offset + sizeof(uint64_t) <= size);
       data[count_offset]--;
@@ -868,8 +869,8 @@ TEST(save_load_roundtrip) {
   ASSERT(fprintf(fixture, "# 0.1 0.5 0 0 0 0 0 0\n") > 0);
   for (unsigned char key = 'a'; key <= 'c'; key++) {
     const uint8_t type = 1;
-    const uint32_t key_length = 4;
-    const uint64_t count = INT64_MAX;
+    const unsigned char key_length[] = {4, 0, 0, 0};
+    const unsigned char count[] = {255, 255, 255, 255, 255, 255, 255, 127};
     const unsigned char record_key[] = {'1', ':', key, ','};
     ASSERT(fwrite(&type, 1, 1, fixture) == 1);
     ASSERT(fwrite(&key_length, sizeof(key_length), 1, fixture) == 1);
@@ -1918,14 +1919,33 @@ TEST(owned_file_close_and_error_precedence) {
 static bool write_count_record(FILE *stream, uint8_t type, const char *key,
                                uint64_t count) {
   uint32_t length = (uint32_t)strlen(key);
+  unsigned char length_bytes[4], count_bytes[8];
+  for (size_t i = 0; i < 4; ++i)
+    length_bytes[i] = (unsigned char)(length >> (8 * i));
+  for (size_t i = 0; i < 8; ++i)
+    count_bytes[i] = (unsigned char)(count >> (8 * i));
   return fwrite(&type, 1, 1, stream) == 1 &&
-         fwrite(&length, sizeof(length), 1, stream) == 1 &&
+         fwrite(length_bytes, sizeof(length_bytes), 1, stream) == 1 &&
          fwrite(key, 1, length, stream) == length &&
-         fwrite(&count, sizeof(count), 1, stream) == 1 &&
+         fwrite(count_bytes, sizeof(count_bytes), 1, stream) == 1 &&
          fputc('\n', stream) != EOF;
 }
 
 TEST(persisted_header_validation) {
+  {
+    static const unsigned char legacy[] = {1, 0, 0, 0, 4, '1', ':', 'a', ',',
+                                           0, 0, 0, 0, 0, 0,   1,   2,   '\n'};
+    FILE *old = tmpfile();
+    ASSERT(old != NULL);
+    ASSERT(fputs("# anomaly-model-v8\n# 0.1 0.5 258 0 0 0 1 0\n", old) >= 0);
+    ASSERT(fwrite(legacy, 1, sizeof(legacy), old) == sizeof(legacy));
+    rewind(old);
+    sg_anomaly_model_t *model = NULL;
+    ASSERT_EQ_INT(sg_anomaly_model_read_new(old, &model), SG_ANOMALY_OK);
+    ASSERT_EQ_INT(sg_anomaly_model_total_unigrams(model), 258);
+    sg_anomaly_model_free(model);
+    ASSERT(fclose(old) == 0);
+  }
   static const struct {
     const char *header;
     sg_anomaly_status_t status;

@@ -144,7 +144,8 @@ sg_anomaly_status_t sg_anomaly_model_update_netseq(sg_anomaly_model_t *model,
 /* --- SERIALISATION --- */
 
 /*
- * Save the model to a versioned binary file.
+ * Save the model to a versioned binary file. Key lengths and counts use
+ * little-endian byte order. The loader also accepts big-endian v8 files.
  * Text header numbers use the C numeric locale, independently of the
  * caller's locale; the caller's thread and process locales are unchanged.
  * Writes to an owned temporary file beside path, then atomically replaces it.

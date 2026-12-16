@@ -16,6 +16,21 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* Serialized integer fields are four or eight bytes wide. */
+static inline SHELL_NONNULL(1) void sg_store_le(unsigned char *dst,
+                                                size_t width, uint64_t value) {
+  for (size_t i = 0; i < width; ++i)
+    dst[i] = (unsigned char)(value >> (8 * i));
+}
+
+static inline SHELL_NONNULL(1) uint64_t
+    sg_load_uint(const unsigned char *src, size_t width, bool big_endian) {
+  uint64_t value = 0;
+  for (size_t i = 0; i < width; ++i)
+    value |= (uint64_t)src[big_endian ? width - 1 - i : i] << (8 * i);
+  return value;
+}
+
 #ifdef SHELLGATE_TEST_IO
 #include "test_sg_failures.h"
 #define SG_IO_FAIL() sg_test_io_should_fail()
