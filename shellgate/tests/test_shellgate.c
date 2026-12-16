@@ -5979,6 +5979,28 @@ expand_invalid_canonical(const shell_expand_word_request_t *request,
   return (shell_expand_status_t)2;
 }
 
+TEST(policy_argv_limit) {
+  sg_gate_t *gate = list_gate();
+  ASSERT_NOT_NULL(gate);
+  sg_result_t result = {0};
+  /* Reach the policy limit through expansion without exceeding the
+   * independent source token limit in the dependency graph. */
+  char records[4 * ST_MAX_CMD_TOKENS + 1] = {0};
+  for (size_t i = 0; i < ST_MAX_CMD_TOKENS - 1; ++i)
+    memcpy(records + 4 * i, "1:x,", 4);
+  ASSERT_SG_OK(
+      sg_gate_set_expand_word_netargv(gate, expand_canonical_cstr, records));
+  ASSERT_SG_OK(eval_cmd(gate, "x *.txt", &result));
+  ASSERT(result.verdict == SG_VERDICT_UNDETERMINED);
+  memcpy(records + sizeof(records) - 5, "1:x,", 4);
+  ASSERT(eval_cmd(gate, "x *.txt", &result) == SG_ERR_PARSE);
+  ASSERT(result.verdict == SG_VERDICT_UNDETERMINED);
+  ASSERT(result.output_count > 0);
+  for (uint32_t i = 0; i < result.output_count; ++i)
+    ASSERT(result.outputs[i].verdict == SG_VERDICT_UNDETERMINED);
+  sg_gate_free(gate);
+}
+
 TEST(expansion_callback_matrix) {
   enum expansion_kind { EXPAND_NONE, EXPAND_VARIABLE, EXPAND_GLOB };
   static char home_context[] = "13:/context/home,";
@@ -9471,6 +9493,7 @@ int main(int argc, char **argv) {
   RUN(override_declaration_validation_and_removal);
   RUN(relation_ids_span_the_whole_table);
   RUN(override_removal_of_an_overrider_and_a_borrowed_policy);
+  RUN(policy_argv_limit);
   RUN(policy_allocation_failure_returns_the_error_and_no_verdict);
   RUN(anomaly_component_borrowed_views);
   RUN(substitution_capacity_fails_closed);

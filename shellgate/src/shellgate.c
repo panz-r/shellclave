@@ -2900,10 +2900,8 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
         matched_mask |= UINT32_C(1) << pi;
     }
     /* Resolve each output from the matches; the subcommand's verdict is the
-     * most restrictive of them. Policies are deterministic and a shape that
-     * matches nothing is UNDETERMINED, not an error; the only failure is an
-     * allocation inside a policy, which leaves every output UNDETERMINED and
-     * is reported. */
+     * most restrictive of them. A policy error, including an oversized
+     * argv, leaves every output UNDETERMINED even if another rule matched. */
     sr->output_count = sg_output_total(gate);
     sg_verdict_t best = SG_VERDICT_ALLOW;
     for (uint32_t k = 0; k < sr->output_count; k++) {

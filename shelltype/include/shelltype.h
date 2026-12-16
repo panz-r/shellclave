@@ -635,6 +635,7 @@ typedef struct {
  * result->suggestions[].
  *
  * `result` is required. Use st_policy_match_view() for a Boolean-only check.
+ * More than ST_MAX_CMD_TOKENS argv records return ST_ERR_LIMIT.
  * A non-OK suggestion_error does not change the completed match decision.
  * Each published suggestion covers the complete input argv. Unrepresentable
  * candidates are skipped without discarding other candidates; suggestion_error
@@ -652,7 +653,8 @@ st_error_t st_policy_eval_view(const st_policy_t *policy,
 
 /* Match one canonical, already-preprocessed netargv without generating
  * suggestions or allocating result patterns. On success, writes whether any
- * policy rule matches. */
+ * policy rule matches. More than ST_MAX_CMD_TOKENS argv records return
+ * ST_ERR_LIMIT. */
 
 st_error_t st_policy_match_view(const st_policy_t *policy,
                                 st_netargv_view_t netargv, bool *matches)
