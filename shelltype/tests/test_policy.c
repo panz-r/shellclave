@@ -185,8 +185,8 @@ static int policy_suggestion_is(const st_expand_suggestion_t *suggestion,
 /* --- SERIALIZATION --- */
 
 /* The bytes in use never exceed the bytes allocated: adding a pattern grows
- * child arrays, and removing it leaves their blocks and states in the arena
- * until compaction, so the working set counts entries, not their slots. */
+ * child arrays, and removing it leaves their blocks in the arena while
+ * returning detached states to the free list. */
 static int policy_test_working_set_never_exceeds_memory(void) {
   st_policy_ctx_t *ctx = st_policy_ctx_new();
   st_policy_t *policy = st_policy_new(ctx);
@@ -292,6 +292,28 @@ static int policy_test_compound_add_allocation_cleanup(void) {
     st_test_alloc_reset();
     ASSERT(error == ST_OK || error == ST_ERR_MEMORY);
     ASSERT(st_policy_rule_count(policy) == (error == ST_OK ? 1u : 0u));
+    st_policy_free(policy);
+    st_policy_ctx_release(ctx);
+
+    /* Mix two recycled states with one appended state. Rollback must
+     * restore both the free list and the original high-water mark. */
+    ctx = st_policy_ctx_new();
+    policy = st_policy_new(ctx);
+    ASSERT(ctx && policy);
+    ASSERT_OK(test_st_policy_add(policy, "old rule"));
+    ASSERT_OK(test_st_policy_remove(policy, "old rule"));
+    size_t before = st_policy_state_count(policy);
+    st_test_alloc_fail_at(fail_at);
+    error = st_policy_add_netpattern_view(policy, view);
+    st_test_alloc_reset();
+    if (error != ST_OK) {
+      ASSERT(error == ST_ERR_MEMORY);
+      ASSERT(st_policy_rule_count(policy) == 0);
+      ASSERT(st_policy_state_count(policy) == before);
+      ASSERT_OK(st_policy_add_netpattern_view(policy, view));
+    }
+    ASSERT(st_policy_state_count(policy) == before + 1);
+    ASSERT(policy_policy_matches(policy, "tool pre42post tail", true));
     st_policy_free(policy);
     st_policy_ctx_release(ctx);
   }
@@ -1075,6 +1097,14 @@ static int policy_test_compact_empty_policy_reclaims_storage(void) {
   ASSERT_OK(test_st_policy_remove(policy, "echo x y z"));
   ASSERT(st_policy_rule_count(policy) == 0);
   ASSERT(st_policy_state_count(policy) > initial_states);
+  size_t peak = st_policy_state_count(policy);
+  for (int i = 0; i < 32; ++i) {
+    char rule[64];
+    snprintf(rule, sizeof(rule), "tool%d a b #n", i);
+    ASSERT_OK(test_st_policy_add(policy, rule));
+    ASSERT(st_policy_state_count(policy) == peak);
+    ASSERT_OK(test_st_policy_remove(policy, rule));
+  }
   ASSERT_OK(st_policy_compact(policy));
   ASSERT(st_policy_state_count(policy) == initial_states);
   ASSERT(st_policy_working_set(policy) == initial_working_set);
