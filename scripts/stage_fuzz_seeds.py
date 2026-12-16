@@ -2,6 +2,7 @@
 """Validate and stage the bounded, explicitly selected fuzz smoke corpus."""
 
 import argparse
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -49,6 +50,13 @@ def source_uses_destination(path, destination):
     # Inspect the link locations as well as their targets. A link outside the
     # destination can point through a second link inside it, even when the
     # final resolved file lives elsewhere. No tree traversal is needed.
+    # Let the kernel bound link traversal even when the spelling grows.
+    try:
+        path.stat()
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError(f"smoke seed symlink loop: {path}") from error
+        raise
     pending = [path.absolute()]
     seen = set()
     while pending:
