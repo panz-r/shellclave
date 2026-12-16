@@ -490,7 +490,7 @@ size_t shell_subcommand_copy(const char *cmd, const shell_range_t *range,
  *
  * @param cmd     Original command string
  * @param range   Subcommand range
- * @param out_len Output parameter for length
+ * @param out_len Receives the byte length, or NULL to omit it
  * @return        Pointer into original command (not null-terminated)
  */
 const char *shell_subcommand_view(const char *cmd, const shell_range_t *range,
