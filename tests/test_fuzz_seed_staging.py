@@ -47,6 +47,14 @@ with tempfile.TemporaryDirectory() as temporary:
                                 capture_output=True, timeout=10)
         assert result.returncode != 0
         assert seed.read_bytes() == b"original seed"
+    loop = root / "d/link"
+    loop.parent.mkdir()
+    loop.symlink_to("../d/link")
+    for options in (["--check"], []):
+        result = subprocess.run([sys.executable, str(helper), *options,
+                                 str(root / "loop-stage"), str(loop)],
+                                capture_output=True, timeout=10)
+        assert result.returncode != 0 and b"symlink loop" in result.stderr
     stage = root / "managed"
     command = [sys.executable, str(helper), str(stage), str(outside)]
     for _ in range(2):
