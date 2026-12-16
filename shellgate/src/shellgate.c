@@ -996,18 +996,6 @@ sg_error_t sg_gate_set_anomaly_combine_mode(sg_gate_t *gate,
 static const unsigned char sg_bundle_magic[8] = {'S', 'G', 'A', 'B',
                                                  'N', 'D', 'L', '2'};
 
-static void store_u64_le(unsigned char *dst, uint64_t value) {
-  for (unsigned i = 0; i < 8; i++)
-    dst[i] = (unsigned char)(value >> (i * 8));
-}
-
-static uint64_t load_u64_le(const unsigned char *src) {
-  uint64_t value = 0;
-  for (unsigned i = 0; i < 8; i++)
-    value |= (uint64_t)src[i] << (i * 8);
-  return value;
-}
-
 static sg_error_t errno_to_gate_error(int error_number) {
   return error_number == ENOMEM ? SG_ERR_MEMORY : SG_ERR_IO;
 }
@@ -1115,8 +1103,8 @@ sg_error_t sg_gate_save_anomaly_model(const sg_gate_t *gate, const char *path) {
   XXH3_64bits_reset(hash);
   unsigned char header[SG_BUNDLE_HEADER_SIZE] = {0};
   memcpy(header, sg_bundle_magic, sizeof(sg_bundle_magic));
-  store_u64_le(header + 8, raw_size);
-  store_u64_le(header + 16, type_size);
+  sg_store_le(header + 8, 8, raw_size);
+  sg_store_le(header + 16, 8, type_size);
   result = sg_io_write(output.stream, header, sizeof(header)) == 0
                ? SG_OK
                : errno_to_gate_error(errno);
@@ -1125,7 +1113,7 @@ sg_error_t sg_gate_save_anomaly_model(const sg_gate_t *gate, const char *path) {
   if (result == SG_OK)
     result = copy_stream(type, output.stream, type_size, hash);
   if (result == SG_OK) {
-    store_u64_le(header + 24, XXH3_64bits_digest(hash));
+    sg_store_le(header + 24, 8, XXH3_64bits_digest(hash));
     if (sg_io_seek(output.stream, 0, SEEK_SET) != 0 ||
         sg_io_write(output.stream, header, sizeof(header)) != 0)
       result = errno_to_gate_error(errno);
@@ -1171,9 +1159,9 @@ sg_error_t sg_gate_load_anomaly_model(sg_gate_t *gate, const char *path) {
     fclose(bundle);
     return result;
   }
-  uint64_t raw_size = load_u64_le(header + 8);
-  uint64_t type_size = load_u64_le(header + 16);
-  uint64_t expected_hash = load_u64_le(header + 24);
+  uint64_t raw_size = sg_load_uint(header + 8, 8, false);
+  uint64_t type_size = sg_load_uint(header + 16, 8, false);
+  uint64_t expected_hash = sg_load_uint(header + 24, 8, false);
   uint64_t file_size = 0;
   if (memcmp(header, sg_bundle_magic, sizeof(sg_bundle_magic)) != 0 ||
       raw_size == 0 || type_size == 0 || raw_size > UINT64_MAX - type_size ||

@@ -993,10 +993,13 @@ static int save_table(FILE *f, ht_table_t *t, uint8_t type) {
     if (val_len != sizeof(int64_t))
       continue;
     int64_t count_i64 = count_value(val);
-    uint32_t kl = (uint32_t)key_len;
-    uint64_t count_u64 = (uint64_t)count_i64;
-    if (sg_io_write(f, &type, 1) != 0 || sg_io_write(f, &kl, 4) != 0 ||
-        sg_io_write(f, key, kl) != 0 || sg_io_write(f, &count_u64, 8) != 0 ||
+    unsigned char length[4], count[8];
+    sg_store_le(length, sizeof(length), key_len);
+    sg_store_le(count, sizeof(count), (uint64_t)count_i64);
+    if (sg_io_write(f, &type, 1) != 0 ||
+        sg_io_write(f, length, sizeof(length)) != 0 ||
+        sg_io_write(f, key, key_len) != 0 ||
+        sg_io_write(f, count, sizeof(count)) != 0 ||
         sg_io_write(f, &nl, 1) != 0)
       return -1;
   }
@@ -1257,6 +1260,12 @@ static sg_anomaly_status_t load_anomaly_stream(sg_anomaly_model_t *model,
   model->alpha = alpha;
   model->kn_discount = kn_discount;
   model->unk_count = unk_count;
+  /* Earlier v8 writers used host order. Every valid length fits in
+   * 16 bits and is nonzero, so the first length identifies the byte
+   * order unambiguously. Keep that order for the entire stream. */
+  _Static_assert(SG_ANOMALY_MAX_KEY_LENGTH <= UINT16_MAX,
+                 "v8 length detection");
+  bool first = true, legacy_big_endian = false;
 
   for (;;) {
     uint8_t type = 0;
@@ -1267,25 +1276,32 @@ static sg_anomaly_status_t load_anomaly_stream(sg_anomaly_model_t *model,
       return anomaly_io_failure_status();
     }
 
-    uint32_t key_len = 0;
-    uint64_t count = 0;
+    unsigned char length_bytes[4], count_bytes[8];
     uint8_t newline = 0;
     char key[SG_ANOMALY_MAX_KEY_LENGTH];
     sg_anomaly_status_t status =
-        anomaly_read_field(f, &key_len, sizeof(key_len));
+        anomaly_read_field(f, length_bytes, sizeof(length_bytes));
     if (status != SG_ANOMALY_OK)
       return status;
+    if (first) {
+      legacy_big_endian = length_bytes[0] == 0 && length_bytes[1] == 0;
+      first = false;
+    }
+    uint32_t key_len = (uint32_t)sg_load_uint(
+        length_bytes, sizeof(length_bytes), legacy_big_endian);
     if (key_len == 0 || key_len > sizeof(key)) {
       errno = EPROTO;
       return SG_ANOMALY_ERR_FORMAT;
     }
     status = anomaly_read_field(f, key, key_len);
     if (status == SG_ANOMALY_OK)
-      status = anomaly_read_field(f, &count, sizeof(count));
+      status = anomaly_read_field(f, count_bytes, sizeof(count_bytes));
     if (status == SG_ANOMALY_OK)
       status = anomaly_read_field(f, &newline, 1);
     if (status != SG_ANOMALY_OK)
       return status;
+    uint64_t count =
+        sg_load_uint(count_bytes, sizeof(count_bytes), legacy_big_endian);
     if (count == 0 || count > INT64_MAX || count > SIZE_MAX ||
         newline != '\n' || type < 1 || type > 4 ||
         !serialized_key_valid(key, key_len, type)) {
