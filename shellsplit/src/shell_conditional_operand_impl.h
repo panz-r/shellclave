@@ -167,7 +167,6 @@ shell_arithmetic_scalar_result_t shell_conditional_arithmetic_operand(
   bool dynamic = shell_conditional_word_dynamic(word, length);
   if (shell_source_resource_error() != SHELL_OK)
     return (shell_arithmetic_scalar_result_t){0};
-  size_t mark = shell_source_scratch_mark();
   decoded_word_sink_t measure = {0};
   bool unknown = false;
   if (!arithmetic_word(word, length, &measure, &unknown) ||
@@ -194,9 +193,12 @@ shell_arithmetic_scalar_result_t shell_conditional_arithmetic_operand(
                                               .unresolved = true};
   }
   size_t bytes = measure.output_length;
+  size_t mark = shell_source_scratch_mark();
   char *decoded = shell_source_scratch_take(bytes + 1);
-  if (!decoded)
+  if (!decoded) {
+    shell_source_scratch_release(mark);
     return (shell_arithmetic_scalar_result_t){0};
+  }
   decoded_word_sink_t output = {.destination = decoded,
                                 .destination_size = bytes};
   if (!arithmetic_word(word, length, &output, &unknown) || unknown ||
