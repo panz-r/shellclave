@@ -187,9 +187,10 @@ typedef struct {
    * so `matches` is `matched_policies != 0`. Every installed policy is
    * evaluated: an earlier match never hides a later one, and overrides do not
    * remove a match from this mask. Indexes are stable until
-   * sg_gate_remove_policy. A policy that matches nothing is not an error;
-   * the only failure is an allocation inside a policy, which leaves every
-   * output UNDETERMINED and is reported by the call. */
+   * sg_gate_remove_policy. A successful evaluation with no matches is
+   * not an error. More than ST_MAX_CMD_TOKENS argv records (including the
+   * command name) cause SG_ERR_PARSE. Allocation failure causes
+   * SG_ERR_MEMORY. Both leave every output UNDETERMINED. */
   uint32_t matched_policies;
   /* Readable diagnostic display only. It is lossy and must never be parsed. */
   const char *display_command;
@@ -852,7 +853,8 @@ sg_error_t sg_gate_set_expand_word_netargv(sg_gate_t *gate,
  * reads only the verdict is unaffected, while one that authorizes execution on
  * SG_OK sees the distinct status.
  *
- * Returns SG_OK on success, SG_ERR_PARSE for malformed input, SG_ERR_EXPAND
+ * Returns SG_OK on success, SG_ERR_PARSE for malformed input or a policy
+ * argv exceeding ST_MAX_CMD_TOKENS after expansion, SG_ERR_EXPAND
  * when an expansion callback fails or returns malformed canonical data,
  * SG_ERR_MEMORY if the evaluation buffer cannot also hold the bounded
  * depgraph workspace or resolved-path analysis storage, SG_ERR_TRUNC if the

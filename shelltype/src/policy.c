@@ -48,7 +48,6 @@
 #define CHILDREN_ARENA_INIT 4096
 #define STATES_INIT 4096
 #define PATTERN_REG_INIT 256
-#define MAX_CMD_TOKENS 128
 #define FILTER_POS_LEVELS                                                      \
   8 /* Shell commands rarely exceed 8 tokens before diverging */
 
@@ -2498,7 +2497,7 @@ static st_error_t policy_eval(st_policy_t *policy, st_netargv_view_t netargv,
   }
   st_token_array_t cmd = {.tokens = scratch.tokens, .count = scratch.count};
 
-  if (cmd.count == 0 || cmd.count > MAX_CMD_TOKENS) {
+  if (cmd.count == 0) {
     pthread_rwlock_unlock(&policy->rwlock);
     if (result)
       result->matches = false;
@@ -2726,7 +2725,7 @@ st_error_t st_policy_visit_matches_view(const st_policy_t *policy,
     return err;
   st_token_array_t cmd = {.tokens = scratch.tokens, .count = scratch.count};
 
-  if (cmd.count == 0 || cmd.count > MAX_CMD_TOKENS) {
+  if (cmd.count == 0) {
     return ST_OK;
   }
 
