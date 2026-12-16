@@ -44,7 +44,10 @@ cache_root=${cache_root%.}
 # Serialize builders sharing this cache. The recipe digest invalidates a
 # cached build when either its source pin or build instructions change.
 exec 9>"$cache_root/.lock"
-flock 9
+if ! flock -w 600 9; then
+  echo "prepare-reference-bash: cannot acquire cache lock: $cache_root/.lock" >&2
+  exit 1
+fi
 # Hash only contents: sha256sum escapes unusual pathname spellings in
 # filename-bearing output records.
 manifest_digest=$(sha256sum < "$manifest")
