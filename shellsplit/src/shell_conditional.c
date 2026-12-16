@@ -974,14 +974,17 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
     if (!values[0].known) {
       const char *word = source + condition->operands[0];
       size_t size = condition->operand_lengths[0];
-      if (shell_conditional_word_dynamic(word, size))
+      if (shell_conditional_word_dynamic(word, size) ||
+          shell_process_measure_word_value(word, size, &length) !=
+              SHELL_PROCESS_OK) {
+        shell_source_scratch_release(mark);
         return false;
-      if (shell_process_measure_word_value(word, size, &length) !=
-          SHELL_PROCESS_OK)
-        return false;
+      }
       char *decoded = shell_source_scratch_take(length);
-      if (!decoded)
+      if (!decoded) {
+        shell_source_scratch_release(mark);
         return false;
+      }
       size_t written;
       if (shell_process_write_word_value(word, size, decoded, length,
                                          &written) != SHELL_PROCESS_OK ||
