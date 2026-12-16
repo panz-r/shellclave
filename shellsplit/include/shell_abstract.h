@@ -229,7 +229,8 @@ shell_abstract_element_t *shell_abstract_command_find_element(
     shell_abstract_command_t *cmd, const char *abstraction) SHELL_NONNULL(1, 2);
 
 /**
- * Get element by index
+ * Return a borrowed element owned by cmd, or NULL if index is at least
+ * cmd->element_count. The element remains valid until cmd is freed.
  */
 shell_abstract_element_t *
 shell_abstract_command_get_element(shell_abstract_command_t *cmd, size_t index)
