@@ -3823,34 +3823,13 @@ static bool dot_write_transition_label(FILE *fp, const child_entry_t *child) {
          fputc('"', fp) != EOF;
 }
 
-st_error_t st_policy_dump_dot(const st_policy_t *policy, const char *path) {
-  pthread_rwlock_rdlock((pthread_rwlock_t *)&policy->rwlock);
-  FILE *fp = fopen(path, "w");
-  if (!fp) {
-    pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
+static st_error_t dot_write(const st_policy_t *policy, FILE *fp) {
+  if (fputs("digraph policy_trie {\n"
+            "  rankdir=LR;\n"
+            "  node [shape=circle];\n"
+            "  edge [];\n",
+            fp) == EOF)
     return ST_ERR_IO;
-  }
-
-  if (fprintf(fp, "digraph policy_trie {\n") < 0) {
-    fclose(fp);
-    pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
-    return ST_ERR_IO;
-  }
-  if (fprintf(fp, "  rankdir=LR;\n") < 0) {
-    fclose(fp);
-    pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
-    return ST_ERR_IO;
-  }
-  if (fprintf(fp, "  node [shape=circle];\n") < 0) {
-    fclose(fp);
-    pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
-    return ST_ERR_IO;
-  }
-  if (fprintf(fp, "  edge [];\n") < 0) {
-    fclose(fp);
-    pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
-    return ST_ERR_IO;
-  }
 
   /* BFS to traverse and emit nodes/edges */
   typedef struct {
@@ -3860,8 +3839,6 @@ st_error_t st_policy_dump_dot(const st_policy_t *policy, const char *path) {
   size_t queue_cap = 256;
   dot_q *queue = malloc(queue_cap * sizeof(*queue));
   if (!queue) {
-    fclose(fp);
-    pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
     return ST_ERR_MEMORY;
   }
   size_t head = 0, tail = 0;
@@ -3875,8 +3852,6 @@ st_error_t st_policy_dump_dot(const st_policy_t *policy, const char *path) {
                   ? ", style=filled, fillcolor=lightgreen"
                   : "") < 0) {
     free(queue);
-    fclose(fp);
-    pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
     return ST_ERR_IO;
   }
 
@@ -3908,16 +3883,12 @@ st_error_t st_policy_dump_dot(const st_policy_t *policy, const char *path) {
                       ? ", style=filled, fillcolor=lightgreen"
                       : "") < 0) {
         free(queue);
-        fclose(fp);
-        pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
         return ST_ERR_IO;
       }
 
       /* Emit edge */
       if (fprintf(fp, "  n%d -> n%d;\n", entry.node_id, next_id) < 0) {
         free(queue);
-        fclose(fp);
-        pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
         return ST_ERR_IO;
       }
 
@@ -3926,8 +3897,6 @@ st_error_t st_policy_dump_dot(const st_policy_t *policy, const char *path) {
         dot_q *grown = realloc(queue, new_cap * sizeof(*queue));
         if (!grown) {
           free(queue);
-          fclose(fp);
-          pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
           return ST_ERR_MEMORY;
         }
         queue = grown;
@@ -3942,14 +3911,23 @@ st_error_t st_policy_dump_dot(const st_policy_t *policy, const char *path) {
 
   free(queue);
 
-  if (fprintf(fp, "}\n") < 0) {
-    fclose(fp);
-    pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
-    return ST_ERR_IO;
-  }
-  st_error_t result = fclose(fp) == 0 ? ST_OK : ST_ERR_IO;
+  return fputs("}\n", fp) == EOF ? ST_ERR_IO : ST_OK;
+}
+
+st_error_t st_policy_dump_dot(const st_policy_t *policy, const char *path) {
+  st_atomic_output_t output;
+  st_atomic_output_result_t begin = st_atomic_output_begin(path, &output);
+  if (begin != ST_ATOMIC_OUTPUT_OK)
+    return begin == ST_ATOMIC_OUTPUT_MEMORY ? ST_ERR_MEMORY : ST_ERR_IO;
+
+  pthread_rwlock_rdlock((pthread_rwlock_t *)&policy->rwlock);
+  st_error_t result = dot_write(policy, output.stream);
   pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
-  return result;
+  if (result != ST_OK) {
+    st_atomic_output_discard(&output);
+    return result;
+  }
+  return st_atomic_output_commit(&output) == 0 ? ST_OK : ST_ERR_IO;
 }
 
 /* --- DRY-RUN MODE --- */
