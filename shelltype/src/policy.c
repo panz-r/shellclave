@@ -3050,7 +3050,8 @@ static bool nfa_add_wildcard(nfa_ctx_t *c, uint32_t from,
     parameter = parameter_buffer;
   }
   for (int command_type = 1; command_type < ST_TYPE_ANY; command_type++) {
-    if (!st_is_compatible((st_token_type_t)command_type, child->type))
+    if (!(runtime_match_mask((st_token_type_t)command_type) &
+          (UINT64_C(1) << child->type)))
       continue;
     char normalized[ST_MAX_TOKEN_LEN];
     int written =
