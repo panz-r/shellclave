@@ -1319,7 +1319,12 @@ static int policy_test_dot_export(void) {
         (st_netpattern_view_t){literal_pattern.data, literal_pattern.length}));
     st_netpattern_free(&literal_pattern);
   }
+  char target[sizeof(path) + 8];
+  snprintf(target, sizeof(target), "%s.target", path);
+  ASSERT(unlink(path) == 0);
+  ASSERT(symlink(target, path) == 0);
   ASSERT(st_policy_dump_dot(policy, path) == ST_OK);
+  ASSERT(access(target, F_OK) != 0 && errno == ENOENT);
 
   FILE *fp = fopen(path, "r");
   ASSERT(fp != NULL);
