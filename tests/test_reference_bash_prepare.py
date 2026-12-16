@@ -55,6 +55,15 @@ fi
         tool.chmod(0o700)
     env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
                TEST_ARCHIVE=str(archive))
+    flock = tools / "flock"
+    flock.write_text('#!/bin/sh\n[ "$*" = "-w 600 9" ] || exit 0\nexit 1\n')
+    flock.chmod(0o700)
+    busy = root / "busy"
+    result = subprocess.run([str(script), str(busy)], env=env,
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0 and str(busy / ".lock") in result.stderr, result
+    assert not (busy / "downloads").exists()
+    flock.unlink()
     for name in ("ordinary", "cache\nwith newline", "cache trailing\n",
                  r"cache\with backslash"):
         cache = root / name
