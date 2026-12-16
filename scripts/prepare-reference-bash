@@ -20,7 +20,12 @@ if IFS= read -r -d '' manifest_prefix < "$manifest"; then
   exit 1
 fi
 reference_version=$(sed -n 's/^# version=//p' "$manifest")
+if [[ ! $reference_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "prepare-reference-bash: invalid reference version" >&2
+  exit 1
+fi
 release_version=${reference_version%.*}
+patch_prefix="bash${release_version/./}-"
 cache_root=${1-"$repo_root/build-reference-bash"}
 if [ "$#" -gt 1 ] || [ -z "$cache_root" ]; then
   echo "usage: prepare-reference-bash [cache-directory]" >&2
@@ -100,12 +105,12 @@ while read -r checksum filename || [ -n "$checksum$filename" ]; do
   if [[ "$checksum" == \#* ]] || [ -z "$checksum" ]; then
     continue
   fi
-  if [ "$filename" = "bash-$release_version.tar.gz" ]; then
-    archive_record=true
-  fi
   case "$filename" in
-    bash-*.tar.gz) url="https://ftp.gnu.org/gnu/bash/$filename";;
-    bash??-???) url="https://ftp.gnu.org/gnu/bash/bash-$release_version-patches/$filename";;
+    "bash-$release_version.tar.gz")
+      archive_record=true
+      url="https://ftp.gnu.org/gnu/bash/$filename";;
+    "$patch_prefix"[0-9][0-9][0-9])
+      url="https://ftp.gnu.org/gnu/bash/bash-$release_version-patches/$filename";;
     *) echo "prepare-reference-bash: invalid manifest filename $filename" >&2; exit 1;;
   esac
   if [ -n "${seen_artifacts[$filename]+present}" ]; then
@@ -145,7 +150,7 @@ while read -r checksum filename || [ -n "$checksum$filename" ]; do
     continue
   fi
   case "$filename" in
-    bash??-???) patch --directory "$source_directory" --strip 0 \
+    "$patch_prefix"*) patch --directory "$source_directory" --strip 0 \
                      --input "$downloads/$filename" >&2;;
   esac
 done <"$manifest"

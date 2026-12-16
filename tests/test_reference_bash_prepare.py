@@ -114,6 +114,15 @@ fi
             warm, result)
     manifest.write_text(f"# version=5.3.20\n{digest}  {archive.name}\n")
 
+    for filename in ("bash-dir/file.tar.gz", "bash5/-001", "bash53-0/1",
+                     "bash-5.2.tar.gz", "bash52-001", "bash53-xyz"):
+        manifest.write_text(f"# version=5.3.20\n{digest}  {filename}\n")
+        result = subprocess.run([str(script), str(root / "bad-path")], env=env,
+                                capture_output=True, text=True, timeout=15)
+        assert result.returncode != 0 and "invalid manifest filename" in result.stderr, (
+            filename, result)
+    manifest.write_text(f"# version=5.3.20\n{digest}  {archive.name}\n")
+
     # Each artifact name has exactly one checksum record.
     alternate_digest = hashlib.sha256(b"different source bytes").hexdigest()
     manifest.write_text(f"# version=5.3.20\n{digest}  {archive.name}\n"
