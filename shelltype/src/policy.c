@@ -124,7 +124,10 @@ const char *st_error_string(st_error_t err) {
 }
 
 typedef struct {
-  uint32_t children_offset; /* Offset into policy->children_arena.base */
+  union {
+    uint32_t children_offset; /* Offset into policy->children_arena.base */
+    uint32_t next_free;       /* Detached states only. */
+  };
   uint16_t literal_count;
   uint16_t wildcard_count;
   uint16_t pattern_id;
@@ -168,6 +171,8 @@ typedef struct {
   policy_state_t *states;
   size_t count;
   size_t capacity;
+  uint32_t free_head; /* Zero is the root and never recycled. */
+  size_t free_count;
 } states_array_t;
 
 static bool states_array_init(states_array_t *a) {
@@ -175,6 +180,8 @@ static bool states_array_init(states_array_t *a) {
   a->states = calloc(a->capacity, sizeof(policy_state_t));
   if (!a->states)
     return false;
+  a->free_head = 0;
+  a->free_count = 0;
   a->count = 1;
   a->states[0].children_offset = 0;
   a->states[0].children_alloc = 0;
@@ -187,29 +194,29 @@ static void states_array_free(states_array_t *a) {
   a->states = NULL;
 }
 
+static void states_array_release(states_array_t *a, uint32_t idx) {
+  a->states[idx].next_free = a->free_head;
+  a->free_head = idx;
+  a->free_count++;
+}
+
+/* The caller reserves the entire missing suffix before linking it. */
 static uint32_t states_array_alloc(states_array_t *a) {
-  if (a->count >= a->capacity) {
-    size_t new_cap = a->capacity * 2;
-    policy_state_t *new_states =
-        realloc(a->states, new_cap * sizeof(policy_state_t));
-    if (!new_states)
-      return UINT32_MAX;
-    a->states = new_states;
-    a->capacity = new_cap;
+  uint32_t idx = a->free_head;
+  if (idx) {
+    a->free_head = a->states[idx].next_free;
+    a->free_count--;
+  } else {
+    idx = (uint32_t)a->count++;
   }
-  assert(a->count < a->capacity);
-  uint32_t idx = (uint32_t)a->count;
-  a->states[idx].children_offset = 0;
-  a->states[idx].children_alloc = 0;
-  a->states[idx].pattern_id = UINT16_MAX;
-  a->states[idx].literal_count = 0;
-  a->states[idx].wildcard_count = 0;
-  a->states[idx].wildcard_mask = 0;
-  a->count++;
+  a->states[idx] = (policy_state_t){.pattern_id = UINT16_MAX};
   return idx;
 }
 
 static bool states_array_reserve(states_array_t *a, size_t additional) {
+  if (additional <= a->free_count)
+    return true;
+  additional -= a->free_count;
   if (additional > SIZE_MAX - a->count)
     return false;
   size_t required = a->count + additional;
@@ -1386,19 +1393,21 @@ static SHELL_NONNULL(1) st_error_t
    * the suffix can be discarded without changing any existing rule. */
   uint32_t current = probe;
   size_t old_state_count = policy->states.count;
+  uint32_t suffix[ST_MAX_CMD_TOKENS];
   size_t inserted_count = 0;
   st_error_t insertion_error = ST_ERR_MEMORY;
   bool needs_filter_rebuild = false;
 
   for (size_t i = first_missing; i < token_count; i++) {
     uint32_t new_state = states_array_alloc(&policy->states);
-    if (new_state == UINT32_MAX)
-      goto insertion_failure;
     policy_state_t *node = &policy->states.states[current];
     int rc = insert_child(node, policy, &tokens[i], new_state, (uint8_t)i);
-    if (rc < 0)
+    if (rc < 0) {
+      if (new_state < old_state_count)
+        states_array_release(&policy->states, new_state);
       goto insertion_failure;
-    inserted_count++;
+    }
+    suffix[inserted_count++] = new_state;
     if (rc == 1)
       needs_filter_rebuild = true;
     current = new_state;
@@ -1458,14 +1467,15 @@ static SHELL_NONNULL(1) st_error_t
 
 insertion_failure:
   /* Each added state belongs to this one absent suffix. Unlink the edges
-   * in reverse order, then discard the appended states. Arena capacity and
-   * interned strings may be retained, but no dead edge may affect matching
-   * or suggestions. The write lock excludes readers throughout rollback. */
+   * in reverse order, restore recycled slots and discard appended states. Arena
+   * capacity and interned strings may be retained, but no dead edge may affect
+   * matching or suggestions. The write lock excludes readers throughout
+   * rollback. */
   if (inserted_count != 0)
     policy->epoch++;
   while (inserted_count != 0) {
-    uint32_t target = (uint32_t)(old_state_count + --inserted_count);
-    uint32_t parent = inserted_count == 0 ? probe : target - 1;
+    uint32_t target = suffix[--inserted_count];
+    uint32_t parent = inserted_count == 0 ? probe : suffix[inserted_count - 1];
     policy_state_t *node = &policy->states.states[parent];
     child_entry_t *children =
         (child_entry_t *)(policy->children_arena.base + node->children_offset);
@@ -1476,6 +1486,8 @@ insertion_failure:
     assert(child_idx < total);
     remove_child_from_node(node, policy, child_idx,
                            child_idx < node->literal_count);
+    if (target < old_state_count)
+      states_array_release(&policy->states, target);
   }
   policy->states.count = old_state_count;
   free(to_remove);
@@ -1645,6 +1657,7 @@ static st_error_t remove_pattern_by_id_locked(st_policy_t *policy,
     if (target_state->pattern_id == UINT16_MAX &&
         target_state->literal_count == 0 && target_state->wildcard_count == 0) {
       remove_child_from_node(node, policy, child_idx, path[step].is_literal);
+      states_array_release(&policy->states, target);
     }
   }
 
@@ -2140,6 +2153,8 @@ st_error_t st_policy_clear(st_policy_t *policy) {
   memset(policy->states.states, 0,
          policy->states.capacity * sizeof(*policy->states.states));
   policy->states.count = 1;
+  policy->states.free_head = 0;
+  policy->states.free_count = 0;
   policy->states.states[0].pattern_id = UINT16_MAX;
   policy->children_arena.used = 0;
 
