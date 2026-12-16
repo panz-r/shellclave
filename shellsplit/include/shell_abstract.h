@@ -290,6 +290,10 @@ typedef struct {
  * several words, not one path, so it returns NULL; an escaped or quoted brace
  * is literal. A home path resolves only for `~` and `~/…`, from HOME in the
  * context; a nonempty relative result is taken below the context's cwd.
+ * Without symlink resolution, joining preserves . and .. components.
+ * For example, ../../etc/shadow under /home/u yields /home/u/../../etc/shadow.
+ * shell_path_category_from_path classifies that spelling as SHELL_PATH_HOME
+ * even if the target lies outside /home.
  * Bare `~` with empty HOME has an empty value, not the CWD. With
  * resolve_symlinks, a path that is still relative (no cwd supplied) stays
  * unresolved, as it would otherwise resolve against the analyzing process's
