@@ -1848,6 +1848,11 @@ TEST(global_declaration_and_export_array_options) {
     const char *source;
     shell_conditional_truth_t truth;
   } cases[] = {
+      {"unset x; declare -c x=bar; [[ -v x ]]", SHELL_CONDITIONAL_TRUE},
+      {"unset x; typeset -c x=bar; [[ -v x ]]", SHELL_CONDITIONAL_TRUE},
+      {"unset x; declare +c x=ok; [[ -v x ]]", SHELL_CONDITIONAL_TRUE},
+      {"unset x; typeset -G x=1; [[ -v x ]]", SHELL_CONDITIONAL_TRUE},
+      {"unset x; x=tmp declare -G x=; [[ -v x ]]", SHELL_CONDITIONAL_FALSE},
       {"unset x; x=tmp declare x=; [[ -v x ]]", SHELL_CONDITIONAL_FALSE},
       {"unset x; x=tmp declare -g x=; [[ -v x ]]", SHELL_CONDITIONAL_TRUE},
       {"unset x; x=tmp typeset -g x=; [[ -v x ]]", SHELL_CONDITIONAL_TRUE},
@@ -2552,6 +2557,8 @@ TEST(bash_stdin_code_startup_regressions) {
        SHELL_DEP_STDIN_CODE_NONE},
       {"export BASH_ENV=/dev/null; printf %s -v BASH_ENV; bash -c :", "/",
        SHELL_DEP_STDIN_CODE_NONE},
+      {"declare -cx BASH_ENV=/DEV/STDIN; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
       /* Lowercase attributes affect declaration operands and later writes. */
       {"export BASH_ENV=/dev/null; declare -l BASH_ENV=/DEV/STDIN; bash -c :",
        "/", SHELL_DEP_STDIN_CODE_UNKNOWN},

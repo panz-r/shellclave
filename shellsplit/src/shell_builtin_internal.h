@@ -504,7 +504,7 @@ typedef struct {
   unsigned char sign;
   bool option, valid, end, query, readonly, array, attribute, integer;
   bool exports, unexports, global;
-  bool export_flag, lowercase_flag, uppercase_flag;
+  bool export_flag, lowercase_flag, uppercase_flag, capitalize_flag;
 } shell_builtin_declaration_option_t;
 
 static inline SHELL_NONNULL(2) bool shell_builtin_declaration_option_byte(
@@ -528,7 +528,7 @@ static inline SHELL_NONNULL(2) bool shell_builtin_declaration_option_byte(
   const char *flags = scan->kind == SHELL_SOURCE_BUILTIN_EXPORT ? "aAfnp"
                       : scan->kind == SHELL_SOURCE_BUILTIN_READONLY
                           ? "aAfnp"
-                          : "aAfFgiIlnprtux";
+                          : "aAcfFgGiIlnprtux";
   if (scan->end || byte == '\0' || !strchr(flags, byte)) {
     scan->valid = false;
     return true;
@@ -542,6 +542,7 @@ static inline SHELL_NONNULL(2) bool shell_builtin_declaration_option_byte(
   scan->export_flag |= byte == 'x';
   scan->lowercase_flag |= byte == 'l';
   scan->uppercase_flag |= byte == 'u';
+  scan->capitalize_flag |= byte == 'c';
   scan->exports |= byte == 'x' && scan->sign == '-' &&
                    (scan->kind == SHELL_SOURCE_BUILTIN_DECLARE ||
                     scan->kind == SHELL_SOURCE_BUILTIN_TYPESET);
