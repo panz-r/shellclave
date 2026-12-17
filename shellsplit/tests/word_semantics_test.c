@@ -1110,7 +1110,7 @@ static void semantics_test_canonical_sequences(void) {
   CHECK(shell_build_anomaly_netseqs_buffer(
             "while true; do :; done", strlen("while true; do :; done"), NULL,
             &command_netseq, &anomaly_type_netseq,
-            &count) == SHELL_PROCESS_EPARSE);
+            &count) == SHELL_PROCESS_EUNMODELED);
   CHECK(command_netseq.data == NULL && anomaly_type_netseq.data == NULL &&
         count == 0);
 }

@@ -69,13 +69,14 @@ shell_process_status_t shell_build_netargv_sequence_buffer(
  * not unreturned arguments or other borrowed source text. A nonzero
  * max_group_io_ops is one cumulative budget across the immediate list and all
  * collected nested execution bodies. Bounded loops use the lowered stages
- * described in shell_depgraph.h. Other loops, `select`, `coproc`,
- * function declarations, array semantics, dynamic or mutating arithmetic, and
- * wider Bash `[[ … ]]` predicates, `$"…"`, and `;&` / `;;&` forms are rejected
- * with SHELL_PROCESS_EPARSE. The result is binary-safe. `sequence` must be
- * empty (initialized to {0} or released with shell_netstring_buffer_free()) and
- * is empty on failure. Release a successful result before reusing it as an
- * output argument. */
+ * described in shell_depgraph.h. A graph refusal with SHELL_DEP_EUNMODELED
+ * returns SHELL_PROCESS_EUNMODELED. Other unsupported loops, `select`,
+ * `coproc`, function declarations, array semantics, dynamic or mutating
+ * arithmetic, and wider Bash `[[ … ]]` predicates, `$"…"`, and `;&` / `;;&`
+ * forms are rejected with SHELL_PROCESS_EPARSE. The result is binary-safe.
+ * `sequence` must be empty (initialized to {0} or released with
+ * shell_netstring_buffer_free()) and is empty on failure. Release a successful
+ * result before reusing it as an output argument. */
 shell_process_status_t shell_build_command_netseq_buffer(
     const char *command_line, size_t command_length,
     const shell_process_limits_t *limits, shell_netstring_buffer_t *sequence,
@@ -91,8 +92,9 @@ shell_process_status_t shell_build_command_netseq_buffer(
  * extends this signature with AR after the empty argv[0]; a conditional
  * stage uses CT.
  * Bounded loops use lowered stages with resolved argument types.
- * Other loops, `select`, `coproc`, function declarations, array semantics,
- * wider Bash `[[ … ]]` predicates, dynamic/mutating arithmetic commands,
+ * Unmodeled graphs return SHELL_PROCESS_EUNMODELED. Other unsupported loops,
+ * `select`, `coproc`, function declarations, array semantics, wider Bash `[[ …
+ * ]]` predicates, dynamic/mutating arithmetic commands,
  * `$"…"`, and `;&` /
  * `;;&` forms are rejected with SHELL_PROCESS_EPARSE. `sequence` must be empty
  * (initialized to {0} or released with shell_netstring_buffer_free()) and is
@@ -110,7 +112,8 @@ shell_build_type_netseq_buffer(const char *command_line, size_t command_length,
  * or structural empty Bash `time` stage contributes the anomaly-only empty
  * argv[0] sentinel and context-free supported-source boundary described above.
  * Each output independently observes `limits`. Bounded loops use lowered
- * stages with resolved argument types. Other loops, `select`,
+ * stages with resolved argument types. Unmodeled graphs return
+ * SHELL_PROCESS_EUNMODELED. Other unsupported loops, `select`,
  * `coproc`, function declarations, array semantics, and wider Bash
  * `[[ … ]]` predicates, dynamic/mutating arithmetic commands, `$"…"`, and `;&`
  * / `;;&` forms are rejected with SHELL_PROCESS_EPARSE. All outputs are
@@ -134,9 +137,11 @@ shell_process_status_t shell_build_anomaly_netseqs_buffer(
  * shell_dep_graph_parse_with_entry_scalars(). This never falls back to a
  * source-order signature containing mutually exclusive branches. If lowering
  * cannot determine the exact command sequence, both buffers and the stage count
- * remain empty. Invalid facts return EINPUT; unmodeled source returns EPARSE;
- * exhausted graph/word/output capacity returns EOUTPUT_LIMIT; temporary
- * traversal storage that cannot be allocated returns SHELL_PROCESS_ENOMEM.
+ * remain empty. Blank input returns SHELL_PROCESS_BLANK. Invalid bytes or
+ * facts return SHELL_PROCESS_EINPUT. SHELL_DEP_EUNMODELED maps to
+ * SHELL_PROCESS_EUNMODELED. Exhausting graph or output limits returns
+ * SHELL_PROCESS_EOUTPUT_LIMIT. Failure to obtain traversal storage or
+ * enough graph workspace returns SHELL_PROCESS_ENOMEM.
  * Facts need only remain immutable for this call. The same distinct
  * empty-buffer and output-limit preconditions as the paired source-only
  * builder apply. */

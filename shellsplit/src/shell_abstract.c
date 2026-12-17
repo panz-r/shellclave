@@ -2921,7 +2921,11 @@ static SHELL_NONNULL(1, 6) shell_process_status_t build_loop_anomaly_sequences(
   else if (error == SHELL_DEP_OK)
     status = shell_build_anomaly_netseqs_from_ir(&ir, NULL, limits, command,
                                                  type, subcommand_count);
-  else if (error == SHELL_DEP_ETRUNC || error == SHELL_DEP_EWORKSPACE)
+  else if (error == SHELL_DEP_EUNMODELED)
+    status = SHELL_PROCESS_EUNMODELED;
+  else if (error == SHELL_DEP_EWORKSPACE)
+    status = SHELL_PROCESS_ENOMEM;
+  else if (error == SHELL_DEP_ETRUNC)
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
   else if (entry_mode && error == SHELL_DEP_EINPUT)
     status = SHELL_PROCESS_EINPUT;
@@ -2931,15 +2935,15 @@ static SHELL_NONNULL(1, 6) shell_process_status_t build_loop_anomaly_sequences(
   return status;
 }
 
-static SHELL_NONNULL(1, 6) shell_process_status_t
-    build_anomaly_sequences(const char *command_line, size_t command_length,
-                            const shell_process_limits_t *limits,
-                            shell_netstring_buffer_t *command,
-                            shell_netstring_buffer_t *type,
-                            size_t *subcommand_count) {
+static SHELL_NONNULL(1, 6) shell_process_status_t build_anomaly_sequences(
+    const char *command_line, size_t command_length,
+    const shell_process_limits_t *limits, shell_netstring_buffer_t *command,
+    shell_netstring_buffer_t *type, size_t *subcommand_count, bool entry_mode,
+    const shell_dep_entry_scalar_t *entry, size_t entry_count) {
   SHELL_SOURCE_INLINE_STORAGE(inline_storage);
   *subcommand_count = 0;
-  if (!command_length || command_length > UINT32_MAX)
+  if (!command_length || command_length > UINT32_MAX ||
+      entry_count > SHELL_MAX_GROUPS || (entry != NULL) != (entry_count != 0))
     return SHELL_PROCESS_EINPUT;
   shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
       inline_storage, command_line, command_length);
@@ -2953,11 +2957,11 @@ static SHELL_NONNULL(1, 6) shell_process_status_t
   if (bytes != SHELL_SOURCE_COMPLETE) {
     status = bytes == SHELL_SOURCE_TRUNCATED ? SHELL_PROCESS_EOUTPUT_LIMIT
                                              : SHELL_PROCESS_EINPUT;
-  } else if (shell_analysis_loop_start(command_line, command_length) <
-             command_length) {
+  } else if (entry_mode || shell_analysis_loop_start(
+                               command_line, command_length) < command_length) {
     status = build_loop_anomaly_sequences(command_line, command_length, limits,
                                           command, type, subcommand_count,
-                                          false, NULL, 0);
+                                          entry_mode, entry, entry_count);
   } else {
     shell_anomaly_stages_t stages = {0};
     status = shell_anomaly_stages_parse(command_line, command_length, limits,
@@ -2984,7 +2988,7 @@ shell_process_status_t shell_build_command_netseq_buffer(
     const shell_process_limits_t *limits, shell_netstring_buffer_t *sequence,
     size_t *subcommand_count) {
   return build_anomaly_sequences(command_line, command_length, limits, sequence,
-                                 NULL, subcommand_count);
+                                 NULL, subcommand_count, false, NULL, 0);
 }
 
 shell_process_status_t
@@ -2993,7 +2997,7 @@ shell_build_type_netseq_buffer(const char *command_line, size_t command_length,
                                shell_netstring_buffer_t *sequence,
                                size_t *subcommand_count) {
   return build_anomaly_sequences(command_line, command_length, limits, NULL,
-                                 sequence, subcommand_count);
+                                 sequence, subcommand_count, false, NULL, 0);
 }
 
 shell_process_status_t shell_build_anomaly_netseqs_buffer(
@@ -3001,7 +3005,7 @@ shell_process_status_t shell_build_anomaly_netseqs_buffer(
     const shell_process_limits_t *limits, shell_netstring_buffer_t *command,
     shell_netstring_buffer_t *type, size_t *subcommand_count) {
   return build_anomaly_sequences(command_line, command_length, limits, command,
-                                 type, subcommand_count);
+                                 type, subcommand_count, false, NULL, 0);
 }
 
 shell_process_status_t shell_build_anomaly_netseqs_with_entry_scalars(
@@ -3009,25 +3013,7 @@ shell_process_status_t shell_build_anomaly_netseqs_with_entry_scalars(
     const shell_process_limits_t *limits, const shell_dep_entry_scalar_t *entry,
     size_t entry_count, shell_netstring_buffer_t *command,
     shell_netstring_buffer_t *type, size_t *subcommand_count) {
-  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
-
-  *subcommand_count = 0;
-  if (!command_length || command_length > UINT32_MAX ||
-      entry_count > SHELL_MAX_GROUPS || (entry != NULL) != (entry_count != 0))
-    return SHELL_PROCESS_EINPUT;
-  shell_error_t begin = SHELL_SOURCE_OPERATION_BEGIN_OWNED(
-      inline_storage, command_line, command_length);
-  if (begin != SHELL_OK)
-    return shell_process_resource_status(begin);
-  shell_process_status_t status = build_loop_anomaly_sequences(
-      command_line, command_length, limits, command, type, subcommand_count,
-      true, entry, entry_count);
-  status = process_complete_status(status);
-  if (status != SHELL_PROCESS_OK) {
-    shell_netstring_buffer_free(command);
-    shell_netstring_buffer_free(type);
-    *subcommand_count = 0;
-  }
-  shell_source_operation_end();
-  return status;
+  return build_anomaly_sequences(command_line, command_length, limits, command,
+                                 type, subcommand_count, true, entry,
+                                 entry_count);
 }

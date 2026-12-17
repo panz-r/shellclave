@@ -878,9 +878,15 @@ bool entry_extensions(arena &workspace) {
                 0, limits, SHELL_DEP_EUNMODELED, SHELL_DEP_ENTRY_NONE))
     return false;
   sequences failed;
+  static const char invalid[] = "echo \0";
+  if (shell_build_anomaly_netseqs_with_entry_scalars(
+          invalid, sizeof(invalid) - 1, nullptr, facts, 4, &failed.raw,
+          &failed.typed, &failed.count) != SHELL_PROCESS_EINPUT ||
+      !failed.empty())
+    return fail("invalid entry bytes", choice);
   if (shell_build_anomaly_netseqs_with_entry_scalars(
           choice.data(), choice.size(), nullptr, nullptr, 0, &failed.raw,
-          &failed.typed, &failed.count) != SHELL_PROCESS_EPARSE ||
+          &failed.typed, &failed.count) != SHELL_PROCESS_EUNMODELED ||
       !failed.empty() ||
       shell_build_anomaly_netseqs_with_entry_scalars(
           choice.data(), choice.size(), nullptr, &bad, 1, &failed.raw,
@@ -996,7 +1002,9 @@ bool abstract_boundaries(arena &workspace) {
     sequences failed;
     if (shell_build_anomaly_netseqs_with_entry_scalars(
             source.data(), source.size(), nullptr, facts, 3, &failed.raw,
-            &failed.typed, &failed.count) != SHELL_PROCESS_EPARSE ||
+            &failed.typed, &failed.count) != (status == SHELL_DEP_EUNMODELED
+                                                  ? SHELL_PROCESS_EUNMODELED
+                                                  : SHELL_PROCESS_EPARSE) ||
         !failed.empty())
       return fail("abstract anomaly published uncertain sequence", source);
   }
