@@ -36342,8 +36342,19 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
     }
   } else if (entry_mode) {
     dep_subgraph_streams_reset(&streams, NULL);
-    out->status = 0;
-    status = dep_stop_graph_construction(out, SHELL_DEP_EUNMODELED);
+    out->node_count = out->edge_count = out->cwd_buf.len = out->status = 0;
+    shell_source_status_t bytes = shell_source_bytes_status(cmd, cmd_len);
+    if (bytes != SHELL_SOURCE_COMPLETE)
+      status = dep_stop_graph_construction(out, bytes == SHELL_SOURCE_TRUNCATED
+                                                    ? SHELL_DEP_ETRUNC
+                                                    : SHELL_DEP_EPARSE);
+    else {
+      out->sair_source = cmd;
+      out->sair_source_len = (uint32_t)cmd_len;
+      out->entry_scalars = entry;
+      out->entry_scalar_count = (uint32_t)entry_count;
+      status = SHELL_DEP_OK;
+    }
   } else {
     status = shell_dep_graph_parse_root(
         cmd, cmd_len, initial_cwd, true, initial_cwd && initial_cwd[0] == '/',
@@ -43301,7 +43312,10 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
   if (shell_tokenizer_analysis_spans(graph->sair_source, graph->sair_source_len,
                                      spans, SHELL_MAX_GROUPS, &span_count,
                                      &heredoc, case_graph) != SHELL_OK ||
-      heredoc || (!graph->sair_operation_count && !span_count)) {
+      heredoc ||
+      (!graph->sair_operation_count && !span_count &&
+       shell_source_skip_list_trivia(graph->sair_source, graph->sair_source_len,
+                                     0) != graph->sair_source_len)) {
     dep_validation_error(result, "invalid SAIR source spans");
     goto finish;
   }

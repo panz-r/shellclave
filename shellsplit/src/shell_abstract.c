@@ -2915,7 +2915,10 @@ static SHELL_NONNULL(1, 6) shell_process_status_t build_loop_anomaly_sequences(
     source_size *= 2;
   }
   shell_process_status_t status;
-  if (error == SHELL_DEP_OK)
+  if (error == SHELL_DEP_OK && entry_mode && !ir.operation_count &&
+      shell_source_skip_list_trivia(source, length, 0) == length)
+    status = SHELL_PROCESS_BLANK;
+  else if (error == SHELL_DEP_OK)
     status = shell_build_anomaly_netseqs_from_ir(&ir, NULL, limits, command,
                                                  type, subcommand_count);
   else if (error == SHELL_DEP_ETRUNC || error == SHELL_DEP_EWORKSPACE)

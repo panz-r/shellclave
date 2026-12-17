@@ -562,6 +562,15 @@ bool entry_boundaries(arena &workspace) {
     std::sort(want.begin(), want.end());
     return actual == want || fail("entry selected paths", source);
   };
+  for (const char *blank : {" \t\n", "# comment\n", "#!/bin/bash\n", "\\\n"}) {
+    sequences output;
+    if (!parse(blank, facts, 4, SHELL_DEP_OK, {}, limits) || graph.node_count ||
+        shell_build_anomaly_netseqs_with_entry_scalars(
+            blank, strlen(blank), nullptr, facts, 4, &output.raw, &output.typed,
+            &output.count) != SHELL_PROCESS_BLANK ||
+        !output.empty())
+      return fail("blank entry analysis", blank);
+  }
   for (const char *implicit :
        {"for f; do cat never; done", "for f do cat never; done",
         "for f;\ndo cat never; done"})
