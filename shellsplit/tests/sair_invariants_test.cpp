@@ -322,6 +322,22 @@ bool next_boundaries(arena &workspace) {
   if (!generated(conditional, workspace, true))
     return false;
 
+  example skip;
+  skip.source =
+      R"(for x in a b; do if test "$x" = a; then echo one; elif test "$x" = b; then continue; fi; echo tail; done)";
+  skip.transfer = true;
+  skip.assign("x", "a");
+  skip.command({"test", "a", "=", "a"});
+  skip.command({"echo", "one"});
+  skip.command({"echo", "tail"});
+  skip.assign("x", "b");
+  skip.command({"test", "b", "=", "a"});
+  skip.command({"test", "b", "=", "b"});
+  skip.command({"continue"});
+  skip.reads = {{0, "x"}, {3, "x"}, {4, "x"}};
+  if (!generated(skip, workspace, true))
+    return false;
+
   example guarded_exit;
   guarded_exit.source = "until false; do if false; then continue; else break; "
                         "fi; cat never; done; cat reached";
@@ -841,6 +857,42 @@ bool entry_extensions(arena &workspace) {
   }
   if (!changed || shell_dep_graph_validate(&graph).valid)
     return fail("presence observation validation", source);
+  const struct {
+    const char *initial;
+    std::string script;
+    std::vector<std::vector<std::string>> argv;
+  } loops[] = {
+      {"e",
+       R"(echo "$x"; for x in a; do echo "$x"; done; echo "$x")",
+       {{"echo", "e"}, {"echo", "a"}, {"echo", "a"}}},
+      {"ab",
+       R"(until test -z "$x"; do for x in ""; do :; done; continue; done)",
+       {{"test", "-z", "ab"}, {":"}, {"continue"}, {"test", "-z", ""}}},
+      {"e", "for x in; do echo never; done", {}}};
+  for (const auto &loop : loops) {
+    const shell_dep_entry_scalar_t x = {
+        "x",
+        loop.initial,
+        1,
+        static_cast<uint32_t>(strlen(loop.initial)),
+        SHELL_DEP_SCALAR_EXACT,
+        0,
+        {}};
+    const auto &script = loop.script;
+    projection actual;
+    sequences output;
+    if (shell_dep_graph_parse_entry_ir(script.data(), script.size(),
+                                       "/workspace", &limits, &x, 1, &graph,
+                                       &ir) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        !inspect_ir(script.data(), script.size(), graph, ir, stages) ||
+        !project(graph, &ir, actual) || actual.argv != loop.argv ||
+        shell_build_anomaly_netseqs_with_entry_scalars(
+            script.data(), script.size(), nullptr, &x, 1, &output.raw,
+            &output.typed, &output.count) != SHELL_PROCESS_OK ||
+        !output.matches_argv(loop.argv))
+      return fail("entry loop arguments and stages", script);
+  }
   shell_dep_entry_analysis_t analysis;
   const std::string choice =
       "if test \"$MODE\" = build; then cat p/build; else cat p/test; fi";
