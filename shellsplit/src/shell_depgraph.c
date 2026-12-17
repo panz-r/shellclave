@@ -28531,10 +28531,6 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
     dep_token_list_t tokens;
     if (range->kind != SHELL_COMMAND_SIMPLE ||
         (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
-        (range->pipeline_negation_count &&
-         (range->type == SHELL_TYPE_PIPELINE ||
-          (i + 1 < plan->body.count &&
-           plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE))) ||
         range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
         (range->type != SHELL_TYPE_SIMPLE &&
          range->type != SHELL_TYPE_SEMICOLON &&
