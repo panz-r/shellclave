@@ -32487,7 +32487,7 @@ typedef struct {
   size_t assignment_count;
   shell_dep_for_binding_t *entry_bindings;
   size_t entry_count;
-  bool allow_abstract, allow_case;
+  bool allow_abstract, allow_abstract_case;
   shell_sair_operation_t *operations;
   size_t operation_count;
   uint32_t loop_target;
@@ -35504,10 +35504,6 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           break;
         }
         if (span->kind == SHELL_LOOP_CASE) {
-          if (!script->allow_case) {
-            status = SHELL_DEP_EUNMODELED;
-            goto fail;
-          }
           if (++script->visits[owner] > DEP_SCRIPT_UNROLL_LIMIT) {
             status = SHELL_DEP_EUNMODELED;
             goto fail;
@@ -35518,6 +35514,11 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           status = dep_sair_case_selector(script, span, &selector, variables);
           if (status != SHELL_DEP_OK)
             goto fail;
+          if (!script->allow_abstract_case &&
+              selector.kind != SHELL_SAIR_VALUE_EXACT) {
+            status = SHELL_DEP_EUNMODELED;
+            goto fail;
+          }
           size_t chosen;
           status = dep_sair_case_path(
               &script->case_cache, script->source, script->spans,
@@ -36119,7 +36120,7 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
         const shell_dep_limits_t *limits, shell_dep_graph_t *out,
         dep_subgraph_streams_t *streams, shell_analysis_ir_t *ir,
         const shell_dep_entry_scalar_t *entry, size_t entry_count,
-        bool allow_abstract, bool allow_case,
+        bool allow_abstract, bool allow_abstract_case,
         const dep_refinement_observer_t *refinement) {
   out->node_count = out->edge_count = out->status = 0;
   out->cwd_buf.len = 0;
@@ -36127,7 +36128,14 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
   size_t count;
   bool has_heredoc;
   shell_error_t parsed = shell_tokenizer_analysis_spans(
-      cmd, length, spans, SHELL_MAX_GROUPS, &count, &has_heredoc, allow_case);
+      cmd, length, spans, SHELL_MAX_GROUPS, &count, &has_heredoc, true);
+  /* An unreachable case can have more arms than the span inventory holds.
+   * Retry the original loop-only inventory on capacity exhaustion. A reached
+   * case still fails closed as an unsupported command group. */
+  if (!allow_abstract_case && parsed == SHELL_ETRUNC &&
+      shell_source_resource_error() == SHELL_OK)
+    parsed = shell_tokenizer_analysis_spans(
+        cmd, length, spans, SHELL_MAX_GROUPS, &count, &has_heredoc, false);
   if (parsed != SHELL_OK)
     return dep_stop_graph_construction(
         out, parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE);
@@ -36152,7 +36160,7 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
                                 .segment_plans = workspace->loop_segment_plans,
                                 .word_cache = &workspace->loop_words,
                                 .allow_abstract = allow_abstract,
-                                .allow_case = allow_case,
+                                .allow_abstract_case = allow_abstract_case,
                                 .operations = workspace->loop_plan_ops,
                                 .loop_target = SHELL_SAIR_NO_SELECTION,
                                 .assignments = workspace->loop_assignments,

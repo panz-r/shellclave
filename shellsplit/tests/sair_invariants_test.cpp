@@ -398,6 +398,16 @@ bool next_boundaries(arena &workspace) {
   if (!generated(pipeline, workspace, true) || !generated(prefix, workspace))
     return false;
 
+  example dispatch;
+  dispatch.source =
+      R"(for x in a b; do case "$x" in a) echo first;; *) echo last;; esac; done)";
+  dispatch.assign("x", "a");
+  dispatch.command({"echo", "first"});
+  dispatch.assign("x", "b");
+  dispatch.command({"echo", "last"});
+  if (!generated(dispatch, workspace, true))
+    return false;
+
   example timed;
   timed.source = R"(for x in a b; do time -p echo "$x"; done)";
   for (const char *v : {"a", "b"}) {
@@ -540,6 +550,7 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do cat ${x:+}; done",
       "for x in a; do \"break\" 0; done",
       "for x in 1; do continue \"$x\"; done",
+      R"(for x in a; do case "$unknown" in *) echo no;; esac; done)",
       "for x in a; do ! break; done",
       "for x in a; do if : && true; then :; fi; done",
       "for x in a; do if : | true; then :; fi; done",

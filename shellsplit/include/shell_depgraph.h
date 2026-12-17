@@ -1865,7 +1865,8 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * expansion. Uncertain selection returns
  * SHELL_DEP_EUNMODELED. The retained SAIR operation sequence includes scalar
  * reads and case selection even when the selected arm is empty or no arm
- * matches. Source-only graph construction does not lower case. Command anomaly
+ * matches. Source-only loop lowering admits case only with an exact selector.
+ * Command anomaly
  * signatures continue to describe command occurrences, not SAIR operations.
  * Exceeding SHELL_SAIR_MAX_OPERATIONS returns SHELL_DEP_EUNMODELED without
  * publishing a partial graph.
