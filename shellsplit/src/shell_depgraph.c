@@ -32971,7 +32971,8 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
 }
 
 /* Allow a bare parameter expansion as the entire right-hand side.
- * Other values still require quoted expansions and inert literal bytes. */
+ * In literal text, glob metacharacters are data. Tilde expansion stays
+ * unsupported. */
 static SHELL_NONNULL(1, 2) bool dep_loop_assignment(const dep_token_t *word,
                                                     size_t *eq) {
   const char *s = word->start;
@@ -32996,7 +32997,8 @@ static SHELL_NONNULL(1, 2) bool dep_loop_assignment(const dep_token_t *word,
       }
       if (i >= word->len)
         return false;
-    } else if (!dep_for_field_byte_is_inert(s[i]))
+    } else if (!dep_for_field_byte_is_inert(s[i]) &&
+               !shell_ascii_in("*?[]", s[i]))
       return false;
   }
   return true;
@@ -33022,16 +33024,13 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     if (status != SHELL_DEP_OK)
       return status;
     binding->word.loop_plain = dep_for_measure_display(&binding->word);
-  } else if (shell_source_argument_has_dynamic_syntax(rhs.start, rhs.len)) {
+  } else if (shell_source_word_has_dynamic_syntax_in_context(
+                 rhs.start, rhs.len, SHELL_SOURCE_WORD_ASSIGNMENT)) {
     const shell_dep_word_value_t *value;
     const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
-    status = rhs.start[0] == '$'
-                 ? dep_for_resolve_composed_argument(
-                       &rhs, &variables, true, NULL, false,
-                       SHELL_SOURCE_WORD_ASSIGNMENT, &value)
-                 : dep_for_resolve_argument_field_mode(&rhs, &variables, true,
-                                                       script->word_cache,
-                                                       false, &value);
+    status =
+        dep_for_resolve_composed_argument(&rhs, &variables, true, NULL, false,
+                                          SHELL_SOURCE_WORD_ASSIGNMENT, &value);
     if (status != SHELL_DEP_OK)
       return status == SHELL_DEP_EPARSE ? SHELL_DEP_EUNMODELED : status;
     binding->word = *value;

@@ -1676,8 +1676,8 @@ typedef struct {
  * Brace groups preserve bindings and loop targets. Subshell groups and
  * redirects on the group itself are unsupported.
  * Assignment-only commands bind ordinary scalars from left to right.
- * A value may be quoted, inert or a single parameter expansion. Bare
- * expansions retain spaces, glob characters and empty values.
+ * A value may contain literal glob characters, quoted text or a single
+ * bare parameter expansion. Assignments preserve empty values and spaces.
  * Appends, subscripts and assignments preceding a command name are
  * unsupported.
  * Entry-aware analysis selects lowering even without a loop.
