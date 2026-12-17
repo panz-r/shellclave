@@ -4303,6 +4303,8 @@ bool shell_tokenizer_for_list_word(const char *input, size_t words_end,
 
 static SHELL_NONNULL(1, 2) bool for_list_literal(const char *input,
                                                  shell_loop_span_t *span) {
+  if (!span->words_start)
+    return false;
   for (size_t cursor = span->words_start; cursor < span->words_end;) {
     size_t start, end;
     if (!shell_tokenizer_for_list_word(input, span->words_end, cursor, &start,
@@ -4798,7 +4800,7 @@ static shell_error_t shell_list_validate_substitutions(
                    for_phase == LIST_FOR_BODY) {
           for_header_span.words_end = token.position;
         } else if (for_header && for_phase == LIST_FOR_NONE &&
-                   for_header_span.words_start && word == SHELL_KEYWORD_DO) {
+                   for_header_span.name_end && word == SHELL_KEYWORD_DO) {
           if (loops->count == loops->capacity)
             return SHELL_ETRUNC;
           for_header_span.body_start = token.position + token.length;

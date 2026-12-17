@@ -1470,6 +1470,9 @@ static void check_for_plan_admission(void) {
     shell_dep_error_t error;
     size_t value_count;
   } cases[] = {
+      {"for f; do cat never; done", SHELL_DEP_EUNMODELED, 0},
+      {"for f do cat never; done", SHELL_DEP_EUNMODELED, 0},
+      {"for f;\ndo cat never; done", SHELL_DEP_EUNMODELED, 0},
       {"for f in; do :; done", SHELL_DEP_OK, 0},
       {"for fo\\\no in '' a\\ b $'a\\0b'c; do :; done", SHELL_DEP_OK, 3},
       {"for f in \"$mode\"; do :; done", SHELL_DEP_EPARSE, 0},

@@ -7171,11 +7171,20 @@ static bool for_list_spans(void) {
   CHECK(count == 0);
 
   static const char other[] =
-      "echo $(for x in a; do :; done); for x; do :; done; "
+      "echo $(for x in a; do :; done); "
       "for ((i=0;i<2;++i)); do :; done; select x in y; do :; done";
   CHECK(shell_tokenizer_loop_spans(other, sizeof(other) - 1, NULL, 0, &count) ==
         SHELL_OK);
   CHECK(count == 0);
+
+  /* An omitted in clause still yields a nonliteral span without words. */
+  static const char implicit[] = "for x; do :; done";
+  CHECK(shell_tokenizer_loop_spans(implicit, sizeof(implicit) - 1, spans, 1,
+                                   &count) == SHELL_OK);
+  CHECK(count == 1 && spans[0].kind == SHELL_LOOP_FOR_LIST &&
+        !spans[0].words_start && !spans[0].literal);
+  CHECK(shell_tokenizer_loop_spans(implicit, sizeof(implicit) - 1, NULL, 0,
+                                   &count) == SHELL_ETRUNC);
 
   static const char literal[] =
       "for fo\\\no\nin do done '' \"*\" \\? a#b x\\ y # comment\n"

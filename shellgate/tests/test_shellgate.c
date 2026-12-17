@@ -6221,9 +6221,10 @@ TEST(literal_for_policy) {
   static const char long_body[] =
       "for f in a b c d e f g h i j k l m; do : | : | : | : | :; done";
   ASSERT_SG_OK(sg_gate_enable_anomaly(gate, 100.0, NULL));
-  const char *const oversized[] = {seventeen, long_body};
-  for (size_t i = 0; i < sizeof(oversized) / sizeof(*oversized); i++) {
-    ASSERT(eval_cmd(gate, oversized[i], &result) == SG_ERR_UNMODELED);
+  const char *const unmodeled[] = {seventeen, long_body,
+                                   "for f; do cat never; done"};
+  for (size_t i = 0; i < sizeof(unmodeled) / sizeof(*unmodeled); i++) {
+    ASSERT(eval_cmd(gate, unmodeled[i], &result) == SG_ERR_UNMODELED);
     ASSERT(result.verdict == SG_VERDICT_REJECT && !result.truncated &&
            !result.subcommand_truncated && !result.work_limit_exceeded);
     /* A rejection diagnostic has no command to evaluate or score. */

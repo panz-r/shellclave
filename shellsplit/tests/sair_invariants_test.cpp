@@ -562,6 +562,12 @@ bool entry_boundaries(arena &workspace) {
     std::sort(want.begin(), want.end());
     return actual == want || fail("entry selected paths", source);
   };
+  for (const char *implicit :
+       {"for f; do cat never; done", "for f do cat never; done",
+        "for f;\ndo cat never; done"})
+    if (!expect_status(implicit, limits, SHELL_DEP_EUNMODELED) ||
+        !parse(implicit, facts, 4, SHELL_DEP_EUNMODELED, {}, limits))
+      return false;
   const std::string choice = "if test \"$MODE\" = build; then cat \"p/$MODE\"; "
                              "else cat p/fallback; fi";
   if (!parse(choice, facts, 4, SHELL_DEP_OK, {"/workspace/p/build"}, limits) ||
