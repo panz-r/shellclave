@@ -4808,7 +4808,7 @@ static void tokenizer_test_canonical_control_compounds_rejected(void) {
       {"for value in \"$items\"; do echo \"$value\"; done",
        SHELL_PROCESS_EUNMODELED},
       {"for f in a; do echo hi > \"$f\"; done", SHELL_PROCESS_EUNMODELED},
-      {"for f in a b; do last=\"$f\"; done; echo \"$last\"",
+      {"for f in a b; do last+=\"$f\"; done; echo \"$last\"",
        SHELL_PROCESS_EUNMODELED},
       {"while read line; do echo \"$line\"; done", SHELL_PROCESS_EUNMODELED},
       {"until test -f file; do sleep 1; done", SHELL_PROCESS_EUNMODELED},
