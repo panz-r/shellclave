@@ -8610,6 +8610,7 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
 typedef enum {
   SHELL_SOURCE_WORD_GENERIC,
   SHELL_SOURCE_WORD_ARGUMENT,
+  SHELL_SOURCE_WORD_ASSIGNMENT,
   SHELL_SOURCE_WORD_FOR_LIST,
   SHELL_SOURCE_WORD_CONDITIONAL,
   SHELL_SOURCE_WORD_CASE,
@@ -8665,8 +8666,9 @@ shell_source_word_expansion_scan_body(const char *input, size_t length,
   bool suppress_braces = context == SHELL_SOURCE_WORD_CONDITIONAL ||
                          context == SHELL_SOURCE_WORD_CASE ||
                          context == SHELL_SOURCE_WORD_HERESTRING;
-  bool suppress_patterns =
-      suppress_braces || context == SHELL_SOURCE_WORD_DECLARATION;
+  bool suppress_patterns = suppress_braces ||
+                           context == SHELL_SOURCE_WORD_DECLARATION ||
+                           context == SHELL_SOURCE_WORD_ASSIGNMENT;
   size_t leading = shell_source_skip_escaped_line_endings(input, length, 0);
   shell_source_brace_scan_t braces = {0};
   shell_source_glob_scan_t glob = {0};
