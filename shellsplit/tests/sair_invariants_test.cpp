@@ -241,7 +241,17 @@ bool extra_words(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(256, limits))
     return false;
-  return expect_status("for item in a; do cat \"$it\\\nunknown\"; done", limits,
+  for (const char *script : {R"(for f in a; do t="$1"; done)",
+                             R"(for f in a; do t="$unknown"; done)",
+                             R"sh(for f in a; do t="$(cmd)"; done)sh",
+                             R"(for f in "$unknown"; do :; done)",
+                             R"(while test -n "$unknown"; do break; done)",
+                             R"(while [[ -n "$unknown" ]]; do break; done)"})
+    if (!expect_status(script, limits, SHELL_DEP_EUNMODELED))
+      return false;
+  return expect_status(R"(for f in a; do echo "$unknown"; done)", limits,
+                       SHELL_DEP_EPARSE) &&
+         expect_status("for item in a; do cat \"$it\\\nunknown\"; done", limits,
                        SHELL_DEP_EPARSE) &&
          expect_status("for item in a; do cat \"$\\\n?\"; done", limits,
                        SHELL_DEP_EPARSE);

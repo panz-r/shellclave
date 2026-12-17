@@ -33006,7 +33006,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     status = dep_for_resolve_argument_field_mode(
         &rhs, &variables, true, script->word_cache, false, &value);
     if (status != SHELL_DEP_OK)
-      return status;
+      return status == SHELL_DEP_EPARSE ? SHELL_DEP_EUNMODELED : status;
     binding->word = *value;
   } else {
     size_t payload, written;
