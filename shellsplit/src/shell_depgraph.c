@@ -22059,7 +22059,7 @@ static SHELL_NONNULL(1, 2) const dep_loop_variable_t
 /* A composition may concatenate ordinary quoted and unquoted fragments.
  * Every unprotected literal byte and unquoted substituted byte must be
  * inert under default IFS and pathname expansion. No substituted bytes
- * are interpreted as source. Only proved constant arithmetic is allowed.
+ * are interpreted as source. Arithmetic must have a checked value.
  * ANSI-C fragments must decode independently of locale. Locale-translated
  * quotes remain outside this subset. */
 
@@ -24207,6 +24207,50 @@ static shell_dep_error_t dep_composition_status(shell_dep_error_t status) {
   return dep_resource_status(status);
 }
 
+/* Each composition fragment has one binding slot. Require the arithmetic
+ * expression to have at most one potential read even before the binding
+ * is known, so journal replay can identify that read from source alone. */
+typedef struct {
+  dep_loop_parameter_t parameter;
+  bool multiple;
+} dep_arithmetic_read_t;
+
+static SHELL_NONNULL(1, 3) void dep_arithmetic_read(const char *name,
+                                                    size_t length,
+                                                    void *context) {
+  dep_arithmetic_read_t *read = context;
+  read->multiple |= read->parameter.name != NULL;
+  read->parameter = (dep_loop_parameter_t){
+      .name = name, .name_length = length, .name_logical_length = length};
+}
+
+static SHELL_NONNULL(1, 3) bool dep_arithmetic_operand(
+    const char *source, size_t length, dep_loop_parameter_t *parameter) {
+  dep_arithmetic_read_t read = {0};
+  shell_arithmetic_scalar_result_t scalar = shell_arithmetic_analyze_scalar(
+      source, length, dep_arithmetic_read, &read);
+  if (!scalar.result.supported || read.multiple || !read.parameter.name)
+    return false;
+  *parameter = read.parameter;
+  return true;
+}
+
+static SHELL_NONNULL(1, 3, 4) bool dep_arithmetic_lookup(const char *name,
+                                                         size_t length,
+                                                         int64_t *out,
+                                                         void *context) {
+  const dep_loop_variable_t *variable = context;
+  if (variable->name_length != length || memcmp(name, variable->name, length))
+    return false;
+  const shell_dep_word_value_t *word = &variable->value->word;
+  shell_arithmetic_scalar_result_t scalar = shell_arithmetic_analyze_scalar(
+      word->first, word->first_length, NULL, NULL);
+  if (!scalar.result.known || scalar.references)
+    return false;
+  *out = scalar.result.value;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     dep_for_plan_scalar_composition_mode_impl(
         const dep_token_t *word, const dep_loop_variable_view_t *variables,
@@ -24427,10 +24471,28 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
                                            &after) ||
           after != parameter.after)
         return SHELL_DEP_EPARSE;
-      /* Reuse the checked, pure arithmetic proof. No scalar reads, writes,
-       * runtime errors or unproved overflow are admitted by this path. */
+      /* Try constant arithmetic first. A scalar read must resolve to a
+       * checked constant without following another name. */
       shell_arithmetic_result_t result =
           shell_arithmetic_analyze(word->start + start, length);
+      identity = 0;
+      if (!result.supported) {
+        dep_loop_parameter_t operand;
+        if (!dep_arithmetic_operand(word->start + start, length, &operand))
+          return dep_composition_status(SHELL_DEP_EPARSE);
+        const dep_loop_variable_t *v = dep_for_find_bound_variable(
+            variables, operand.name, operand.name_length);
+        if (!v || v->kind != SHELL_DEP_SCALAR_EXACT || !v->value ||
+            !v->value->word.first)
+          return dep_composition_status(SHELL_DEP_EPARSE);
+        for (size_t j = 0; j < variables->refined_count; j++)
+          if (v == &variables->refined[j])
+            return SHELL_DEP_EUNMODELED;
+        result = shell_arithmetic_resolve_scalar(
+            word->start + start, length, dep_arithmetic_lookup, (void *)v);
+        identity = (uintptr_t)v->value;
+        slot = (uint8_t)(v - variables->values);
+      }
       /* Without traversal storage the walker stops without a verdict. */
       if (shell_source_allocation_failed())
         return SHELL_DEP_EWORKSPACE;
@@ -24443,9 +24505,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
       selected =
           dep_for_format_decimal_integer(negative ? 0u - magnitude : magnitude,
                                          negative, decimal, &selected_length);
-      /* The immutable source word identifies this constant fragment. Zero
-       * is not a retained binding address. */
-      identity = 0;
+
     } else {
       return SHELL_DEP_EPARSE;
     }
@@ -32571,6 +32631,26 @@ static shell_dep_error_t dep_sair_plan_op(dep_loop_lowering_t *script,
 
 /* A qualified pure word can contain parameter reads even when its result
  * is independent of the binding. Preserve occurrences, not only names. */
+static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_read(
+    const dep_token_t *word, const shell_word_fragment_view_t *fragment,
+    dep_loop_parameter_t *parameter) {
+  *parameter = (dep_loop_parameter_t){0};
+  if (fragment->kind == SHELL_WORD_FRAGMENT_PARAMETER)
+    return dep_for_parse_parameter_expansion(word->start + fragment->start,
+                                             fragment->after - fragment->start,
+                                             parameter);
+  if (fragment->kind != SHELL_WORD_FRAGMENT_ARITHMETIC)
+    return true;
+  size_t start, length, after;
+  if (!shell_source_arithmetic_content(word->start, word->len, fragment->start,
+                                       &start, &length, &after) ||
+      after != fragment->after)
+    return false;
+  if (shell_arithmetic_analyze(word->start + start, length).supported)
+    return true;
+  return dep_arithmetic_operand(word->start + start, length, parameter);
+}
+
 static shell_dep_error_t dep_sair_word_reads(const char *source,
                                              const dep_token_t *word,
                                              uint32_t ordinal,
@@ -32580,13 +32660,11 @@ static shell_dep_error_t dep_sair_word_reads(const char *source,
   shell_word_fragment_view_t fragment;
   while (shell_source_next_word_fragment(word->start, word->len, &scan,
                                          &fragment)) {
-    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER)
-      continue;
     dep_loop_parameter_t parameter;
-    if (!dep_for_parse_parameter_expansion(word->start + fragment.start,
-                                           fragment.after - fragment.start,
-                                           &parameter))
-      return SHELL_DEP_EUNMODELED;
+    if (!dep_sair_fragment_read(word, &fragment, &parameter))
+      return dep_composition_status(SHELL_DEP_EUNMODELED);
+    if (!parameter.name)
+      continue;
     const char *name = dep_sair_parameter_name(&parameter);
     if (!name)
       return SHELL_DEP_EWORKSPACE;
@@ -32977,7 +33055,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
                           value->word.first, value->word.first_length);
 }
 
-/* Allow a bare parameter expansion as the entire right-hand side.
+/* Allow one bare parameter or arithmetic expansion as the whole value.
  * In literal text, glob metacharacters are data. Tilde expansion stays
  * unsupported. */
 static SHELL_NONNULL(1, 2) bool dep_loop_assignment(const dep_token_t *word,
@@ -32992,8 +33070,9 @@ static SHELL_NONNULL(1, 2) bool dep_loop_assignment(const dep_token_t *word,
     shell_word_fragment_view_t fragment;
     return shell_source_next_word_fragment(s + start, word->len - start, &scan,
                                            &fragment) &&
-           fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER && !fragment.start &&
-           fragment.after == word->len - start;
+           (fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER ||
+            fragment.kind == SHELL_WORD_FRAGMENT_ARITHMETIC) &&
+           !fragment.start && fragment.after == word->len - start;
   }
   for (size_t i = *eq + 1; i < word->len; i++) {
     if (s[i] == '"' || s[i] == '\'') {
@@ -43145,13 +43224,12 @@ static bool dep_sair_validate_word_reads(const shell_dep_graph_t *graph,
   shell_word_fragment_view_t fragment;
   while (
       shell_source_next_word_fragment(word.start, word.len, &scan, &fragment)) {
-    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER)
-      continue;
     dep_loop_parameter_t parameter;
-    if (count == DEP_LOOP_WORD_FRAGMENT_LIMIT ||
-        !dep_for_parse_parameter_expansion(word.start + fragment.start,
-                                           fragment.after - fragment.start,
-                                           &parameter))
+    if (!dep_sair_fragment_read(&word, &fragment, &parameter))
+      return false;
+    if (!parameter.name)
+      continue;
+    if (count == DEP_LOOP_WORD_FRAGMENT_LIMIT)
       return false;
     expected[count].parameter = parameter;
     expected[count].source_offset =
