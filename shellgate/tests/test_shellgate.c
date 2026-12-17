@@ -2536,6 +2536,7 @@ TEST(numeric_condition_policy_contract) {
   ASSERT_SG_OK(
       eval_cmd(gate, "[[ count -gt 0 ]]; printf blocked-new", &result));
   ASSERT(result.verdict == SG_VERDICT_UNDETERMINED &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED &&
          test_anomaly_vocabulary(gate) == vocabulary);
   ASSERT_SG_OK(
       sg_gate_set_expand_word_netargv(gate, resolve_numeric_condition, "1:3,"));
