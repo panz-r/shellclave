@@ -3625,7 +3625,7 @@ typedef struct {
   shell_loop_span_t *spans;
   size_t capacity, count;
   size_t open_indices[SHELL_MAX_SUBCOMMANDS];
-  size_t if_indices[SHELL_MAX_GROUPS];
+  size_t if_indices[SHELL_MAX_GROUPS], brace_indices[SHELL_MAX_GROUPS];
   size_t case_indices[SHELL_MAX_GROUPS], arm_indices[SHELL_MAX_GROUPS];
   bool analysis, collect_cases, has_heredoc;
 } shell_loop_spans_t;
@@ -4437,7 +4437,7 @@ static shell_error_t shell_list_validate_substitutions(
   enum { IF_CONDITION, IF_BODY, IF_ELSE_BODY } if_phase[SHELL_MAX_GROUPS];
   bool if_list_content[SHELL_MAX_GROUPS];
   loop_lexical_scope_t if_scopes[SHELL_MAX_GROUPS],
-      case_scopes[SHELL_MAX_GROUPS];
+      case_scopes[SHELL_MAX_GROUPS], brace_scopes[SHELL_MAX_GROUPS];
   int if_loop_depths[SHELL_MAX_GROUPS];
   char group_closers[SHELL_MAX_GROUPS];
   size_t if_count = 0, group_depth = 0;
@@ -4650,6 +4650,26 @@ static shell_error_t shell_list_validate_substitutions(
       bool separator = shell_token_type_is_separator(token.type);
       bool for_header = for_phase != LIST_FOR_NONE;
       list_for_phase_t previous_for_phase = for_phase;
+      if (loops && loops->analysis) {
+        if (tokenizer.brace_group_depth > prior_brace_depth) {
+          if (prior_brace_depth >= SHELL_MAX_GROUPS ||
+              loops->count == loops->capacity)
+            return SHELL_ETRUNC;
+          loops->brace_indices[prior_brace_depth] = loops->count;
+          brace_scopes[prior_brace_depth] = (loop_lexical_scope_t){
+              tokenizer.paren_depth, tokenizer.brace_group_depth,
+              tokenizer.if_depth, cases.depth};
+          loops->spans[loops->count++] =
+              (shell_loop_span_t){.start = token.position,
+                                  .kind = SHELL_LOOP_BRACE,
+                                  .body_start = token.position + token.length};
+        } else if (tokenizer.brace_group_depth < prior_brace_depth) {
+          shell_loop_span_t *brace =
+              &loops->spans[loops->brace_indices[prior_brace_depth - 1]];
+          brace->body_end = token.position;
+          brace->end = token.position + token.length;
+        }
+      }
       /* Record the first direct transfer in its owning loop or if list.
        * Do not cut across an intervening group, case, pipeline or guard. */
       if (loops && loops->analysis && loop_count && !for_header && at_command &&
@@ -4682,6 +4702,13 @@ static shell_error_t shell_list_validate_substitutions(
               &loops->spans[loops->arm_indices[prior_case_depth - 1]];
           break_end = &arm->break_end;
           continue_end = &arm->continue_end;
+        }
+        if (!break_end && owner->body_start && prior_brace_depth &&
+            loop_scope_equal(brace_scopes[prior_brace_depth - 1], scope)) {
+          shell_loop_span_t *brace =
+              &loops->spans[loops->brace_indices[prior_brace_depth - 1]];
+          break_end = &brace->break_end;
+          continue_end = &brace->continue_end;
         }
         if (break_end && !*break_end && !*continue_end) {
           size_t after;

@@ -35782,6 +35782,16 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
       switch (top->state) {
       case DEP_LOOP_LOWER_COMPOUND_START:
         top->transfer = DEP_LOOP_TRANSFER_NONE;
+        if (span->kind == SHELL_LOOP_BRACE) {
+          top->state = DEP_LOOP_LOWER_IF_AFTER_BODY;
+          top = dep_loop_lower_push_list(top, span->body_start, span->body_end,
+                                         span->break_end, span->continue_end);
+          if (!top) {
+            status = SHELL_DEP_EWORKSPACE;
+            goto fail;
+          }
+          break;
+        }
         if (span->kind == SHELL_LOOP_IF) {
           bool success;
           status = dep_loop_evaluate_and_lower_guard(script, span, &success);
@@ -36553,7 +36563,10 @@ size_t shell_analysis_loop_start(const char *source, size_t length) {
   if (length > UINT32_MAX)
     return length;
   size_t start = shell_source_skip_list_trivia(source, length, 0);
-  if (dep_loop_keyword(source, length, start))
+  size_t candidate = start;
+  while (shell_source_match_plain_word(source, length, candidate, "{", 1, NULL))
+    candidate = shell_source_skip_list_trivia(source, length, candidate + 1);
+  if (dep_loop_keyword(source, length, candidate))
     return start;
   /* A raw separator may be quoted. Only use this scan to rule out
    * candidates, advancing past continuations so each run is scanned once. */
@@ -37646,7 +37659,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
         batch->axes[j].has_loop = true;
       continue;
     }
-    if (spans[i].kind == SHELL_LOOP_CASE)
+    if (spans[i].kind == SHELL_LOOP_CASE || spans[i].kind == SHELL_LOOP_BRACE)
       continue;
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DISCOVERY_GUARD);
     if (spans[i].kind == SHELL_LOOP_CASE_ARM) {
@@ -43474,6 +43487,16 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
       switch (top->state) {
       case DEP_SAIR_JOURNAL_COMPOUND_START:
         top->transfer = DEP_LOOP_TRANSFER_NONE;
+        if (span->kind == SHELL_LOOP_BRACE) {
+          top->state = DEP_SAIR_JOURNAL_COMPOUND_AFTER_BODY;
+          top->as.compound.loop = false;
+          top = dep_sair_journal_push_list(
+              top, span->body_start, span->body_end, span->break_end,
+              span->continue_end, top->loop_target);
+          if (!top)
+            goto fail;
+          break;
+        }
         if (span->kind == SHELL_LOOP_FOR_LIST) {
           size_t count = span->literal_word_count;
           if (!span->words_start)

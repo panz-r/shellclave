@@ -430,6 +430,25 @@ bool next_boundaries(arena &workspace) {
       if (!generated(redirect, workspace, true))
         return false;
     }
+  example braces;
+  braces.source =
+      R"({ for x in a b; do { for y in c; do echo "$y"; done; last="$x"; break; }; echo skipped; done; }; echo "$last")";
+  braces.transfer = true;
+  braces.assign("x", "a");
+  braces.assign("y", "c");
+  braces.command({"echo", "c"});
+  braces.assign("last", "a");
+  braces.command({"break"});
+  braces.command({"echo", "a"});
+  if (!generated(braces, workspace, true))
+    return false;
+  example resume;
+  resume.source = "for i in a; do { continue; }; cat skipped; done";
+  resume.transfer = true;
+  resume.assign("i", "a");
+  resume.command({"continue"});
+  if (!generated(resume, workspace, true))
+    return false;
   example chain;
   chain.source =
       R"(for x in a b; do if test "$x" = a && true || false; then echo one; fi; done)";

@@ -1670,6 +1670,8 @@ typedef struct {
  * precede that loop, separate compounds or follow the last compound.
  * A simple command with arguments outside a guard or pipeline may end
  * in one <, > or >> redirection with a single resolved pathname.
+ * Brace groups preserve bindings and loop targets. Subshell groups and
+ * redirects on the group itself are unsupported.
  * Assignment-only commands bind ordinary scalars from left to right.
  * Values must be quoted or inert. Appends, subscripts and assignments
  * preceding a command name are unsupported.
