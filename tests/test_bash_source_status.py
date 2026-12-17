@@ -355,9 +355,9 @@ class SourceStatusContract(unittest.TestCase):
 
     def test_bounded_loop_argv_matches_reference_bash(self):
         # Record the actual argv reaching the body without changing the status
-        # of echo. LC_ALL=C makes Bash's length count bytes, as netstrings do.
+        # of echo. Count bytes inside echo after the caller expands its words.
         capture_echo = b"""echo() {
-          local arg record='4:echo,'
+          local LC_ALL=C arg record='4:echo,'
           for arg; do record+="${#arg}:$arg,"; done
           printf '%s:%s,' "${#record}" "$record"
         }
@@ -365,6 +365,9 @@ class SourceStatusContract(unittest.TestCase):
         fixtures = (
             b'''for i in '' $'a\\tb' '*'; do echo "$i" "pre${i}post"; done''',
             b'for i in a b; do for i in c; do echo "$i"; done; echo "$i"; done',
+            b'for x in baobab ab bob; do echo "${x%%[^a]*}" "${x%[^a]}" "${x#[^a]?}"; done',
+            b'for x in ababa; do echo "${x//aba/X}" "${x:1:3}" "${x: -3:2}"; done',
+            'for x in é; do echo "${x:0:1}${x#?}"; done'.encode(),
             b'while false; do echo skipped; done; '
             b'until false; do echo reached; break; done',
         )
@@ -372,10 +375,6 @@ class SourceStatusContract(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(self.syntax(source), 0)
                 self.assertEqual(self.classify(source), 0)
-                bash = subprocess.run(
-                    [self.bash, "--noprofile", "--norc", "-p"],
-                    input=capture_echo + source, capture_output=True,
-                    env=reference_environment(), timeout=10, check=True)
                 status, argv = self.ask(b"g", source)
                 self.assertEqual(status, 0)
                 echoes = bytearray()
@@ -387,7 +386,12 @@ class SourceStatusContract(unittest.TestCase):
                     if argv.startswith(b"4:echo,", colon + 1):
                         echoes.extend(argv[offset:end + 1])
                     offset = end + 1
-                self.assertEqual(echoes, bash.stdout)
+                for locale in ("C", "C.UTF-8"):
+                    bash = subprocess.run(
+                        [self.bash, "--noprofile", "--norc", "-p"],
+                        input=capture_echo + source, capture_output=True,
+                        env=reference_environment(locale), timeout=10, check=True)
+                    self.assertEqual(echoes, bash.stdout, locale)
 
     def test_loop_draft_boundaries_match_reference_bash(self):
         for source, status in (
