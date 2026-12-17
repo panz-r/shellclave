@@ -6595,6 +6595,11 @@ TEST(guarded_loop_policy_and_anomaly) {
          SG_ERR_UNMODELED);
   ASSERT(result.verdict == SG_VERDICT_REJECT &&
          result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
+  ASSERT(eval_cmd(gate, "count=0; for f in a; do target=\"$1\"; done",
+                  &result) == SG_ERR_UNMODELED);
+  ASSERT_STR(result.deny_reason, "no safe dependency model");
+  ASSERT(result.verdict == SG_VERDICT_REJECT &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
   ASSERT(eval_cmd(gate, "while false; do ( ); done", &result) == SG_ERR_PARSE);
   ASSERT(result.verdict == SG_VERDICT_REJECT && result.subcommand_count == 1 &&
          result.subcommands[0].verdict == SG_VERDICT_REJECT &&
