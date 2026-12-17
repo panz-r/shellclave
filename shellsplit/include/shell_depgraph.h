@@ -1668,6 +1668,8 @@ typedef struct {
  * Source-only analysis selects bounded loop lowering when the first
  * compound is a `for`, `while` or `until` loop. Stable simple commands may
  * precede that loop, separate compounds or follow the last compound.
+ * A simple command with arguments outside a guard or pipeline may end
+ * in one <, > or >> redirection with a single resolved pathname.
  * Assignment-only commands bind ordinary scalars from left to right.
  * Values must be quoted or inert. Appends, subscripts and assignments
  * preceding a command name are unsupported.
