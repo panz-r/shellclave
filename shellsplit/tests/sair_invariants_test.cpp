@@ -333,6 +333,35 @@ bool next_boundaries(arena &workspace) {
       !expect_status(limited, limits, SHELL_DEP_OK, 6))
     return false;
 
+  for (bool stop : {false, true}) {
+    const std::string source =
+        std::string("for f in a b; do cat <<'EOF'\n$f; continue\nEOF\n") +
+        (stop ? "break; done" : "done");
+    shell_dep_graph_t graph;
+    if (shell_dep_graph_parse(source.data(), source.size(), "/workspace",
+                              &limits, &graph) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("literal loop heredoc", source);
+    unsigned reads = 0;
+    for (uint32_t e = 0; e < graph.edge_count; e++) {
+      const auto &edge = graph.edges[e];
+      auto &node = graph.nodes[edge.from];
+      if (edge.type != SHELL_EDGE_READ || node.type != SHELL_NODE_DOC)
+        continue;
+      if (node.doc.kind != SHELL_DOC_HEREDOC ||
+          node.doc.flags != SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL ||
+          std::string(node.doc.value, node.doc.value_len) != "$f; continue\n" ||
+          edge.target_fd != 0)
+        return fail("loop heredoc contents", source);
+      ++reads;
+    }
+    sequences seq;
+    if (reads != (stop ? 1u : 2u) ||
+        standalone(source, nullptr, seq) != SHELL_PROCESS_OK ||
+        !seq.matches_argv({{"cat"}, {stop ? "break" : "cat"}}))
+      return fail("loop heredoc stages", source);
+  }
+
   // A selected nested branch transfers to the nearest enclosing loop.
   example conditional;
   conditional.source = "for x in a b; do if false; then :; elif true; then "
@@ -733,6 +762,8 @@ bool next_boundaries(arena &workspace) {
       "n=08; for x in a; do n=$((n-1)); done",
       "n=1; for x in a; do n=$((n++)); done",
       "n=m; for x in a; do n=$((n-1)); done",
+      "for x in a; do cat <<EOF\n$x\nEOF\ndone",
+      "for x in a; do cat <<-'EOF'\nhi\nEOF\ndone",
       "for x in a; do cat <<'EOF'; done\nhi\nEOF\n",
       "for x in a; do cd sub/../other; done",
       "for x in a; do readonly r=1; r=2; done",

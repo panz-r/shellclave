@@ -28614,6 +28614,14 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
   for (uint32_t i = 0; i < plan->body.count; ++i) {
     const shell_range_t *range = &plan->body.cmds[i];
     dep_token_list_t tokens;
+    if (range->type == SHELL_TYPE_HEREDOC) {
+      if (!redirects || !i ||
+          plan->body.cmds[i - 1].kind != SHELL_COMMAND_SIMPLE ||
+          (plan->body.cmds[i - 1].type != SHELL_TYPE_SIMPLE &&
+           plan->body.cmds[i - 1].type != SHELL_TYPE_SEMICOLON))
+        goto failed;
+      continue;
+    }
     if (range->kind != SHELL_COMMAND_SIMPLE ||
         (range->modifiers &
          ~(SHELL_CMD_MOD_PIPE_NEGATED | SHELL_CMD_MOD_PIPE_TIMED)) ||
@@ -28663,11 +28671,16 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
     } else if (!dep_for_stable_command(&tokens.tokens[0])) {
       goto failed;
     }
+    bool document = i + 1 < plan->body.count &&
+                    plan->body.cmds[i + 1].type == SHELL_TYPE_HEREDOC;
+    if (document &&
+        (dep_loop_is_test_command(&tokens.tokens[0]) || range->modifiers))
+      goto failed;
     unsigned redirected = 0;
     for (uint32_t word = 1; word < tokens.count; ++word) {
       const dep_token_t *arg = &tokens.tokens[word];
       if (classify_redirect(arg) != DEP_REDIRECT_NONE) {
-        if (!redirects || word < 2 || word + 1 >= tokens.count ||
+        if (!redirects || document || word < 2 || word + 1 >= tokens.count ||
             !dep_loop_redirect(arg) || range->type == SHELL_TYPE_PIPELINE ||
             (i + 1 < plan->body.count &&
              plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE) ||
@@ -36402,6 +36415,7 @@ typedef struct {
 /* Route edges need not be emitted in lexical order. The journal and
  * expansion observations follow the source order of the file operands. */
 typedef struct {
+  const shell_dep_doc_t *heredoc;
   const shell_dep_doc_t *docs[3];
   const shell_dep_edge_t *edges[3];
   unsigned count;
@@ -36411,7 +36425,15 @@ static SHELL_NONNULL(1, 2,
                      3) bool dep_loop_add_redirect(dep_loop_redirects_t *list,
                                                    const shell_dep_edge_t *edge,
                                                    const shell_dep_doc_t *doc) {
-  if (list->count == 3)
+  if (doc->kind == SHELL_DOC_HEREDOC) {
+    if (list->heredoc || list->count ||
+        doc->flags != SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL ||
+        edge->type != SHELL_EDGE_READ || edge->target_fd != 0)
+      return false;
+    list->heredoc = doc;
+    return true;
+  }
+  if (list->heredoc || list->count == 3)
     return false;
   unsigned i = list->count++;
   while (i && (uintptr_t)doc->path < (uintptr_t)list->docs[i - 1]->path) {
@@ -36553,6 +36575,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
       continue;
     } else if (node->type != SHELL_NODE_DOC ||
                (node->doc.kind != SHELL_DOC_FILE &&
+                node->doc.kind != SHELL_DOC_HEREDOC &&
                 (node->doc.kind != SHELL_DOC_ENVVAR || node->doc.value)))
       return SHELL_DEP_EPARSE;
   }
@@ -36697,6 +36720,46 @@ static SHELL_NONNULL(1) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
+/* Accept one quoted << declaration at the end of its line. Requiring
+ * the body to start on the next line prevents a deferred document from
+ * crossing a skipped branch, transfer or compound boundary. */
+typedef struct {
+  shell_heredoc_body_span_t spans[SHELL_MAX_SUBCOMMANDS];
+  uint32_t count;
+} dep_loop_documents_t;
+
+static SHELL_NONNULL(1, 3, 5) bool dep_loop_literal_documents(
+    const char *source, size_t length, const shell_loop_span_t *loops,
+    size_t count, dep_loop_documents_t *docs) {
+  if (!shell_tokenizer_collect_heredoc_body_spans(
+          source, length, docs->spans, SHELL_MAX_SUBCOMMANDS, &docs->count,
+          false, 0, NULL) ||
+      !docs->count)
+    return false;
+  for (uint32_t i = 0; i < docs->count; i++) {
+    const shell_heredoc_body_span_t *span = &docs->spans[i];
+    size_t marker = span->operator_position, after = marker + 2;
+    shell_source_pending_heredoc_t pending;
+    if (after >= length || memcmp(source + marker, "<<", 2) ||
+        !shell_source_parse_heredoc_delimiter(source, length, &after,
+                                              &pending) ||
+        pending.strip_tabs ||
+        !shell_source_heredoc_delimiter_is_quoted(&pending) ||
+        after >= length || source[after] != '\n' || span->start != after + 1)
+      return false;
+    bool inside = false;
+    for (size_t j = 0; j < count; j++)
+      if (loops[j].body_start <= marker && marker < loops[j].body_end) {
+        if (span->end > loops[j].body_end)
+          return false;
+        inside = true;
+      }
+    if (!inside)
+      return false;
+  }
+  return true;
+}
+
 /* Lower the reached command segments using the supplied entry bindings.
  * Apply the recorded assignments while building the dependency graph and
  * retain their order alongside the resulting command occurrences. */
@@ -36727,11 +36790,12 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
         out, parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE);
   if (opening == length || (count && spans[0].start < opening))
     return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
-  /* A declaration can own body bytes beyond a skipped list or compound.
-   * Until SAIR carries those deferred spans, never reinterpret them as
-   * an executable segment (especially a bare continue). */
-  if (has_heredoc)
-    return dep_stop_graph_construction(out, SHELL_DEP_EUNMODELED);
+  if (has_heredoc) {
+    dep_loop_documents_t docs;
+    if (!dep_loop_literal_documents(cmd, length, spans, count, &docs))
+      return dep_stop_graph_construction(
+          out, dep_composition_status(SHELL_DEP_EUNMODELED));
+  }
   if (!limits->workspace)
     return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
 
@@ -43312,7 +43376,7 @@ static SHELL_NONNULL(1, 4, 5, 6) bool dep_sair_validate_command_ops(
       return false;
     ++cursor;
   }
-  if (cmd->has_redirections != (targets->count != 0))
+  if (cmd->has_redirections != (targets->count != 0 || targets->heredoc))
     return false;
   for (unsigned k = 0; k < targets->count; k++) {
     const shell_dep_doc_t *target = targets->docs[k];
@@ -43445,6 +43509,7 @@ typedef struct {
   const shell_loop_span_t *spans;
   size_t span_count, next_span;
   uint32_t cursor, ordinal, transfer_target;
+  const dep_loop_documents_t *documents;
   const dep_loop_redirects_t *redirects;
   const shell_conditional_truth_t *truth;
   uint32_t guard_visits[SHELL_MAX_GROUPS];
@@ -43590,6 +43655,25 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         cmd->abstract_predicate_truth != SHELL_CONDITIONAL_UNKNOWN)
       ++r->ordinal;
     const dep_loop_redirects_t *list = &r->redirects[candidate->index];
+    if (list->heredoc) {
+      if (guard || j + 1 >= parsed.count ||
+          parsed.cmds[j + 1].type != SHELL_TYPE_HEREDOC)
+        return false;
+      const shell_range_t *marker = &parsed.cmds[++j];
+      const shell_dep_doc_t *doc = list->heredoc;
+      uint32_t h = 0;
+      while (h < r->documents->count &&
+             r->documents->spans[h].operator_position != start + marker->start)
+        ++h;
+      if (h == r->documents->count)
+        return false;
+      const shell_heredoc_body_span_t *span = &r->documents->spans[h];
+      if (span->end > end || doc->value != source + span->start ||
+          doc->value_len != span->body_end - span->start ||
+          !dep_validation_span_contains(source + span->operator_position,
+                                        marker->len, doc->name, doc->name_len))
+        return false;
+    }
     unsigned redirected = 0;
     for (unsigned k = list->count; k > 0; --k) {
       if (guard || tokens.count < 4 ||
@@ -44129,10 +44213,13 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
   shell_loop_span_t spans[SHELL_MAX_GROUPS];
   size_t span_count = 0;
   bool heredoc = false;
+  dep_loop_documents_t documents = {0};
   if (shell_tokenizer_analysis_spans(graph->sair_source, graph->sair_source_len,
                                      spans, SHELL_MAX_GROUPS, &span_count,
                                      &heredoc, case_graph) != SHELL_OK ||
-      heredoc ||
+      (heredoc &&
+       !dep_loop_literal_documents(graph->sair_source, graph->sair_source_len,
+                                   spans, span_count, &documents)) ||
       (!graph->sair_operation_count && !span_count &&
        shell_source_skip_list_trivia(graph->sair_source, graph->sair_source_len,
                                      0) != graph->sair_source_len)) {
@@ -44721,6 +44808,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
   }
   if (result->valid) {
     dep_sair_journal_t journal = {.graph = graph,
+                                  .documents = &documents,
                                   .redirects = redirects,
                                   .truth = guard_truth,
                                   .index = index,
@@ -45149,13 +45237,14 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       dep_validation_error(&r, "node %u: invalid node type %u", i, n->type);
       continue;
     }
-    /* Loop lowering currently admits simple commands, timers and their argument
-     * documents only. Shared FD resources and ordinary-syntax-only nodes
-     * do not belong to a lowered segment. */
+    /* Shared descriptor nodes have no execution ordinal. Documents
+     * belong to the segment that opens or observes them. */
     if (n->execution_ordinal && n->type != SHELL_NODE_CMD &&
         n->type != SHELL_NODE_TIME &&
         !(n->type == SHELL_NODE_DOC &&
-          ((n->doc.kind == SHELL_DOC_FILE &&
+          ((n->doc.kind == SHELL_DOC_HEREDOC && index.doc_opened[i] &&
+            n->doc.flags == SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL) ||
+           (n->doc.kind == SHELL_DOC_FILE &&
             (index.argument_owner_count[i] == 1 || index.doc_opened[i])) ||
            (dep_doc_env_read_valid(&n->doc) && index.env_read_count[i] == 1))))
       dep_validation_error(
@@ -46519,6 +46608,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             node->fd.number <= 2) &&
           !(node->type == SHELL_NODE_DOC && node->execution_ordinal &&
             (node->doc.kind == SHELL_DOC_FILE ||
+             node->doc.kind == SHELL_DOC_HEREDOC ||
              dep_doc_env_read_valid(&node->doc))))
         dep_validation_error(
             &r, "node %u: resource outside the lowering subset", i);
