@@ -180,7 +180,7 @@ shellsplit_test_lowered_command_chain(const shell_dep_graph_t *graph) {
   }
   if (partial != !!(graph->status & SHELL_DEP_STATUS_ABSTRACT_ARGV))
     return false;
-  if (!lowered_commands && !(graph->status & SHELL_DEP_STATUS_SAIR_CASE))
+  if (!lowered_commands && !graph->sair_source)
     return graph->scalar_assignment_count == 0 &&
            graph->entry_scalar_count == 0 && !graph->entry_scalars;
   if (lowered_commands != commands || lowered_commands > 64 ||
