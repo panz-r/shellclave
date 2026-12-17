@@ -2592,8 +2592,10 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
                                         : SG_ERR_PARSE;
   }
 
-  bool has_ir = ir.count != 0;
-  if (parse_truncated && has_ir) {
+  /* A lowered empty list has no segments. Its lexical loop keywords
+   * are not execution stages. */
+  bool lowered = graph.sair_source != NULL;
+  if (parse_truncated && lowered) {
     parse_truncated = false;
     feat = rejected_feature_name(ir.source_features & gate->reject_mask);
     if (feat)
@@ -2676,9 +2678,10 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
    * and history updates below. A bounded
    * prefix still gets policy diagnostics below, but must not be scored or
    * cached as a complete anomaly sequence. */
-  bool anomaly_ready = !parse_truncated && !depgraph_truncated &&
-                       gate->anomaly_enabled && gate->anomaly_model;
-  if (anomaly_ready && !has_ir && gate->anomaly_model_type) {
+  bool anomaly_ready = (!lowered || ir.count) && !parse_truncated &&
+                       !depgraph_truncated && gate->anomaly_enabled &&
+                       gate->anomaly_model;
+  if (anomaly_ready && !lowered && gate->anomaly_model_type) {
     const char *cached = type_cache_lookup(
         &gate->anomaly_type_cache, cmd, cmd_len, &type_count, &type_seq_length);
     if (cached) {
@@ -2715,7 +2718,7 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
                                  stage_limits.workspace,
                                  stage_limits.workspace_size);
     shell_process_status_t command_status;
-    if (has_ir) {
+    if (lowered) {
       command_status = shell_build_anomaly_netseqs_from_ir(
           &ir, &stage_limits, NULL, &raw, &typed, &anomaly_count);
     } else {
@@ -2736,9 +2739,9 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
       if (command_status == SHELL_PROCESS_OK) {
         type_seq = (const char *)typed.data;
         type_seq_length = typed.length;
-        if (!has_ir && type_cache_insert(&gate->anomaly_type_cache, cmd,
-                                         cmd_len, (char *)typed.data,
-                                         type_count, type_seq_length)) {
+        if (!lowered && type_cache_insert(&gate->anomaly_type_cache, cmd,
+                                          cmd_len, (char *)typed.data,
+                                          type_count, type_seq_length)) {
           typed = (shell_netstring_buffer_t){0};
         } else {
           owned_type_seq = (char *)typed.data;

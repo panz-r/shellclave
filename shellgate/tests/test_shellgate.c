@@ -6230,6 +6230,24 @@ TEST(literal_for_policy) {
   static const char long_body[] =
       "for f in a b c d e f g h i j k l m; do : | : | : | : | :; done";
   ASSERT_SG_OK(sg_gate_enable_anomaly(gate, 100.0, NULL));
+  for (int pass = 0; pass < 2; ++pass) {
+    ASSERT_SG_OK(eval_cmd(gate, "for f in; do echo never; done", &result));
+    ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 0 &&
+           !result.subcommand_truncated && !result.anomaly_detected &&
+           result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
+  }
+  /* The fast parse runs out of ranges inside the unreachable body. */
+  static const char empty_long[] =
+      "for f in; do "
+      ":; :; :; :; :; :; :; :; :; :; :; :; :; :; :; :; "
+      ":; :; :; :; :; :; :; :; :; :; :; :; :; :; :; :; "
+      ":; :; :; :; :; :; :; :; :; :; :; :; :; :; :; :; "
+      ":; :; :; :; :; :; :; :; :; :; :; :; :; :; :; :; "
+      "echo never; done";
+  ASSERT_SG_OK(eval_cmd(gate, empty_long, &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 0 &&
+         !result.truncated && !result.subcommand_truncated &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
   const char *const unmodeled[] = {seventeen, long_body,
                                    "for f; do cat never; done"};
   for (size_t i = 0; i < sizeof(unmodeled) / sizeof(*unmodeled); i++) {
