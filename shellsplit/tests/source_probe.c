@@ -39,7 +39,12 @@ static bool reply(int status, const void *output, size_t length) {
 static bool reply_policy_argv(size_t length) {
   if (!gate) {
     gate = sg_gate_new();
-    if (!gate || atexit(release_gate) != 0) {
+    /* The loop argv differential includes constant substring indices,
+     * which the default gate mask rejects as arithmetic. */
+    if (!gate ||
+        sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_ARITH) != SG_OK ||
+        atexit(release_gate) != 0) {
       release_gate();
       return false;
     }
