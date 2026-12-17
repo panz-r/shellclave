@@ -709,8 +709,16 @@ struct sequences {
       shell_netstring_view_t command, type, first;
       if (shell_netstring_iter_next(&commands, &command) !=
               SHELL_NETSTRING_OK ||
-          shell_netstring_iter_next(&types, &type) != SHELL_NETSTRING_OK ||
-          args.empty() || command.payload_length != args[0].size() ||
+          shell_netstring_iter_next(&types, &type) != SHELL_NETSTRING_OK)
+        return false;
+      // An empty expected argv denotes a [[ ... ]] stage.
+      if (args.empty()) {
+        if (command.payload_length || type.payload_length != 8 ||
+            memcmp(type.payload, "0:,2:CT,", 8))
+          return false;
+        continue;
+      }
+      if (command.payload_length != args[0].size() ||
           memcmp(command.payload, args[0].data(), args[0].size()))
         return false;
       size_t fields;

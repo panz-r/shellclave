@@ -491,6 +491,37 @@ bool next_boundaries(arena &workspace) {
   resume.command({"continue"});
   if (!generated(resume, workspace, true))
     return false;
+  for (bool inner_while : {false, true}) {
+    example exit_both;
+    exit_both.source =
+        std::string("for a in 1 2; do ") +
+        (inner_while ? "while true" : "for b in 1") +
+        "; do if true; then break 2; fi; done; echo skipped; done";
+    exit_both.transfer = true;
+    exit_both.assign("a", "1");
+    if (inner_while)
+      exit_both.command({"true"});
+    else
+      exit_both.assign("b", "1");
+    exit_both.command({"true"});
+    exit_both.command({"break", "2"});
+    if (!generated(exit_both, workspace))
+      return false;
+  }
+
+  for (bool enter : {false, true}) {
+    example skipped;
+    skipped.source = enter ? R"(while true || test -n "$x"; do break; done)"
+                           : R"(while false && test -n "$x"; do :; done)";
+    skipped.command({enter ? "true" : "false"});
+    if (enter) {
+      skipped.transfer = true;
+      skipped.command({"break"});
+    }
+    if (!generated(skipped, workspace))
+      return false;
+  }
+
   example chain;
   chain.source =
       R"(for x in a b; do if test "$x" = a && true || false; then echo one; fi; done)";
@@ -1074,6 +1105,10 @@ bool entry_extensions(arena &workspace) {
     std::string script;
     std::vector<std::vector<std::string>> argv;
   } loops[] = {
+      {"21",
+       R"(while [[ "$x" -gt 0 ]]; do echo "$x"; x="${x#?}"; done)",
+       {{}, {"echo", "21"}, {}, {"echo", "1"}, {}}},
+      {"ab", R"(until [[ -z "$x" ]]; do x="${x#?}"; done)", {{}, {}, {}}},
       {"e",
        R"(echo "$x"; for x in a; do echo "$x"; done; echo "$x")",
        {{"echo", "e"}, {"echo", "a"}, {"echo", "a"}}},
