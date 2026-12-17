@@ -268,6 +268,14 @@ bool next_boundaries(arena &workspace) {
   if (!generated(ex, workspace, true))
     return false;
 
+  const std::string delimiter(300, 'D');
+  const std::string document =
+      "cat <<" + delimiter + "\nfor x in y; do :; done\n" + delimiter + "\n";
+  sequences stages;
+  if (standalone(document, nullptr, stages) != SHELL_PROCESS_OK ||
+      !stages.matches_argv({{"cat"}}))
+    return fail("loop inside long-delimiter heredoc", document);
+
   // Only reached guards require a proof. A skipped elif may contain an
   // unknown condition, but its source must still be syntactically valid.
   example dead;
