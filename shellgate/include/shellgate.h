@@ -864,13 +864,13 @@ sg_error_t sg_gate_set_expand_word_netargv(sg_gate_t *gate,
  * argv exceeding ST_MAX_CMD_TOKENS after expansion, SG_ERR_EXPAND
  * when an expansion callback fails or returns malformed canonical data,
  * SG_ERR_MEMORY if the evaluation buffer cannot also hold the bounded
- * depgraph workspace or resolved-path analysis storage, SG_ERR_TRUNC if the
- * output buffer or bounded subcommand result array was too small (partial
- * results are still valid), or syntax analysis exhausted its capacity. Syntax
- * exhaustion sets `subcommand_truncated` with an UNDETERMINED verdict. It
- * supplies no subcommand results when it stopped before any range was
- * qualified, and otherwise the retained prefix, whose rows are partial and
- * UNDETERMINED. Returns SG_ERR_UNMODELED, with verdict
+ * depgraph workspace or resolved-path analysis storage, or SG_ERR_TRUNC
+ * if the output buffer, subcommand array, parser or dependency graph
+ * runs out of space. Partial results remain valid. Parser exhaustion sets
+ * `subcommand_truncated` with an UNDETERMINED verdict. If no range was
+ * qualified, the result has no subcommands. Otherwise it contains the
+ * retained prefix with partial, UNDETERMINED rows.
+ * Returns SG_ERR_UNMODELED, with verdict
  * SG_VERDICT_REJECT, when the source parses but the dependency model cannot
  * capture every requirement for running it safely, and
  * SG_ERR_INVALID for invalid source (empty, over UINT32_MAX bytes or with a
@@ -879,13 +879,14 @@ sg_error_t sg_gate_set_expand_word_netargv(sg_gate_t *gate,
  * reports incomplete result or diagnostic rendering, so it can also be true
  * with SG_ERR_EXPAND when its failure diagnostic cannot fit, or SG_ERR_MEMORY
  * when even the workspace-unavailable diagnostic cannot fit. SG_ERR_TRUNC
- * always sets `truncated`. Inspect `truncated`,
- * and `subcommand_truncated` to identify the truncated result category. Any
- * truncated result leaves the verdict SG_VERDICT_UNDETERMINED rather than
- * authorizing incomplete output or an evaluated prefix. It also leaves
- * anomaly-model learning and adaptive/CDF calibration unchanged, so a caller
- * may grow its buffer and retry the same evaluation without counting that
- * source record twice.
+ * always sets `truncated`. A truncated result leaves the verdict
+ * SG_VERDICT_UNDETERMINED and changes neither anomaly-model learning nor
+ * adaptive/CDF calibration. If result strings did not fit, the caller can
+ * grow the buffer and retry without counting the source record twice.
+ * A larger buffer cannot remedy `subcommand_truncated` or
+ * `work_limit_exceeded`. In particular, a loop that exceeds the fixed
+ * dependency graph capacity sets `subcommand_truncated` and publishes no
+ * partial loop results, even if it stays within the 64-stage limit.
  *
  * After argument validation initializes `out`, any fatal operational failure
  * also leaves its verdict SG_VERDICT_UNDETERMINED; this includes workspace,
