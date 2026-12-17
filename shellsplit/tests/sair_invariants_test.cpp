@@ -3514,7 +3514,25 @@ bool extended_case_dispatch(arena &workspace) {
   struct example {
     const char *source, *value, *path;
   };
+  constexpr char initial_close[] =
+      R"(case "$MODE" in []a]) cat p/yes ;; *) cat p/no ;; esac)";
+  constexpr char final_hyphen[] =
+      R"(case "$MODE" in [a-]) cat p/yes ;; *) cat p/no ;; esac)";
+  constexpr char negated_hyphen[] =
+      R"(case "$MODE" in [^a-]) cat p/yes ;; *) cat p/no ;; esac)";
   const example examples[] = {
+      {initial_close, "]", "p/yes"},
+      {initial_close, "a", "p/yes"},
+      {initial_close, "b", "p/no"},
+      {initial_close, "-", "p/no"},
+      {final_hyphen, "]", "p/no"},
+      {final_hyphen, "a", "p/yes"},
+      {final_hyphen, "b", "p/no"},
+      {final_hyphen, "-", "p/yes"},
+      {negated_hyphen, "]", "p/yes"},
+      {negated_hyphen, "a", "p/no"},
+      {negated_hyphen, "b", "p/yes"},
+      {negated_hyphen, "-", "p/no"},
       {"case \"$MODE\" in a*?*[bc]) cat p/yes ;; *) cat p/no ;; esac", "axc",
        "p/yes"},
       {"case \"$MODE\" in a*?*[bc]) cat p/yes ;; *) cat p/no ;; esac", "ac",
