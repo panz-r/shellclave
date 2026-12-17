@@ -1842,7 +1842,8 @@ static void check_standalone_for_graph(void) {
   }
   static const char later[] = "false; for f in a; do :; done";
   CHECK(shell_dep_graph_parse(later, sizeof(later) - 1, "/tmp", NULL, &graph) ==
-        SHELL_DEP_EPARSE);
+        SHELL_DEP_OK);
+  CHECK(graph.sair_source == later && shell_dep_graph_validate(&graph).valid);
 
   static const char empty_list[] = "for f in; do :; done";
   CHECK(shell_dep_graph_parse(empty_list, sizeof(empty_list) - 1, "/tmp", NULL,

@@ -99,7 +99,7 @@ typedef struct shell_analysis_ir {
   shell_analysis_segment_t segments[DEP_SCRIPT_UNROLL_LIMIT];
 } shell_analysis_ir_t;
 
-/* Find a possible leading loop after list trivia. Returns length for other
+/* Return the first command offset for a candidate loop script, length for other
  * source, including empty input. This dispatch check does not admit syntax. */
 size_t shell_analysis_loop_start(const char *source, size_t length)
     SHELL_NONNULL(1);

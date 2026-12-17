@@ -8492,7 +8492,7 @@ static int run_expand(int argc, char **argv) {
       (expand_fixture_t){.source = source, .status = SHELL_EXPAND_UNRESOLVED};
   CHECK(shell_dep_graph_parse_resolved(source, strlen(source), NULL, &limits,
                                        graph, expand_expand_word, &fixture,
-                                       unresolved) == SHELL_DEP_EPARSE);
+                                       unresolved) == SHELL_DEP_EUNMODELED);
   CHECK(fixture.calls == 0);
   source = "echo \"$V\"";
   CHECK(shell_dep_resolved_workspace_size(strlen(source), &limits, &required));

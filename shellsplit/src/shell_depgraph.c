@@ -36224,17 +36224,43 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
+static SHELL_NONNULL(1) bool dep_loop_keyword(const char *source, size_t length,
+                                              size_t start) {
+  return shell_source_match_plain_word(source, length, start, "for", 3, NULL) ||
+         shell_source_match_plain_word(source, length, start, "while", 5,
+                                       NULL) ||
+         shell_source_match_plain_word(source, length, start, "until", 5, NULL);
+}
+
 size_t shell_analysis_loop_start(const char *source, size_t length) {
   if (length > UINT32_MAX)
     return length;
   size_t start = shell_source_skip_list_trivia(source, length, 0);
-  return shell_source_match_plain_word(source, length, start, "for", 3, NULL) ||
-                 shell_source_match_plain_word(source, length, start, "while",
-                                               5, NULL) ||
-                 shell_source_match_plain_word(source, length, start, "until",
-                                               5, NULL)
-             ? start
-             : length;
+  if (dep_loop_keyword(source, length, start))
+    return start;
+  if (!memchr(source + start, ';', length - start) &&
+      !memchr(source + start, '\n', length - start))
+    return length;
+
+  /* Only a list separator after a simple prefix can introduce a later
+   * loop. Let the lexer own quoting, substitutions and comments. Lower
+   * from the first command so the prefix contributes its stages. */
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  if (!shell_tokenizer_init(&state, source, length, NULL))
+    return length;
+  bool separated = false;
+  while (shell_tokenizer_next(&state, &token)) {
+    if (state.loop_depth)
+      return separated && dep_loop_keyword(source, length, token.position)
+                 ? start
+                 : length;
+    if (state.if_depth || state.case_depth || state.brace_group_depth ||
+        state.paren_depth)
+      break;
+    separated = token.type == SHELL_TOKEN_SEMICOLON;
+  }
+  return length;
 }
 
 /* Only partition refinement passes prechecked entry facts: its boundary
@@ -36312,14 +36338,15 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
     goto finish;
   }
   /* A complete source may exhaust the lexical range table before lowering.
-   * Recover only for a leading loop, whose span collector validates the
+   * Recover only for a loop script, whose span collector validates the
    * complete source independently of that table. */
   bool range_limit =
       fast && fast->status == SHELL_STATUS_TRUNCATED && fast->count;
   bool try_loop = !fast || fast->status == SHELL_STATUS_OK || range_limit;
-  size_t opening = try_loop ? shell_analysis_loop_start(cmd, cmd_len) : cmd_len;
-  if (entry_mode && try_loop)
-    opening = shell_source_skip_list_trivia(cmd, cmd_len, 0);
+  size_t opening = cmd_len;
+  if (try_loop)
+    opening = entry_mode ? shell_source_skip_list_trivia(cmd, cmd_len, 0)
+                         : shell_analysis_loop_start(cmd, cmd_len);
   if (shell_source_resource_error() != SHELL_OK) {
     status = dep_graph_resource_status(out, SHELL_DEP_OK);
     if (unresolved_paths)
