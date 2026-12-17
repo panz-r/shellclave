@@ -1105,6 +1105,15 @@ bool entry_extensions(arena &workspace) {
     std::string script;
     std::vector<std::vector<std::string>> argv;
   } loops[] = {
+      {"ab",
+       R"(while [[ -n "$x" ]] && test -z ""; do break; done)",
+       {{}, {"test", "-z", ""}, {"break"}}},
+      {"ab",
+       R"(while false || [[ -z "$x" ]] && [[ -n "$unknown" ]]; do :; done)",
+       {{"false"}, {}}},
+      {"ab",
+       R"(while [[ -z "$x" ]] || [[ -n "$x" ]]; do break; done)",
+       {{}, {}, {"break"}}},
       {"21",
        R"(while [[ "$x" -gt 0 ]]; do echo "$x"; x="${x#?}"; done)",
        {{}, {"echo", "21"}, {}, {"echo", "1"}, {}}},
