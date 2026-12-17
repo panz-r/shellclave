@@ -25067,16 +25067,21 @@ static SHELL_NONNULL(1, 2) const
   return NULL;
 }
 
-static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
+/* Assignment values suppress field splitting and pathname expansion.
+ * Pass no argv cache for them: the same spelling in argument position
+ * still needs an independent one-field proof. */
+static SHELL_NONNULL(1, 2, 7) shell_dep_error_t
     dep_for_resolve_composed_argument(const dep_token_t *word,
                                       const dep_loop_variable_view_t *variables,
                                       bool default_ifs,
                                       dep_loop_word_cache_t *cache,
                                       bool require_frame,
+                                      shell_source_word_context_t context,
                                       const shell_dep_word_value_t **value) {
   dep_loop_composition_t plan;
-  shell_dep_error_t status =
-      dep_for_plan_argument_composition(word, variables, default_ifs, &plan);
+  shell_dep_error_t status = dep_for_plan_scalar_composition(
+      word, variables, default_ifs, context == SHELL_SOURCE_WORD_ASSIGNMENT,
+      &plan);
   if (status != SHELL_DEP_OK)
     return status;
   /* A list snapshot is a scalar observation, not an argv record. Defer
@@ -25197,7 +25202,7 @@ bool shellsplit_test_composed_emission_contract(void) {
     shell_source_work_limit(budget);
     const shell_dep_word_value_t *out = NULL;
     shell_dep_error_t status = dep_for_resolve_composed_argument(
-        &token, &variables, true, NULL, true, &out);
+        &token, &variables, true, NULL, true, SHELL_SOURCE_WORD_ARGUMENT, &out);
     bool ok;
     if (shell_source_work_exhausted()) {
       failed = true;
@@ -25333,7 +25338,8 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
                                     parameter.after - parameter.start, &name,
                                     &name_length, &logical_length))
     return dep_for_resolve_composed_argument(word, variables, default_ifs,
-                                             cache, require_frame, value);
+                                             cache, require_frame,
+                                             SHELL_SOURCE_WORD_ARGUMENT, value);
   size_t quoted_end = 0;
   bool whole_quote = parameter.quote == '"' && word->start[0] == '"' &&
                      shell_source_skip_complete_quoted_text(
@@ -25343,7 +25349,8 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
       (parameter.quote && !whole_quote) ||
       (!parameter.quote && (parameter.start || parameter.after != word->len)))
     return dep_for_resolve_composed_argument(word, variables, default_ifs,
-                                             cache, require_frame, value);
+                                             cache, require_frame,
+                                             SHELL_SOURCE_WORD_ARGUMENT, value);
 
   resource = dep_composition_status(SHELL_DEP_OK);
   if (resource != SHELL_DEP_OK)
@@ -32963,15 +32970,23 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
                           value->word.first, value->word.first_length);
 }
 
-/* Only plain identifiers and inert or quoted right-hand sides. In this
- * subset argument expansion and assignment expansion have identical bytes:
- * no active tilde, splitting, pathname expansion or disappearing field. */
+/* Allow a bare parameter expansion as the entire right-hand side.
+ * Other values still require quoted expansions and inert literal bytes. */
 static SHELL_NONNULL(1, 2) bool dep_loop_assignment(const dep_token_t *word,
                                                     size_t *eq) {
   const char *s = word->start;
   if (!shell_source_assignment_equals(s, word->len, eq) ||
       !dep_logical_env_name_valid(s, *eq) || memchr(s, '\\', *eq))
     return false;
+  size_t start = *eq + 1;
+  if (start < word->len && s[start] == '$') {
+    shell_word_fragment_scan_t scan = {0};
+    shell_word_fragment_view_t fragment;
+    return shell_source_next_word_fragment(s + start, word->len - start, &scan,
+                                           &fragment) &&
+           fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER && !fragment.start &&
+           fragment.after == word->len - start;
+  }
   for (size_t i = *eq + 1; i < word->len; i++) {
     if (s[i] == '"' || s[i] == '\'') {
       char quote = s[i];
@@ -33010,8 +33025,13 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   } else if (shell_source_argument_has_dynamic_syntax(rhs.start, rhs.len)) {
     const shell_dep_word_value_t *value;
     const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
-    status = dep_for_resolve_argument_field_mode(
-        &rhs, &variables, true, script->word_cache, false, &value);
+    status = rhs.start[0] == '$'
+                 ? dep_for_resolve_composed_argument(
+                       &rhs, &variables, true, NULL, false,
+                       SHELL_SOURCE_WORD_ASSIGNMENT, &value)
+                 : dep_for_resolve_argument_field_mode(&rhs, &variables, true,
+                                                       script->word_cache,
+                                                       false, &value);
     if (status != SHELL_DEP_OK)
       return status == SHELL_DEP_EPARSE ? SHELL_DEP_EUNMODELED : status;
     binding->word = *value;
@@ -42986,7 +43006,7 @@ enum { DEP_SAIR_VALIDATION_CACHE_SIZE = 16 };
 typedef struct {
   const shell_sair_operation_t *op;
   uint64_t dependencies;
-  bool case_word;
+  bool scalar;
 } dep_sair_value_proof_t;
 
 static SHELL_NONNULL(1) void dep_sair_invalidate_proofs(
@@ -43003,21 +43023,21 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) bool dep_sair_validate_value(
     shell_source_word_context_t context, dep_sair_selector_t *selector,
     dep_sair_value_proof_t *cache) {
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SAIR_VALUE_VALIDATION);
-  bool case_word = context == SHELL_SOURCE_WORD_CASE;
+  bool scalar = context == SHELL_SOURCE_WORD_CASE ||
+                context == SHELL_SOURCE_WORD_ASSIGNMENT;
   dep_token_t word = {source + op->source_offset, op->source_length};
   *selector = (dep_sair_selector_t){
       .value = op->value, .length = op->value_len, .kind = op->value_kind};
   if (op->value_kind != SHELL_SAIR_VALUE_EXACT) {
-    shell_dep_scalar_fact_kind_t kind =
-        dep_partial_operand(&word, variables, &selector->constraint,
-                            &selector->projection, case_word);
+    shell_dep_scalar_fact_kind_t kind = dep_partial_operand(
+        &word, variables, &selector->constraint, &selector->projection, scalar);
     return (kind == SHELL_DEP_SCALAR_PRESENT ||
             kind == SHELL_DEP_SCALAR_NONEMPTY) &&
            dep_sair_value_kind(kind) == op->value_kind;
   }
   dep_sair_value_check_t check = {
       .bytes = op->value, .length = op->value_len, .matches = true};
-  /* Only case selectors suppress pathname and brace expansion. A dynamic
+  /* Assignment values and case selectors bypass field splitting. A dynamic
    * for-list snapshot must obey the same single-field admission rules as
    * its constructor, even when the word contains no parameter fragments. */
   if (!shell_source_word_has_dynamic_syntax_in_context(word.start, word.len,
@@ -43042,7 +43062,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) bool dep_sair_validate_value(
       if (!proof)
         proof = candidate;
     } else if (candidate->op->source_length == op->source_length &&
-               candidate->case_word == case_word &&
+               candidate->scalar == scalar &&
                shell_test_span_equal(source + candidate->op->source_offset,
                                      word.start, word.len)) {
       return candidate->op->value_len == op->value_len &&
@@ -43054,8 +43074,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) bool dep_sair_validate_value(
     proof = &cache[home];
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SAIR_COMPOSITION_PROOF);
   dep_loop_composition_t plan;
-  if (dep_for_plan_scalar_composition(&word, variables, true, case_word,
-                                      &plan) != SHELL_DEP_OK)
+  if (dep_for_plan_scalar_composition(&word, variables, true, scalar, &plan) !=
+      SHELL_DEP_OK)
     return false;
   if (dep_for_emit_composed_field(&word, &plan, dep_sair_validate_fragment,
                                   &check) != SHELL_DEP_OK)
@@ -43069,7 +43089,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) bool dep_sair_validate_value(
       return true;
     dependencies |= UINT64_C(1) << plan.slots[j];
   }
-  *proof = (dep_sair_value_proof_t){op, dependencies, case_word};
+  *proof = (dep_sair_value_proof_t){op, dependencies, scalar};
   return true;
 }
 
@@ -44161,6 +44181,10 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
                       SHELL_SAIR_CASE_SELECTION
               ? SHELL_SOURCE_WORD_CASE
               : SHELL_SOURCE_WORD_ARGUMENT;
+      if (i + 1 < graph->sair_operation_count &&
+          graph->sair_operations[i + 1].kind == SHELL_SAIR_SCALAR_ASSIGNMENT &&
+          graph->sair_operations[i + 1].source_offset < op->source_offset)
+        context = SHELL_SOURCE_WORD_ASSIGNMENT;
       for (size_t j = 0; j < span_count; ++j)
         if (spans[j].kind == SHELL_LOOP_FOR_LIST &&
             op->source_offset >= spans[j].words_start &&
