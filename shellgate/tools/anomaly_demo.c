@@ -300,7 +300,10 @@ int main(int argc, char **argv) {
       if (sequence_status == SHELL_PROCESS_BLANK)
         continue;
       if (sequence_status != SHELL_PROCESS_OK || !netseq.data) {
-        fprintf(stderr, "Could not parse command sequence\n");
+        fputs(sequence_status == SHELL_PROCESS_EUNMODELED
+                  ? "Cannot model command sequence\n"
+                  : "Could not parse command sequence\n",
+              stderr);
         if (learning)
           not_learned++;
         else
