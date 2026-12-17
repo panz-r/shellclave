@@ -42265,7 +42265,9 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
   /* Operand decoders may retain several bounded fragments for a single
    * composition. The inline leaf buffer is only 256 bytes. Use independent
    * replay storage and reclaim it after each complete argument proof. */
-  _Alignas(max_align_t) unsigned char scratch[64u * 1024u];
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  enum { replay_size = 64u * 1024u };
+  unsigned char *scratch = NULL;
   dep_loop_variable_t variables[SHELL_MAX_GROUPS] = {{0}};
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   dep_scalar_bounds_cache_t character_bounds = {0};
@@ -42374,9 +42376,17 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
         continue;
       }
       dep_token_t token = {word, (uint32_t)length};
+      if (!scratch) {
+        scratch = shell_source_stack_push(replay_size, _Alignof(max_align_t));
+        if (!scratch) {
+          dep_validation_error(
+              r, "CMD node %u: cannot allocate argument replay storage", i);
+          break;
+        }
+      }
       shell_source_workspace_scope_t scope;
       shell_source_workspace_begin_retained(&scope, word, length, scratch,
-                                            sizeof(scratch));
+                                            replay_size);
       dep_loop_composition_t plan;
       if (dep_for_plan_argument_composition(&token, &variable_view, true,
                                             &plan) != SHELL_DEP_OK ||
@@ -42390,6 +42400,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
       if (dep_for_emit_composed_field(&token, &plan,
                                       dep_match_lowered_path_fragment,
                                       &field) != SHELL_DEP_OK) {
+        shell_source_workspace_end(&scope);
         dep_validation_error(r, "CMD node %u: incomplete lowered argument %u",
                              i, w);
         break;
@@ -42415,6 +42426,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
       }
     }
   }
+  shell_source_stack_rewind(mark);
   shell_source_operation_restore(&previous);
 }
 
