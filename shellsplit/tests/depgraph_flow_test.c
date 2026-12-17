@@ -1830,6 +1830,10 @@ static void check_standalone_for_graph(void) {
   CHECK(graph.node_count == 0 && graph.edge_count == 0);
 
   static const char *const unsupported[] = {
+      "for x in a; do { for y in b; do echo \"$y\"; done; }; done",
+      "for x in a; do ( for y in b; do echo \"$y\"; done ); done",
+      "> out; for x in a; do echo \"$x\"; done",
+      "for x in a; do :; done; > out; for y in b; do echo \"$y\"; done",
       "for f in *.txt; do echo \"$f\"; done > out",
       "for f in a; do cd /tmp; done",
       "for f in a; do :; done >output",
@@ -1839,6 +1843,14 @@ static void check_standalone_for_graph(void) {
     CHECK(shell_dep_graph_parse(unsupported[i], strlen(unsupported[i]), "/tmp",
                                 NULL, &graph) == SHELL_DEP_EUNMODELED);
     CHECK(graph.node_count == 0 && graph.edge_count == 0);
+    shell_netstring_buffer_t raw = {0}, typed = {0};
+    size_t count = SIZE_MAX;
+    CHECK(shell_build_anomaly_netseqs_buffer(
+              unsupported[i], strlen(unsupported[i]), NULL, &raw, &typed,
+              &count) == SHELL_PROCESS_EUNMODELED);
+    CHECK(!raw.data && !typed.data && count == 0);
+    shell_netstring_buffer_free(&raw);
+    shell_netstring_buffer_free(&typed);
   }
   static const char later[] = "false; for f in a; do :; done";
   CHECK(shell_dep_graph_parse(later, sizeof(later) - 1, "/tmp", NULL, &graph) ==
