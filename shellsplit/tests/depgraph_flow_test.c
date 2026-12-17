@@ -1852,9 +1852,30 @@ static void check_standalone_for_graph(void) {
     shell_netstring_buffer_free(&raw);
     shell_netstring_buffer_free(&typed);
   }
+  static const char ordinary[] = "echo a; echo b\necho c";
+  shellsplit_test_source_scan_reset();
+  CHECK(shell_dep_graph_parse(ordinary, sizeof(ordinary) - 1, "/tmp", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(!graph.sair_source && !shellsplit_test_metadata_work(
+                                  SHELLSPLIT_TEST_WORK_LOOP_DISPATCH_LEXER));
+  static const char quoted[] = "echo 'a; for x in b; do :; done'";
+  shell_parse_result_t quoted_fast;
+  const shell_limits_t quoted_limits = {
+      .max_subcommands = SHELL_MAX_SUBCOMMANDS, .strict_mode = true};
+  CHECK(shell_parse_fast(quoted, sizeof(quoted) - 1, &quoted_limits,
+                         &quoted_fast) == SHELL_OK);
+  shellsplit_test_source_scan_reset();
+  CHECK(shell_dep_graph_parse_with_fast(quoted, sizeof(quoted) - 1, "/tmp",
+                                        NULL, &quoted_fast,
+                                        &graph) == SHELL_DEP_OK);
+  CHECK(!graph.sair_source && !shellsplit_test_metadata_work(
+                                  SHELLSPLIT_TEST_WORK_LOOP_DISPATCH_LEXER));
   static const char later[] = "false; for f in a; do :; done";
+  shellsplit_test_source_scan_reset();
   CHECK(shell_dep_graph_parse(later, sizeof(later) - 1, "/tmp", NULL, &graph) ==
         SHELL_DEP_OK);
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_LOOP_DISPATCH_LEXER) == 1);
   CHECK(graph.sair_source == later && shell_dep_graph_validate(&graph).valid);
 
   static const char empty_list[] = "for f in; do :; done";

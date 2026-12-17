@@ -36244,9 +36244,20 @@ size_t shell_analysis_loop_start(const char *source, size_t length) {
   size_t start = shell_source_skip_list_trivia(source, length, 0);
   if (dep_loop_keyword(source, length, start))
     return start;
-  if (!memchr(source + start, ';', length - start) &&
-      !memchr(source + start, '\n', length - start))
+  /* A raw separator may be quoted. Only use this scan to rule out
+   * candidates, advancing past continuations so each run is scanned once. */
+  size_t cursor = start;
+  while (cursor < length) {
+    char byte = source[cursor++];
+    if (byte != ';' && byte != '\n')
+      continue;
+    cursor = shell_source_skip_inline_continuations(source, length, cursor);
+    if (dep_loop_keyword(source, length, cursor))
+      break;
+  }
+  if (cursor == length)
     return length;
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOOP_DISPATCH_LEXER);
 
   /* Only a list separator after a simple prefix can introduce a later
    * loop. Let the lexer own quoting, substitutions and comments. Lower
@@ -36350,11 +36361,19 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
    * complete source independently of that table. */
   bool range_limit =
       fast && fast->status == SHELL_STATUS_TRUNCATED && fast->count;
-  bool try_loop = !fast || fast->status == SHELL_STATUS_OK || range_limit;
+  bool try_loop = !fast || range_limit;
+  if (fast && fast->status == SHELL_STATUS_OK) {
+    for (uint32_t i = 0; i < fast->count; ++i)
+      if (fast->cmds[i].features & SHELL_FEAT_LOOPS) {
+        try_loop = true;
+        break;
+      }
+  }
   size_t opening = cmd_len;
-  if (try_loop)
-    opening = entry_mode ? shell_source_skip_list_trivia(cmd, cmd_len, 0)
-                         : shell_analysis_loop_start(cmd, cmd_len);
+  if (entry_mode)
+    opening = shell_source_skip_list_trivia(cmd, cmd_len, 0);
+  else if (try_loop)
+    opening = shell_analysis_loop_start(cmd, cmd_len);
   if (shell_source_resource_error() != SHELL_OK) {
     status = dep_graph_resource_status(out, SHELL_DEP_OK);
     if (unresolved_paths)

@@ -193,6 +193,7 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_SAIR_WORD_READ_VALIDATION,
   SHELLSPLIT_TEST_WORK_SAIR_COMPOSITION_PROOF,
   SHELLSPLIT_TEST_WORK_SCALAR_NUL_SCAN,
+  SHELLSPLIT_TEST_WORK_LOOP_DISPATCH_LEXER,
   SHELLSPLIT_TEST_WORK_COUNT
 } shellsplit_test_metadata_kind_t;
 void shellsplit_test_metadata_charge(shellsplit_test_metadata_kind_t kind);
