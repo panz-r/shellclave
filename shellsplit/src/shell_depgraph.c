@@ -33547,6 +33547,78 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   return dep_loop_request_refinement_at(script, span, &variables, status);
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5) shell_dep_error_t
+    dep_loop_guard_truth(dep_loop_lowering_t *script,
+                         const shell_loop_span_t *span,
+                         const dep_token_list_t *tokens,
+                         dep_partial_test_t *partial, bool *success) {
+  *success = dep_token_static_equals(&tokens->tokens[0], "true") ||
+             dep_token_static_equals(&tokens->tokens[0], ":");
+
+  if (!*success && !dep_token_static_equals(&tokens->tokens[0], "false")) {
+    const dep_loop_variable_view_t guard_variables =
+        dep_loop_variable_view(script);
+    shell_dep_error_t status = dep_loop_evaluate_test_guard(
+        &guard_variables, tokens, NULL, script->word_cache, success);
+    if (script->allow_abstract &&
+        (status == SHELL_DEP_EUNMODELED || status == SHELL_DEP_EPARSE)) {
+      const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
+      status = dep_prove_partial_test(tokens, &variables, partial);
+      if (status == SHELL_DEP_OK)
+        *success = partial->truth == SHELL_CONDITIONAL_TRUE;
+    }
+    if (status != SHELL_DEP_OK)
+      return dep_loop_request_refinement(script, span, status);
+  }
+  return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1) bool dep_guard_chain(const shell_parse_result_t *body) {
+  for (uint32_t j = 1; j < body->count; j++)
+    if (body->cmds[j].type == SHELL_TYPE_AND ||
+        body->cmds[j].type == SHELL_TYPE_OR)
+      return true;
+  return false;
+}
+
+/* Bash gives && and || equal precedence. A skipped command leaves the
+ * previous status in force for the next connector. */
+static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
+    dep_loop_guard_chain(dep_loop_lowering_t *script,
+                         const shell_loop_span_t *span,
+                         const shell_dep_for_plan_t *plan, bool *success) {
+  if (plan->body.group_count || plan->event_count != plan->body.count)
+    return SHELL_DEP_EUNMODELED;
+  for (uint32_t j = 0; j < plan->body.count; j++) {
+    const shell_range_t *range = &plan->body.cmds[j];
+    if (range->kind != SHELL_COMMAND_SIMPLE || range->modifiers ||
+        range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+        (j && range->type != SHELL_TYPE_AND && range->type != SHELL_TYPE_OR))
+      return SHELL_DEP_EUNMODELED;
+    if (j && (range->type == SHELL_TYPE_AND) != *success)
+      continue;
+    size_t start = plan->body_start + range->start;
+    dep_token_list_t tokens;
+    if (scan_tokens(script->source, start, range->len, range->kind, &tokens))
+      return SHELL_DEP_ETRUNC;
+    if (tokens.malformed || !tokens.count)
+      return SHELL_DEP_EPARSE;
+    dep_partial_test_t partial = {0};
+    shell_dep_error_t status =
+        dep_loop_guard_truth(script, span, &tokens, &partial, success);
+    if (status != SHELL_DEP_OK)
+      return status;
+    if (partial.truth != SHELL_CONDITIONAL_UNKNOWN)
+      return SHELL_DEP_EUNMODELED;
+    status = dep_loop_record_reached_segment(script, start, start + range->len,
+                                             DEP_LOOP_TRANSFER_NONE);
+    if (status != SHELL_DEP_OK)
+      return status;
+    script->segments[script->segment_count - 1].partial = partial;
+  }
+  return SHELL_DEP_OK;
+}
+
 /* A sequential guard list has the status of its final command, possibly
  * negated. Admit only fixed-status builtins or proved pure scalar tests.
  * Retain all reached guard command occurrences. */
@@ -33565,55 +33637,54 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       script, guard, span->guard_end - guard, &local, &plan);
   if (status != SHELL_DEP_OK)
     return status;
-  dep_token_list_t tokens;
-  status = dep_loop_guard_argv(source, guard, plan, &tokens);
-  if (status != SHELL_DEP_OK)
-    return status;
-  const shell_range_t *range = &plan->body.cmds[plan->body.count - 1];
-  *success = dep_token_static_equals(&tokens.tokens[0], "true") ||
-             dep_token_static_equals(&tokens.tokens[0], ":");
-  dep_partial_test_t partial = {0};
-  if (!*success && !dep_token_static_equals(&tokens.tokens[0], "false")) {
-    const dep_loop_variable_view_t guard_variables =
-        dep_loop_variable_view(script);
-    status = dep_loop_evaluate_test_guard(&guard_variables, &tokens, NULL,
-                                          script->word_cache, success);
-    if (script->allow_abstract &&
-        (status == SHELL_DEP_EUNMODELED || status == SHELL_DEP_EPARSE)) {
-      const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
-      status = dep_prove_partial_test(&tokens, &variables, &partial);
-      if (status == SHELL_DEP_OK)
-        *success = partial.truth == SHELL_CONDITIONAL_TRUE;
-    }
+  if (dep_guard_chain(&plan->body)) {
+    status = dep_loop_guard_chain(script, span, plan, success);
     if (status != SHELL_DEP_OK)
-      return dep_loop_request_refinement(script, span, status);
-  }
-  *success ^= (range->pipeline_negation_count & 1u) != 0;
-  /* Arguments still undergo ordinary stable-segment admission/resolution.
-   * A status builtin ignores its argv, not the effects of expanding it. */
-  if (partial.truth != SHELL_CONDITIONAL_UNKNOWN && plan->body.count > 1) {
-    /* The masks belong only to the final predicate command. Split a
-     * qualified sequential guard, retaining any ! modifiers before its
-     * final command word. The prefix still requires fully resolved argv. */
-    const shell_range_t *previous = &plan->body.cmds[plan->body.count - 2];
-    size_t split = guard + previous->start + previous->len;
-    size_t final =
-        shell_source_skip_list_trivia(source, span->guard_end, split);
-    if (final < span->guard_end && source[final] == ';')
-      final = shell_source_skip_list_trivia(source, span->guard_end, final + 1);
-    if (final > guard + range->start)
-      return SHELL_DEP_EPARSE;
-    status = dep_loop_record_reached_segment(script, guard, split,
+      return status;
+  } else {
+    dep_token_list_t tokens;
+    status = dep_loop_guard_argv(source, guard, plan, &tokens);
+    if (status != SHELL_DEP_OK)
+      return status;
+    const shell_range_t *range = &plan->body.cmds[plan->body.count - 1];
+    dep_partial_test_t partial = {0};
+    status = dep_loop_guard_truth(script, span, &tokens, &partial, success);
+    if (status != SHELL_DEP_OK)
+      return status;
+    *success ^= (range->pipeline_negation_count & 1u) != 0;
+    /* Arguments still undergo ordinary stable-segment admission/resolution.
+     * A status builtin ignores its argv, not the effects of expanding it. */
+    if (partial.truth != SHELL_CONDITIONAL_UNKNOWN && plan->body.count > 1) {
+      /* The masks belong only to the final predicate command. Split a
+       * qualified sequential guard, retaining any ! modifiers before its
+       * final command word. The prefix still requires fully resolved argv. */
+      const shell_range_t *previous = &plan->body.cmds[plan->body.count - 2];
+      size_t split = guard + previous->start + previous->len;
+      size_t final =
+          shell_source_skip_list_trivia(source, span->guard_end, split);
+      if (final < span->guard_end && source[final] == ';')
+        final =
+            shell_source_skip_list_trivia(source, span->guard_end, final + 1);
+      if (final > guard + range->start)
+        return SHELL_DEP_EPARSE;
+      status = dep_loop_record_reached_segment(script, guard, split,
+                                               DEP_LOOP_TRANSFER_NONE);
+      if (status != SHELL_DEP_OK)
+        return status;
+      guard = final;
+    }
+    status = dep_loop_record_reached_segment(script, guard, span->guard_end,
                                              DEP_LOOP_TRANSFER_NONE);
     if (status != SHELL_DEP_OK)
       return status;
-    guard = final;
+    script->segments[script->segment_count - 1].partial = partial;
   }
-  status = dep_loop_record_reached_segment(script, guard, span->guard_end,
-                                           DEP_LOOP_TRANSFER_NONE);
-  if (status != SHELL_DEP_OK)
-    return status;
-  script->segments[script->segment_count - 1].partial = partial;
+  /* dep_loop_guard_chain visits the first command of a chain body and each
+   * visited command assigns *success before its status is checked. The
+   * analyzer loses that relation across dep_guard_chain. */
+#ifdef __clang_analyzer__
+  __attribute__((suppress))
+#endif
   return dep_sair_plan_op(
       script, SHELL_SAIR_PREDICATE_EVALUATION, span->guard_start,
       span->guard_end - span->guard_start, (uint32_t)script->segment_count,
@@ -43016,6 +43087,7 @@ typedef struct {
   const shell_loop_span_t *spans;
   size_t span_count, next_span;
   uint32_t cursor, ordinal, transfer_target;
+  const shell_conditional_truth_t *truth;
   uint32_t guard_visits[SHELL_MAX_GROUPS];
   const dep_sair_case_path_t
       *case_paths; /* by initial CASE_SELECTION operation */
@@ -43072,10 +43144,21 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
   shell_source_scope_end(scope);
   if (status != SHELL_OK || !parsed.count || parsed.group_count)
     return false;
+  bool chain = guard && dep_guard_chain(&parsed);
   const shell_sair_operation_t *last = NULL;
   for (uint32_t j = 0; j < parsed.count; ++j) {
     const shell_range_t *range = &parsed.cmds[j];
     dep_token_list_t tokens;
+    if (chain && j) {
+      if (!last || range->modifiers ||
+          (range->type != SHELL_TYPE_AND && range->type != SHELL_TYPE_OR) ||
+          r->truth[last->index] == SHELL_CONDITIONAL_UNKNOWN)
+        return false;
+      if ((range->type == SHELL_TYPE_AND) !=
+          (r->truth[last->index] == SHELL_CONDITIONAL_TRUE))
+        continue;
+      ++r->ordinal;
+    }
     if (range->kind != SHELL_COMMAND_SIMPLE ||
         (range->modifiers &
          ~(SHELL_CMD_MOD_PIPE_NEGATED | SHELL_CMD_MOD_PIPE_TIMED)) ||
@@ -43085,7 +43168,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
            parsed.cmds[j + 1].type == SHELL_TYPE_PIPELINE))) ||
         (range->type != SHELL_TYPE_SIMPLE &&
          range->type != SHELL_TYPE_SEMICOLON &&
-         (guard || range->type != SHELL_TYPE_PIPELINE)) ||
+         (!chain && (guard || range->type != SHELL_TYPE_PIPELINE))) ||
         scan_tokens(source + start, range->start, range->len, range->kind,
                     &tokens) ||
         tokens.malformed || !tokens.count)
@@ -43133,7 +43216,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                (last && r->index->pipe_successor_node[last->index])) {
       return false;
     }
-    if (guard && j && j + 1 == parsed.count &&
+    if (guard && !chain && j && j + 1 == parsed.count &&
         cmd->abstract_predicate_truth != SHELL_CONDITIONAL_UNKNOWN)
       ++r->ordinal;
     if (cmd->token_count != tokens.count ||
@@ -43683,6 +43766,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
   dep_case_dispatch_cache_t case_cache = {0};
   dep_sair_value_proof_t value_cache[DEP_SAIR_VALIDATION_CACHE_SIZE] = {0};
   uint32_t commands = 0, assignment = 0, node = 0, last = UINT32_MAX;
+  shell_conditional_truth_t guard_truth[SHELL_DEP_MAX_NODES] = {0};
   uint32_t last_command_op = UINT32_MAX;
   bool seen_case = false, seen_abstract_case = false;
   uint64_t active_case_path[SHELL_MAX_GROUPS] = {0};
@@ -43981,41 +44065,65 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
                  op->source_offset + op->source_length;
       }
       if (ok) {
-        const shell_dep_cmd_t *command = &graph->nodes[last].cmd;
-        shell_conditional_truth_t truth = command->abstract_predicate_truth;
-        dep_token_t name = {command->tokens[0], command->token_lens[0]};
-        if (dep_token_static_equals(&name, "true") ||
-            dep_token_static_equals(&name, ":"))
-          truth = SHELL_CONDITIONAL_TRUE;
-        else if (dep_token_static_equals(&name, "false"))
-          truth = SHELL_CONDITIONAL_FALSE;
-        if (truth == SHELL_CONDITIONAL_UNKNOWN &&
-            dep_loop_is_test_command(&name)) {
-          dep_token_list_t tokens;
-          bool success;
-          const shell_sair_operation_t *retained[SHELL_DEP_MAX_TOKENS] = {0};
-          /* Command ownership and composition checks have already succeeded
-           * for this prefix. Predicate reads follow all composed operands. */
-          uint32_t cursor = dep_sair_command_prefix(graph, last_command_op);
-          for (uint32_t t = 1; t < command->token_count; ++t) {
-            if (shell_source_argument_has_dynamic_syntax(
-                    command->tokens[t], command->token_lens[t]))
-              retained[t] = &graph->sair_operations[cursor++];
+        /* Earlier reached stages of an AND-OR list have distinct
+         * ordinals. Replay needs each status to check the skipped spans. */
+        uint32_t cursor_op = last_command_op;
+        for (;;) {
+          const shell_sair_operation_t *stage =
+              &graph->sair_operations[cursor_op];
+          const shell_dep_cmd_t *command = &graph->nodes[stage->index].cmd;
+          shell_conditional_truth_t truth = command->abstract_predicate_truth;
+          dep_token_t name = {command->tokens[0], command->token_lens[0]};
+          if (dep_token_static_equals(&name, "true") ||
+              dep_token_static_equals(&name, ":"))
+            truth = SHELL_CONDITIONAL_TRUE;
+          else if (dep_token_static_equals(&name, "false"))
+            truth = SHELL_CONDITIONAL_FALSE;
+          if (truth == SHELL_CONDITIONAL_UNKNOWN &&
+              dep_loop_is_test_command(&name)) {
+            dep_token_list_t tokens;
+            bool success;
+            const shell_sair_operation_t *retained[SHELL_DEP_MAX_TOKENS] = {0};
+            /* Command ownership and composition checks have already succeeded
+             * for this prefix. Predicate reads follow all composed operands. */
+            uint32_t cursor = dep_sair_command_prefix(graph, cursor_op);
+            for (uint32_t t = 1; t < command->token_count; ++t) {
+              if (shell_source_argument_has_dynamic_syntax(
+                      command->tokens[t], command->token_lens[t]))
+                retained[t] = &graph->sair_operations[cursor++];
+            }
+            if (!dep_validation_borrow_argv(command, command->token_count,
+                                            &tokens) ||
+                dep_loop_evaluate_test_guard(&variable_view, &tokens, retained,
+                                             NULL, &success) != SHELL_DEP_OK)
+              ok = false;
+            else
+              truth =
+                  success ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE;
           }
-          if (!dep_validation_borrow_argv(command, command->token_count,
-                                          &tokens) ||
-              dep_loop_evaluate_test_guard(&variable_view, &tokens, retained,
-                                           NULL, &success) != SHELL_DEP_OK)
+          if (truth == SHELL_CONDITIONAL_UNKNOWN) {
             ok = false;
-          else
-            truth = success ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE;
+            break;
+          }
+          bool passed = (truth == SHELL_CONDITIONAL_TRUE) ^
+                        !!(command->pipeline_negation_count & 1u);
+          guard_truth[stage->index] =
+              passed ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE;
+          if (cursor_op == last_command_op)
+            ok &= (op->detail == SHELL_CONDITIONAL_TRUE) == passed;
+          uint32_t first = dep_sair_command_prefix(graph, cursor_op);
+          if (!first ||
+              command->abstract_predicate_truth != SHELL_CONDITIONAL_UNKNOWN)
+            break;
+          const shell_sair_operation_t *previous =
+              &graph->sair_operations[first - 1];
+          if (previous->kind != SHELL_SAIR_COMMAND_OCCURRENCE ||
+              previous->before_ordinal == stage->before_ordinal ||
+              previous->source_offset < op->source_offset ||
+              previous->source_offset >= op->source_offset + op->source_length)
+            break;
+          cursor_op = first - 1;
         }
-        if (truth == SHELL_CONDITIONAL_UNKNOWN)
-          ok = false;
-        else
-          ok &= (op->detail == SHELL_CONDITIONAL_TRUE) ==
-                ((truth == SHELL_CONDITIONAL_TRUE) ^
-                 !!(command->pipeline_negation_count & 1u));
       }
       break;
     case SHELL_SAIR_CASE_SELECTION: {
@@ -44170,6 +44278,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
   }
   if (result->valid) {
     dep_sair_journal_t journal = {.graph = graph,
+                                  .truth = guard_truth,
                                   .index = index,
                                   .spans = spans,
                                   .span_count = span_count,

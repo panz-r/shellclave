@@ -417,6 +417,19 @@ bool next_boundaries(arena &workspace) {
       return false;
   }
 
+  example chain;
+  chain.source =
+      R"(for x in a b; do if test "$x" = a && true || false; then echo one; fi; done)";
+  chain.assign("x", "a");
+  chain.command({"test", "a", "=", "a"});
+  chain.command({"true"});
+  chain.command({"echo", "one"});
+  chain.assign("x", "b");
+  chain.command({"test", "b", "=", "a"});
+  chain.command({"false"});
+  chain.reads = {{0, "x"}, {3, "x"}};
+  if (!generated(chain, workspace, true))
+    return false;
   example assigned;
   assigned.source =
       R"(count=0; for f in a b; do last="$f"; done; final="$last"; echo "$count" "$final")";
@@ -587,7 +600,7 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do y+=a; done",
       "for x in a; do y[0]=1; done",
       "for x in a; do ! break; done",
-      "for x in a; do if : && true; then :; fi; done",
+      "for x in a; do if ! : && true; then :; fi; done",
       "for x in a; do if : | true; then :; fi; done",
       "for x in a; do if ! : | cat; then :; fi; done",
       "for x in a; do if echo >out; true; then :; fi; done",
