@@ -205,6 +205,20 @@ bool extra_words(arena &workspace) {
   if (!generated(ex, workspace, true))
     return false;
 
+  example shared;
+  shared.source =
+      R"(for x in a b; do for x in "" c; do echo "[$x]"; done; echo "<$x>"; done)";
+  for (const char *outer : {"a", "b"}) {
+    shared.assign("x", outer);
+    shared.assign("x", "");
+    shared.command({"echo", "[]"});
+    shared.assign("x", "c");
+    shared.command({"echo", "[c]"});
+    shared.command({"echo", "<c>"});
+  }
+  if (!generated(shared, workspace, true))
+    return false;
+
   // Physical line continuations do not change a scalar identifier. Use two
   // equal-length names to exercise logical byte ordering in the binding AVL
   // tree, as well as a shorter name and both argument-resolution paths.
@@ -346,6 +360,20 @@ bool next_boundaries(arena &workspace) {
   selected_operand.command({"cat", "p/a"});
   if (!generated(selected_operand, workspace, true))
     return false;
+  example pipeline;
+  pipeline.source = R"(echo hi | cat; for x in a; do echo "$x"; done)";
+  pipeline.command({"echo", "hi"});
+  pipeline.command({"cat"}, true);
+  pipeline.assign("x", "a");
+  pipeline.command({"echo", "a"});
+  example prefix;
+  prefix.source = R"(! true; for x in a; do echo "$x"; done)";
+  prefix.command({"true"}, false, false, 1);
+  prefix.assign("x", "a");
+  prefix.command({"echo", "a"});
+  if (!generated(pipeline, workspace, true) || !generated(prefix, workspace))
+    return false;
+
   example negated;
   negated.source = "for x in a b; do if true; ! true; then cat never; "
                    "else ! ! cat \"$x\"; fi; done";
