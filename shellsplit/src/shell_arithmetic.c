@@ -8,6 +8,7 @@ typedef struct {
   bool uncertain_expansion;
   bool scalar_names, references, evaluating, mutation;
   shell_arithmetic_reference_fn visitor;
+  shell_arithmetic_lookup_fn lookup;
   void *context;
 } arithmetic_parser_t;
 
@@ -275,6 +276,13 @@ static SHELL_NONNULL(1, 2) primary_kind_t
       return PRIMARY_VALUE;
     p->position = after;
     p->references |= p->evaluating;
+    if (p->lookup && p->evaluating) {
+      int64_t resolved;
+      if (p->lookup(p->source + first, after - first, &resolved, p->context))
+        *out = known(resolved);
+      else
+        p->uncertain_expansion = true;
+    }
     if (p->visitor && p->evaluating)
       p->visitor(p->source + first, p->position - first, p->context);
     return PRIMARY_VALUE;
@@ -577,10 +585,10 @@ shell_arithmetic_result_t shell_arithmetic_analyze(const char *source,
                                                               : 0};
 }
 
-shell_arithmetic_scalar_result_t
-shell_arithmetic_analyze_scalar(const char *source, size_t length,
-                                shell_arithmetic_reference_fn visitor,
-                                void *context) {
+static SHELL_NONNULL(1) shell_arithmetic_scalar_result_t
+    analyze_scalar(const char *source, size_t length,
+                   shell_arithmetic_reference_fn visitor,
+                   shell_arithmetic_lookup_fn lookup, void *context) {
   /* Expanded values contain no shell lexical operations. In particular, a
    * protected dollar or backslash cannot acquire source semantics here. */
   if (shell_source_resource_error() != SHELL_OK)
@@ -596,6 +604,7 @@ shell_arithmetic_analyze_scalar(const char *source, size_t length,
                            .scalar_names = true,
                            .evaluating = true,
                            .visitor = visitor,
+                           .lookup = lookup,
                            .context = context};
   skip_space(&p);
   arithmetic_value_t value = !p.valid               ? (arithmetic_value_t){0}
@@ -604,12 +613,26 @@ shell_arithmetic_analyze_scalar(const char *source, size_t length,
   skip_space(&p);
   bool supported = p.valid && p.position == length &&
                    shell_source_resource_error() == SHELL_OK;
-  bool proved =
-      supported && value.known && !p.uncertain_expansion && !p.references;
+  bool proved = supported && value.known && !p.uncertain_expansion &&
+                (!p.references || lookup);
   return (shell_arithmetic_scalar_result_t){
       .result = {supported, proved, proved ? value.value : 0},
       .references = p.references,
       .mutation = p.mutation};
+}
+
+shell_arithmetic_scalar_result_t
+shell_arithmetic_analyze_scalar(const char *source, size_t length,
+                                shell_arithmetic_reference_fn visitor,
+                                void *context) {
+  return analyze_scalar(source, length, visitor, NULL, context);
+}
+
+shell_arithmetic_result_t
+shell_arithmetic_resolve_scalar(const char *source, size_t length,
+                                shell_arithmetic_lookup_fn lookup,
+                                void *context) {
+  return analyze_scalar(source, length, NULL, lookup, context).result;
 }
 
 bool shell_arithmetic_substring_supported(const char *source, size_t length) {

@@ -45,6 +45,16 @@ shell_arithmetic_analyze_scalar(const char *source, size_t length,
                                 shell_arithmetic_reference_fn visitor,
                                 void *context) SHELL_NONNULL(1);
 
+/* As above, with an exact value lookup for reached names. The lookup
+ * writes a checked integer on success. A failed lookup prevents a proof.
+ * context is passed through to the lookup and may be NULL. */
+typedef bool (*shell_arithmetic_lookup_fn)(const char *name, size_t length,
+                                           int64_t *value, void *context);
+shell_arithmetic_result_t
+shell_arithmetic_resolve_scalar(const char *source, size_t length,
+                                shell_arithmetic_lookup_fn lookup,
+                                void *context) SHELL_NONNULL(1, 3);
+
 bool shell_arithmetic_substring_supported(const char *source, size_t length)
     SHELL_NONNULL(1);
 

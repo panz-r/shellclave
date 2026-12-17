@@ -1678,7 +1678,8 @@ typedef struct {
  * redirects on the group itself are unsupported.
  * Assignment-only commands bind ordinary scalars from left to right.
  * A value may contain literal glob characters, quoted text or a single
- * bare parameter expansion. Assignments preserve empty values and spaces.
+ * bare parameter or arithmetic expansion. Assignments preserve empty
+ * values and spaces.
  * Appends, subscripts and assignments preceding a command name are
  * unsupported.
  * Entry-aware analysis selects lowering even without a loop.
@@ -1713,16 +1714,17 @@ typedef struct {
  * endings may precede the braced name and separate the admitted operator
  * bytes; embedded operand continuations
  * remain outside the literal operand grammar. Bounded operands may contain
- * proved total constant arithmetic expansions; their decimal results are
- * data, with no scalar reads or mutations. Combinations with bracket or tilde
- * bytes are excluded from this projection. Explicitly quoted braces are
- * literal operand bytes, not brace expansion. Error operators ? and :?
- * are admitted in compositions only when their error branch is impossible.
- * Non-ASCII lengths and slices are exact only when their character counts
- * or byte boundaries are proved invariant across C/POSIX and UTF-8 locales.
- * ASCII anchors and conservative character-count bounds suffice for some
- * such proofs, even on malformed byte sequences. A strictly valid UTF-8
- * span also gives its exact UTF-8 character count as a locale-independent
+ * checked constant arithmetic expansions. In assignments and for lists,
+ * an arithmetic expansion may also read one exact scalar once if its
+ * value evaluates without further reads. Mutations remain unsupported.
+ * Combinations with bracket or tilde bytes are excluded from this projection.
+ * Explicitly quoted braces are literal operand bytes, not brace expansion.
+ * Error operators ? and :? are admitted in compositions only when their error
+ * branch is impossible. Non-ASCII lengths and slices are exact only when their
+ * character counts or byte boundaries are proved invariant across C/POSIX and
+ * UTF-8 locales. ASCII anchors and conservative character-count bounds suffice
+ * for some such proofs, even on malformed byte sequences. A strictly valid
+ * UTF-8 span also gives its exact UTF-8 character count as a locale-independent
  * lower bound, with the byte count as the upper bound. Substrings of
  * strictly valid UTF-8 may also compare the complete byte-mode and UTF-8
  * results, including equal output at different offsets. Both must be total
