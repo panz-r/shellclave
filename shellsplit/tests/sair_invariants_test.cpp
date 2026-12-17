@@ -398,6 +398,15 @@ bool next_boundaries(arena &workspace) {
   if (!generated(pipeline, workspace, true) || !generated(prefix, workspace))
     return false;
 
+  example inverted;
+  inverted.source = "for x in a; do ! echo hi | cat; done";
+  inverted.assign("x", "a");
+  inverted.command({"echo", "hi"}, false, false, 1);
+  inverted.command({"cat"}, true);
+  inverted.negations.back() = 1; // Both stages belong to the negated pipeline.
+  if (!generated(inverted, workspace, true))
+    return false;
+
   example negated;
   negated.source = "for x in a b; do if true; ! true; then cat never; "
                    "else ! ! cat \"$x\"; fi; done";
