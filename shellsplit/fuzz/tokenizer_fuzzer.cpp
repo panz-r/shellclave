@@ -373,8 +373,10 @@ tokenizer_unsupported_semantics_rejected(const char *input, size_t length,
     shell_process_status_t status = shell_build_anomaly_netseqs_buffer(
         input, length, nullptr, &raw, &typed, &stages);
     if (status == SHELL_PROCESS_OK) {
-      graph_contract &= graph_status == SHELL_DEP_OK && commands != 0 &&
-                        stages == commands && raw.length && typed.length;
+      graph_contract &= graph_status == SHELL_DEP_OK && stages == commands &&
+                        raw.data && typed.data &&
+                        (raw.length != 0) == (commands != 0) &&
+                        (typed.length != 0) == (commands != 0);
     } else {
       graph_contract &=
           (status == SHELL_PROCESS_EOUTPUT_LIMIT ||
@@ -12147,6 +12149,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         : family == 2 ? sair_test::generate_transfers(form, values, counts)
         : family == 1 ? sair_test::generate_next(form, values, counts)
                       : sair_test::generate(form, values, counts);
+    if (family == 1)
+      run_check("implicit SAIR positional list",
+                !sair_test::implicit_list(example, workspace));
     run_check("generated SAIR dependency projection",
               !sair_test::generated(example, workspace, true));
     break;
