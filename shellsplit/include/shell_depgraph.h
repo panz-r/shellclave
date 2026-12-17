@@ -1666,8 +1666,9 @@ typedef struct {
  * Parsing errors that are detected before route resolution do not require
  * workspace.
  * Source-only analysis selects bounded loop lowering when the first
- * compound is a `for`, `while` or `until` loop. Stable simple commands may
- * precede that loop, separate compounds or follow the last compound.
+ * compound is a `for`, `while` or `until` loop, including a loop at the
+ * start of a brace group. Stable simple commands may precede that loop,
+ * separate compounds or follow the last compound.
  * A simple command with arguments outside a guard or pipeline may end
  * in one <, > or >> redirection with a single resolved pathname.
  * Brace groups preserve bindings and loop targets. Subshell groups and
@@ -1681,15 +1682,17 @@ typedef struct {
  * An explicitly empty list skips the body without assigning NAME. An
  * omitted in clause depends on "$@" and returns SHELL_DEP_EUNMODELED.
  * Command-free successful lowerings retain their scalar history, if any.
- * Guards in `while`, `until`,
- * `if` and `elif` are sequential lists ending in `true`, `false`, `:` or
- * a supported `test` or `[` expression with a provable result. Pure guards
- * may also join these commands with && and ||. Only reached stages run.
- * A sequential guard may
- * negate its final command. An entering `while` or `until` body must reach a
- * `break` or make a scalar assignment, after which the guard is proved again
- * in the updated state. A for binding or an assignment-only command can
- * supply that assignment. Every reached guard and termination must be proved
+ * Guards in `while`, `until`, `if` and `elif` may be sequential lists
+ * ending in `true`, `false`, `:` or a supported `test` or `[` expression
+ * with a provable result. Pure guards may join these commands with
+ * && and ||. Only reached stages run.
+ * A standalone [[ ... ]] guard must have a definite truth value and no
+ * unresolved arithmetic. String and numeric primaries may read known
+ * scalars. Static compound expressions retain Bash short-circuiting.
+ * A sequential guard may negate its final command. Each iteration of a
+ * `while` or `until` loop must reach a `break` or assign a scalar through
+ * a `for` binding or an assignment-only command. The next guard evaluation
+ * uses the updated state. Every reached guard and termination must be proved
  * within the existing visit and stage bounds. Reached branches can transfer
  * control with `break` or `continue`. A static positive decimal level
  * selects the corresponding enclosing loop, counting from one.

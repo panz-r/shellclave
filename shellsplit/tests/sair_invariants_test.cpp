@@ -638,6 +638,7 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do if echo >out; true; then :; fi; done",
       "for x in a; do if : & true; then :; fi; done",
       "for x in a; do if read x; true; then :; fi; done",
+      "while [[ count -gt 0 ]]; do break; done",
       "while ! false; do :; done",
       "for x in a; do :; done && cat yes",
       "for x in a; do :; done | cat",
@@ -975,6 +976,45 @@ bool entry_extensions(arena &workspace) {
   }
   if (!changed || shell_dep_graph_validate(&graph).valid)
     return fail("presence observation validation", source);
+  if (!arbitrary(
+          R"(for x in a b; do if [[ "$x" == a ]]; then echo yes; fi; done)",
+          "/workspace", limits))
+    return false;
+  const shell_dep_entry_scalar_t number = {
+      "x", "12", 1, 2, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const struct {
+    const char *expression;
+    bool enters;
+  } guards[] = {{"-n literal", true},      {"2 -gt 1", true},
+                {R"("$x" == 1*)", true},   {R"("$x" -gt 10)", true},
+                {R"("$x" -lt 10)", false}, {"-z x && count -gt 0", false}};
+  for (const auto &guard : guards) {
+    const std::string script =
+        std::string("while [[ ") + guard.expression + " ]]; do break; done";
+    bool enters = guard.enters;
+    static constexpr char signature[] = "8:0:,2:CT,,";
+    size_t reached;
+    sequences result;
+    if (shell_dep_graph_parse_entry_ir(script.data(), script.size(),
+                                       "/workspace", &limits, &number, 1,
+                                       &graph, &ir) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        (graph.status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC) ||
+        graph.nodes[0].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
+        graph.nodes[0].cmd.conditional_truth !=
+            (enters ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE) ||
+        from_ir(script.data(), script.size(), ir, nullptr, result) !=
+            SHELL_PROCESS_OK ||
+        !inspect_ir(script.data(), script.size(), graph, ir, reached) ||
+        reached != (enters ? 2u : 1u) || !result.valid(reached) ||
+        result.typed.length < sizeof(signature) - 1 ||
+        memcmp(result.typed.data, signature, sizeof(signature) - 1))
+      return fail("conditional loop guard", script);
+    graph.nodes[0].cmd.conditional_truth =
+        enters ? SHELL_CONDITIONAL_FALSE : SHELL_CONDITIONAL_TRUE;
+    if (shell_dep_graph_validate(&graph).valid)
+      return fail("inverted conditional guard", script);
+  }
   const struct {
     const char *initial;
     std::string script;

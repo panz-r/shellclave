@@ -624,6 +624,19 @@ inline bool inspect_ir(const char *source, size_t length,
     }
     ++seen[s];
     const auto &seg = ir.segments[s];
+    for (uint32_t k = 0; k < node.cmd.conditional_operand_count; k++) {
+      const char *word = node.cmd.conditional_operands[k];
+      uint32_t length = node.cmd.conditional_operand_lengths[k];
+      if (!shellsplit_test_span_in_input(seg.source, seg.length, word, length))
+        return false;
+      const auto *value = shell_analysis_argument_lookup(&seg.arguments, word);
+      if (value) {
+        if (!value_record(*value) ||
+            scalar_word(word, length, state, kinds, value) < 0)
+          return false;
+        ++entries[s];
+      }
+    }
     for (uint32_t t = 0; t < node.cmd.token_count; ++t) {
       if (!shellsplit_test_span_in_input(seg.source, seg.length,
                                          node.cmd.tokens[t],

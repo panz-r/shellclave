@@ -6604,6 +6604,19 @@ TEST(guarded_loop_policy_and_anomaly) {
          SG_ERR_PARSE);
   ASSERT(result.verdict == SG_VERDICT_REJECT &&
          result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
+  const char conditional[] =
+      "for x in a b; do if [[ \"$x\" == a ]]; then echo reached; fi; done";
+  ASSERT_SG_OK(eval_cmd(gate, conditional, &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, 0));
+  ASSERT_SG_OK(eval_cmd(gate, conditional, &result));
+  ASSERT(result.subcommand_count == 1 && result.verdict == SG_VERDICT_ALLOW &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_APPLIED);
+  ASSERT_STR(result.subcommands[0].netargv, "4:echo,7:reached,");
+  ASSERT(sg_anomaly_model_unigram_count_view(
+             sg_gate_anomaly_type_model_borrowed(gate),
+             (sg_anomaly_item_view_t){"0:,2:CT,", 8}) == 2);
   sg_gate_free(gate);
 }
 
