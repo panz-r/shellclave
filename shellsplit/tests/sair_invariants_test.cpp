@@ -447,6 +447,21 @@ bool next_boundaries(arena &workspace) {
       if (!generated(redirect, workspace, true))
         return false;
     }
+  for (bool dynamic : {false, true}) {
+    example files;
+    files.source =
+        dynamic
+            ? R"(for f in a b; do echo hi 2> "$f.err" < "$f.in" >> "$f"; done)"
+            : "for f in a b; do echo hi > out 2> err; done";
+    for (const std::string v : {"a", "b"}) {
+      files.assign("f", v);
+      files.command({"echo", "hi"});
+      files.literal += dynamic ? " 2> " + v + ".err < " + v + ".in >> " + v
+                               : " > out 2> err";
+    }
+    if (!generated(files, workspace, true))
+      return false;
+  }
   example redirected;
   redirected.source =
       R"(for f in a b; do t="$f"; echo hi > "$t"; echo hi >> "$t"; done)";
