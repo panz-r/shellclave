@@ -263,11 +263,12 @@ typedef struct {
   bool case_retest;      /* explicit ;;& */
 } shell_loop_span_t;
 
-/* Collect explicit for-list and while/until spans in source order during
+/* Collect for-list and while/until spans in source order during
  * strict syntax validation. Offsets refer to input. This walk includes
  * nested compounds in the same list. Substitutions have separate lists and
  * are validated without contributing records here. A literal list has one
- * value per source word after quote removal. An empty list has no values.
+ * value per source word after quote removal. An explicit empty list has no
+ * values. A missing in leaves words_start zero and implies "$@".
  * Lists that require expansion still have spans but are marked nonliteral.
  * These spans do not establish that the name is assignable or that the
  * body can be evaluated. A heredoc may have data beyond the body span.

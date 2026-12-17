@@ -21020,6 +21020,8 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     dep_for_validate_literal_iteration_list(const char *source,
                                             const shell_loop_span_t *span) {
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LITERAL_LIST_VALIDATION);
+  if (!span->words_start)
+    return SHELL_DEP_EUNMODELED;
   if (!span->literal ||
       shell_source_prefix_identifier_end(source, span->name_end,
                                          span->name_start) != span->name_end)
@@ -35576,6 +35578,10 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           break;
         }
         {
+          if (!span->words_start) {
+            status = SHELL_DEP_EUNMODELED;
+            goto fail;
+          }
           dep_for_list_t *list = &script->lists[owner];
           size_t count = span->literal_word_count;
           if (span->literal) {
@@ -42981,6 +42987,8 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
         top->transfer = DEP_LOOP_TRANSFER_NONE;
         if (span->kind == SHELL_LOOP_FOR_LIST) {
           size_t count = span->literal_word_count;
+          if (!span->words_start)
+            goto fail;
           if (span->literal && dep_for_validate_literal_iteration_list(
                                    r->graph->sair_source, span) != SHELL_DEP_OK)
             goto fail;
