@@ -1679,7 +1679,9 @@ typedef struct {
  * Command-free successful lowerings retain their scalar history, if any.
  * Guards in `while`, `until`,
  * `if` and `elif` are sequential lists ending in `true`, `false`, `:` or
- * a supported `test` or `[` expression with a provable result. The guard may
+ * a supported `test` or `[` expression with a provable result. Pure guards
+ * may also join these commands with && and ||. Only reached stages run.
+ * A sequential guard may
  * negate its final command. An entering `while` or `until` body must reach a
  * `break` or make a scalar assignment, after which the guard is proved again
  * in the updated state. A for binding or an assignment-only command can
