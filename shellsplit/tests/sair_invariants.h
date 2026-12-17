@@ -1760,6 +1760,8 @@ inline bool project(const shell_dep_graph_t &graph,
       out.argv.push_back(std::move(args));
       out.ordinals.push_back(node.execution_ordinal);
       out.negations.push_back(node.cmd.pipeline_negation_count);
+    } else if (node.type == SHELL_NODE_TIME) {
+      keys[n] = "time:" + std::to_string(node.time.mode);
     } else if (node.type == SHELL_NODE_FD) {
       keys[n] = "fd:" + std::to_string(node.fd.number);
     } else if (node.type == SHELL_NODE_DOC && node.doc.kind == SHELL_DOC_FILE) {

@@ -398,6 +398,16 @@ bool next_boundaries(arena &workspace) {
   if (!generated(pipeline, workspace, true) || !generated(prefix, workspace))
     return false;
 
+  example timed;
+  timed.source = R"(for x in a b; do time -p echo "$x"; done)";
+  for (const char *v : {"a", "b"}) {
+    timed.assign("x", v);
+    timed.command({"echo", v});
+  }
+  timed.literal = "time -p echo a; time -p echo b";
+  if (!generated(timed, workspace, true))
+    return false;
+
   example inverted;
   inverted.source = "for x in a; do ! echo hi | cat; done";
   inverted.assign("x", "a");
