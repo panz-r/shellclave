@@ -21182,6 +21182,8 @@ static SHELL_NONNULL(1) bool dep_loop_extra_scalar_name_allowed(
     size_t length;
   } excluded[] = {
 #define DEP_LOOP_SPECIAL(s) {s, sizeof(s) - 1}
+      DEP_LOOP_SPECIAL("LANG"),
+      DEP_LOOP_SPECIAL("LANGUAGE"),
       DEP_LOOP_SPECIAL("IFS"),
       DEP_LOOP_SPECIAL("PATH"),
       DEP_LOOP_SPECIAL("BASH_ENV"),
@@ -21194,6 +21196,9 @@ static SHELL_NONNULL(1) bool dep_loop_extra_scalar_name_allowed(
       DEP_LOOP_SPECIAL("GLOBIGNORE"),
 #undef DEP_LOOP_SPECIAL
   };
+  /* The scalar proofs cover byte and UTF-8 locales only. */
+  if (length >= 3 && !memcmp(name, "LC_", 3))
+    return false;
   for (size_t i = 0; i < sizeof(excluded) / sizeof(*excluded); ++i)
     if (length == excluded[i].length && !memcmp(name, excluded[i].name, length))
       return false;

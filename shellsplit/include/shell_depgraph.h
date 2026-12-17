@@ -1017,8 +1017,10 @@ typedef struct {
  * NOT the scalar bytes. Only exclusion kinds admit additional exclusions.
  * All structures must be zero-initialized or fully initialized; the spans
  * are borrowed and immutable for the graph lifetime. Omitted names are UNKNOWN,
- * never implicitly unset. Only ordinary scalar identifiers are admitted;
- * variable attributes and shell startup effects are not inferred. */
+ * never implicitly unset. Only ordinary scalar identifiers are admitted.
+ * LANG, LANGUAGE and all LC_ names are excluded from entry facts and
+ * lowered assignments, including loop bindings. Variable
+ * attributes and shell startup effects are not inferred. */
 typedef struct {
   const char *name;
   const char *value;
