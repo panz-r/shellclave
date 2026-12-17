@@ -6199,6 +6199,11 @@ TEST(literal_for_policy) {
   ASSERT_STR(result.subcommands[0].netargv, "4:echo,0:,");
   ASSERT_STR(result.subcommands[1].netargv, "4:echo,3:a\tb,");
   ASSERT_STR(result.subcommands[1].display_command, "echo a\\x09b");
+  ASSERT_SG_OK(
+      eval_cmd(gate, "echo start; for f in a; do echo \"$f\"; done", &result));
+  ASSERT(result.subcommand_count == 2);
+  ASSERT_STR(result.subcommands[0].netargv, "4:echo,5:start,");
+  ASSERT_STR(result.subcommands[1].netargv, "4:echo,1:a,");
   ASSERT(eval_cmd(gate, "for f in $other; do echo \"$f\"; done", &result) ==
          SG_ERR_UNMODELED);
   ASSERT(result.verdict == SG_VERDICT_REJECT);

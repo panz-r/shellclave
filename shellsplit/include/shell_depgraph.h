@@ -1665,8 +1665,8 @@ typedef struct {
  * preconditions is invalid API use and is not checked at runtime.
  * Parsing errors that are detected before route resolution do not require
  * workspace.
- * The graph entry points admit bounded scripts beginning with a loop. Stable
- * simple lists can follow or separate compounds. Explicit `for NAME in`
+ * The graph entry points admit bounded loop scripts. Stable simple
+ * lists can precede, follow or separate compounds. Explicit `for NAME in`
  * lists may include words proved to yield one field from the pre-loop state.
  * An explicitly empty list skips the body without assigning NAME. An
  * omitted in clause depends on "$@" and returns SHELL_DEP_EUNMODELED.

@@ -80,6 +80,11 @@ bool boundaries(arena &workspace) {
   if (!expect_status(small, constrained, SHELL_DEP_EINPUT) ||
       !expect_status(small, limits, SHELL_DEP_ETRUNC, 0, true))
     return false;
+  if (!expect_status("echo start; for f in a; do echo \"$f\"; done", limits,
+                     SHELL_DEP_OK, 2) ||
+      !expect_status("echo start\n# loop\nuntil true; do :; done", limits,
+                     SHELL_DEP_OK, 2))
+    return false;
   const std::string late = "for x in a b; do cat \"p/$x\"; done; "
                            "for y in c; do echo \"$unbound\"; done";
   if (!expect_status(late, limits, SHELL_DEP_EPARSE))
