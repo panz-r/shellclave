@@ -624,6 +624,25 @@ inline bool inspect_ir(const char *source, size_t length,
     }
     ++seen[s];
     const auto &seg = ir.segments[s];
+    // Compound conditions have no single-primary operand summary. Every
+    // resolved word must start within the expression, even after a skip.
+    if (node.cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+        !node.cmd.conditional_operand_count && seg.arguments.count) {
+      const auto &cmd = node.cmd;
+      if (!shellsplit_test_span_in_input(seg.source, seg.length,
+                                         cmd.conditional_expression,
+                                         cmd.conditional_expression_length))
+        return false;
+      for (uint32_t k = 0; k < cmd.conditional_expression_length; ++k) {
+        const auto *value = shell_analysis_argument_lookup(
+            &seg.arguments, cmd.conditional_expression + k);
+        if (value) {
+          if (!value_record(*value))
+            return false;
+          ++entries[s];
+        }
+      }
+    }
     for (uint32_t k = 0; k < node.cmd.conditional_operand_count; k++) {
       const char *word = node.cmd.conditional_operands[k];
       uint32_t length = node.cmd.conditional_operand_lengths[k];

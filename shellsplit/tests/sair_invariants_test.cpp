@@ -721,6 +721,7 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do if read x; true; then :; fi; done",
       "LANG=C.UTF-8; for f in a; do :; done",
       "for f in a; do LC_CTYPE=C; done",
+      R"(while [[ -n x && -n "$unknown" ]]; do break; done)",
       "while [[ count -gt 0 ]]; do break; done",
       "while ! false; do :; done",
       "for x in a; do :; done && cat yes",
@@ -1114,6 +1115,13 @@ bool entry_extensions(arena &workspace) {
       {"ab",
        R"(while [[ -z "$x" ]] || [[ -n "$x" ]]; do break; done)",
        {{}, {}, {"break"}}},
+      {"ab",
+       R"(y=1; while [[ -n "$x" && "$y" -gt 0 && "$x" == a* ]]; do break; done)",
+       {{}, {"break"}}},
+      {"ab", R"(while [[ -z "$x" && -n "$unknown" ]]; do :; done)", {{}}},
+      {"ab",
+       R"(while [[ ! -z "$x" || "$unknown" -lt 0 ]]; do break; done)",
+       {{}, {"break"}}},
       {"21",
        R"(while [[ "$x" -gt 0 ]]; do echo "$x"; x="${x#?}"; done)",
        {{}, {"echo", "21"}, {}, {"echo", "1"}, {}}},
@@ -1698,6 +1706,7 @@ bool fallback_presence(arena &workspace) {
   struct fixture {
     const char *guard;
     std::vector<std::string> reads;
+    shell_dep_entry_analysis_t analysis = SHELL_DEP_ENTRY_SOURCE_ONLY;
   };
   const fixture fixtures[] = {
       {"command test -v MODE", {"MODE"}},
@@ -1725,7 +1734,8 @@ bool fallback_presence(arena &workspace) {
       {"[[ -e \"$MODE\" ]]", {"MODE"}},
       {"[[ \"$MODE\" -nt \"$OTHER\" ]]", {"MODE", "OTHER"}},
       {"[[ \"$MODE\" == build && -v OTHER ]]", {"MODE", "OTHER"}},
-      {"[[ a == a || -n \"$MODE\" ]]", {}},
+      {"[[ a == a || -n \"$MODE\" ]]", {}, SHELL_DEP_ENTRY_EXACT},
+      {"[[ a == a || -n \"$MODE\" || -v OTHER ]]", {}},
       {"[[ a != a && -e \"$MODE\" ]]", {}},
       {"[[ \"$MODE\" == '$OTHER' ]]", {"MODE"}}};
   shell_dep_graph_t graph;
@@ -1736,8 +1746,7 @@ bool fallback_presence(arena &workspace) {
     if (shell_dep_graph_parse_entry_or_source(
             source.data(), source.size(), "/workspace", &limits, nullptr, 0,
             &graph, &analysis) != SHELL_DEP_OK ||
-        analysis != SHELL_DEP_ENTRY_SOURCE_ONLY ||
-        !shell_dep_graph_validate(&graph).valid)
+        analysis != fixture.analysis || !shell_dep_graph_validate(&graph).valid)
       return fail("presence fallback fixture", source);
     std::vector<std::string> reads;
     uint32_t document = UINT32_MAX;
