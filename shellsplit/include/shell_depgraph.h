@@ -1672,7 +1672,7 @@ typedef struct {
  * start of a brace group. Stable simple commands may precede that loop,
  * separate compounds or follow the last compound.
  * A simple command with arguments outside a guard or pipeline may end
- * in one <, > or >> redirection with a single resolved pathname.
+ * in one <, >, >>, 2> or 2>> redirection with a single resolved pathname.
  * Brace groups preserve bindings and loop targets. Subshell groups and
  * redirects on the group itself are unsupported.
  * Assignment-only commands bind ordinary scalars from left to right.

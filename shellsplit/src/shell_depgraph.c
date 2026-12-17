@@ -28515,11 +28515,13 @@ typedef enum {
 } dep_loop_transfer_t;
 
 /* A single trailing file redirect cannot change any pipeline connection.
- * Explicit descriptors, duplication and compound redirects stay outside
+ * Descriptor duplication and compound redirects stay outside
  * this subset. The target follows the same one-field proof as argv. */
 static SHELL_NONNULL(1) bool dep_loop_redirect(const dep_token_t *op) {
   return (op->len == 1 && (*op->start == '<' || *op->start == '>')) ||
-         (op->len == 2 && !memcmp(op->start, ">>", 2));
+         (op->len == 2 &&
+          (!memcmp(op->start, ">>", 2) || !memcmp(op->start, "2>", 2))) ||
+         (op->len == 3 && !memcmp(op->start, "2>>", 3));
 }
 
 static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
@@ -43428,9 +43430,12 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       const dep_token_t *op = &tokens.tokens[tokens.count - 2],
                         *target = &tokens.tokens[tokens.count - 1];
       bool input = op->start[0] == '<';
-      if (!edge || edge->type != (input          ? SHELL_EDGE_READ
-                                  : op->len == 2 ? SHELL_EDGE_APPEND
-                                                 : SHELL_EDGE_WRITE))
+      bool stderr_redirect = op->start[0] == '2';
+      bool append = op->len == 2u + stderr_redirect;
+      if (!edge || (!input && edge->source_fd != (stderr_redirect ? 2 : 1)) ||
+          edge->type != (input    ? SHELL_EDGE_READ
+                         : append ? SHELL_EDGE_APPEND
+                                  : SHELL_EDGE_WRITE))
         return false;
       const shell_dep_doc_t *doc =
           &r->graph->nodes[input ? edge->from : edge->to].doc;
@@ -46538,9 +46543,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                   e->type == SHELL_EDGE_APPEND) &&
                  tt == SHELL_NODE_DOC) {
         route_ok = ft == SHELL_NODE_CMD &&
-                   g->nodes[e->from].cmd.has_redirections && e->source_fd == 1;
+                   g->nodes[e->from].cmd.has_redirections &&
+                   (e->source_fd == 1 || e->source_fd == 2);
         if (route_ok)
-          lowered_routes[e->from] |= LOWERED_STDOUT;
+          lowered_routes[e->from] |=
+              e->source_fd == 1 ? LOWERED_STDOUT : LOWERED_STDERR;
       } else if (e->type == SHELL_EDGE_WRITE) {
         route_ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_FD &&
                    (e->source_fd == 1 || e->source_fd == 2) &&
