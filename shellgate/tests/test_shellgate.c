@@ -6252,6 +6252,15 @@ TEST(literal_for_policy) {
   ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 0 &&
          !result.truncated && !result.subcommand_truncated &&
          result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
+  /* 48 stages fit, but their command and file nodes exceed the fixed
+   * graph capacity. */
+  static const char graph_limit[] = "for f in a b c d e f g h i j k l m n o p; "
+                                    "do cat /a /b; cat /c /d; cat /e /f; done";
+  ASSERT(eval_cmd(gate, graph_limit, &result) == SG_ERR_TRUNC);
+  ASSERT(result.verdict == SG_VERDICT_UNDETERMINED && result.truncated &&
+         result.subcommand_truncated && !result.work_limit_exceeded &&
+         result.subcommand_count == 0 &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
   const char *const unmodeled[] = {seventeen, long_body,
                                    "for f; do cat never; done"};
   for (size_t i = 0; i < sizeof(unmodeled) / sizeof(*unmodeled); i++) {

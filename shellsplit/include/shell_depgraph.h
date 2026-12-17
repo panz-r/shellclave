@@ -1781,9 +1781,12 @@ typedef struct {
  * visits to one lexical loop across enclosing iterations, or more than 64
  * lowered command stages returns SHELL_DEP_EUNMODELED. The shared
  * compound span inventory, work and graph limits still apply and can return
- * SHELL_DEP_ETRUNC. A loop graph is published only on success. Resolved path
- * arguments may borrow bytes from the workspace. Keep the workspace alive and
- * do not reuse it while reading those bytes.
+ * SHELL_DEP_ETRUNC. A script can exceed the fixed graph capacity of 128
+ * nodes or 256 edges before reaching the stage limit. For example, 48
+ * commands with two distinct file arguments each require at least 144
+ * nodes. A loop graph is published only on success. Resolved path arguments
+ * may borrow bytes from the workspace. Keep the workspace alive and do not
+ * reuse it while reading those bytes.
  *
  * Cost. Descriptor analysis is one forward interpretation over the execution
  * events, on one persistent state: hash-consed Patricia maps keyed by 32-bit
