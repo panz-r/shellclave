@@ -28561,8 +28561,8 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
           range->pipeline_negation_count ||
           (tokens.count != 1 &&
            (tokens.count != 2 ||
-            !shell_source_word_loop_level_one(tokens.tokens[1].start,
-                                              tokens.tokens[1].len))) ||
+            !shell_source_word_loop_level(tokens.tokens[1].start,
+                                          tokens.tokens[1].len))) ||
           !dep_token_static_equals(
               &tokens.tokens[0],
               transfer == DEP_LOOP_TRANSFER_BREAK ? "break" : "continue")) {
@@ -32490,7 +32490,7 @@ typedef struct {
   bool allow_abstract, allow_abstract_case;
   shell_sair_operation_t *operations;
   size_t operation_count;
-  uint32_t loop_target;
+  uint32_t loop_target, transfer_target;
   bool has_case, abstract_case_value;
 } dep_loop_lowering_t;
 
@@ -32828,12 +32828,39 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
                                 .transfer = transfer};
   if (transfer != DEP_LOOP_TRANSFER_NONE) {
     const shell_range_t *last = &plan->body.cmds[plan->body.count - 1];
-    return dep_sair_plan_op(script, SHELL_SAIR_LOOP_TRANSFER,
-                            start + last->start, last->len, script->loop_target,
-                            transfer == DEP_LOOP_TRANSFER_BREAK
-                                ? SHELL_SAIR_TRANSFER_BREAK
-                                : SHELL_SAIR_TRANSFER_CONTINUE,
-                            SHELL_SAIR_VALUE_NONE, NULL, 0);
+    dep_token_list_t tokens;
+    if (scan_tokens(script->source + start, last->start, last->len, last->kind,
+                    &tokens) ||
+        tokens.malformed || !tokens.count || tokens.count > 2)
+      return SHELL_DEP_EUNMODELED;
+    unsigned level = tokens.count == 1
+                         ? 1
+                         : shell_source_word_loop_level(tokens.tokens[1].start,
+                                                        tokens.tokens[1].len);
+    if (!level)
+      return SHELL_DEP_EUNMODELED;
+    script->transfer_target = script->loop_target;
+    if (level > 1) {
+      for (size_t j = script->span_count; j > 0; j--) {
+        const shell_loop_span_t *outer = &script->spans[j - 1];
+        if ((outer->kind == SHELL_LOOP_FOR_LIST ||
+             outer->kind == SHELL_LOOP_WHILE ||
+             outer->kind == SHELL_LOOP_UNTIL) &&
+            outer->body_start <= start + last->start &&
+            start + last->start < outer->body_end && !--level) {
+          script->transfer_target = (uint32_t)outer->start;
+          break;
+        }
+      }
+      if (level)
+        return SHELL_DEP_EUNMODELED;
+    }
+    return dep_sair_plan_op(
+        script, SHELL_SAIR_LOOP_TRANSFER, start + last->start, last->len,
+        script->transfer_target,
+        transfer == DEP_LOOP_TRANSFER_BREAK ? SHELL_SAIR_TRANSFER_BREAK
+                                            : SHELL_SAIR_TRANSFER_CONTINUE,
+        SHELL_SAIR_VALUE_NONE, NULL, 0);
   }
   return SHELL_DEP_OK;
 }
@@ -35936,7 +35963,12 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
       }
       case DEP_LOOP_LOWER_WHILE_AFTER_BODY:
         script->loop_target = top->as.compound.parent_loop_target;
-        if (top->child_transfer == DEP_LOOP_TRANSFER_BREAK) {
+        if (top->child_transfer != DEP_LOOP_TRANSFER_NONE &&
+            script->transfer_target != span->start) {
+          top->transfer = top->child_transfer;
+          dep_loop_skip_compound_spans(script, span->end);
+          complete = true;
+        } else if (top->child_transfer == DEP_LOOP_TRANSFER_BREAK) {
           dep_loop_skip_compound_spans(script, span->body_end);
           complete = true;
         } else if (script->assignment_count ==
@@ -35984,7 +36016,12 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
       }
       case DEP_LOOP_LOWER_FOR_AFTER_BODY:
         script->loop_target = top->as.compound.parent_loop_target;
-        if (top->child_transfer == DEP_LOOP_TRANSFER_BREAK) {
+        if (top->child_transfer != DEP_LOOP_TRANSFER_NONE &&
+            script->transfer_target != span->start) {
+          top->transfer = top->child_transfer;
+          dep_loop_skip_compound_spans(script, span->end);
+          complete = true;
+        } else if (top->child_transfer == DEP_LOOP_TRANSFER_BREAK) {
           complete = true;
         } else {
           ++top->as.compound.iteration;
@@ -42394,7 +42431,7 @@ static bool dep_validate_lowered_command_target(const shell_dep_cmd_t *cmd) {
     return true;
   dep_token_t level = {cmd->tokens[1], cmd->token_lens[1]};
   return cmd->token_count == 2 && level.start && level.len &&
-         shell_source_word_loop_level_one(level.start, level.len);
+         shell_source_word_loop_level(level.start, level.len);
 }
 
 /* Compare the decoded composition against its retained pathname without
@@ -42978,7 +43015,7 @@ typedef struct {
   const dep_validation_index_t *index;
   const shell_loop_span_t *spans;
   size_t span_count, next_span;
-  uint32_t cursor, ordinal;
+  uint32_t cursor, ordinal, transfer_target;
   uint32_t guard_visits[SHELL_MAX_GROUPS];
   const dep_sair_case_path_t
       *case_paths; /* by initial CASE_SELECTION operation */
@@ -43125,8 +43162,10 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
   const shell_sair_operation_t *op =
       dep_sair_journal_take(r, SHELL_SAIR_LOOP_TRANSFER, last->source_offset,
                             last->source_offset + last->source_length, false);
-  return op && op->index == loop_target &&
-         op->detail == (transfer == DEP_LOOP_TRANSFER_BREAK
+  if (!op || loop_target == SHELL_SAIR_NO_SELECTION)
+    return false;
+  r->transfer_target = op->index;
+  return op->detail == (transfer == DEP_LOOP_TRANSFER_BREAK
                             ? SHELL_SAIR_TRANSFER_BREAK
                             : SHELL_SAIR_TRANSFER_CONTINUE);
 }
@@ -43373,7 +43412,12 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
         }
         break;
       case DEP_SAIR_JOURNAL_COMPOUND_AFTER_FOR_BODY:
-        if (top->child_transfer == DEP_LOOP_TRANSFER_BREAK) {
+        if (top->child_transfer != DEP_LOOP_TRANSFER_NONE &&
+            r->transfer_target != span->start) {
+          top->transfer = top->child_transfer;
+          dep_sair_journal_skip(r, span->end);
+          complete = true;
+        } else if (top->child_transfer == DEP_LOOP_TRANSFER_BREAK) {
           dep_sair_journal_skip(r, span->end);
           complete = true;
         } else {
@@ -43447,6 +43491,11 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
       }
       case DEP_SAIR_JOURNAL_COMPOUND_AFTER_BODY:
         if (!top->as.compound.loop) {
+          top->transfer = top->child_transfer;
+          dep_sair_journal_skip(r, span->end);
+          complete = true;
+        } else if (top->child_transfer != DEP_LOOP_TRANSFER_NONE &&
+                   r->transfer_target != span->start) {
           top->transfer = top->child_transfer;
           dep_sair_journal_skip(r, span->end);
           complete = true;
@@ -44064,15 +44113,23 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
         const shell_dep_cmd_t *command = &graph->nodes[last].cmd;
         dep_token_t name = {command->tokens[0], command->token_lens[0]};
         const shell_loop_span_t *owner = NULL;
-        for (size_t j = 0; j < span_count; ++j) {
-          const shell_loop_span_t *span = &spans[j];
+        unsigned level = command->token_count == 1 ? 1
+                         : command->token_count == 2
+                             ? shell_source_word_loop_level(
+                                   command->tokens[1], command->token_lens[1])
+                             : 0;
+        for (size_t j = span_count; j > 0 && level; --j) {
+          const shell_loop_span_t *span = &spans[j - 1];
           if ((span->kind == SHELL_LOOP_FOR_LIST ||
                span->kind == SHELL_LOOP_WHILE ||
                span->kind == SHELL_LOOP_UNTIL) &&
               span->body_start <= op->source_offset &&
-              op->source_offset < span->body_end &&
-              (!owner || span->start > owner->start))
-            owner = span;
+              op->source_offset < span->body_end) {
+            if (!--level)
+              owner = span;
+            else if (span->kind == SHELL_LOOP_FOR_LIST)
+              loop_state[j - 1].broken = true;
+          }
         }
         const shell_sair_operation_t *command_op =
             &graph->sair_operations[last_command_op];
@@ -44930,8 +44987,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             admitted = (cmd->token_count == 1 ||
                         (cmd->token_count == 2 && cmd->tokens[1] &&
                          cmd->token_lens[1] &&
-                         shell_source_word_loop_level_one(
-                             cmd->tokens[1], cmd->token_lens[1]))) &&
+                         shell_source_word_loop_level(cmd->tokens[1],
+                                                      cmd->token_lens[1]))) &&
                        !cmd->pipeline_negation_count &&
                        !index.pipe_predecessor_node[i] &&
                        !index.pipe_successor_node[i];

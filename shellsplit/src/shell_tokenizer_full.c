@@ -4699,16 +4699,16 @@ static shell_error_t shell_list_validate_substitutions(
           if (is_break || is_continue) {
             size_t separator = shell_source_skip_inline_continuations(
                 input, input_length, after);
-            /* An explicitly written level one targets the same loop. Only
-             * a complete static decimal word equal to one is admitted. */
+            /* The list ends here even when the transfer targets an outer
+             * loop. Lowering checks the depth of reached transfers. */
             size_t level_end;
             if (separator < input_length && input[separator] != ';' &&
                 input[separator] != '\n' && input[separator] != '#' &&
                 shell_source_skip_shell_word(input, input_length, separator,
                                              &level_end) &&
                 level_end > separator &&
-                shell_source_word_loop_level_one(input + separator,
-                                                 level_end - separator)) {
+                shell_source_word_loop_level(input + separator,
+                                             level_end - separator)) {
               after = level_end;
               separator = shell_source_skip_inline_continuations(
                   input, input_length, after);
