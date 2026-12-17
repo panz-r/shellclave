@@ -1873,8 +1873,9 @@ sg_anomaly_status_t sg_anomaly_model_compact(sg_anomaly_model_t *model) {
                           model->quad,    model->bi_ctx, model->tri_ctx,
                           model->quad_ctx};
   bool success = true;
+  /* Draugr clamps 1.0 to each table's maximum load factor. */
   for (size_t i = 0; i < sizeof(tables) / sizeof(tables[0]); i++)
-    if (SG_ANOMALY_OP_FAILED() || !ht_compact(tables[i]))
+    if (SG_ANOMALY_OP_FAILED() || !ht_repack(tables[i], 1.0))
       success = false;
   if (!success)
     model->oom = true;
