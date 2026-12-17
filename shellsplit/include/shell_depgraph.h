@@ -970,7 +970,7 @@ typedef struct {
   uint32_t target_fd_name_len;
 } shell_dep_edge_t;
 
-/* Scalar assignment the shell would perform in a bounded loop.
+/* Scalar assignment from a for binding or a lowered assignment word.
  * The decoded name and value are byte spans in the graph workspace. An
  * empty value has length zero. All assignments to a name share one index.
  * Under the modeled shell options, an assignment preserves the variable's
@@ -1668,6 +1668,9 @@ typedef struct {
  * Source-only analysis selects bounded loop lowering when the first
  * compound is a `for`, `while` or `until` loop. Stable simple commands may
  * precede that loop, separate compounds or follow the last compound.
+ * Assignment-only commands bind ordinary scalars from left to right.
+ * Values must be quoted or inert. Appends, subscripts and assignments
+ * preceding a command name are unsupported.
  * Entry-aware analysis selects lowering even without a loop.
  * Explicit `for NAME in` lists may include words proved to yield one
  * field from the pre-loop state.
@@ -1679,7 +1682,8 @@ typedef struct {
  * a supported `test` or `[` expression with a provable result. The guard may
  * negate its final command. An entering `while` or `until` body must reach a
  * `break` or make a scalar assignment, after which the guard is proved again
- * in the updated state. Every reached guard and termination must be proved
+ * in the updated state. A for binding or an assignment-only command can
+ * supply that assignment. Every reached guard and termination must be proved
  * within the existing visit and stage bounds. Reached branches can transfer
  * control to their nearest loop with
  * `break` or `continue`, optionally with a static decimal level equal to one.

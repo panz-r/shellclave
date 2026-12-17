@@ -398,6 +398,19 @@ bool next_boundaries(arena &workspace) {
   if (!generated(pipeline, workspace, true) || !generated(prefix, workspace))
     return false;
 
+  example assigned;
+  assigned.source =
+      R"(count=0; for f in a b; do last="$f"; done; final="$last"; echo "$count" "$final")";
+  assigned.assign("count", "0");
+  for (const char *v : {"a", "b"}) {
+    assigned.assign("f", v);
+    assigned.assign("last", v);
+  }
+  assigned.assign("final", "b");
+  assigned.command({"echo", "0", "b"});
+  if (!generated(assigned, workspace, true))
+    return false;
+
   example dispatch;
   dispatch.source =
       R"(for x in a b; do case "$x" in a) echo first;; *) echo last;; esac; done)";
@@ -551,6 +564,9 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do \"break\" 0; done",
       "for x in 1; do continue \"$x\"; done",
       R"(for x in a; do case "$unknown" in *) echo no;; esac; done)",
+      "for x in a; do y=1 echo hi; done",
+      "for x in a; do y+=a; done",
+      "for x in a; do y[0]=1; done",
       "for x in a; do ! break; done",
       "for x in a; do if : && true; then :; fi; done",
       "for x in a; do if : | true; then :; fi; done",
@@ -913,6 +929,10 @@ bool entry_extensions(arena &workspace) {
         {"test", "-n", "b"},
         {":"},
         {"test", "-n", ""}}},
+      {"ab",
+       R"(while test -n "$x"; do x="${x#?}"; done)",
+       {{"test", "-n", "ab"}, {"test", "-n", "b"}, {"test", "-n", ""}}},
+      {"ab", R"(x=1; echo "$x")", {{"echo", "1"}}},
       {"e", "for x in; do echo never; done", {}}};
   for (const auto &loop : loops) {
     const shell_dep_entry_scalar_t x = {
@@ -1011,14 +1031,6 @@ bool entry_extensions(arena &workspace) {
                 0, limits, SHELL_DEP_EUNMODELED, SHELL_DEP_ENTRY_NONE))
     return false;
   sequences failed;
-  const shell_dep_entry_scalar_t x = {"x", "ab", 1, 2, SHELL_DEP_SCALAR_EXACT,
-                                      0,   {}};
-  static const char assignment[] = R"(while test -n "$x"; do x="${x#?}"; done)";
-  if (shell_build_anomaly_netseqs_with_entry_scalars(
-          assignment, sizeof(assignment) - 1, nullptr, &x, 1, &failed.raw,
-          &failed.typed, &failed.count) != SHELL_PROCESS_EUNMODELED ||
-      !failed.empty())
-    return fail("assignment word in while body", assignment);
   static const char invalid[] = "echo \0";
   if (shell_build_anomaly_netseqs_with_entry_scalars(
           invalid, sizeof(invalid) - 1, nullptr, facts, 4, &failed.raw,

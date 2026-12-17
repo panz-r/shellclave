@@ -32802,19 +32802,12 @@ static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
-static SHELL_NONNULL(1) shell_dep_error_t
-    dep_loop_record_reached_segment(dep_loop_lowering_t *script, size_t start,
-                                    size_t end, dep_loop_transfer_t transfer) {
-  start = shell_source_skip_list_trivia(script->source, end, start);
-  if (start == end)
-    return transfer != DEP_LOOP_TRANSFER_NONE ? SHELL_DEP_EUNMODELED
-                                              : SHELL_DEP_OK;
-  shell_dep_for_plan_t local;
-  const shell_dep_for_plan_t *plan;
-  shell_dep_error_t status =
-      dep_loop_get_segment_plan(script, start, end - start, &local, &plan);
-  if (status != SHELL_DEP_OK)
-    return status;
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    dep_loop_record_plan(dep_loop_lowering_t *script,
+                         const shell_dep_for_plan_t *plan, bool cached,
+                         dep_loop_transfer_t transfer) {
+  size_t start = plan->body_start, end = start + plan->body_length;
+  shell_dep_error_t status;
   if (!plan->event_count)
     return SHELL_DEP_EUNMODELED;
   status = dep_loop_charge_segment_visits(1, plan, &script->remaining_stages);
@@ -32831,7 +32824,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
   script->segments[script->segment_count++] =
       (dep_loop_segment_span_t){.start = start,
                                 .length = end - start,
-                                .plan = plan == &local ? NULL : plan,
+                                .plan = cached ? plan : NULL,
                                 .transfer = transfer};
   if (transfer != DEP_LOOP_TRANSFER_NONE) {
     const shell_range_t *last = &plan->body.cmds[plan->body.count - 1];
@@ -32843,6 +32836,215 @@ static SHELL_NONNULL(1) shell_dep_error_t
                             SHELL_SAIR_VALUE_NONE, NULL, 0);
   }
   return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1) shell_dep_error_t
+    dep_loop_record_reached_segment(dep_loop_lowering_t *script, size_t start,
+                                    size_t end, dep_loop_transfer_t transfer) {
+  start = shell_source_skip_list_trivia(script->source, end, start);
+  if (start == end)
+    return transfer != DEP_LOOP_TRANSFER_NONE ? SHELL_DEP_EUNMODELED
+                                              : SHELL_DEP_OK;
+  shell_dep_for_plan_t local;
+  const shell_dep_for_plan_t *plan;
+  shell_dep_error_t status =
+      dep_loop_get_segment_plan(script, start, end - start, &local, &plan);
+  if (status != SHELL_DEP_OK)
+    return status;
+  return dep_loop_record_plan(script, plan, plan != &local, transfer);
+}
+
+static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
+    dep_loop_register_variable(dep_loop_lowering_t *script, const char *name,
+                               size_t length, uint32_t *index) {
+  if (!dep_loop_scalar_name_allowed(name, length)) {
+    return SHELL_DEP_EPARSE;
+  }
+  const dep_loop_variable_t key = {.name = name, .name_length = length};
+  uint32_t candidate = script->variable_count + 1, match = 0;
+  script->variable_root =
+      shell_avl_insert(script->variable_links, script->variable_root, candidate,
+                       SHELL_MAX_GROUPS, dep_compare_loop_variable_names,
+                       script->variables, &key, &match);
+  if (shell_source_work_exhausted()) {
+    return SHELL_DEP_ETRUNC;
+  }
+  if (!match) {
+    return SHELL_DEP_EUNMODELED;
+  }
+  uint32_t variable = match - 1;
+  if (match == candidate) {
+    script->variables[variable] = key;
+    ++script->variable_count;
+  }
+  *index = variable;
+  return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1, 3) shell_dep_error_t
+    dep_loop_bind(dep_loop_lowering_t *script, uint32_t variable,
+                  const shell_dep_for_binding_t *value, size_t start,
+                  size_t length) {
+  if (script->assignment_count == SHELL_MAX_GROUPS * DEP_SCRIPT_UNROLL_LIMIT)
+    return SHELL_DEP_EUNMODELED;
+  dep_loop_variable_t *binding = &script->variables[variable];
+  if (value->word.first_length > UINT32_MAX) {
+    return SHELL_DEP_ETRUNC;
+  }
+  binding->value = value;
+  binding->kind = SHELL_DEP_SCALAR_EXACT;
+  binding->exclusion = NULL;
+  size_t assignment = script->assignment_count++;
+  script->assignments[assignment] = (shell_dep_scalar_assignment_t){
+      .name = binding->name,
+      .name_len = (uint32_t)binding->name_length,
+      .value = value->word.first,
+      .value_len = (uint32_t)value->word.first_length,
+      .variable_index = variable,
+      .before_ordinal = (uint32_t)script->segment_count + 1};
+  script->assignment_values[assignment] = value;
+  return dep_sair_plan_op(script, SHELL_SAIR_SCALAR_ASSIGNMENT, start, length,
+                          (uint32_t)assignment, 0, SHELL_SAIR_VALUE_EXACT,
+                          value->word.first, value->word.first_length);
+}
+
+/* Only plain identifiers and inert or quoted right-hand sides. In this
+ * subset argument expansion and assignment expansion have identical bytes:
+ * no active tilde, splitting, pathname expansion or disappearing field. */
+static SHELL_NONNULL(1, 2) bool dep_loop_assignment(const dep_token_t *word,
+                                                    size_t *eq) {
+  const char *s = word->start;
+  if (!shell_source_assignment_equals(s, word->len, eq) ||
+      !dep_logical_env_name_valid(s, *eq) || memchr(s, '\\', *eq))
+    return false;
+  for (size_t i = *eq + 1; i < word->len; i++) {
+    if (s[i] == '"' || s[i] == '\'') {
+      char quote = s[i];
+      while (++i < word->len && s[i] != quote) {
+        if (quote == '"' && s[i] == '\\')
+          ++i;
+      }
+      if (i >= word->len)
+        return false;
+    } else if (!dep_for_field_byte_is_inert(s[i]))
+      return false;
+  }
+  return true;
+}
+
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    dep_loop_assign_word(dep_loop_lowering_t *script, const dep_token_t *word) {
+  size_t eq;
+  if (!dep_loop_assignment(word, &eq))
+    return SHELL_DEP_EUNMODELED;
+  dep_token_t rhs = {word->start + eq + 1, word->len - eq - 1};
+  size_t start = rhs.start - script->source;
+  shell_dep_for_binding_t *binding = shell_source_scratch_take_array(
+      1, sizeof(*binding), _Alignof(shell_dep_for_binding_t));
+  if (!binding)
+    return SHELL_DEP_EWORKSPACE;
+  binding->source_start = start;
+  binding->source_end = start + rhs.len;
+  shell_dep_error_t status;
+  if (!rhs.len) {
+    char *empty;
+    status = dep_for_allocate_word_record(0, &binding->word, &empty);
+    if (status != SHELL_DEP_OK)
+      return status;
+    binding->word.loop_plain = dep_for_measure_display(&binding->word);
+  } else if (shell_source_argument_has_dynamic_syntax(rhs.start, rhs.len)) {
+    const shell_dep_word_value_t *value;
+    const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
+    status = dep_for_resolve_argument_field_mode(
+        &rhs, &variables, true, script->word_cache, false, &value);
+    if (status != SHELL_DEP_OK)
+      return status;
+    binding->word = *value;
+  } else {
+    size_t payload, written;
+    char *bytes;
+    if (shell_process_measure_word_value(rhs.start, rhs.len, &payload) !=
+        SHELL_PROCESS_OK)
+      return SHELL_DEP_EUNMODELED;
+    status = dep_for_allocate_word_record(payload, &binding->word, &bytes);
+    if (status != SHELL_DEP_OK)
+      return status;
+    if (shell_process_write_word_value(rhs.start, rhs.len, bytes, payload,
+                                       &written) != SHELL_PROCESS_OK)
+      return SHELL_DEP_EPARSE;
+    binding->word.loop_plain = dep_for_measure_display(&binding->word);
+  }
+  if (rhs.len) {
+    status =
+        dep_sair_plan_value(script, start, start + rhs.len, binding->word.first,
+                            binding->word.first_length, SHELL_SAIR_VALUE_EXACT);
+    if (status != SHELL_DEP_OK)
+      return status;
+  }
+  uint32_t variable;
+  char *name = shell_source_scratch_take(eq);
+  if (!name)
+    return SHELL_DEP_EWORKSPACE;
+  memcpy(name, word->start, eq);
+  status = dep_loop_register_variable(script, name, eq, &variable);
+  if (status != SHELL_DEP_OK)
+    return status;
+  return dep_loop_bind(script, variable, binding, word->start - script->source,
+                       word->len);
+}
+
+/* Flush a run of commands before a binding changes. The next run sees
+ * all assignments up to its ordinal, including earlier words on this line. */
+static SHELL_NONNULL(1) shell_dep_error_t
+    dep_loop_record_list(dep_loop_lowering_t *script, size_t start, size_t end,
+                         dep_loop_transfer_t transfer) {
+  const char *source = script->source;
+  start = shell_source_skip_list_trivia(source, end, start);
+  if (start == end)
+    return transfer == DEP_LOOP_TRANSFER_NONE ? SHELL_DEP_OK
+                                              : SHELL_DEP_EUNMODELED;
+  shell_dep_for_plan_t local;
+  const shell_dep_for_plan_t *plan;
+  shell_dep_error_t status =
+      dep_loop_get_segment_plan(script, start, end - start, &local, &plan);
+  if (status != SHELL_DEP_OK)
+    return status;
+  size_t cursor = start;
+  for (uint32_t j = 0; j < plan->body.count; j++) {
+    const shell_range_t *r = &plan->body.cmds[j];
+    size_t offset = start + r->start, eq;
+    if (r->kind != SHELL_COMMAND_SIMPLE ||
+        !shell_source_assignment_equals(source + offset, r->len, &eq))
+      continue;
+    if (plan->body.group_count || r->modifiers ||
+        (r->features & SHELL_FEAT_BACKGROUND) ||
+        (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
+        (j + 1 < plan->body.count &&
+         plan->body.cmds[j + 1].type != SHELL_TYPE_SEMICOLON &&
+         plan->body.cmds[j + 1].type != SHELL_TYPE_SIMPLE))
+      return SHELL_DEP_EUNMODELED;
+    status = dep_loop_record_reached_segment(script, cursor, offset,
+                                             DEP_LOOP_TRANSFER_NONE);
+    if (status != SHELL_DEP_OK)
+      return status;
+    dep_token_list_t tokens;
+    if (scan_tokens(source, offset, r->len, r->kind, &tokens))
+      return SHELL_DEP_ETRUNC;
+    if (tokens.malformed || !tokens.count)
+      return SHELL_DEP_EPARSE;
+    for (uint32_t k = 0; k < tokens.count; k++) {
+      status = dep_loop_assign_word(script, &tokens.tokens[k]);
+      if (status != SHELL_DEP_OK)
+        return status;
+    }
+    cursor =
+        shell_source_skip_inline_continuations(source, end, offset + r->len);
+    if (cursor < end && source[cursor] == ';')
+      ++cursor;
+  }
+  if (cursor == start)
+    return dep_loop_record_plan(script, plan, plan != &local, transfer);
+  return dep_loop_record_reached_segment(script, cursor, end, transfer);
 }
 
 /* Discard already syntax-qualified compound spans in an unreachable list. */
@@ -35429,8 +35631,8 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           status = SHELL_DEP_EPARSE;
           goto fail;
         }
-        status = dep_loop_record_reached_segment(
-            script, top->as.list.cursor, child->start, DEP_LOOP_TRANSFER_NONE);
+        status = dep_loop_record_list(script, top->as.list.cursor, child->start,
+                                      DEP_LOOP_TRANSFER_NONE);
         /* The span collector validated the whole list. Cutting a segment
          * at a nested compound can leave a brace group or subshell open. */
         if (status == SHELL_DEP_EPARSE)
@@ -35448,8 +35650,8 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
         top = child_frame;
       } else {
         top->transfer = top->as.list.tail_transfer;
-        status = dep_loop_record_reached_segment(
-            script, top->as.list.cursor, top->as.list.reached, top->transfer);
+        status = dep_loop_record_list(script, top->as.list.cursor,
+                                      top->as.list.reached, top->transfer);
         if (status != SHELL_DEP_OK)
           goto fail;
         dep_loop_skip_compound_spans(script, top->as.list.end);
@@ -35631,31 +35833,11 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
                 goto fail;
             }
           }
-          if (!dep_loop_scalar_name_allowed(list->name, list->name_length)) {
-            status = SHELL_DEP_EPARSE;
+          status =
+              dep_loop_register_variable(script, list->name, list->name_length,
+                                         &top->as.compound.variable);
+          if (status != SHELL_DEP_OK)
             goto fail;
-          }
-          const dep_loop_variable_t key = {.name = list->name,
-                                           .name_length = list->name_length};
-          uint32_t candidate = script->variable_count + 1, match = 0;
-          script->variable_root = shell_avl_insert(
-              script->variable_links, script->variable_root, candidate,
-              SHELL_MAX_GROUPS, dep_compare_loop_variable_names,
-              script->variables, &key, &match);
-          if (shell_source_work_exhausted()) {
-            status = SHELL_DEP_ETRUNC;
-            goto fail;
-          }
-          if (!match) {
-            status = SHELL_DEP_EUNMODELED;
-            goto fail;
-          }
-          uint32_t variable = match - 1;
-          if (match == candidate) {
-            script->variables[variable] = key;
-            ++script->variable_count;
-          }
-          top->as.compound.variable = variable;
           top->as.compound.count = count;
           top->as.compound.iteration = 0;
           top->as.compound.body_index = script->next_span;
@@ -35771,9 +35953,7 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           break;
         }
         DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
-        if (++script->visits[owner] > DEP_SCRIPT_UNROLL_LIMIT ||
-            script->assignment_count ==
-                SHELL_MAX_GROUPS * DEP_SCRIPT_UNROLL_LIMIT) {
+        if (++script->visits[owner] > DEP_SCRIPT_UNROLL_LIMIT) {
           status = SHELL_DEP_EUNMODELED;
           goto fail;
         }
@@ -35782,31 +35962,10 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           goto fail;
         }
         dep_for_list_t *list = &script->lists[owner];
-        dep_loop_variable_t *binding =
-            &script->variables[top->as.compound.variable];
-        const shell_dep_for_binding_t *value =
-            &list->values[top->as.compound.iteration];
-        if (value->word.first_length > UINT32_MAX) {
-          status = SHELL_DEP_ETRUNC;
-          goto fail;
-        }
-        binding->value = value;
-        binding->kind = SHELL_DEP_SCALAR_EXACT;
-        binding->exclusion = NULL;
-        size_t assignment = script->assignment_count++;
-        script->assignments[assignment] = (shell_dep_scalar_assignment_t){
-            .name = list->name,
-            .name_len = (uint32_t)list->name_length,
-            .value = value->word.first,
-            .value_len = (uint32_t)value->word.first_length,
-            .variable_index = top->as.compound.variable,
-            .before_ordinal = (uint32_t)script->segment_count + 1};
-        script->assignment_values[assignment] = value;
-        status = dep_sair_plan_op(
-            script, SHELL_SAIR_SCALAR_ASSIGNMENT, span->name_start,
-            span->name_end - span->name_start, (uint32_t)assignment, 0,
-            SHELL_SAIR_VALUE_EXACT, value->word.first,
-            value->word.first_length);
+        status =
+            dep_loop_bind(script, top->as.compound.variable,
+                          &list->values[top->as.compound.iteration],
+                          span->name_start, span->name_end - span->name_start);
         if (status != SHELL_DEP_OK)
           goto fail;
         script->next_span = top->as.compound.body_index;
@@ -42894,6 +43053,25 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                     &tokens) ||
         tokens.malformed || !tokens.count)
       return false;
+    size_t equals;
+    if (!guard && dep_loop_assignment(&tokens.tokens[0], &equals)) {
+      if (range->modifiers || range->type == SHELL_TYPE_PIPELINE ||
+          (j + 1 < parsed.count &&
+           parsed.cmds[j + 1].type == SHELL_TYPE_PIPELINE))
+        return false;
+      if (last) {
+        ++r->ordinal;
+        last = NULL;
+      }
+      for (uint32_t t = 0; t < tokens.count; t++) {
+        const dep_token_t *word = &tokens.tokens[t];
+        if (!dep_sair_journal_take(r, SHELL_SAIR_SCALAR_ASSIGNMENT,
+                                   word->start - source,
+                                   word->start - source + word->len, true))
+          return false;
+      }
+      continue;
+    }
     /* Find the next command without consuming its observation prefix yet. */
     uint32_t k = r->cursor;
     while (k < r->graph->sair_operation_count &&
@@ -42937,6 +43115,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     if (!last)
       return false;
   }
+  if (!last)
+    return transfer == DEP_LOOP_TRANSFER_NONE;
   if (r->index->pipe_successor_node[last->index])
     return false;
   ++r->ordinal;
@@ -43597,74 +43777,99 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
             op->before_ordinal == event->before_ordinal &&
             op->value_len == event->value_len && op->value &&
             !memcmp(op->value, event->value, event->value_len);
-      size_t decoded;
-      dep_sair_value_check_t name = {
-          .bytes = event->name, .length = event->name_len, .matches = true};
-      ok &= shell_process_visit_word_value(source, op->source_length,
-                                           dep_sair_validate_byte, &name,
-                                           &decoded) == SHELL_PROCESS_OK &&
-            name.matches && decoded == event->name_len;
-      size_t owner = 0;
-      while (owner < span_count &&
-             (spans[owner].kind != SHELL_LOOP_FOR_LIST ||
-              spans[owner].name_start != op->source_offset ||
-              spans[owner].name_end - spans[owner].name_start !=
-                  op->source_length))
-        ++owner;
-      if (owner == span_count) {
-        ok = false;
-        break;
-      }
-      const shell_loop_span_t *loop = &spans[owner];
-      dep_sair_loop_state_t *state = &loop_state[owner];
-      uint32_t first = dep_sair_command_prefix(graph, i);
-      if (!state->active) {
-        state->active = true;
-        state->word_cursor = loop->words_start;
-        state->snapshot_next = first;
-        state->snapshot_end = i;
-        ok &= loop->literal ? first == i : first != i;
-        size_t word_cursor = loop->words_start;
-        for (uint32_t cursor = first; ok && cursor < i; ++cursor) {
-          uint32_t read_start = cursor;
-          while (cursor < i &&
-                 graph->sair_operations[cursor].kind == SHELL_SAIR_SCALAR_READ)
-            ++cursor;
-          if (cursor == i) {
-            ok = false;
-            break;
-          }
-          const shell_sair_operation_t *value = &graph->sair_operations[cursor];
-          size_t start, end;
-          uint32_t actual_first;
-          ok =
-              value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
-              value->value_kind == SHELL_SAIR_VALUE_EXACT &&
-              value->before_ordinal == op->before_ordinal &&
-              dep_sair_validate_word_reads(graph, cursor, &actual_first) &&
-              actual_first == read_start &&
-              shell_tokenizer_for_list_word(graph->sair_source, loop->words_end,
-                                            word_cursor, &start, &end) &&
-              start != end && value->source_offset == start &&
-              value->source_length == end - start;
-          if (ok)
-            word_cursor = end;
-        }
-        if (ok && !loop->literal) {
-          size_t start, end;
-          ok =
-              shell_tokenizer_for_list_word(graph->sair_source, loop->words_end,
-                                            word_cursor, &start, &end) &&
-              start == end;
-        }
-        if (ok)
-          ok = dep_sair_claim_observations(claimed, first, i);
+      dep_token_t word = {source, op->source_length};
+      size_t eq;
+      if (dep_loop_assignment(&word, &eq)) {
+        ok &= eq == event->name_len && !memcmp(source, event->name, eq) &&
+              dep_loop_scalar_name_allowed(source, eq);
+        uint32_t first = dep_sair_command_prefix(graph, i);
+        if (eq + 1 == word.len) {
+          ok &= first == i && !event->value_len;
+        } else if (first < i) {
+          const shell_sair_operation_t *rhs = &graph->sair_operations[i - 1];
+          uint32_t reads;
+          ok &= rhs->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+                rhs->value_kind == SHELL_SAIR_VALUE_EXACT &&
+                rhs->source_offset == op->source_offset + eq + 1 &&
+                rhs->source_length == word.len - eq - 1 &&
+                rhs->value_len == event->value_len &&
+                !memcmp(rhs->value, event->value, event->value_len) &&
+                dep_sair_validate_word_reads(graph, i - 1, &reads) &&
+                reads == first &&
+                dep_sair_claim_observations(claimed, first, i);
+        } else
+          ok = false;
       } else {
-        ok &= first == i;
-      }
-      if (!ok || !dep_sair_loop_assignment(graph, loop, state, event)) {
-        ok = false;
-        break;
+        size_t decoded;
+        dep_sair_value_check_t name = {
+            .bytes = event->name, .length = event->name_len, .matches = true};
+        ok &= shell_process_visit_word_value(source, op->source_length,
+                                             dep_sair_validate_byte, &name,
+                                             &decoded) == SHELL_PROCESS_OK &&
+              name.matches && decoded == event->name_len;
+        size_t owner = 0;
+        while (owner < span_count &&
+               (spans[owner].kind != SHELL_LOOP_FOR_LIST ||
+                spans[owner].name_start != op->source_offset ||
+                spans[owner].name_end - spans[owner].name_start !=
+                    op->source_length))
+          ++owner;
+        if (owner == span_count) {
+          ok = false;
+          break;
+        }
+        const shell_loop_span_t *loop = &spans[owner];
+        dep_sair_loop_state_t *state = &loop_state[owner];
+        uint32_t first = dep_sair_command_prefix(graph, i);
+        if (!state->active) {
+          state->active = true;
+          state->word_cursor = loop->words_start;
+          state->snapshot_next = first;
+          state->snapshot_end = i;
+          ok &= loop->literal ? first == i : first != i;
+          size_t word_cursor = loop->words_start;
+          for (uint32_t cursor = first; ok && cursor < i; ++cursor) {
+            uint32_t read_start = cursor;
+            while (cursor < i && graph->sair_operations[cursor].kind ==
+                                     SHELL_SAIR_SCALAR_READ)
+              ++cursor;
+            if (cursor == i) {
+              ok = false;
+              break;
+            }
+            const shell_sair_operation_t *value =
+                &graph->sair_operations[cursor];
+            size_t start, end;
+            uint32_t actual_first;
+            ok = value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+                 value->value_kind == SHELL_SAIR_VALUE_EXACT &&
+                 value->before_ordinal == op->before_ordinal &&
+                 dep_sair_validate_word_reads(graph, cursor, &actual_first) &&
+                 actual_first == read_start &&
+                 shell_tokenizer_for_list_word(graph->sair_source,
+                                               loop->words_end, word_cursor,
+                                               &start, &end) &&
+                 start != end && value->source_offset == start &&
+                 value->source_length == end - start;
+            if (ok)
+              word_cursor = end;
+          }
+          if (ok && !loop->literal) {
+            size_t start, end;
+            ok = shell_tokenizer_for_list_word(graph->sair_source,
+                                               loop->words_end, word_cursor,
+                                               &start, &end) &&
+                 start == end;
+          }
+          if (ok)
+            ok = dep_sair_claim_observations(claimed, first, i);
+        } else {
+          ok &= first == i;
+        }
+        if (!ok || !dep_sair_loop_assignment(graph, loop, state, event)) {
+          ok = false;
+          break;
+        }
       }
       uint32_t variable = event->variable_index;
       dep_sair_invalidate_proofs(value_cache, variable);
