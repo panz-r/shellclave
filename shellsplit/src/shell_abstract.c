@@ -2870,7 +2870,7 @@ shell_process_status_t shell_build_anomaly_netseqs_from_ir(
 static SHELL_NONNULL(1, 6) shell_process_status_t build_loop_anomaly_sequences(
     const char *source, size_t length, const shell_process_limits_t *limits,
     shell_netstring_buffer_t *command, shell_netstring_buffer_t *type,
-    size_t *subcommand_count, bool entry_mode,
+    size_t *subcommand_count, bool entry_mode, size_t opening,
     const shell_dep_entry_scalar_t *entry, size_t entry_count) {
   shell_dep_limits_t graph_limits = SHELL_DEP_LIMITS_DEFAULT;
   size_t graph_size, source_size;
@@ -2898,9 +2898,8 @@ static SHELL_NONNULL(1, 6) shell_process_status_t build_loop_anomaly_sequences(
                 ? shell_dep_graph_parse_entry_ir(source, length, NULL,
                                                  &graph_limits, entry,
                                                  entry_count, &graph, &ir)
-                : shell_dep_graph_parse_with_fast_resolver(
-                      source, length, NULL, &graph_limits, NULL, &graph, NULL,
-                      NULL, &ir);
+                : shell_dep_graph_parse_loop_ir(source, length, opening,
+                                                &graph_limits, &graph, &ir);
     bool retry = error == SHELL_DEP_EWORKSPACE && attempt < 4 &&
                  source_size <= (SIZE_MAX - graph_size) / 2 &&
                  !shell_source_allocation_failed() &&
@@ -2954,14 +2953,16 @@ static SHELL_NONNULL(1, 6) shell_process_status_t build_anomaly_sequences(
    * The dependency graph intentionally coalesces byte and grammar errors. */
   shell_source_status_t bytes =
       shell_source_bytes_status(command_line, command_length);
+  size_t opening = command_length;
+  if (bytes == SHELL_SOURCE_COMPLETE && !entry_mode)
+    opening = shell_analysis_loop_start(command_line, command_length);
   if (bytes != SHELL_SOURCE_COMPLETE) {
     status = bytes == SHELL_SOURCE_TRUNCATED ? SHELL_PROCESS_EOUTPUT_LIMIT
                                              : SHELL_PROCESS_EINPUT;
-  } else if (entry_mode || shell_analysis_loop_start(
-                               command_line, command_length) < command_length) {
-    status = build_loop_anomaly_sequences(command_line, command_length, limits,
-                                          command, type, subcommand_count,
-                                          entry_mode, entry, entry_count);
+  } else if (entry_mode || opening < command_length) {
+    status = build_loop_anomaly_sequences(
+        command_line, command_length, limits, command, type, subcommand_count,
+        entry_mode, opening, entry, entry_count);
   } else {
     shell_anomaly_stages_t stages = {0};
     status = shell_anomaly_stages_parse(command_line, command_length, limits,
