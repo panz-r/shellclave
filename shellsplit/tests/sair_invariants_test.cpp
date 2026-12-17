@@ -876,6 +876,13 @@ bool entry_extensions(arena &workspace) {
       {"ab",
        R"(until test -z "$x"; do for x in ""; do :; done; continue; done)",
        {{"test", "-z", "ab"}, {":"}, {"continue"}, {"test", "-z", ""}}},
+      {"ab",
+       R"(while test -n "$x"; do for x in "${x#?}"; do :; done; done)",
+       {{"test", "-n", "ab"},
+        {":"},
+        {"test", "-n", "b"},
+        {":"},
+        {"test", "-n", ""}}},
       {"e", "for x in; do echo never; done", {}}};
   for (const auto &loop : loops) {
     const shell_dep_entry_scalar_t x = {
@@ -974,6 +981,14 @@ bool entry_extensions(arena &workspace) {
                 0, limits, SHELL_DEP_EUNMODELED, SHELL_DEP_ENTRY_NONE))
     return false;
   sequences failed;
+  const shell_dep_entry_scalar_t x = {"x", "ab", 1, 2, SHELL_DEP_SCALAR_EXACT,
+                                      0,   {}};
+  static const char assignment[] = R"(while test -n "$x"; do x="${x#?}"; done)";
+  if (shell_build_anomaly_netseqs_with_entry_scalars(
+          assignment, sizeof(assignment) - 1, nullptr, &x, 1, &failed.raw,
+          &failed.typed, &failed.count) != SHELL_PROCESS_EUNMODELED ||
+      !failed.empty())
+    return fail("assignment word in while body", assignment);
   static const char invalid[] = "echo \0";
   if (shell_build_anomaly_netseqs_with_entry_scalars(
           invalid, sizeof(invalid) - 1, nullptr, facts, 4, &failed.raw,
