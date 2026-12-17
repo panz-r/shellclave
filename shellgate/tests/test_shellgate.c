@@ -6315,6 +6315,14 @@ TEST(literal_for_anomaly) {
   ASSERT(sg_anomaly_model_unigram_count_view(
              sg_gate_anomaly_type_model_borrowed(gate),
              (sg_anomaly_item_view_t){"4:echo,3:STR,", 13}) == 1);
+  ASSERT_SG_OK(
+      eval_cmd(gate, "for f in a; do time echo \"$f\"; done", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 1 &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_APPLIED);
+  ASSERT_STR(result.subcommands[0].netargv, "4:echo,1:a,");
+  ASSERT(sg_anomaly_model_unigram_count_view(
+             sg_gate_anomaly_type_model_borrowed(gate),
+             (sg_anomaly_item_view_t){"4:echo,3:STR,", 13}) == 2);
   sg_gate_free(gate);
 }
 
