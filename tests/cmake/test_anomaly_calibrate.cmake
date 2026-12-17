@@ -24,6 +24,7 @@ file(WRITE "${long_corpus}" "${base_corpus}"
   "[[ \"$count\" -gt 0 ]]; printf x\n"
   "printf '%s' ${long_argument}; printf '%s' tail\n"
   "${nested_corpus}\n"
+  "for f in a b; do echo \"$f\"; done\n"
   "for f in; do echo never; done\n"
   "while read line; do :; done\n"
   "while true; do :; done\n")
@@ -37,22 +38,22 @@ execute_process(
 if(NOT result EQUAL 0)
   message(FATAL_ERROR "anomaly_calibrate failed (${result}): ${error}")
 endif()
-if(NOT error MATCHES "Loaded 5 normal commands")
+if(NOT error MATCHES "Loaded 6 normal commands")
   message(FATAL_ERROR "anomaly_calibrate did not evaluate the corpus: ${error}")
 endif()
 if(NOT error MATCHES "Skipped 3 unsupported corpus records")
   message(FATAL_ERROR "anomaly_calibrate did not report rejected source: ${error}")
 endif()
-if(NOT error MATCHES "Generated 5 synthetic anomalies")
+if(NOT error MATCHES "Generated 6 synthetic anomalies")
   message(FATAL_ERROR "anomaly_calibrate did not generate synthetic anomalies: ${error}")
 endif()
-if(NOT error MATCHES "swap=2 insert=2 substitute=1 shuffle=0; seed=17")
+if(NOT error MATCHES "swap=2 insert=3 substitute=1 shuffle=0; seed=17")
   message(FATAL_ERROR "anomaly_calibrate did not use only applicable, changing perturbations: ${error}")
 endif()
 if(NOT output MATCHES "Threshold calibration results")
   message(FATAL_ERROR "anomaly_calibrate produced no calibration output: ${output}")
 endif()
-if(NOT output MATCHES "Normal: 5  Anomalies: 5")
+if(NOT output MATCHES "Normal: 6  Anomalies: 6")
   message(FATAL_ERROR "anomaly_calibrate reported an incomplete calibration: ${output}")
 endif()
 
