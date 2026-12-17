@@ -417,6 +417,19 @@ bool next_boundaries(arena &workspace) {
       return false;
   }
 
+  for (const std::string op : {">", ">>", "<"})
+    for (bool dynamic : {false, true}) {
+      example redirect;
+      redirect.source = "for f in a b; do echo hi " + op +
+                        (dynamic ? " \"$f\"" : " out") + "; done";
+      for (const char *v : {"a", "b"}) {
+        redirect.assign("f", v);
+        redirect.command({"echo", "hi"});
+        redirect.literal += " " + op + " " + (dynamic ? v : "out");
+      }
+      if (!generated(redirect, workspace, true))
+        return false;
+    }
   example chain;
   chain.source =
       R"(for x in a b; do if test "$x" = a && true || false; then echo one; fi; done)";

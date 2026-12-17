@@ -21121,7 +21121,9 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
                                       void *context) {
   const shell_dep_for_arguments_t *arguments = context;
   static const shell_dep_word_value_t absent = {0};
-  if (!request->eligible || request->purpose != SHELL_EXPAND_WORD_ARGUMENT)
+  if (!request->eligible ||
+      (request->purpose != SHELL_EXPAND_WORD_ARGUMENT &&
+       request->purpose != SHELL_EXPAND_WORD_REDIRECT_PATH))
     return &absent;
   const shell_dep_word_value_t *value =
       shell_analysis_argument_lookup(&arguments->view, request->word);
@@ -28505,12 +28507,20 @@ typedef enum {
   DEP_LOOP_TRANSFER_CONTINUE,
 } dep_loop_transfer_t;
 
-static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
+/* A single trailing file redirect cannot change any pipeline connection.
+ * Explicit descriptors, duplication and compound redirects stay outside
+ * this subset. The target follows the same one-field proof as argv. */
+static SHELL_NONNULL(1) bool dep_loop_redirect(const dep_token_t *op) {
+  return (op->len == 1 && (*op->start == '<' || *op->start == '>')) ||
+         (op->len == 2 && !memcmp(op->start, ">>", 2));
+}
+
+static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
     dep_loop_resolve_segment_arguments(
         const char *source, const shell_dep_for_plan_t *plan,
         const dep_loop_variable_view_t *variables, bool default_ifs,
-        dep_loop_transfer_t transfer, dep_loop_word_cache_t *cache,
-        const dep_partial_test_t *partial,
+        bool redirects, dep_loop_transfer_t transfer,
+        dep_loop_word_cache_t *cache, const dep_partial_test_t *partial,
         shell_dep_for_arguments_t *arguments) {
   *arguments = (shell_dep_for_arguments_t){0};
   if (plan->body.group_count)
@@ -28580,8 +28590,15 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
     }
     for (uint32_t word = 1; word < tokens.count; ++word) {
       const dep_token_t *arg = &tokens.tokens[word];
-      if (classify_redirect(arg) != DEP_REDIRECT_NONE)
-        goto failed;
+      if (classify_redirect(arg) != DEP_REDIRECT_NONE) {
+        if (!redirects || word < 2 || word + 2 != tokens.count ||
+            !dep_loop_redirect(arg) || range->type == SHELL_TYPE_PIPELINE ||
+            (i + 1 < plan->body.count &&
+             plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE) ||
+            dep_loop_is_test_command(&tokens.tokens[0]))
+          goto failed;
+        continue;
+      }
       if (shell_source_argument_has_dynamic_syntax(arg->start, arg->len)) {
         data_only[count] = require_data;
         uint64_t bit = UINT64_C(1) << word;
@@ -28659,9 +28676,9 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
   const shell_avl_node_t link = {.height = 1};
   const dep_loop_variable_view_t variables = {&variable, &link, 1,
                                               NULL,      0,     NULL};
-  return dep_loop_resolve_segment_arguments(source, plan, &variables,
-                                            default_ifs, DEP_LOOP_TRANSFER_NONE,
-                                            NULL, NULL, arguments);
+  return dep_loop_resolve_segment_arguments(
+      source, plan, &variables, default_ifs, false, DEP_LOOP_TRANSFER_NONE,
+      NULL, NULL, arguments);
 }
 
 typedef struct {
@@ -32410,6 +32427,7 @@ typedef struct {
   const shell_dep_for_plan_t *plan;
   dep_loop_transfer_t transfer;
   dep_partial_test_t partial;
+  bool guard;
 } dep_loop_segment_span_t;
 
 /* Optional, private observation of an unresolved reached guard or case arm.
@@ -33637,6 +33655,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       script, guard, span->guard_end - guard, &local, &plan);
   if (status != SHELL_DEP_OK)
     return status;
+  size_t first_segment = script->segment_count;
   if (dep_guard_chain(&plan->body)) {
     status = dep_loop_guard_chain(script, span, plan, success);
     if (status != SHELL_DEP_OK)
@@ -33679,6 +33698,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       return status;
     script->segments[script->segment_count - 1].partial = partial;
   }
+  for (size_t j = first_segment; j < script->segment_count; j++)
+    script->segments[j].guard = true;
   /* dep_loop_guard_chain visits the first command of a chain body and each
    * visited command assigns *success before its status is checked. The
    * analyzer loses that relation across dep_guard_chain. */
@@ -36146,9 +36167,10 @@ typedef struct {
  * predicate proof. Such a segment cannot be published as a lowering. */
 static SHELL_NONNULL(1) bool dep_lowered_edge_allowed(
     const shell_dep_edge_t *e) {
-  return e->type == SHELL_EDGE_TIME || e->type == SHELL_EDGE_SEQ ||
-         e->type == SHELL_EDGE_PIPE || e->type == SHELL_EDGE_ARG ||
-         e->type == SHELL_EDGE_READ || e->type == SHELL_EDGE_WRITE ||
+  return e->type == SHELL_EDGE_APPEND || e->type == SHELL_EDGE_TIME ||
+         e->type == SHELL_EDGE_SEQ || e->type == SHELL_EDGE_PIPE ||
+         e->type == SHELL_EDGE_ARG || e->type == SHELL_EDGE_READ ||
+         e->type == SHELL_EDGE_WRITE ||
          (e->type == SHELL_EDGE_ENV &&
           e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
 }
@@ -36172,7 +36194,8 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   shell_dep_for_arguments_t arguments;
   const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
   shell_dep_error_t status = dep_loop_resolve_segment_arguments(
-      source, plan, &variables, true, span->transfer, &workspace->loop_words,
+      source, plan, &variables, true, !span->guard, span->transfer,
+      &workspace->loop_words,
       span->partial.truth != SHELL_CONDITIONAL_UNKNOWN ? &span->partial : NULL,
       &arguments);
   if (status != SHELL_DEP_OK)
@@ -36202,6 +36225,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
    * edges. Prepending in reverse edge order preserves the original read
    * order without rescanning the entire graph for each predicate. Links
    * are one-based edge indices; zero denotes an empty list. */
+  const shell_dep_doc_t *targets[SHELL_DEP_MAX_NODES] = {0};
   uint32_t read_head[SHELL_DEP_MAX_NODES] = {0};
   uint32_t read_next[SHELL_DEP_MAX_EDGES];
   for (uint32_t e = segment_result->graph.edge_count; e > 0; --e) {
@@ -36209,6 +36233,12 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     const shell_dep_edge_t *edge = &segment_result->graph.edges[e - 1];
     if (!dep_lowered_edge_allowed(edge))
       return SHELL_DEP_EUNMODELED;
+    if (edge->type == SHELL_EDGE_READ &&
+        segment_result->graph.nodes[edge->from].type == SHELL_NODE_DOC)
+      targets[edge->to] = &segment_result->graph.nodes[edge->from].doc;
+    if ((edge->type == SHELL_EDGE_WRITE || edge->type == SHELL_EDGE_APPEND) &&
+        segment_result->graph.nodes[edge->to].type == SHELL_NODE_DOC)
+      targets[edge->from] = &segment_result->graph.nodes[edge->to].doc;
     if (edge->type == SHELL_EDGE_ENV) {
       read_next[e - 1] = read_head[edge->to];
       read_head[edge->to] = e;
@@ -36293,8 +36323,11 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
                                  cmd->token_lens[last_token] - begin);
     dep_token_t name = {begin, cmd->token_lens[0]};
     bool predicate = dep_loop_is_test_command(&name);
-    for (uint32_t t = 1; t < cmd->token_count; ++t) {
-      dep_token_t word = {cmd->tokens[t], cmd->token_lens[t]};
+    for (uint32_t t = 1; t < cmd->token_count + !!targets[n]; ++t) {
+      dep_token_t word =
+          t == cmd->token_count
+              ? (dep_token_t){targets[n]->path, targets[n]->path_len}
+              : (dep_token_t){cmd->tokens[t], cmd->token_lens[t]};
       const shell_dep_word_value_t *value =
           shell_analysis_argument_lookup(&arguments.view, word.start);
       if (!value)
@@ -42945,7 +42978,8 @@ static uint32_t dep_sair_command_prefix(const shell_dep_graph_t *g,
 static bool dep_sair_validate_command_ops(const shell_dep_graph_t *g,
                                           uint32_t i, uint32_t node,
                                           const uint16_t *read_head,
-                                          const uint16_t *read_next) {
+                                          const uint16_t *read_next,
+                                          const shell_dep_doc_t *target) {
   const shell_sair_operation_t *command = &g->sair_operations[i];
   const shell_dep_cmd_t *cmd = &g->nodes[node].cmd;
   dep_token_t name = {cmd->tokens[0], cmd->token_lens[0]};
@@ -42978,6 +43012,28 @@ static bool dep_sair_validate_command_ops(const shell_dep_graph_t *g,
         (!dep_sair_validate_word_reads(g, cursor, &first) || first != start))
       return false;
     ++cursor;
+  }
+  if (cmd->has_redirections != (target != NULL))
+    return false;
+  if (target && shell_source_argument_has_dynamic_syntax(target->path,
+                                                         target->path_len)) {
+    uint32_t first, begin = cursor;
+    while (cursor < i &&
+           g->sair_operations[cursor].kind == SHELL_SAIR_SCALAR_READ)
+      ++cursor;
+    if (cursor == i || !dep_sair_validate_word_reads(g, cursor, &first) ||
+        first != begin)
+      return false;
+    const shell_sair_operation_t *value = &g->sair_operations[cursor++];
+    if (value->kind != SHELL_SAIR_VALUE_COMPOSITION ||
+        value->value_kind != SHELL_SAIR_VALUE_EXACT ||
+        value->before_ordinal != command->before_ordinal ||
+        g->sair_source + value->source_offset != target->path ||
+        value->source_length != target->path_len ||
+        !(target->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) ||
+        value->value_len != target->value_len || !target->value ||
+        memcmp(value->value, target->value, target->value_len))
+      return false;
   }
   if (predicate)
     for (uint16_t link = read_head[node]; link; link = read_next[link - 1]) {
@@ -43087,6 +43143,7 @@ typedef struct {
   const shell_loop_span_t *spans;
   size_t span_count, next_span;
   uint32_t cursor, ordinal, transfer_target;
+  const shell_dep_edge_t *const *redirects;
   const shell_conditional_truth_t *truth;
   uint32_t guard_visits[SHELL_MAX_GROUPS];
   const dep_sair_case_path_t
@@ -43219,6 +43276,24 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     if (guard && !chain && j && j + 1 == parsed.count &&
         cmd->abstract_predicate_truth != SHELL_CONDITIONAL_UNKNOWN)
       ++r->ordinal;
+    if (cmd->has_redirections) {
+      if (guard || tokens.count < 4 ||
+          !dep_loop_redirect(&tokens.tokens[tokens.count - 2]))
+        return false;
+      const shell_dep_edge_t *edge = r->redirects[candidate->index];
+      const dep_token_t *op = &tokens.tokens[tokens.count - 2],
+                        *target = &tokens.tokens[tokens.count - 1];
+      bool input = op->start[0] == '<';
+      if (!edge || edge->type != (input          ? SHELL_EDGE_READ
+                                  : op->len == 2 ? SHELL_EDGE_APPEND
+                                                 : SHELL_EDGE_WRITE))
+        return false;
+      const shell_dep_doc_t *doc =
+          &r->graph->nodes[input ? edge->from : edge->to].doc;
+      if (target->start != doc->path || target->len != doc->path_len)
+        return false;
+      tokens.count -= 2;
+    }
     if (cmd->token_count != tokens.count ||
         cmd->pipeline_time_mode != range->pipeline_time_mode ||
         cmd->pipeline_negation_count != range->pipeline_negation_count)
@@ -43732,9 +43807,21 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
     dep_validation_error(result, "invalid SAIR source spans");
     goto finish;
   }
+  const shell_dep_edge_t *redirects[SHELL_DEP_MAX_NODES] = {0};
   uint16_t read_head[SHELL_DEP_MAX_NODES] = {0}, read_next[SHELL_DEP_MAX_EDGES];
   for (uint32_t e = graph->edge_count; e > 0; --e) {
     const shell_dep_edge_t *edge = &graph->edges[e - 1];
+    bool input = edge->type == SHELL_EDGE_READ;
+    if ((input || edge->type == SHELL_EDGE_WRITE ||
+         edge->type == SHELL_EDGE_APPEND) &&
+        graph->nodes[input ? edge->from : edge->to].type == SHELL_NODE_DOC) {
+      uint32_t owner = input ? edge->to : edge->from;
+      if (redirects[owner]) {
+        dep_validation_error(result, "multiple redirects on lowered command");
+        goto finish;
+      }
+      redirects[owner] = edge;
+    }
     if (edge->type == SHELL_EDGE_ENV &&
         edge->flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
       read_next[e - 1] = read_head[edge->to];
@@ -44035,10 +44122,17 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
       ok &= source == command->tokens[0] &&
             source + op->source_length ==
                 command->tokens[last_token] + command->token_lens[last_token];
-      ok &=
-          dep_sair_validate_command_ops(graph, i, node, read_head, read_next) &&
-          dep_sair_claim_observations(claimed,
-                                      dep_sair_command_prefix(graph, i), i);
+      ok &= dep_sair_validate_command_ops(
+                graph, i, node, read_head, read_next,
+                redirects[node]
+                    ? &graph
+                           ->nodes[redirects[node]->type == SHELL_EDGE_READ
+                                       ? redirects[node]->from
+                                       : redirects[node]->to]
+                           .doc
+                    : NULL) &&
+            dep_sair_claim_observations(claimed,
+                                        dep_sair_command_prefix(graph, i), i);
       dep_token_t name = {command->tokens[0], command->token_lens[0]};
       if (dep_token_static_equals(&name, "break") ||
           dep_token_static_equals(&name, "continue"))
@@ -44278,6 +44372,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
   }
   if (result->valid) {
     dep_sair_journal_t journal = {.graph = graph,
+                                  .redirects = redirects,
                                   .truth = guard_truth,
                                   .index = index,
                                   .spans = spans,
@@ -44712,7 +44807,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         n->type != SHELL_NODE_TIME &&
         !(n->type == SHELL_NODE_DOC &&
           ((n->doc.kind == SHELL_DOC_FILE &&
-            index.argument_owner_count[i] == 1) ||
+            (index.argument_owner_count[i] == 1 || index.doc_opened[i])) ||
            (dep_doc_env_read_valid(&n->doc) && index.env_read_count[i] == 1))))
       dep_validation_error(
           &r, "node %u: ordinal on resource outside a lowered segment", i);
@@ -44728,10 +44823,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           (g->status & (SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_ERROR)))
         dep_validation_error(
             &r, "CMD node %u: lowering requires a complete graph", i);
-      if (ordinal &&
-          (n->cmd.backgrounded || n->cmd.has_redirections ||
-           n->cmd.group_depth || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
-           !dep_validate_lowered_command_target(&n->cmd)))
+      if (ordinal && (n->cmd.backgrounded || n->cmd.group_depth ||
+                      n->cmd.kind != SHELL_COMMAND_SIMPLE ||
+                      !dep_validate_lowered_command_target(&n->cmd)))
         dep_validation_error(
             &r, "CMD node %u: inadmissible lowered command metadata", i);
       if (ordinal && ++lowered_command_count > DEP_SCRIPT_UNROLL_LIMIT)
@@ -46248,13 +46342,22 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     if (lowered_command_count) {
       bool route_ok = true;
       if (e->type == SHELL_EDGE_READ) {
-        route_ok = ft == SHELL_NODE_FD && tt == SHELL_NODE_CMD &&
-                   g->nodes[e->from].fd.number == 0 && e->target_fd == 0;
+        route_ok =
+            tt == SHELL_NODE_CMD && e->target_fd == 0 &&
+            ((ft == SHELL_NODE_FD && g->nodes[e->from].fd.number == 0) ||
+             (ft == SHELL_NODE_DOC && g->nodes[e->to].cmd.has_redirections));
         if (route_ok)
           lowered_routes[e->to] |= LOWERED_STDIN;
       } else if (e->type == SHELL_EDGE_WRITE && ft == SHELL_NODE_TIME) {
         route_ok = tt == SHELL_NODE_FD && g->nodes[e->to].fd.number == 2 &&
                    e->source_fd == 2;
+      } else if ((e->type == SHELL_EDGE_WRITE ||
+                  e->type == SHELL_EDGE_APPEND) &&
+                 tt == SHELL_NODE_DOC) {
+        route_ok = ft == SHELL_NODE_CMD &&
+                   g->nodes[e->from].cmd.has_redirections && e->source_fd == 1;
+        if (route_ok)
+          lowered_routes[e->from] |= LOWERED_STDOUT;
       } else if (e->type == SHELL_EDGE_WRITE) {
         route_ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_FD &&
                    (e->source_fd == 1 || e->source_fd == 2) &&

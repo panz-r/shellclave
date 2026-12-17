@@ -6213,6 +6213,16 @@ TEST(literal_for_policy) {
          SG_ERR_UNMODELED);
   ASSERT(result.verdict == SG_VERDICT_REJECT);
 
+  ASSERT_SG_OK(eval_cmd(gate,
+                        "for f in a; do echo hi > \"$f\"; echo hi >> \"$f\"; "
+                        "echo hi < \"$f\"; done",
+                        &result));
+  ASSERT(result.subcommand_count == 3);
+  for (size_t j = 0; j < 3; j++) {
+    ASSERT_STR(result.subcommands[j].netargv, "4:echo,2:hi,");
+    ASSERT(result.subcommands[j].read_count == (j == 2));
+    ASSERT(result.subcommands[j].write_count == (j != 2));
+  }
   static const char sixteen[] =
       "for f in a b c d e f g h i j k l m n o p; do echo \"$f\"; done";
   static const char seventeen[] =

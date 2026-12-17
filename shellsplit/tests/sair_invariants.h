@@ -641,17 +641,19 @@ inline bool inspect_ir(const char *source, size_t length,
         return false;
     }
   }
-  for (size_t s = 0; s < ir.count; ++s)
-    if (!seen[s] || entries[s] != ir.segments[s].arguments.count)
-      return false;
   for (uint32_t e = 0; e < graph.edge_count; ++e) {
     const auto &edge = graph.edges[e];
-    const auto &from = graph.nodes[edge.from];
-    const auto &to = graph.nodes[edge.to];
-    if (edge.type != SHELL_EDGE_ARG || from.type != SHELL_NODE_CMD ||
-        to.type != SHELL_NODE_DOC || to.doc.kind != SHELL_DOC_FILE ||
+    bool read = edge.type == SHELL_EDGE_READ;
+    const auto &from = graph.nodes[read ? edge.to : edge.from];
+    const auto &to = graph.nodes[read ? edge.from : edge.to];
+    if ((edge.type != SHELL_EDGE_ARG && !read &&
+         edge.type != SHELL_EDGE_WRITE && edge.type != SHELL_EDGE_APPEND) ||
+        from.type != SHELL_NODE_CMD || to.type != SHELL_NODE_DOC ||
+        to.doc.kind != SHELL_DOC_FILE ||
         !(to.doc.flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH))
       continue;
+    if (edge.type != SHELL_EDGE_ARG)
+      ++entries[from.execution_ordinal - 1];
     const auto &view = ir.segments[from.execution_ordinal - 1].arguments;
     const auto *value = shell_analysis_argument_lookup(&view, to.doc.path);
     if (to.execution_ordinal != from.execution_ordinal || !value ||
@@ -659,6 +661,9 @@ inline bool inspect_ir(const char *source, size_t length,
         memcmp(value->first, to.doc.value, value->first_length))
       return false;
   }
+  for (size_t s = 0; s < ir.count; ++s)
+    if (!seen[s] || entries[s] != ir.segments[s].arguments.count)
+      return false;
   return true;
 }
 
