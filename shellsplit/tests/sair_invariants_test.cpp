@@ -81,6 +81,8 @@ bool boundaries(arena &workspace) {
       !expect_status(small, limits, SHELL_DEP_ETRUNC, 0, true))
     return false;
   if (!expect_status("for f in; do cat never; done", limits, SHELL_DEP_OK, 0) ||
+      !expect_status("echo a; \\\nfor x in a; do echo \"$x\"; done", limits,
+                     SHELL_DEP_OK, 2) ||
       !expect_status("echo start; for f in a; do echo \"$f\"; done", limits,
                      SHELL_DEP_OK, 2) ||
       !expect_status("echo start\n# loop\nuntil true; do :; done", limits,
