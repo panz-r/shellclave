@@ -1830,16 +1830,19 @@ static void check_standalone_for_graph(void) {
   CHECK(graph.node_count == 0 && graph.edge_count == 0);
 
   static const char *const unsupported[] = {
+      "for f in *.txt; do echo \"$f\"; done > out",
       "for f in a; do cd /tmp; done",
       "for f in a; do :; done >output",
-      "false; for f in a; do :; done",
       "for f in a; do read f; done",
   };
   for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); ++i) {
     CHECK(shell_dep_graph_parse(unsupported[i], strlen(unsupported[i]), "/tmp",
-                                NULL, &graph) == SHELL_DEP_EPARSE);
+                                NULL, &graph) == SHELL_DEP_EUNMODELED);
     CHECK(graph.node_count == 0 && graph.edge_count == 0);
   }
+  static const char later[] = "false; for f in a; do :; done";
+  CHECK(shell_dep_graph_parse(later, sizeof(later) - 1, "/tmp", NULL, &graph) ==
+        SHELL_DEP_EPARSE);
 
   static const char empty_list[] = "for f in; do :; done";
   CHECK(shell_dep_graph_parse(empty_list, sizeof(empty_list) - 1, "/tmp", NULL,
@@ -2043,9 +2046,9 @@ static void check_nested_for_graph(void) {
       {over_limit, SHELL_DEP_EUNMODELED, 0, 0},
       {graph_source, SHELL_DEP_OK, 4, 2},
       {"for i in a; do for j in x; do echo \"$j\"; done >output; done",
-       SHELL_DEP_EPARSE, 0, 0},
+       SHELL_DEP_EUNMODELED, 0, 0},
       {"for i in a; do for j in x; do echo \"$j\"; done && echo after; done",
-       SHELL_DEP_EPARSE, 0, 0},
+       SHELL_DEP_EUNMODELED, 0, 0},
   };
   shell_dep_graph_t graph;
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
@@ -2226,9 +2229,9 @@ static void check_for_argument_boundaries(void) {
       {"for f in '*'; do echo $f; done", true, SHELL_DEP_EPARSE},
       {"for f in a; do echo \"${f:-other}\"; done", true, SHELL_DEP_OK},
       {"for f in a; do echo \"$f$g\"; done", true, SHELL_DEP_EPARSE},
-      {"for f in a; do f=b; echo \"$f\"; done", true, SHELL_DEP_EPARSE},
-      {"for f in a; do read f; echo \"$f\"; done", true, SHELL_DEP_EPARSE},
-      {"for f in a; do echo \"$f\" >out; done", true, SHELL_DEP_EPARSE},
+      {"for f in a; do f=b; echo \"$f\"; done", true, SHELL_DEP_EUNMODELED},
+      {"for f in a; do read f; echo \"$f\"; done", true, SHELL_DEP_EUNMODELED},
+      {"for f in a; do echo \"$f\" >out; done", true, SHELL_DEP_EUNMODELED},
       {"for _ in a; do echo \"$_\"; done", true, SHELL_DEP_EPARSE},
   };
   unsigned char scratch[8192];
