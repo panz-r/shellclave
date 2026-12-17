@@ -131,6 +131,26 @@ static SHELL_NONNULL(1) line_status_t read_line(char *line, size_t size) {
   return status;
 }
 
+static const char *sequence_error(shell_process_status_t status) {
+  switch (status) {
+  case SHELL_PROCESS_EINPUT:
+    return "Invalid command input";
+  case SHELL_PROCESS_EPARSE:
+    return "Could not parse command sequence";
+  case SHELL_PROCESS_ENOMEM:
+    return "Out of memory building command sequence";
+  case SHELL_PROCESS_EOVERFLOW:
+    return "Command sequence size overflow";
+  case SHELL_PROCESS_EOUTPUT_LIMIT:
+    return "Command sequence exceeds an analysis or output limit";
+  case SHELL_PROCESS_EABSTRACT:
+  case SHELL_PROCESS_EUNMODELED:
+    return "Cannot model command sequence";
+  default:
+    return "Missing command sequence data";
+  }
+}
+
 int main(int argc, char **argv) {
   const char *model_path = NULL;
   const char *save_path = NULL;
@@ -300,10 +320,7 @@ int main(int argc, char **argv) {
       if (sequence_status == SHELL_PROCESS_BLANK)
         continue;
       if (sequence_status != SHELL_PROCESS_OK || !netseq.data) {
-        fputs(sequence_status == SHELL_PROCESS_EUNMODELED
-                  ? "Cannot model command sequence\n"
-                  : "Could not parse command sequence\n",
-              stderr);
+        fprintf(stderr, "%s\n", sequence_error(sequence_status));
         if (learning)
           not_learned++;
         else
