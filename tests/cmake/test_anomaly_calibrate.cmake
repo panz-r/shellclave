@@ -23,6 +23,7 @@ file(WRITE "${long_corpus}" "${base_corpus}"
   "# dataset v2\n"
   "printf '%s' ${long_argument}; printf '%s' tail\n"
   "${nested_corpus}\n"
+  "while read line; do :; done\n"
   "while true; do :; done\n")
 
 execute_process(
@@ -37,7 +38,7 @@ endif()
 if(NOT error MATCHES "Loaded 5 normal commands")
   message(FATAL_ERROR "anomaly_calibrate did not evaluate the corpus: ${error}")
 endif()
-if(NOT error MATCHES "Skipped 1 unsupported corpus records")
+if(NOT error MATCHES "Skipped 2 unsupported corpus records")
   message(FATAL_ERROR "anomaly_calibrate did not report rejected source: ${error}")
 endif()
 if(NOT error MATCHES "Generated 5 synthetic anomalies")

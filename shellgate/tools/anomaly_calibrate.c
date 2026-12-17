@@ -1485,6 +1485,7 @@ int main(int argc, char **argv) {
       continue;
     }
     if (sequence_status == SHELL_PROCESS_EPARSE ||
+        sequence_status == SHELL_PROCESS_EUNMODELED ||
         sequence_status == SHELL_PROCESS_EOUTPUT_LIMIT ||
         (sequence_status == SHELL_PROCESS_OK && stage_count == 0)) {
       shell_netstring_buffer_free(&raw);

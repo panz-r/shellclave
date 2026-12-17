@@ -158,6 +158,15 @@ foreach(rejected IN ITEMS "${overlong_line}" "echo '")
   endif()
 endforeach()
 
+file(WRITE "${long_commands}" "while read line; do :; done\n")
+execute_process(
+  COMMAND "${SHELLCLAVE_ANOMALY_DEMO}"
+  INPUT_FILE "${long_commands}"
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(result EQUAL 0 OR NOT error MATCHES "Cannot model command sequence")
+  message(FATAL_ERROR "anomaly_demo misclassified an unmodeled loop: ${error}")
+endif()
+
 # Scoring-only mode must also report failed input, rather than returning a
 # successful status for a run that did not score every nonblank record.
 foreach(rejected IN ITEMS "${overlong_line}" "echo '")
