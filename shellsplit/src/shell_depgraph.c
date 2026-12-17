@@ -33692,13 +33692,29 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     return SHELL_DEP_EUNMODELED;
   for (uint32_t j = 0; j < plan->body.count; j++) {
     const shell_range_t *range = &plan->body.cmds[j];
-    if (range->kind != SHELL_COMMAND_SIMPLE || range->modifiers ||
-        range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+    if ((range->kind != SHELL_COMMAND_SIMPLE &&
+         range->kind != SHELL_COMMAND_CONDITIONAL) ||
+        range->modifiers || range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
         (j && range->type != SHELL_TYPE_AND && range->type != SHELL_TYPE_OR))
       return SHELL_DEP_EUNMODELED;
     if (j && (range->type == SHELL_TYPE_AND) != *success)
       continue;
     size_t start = plan->body_start + range->start;
+    if (range->kind == SHELL_COMMAND_CONDITIONAL) {
+      const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
+      shell_analysis_argument_view_t operands;
+      shell_dep_error_t status =
+          dep_loop_condition(script->source + start, range->len, &variables,
+                             &operands, success, script->word_cache);
+      if (status != SHELL_DEP_OK)
+        return status;
+      status = dep_loop_record_reached_segment(
+          script, start, start + range->len, DEP_LOOP_TRANSFER_NONE);
+      if (status != SHELL_DEP_OK)
+        return status;
+      script->segments[script->segment_count - 1].operands = operands;
+      continue;
+    }
     dep_token_list_t tokens;
     if (scan_tokens(script->source, start, range->len, range->kind, &tokens))
       return SHELL_DEP_ETRUNC;
@@ -33739,24 +33755,9 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   if (status != SHELL_DEP_OK)
     return status;
   size_t first_segment = script->segment_count;
-  if (plan->body.count == 1 &&
-      plan->body.cmds[0].kind == SHELL_COMMAND_CONDITIONAL) {
-    const shell_range_t *range = &plan->body.cmds[0];
-    if (range->modifiers || plan->body.group_count || plan->event_count != 1)
-      return SHELL_DEP_EUNMODELED;
-    const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
-    shell_analysis_argument_view_t operands;
-    status =
-        dep_loop_condition(source + guard + range->start, range->len,
-                           &variables, &operands, success, script->word_cache);
-    if (status != SHELL_DEP_OK)
-      return status;
-    status = dep_loop_record_plan(script, plan, plan != &local,
-                                  DEP_LOOP_TRANSFER_NONE);
-    if (status != SHELL_DEP_OK)
-      return status;
-    script->segments[first_segment].operands = operands;
-  } else if (dep_guard_chain(&plan->body)) {
+  if (dep_guard_chain(&plan->body) ||
+      (plan->body.count == 1 &&
+       plan->body.cmds[0].kind == SHELL_COMMAND_CONDITIONAL)) {
     status = dep_loop_guard_chain(script, span, plan, success);
     if (status != SHELL_DEP_OK)
       return status;
@@ -43352,13 +43353,14 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         continue;
       ++r->ordinal;
     }
-    if (guard && parsed.count == 1 &&
+    if (guard && (chain || parsed.count == 1) &&
         range->kind == SHELL_COMMAND_CONDITIONAL && !range->modifiers) {
       last = dep_sair_journal_take(r, SHELL_SAIR_COMMAND_OCCURRENCE,
                                    start + range->start,
                                    start + range->start + range->len, true);
       if (!last ||
-          r->graph->nodes[last->index].cmd.kind != SHELL_COMMAND_CONDITIONAL)
+          r->graph->nodes[last->index].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
+          r->truth[last->index] == SHELL_CONDITIONAL_UNKNOWN)
         return false;
       continue;
     }
@@ -44288,10 +44290,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
                 (success ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE) &&
             dep_validation_span_contains(
                 source, op->source_length, command->conditional_expression,
-                command->conditional_expression_length) &&
-            i + 1 < graph->sair_operation_count &&
-            graph->sair_operations[i + 1].kind ==
-                SHELL_SAIR_PREDICATE_EVALUATION;
+                command->conditional_expression_length);
       } else {
         uint32_t last_token = command->token_count - 1;
         ok &= source == command->tokens[0] &&
@@ -44342,17 +44341,17 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
           const shell_sair_operation_t *stage =
               &graph->sair_operations[cursor_op];
           const shell_dep_cmd_t *command = &graph->nodes[stage->index].cmd;
-          if (command->kind == SHELL_COMMAND_CONDITIONAL) {
-            ok &= cursor_op == last_command_op &&
-                  op->detail == command->conditional_truth;
-            break;
-          }
-          shell_conditional_truth_t truth = command->abstract_predicate_truth;
+          shell_conditional_truth_t truth =
+              command->kind == SHELL_COMMAND_CONDITIONAL
+                  ? command->conditional_truth
+                  : command->abstract_predicate_truth;
           dep_token_t name = {command->tokens[0], command->token_lens[0]};
-          if (dep_token_static_equals(&name, "true") ||
-              dep_token_static_equals(&name, ":"))
+          if (command->kind == SHELL_COMMAND_SIMPLE &&
+              (dep_token_static_equals(&name, "true") ||
+               dep_token_static_equals(&name, ":")))
             truth = SHELL_CONDITIONAL_TRUE;
-          else if (dep_token_static_equals(&name, "false"))
+          else if (command->kind == SHELL_COMMAND_SIMPLE &&
+                   dep_token_static_equals(&name, "false"))
             truth = SHELL_CONDITIONAL_FALSE;
           if (truth == SHELL_CONDITIONAL_UNKNOWN &&
               dep_loop_is_test_command(&name)) {

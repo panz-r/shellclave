@@ -1688,9 +1688,10 @@ typedef struct {
  * ending in `true`, `false`, `:` or a supported `test` or `[` expression
  * with a provable result. Pure guards may join these commands with
  * && and ||. Only reached stages run.
- * A standalone [[ ... ]] guard must have a definite truth value and no
- * unresolved arithmetic. String and numeric primaries may read known
- * scalars. Static compound expressions retain Bash short-circuiting.
+ * A [[ ... ]] stage alone or in an AND-OR list must have a definite
+ * truth value and no unresolved arithmetic. String and numeric primaries
+ * may read known scalars. Static compound expressions retain Bash
+ * short-circuiting.
  * A sequential guard may negate its final command. Each iteration of a
  * `while` or `until` loop must reach a `break` or assign a scalar through
  * a `for` binding or an assignment-only command. The next guard evaluation
