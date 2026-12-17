@@ -36258,7 +36258,9 @@ size_t shell_analysis_loop_start(const char *source, size_t length) {
     if (state.if_depth || state.case_depth || state.brace_group_depth ||
         state.paren_depth)
       break;
-    separated = token.type == SHELL_TOKEN_SEMICOLON;
+    if (!shell_source_is_escaped_line_ending(source, token.position,
+                                             token.position + token.length))
+      separated = token.type == SHELL_TOKEN_SEMICOLON;
   }
   return length;
 }
