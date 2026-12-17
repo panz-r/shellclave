@@ -1685,8 +1685,8 @@ typedef struct {
  * in the updated state. A for binding or an assignment-only command can
  * supply that assignment. Every reached guard and termination must be proved
  * within the existing visit and stage bounds. Reached branches can transfer
- * control to their nearest loop with
- * `break` or `continue`, optionally with a static decimal level equal to one.
+ * control with `break` or `continue`. A static positive decimal level
+ * selects the corresponding enclosing loop, counting from one.
  * Reached commands must preserve parent shell state. A word may concatenate
  * literal text and up to 16 expansion fragments under ordinary quoting,
  * including locale-invariant ANSI-C fragments. Known scalars support literal

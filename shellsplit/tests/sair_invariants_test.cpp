@@ -398,6 +398,25 @@ bool next_boundaries(arena &workspace) {
   if (!generated(pipeline, workspace, true) || !generated(prefix, workspace))
     return false;
 
+  for (bool stop : {false, true}) {
+    example outer;
+    const std::string action = stop ? "break" : "continue";
+    outer.source = R"(for x in a b; do for y in 1 2; do echo "$x"; )" + action +
+                   " 2; done; echo skipped; done; echo end";
+    outer.transfer = true;
+    for (const char *v : {"a", "b"}) {
+      outer.assign("x", v);
+      outer.assign("y", "1");
+      outer.command({"echo", v});
+      outer.command({action, "2"});
+      if (stop)
+        break;
+    }
+    outer.command({"echo", "end"});
+    if (!generated(outer, workspace, true))
+      return false;
+  }
+
   example assigned;
   assigned.source =
       R"(count=0; for f in a b; do last="$f"; done; final="$last"; echo "$count" "$final")";

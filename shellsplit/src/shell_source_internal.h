@@ -8948,32 +8948,33 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_visit_static_argument(
       word, word_length, visitor, context, SHELL_SOURCE_WORD_ARGUMENT);
 }
 
-/* A static decimal loop count equal to one. Bash's transfer builtins use
- * decimal numbers (not arithmetic expressions), including a leading plus
- * and leading zeroes. Restrict spelling to [+]0*1, with no trailing bytes.
- * The same decoded-word predicate is used by span collection, lowering and
- * public graph validation. */
+/* Static decimal transfer levels may have a leading plus and zeroes.
+ * A level larger than the span capacity cannot name an enclosing loop. */
 typedef struct {
-  bool first, one, valid;
-} shell_source_level_one_t;
+  bool first;
+  unsigned level;
+} shell_source_level_t;
 
-static inline SHELL_NONNULL(2) bool shell_source_level_one_byte(
-    unsigned char byte, void *context) {
-  shell_source_level_one_t *state = context;
-  if (state->one ||
-      (byte != '0' && byte != '1' && !(state->first && byte == '+')))
-    state->valid = false;
+static inline SHELL_NONNULL(2) bool shell_source_level_byte(unsigned char byte,
+                                                            void *context) {
+  shell_source_level_t *state = context;
+  bool sign = state->first && byte == '+';
   state->first = false;
-  state->one |= byte == '1';
-  return true;
+  if (sign)
+    return true;
+  if (byte < '0' || byte > '9')
+    return false;
+  state->level = state->level * 10 + byte - '0';
+  return state->level <= SHELL_MAX_GROUPS;
 }
 
-static inline SHELL_NONNULL(1) bool shell_source_word_loop_level_one(
+static inline SHELL_NONNULL(1) unsigned shell_source_word_loop_level(
     const char *word, size_t length) {
-  shell_source_level_one_t state = {true, false, true};
-  return shell_source_visit_static_argument(
-             word, length, shell_source_level_one_byte, &state) &&
-         state.valid && state.one;
+  shell_source_level_t state = {true, 0};
+  return shell_source_visit_static_argument(word, length,
+                                            shell_source_level_byte, &state)
+             ? state.level
+             : 0;
 }
 
 /* Declaration builtins recognize assignment operands after quote removal and
