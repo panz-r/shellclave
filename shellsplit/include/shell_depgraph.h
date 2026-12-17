@@ -1690,8 +1690,8 @@ typedef struct {
  * && and ||. Only reached stages run.
  * A [[ ... ]] stage alone or in an AND-OR list must have a definite
  * truth value and no unresolved arithmetic. String and numeric primaries
- * may read known scalars. Static compound expressions retain Bash
- * short-circuiting.
+ * may read known scalars. Only reached operands are resolved in compound
+ * expressions.
  * A sequential guard may negate its final command. Each iteration of a
  * `while` or `until` loop must reach a `break` or assign a scalar through
  * a `for` binding or an assignment-only command. The next guard evaluation

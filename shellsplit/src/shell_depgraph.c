@@ -33575,11 +33575,60 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   return dep_loop_request_refinement_at(script, span, &variables, status);
 }
 
-/* Keep [[ ]] as a conditional command. Its operands are expansions,
- * never argv. Prove a single dynamic primary from the scalar view, or
- * use the ordinary short-circuit evaluator for a static expression.
- * Planning caches framed operands for publication. Validation passes
+/* Planning caches framed operands for publication. Validation passes
  * NULL for cache because it needs only the scalar bytes. */
+typedef struct {
+  const char *source;
+  const dep_loop_variable_view_t *variables;
+  dep_loop_word_cache_t *cache;
+  shell_analysis_argument_t *entries;
+  size_t count, capacity;
+  shell_dep_error_t status;
+} dep_loop_condition_t;
+
+/* Supply loop for exact scalar evaluation or cmd for literal proofs.
+ * The optional reachable bitmap records visited primaries. */
+static SHELL_NONNULL(2, 5, 6) bool dep_walk_conditional_reachability(
+    const shell_dep_cmd_t *cmd, const shell_conditional_t *condition,
+    unsigned index, bool *reachable, bool *truth, bool *total,
+    dep_loop_condition_t *loop);
+
+/* Visit primaries in evaluation order. Only reached expansions enter the
+ * argument view, in source order, with at most two operands per primary. */
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    dep_loop_condition_primary(dep_loop_condition_t *loop,
+                               const shell_conditional_primary_t *primary,
+                               bool *truth) {
+  shell_conditional_value_t values[2] = {0};
+  for (unsigned k = 0; k < primary->operand_count; k++) {
+    dep_token_t word = {loop->source + primary->operands[k],
+                        (uint32_t)primary->operand_lengths[k]};
+    if (!shell_conditional_word_dynamic(word.start, word.len))
+      continue;
+
+    if (k == 1 && shell_conditional_pattern(primary->predicate))
+      return SHELL_DEP_EUNMODELED;
+    if (!loop->entries) {
+      loop->entries = shell_source_scratch_take_array(
+          loop->capacity, sizeof(*loop->entries),
+          _Alignof(shell_analysis_argument_t));
+      if (!loop->entries)
+        return SHELL_DEP_EWORKSPACE;
+    }
+    shell_analysis_argument_t *entry = &loop->entries[loop->count++];
+    entry->word = word.start;
+    shell_dep_error_t status = dep_for_resolve_argument_field(
+        &word, loop->variables, true, loop->cache, &entry->value);
+    if (status != SHELL_DEP_OK)
+      return status == SHELL_DEP_EPARSE ? SHELL_DEP_EUNMODELED : status;
+    const shell_dep_word_value_t *v = entry->value;
+    values[k] = (shell_conditional_value_t){v->first, v->first_length, true};
+  }
+  return shell_conditional_evaluate(loop->source, primary, values, truth)
+             ? SHELL_DEP_OK
+             : dep_composition_status(SHELL_DEP_EUNMODELED);
+}
+
 static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
     dep_loop_condition(const char *source, size_t length,
                        const dep_loop_variable_view_t *variables,
@@ -33590,61 +33639,30 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
   if (condition.frame != SHELL_CONDITIONAL_COMPLETE ||
       condition.after != length || !condition.count)
     return SHELL_DEP_EUNMODELED;
-  shell_analysis_argument_t *entries = NULL;
-  size_t count = 0;
-  shell_conditional_value_t values[2] = {0};
-  unsigned dynamic_primary = 0;
-  for (unsigned j = 0; j < condition.count; j++) {
-    const shell_condition_node_t *node = &condition.nodes[j];
-    if (node->operation != SHELL_CONDITION_PRIMARY)
+
+  /* Check the supported predicate set even in skipped branches. Presence
+   * queries and file tests still belong to general graph analysis. */
+  size_t capacity = 0;
+  for (unsigned j = 0; j < condition.count; ++j) {
+    if (condition.nodes[j].operation != SHELL_CONDITION_PRIMARY)
       continue;
-    const shell_conditional_primary_t *primary = &node->primary;
+    const shell_conditional_primary_t *primary = &condition.nodes[j].primary;
     if (!shell_conditional_numeric(primary->predicate) &&
         !shell_conditional_order(primary->predicate) &&
         !(primary->predicate >= SHELL_CONDITIONAL_STRING_NONEMPTY &&
           primary->predicate <= SHELL_CONDITIONAL_PATTERN_NOT_MATCH))
       return SHELL_DEP_EUNMODELED;
-    for (unsigned k = 0; k < primary->operand_count; k++) {
-      dep_token_t word = {source + primary->operands[k],
-                          (uint32_t)primary->operand_lengths[k]};
-      if (!shell_conditional_word_dynamic(word.start, word.len))
-        continue;
-      if (!condition.operand_count ||
-          (k == 1 && shell_conditional_pattern(primary->predicate)))
-        return SHELL_DEP_EUNMODELED;
-      if (!entries) {
-        entries = shell_source_scratch_take_array(
-            2, sizeof(*entries), _Alignof(shell_analysis_argument_t));
-        if (!entries)
-          return SHELL_DEP_EWORKSPACE;
-      }
-      entries[count].word = word.start;
-      shell_dep_error_t status = dep_for_resolve_argument_field(
-          &word, variables, true, cache, &entries[count].value);
-      if (status != SHELL_DEP_OK)
-        return status == SHELL_DEP_EPARSE ? SHELL_DEP_EUNMODELED : status;
-      dynamic_primary = j;
-      const shell_dep_word_value_t *v = entries[count++].value;
-      values[k] = (shell_conditional_value_t){v->first, v->first_length, true};
-    }
+    capacity += primary->operand_count;
   }
-  *view = (shell_analysis_argument_view_t){entries, count};
-  size_t mark = shell_source_scratch_mark();
-  shell_test_program_t program;
-  if (!shell_test_compile_conditional(source, &condition, &program))
-    return SHELL_DEP_EWORKSPACE;
-  if (count) {
-    bool truth = false;
-    bool known = shell_conditional_evaluate(
-        source, &condition.nodes[dynamic_primary].primary, values, &truth);
-    shell_test_set_condition_result(&program, dynamic_primary, known, truth);
-  }
-  unsigned outcome =
-      shell_test_evaluate(&program, dep_loop_test_lookup, (void *)variables);
-  shell_source_scratch_release(mark);
-  if (outcome != SHELL_TEST_TRUE && outcome != SHELL_TEST_FALSE)
-    return SHELL_DEP_EUNMODELED;
-  *success = outcome == SHELL_TEST_TRUE;
+  dep_loop_condition_t loop = {.source = source,
+                               .variables = variables,
+                               .cache = cache,
+                               .capacity = capacity};
+  bool total;
+  if (!dep_walk_conditional_reachability(NULL, &condition, condition.root, NULL,
+                                         success, &total, &loop))
+    return dep_composition_status(loop.status);
+  *view = (shell_analysis_argument_view_t){loop.entries, loop.count};
   return SHELL_DEP_OK;
 }
 
@@ -39747,9 +39765,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_compound_literal_primary(
 /* Mark primaries that may be reached while carrying partial Boolean facts.
  * For example, an unknown literal file test OR a true literal is true on
  * either outcome; the next OR operand is therefore unreachable. */
-static SHELL_NONNULL(1, 2, 5, 6) bool dep_walk_conditional_reachability(
+static SHELL_NONNULL(2, 5, 6) bool dep_walk_conditional_reachability(
     const shell_dep_cmd_t *cmd, const shell_conditional_t *condition,
-    unsigned index, bool *reachable, bool *truth, bool *total) {
+    unsigned index, bool *reachable, bool *truth, bool *total,
+    dep_loop_condition_t *loop) {
   typedef struct reachability_frame {
     struct reachability_frame *parent;
     shell_source_stack_mark_t mark;
@@ -39767,6 +39786,8 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_walk_conditional_reachability(
           sizeof(*frame), _Alignof(reachability_frame_t));
       if (!frame) {
         shell_source_stack_rewind(root_mark);
+        if (loop)
+          loop->status = SHELL_DEP_EWORKSPACE;
         *total = false;
         return false;
       }
@@ -39779,7 +39800,15 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_walk_conditional_reachability(
     if (reachable)
       reachable[index] = true;
     value = false;
-    known = dep_compound_literal_primary(cmd, node, &value, &complete);
+    if (loop) {
+      loop->status = dep_loop_condition_primary(loop, &node->primary, &value);
+      if (loop->status != SHELL_DEP_OK) {
+        shell_source_stack_rewind(root_mark);
+        return false;
+      }
+      known = complete = true;
+    } else
+      known = dep_compound_literal_primary(cmd, node, &value, &complete);
     while (top) {
       shell_condition_operation_t operation = top->node->operation;
       bool conjunction = operation == SHELL_CONDITION_AND;
@@ -39820,7 +39849,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_mark_potentially_reached_condition_nodes(
                                cmd->conditional_expression_length);
   bool truth = false, total = false;
   (void)dep_walk_conditional_reachability(cmd, condition, condition->root,
-                                          reachable, &truth, &total);
+                                          reachable, &truth, &total, NULL);
   if (shell_source_scratch_exhausted())
     for (unsigned i = 0; i < condition->count; ++i)
       reachable[i] = true;
@@ -39905,7 +39934,7 @@ static SHELL_NONNULL(1, 2) bool dep_compound_truth_valid(
                                cmd->conditional_expression_length);
   bool truth = false, total = false;
   bool known = dep_walk_conditional_reachability(
-      cmd, condition, condition->root, NULL, &truth, &total);
+      cmd, condition, condition->root, NULL, &truth, &total, NULL);
   known &= !shell_source_scratch_exhausted();
   shell_source_operation_end();
   shell_source_operation_restore(&previous);
@@ -40173,7 +40202,7 @@ static bool dep_compound_static_files_complete(const shell_dep_cmd_t *cmd,
   shell_source_operation_begin(cmd->conditional_expression,
                                cmd->conditional_expression_length);
   (void)dep_walk_conditional_reachability(cmd, &condition, condition.root,
-                                          reachable, &truth, &total);
+                                          reachable, &truth, &total, NULL);
   bool proved =
       !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
   shell_source_operation_end();
