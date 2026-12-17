@@ -80,7 +80,8 @@ bool boundaries(arena &workspace) {
   if (!expect_status(small, constrained, SHELL_DEP_EINPUT) ||
       !expect_status(small, limits, SHELL_DEP_ETRUNC, 0, true))
     return false;
-  if (!expect_status("echo start; for f in a; do echo \"$f\"; done", limits,
+  if (!expect_status("for f in; do cat never; done", limits, SHELL_DEP_OK, 0) ||
+      !expect_status("echo start; for f in a; do echo \"$f\"; done", limits,
                      SHELL_DEP_OK, 2) ||
       !expect_status("echo start\n# loop\nuntil true; do :; done", limits,
                      SHELL_DEP_OK, 2))
@@ -15817,7 +15818,8 @@ int main() {
     auto continued_names = sair_test::generate_continued_names(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
-    if (!sair_test::general_case_lowering(static_cast<uint8_t>(form),
+    if (!sair_test::implicit_list(next, workspace) ||
+        !sair_test::general_case_lowering(static_cast<uint8_t>(form),
                                           static_cast<uint8_t>(form),
                                           workspace) ||
         !sair_test::abstract_wildcard_lowering(static_cast<uint8_t>(form),

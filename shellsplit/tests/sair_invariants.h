@@ -580,7 +580,7 @@ inline bool inspect_ir(const char *source, size_t length,
                        const shell_dep_graph_t &graph,
                        const shell_analysis_ir_t &ir, size_t &stages) {
   stages = 0;
-  if (!ir.count || ir.count > 64)
+  if (ir.count > 64 || (!ir.count && (graph.node_count || graph.edge_count)))
     return false;
   size_t seen[64] = {}, entries[64] = {};
   const shell_dep_scalar_assignment_t *state[SHELL_MAX_GROUPS] = {};
@@ -756,7 +756,7 @@ inline bool anomaly_agreement(const std::string &source,
           derived.same(direct));
 }
 
-/* Run once for arbitrary leading-loop inputs, not for every graph capacity
+/* Run once for arbitrary loop scripts, not for every graph capacity
  * variant. A failed lowering has no prefix semantics even on ETRUNC. */
 inline bool arbitrary(const std::string &source, const char *cwd,
                       const shell_dep_limits_t &limits) {
@@ -971,8 +971,11 @@ inline example generate_next(uint8_t form, uint8_t values, uint8_t counts) {
   ex.source += "done";
   if (tail)
     ex.source += "; echo \"$x\"";
-  if (guarded)
-    ex.source += "; while :; do echo \"$x\"; break; cat never; done";
+  const bool until = values & 2;
+  if (guarded) {
+    ex.source += until ? "; until false" : "; while :";
+    ex.source += "; do echo \"$x\"; break; cat never; done";
+  }
   if (tail && guarded)
     ex.source += "; cat \"p/$x\"";
   size_t visits = stop ? 1 : outer.size();
@@ -997,13 +1000,40 @@ inline example generate_next(uint8_t form, uint8_t values, uint8_t counts) {
   if (tail)
     ex.command({"echo", last});
   if (guarded) {
-    ex.command({":"});
+    ex.command({until ? "false" : ":"});
     ex.command({"echo", last});
     ex.command({"break"});
   }
   if (tail && guarded)
     ex.command({"cat", "p/" + last});
+  // The value pool contains no semicolons. Change only list separators,
+  // leaving the expected stages and assignments unchanged.
+  if (values & 4)
+    std::replace(ex.source.begin(), ex.source.end(), ';', '\n');
   return ex;
+}
+
+// Omit the explicit list while retaining the generated body. Without
+// positional arguments the model cannot determine the iteration count.
+inline bool implicit_list(const example &ex, arena &workspace) {
+  std::string source = ex.source;
+  constexpr size_t name_end = sizeof("for x") - 1;
+  source.erase(name_end, source.find_first_of(";\n") - name_end);
+  shell_dep_limits_t limits;
+  if (!workspace.limits(source.size(), limits))
+    return fail("implicit list workspace", source);
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  uint8_t unresolved[SHELL_DEP_MAX_NODES];
+  auto status = shell_dep_graph_parse_with_fast_resolver(
+      source.data(), source.size(), "/workspace", &limits, nullptr, &graph,
+      nullptr, unresolved, &ir);
+  sequences output;
+  return (status == SHELL_DEP_EUNMODELED &&
+          empty_failure(graph, ir, unresolved) &&
+          standalone(source, nullptr, output) == SHELL_PROCESS_EUNMODELED &&
+          output.empty()) ||
+         fail("implicit positional list", source);
 }
 
 /* Selected branches may transfer to the enclosing loop. Enumerate reached
