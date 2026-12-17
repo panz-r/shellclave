@@ -1877,6 +1877,15 @@ static void check_standalone_for_graph(void) {
   CHECK(shellsplit_test_metadata_work(
             SHELLSPLIT_TEST_WORK_LOOP_DISPATCH_LEXER) == 1);
   CHECK(graph.sair_source == later && shell_dep_graph_validate(&graph).valid);
+  shellsplit_test_source_scan_reset();
+  shell_netstring_buffer_t later_sequence = {0};
+  size_t later_count = 0;
+  CHECK(shell_build_command_netseq_buffer(later, sizeof(later) - 1, NULL,
+                                          &later_sequence,
+                                          &later_count) == SHELL_PROCESS_OK);
+  CHECK(later_count == 2 && shellsplit_test_metadata_work(
+                                SHELLSPLIT_TEST_WORK_LOOP_DISPATCH_LEXER) == 1);
+  shell_netstring_buffer_free(&later_sequence);
 
   static const char empty_list[] = "for f in; do :; done";
   CHECK(shell_dep_graph_parse(empty_list, sizeof(empty_list) - 1, "/tmp", NULL,

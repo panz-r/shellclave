@@ -183,6 +183,16 @@ shell_dep_error_t shell_dep_graph_parse_with_fast_resolver(
     shell_dep_graph_t *out, const shell_dep_word_resolver_t *resolver,
     uint8_t *unresolved_paths, shell_analysis_ir_t *ir) SHELL_NONNULL(1, 6);
 
+/* Build a source-only graph and exact IR for anomaly rendering. opening
+ * must be the offset below cmd_len returned by shell_analysis_loop_start
+ * for this immutable source. The graph and IR borrow the source and retained
+ * graph workspace under the same rules as the resolver path above. */
+shell_dep_error_t
+shell_dep_graph_parse_loop_ir(const char *cmd, size_t cmd_len, size_t opening,
+                              const shell_dep_limits_t *limits,
+                              shell_dep_graph_t *out, shell_analysis_ir_t *ir)
+    SHELL_NONNULL(1, 4, 5, 6);
+
 /* Entry-state graph construction and the corresponding exact IR share one
  * planner. Optional ir borrows the retained graph arena and is empty on
  * failure. All public entry-scalar preconditions apply. */
