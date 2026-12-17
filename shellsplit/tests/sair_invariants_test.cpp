@@ -434,7 +434,7 @@ bool next_boundaries(arena &workspace) {
       return false;
   }
 
-  for (const std::string op : {">", ">>", "<"})
+  for (const std::string op : {">", ">>", "<", "2>", "2>>"})
     for (bool dynamic : {false, true}) {
       example redirect;
       redirect.source = "for f in a b; do echo hi " + op +
