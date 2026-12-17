@@ -1830,7 +1830,7 @@ static void check_standalone_for_graph(void) {
   CHECK(graph.node_count == 0 && graph.edge_count == 0);
 
   static const char *const unsupported[] = {
-      "for x in a; do { for y in b; do echo \"$y\"; done; }; done",
+      "for x in a; do { for y in b; do echo \"$y\"; done; } >out; done",
       "for x in a; do ( for y in b; do echo \"$y\"; done ); done",
       "> out; for x in a; do echo \"$x\"; done",
       "for x in a; do :; done; > out; for y in b; do echo \"$y\"; done",
@@ -2790,7 +2790,7 @@ static void check_sair_control_boundaries(void) {
       "for i in a; do cat | continue; done",
       "for i in a; do false || continue; done",
       "for i in a; do continue && cat yes; done",
-      "for i in a; do { continue; }; cat yes; done",
+      "for i in a; do { continue; } >out; cat yes; done",
       "for i in a; do continue; echo x && ; done",
       "for i in a; do echo \"$i$unknown\"; done",
       "for i in 'a b'; do echo $i$i; done",

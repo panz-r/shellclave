@@ -238,6 +238,7 @@ typedef enum {
   SHELL_LOOP_IF, /* SAIR compound collection only */
   SHELL_LOOP_CASE,
   SHELL_LOOP_CASE_ARM,
+  SHELL_LOOP_BRACE,
 } shell_loop_kind_t;
 
 typedef struct {
