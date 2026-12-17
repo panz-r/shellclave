@@ -206,7 +206,9 @@ typedef enum {
    * SHELL_PROCESS_EINPUT. */
   SHELL_PROCESS_BLANK,
   /* Exact anomaly rendering is unavailable for abstract SAIR argv. */
-  SHELL_PROCESS_EABSTRACT
+  SHELL_PROCESS_EABSTRACT,
+  /* Graph-backed sequence construction could not model the script. */
+  SHELL_PROCESS_EUNMODELED
 } shell_process_status_t;
 
 /* Limits apply to each returned string, aggregate output, and compound-group

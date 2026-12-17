@@ -378,6 +378,9 @@ tokenizer_unsupported_semantics_rejected(const char *input, size_t length,
     } else {
       graph_contract &=
           (status == SHELL_PROCESS_EOUTPUT_LIMIT ||
+           status == SHELL_PROCESS_ENOMEM ||
+           (status == SHELL_PROCESS_EUNMODELED &&
+            graph_status == SHELL_DEP_EUNMODELED) ||
            (status == SHELL_PROCESS_EPARSE && graph_status != SHELL_DEP_OK)) &&
           !stages && !raw.data && !typed.data;
     }
