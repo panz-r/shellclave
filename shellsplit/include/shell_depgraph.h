@@ -1793,8 +1793,10 @@ typedef struct {
  * proved inactive by whole-word scanning; active source globs and brace
  * expansion remain excluded. An unquoted result must contain at least one
  * byte.
- * Skipped lists still undergo syntax checks. Outer-list heredocs are outside
- * the subset because deferred body bytes can cross segment cuts. Analysis
+ * Skipped lists still undergo syntax checks. A simple command in a loop body
+ * may end in one << with a quoted delimiter immediately followed by a newline.
+ * The literal body and closing delimiter must fit inside the same list.
+ * Deferred bodies crossing compound boundaries remain unsupported. Analysis
  * starts with Bash's default IFS and inherited standard descriptors. SEQ edges
  * join the lowered command segments, including executed guards and loop
  * transfers. Compound exit-status consumers remain outside the lowered subset.
