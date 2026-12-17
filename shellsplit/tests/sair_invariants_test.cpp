@@ -447,6 +447,31 @@ bool next_boundaries(arena &workspace) {
       if (!generated(redirect, workspace, true))
         return false;
     }
+  example redirected;
+  redirected.source =
+      R"(for f in a b; do t="$f"; echo hi > "$t"; echo hi >> "$t"; done)";
+  for (const std::string v : {"a", "b"}) {
+    redirected.assign("f", v);
+    redirected.assign("t", v);
+    for (const std::string op : {">", ">>"}) {
+      redirected.command({"echo", "hi"});
+      redirected.literal += " " + op + " " + v;
+    }
+  }
+  if (!generated(redirected, workspace, true))
+    return false;
+
+  example overwritten;
+  overwritten.source = R"(for x in a b; do x=z; echo "$x"; done; echo "$x")";
+  for (const char *v : {"a", "b"}) {
+    overwritten.assign("x", v);
+    overwritten.assign("x", "z");
+    overwritten.command({"echo", "z"});
+  }
+  overwritten.command({"echo", "z"});
+  if (!generated(overwritten, workspace, true))
+    return false;
+
   example braces;
   braces.source =
       R"({ for x in a b; do { for y in c; do echo "$y"; done; last="$x"; break; }; echo skipped; done; }; echo "$last")";
@@ -510,6 +535,14 @@ bool next_boundaries(arena &workspace) {
   }
   timed.literal = "time -p echo a; time -p echo b";
   if (!generated(timed, workspace, true))
+    return false;
+
+  example timed_output;
+  timed_output.source = "for f in a; do time echo hi > out; done";
+  timed_output.assign("f", "a");
+  timed_output.command({"echo", "hi"});
+  timed_output.literal = "time echo hi > out";
+  if (!generated(timed_output, workspace, true))
     return false;
 
   example inverted;
