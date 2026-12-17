@@ -8542,6 +8542,38 @@ TEST(validation_rejects_mismatched_conditional_file_comparison) {
   pass_count++;
 }
 
+TEST(arithmetic_coverage_and_sequence_admission) {
+  static const struct {
+    const char *source;
+    bool unresolved;
+    size_t stages;
+  } cases[] = {
+      {"[[ 2 -gt 1 ]]", false, 1},
+      {"[[ -z x && count -gt 0 ]]", false, 1},
+      {"[[ count -gt 0 ]]", true, 1},
+      {"[[ ~+0 -eq -1 ]]", true, 1},
+      {"[[ \"$count\" -gt 0 ]]; printf x", true, 2},
+      {"echo $((x))", false, 0},
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    ASSERT(parse(source, &graph) ==
+           (cases[i].stages ? SHELL_DEP_OK : SHELL_DEP_EPARSE));
+    ASSERT(!!(graph.status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC) ==
+           cases[i].unresolved);
+    shell_netstring_buffer_t raw = {0}, typed = {0};
+    size_t count = SIZE_MAX;
+    ASSERT(shell_build_anomaly_netseqs_buffer(source, strlen(source), NULL,
+                                              &raw, &typed, &count) ==
+           (cases[i].stages ? SHELL_PROCESS_OK : SHELL_PROCESS_EPARSE));
+    ASSERT(count == cases[i].stages);
+    shell_netstring_buffer_free(&raw);
+    shell_netstring_buffer_free(&typed);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_nonnumeric_conditional_arithmetic_status) {
   shell_dep_graph_t graph;
   ASSERT(parse("[[ x ]]; [[ y -eq 1 ]]", &graph) == SHELL_DEP_OK);
@@ -30867,6 +30899,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_invalid_conditional_operand_spans);
   RUN(validation_rejects_mismatched_conditional_file_test);
   RUN(validation_rejects_mismatched_conditional_file_comparison);
+  RUN(arithmetic_coverage_and_sequence_admission);
   RUN(validation_rejects_nonnumeric_conditional_arithmetic_status);
   RUN(validation_rejects_malformed_group_metadata);
   RUN(validation_rejects_oob_branching_group_parent);
