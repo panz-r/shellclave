@@ -23,6 +23,7 @@ file(WRITE "${long_corpus}" "${base_corpus}"
   "# dataset v2\n"
   "printf '%s' ${long_argument}; printf '%s' tail\n"
   "${nested_corpus}\n"
+  "for f in; do echo never; done\n"
   "while read line; do :; done\n"
   "while true; do :; done\n")
 
