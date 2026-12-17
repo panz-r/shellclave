@@ -6290,6 +6290,20 @@ TEST(literal_for_anomaly) {
   ASSERT_SG_OK(eval_cmd(gate, source, &result));
   ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 8);
   ASSERT(result.anomaly_update == SG_ANOMALY_UPDATE_APPLIED);
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "echo *", false));
+  ASSERT_SG_OK(eval_cmd(gate, "echo \"$x\"", &result));
+  ASSERT(result.anomaly_update == SG_ANOMALY_UPDATE_APPLIED);
+  ASSERT(sg_anomaly_model_unigram_count_view(
+             sg_gate_anomaly_type_model_borrowed(gate),
+             (sg_anomaly_item_view_t){"4:echo,2:EV,", 12}) == 1);
+  ASSERT_SG_OK(eval_cmd(gate, "for f in a; do echo \"$f\"; done", &result));
+  ASSERT(result.anomaly_update == SG_ANOMALY_UPDATE_APPLIED);
+  ASSERT(sg_anomaly_model_unigram_count_view(
+             sg_gate_anomaly_raw_model_borrowed(gate),
+             (sg_anomaly_item_view_t){"echo", 4}) == 2);
+  ASSERT(sg_anomaly_model_unigram_count_view(
+             sg_gate_anomaly_type_model_borrowed(gate),
+             (sg_anomaly_item_view_t){"4:echo,3:STR,", 13}) == 1);
   sg_gate_free(gate);
 }
 
