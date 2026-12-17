@@ -366,6 +366,8 @@ class SourceStatusContract(unittest.TestCase):
             b'''for i in '' $'a\\tb' '*'; do echo "$i" "pre${i}post"; done''',
             b'for i in a b; do for i in c; do echo "$i"; done; echo "$i"; done',
             b'for x in a b; do for x in "" c; do echo "[$x]"; done; echo "<$x>"; done',
+            b'for x in a b; do for x in "$x" c; do echo "[$x]"; done; echo "<$x>"; done',
+            b'for x in "" a; do echo "${x:-d}" "${x-d}" "${x:+y}" "${x+yes}" "${#x}"; done',
             b'for x in baobab ab bob; do echo "${x%%[^a]*}" "${x%[^a]}" "${x#[^a]?}"; done',
             b'for x in ababa; do echo "${x//aba/X}" "${x:1:3}" "${x: -3:2}"; done',
             'for x in é; do echo "${x:0:1}${x#?}"; done'.encode(),
