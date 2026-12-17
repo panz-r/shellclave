@@ -167,6 +167,20 @@ if(result EQUAL 0 OR NOT error MATCHES "Cannot model command sequence")
   message(FATAL_ERROR "anomaly_demo misclassified an unmodeled loop: ${error}")
 endif()
 
+string(ASCII 1 invalid_byte)
+file(WRITE "${long_commands}"
+  "echo ${invalid_byte}\n"
+  "for f in a b c d e f g h i j k l m n o p; do cat /a /b; cat /c /d; cat /e /f; done\n")
+execute_process(
+  COMMAND "${SHELLCLAVE_ANOMALY_DEMO}"
+  INPUT_FILE "${long_commands}"
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(result EQUAL 0 OR NOT error MATCHES "Invalid command input" OR
+   NOT error MATCHES "exceeds an analysis or output limit" OR
+   error MATCHES "Could not parse")
+  message(FATAL_ERROR "anomaly_demo misclassified a sequence failure: ${error}")
+endif()
+
 # Scoring-only mode must also report failed input, rather than returning a
 # successful status for a run that did not score every nonblank record.
 foreach(rejected IN ITEMS "${overlong_line}" "echo '")
