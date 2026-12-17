@@ -6200,13 +6200,17 @@ TEST(literal_for_policy) {
   ASSERT_STR(result.subcommands[1].netargv, "4:echo,3:a\tb,");
   ASSERT_STR(result.subcommands[1].display_command, "echo a\\x09b");
   ASSERT(eval_cmd(gate, "for f in $other; do echo \"$f\"; done", &result) ==
-         SG_ERR_PARSE);
+         SG_ERR_UNMODELED);
   ASSERT(result.verdict == SG_VERDICT_REJECT);
 
   static const char sixteen[] =
       "for f in a b c d e f g h i j k l m n o p; do echo \"$f\"; done";
   static const char seventeen[] =
       "for f in a b c d e f g h i j k l m n o p q; do echo \"$f\"; done";
+  ASSERT(eval_cmd(gate, "for f in a; do cd /tmp; done", &result) ==
+         SG_ERR_UNMODELED);
+  ASSERT(eval_cmd(gate, "for f in a; do :; done >output", &result) ==
+         SG_ERR_UNMODELED);
   ASSERT_SG_OK(eval_cmd(gate, sixteen, &result));
   ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 16);
   ASSERT_STR(result.subcommands[15].netargv, "4:echo,1:p,");

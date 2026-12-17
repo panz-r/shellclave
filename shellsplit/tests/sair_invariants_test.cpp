@@ -5916,7 +5916,7 @@ bool snapshot_expansion_context(arena &workspace) {
       return fail("active expansion accepted in exact for snapshot", source);
     if (shell_dep_graph_parse_with_abstract_predicates(
             source.data(), source.size(), "/workspace", &limits, &fact, 1,
-            &graph) != SHELL_DEP_EPARSE)
+            &graph) != SHELL_DEP_EUNMODELED)
       return fail("active expansion constructor admission", source);
   }
   /* The identical spellings are literal in case selectors. Do not ban

@@ -28514,7 +28514,7 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
         shell_dep_for_arguments_t *arguments) {
   *arguments = (shell_dep_for_arguments_t){0};
   if (plan->body.group_count)
-    return SHELL_DEP_EPARSE;
+    return SHELL_DEP_EUNMODELED;
   const char *body = source + plan->body_start;
   size_t mark = shell_source_scratch_mark();
   /* Keep the token inventory local. Only actual argument expansions
@@ -28525,7 +28525,7 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
   if (partial && plan->body.count != 1)
     return SHELL_DEP_EUNMODELED;
   size_t count = 0;
-  shell_dep_error_t error = SHELL_DEP_EPARSE;
+  shell_dep_error_t error = SHELL_DEP_EUNMODELED;
   for (uint32_t i = 0; i < plan->body.count; ++i) {
     const shell_range_t *range = &plan->body.cmds[i];
     dep_token_list_t tokens;
@@ -28544,8 +28544,10 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
       goto failed;
     bool token_limit =
         scan_tokens(body, range->start, range->len, range->kind, &tokens);
-    if (tokens.malformed || !tokens.count)
+    if (tokens.malformed || !tokens.count) {
+      error = SHELL_DEP_EPARSE;
       goto failed;
+    }
     if (token_limit) {
       error = SHELL_DEP_ETRUNC;
       goto failed;
@@ -28561,7 +28563,6 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
           !dep_token_static_equals(
               &tokens.tokens[0],
               transfer == DEP_LOOP_TRANSFER_BREAK ? "break" : "continue")) {
-        error = SHELL_DEP_EUNMODELED;
         goto failed;
       }
     } else if (dep_loop_is_test_command(&tokens.tokens[0])) {
@@ -28569,7 +28570,6 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
           (i + 1 < plan->body.count &&
            plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE) ||
           !dep_loop_test_admitted(tokens.tokens, tokens.count, &require_data)) {
-        error = SHELL_DEP_EUNMODELED;
         goto failed;
       }
     } else if (!dep_for_stable_command(&tokens.tokens[0])) {
@@ -28622,7 +28622,6 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
       if (data_only[i] &&
           shell_test_static_roles(entries[i].value->first,
                                   entries[i].value->first_length)) {
-        error = SHELL_DEP_EUNMODELED;
         goto failed;
       }
       entries[i].word = dynamic[i].start;
@@ -33465,8 +33464,10 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
       shell_dep_error_t status = dep_for_resolve_argument_field_mode(
           &word, &variables, true, script->word_cache, false, &value);
+      /* The collector checked the list syntax. A field that cannot be
+       * resolved statically (for example, *.txt) prevents unrolling. */
       if (status != SHELL_DEP_OK)
-        return status;
+        return status == SHELL_DEP_EPARSE ? SHELL_DEP_EUNMODELED : status;
       /* Borrow both raw entry spans and already classified lowered values. */
       binding->word = *value;
     } else if (plan->literal) {
@@ -35403,7 +35404,9 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
         else if (cursor < top->as.list.reached &&
                  script->source[cursor] != '\n' &&
                  script->source[cursor] != '#') {
-          status = SHELL_DEP_EPARSE;
+          /* Strict list validation has already checked the syntax. SAIR
+           * cannot attach redirects or control operators to a compound. */
+          status = SHELL_DEP_EUNMODELED;
           goto fail;
         }
         top->as.list.cursor = cursor;
