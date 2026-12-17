@@ -28544,10 +28544,12 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
       goto failed;
     bool token_limit =
         scan_tokens(body, range->start, range->len, range->kind, &tokens);
-    if (tokens.malformed || !tokens.count) {
+    if (tokens.malformed) {
       error = SHELL_DEP_EPARSE;
       goto failed;
     }
+    if (!tokens.count)
+      goto failed;
     if (token_limit) {
       error = SHELL_DEP_ETRUNC;
       goto failed;
@@ -32813,7 +32815,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
   if (status != SHELL_DEP_OK)
     return status;
   if (!plan->event_count)
-    return SHELL_DEP_EPARSE;
+    return SHELL_DEP_EUNMODELED;
   status = dep_loop_charge_segment_visits(1, plan, &script->remaining_stages);
   if (status != SHELL_DEP_OK)
     return status;
@@ -35428,6 +35430,10 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
         }
         status = dep_loop_record_reached_segment(
             script, top->as.list.cursor, child->start, DEP_LOOP_TRANSFER_NONE);
+        /* The span collector validated the whole list. Cutting a segment
+         * at a nested compound can leave a brace group or subshell open. */
+        if (status == SHELL_DEP_EPARSE)
+          status = SHELL_DEP_EUNMODELED;
         if (status != SHELL_DEP_OK)
           goto fail;
         top->as.list.child_end = child->end;
