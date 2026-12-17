@@ -28530,8 +28530,13 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
     const shell_range_t *range = &plan->body.cmds[i];
     dep_token_list_t tokens;
     if (range->kind != SHELL_COMMAND_SIMPLE ||
-        (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
-        range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+        (range->modifiers &
+         ~(SHELL_CMD_MOD_PIPE_NEGATED | SHELL_CMD_MOD_PIPE_TIMED)) ||
+        (range->pipeline_time_mode != SHELL_PIPE_TIME_NONE &&
+         (transfer != DEP_LOOP_TRANSFER_NONE ||
+          range->type == SHELL_TYPE_PIPELINE ||
+          (i + 1 < plan->body.count &&
+           plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE))) ||
         (range->type != SHELL_TYPE_SIMPLE &&
          range->type != SHELL_TYPE_SEMICOLON &&
          range->type != SHELL_TYPE_PIPELINE) ||
@@ -35873,9 +35878,9 @@ typedef struct {
  * predicate proof. Such a segment cannot be published as a lowering. */
 static SHELL_NONNULL(1) bool dep_lowered_edge_allowed(
     const shell_dep_edge_t *e) {
-  return e->type == SHELL_EDGE_SEQ || e->type == SHELL_EDGE_PIPE ||
-         e->type == SHELL_EDGE_ARG || e->type == SHELL_EDGE_READ ||
-         e->type == SHELL_EDGE_WRITE ||
+  return e->type == SHELL_EDGE_TIME || e->type == SHELL_EDGE_SEQ ||
+         e->type == SHELL_EDGE_PIPE || e->type == SHELL_EDGE_ARG ||
+         e->type == SHELL_EDGE_READ || e->type == SHELL_EDGE_WRITE ||
          (e->type == SHELL_EDGE_ENV &&
           e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
 }
@@ -35965,6 +35970,8 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
       if (node->cmd.token_count && node->cmd.tokens[0] == last_command_start)
         last_command_node = n;
       command_count++;
+    } else if (node->type == SHELL_NODE_TIME) {
+      continue;
     } else if (node->type != SHELL_NODE_DOC ||
                (node->doc.kind != SHELL_DOC_FILE &&
                 (node->doc.kind != SHELL_DOC_ENVVAR || node->doc.value)))
@@ -40084,8 +40091,13 @@ static SHELL_NONNULL(1, 3) int dep_time_occurrence_compare(const void *context,
                                                            const void *key) {
   const shell_dep_graph_t *graph = context;
   uintptr_t a = (uintptr_t)graph->nodes[node].time.start;
-  uintptr_t b = (uintptr_t)key;
-  return a < b ? -1 : a != b;
+  const shell_dep_node_t *other = key;
+  uintptr_t b = (uintptr_t)other->time.start;
+  if (a != b)
+    return a < b ? -1 : 1;
+  uint32_t i = graph->nodes[node].execution_ordinal,
+           j = other->execution_ordinal;
+  return i < j ? -1 : i != j;
 }
 
 static SHELL_NONNULL(1, 3) int dep_execution_occurrence_compare(
@@ -42861,8 +42873,12 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     const shell_range_t *range = &parsed.cmds[j];
     dep_token_list_t tokens;
     if (range->kind != SHELL_COMMAND_SIMPLE ||
-        (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
-        range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+        (range->modifiers &
+         ~(SHELL_CMD_MOD_PIPE_NEGATED | SHELL_CMD_MOD_PIPE_TIMED)) ||
+        (range->pipeline_time_mode != SHELL_PIPE_TIME_NONE &&
+         (guard || range->type == SHELL_TYPE_PIPELINE ||
+          (j + 1 < parsed.count &&
+           parsed.cmds[j + 1].type == SHELL_TYPE_PIPELINE))) ||
         (range->type != SHELL_TYPE_SIMPLE &&
          range->type != SHELL_TYPE_SEMICOLON &&
          (guard || range->type != SHELL_TYPE_PIPELINE)) ||
@@ -42898,6 +42914,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         cmd->abstract_predicate_truth != SHELL_CONDITIONAL_UNKNOWN)
       ++r->ordinal;
     if (cmd->token_count != tokens.count ||
+        cmd->pipeline_time_mode != range->pipeline_time_mode ||
         cmd->pipeline_negation_count != range->pipeline_negation_count)
       return false;
     for (uint32_t t = 0; t < tokens.count; ++t)
@@ -44309,10 +44326,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       dep_validation_error(&r, "node %u: invalid node type %u", i, n->type);
       continue;
     }
-    /* Loop lowering currently admits simple commands and their argument
+    /* Loop lowering currently admits simple commands, timers and their argument
      * documents only. Shared FD resources and ordinary-syntax-only nodes
      * do not belong to a lowered segment. */
     if (n->execution_ordinal && n->type != SHELL_NODE_CMD &&
+        n->type != SHELL_NODE_TIME &&
         !(n->type == SHELL_NODE_DOC &&
           ((n->doc.kind == SHELL_DOC_FILE &&
             index.argument_owner_count[i] == 1) ||
@@ -44334,7 +44352,6 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       if (ordinal &&
           (n->cmd.backgrounded || n->cmd.has_redirections ||
            n->cmd.group_depth || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
-           n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
            !dep_validate_lowered_command_target(&n->cmd)))
         dep_validation_error(
             &r, "CMD node %u: inadmissible lowered command metadata", i);
@@ -45486,9 +45503,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     } else if (n->type == SHELL_NODE_TIME) {
       if (n->time.start) {
         uint32_t match = 0;
-        time_root = shell_avl_insert(
-            time_occurrences, time_root, i + 1, SHELL_DEP_MAX_NODES,
-            dep_time_occurrence_compare, g, n->time.start, &match);
+        time_root = shell_avl_insert(time_occurrences, time_root, i + 1,
+                                     SHELL_DEP_MAX_NODES,
+                                     dep_time_occurrence_compare, g, n, &match);
         if (match != i + 1)
           dep_validation_error(&r, "TIME node %u: duplicate source occurrence",
                                i);
@@ -45500,7 +45517,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           index.time_topology_valid[i] && index.time_external_match[i] &&
           index.time_external_flow_count[i] == n->time.report_external_fd_count;
       shell_pipeline_time_mode_t target_mode = SHELL_PIPE_TIME_NONE;
-      bool target_valid = target < g->node_count;
+      bool target_valid =
+          target < g->node_count &&
+          g->nodes[target].execution_ordinal == n->execution_ordinal;
       if (target_valid && g->nodes[target].type == SHELL_NODE_CMD)
         target_mode = g->nodes[target].cmd.pipeline_time_mode;
       else if (target_valid && g->nodes[target].type == SHELL_NODE_GROUP)
@@ -45666,6 +45685,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
       const shell_dep_node_t *node = &g->nodes[i];
       if (node->type != SHELL_NODE_CMD &&
+          !(node->type == SHELL_NODE_TIME && node->execution_ordinal) &&
           !(node->type == SHELL_NODE_FD && !node->execution_ordinal &&
             node->fd.number <= 2) &&
           !(node->type == SHELL_NODE_DOC && node->execution_ordinal &&
@@ -45853,6 +45873,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                    g->nodes[e->from].fd.number == 0 && e->target_fd == 0;
         if (route_ok)
           lowered_routes[e->to] |= LOWERED_STDIN;
+      } else if (e->type == SHELL_EDGE_WRITE && ft == SHELL_NODE_TIME) {
+        route_ok = tt == SHELL_NODE_FD && g->nodes[e->to].fd.number == 2 &&
+                   e->source_fd == 2;
       } else if (e->type == SHELL_EDGE_WRITE) {
         route_ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_FD &&
                    (e->source_fd == 1 || e->source_fd == 2) &&
