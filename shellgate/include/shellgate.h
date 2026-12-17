@@ -274,6 +274,13 @@ typedef struct {
   uint32_t output_count;
   const char *deny_reason;
 
+  /* For bounded loops, each reached command occurrence has its own policy
+   * result in execution order. This includes every evaluated while, until,
+   * if or elif guard command, even the one that ends a loop, and each
+   * reached break or continue. Allowing a body command such as echo does
+   * not authorize break. These occurrences also form anomaly stages.
+   * Skipped commands contribute no rows or stages. An explicitly empty
+   * for list contributes none. */
   sg_subcommand_result_t subcommands[SG_MAX_SUBCOMMAND_RESULTS];
   uint32_t subcommand_count;
 
