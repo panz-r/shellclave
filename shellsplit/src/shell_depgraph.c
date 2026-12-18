@@ -16616,6 +16616,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   bool undo_stopped[SHELL_DEP_MAX_NODES] = {false};
   bool reached_named_opens[SHELL_DEP_MAX_EDGES] = {false};
   uint32_t fd_transition_count = 0;
+  bool has_precise_input = false;
   uint32_t pipe_count = 0;
   dep_ordered_owner_t owner_order[SHELL_DEP_MAX_NODES];
   uint32_t owner_count = 0;
@@ -16816,6 +16817,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     }
     bool precise_input =
         graph->nodes[owner].type == SHELL_NODE_CMD && stdin_source->read.active;
+    has_precise_input |= precise_input;
     bool test_body = graph->nodes[owner].type == SHELL_NODE_CMD &&
                      stdin_source->test != NULL;
     if (descriptor_exec || precise_input || test_body ||
@@ -17129,7 +17131,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   }
   graph->edge_count = kept;
   bool read_documents[SHELL_DEP_MAX_EDGES] = {false};
-  if (!dep_publish_read_inputs(graph, max_edges, workspace, streams, context,
+  /* Only an owner with a prepared read plan can publish precise input. */
+  if (has_precise_input &&
+      !dep_publish_read_inputs(graph, max_edges, workspace, streams, context,
                                external_eligible, read_documents))
     return SHELL_DEP_ETRUNC;
 
