@@ -19716,11 +19716,16 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       conditions > DEP_OBSERVATION_CONDITION_CAPACITY - condition_base ||
       count > SHELL_DEP_MAX_NODES * 5 - clause_base)
     return SHELL_DEP_ETRUNC;
-  for (uint32_t i = 0; i < conditions; i++) {
-    dep_observation_condition_t condition = returned->conditions[i];
-    if (condition.next)
-      condition.next += condition_base;
-    program->transfer.conditions[condition_base + i] = condition;
+  if (conditions && !condition_base) {
+    memcpy(program->transfer.conditions, returned->conditions,
+           conditions * sizeof(*returned->conditions));
+  } else {
+    for (uint32_t i = 0; i < conditions; i++) {
+      dep_observation_condition_t condition = returned->conditions[i];
+      if (condition.next)
+        condition.next += condition_base;
+      program->transfer.conditions[condition_base + i] = condition;
+    }
   }
   uint32_t clauses = 0;
   for (uint32_t i = 0; i < count; i++) {
