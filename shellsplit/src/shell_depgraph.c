@@ -17899,10 +17899,17 @@ static SHELL_NONNULL(1, 2, 4) void dep_collect_capture_endpoints(
         (graph->nodes[use->owner].type == SHELL_NODE_GROUP &&
          !use->actual_group))
       continue;
-    dep_record_stream_use(
-        scratch->endpoints, &count, scratch->endpoint_index, &root,
-        needs_forest ? scratch->capture_endpoint[i] : use->owner,
-        dep_stream_fd(use), access, use->anchor);
+    if (!needs_forest) {
+      /* Without remapping, the existing capture journal already deduplicates
+       * exactly these endpoint keys in this order. */
+      if (shell_source_resource_error() == SHELL_OK &&
+          shell_source_work_charge(1))
+        scratch->endpoints[count++] = *use;
+    } else {
+      dep_record_stream_use(scratch->endpoints, &count, scratch->endpoint_index,
+                            &root, scratch->capture_endpoint[i],
+                            dep_stream_fd(use), access, use->anchor);
+    }
   }
   /* The caller renders these before any subsequent capture reconciliation. */
   endpoints->rows = scratch->endpoints;
