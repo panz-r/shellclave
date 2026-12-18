@@ -49049,6 +49049,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
          * later stage or modify the shell's inherited descriptors. Establish
          * reachability independently of the byte routes being validated. */
         bool external =
+            external_chain &&
             cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
             dep_validation_effective_token(cmd, &target) &&
             !shell_source_word_is_builtin(target.start, target.len);
