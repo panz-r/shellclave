@@ -22037,6 +22037,7 @@ typedef struct {
     size_t length, pattern_length, offset, result_length;
     char op;
     bool longest;
+    uint8_t moving_offset, moving_width;
   } trims[DEP_SCALAR_BOUNDS_CACHE_SIZE];
   size_t trim_next;
   struct {
@@ -23710,14 +23711,12 @@ static SHELL_NONNULL(1, 2, 4) bool dep_literal_absence_proved(
                            cache->case_absences[j].length, value, length) &&
         shell_test_span_equal(cache->case_absences[j].literal, literal, width))
       return true;
-    if (!dep_ascii_contains(cache->trims[j].value, cache->trims[j].length,
-                            value, length) ||
-        cache->trims[j].result_length != cache->trims[j].length)
-      continue;
-    const char *pattern = cache->trims[j].pattern;
-    size_t n = cache->trims[j].pattern_length;
-    if (dep_trim_moving_literal(cache->trims[j].op, &pattern, &n) &&
-        n == width && shell_test_span_equal(pattern, literal, width))
+    if (cache->trims[j].moving_width && cache->trims[j].moving_width == width &&
+        dep_ascii_contains(cache->trims[j].value, cache->trims[j].length, value,
+                           length) &&
+        shell_test_span_equal(cache->trims[j].pattern +
+                                  cache->trims[j].moving_offset,
+                              literal, width))
       return true;
   }
   return false;
@@ -24419,6 +24418,15 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
     cache->trims[j].result_length = *length;
     cache->trims[j].op = p->op;
     cache->trims[j].longest = p->longest;
+    _Static_assert(SHELL_SCALAR_PATTERN_BYTES <= UINT8_MAX,
+                   "trim literal slice fits its cache fields");
+    const char *literal = p->operand;
+    size_t width = p->operand_length;
+    bool absence =
+        *length == size && dep_trim_moving_literal(p->op, &literal, &width);
+    cache->trims[j].moving_offset =
+        absence ? (uint8_t)(literal - p->operand) : 0;
+    cache->trims[j].moving_width = absence ? (uint8_t)width : 0;
     cache->trim_next = (j + 1u) % DEP_SCALAR_BOUNDS_CACHE_SIZE;
   }
   return true;
