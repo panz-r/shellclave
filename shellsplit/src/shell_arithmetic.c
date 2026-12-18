@@ -224,6 +224,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
   case OP_POWER:
     if (b < 0)
       break;
+    if (!b)
+      return known(1);
+    if (a == 0 || a == 1)
+      return known(a);
+    if (a == -1)
+      return known((b & 1) ? -1 : 1);
     result = 1;
     while (b) {
       if ((b & 1) && !multiply(result, a, &result))
