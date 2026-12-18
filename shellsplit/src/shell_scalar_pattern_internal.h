@@ -710,10 +710,11 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
   }
   _Static_assert(SHELL_SCALAR_PATTERN_BYTES <= UINT8_MAX,
                  "pattern offsets must fit a byte");
-  uint8_t starts[SHELL_SCALAR_PATTERN_BYTES + 1];
+  struct {
+    uint8_t start, width;
+  } unit[SHELL_SCALAR_PATTERN_BYTES];
   size_t units = 0;
   for (size_t j = 0; j < count;) {
-    starts[units++] = j;
     size_t width = 1;
     if (utf8 && !atoms[j].kind && atoms[j].literal >= 128) {
       char bytes[4];
@@ -726,19 +727,28 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
       if (!width)
         return false;
     }
+    unit[units].start = (uint8_t)j;
+    unit[units++].width = (uint8_t)width;
     j += width;
   }
-  starts[units] = count;
+  if (!prefix)
+    for (size_t left = 0; left < units / 2; ++left) {
+      size_t right = units - left - 1;
+      uint8_t start = unit[left].start, width = unit[left].width;
+      unit[left] = unit[right];
+      unit[right].start = start;
+      unit[right].width = width;
+    }
   if (!shell_source_work_charge(count + 1u))
     return false;
   /* states[j] means the first j character/byte units matched. Star
    * epsilon transitions are computed left to right, including adjacent
    * stars. Reverse the order of units, never the bytes of a character. */
-  bool states[SHELL_SCALAR_PATTERN_BYTES + 1] = {true};
+  bool states[SHELL_SCALAR_PATTERN_BYTES + 1];
+  states[0] = true;
   size_t step_cost = count + 1;
   for (size_t j = 0; j < units; ++j) {
-    const shell_scalar_pattern_atom_t *a =
-        &atoms[starts[prefix ? j : units - j - 1]];
+    const shell_scalar_pattern_atom_t *a = &atoms[unit[j].start];
     states[j + 1] = states[j] && a->kind == '*';
     step_cost += a->set_length;
   }
@@ -774,9 +784,8 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
     states[0] = false;
     bool live = false;
     for (size_t j = 0; j < units; ++j) {
-      size_t slot = prefix ? j : units - j - 1;
-      const shell_scalar_pattern_atom_t *a = &atoms[starts[slot]];
-      size_t literal_width = starts[slot + 1] - starts[slot];
+      const shell_scalar_pattern_atom_t *a = &atoms[unit[j].start];
+      size_t literal_width = unit[j].width;
       bool old = states[j + 1];
       if (a->kind == '*')
         states[j + 1] = old || states[j];
