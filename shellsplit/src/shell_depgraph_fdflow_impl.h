@@ -7071,6 +7071,9 @@ static SHELL_NONNULL(1, 3, 4) uint8_t
                       : dep_fd_operation_outcomes(ops + op, state, journal);
     outcomes = (uint8_t)((outcomes & (one | DEP_STATUS_MAY_FAIL)) |
                          (one & DEP_STATUS_MAY_FAIL));
+    /* Later operations cannot revive a failed batch or add a new outcome. */
+    if (outcomes == DEP_STATUS_MAY_FAIL)
+      break;
   }
   return outcomes;
 }
