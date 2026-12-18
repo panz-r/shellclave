@@ -16682,8 +16682,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
          fast->group_count * sizeof(workspace->group_route_state[0]));
   memset(workspace->group_shell_route_state, 0,
          fast->group_count * sizeof(workspace->group_shell_route_state[0]));
-  memset(workspace->owner_route_state, 0, sizeof(workspace->owner_route_state));
-  memset(workspace->owner_local_state, 0, sizeof(workspace->owner_local_state));
+  memset(workspace->owner_route_state, 0,
+         graph->node_count * sizeof(workspace->owner_route_state[0]));
+  memset(workspace->owner_local_state, 0,
+         graph->node_count * sizeof(workspace->owner_local_state[0]));
   /* Construction imported this parse's entry (dep_snapshot_frame_initialize).
    */
   workspace->persistent_route_state = dep_snapshot_alternatives(
