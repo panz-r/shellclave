@@ -660,6 +660,17 @@ static size_t test_inverse_match(const shell_test_literal_inverse_t *inverse,
   size_t width = inverse->pattern.value_len;
   if (width > length)
     return SIZE_MAX;
+  if (inverse->mode == SHELL_TEST_INVERSE_FIRST && width == 1) {
+    size_t probe = shell_source_work_probe_limit(length);
+    if (!probe)
+      return SIZE_MAX;
+    const char *hit =
+        memchr(bytes, (unsigned char)inverse->pattern.value[0], probe);
+    size_t tested = hit ? (size_t)(hit - bytes) + 1 : probe;
+    if (!shell_source_work_charge(tested))
+      return SIZE_MAX;
+    return hit ? tested - 1 : SIZE_MAX;
+  }
   size_t last = length - width;
   size_t at = inverse->mode == SHELL_TEST_INVERSE_SUFFIX ? last : 0;
   if (inverse->mode == SHELL_TEST_INVERSE_PREFIX)
