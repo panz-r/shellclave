@@ -6306,8 +6306,6 @@ struct dep_route_workspace {
   dep_fd_op_t op_scratch[SHELL_DEP_MAX_EDGES + SHELL_DEP_MAX_TOKENS];
   dep_route_set_t time_reports[SHELL_DEP_MAX_NODES];
   dep_route_set_t persistent_time_routes;
-  dep_route_set_t scoped_time_routes[SHELL_MAX_GROUPS];
-  bool scoped_time_routes_ready[SHELL_MAX_GROUPS];
   dep_route_set_t group_time_routes[SHELL_MAX_GROUPS];
   bool group_time_routes_ready[SHELL_MAX_GROUPS];
   dep_route_state_t persistent_route_state;
@@ -15557,7 +15555,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_publish_completed_scope(
 
 static SHELL_NONNULL(1, 2) bool dep_complete_route_group(
     dep_route_workspace_t *workspace, const dep_parse_context_t *context,
-    uint32_t group) {
+    uint32_t group, bool collect_time_reports) {
   workspace->journal.diagnostic_owner = context->group_node[group];
   uint16_t raw_parent = context->fast->groups[group].parent;
   int32_t parent = raw_parent == UINT16_MAX ? -1 : (int32_t)raw_parent;
@@ -15575,8 +15573,9 @@ static SHELL_NONNULL(1, 2) bool dep_complete_route_group(
     *completed_state =
         dep_fd_point_version(&frame->group_scope[group], completed_state);
   }
-  workspace->group_time_routes[group] =
-      dep_time_report_for_fd2(completed_state, &workspace->journal);
+  if (collect_time_reports)
+    workspace->group_time_routes[group] =
+        dep_time_report_for_fd2(completed_state, &workspace->journal);
   if (workspace->group_shell_time_routes_ready[group]) {
     if (frame->group_scope[group].mask) {
       if (!dep_publish_completed_scope(
@@ -15608,12 +15607,11 @@ static SHELL_NONNULL(1, 2) bool dep_complete_route_group(
                   : &workspace->persistent_route_state;
   *destination_state =
       dep_fd_point_version(&frame->group_parent[group], destination_state);
-  if (parent >= 0) {
-    workspace->group_time_routes[parent] =
-        dep_time_report_for_fd2(destination_state, &workspace->journal);
-  } else {
-    workspace->persistent_time_routes =
-        dep_time_report_for_fd2(destination_state, &workspace->journal);
+  if (collect_time_reports) {
+    dep_route_set_t *reports = parent >= 0
+                                   ? &workspace->group_time_routes[parent]
+                                   : &workspace->persistent_time_routes;
+    *reports = dep_time_report_for_fd2(destination_state, &workspace->journal);
   }
   return true;
 }
@@ -16434,9 +16432,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     target_time_boundary[time_boundaries[i].target] = i + 1;
   }
   uint32_t time_boundary_cursor = 0;
+  /* Only a local timing boundary can consume these fd 2 snapshots. Child
+   * graphs resolve their own boundaries before their routes are imported. */
+  bool collect_time_reports = time_boundary_count != 0;
   memset(workspace->time_reports, 0, sizeof(workspace->time_reports));
-  memset(workspace->scoped_time_routes_ready, 0,
-         sizeof(workspace->scoped_time_routes_ready));
   memset(workspace->group_time_routes_ready, 0,
          sizeof(workspace->group_time_routes_ready));
   memset(workspace->group_shell_time_routes_ready, 0,
@@ -16456,8 +16455,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   workspace->persistent_route_state = dep_snapshot_alternatives(
       &workspace->snapshot_tables[context->snapshot->persistent[0]]);
   workspace->entry_route_state = workspace->persistent_route_state;
-  workspace->persistent_time_routes = dep_time_report_for_fd2(
-      &workspace->persistent_route_state, &workspace->journal);
+  if (collect_time_reports)
+    workspace->persistent_time_routes = dep_time_report_for_fd2(
+        &workspace->persistent_route_state, &workspace->journal);
   for (uint32_t node = 0; node < graph->node_count; node++) {
     local_owner[node] = graph->nodes[node].type == SHELL_NODE_CMD &&
                         node_range[node] != UINT32_MAX &&
@@ -16563,7 +16563,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
              pipeline->group_tail[active_groups[active_group_count - 1]]
                      .redirect_end <= start) {
         uint32_t completed = active_groups[--active_group_count];
-        if (!dep_complete_route_group(workspace, context, completed))
+        if (!dep_complete_route_group(workspace, context, completed,
+                                      collect_time_reports))
           return SHELL_DEP_ETRUNC;
       }
       (void)source_event;
@@ -16611,20 +16612,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
         graph, fast, pipeline, node_range, node_group, owner);
     if (named_scope >= 0) {
       if (!workspace->scoped_state_active[named_scope]) {
-        workspace->scoped_state_active[named_scope] = true;
         bool effective_parent = enclosing_group >= 0 &&
                                 workspace->group_state_ready[enclosing_group];
-        int32_t report_parent =
+        int32_t parent_scope =
             dep_named_scope_parent(fast, group_exec, (uint32_t)named_scope);
         workspace->scoped_route_state[named_scope] =
             effective_parent ? workspace->group_route_state[enclosing_group]
-            : report_parent >= 0 &&
-                    workspace->scoped_time_routes_ready[report_parent]
-                ? workspace->scoped_route_state[report_parent]
+            : parent_scope >= 0 && workspace->scoped_state_active[parent_scope]
+                ? workspace->scoped_route_state[parent_scope]
                 : workspace->persistent_route_state;
-        workspace->scoped_time_routes[named_scope] = dep_time_report_for_fd2(
-            &workspace->scoped_route_state[named_scope], &workspace->journal);
-        workspace->scoped_time_routes_ready[named_scope] = true;
+        workspace->scoped_state_active[named_scope] = true;
       }
     }
     bool publishes_to_group = enclosing_group >= 0 &&
@@ -16812,9 +16809,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
        * belongs to the group endpoint, not every child. */
       workspace->group_state_ready[group] = true;
       workspace->group_route_state[group] = local_route_state;
-      workspace->group_time_routes[group] = dep_time_report_for_fd2(
-          &workspace->group_route_state[group], &workspace->journal);
-      workspace->group_time_routes_ready[group] = true;
+      if (collect_time_reports) {
+        workspace->group_time_routes[group] = dep_time_report_for_fd2(
+            &workspace->group_route_state[group], &workspace->journal);
+        workspace->group_time_routes_ready[group] = true;
+      }
       active_groups[active_group_count++] = group;
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TIME_BOUNDARIES);
       uint32_t boundary = target_time_boundary[owner];
@@ -16870,10 +16869,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
         owner_edges->effective_document[edge] = true;
     }
 
-    if (!one_shot_scope) {
+    if (collect_time_reports && !one_shot_scope &&
+        (publishes_to_group || named_scope < 0)) {
       dep_route_set_t *scope_reports =
           publishes_to_group ? &workspace->group_time_routes[enclosing_group]
-          : named_scope >= 0 ? &workspace->scoped_time_routes[named_scope]
                              : &workspace->persistent_time_routes;
       *scope_reports =
           dep_time_report_for_fd2(scope_route_state, &workspace->journal);
@@ -16881,7 +16880,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   }
   while (active_group_count) {
     uint32_t completed = active_groups[--active_group_count];
-    if (!dep_complete_route_group(workspace, context, completed))
+    if (!dep_complete_route_group(workspace, context, completed,
+                                  collect_time_reports))
       return SHELL_DEP_ETRUNC;
   }
 
