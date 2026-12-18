@@ -48839,7 +48839,16 @@ dep_validate_graph(const shell_dep_graph_t *g) {
 
   if (r.valid && has_abstract_arguments) {
     bool partial = false;
-    uint32_t ordinal_members[DEP_SCRIPT_UNROLL_LIMIT + 1];
+    uint64_t ordinal_seen[DEP_SCRIPT_UNROLL_LIMIT / 64 + 1] = {0};
+    uint64_t ordinal_repeated[DEP_SCRIPT_UNROLL_LIMIT / 64 + 1] = {0};
+    for (uint32_t n = 0; n < g->node_count; ++n) {
+      if (g->nodes[n].type != SHELL_NODE_CMD)
+        continue;
+      uint32_t ordinal = g->nodes[n].execution_ordinal;
+      uint64_t bit = UINT64_C(1) << (ordinal % 64u);
+      ordinal_repeated[ordinal / 64u] |= ordinal_seen[ordinal / 64u] & bit;
+      ordinal_seen[ordinal / 64u] |= bit;
+    }
     for (uint32_t n = 0; n < g->node_count; ++n) {
       const shell_dep_node_t *node = &g->nodes[n];
       if (node->type != SHELL_NODE_CMD)
@@ -48848,16 +48857,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       uint64_t abstract =
           cmd->abstract_present_args | cmd->abstract_nonempty_args;
       if (abstract) {
-        if (!partial) {
-          memset(ordinal_members, 0, sizeof(ordinal_members));
-          for (uint32_t n = 0; n < g->node_count; ++n)
-            if (g->nodes[n].type == SHELL_NODE_CMD)
-              ++ordinal_members[g->nodes[n].execution_ordinal];
-        }
         partial = true;
         if (!node->execution_ordinal ||
-            ordinal_members[node->execution_ordinal] != 1 || (abstract & 1u) ||
-            (abstract >> cmd->token_count) ||
+            (ordinal_repeated[node->execution_ordinal / 64u] &
+             (UINT64_C(1) << (node->execution_ordinal % 64u))) ||
+            (abstract & 1u) || (abstract >> cmd->token_count) ||
             (cmd->abstract_present_args & cmd->abstract_nonempty_args) ||
             (cmd->abstract_predicate_truth != SHELL_CONDITIONAL_TRUE &&
              cmd->abstract_predicate_truth != SHELL_CONDITIONAL_FALSE))
