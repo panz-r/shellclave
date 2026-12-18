@@ -29375,6 +29375,27 @@ TEST(symbolic_state_index_and_reverse_reachability) {
              finite, sizeof(finite) - 1, "/tmp", &limits, &fact, 1, &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(!graph.node_count && !graph.sair_operation_count);
+
+  /* Reuse the workspace with a product that has no accepting path, then
+   * revisit the finite product. The active transition classes differ. */
+  fact = (shell_dep_entry_scalar_t){
+      .name = "X", .name_len = 1, .kind = SHELL_DEP_SCALAR_NONEMPTY};
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             pair, sizeof(pair) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  fact.kind = SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
+  fact.value = "abcdefghij";
+  fact.value_len = 10;
+  fact.additional_exclusion_count = 1;
+  fact.additional_exclusions[0] =
+      (shell_dep_scalar_literal_t){"abcdefghijabcdefghij", 20};
+  ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+             finite, sizeof(finite) - 1, "/tmp", &limits, &fact, 1, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "p/yes") >= 0 &&
+         find_file_doc(&graph, "p/no") < 0);
   pass_count++;
 }
 
