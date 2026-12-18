@@ -761,6 +761,31 @@ shell_source_status_t shell_source_bytes_status(const char *input,
   bool high_bytes = false;
   bool unsupported = false;
   for (size_t i = 0; i < length; i++) {
+    /* Printable ASCII needs no classification. Keep scalar order in a
+     * mixed word so NUL still takes precedence over unsupported bytes. */
+    if (length - i >= sizeof(uint64_t) &&
+        shell_source_work_probe_limit(sizeof(uint64_t)) == sizeof(uint64_t)) {
+      uint64_t word;
+      memcpy(&word, input + i, sizeof(word));
+      const uint64_t high = UINT64_C(0x8080808080808080);
+      uint64_t low_control = word & UINT64_C(0xe0e0e0e0e0e0e0e0);
+      uint64_t del = word ^ UINT64_C(0x7f7f7f7f7f7f7f7f);
+      const uint64_t ones = UINT64_C(0x0101010101010101);
+      if (!((word | ((low_control - ones) & ~low_control) |
+             ((del - ones) & ~del)) &
+            high)) {
+        SHELL_SOURCE_WORD_SCAN(sizeof(word));
+        if (shell_source_work_exhausted())
+          return SHELL_SOURCE_TRUNCATED;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+        for (size_t byte = 0; byte < sizeof(word); ++byte)
+          shellsplit_test_metadata_charge(
+              SHELLSPLIT_TEST_WORK_BYTE_VALIDATION_BYTES);
+#endif
+        i += sizeof(word) - 1;
+        continue;
+      }
+    }
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted())
       return SHELL_SOURCE_TRUNCATED;
