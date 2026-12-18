@@ -37276,7 +37276,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   _Static_assert(SHELL_DEP_MAX_EDGES <= UINT16_MAX, "scalar read index");
   uint16_t read_head[SHELL_DEP_MAX_NODES];
   uint16_t read_next[SHELL_DEP_MAX_EDGES];
-  memset(read_head, 0, segment_result->graph.node_count * sizeof(*read_head));
+  bool has_reads = false;
   for (uint32_t e = segment_result->graph.edge_count; e > 0; --e) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
     const shell_dep_edge_t *edge = &segment_result->graph.edges[e - 1];
@@ -37293,6 +37293,11 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
                                &segment_result->graph.nodes[edge->to].doc))
       return SHELL_DEP_EUNMODELED;
     if (edge->type == SHELL_EDGE_ENV) {
+      if (!has_reads) {
+        memset(read_head, 0,
+               segment_result->graph.node_count * sizeof(*read_head));
+        has_reads = true;
+      }
       read_next[e - 1] = read_head[edge->to];
       read_head[edge->to] = (uint16_t)e;
     }
@@ -37425,7 +37430,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     /* Pure test graph observations include direct expansions and presence
      * queries. Mirror them once rather than counting a second read. */
     if (predicate)
-      for (uint32_t e = read_head[n]; e; e = read_next[e - 1]) {
+      for (uint32_t e = has_reads ? read_head[n] : 0; e; e = read_next[e - 1]) {
         DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_LOOP_PREDICATE_READ);
         const shell_dep_edge_t *edge = &segment_result->graph.edges[e - 1];
         const shell_dep_doc_t *doc =
