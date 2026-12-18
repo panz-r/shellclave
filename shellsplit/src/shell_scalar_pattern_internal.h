@@ -615,12 +615,15 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
           found = false;
           break;
         }
-        for (size_t j = 0; j < width; ++j)
-          if ((unsigned char)(*value)[prefix ? j : *length - j - 1u] !=
-              needle[j]) {
-            found = false;
-            break;
-          }
+        if (prefix) {
+          found = memcmp(*value, needle, width) == 0;
+        } else {
+          for (size_t j = 0; j < width; ++j)
+            if ((unsigned char)(*value)[*length - j - 1u] != needle[j]) {
+              found = false;
+              break;
+            }
+        }
         if (!found)
           break;
         at = width;
