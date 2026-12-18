@@ -628,6 +628,32 @@ static SHELL_NONNULL(1, 4) inline bool shell_source_match_plain_word(
  * lexical context. Use the same recognition in grammar and word projection. */
 static SHELL_NONNULL(1) inline bool shell_source_plain_declaration_command(
     const char *input, size_t end, size_t position, size_t *after) {
+  if (after)
+    *after = position;
+  if (position >= end)
+    return false;
+  switch (input[position]) {
+  case 'd':
+    return shell_source_match_plain_word(input, end, position, "declare", 7,
+                                         after);
+  case 't':
+    return shell_source_match_plain_word(input, end, position, "typeset", 7,
+                                         after);
+  case 'l':
+    return shell_source_match_plain_word(input, end, position, "local", 5,
+                                         after);
+  case 'e':
+    return shell_source_match_plain_word(input, end, position, "export", 6,
+                                         after);
+  case 'r':
+    return shell_source_match_plain_word(input, end, position, "readonly", 8,
+                                         after);
+  case '\\':
+    /* A leading escaped line ending may precede any declaration name. */
+    break;
+  default:
+    return false;
+  }
   return shell_source_match_plain_word(input, end, position, "declare", 7,
                                        after) ||
          shell_source_match_plain_word(input, end, position, "typeset", 7,
