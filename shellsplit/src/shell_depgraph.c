@@ -29829,9 +29829,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
    * body consequently see the same descriptor state Bash installs before
    * entering the group. */
   bool *prebuilt_group_tail = locals->prebuilt_group_tail;
-  memset(prebuilt_group_tail, 0, sizeof(locals->prebuilt_group_tail));
   dep_group_redirects_t *group_redirects = NULL;
   if (fast->group_count) {
+    memset(prebuilt_group_tail, 0, fast->count * sizeof(*prebuilt_group_tail));
     /* The event tables keep their representation bound. Only the file chain
      * is sized by the granted edge bound: it is indexed by installed edges,
      * and a zero grant leaves it empty because no edge is then installed. */
@@ -30549,7 +30549,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     const shell_range_t *range = &fast->cmds[si];
     uint32_t rstart = range->start;
     uint32_t rlen = range->len;
-    if (prebuilt_group_tail[si] ||
+    if ((fast->group_count && prebuilt_group_tail[si]) ||
         (shell_execution_document(&lexical_documents[si]) &&
          execution->pipeline.trailing_group[si] != UINT16_MAX))
       continue;
