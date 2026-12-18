@@ -1945,6 +1945,7 @@ static SHELL_NONNULL(1, 2,
   uint32_t key = dep_process_key(journal, op, true);
   if (key == SHELL_DEP_FD_NONE)
     return false;
+  uint32_t selector = 0;
   uint32_t guard_key = SHELL_DEP_FD_NONE;
   if (op->guard) {
     if (!dep_process_guard_prepare(state, journal, op->guard))
@@ -2008,7 +2009,8 @@ static SHELL_NONNULL(1, 2,
             return false;
           dep_fd_ref_t fd = dep_fd_numeric(choices.routes[i].value);
           if (fd.value > SHELL_DEP_FD_MAX) {
-            uint32_t selector = dep_allocation_selector(journal, key);
+            if (!selector)
+              selector = dep_allocation_selector(journal, key);
             if (!selector)
               return false;
             if (!dep_allocation_store_places(&branch, journal, key, fd.value,
