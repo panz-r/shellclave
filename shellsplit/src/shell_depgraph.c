@@ -35366,6 +35366,8 @@ dep_case_machine_match(const dep_case_machine_t *m,
   unsigned high = decimal ? '9' : DEP_CASE_MACHINE_ALPHABET;
   for (unsigned ch = low; ch <= high; ++ch) {
     uint64_t mask = m->matches[ch - 1];
+    if (single)
+      mask &= start; /* Only these states can participate in the sole step. */
     size_t i = 0;
     if (!shell_source_work_charge(letters + 1u))
       return DEP_CASE_MAY_MATCH;
@@ -35377,6 +35379,20 @@ dep_case_machine_match(const dep_case_machine_t *m,
       alphabet[letters] = mask;
       ascii[letters++] = is_ascii;
     }
+  }
+  /* The single-symbol middle has no further subset to explore. Evaluate
+   * each transition class directly rather than interning its successor. */
+  if (single) {
+    for (size_t i = 0; i < letters; ++i) {
+      outcomes |= dep_case_machine_outcome(
+          m, dep_case_machine_step(m, start, alphabet[i]), c->suffix);
+      if (outcomes == (SHELL_TEST_TRUE | SHELL_TEST_FALSE) ||
+          shell_source_work_exhausted())
+        return DEP_CASE_MAY_MATCH;
+    }
+    return outcomes == SHELL_TEST_TRUE    ? DEP_CASE_MUST_MATCH
+           : outcomes == SHELL_TEST_FALSE ? DEP_CASE_CANNOT_MATCH
+                                          : DEP_CASE_MAY_MATCH;
   }
   dep_case_subset_queue_t queue = {0};
   if (decimal) {
@@ -35397,17 +35413,16 @@ dep_case_machine_match(const dep_case_machine_t *m,
     if (outcomes == (SHELL_TEST_TRUE | SHELL_TEST_FALSE) ||
         shell_source_work_exhausted())
       return DEP_CASE_MAY_MATCH;
-    if (!single)
-      for (size_t j = 0; j < letters; ++j) {
-        unsigned width = bounded ? queue.states[i].right + ascii[j] : 0;
-        if (bounded && width > c->middle_max_chars)
-          continue;
-        if (!dep_case_subset_enqueue(
-                &queue,
-                dep_case_machine_step(m, queue.states[i].left, alphabet[j]),
-                width))
-          return DEP_CASE_MAY_MATCH;
-      }
+    for (size_t j = 0; j < letters; ++j) {
+      unsigned width = bounded ? queue.states[i].right + ascii[j] : 0;
+      if (bounded && width > c->middle_max_chars)
+        continue;
+      if (!dep_case_subset_enqueue(
+              &queue,
+              dep_case_machine_step(m, queue.states[i].left, alphabet[j]),
+              width))
+        return DEP_CASE_MAY_MATCH;
+    }
   }
   if (shell_source_work_exhausted())
     return DEP_CASE_MAY_MATCH;
