@@ -13469,6 +13469,44 @@ TEST(publication_census_work_accounting) {
   pass_count++;
 }
 
+TEST(transient_document_liveness_work_accounting) {
+  static const struct {
+    const char *source;
+    bool transient;
+    bool inspect_versions;
+  } cases[] = {
+      {"printf x >out", false, false},
+      {"exec 3>out; exec 3>&-", true, false},
+      {"exec {fd}>out; printf x >&$fd", false, false},
+      {"exec {fd}>out", false, true},
+      {"exec {fd}>out; exec {fd}>&-", true, true},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    size_t versions =
+        shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_DOCUMENT_LIVENESS);
+    ASSERT((versions != 0) == cases[i].inspect_versions);
+#endif
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t files = 0;
+    for (uint32_t n = 0; n < graph.node_count; ++n) {
+      const shell_dep_node_t *node = &graph.nodes[n];
+      if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_FILE)
+        continue;
+      files++;
+      ASSERT(((node->doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT) != 0) ==
+             cases[i].transient);
+    }
+    ASSERT(files == 1);
+  }
+  pass_count++;
+}
+
 TEST(prior_assignment_lookup_work_accounting) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   shell_dep_graph_t graph;
@@ -30998,6 +31036,7 @@ int main(int argc, char **argv) {
   RUN(journal_restore_work_accounting);
   RUN(guard_bookkeeping_work_accounting);
   RUN(publication_census_work_accounting);
+  RUN(transient_document_liveness_work_accounting);
   RUN(initial_cwd_long_spelling_capacity);
   RUN(prior_assignment_lookup_work_accounting);
   RUN(observation_transfer_work_accounting);

@@ -13950,45 +13950,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) void dep_mark_transient_documents(
   bool effective_documents[SHELL_DEP_MAX_NODES] = {false};
   bool numeric_setup_documents[SHELL_DEP_MAX_NODES] = {false};
   bool retained_setup_documents[SHELL_DEP_MAX_NODES] = {false};
-  memset(named_setup_documents, 0,
-         SHELL_DEP_MAX_NODES * sizeof(named_setup_documents[0]));
-  memset(live_named_documents, 0,
-         SHELL_DEP_MAX_NODES * sizeof(live_named_documents[0]));
-  for (uint32_t edge = 0; edge < original_edge_count; edge++) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_EDGES);
-    const shell_dep_edge_t *original = &original_edges[edge];
-    if (original->source_fd != SHELL_DEP_FD_NAMED &&
-        original->target_fd != SHELL_DEP_FD_NAMED)
-      continue;
-    uint32_t document = dep_edge_document_index(graph, original);
-    if (document != UINT32_MAX)
-      named_setup_documents[document] = true;
-  }
-
-  /* Every version of every outcome: a binding can be live in one version
-   * only. */
-  for (unsigned outcome = 0; outcome < 5; outcome++) {
-    if (!(final->mask & (1u << outcome)))
-      continue;
-    dep_route_iterator_t versions = dep_route_iterator(&final->state[outcome]);
-    uint32_t root;
-    while (dep_route_next(&versions, journal, &root)) {
-      dep_route_state_t version = dep_route_state_single(root);
-      dep_live_named_walk_t walk = {graph,
-                                    original_edges,
-                                    &version,
-                                    journal,
-                                    named_setup_documents,
-                                    original_edge_count,
-                                    live_named_documents};
-      (void)dep_route_map_diff(journal, root, entry_root,
-                               dep_mark_live_named_change, &walk);
-    }
-  }
-
-  /* Accumulate document use and numeric setup in one graph pass. The old
-   * per-document edge search made a graph with D documents and E edges cost
-   * O(D*E), despite both relations being simple endpoint properties. */
+  /* Classify retained setup and effective byte edges in one pass. */
+  bool has_document_setup = false;
   for (uint32_t edge_index = 0; edge_index < graph->edge_count; edge_index++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_EDGES);
     const shell_dep_edge_t *edge = &graph->edges[edge_index];
@@ -14001,37 +13964,82 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) void dep_mark_transient_documents(
       effective_documents[edge->to] = true;
     if (edge->type != SHELL_EDGE_FD_OPEN)
       continue;
-    retained_setup_documents[edge->from] |=
-        graph->nodes[edge->from].type == SHELL_NODE_DOC;
-    retained_setup_documents[edge->to] |=
-        graph->nodes[edge->to].type == SHELL_NODE_DOC;
-    if (graph->nodes[edge->from].type == SHELL_NODE_DOC &&
-        edge->target_fd != SHELL_DEP_FD_NAMED)
+    bool from_document = graph->nodes[edge->from].type == SHELL_NODE_DOC;
+    bool to_document = graph->nodes[edge->to].type == SHELL_NODE_DOC;
+    has_document_setup |= from_document || to_document;
+    retained_setup_documents[edge->from] |= from_document;
+    retained_setup_documents[edge->to] |= to_document;
+    if (from_document && edge->target_fd != SHELL_DEP_FD_NAMED)
       numeric_setup_documents[edge->from] = true;
-    if (edge->to != edge->from &&
-        graph->nodes[edge->to].type == SHELL_NODE_DOC &&
+    if (edge->to != edge->from && to_document &&
         edge->source_fd != SHELL_DEP_FD_NAMED)
       numeric_setup_documents[edge->to] = true;
   }
 
+  /* Both file and here-document classification require a retained setup. */
+  if (!has_document_setup)
+    return;
+
+  memset(named_setup_documents, 0,
+         SHELL_DEP_MAX_NODES * sizeof(named_setup_documents[0]));
+  memset(live_named_documents, 0,
+         SHELL_DEP_MAX_NODES * sizeof(live_named_documents[0]));
+  bool has_named_setup = false;
+  for (uint32_t edge = 0; edge < original_edge_count; edge++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_EDGES);
+    const shell_dep_edge_t *original = &original_edges[edge];
+    if (original->source_fd != SHELL_DEP_FD_NAMED &&
+        original->target_fd != SHELL_DEP_FD_NAMED)
+      continue;
+    uint32_t document = dep_edge_document_index(graph, original);
+    if (document != UINT32_MAX && retained_setup_documents[document] &&
+        !effective_documents[document]) {
+      named_setup_documents[document] = true;
+      has_named_setup = true;
+    }
+  }
+
+  /* Only a retained, byte-unused setup can become transient. Without
+   * a named candidate, no final descriptor version can affect its flag. */
+  if (has_named_setup) {
+    /* Every version of every outcome: a binding can be live in one version
+     * only. */
+    for (unsigned outcome = 0; outcome < 5; outcome++) {
+      if (!(final->mask & (1u << outcome)))
+        continue;
+      dep_route_iterator_t versions =
+          dep_route_iterator(&final->state[outcome]);
+      uint32_t root;
+      while (dep_route_next(&versions, journal, &root)) {
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DOCUMENT_LIVENESS);
+        dep_route_state_t version = dep_route_state_single(root);
+        dep_live_named_walk_t walk = {graph,
+                                      original_edges,
+                                      &version,
+                                      journal,
+                                      named_setup_documents,
+                                      original_edge_count,
+                                      live_named_documents};
+        (void)dep_route_map_diff(journal, root, entry_root,
+                                 dep_mark_live_named_change, &walk);
+      }
+    }
+  }
+
   for (uint32_t node = 0; node < graph->node_count; node++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_EDGES);
-    shell_dep_node_t *document = &graph->nodes[node];
-    if (document->type != SHELL_NODE_DOC)
+    if (!retained_setup_documents[node] || effective_documents[node])
       continue;
-    bool effective = effective_documents[node];
-    /* Historical named setup counts only while its edge survives the
-     * reachability filter: an unreachable command keeps no setup edge. */
-    bool retired_named_setup = named_setup_documents[node] &&
-                               !live_named_documents[node] &&
-                               retained_setup_documents[node];
+    shell_dep_node_t *document = &graph->nodes[node];
+    bool live_named = has_named_setup && live_named_documents[node];
+    bool retired_named_setup =
+        has_named_setup && named_setup_documents[node] && !live_named;
     if (document->doc.kind == SHELL_DOC_FILE) {
-      if (!effective && (numeric_setup_documents[node] || retired_named_setup))
+      if (numeric_setup_documents[node] || retired_named_setup)
         document->doc.flags |= SHELL_DEP_DOC_FLAG_TRANSIENT;
     } else if ((document->doc.kind == SHELL_DOC_HEREDOC ||
                 document->doc.kind == SHELL_DOC_HERESTRING) &&
-               !effective && !live_named_documents[node] &&
-               retained_setup_documents[node]) {
+               !live_named) {
       /* A document of a command that never executes keeps no setup edge and
        * was not evaluated. */
       document->doc.flags |= SHELL_DEP_DOC_FLAG_TRANSIENT;
