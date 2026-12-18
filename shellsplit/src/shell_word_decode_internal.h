@@ -71,6 +71,13 @@ static inline SHELL_NONNULL(1, 5) bool shell_word_dynamic_region(
     const char *text, size_t length, size_t i, char quote, size_t *after) {
   char c = text[i];
   *after = i;
+  if (quote != '\'' && c == '$' && length - i >= 2 && text[i + 1] == '(' &&
+      (length - i == 2 || text[i + 2] != '\\') &&
+      !shell_source_work_exhausted()) {
+    if (length - i >= 3 && text[i + 2] == '(')
+      return shell_source_skip_arithmetic_expansion(text, length, i, after);
+    return shell_source_find_balanced_parentheses(text, length, i + 1, after);
+  }
   if (quote != '\'' && c == '$' &&
       shell_source_dollar_parentheses_open(text, length, i, NULL)) {
     if (shell_source_dollar_arithmetic_open(text, length, i, NULL))
