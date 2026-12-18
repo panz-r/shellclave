@@ -6773,7 +6773,6 @@ static SHELL_NONNULL(1, 2) shell_tokenize_status_t
   shell_command_t *grown = realloc(*commands, next * sizeof(**commands));
   if (!grown)
     return SHELL_TOKENIZE_ENOMEM;
-  memset(grown + *capacity, 0, (next - *capacity) * sizeof(*grown));
   *commands = grown;
   *capacity = next;
   return SHELL_TOKENIZE_OK;
@@ -7575,8 +7574,6 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
     return SHELL_TOKENIZE_ENOMEM;
   }
 
-  memset(*commands, 0, count * sizeof(shell_command_t));
-
   shell_tokenizer_init_prechecked(&state, input, input_length);
   cases = (shell_tokenizer_case_cursor_t){.enabled = structure_case};
   if_context = (full_if_keyword_context_t){0};
@@ -8008,7 +8005,7 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
           &pipeline_prefix,
           full_pipeline_prefix_word(input, input_length, &token));
     if (prefix_step == SHELL_PIPE_PREFIX_OVERFLOW) {
-      shell_commands_free(*commands, count);
+      shell_commands_free(*commands, current_command + 1);
       *commands = NULL;
       *command_count = 0;
       return SHELL_TOKENIZE_EOVERFLOW;
@@ -8053,7 +8050,7 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
                SHELL_TOKEN_PIPE ||
            current_cmd->tokens[current_cmd->token_count - 1].type ==
                SHELL_TOKEN_PIPE_BOTH)) {
-        shell_commands_free(*commands, count);
+        shell_commands_free(*commands, current_command + 1);
         *commands = NULL;
         *command_count = 0;
         return SHELL_TOKENIZE_EPARSE;
@@ -8286,11 +8283,10 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
     }
   }
 
-  /* The fill pass can exhaust a budget that the count pass fitted. All
-   * allocated slots are initialized, including any unused tail slots. */
+  /* Only the prefix through current_command owns initialized records. */
   resource = tokenizer_resource_status();
   if (resource != SHELL_TOKENIZE_OK) {
-    shell_commands_free(*commands, count);
+    shell_commands_free(*commands, current_command + 1);
     *commands = NULL;
     return resource;
   }
