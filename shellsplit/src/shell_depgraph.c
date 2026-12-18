@@ -1978,7 +1978,7 @@ enum {
 };
 typedef struct {
   char head[DEP_WORD_HEAD];
-  char tail[DEP_WORD_TAIL];
+  char tail[DEP_WORD_TAIL]; /* Indexed by decoded position modulo capacity. */
   size_t length;
   /* Match exact fd-zero aliases while collapsing repeated separators and
    * standalone "." components. Parent components are considered separately
@@ -2024,10 +2024,10 @@ static SHELL_NONNULL(3) bool dep_static_word_byte(unsigned char byte,
   }
   /* A stored escaped newline can disappear when Bash expands BASH_ENV/ENV
    * at startup, even if quote removal in the parent preserved both bytes. */
-  if (position && byte == '\n' && word->tail[DEP_WORD_TAIL - 1] == '\\')
+  if (position && byte == '\n' &&
+      word->tail[(position - 1) % DEP_WORD_TAIL] == '\\')
     word->startup_reexpansion_possible = true;
-  memmove(word->tail, word->tail + 1, DEP_WORD_TAIL - 1);
-  word->tail[DEP_WORD_TAIL - 1] = (char)byte;
+  word->tail[position % DEP_WORD_TAIL] = (char)byte;
   word->length = position + 1;
   if (byte == '$' || byte == '`' || (byte == '~' && position == 0))
     word->startup_reexpansion_possible = true;
@@ -2081,18 +2081,24 @@ static SHELL_NONNULL(1, 2) bool dep_static_word_names(
   size_t length = strlen(name);
   if (word->length < length || length >= DEP_WORD_TAIL)
     return false;
-  const char *end = word->tail + DEP_WORD_TAIL;
-  return !memcmp(end - length, name, length) &&
-         (word->length == length || end[-(ptrdiff_t)length - 1] == '/');
+  size_t start = (word->length - length) % DEP_WORD_TAIL;
+  size_t first = DEP_WORD_TAIL - start;
+  if (first > length)
+    first = length;
+  return !memcmp(word->tail + start, name, first) &&
+         !memcmp(word->tail, name + first, length - first) &&
+         (word->length == length ||
+          word->tail[(start + DEP_WORD_TAIL - 1) % DEP_WORD_TAIL] == '/');
 }
 
 /* Terminal directory syntax must survive lexical alias normalization. A
  * directory cannot supply the bytes of a Bash script or startup file. */
 static SHELL_NONNULL(1) bool dep_stdin_requires_directory(
     const dep_static_word_t *word) {
-  return word->length && (word->tail[DEP_WORD_TAIL - 1] == '/' ||
-                          dep_static_word_names(word, ".") ||
-                          dep_static_word_names(word, ".."));
+  return word->length &&
+         (word->tail[(word->length - 1) % DEP_WORD_TAIL] == '/' ||
+          dep_static_word_names(word, ".") ||
+          dep_static_word_names(word, ".."));
 }
 
 /* When a static path has parent components, its lexical spelling can still
