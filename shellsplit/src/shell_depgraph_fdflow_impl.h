@@ -533,6 +533,7 @@ static SHELL_NONNULL(1, 2) bool dep_import_route_alternatives(
   }
   dep_route_state_t result = {0};
   bool first = true;
+  const uint32_t capture = imports->process_capture_mask & 7u;
   for (uint32_t path = 0; path < paths; path++) {
     /* A root parse's table holds one empty version: the contract. */
     dep_route_iterator_t versions =
@@ -549,18 +550,21 @@ static SHELL_NONNULL(1, 2) bool dep_import_route_alternatives(
       if (ifs != dep_ifs_get(&one, changes) &&
           !dep_ifs_store(&one, changes, ifs))
         return false;
-      for (uint32_t fd = 0; fd < 3; fd++)
-        if ((imports->process_capture_mask & (1u << fd)) &&
-            !dep_child_install_capture(&one, changes, fd))
+      for (uint32_t pending = capture; pending; pending &= pending - 1) {
+        uint32_t fd = (uint32_t)shell_ctz32(pending);
+        if (!dep_child_install_capture(&one, changes, fd))
           return false;
+      }
       if (imports->path_process_domain_present[path]) {
         shell_fd_partition_t domain = imports->path_process_domain[path];
-        /* A capture replaces the child's standard stream with its own pipe. */
-        for (uint32_t part = 0; part < SHELL_FD_PARTS; part++)
-          for (uint32_t fd = 0; fd < 3; fd++)
-            if ((imports->process_capture_mask & (1u << fd)) &&
-                shell_fd_occupancy_feasible(&domain.part[part]))
-              shell_fd_occupancy_set(&domain.part[part], fd, false, true);
+        /* Binding a capture forces those descriptors occupied. Strong
+         * updates preserve feasibility, so test each original part once. */
+        if (capture)
+          for (uint32_t part = 0; part < SHELL_FD_PARTS; part++)
+            if (shell_fd_occupancy_feasible(&domain.part[part])) {
+              domain.part[part].may_free &= ~(uint64_t)capture;
+              domain.part[part].may_occupied |= capture;
+            }
         if (imports->process_capture_mask)
           shell_fd_partition_normalize(&domain);
         if (!dep_fd_domain_store(&one, changes, &domain))
