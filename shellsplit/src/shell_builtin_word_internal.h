@@ -1020,10 +1020,13 @@ static inline SHELL_NONNULL(1, 2, 3) bool shell_scalar_mixed_trim_pattern(
         ++end;
       if (end < n && raw[end] == ']')
         ++end;
-      while (end < n && raw[end] != ']')
-        ++end;
-      if (end < n && end - i + 1 <= SHELL_SCALAR_PATTERN_BYTES - used &&
-          shell_scalar_trim_pattern(raw + i, end - i + 1)) {
+      size_t room = SHELL_SCALAR_PATTERN_BYTES - used;
+      size_t stop = i + (room < n - i ? room : n - i);
+      const char *closing =
+          end < stop ? memchr(raw + end, ']', stop - end) : NULL;
+      if (closing && shell_scalar_trim_pattern(
+                         raw + i, (size_t)(closing - (raw + i)) + 1)) {
+        end = (size_t)(closing - raw);
         memcpy(storage + used, raw + i, end - i + 1);
         used += end - i + 1;
         i = end;
