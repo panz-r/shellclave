@@ -12971,12 +12971,11 @@ static SHELL_NONNULL(1) uint8_t
  * `then` list runs, and bank the list's outcomes when an `else` or `elif`
  * follows. */
 static SHELL_NONNULL(1) void dep_cwd_branch_enter(
-    const dep_parse_context_t *context, uint32_t event) {
+    const dep_parse_context_t *context, uint32_t event, int32_t group) {
   uint8_t role, arm;
-  if (!dep_event_section(context, event, &role, &arm))
+  if (!dep_lexical_event_section(context->fast, event, group, &role, &arm))
     return;
   dep_snapshot_frame_t *frame = context->snapshot;
-  uint32_t group = (uint32_t)dep_snapshot_event_group(context, event);
   uint8_t *section = frame->cwd_if_section[group];
   if (role == section[0] && arm == section[1])
     return;
@@ -13077,7 +13076,7 @@ static SHELL_NONNULL(1, 3, 4,
     frame->cwd_scope[0].state[0] = frame->cwd_scope[0].state[1] = incoming;
     frame->cwd_initialized = true;
   }
-  dep_cwd_branch_enter(context, event);
+  dep_cwd_branch_enter(context, event, (int32_t)scope - 1);
   dep_cwd_flow_t *flow = &frame->cwd_scope[scope];
   if (scope == 0) {
     const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
