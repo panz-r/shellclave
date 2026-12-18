@@ -29873,6 +29873,20 @@ TEST(entry_name_index_scaling) {
   pass_count++;
 }
 
+TEST(loop_skip_many_unreached_compound_spans) {
+  char source[1024] = "for x in a b; do if test x = y; then ";
+  for (unsigned i = 0; i < 19; i++)
+    strcat(source, "for y in a; do :; done; ");
+  strcat(source, "cat p/then; else cat p/else; fi; done");
+  shell_dep_graph_t graph;
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(count_type(&graph, SHELL_NODE_CMD) == 4);
+  ASSERT(find_file_doc(&graph, "p/then") < 0);
+  ASSERT(find_file_doc(&graph, "p/else") >= 0);
+  pass_count++;
+}
+
 /* Distinct lexical segments also exercise the full-cache fallback. */
 TEST(loop_segment_plan_recent_hit) {
   shell_dep_graph_t graph;
@@ -31296,6 +31310,7 @@ int main(int argc, char **argv) {
   RUN(env_assignment_verification_reuse);
   RUN(loop_segment_plan_recent_hit);
   RUN(loop_segment_plan_index_scaling);
+  RUN(loop_skip_many_unreached_compound_spans);
   RUN(loop_reuses_immutable_segment_plans);
   RUN(validation_shared_cwd_reference_bounds);
   RUN(cwd_relative_child_transition_scaling);

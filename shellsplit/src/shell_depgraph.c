@@ -33780,9 +33780,24 @@ static SHELL_NONNULL(1) shell_dep_error_t
 /* Discard already syntax-qualified compound spans in an unreachable list. */
 static SHELL_NONNULL(1) void dep_loop_skip_compound_spans(
     dep_loop_lowering_t *script, size_t end) {
-  while (script->next_span < script->span_count &&
-         script->spans[script->next_span].start < end)
-    script->next_span++;
+  size_t lo = script->next_span, hi = script->span_count;
+  /* Small skips are common; avoid a search unless three spans are dead. */
+  for (unsigned i = 0; i < 3; i++) {
+    if (lo == hi || script->spans[lo].start >= end) {
+      script->next_span = lo;
+      return;
+    }
+    ++lo;
+  }
+  /* The source-ordered suffix starts at the first qualifying span. */
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (script->spans[mid].start < end)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  script->next_span = lo;
 }
 
 /* Guard planning can retain immutable dynamic values for publication.
