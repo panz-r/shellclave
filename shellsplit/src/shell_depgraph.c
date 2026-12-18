@@ -40123,6 +40123,15 @@ static SHELL_NONNULL(1, 2) bool dep_file_observer_cached(
   return cache[owner] == 2;
 }
 
+static SHELL_NONNULL(1, 2) bool dep_pure_test_body(const shell_dep_node_t *node,
+                                                   uint8_t *cache) {
+  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE)
+    return false;
+  if (!*cache)
+    *cache = dep_file_observer_valid(&node->cmd, false) ? 2 : 1;
+  return *cache == 2;
+}
+
 /* Conditional ENV_READ records are emitted for numeric and terminal
  * operands. Compound summaries do not retain all primary predicates. */
 /* The retained argv omits prefixes, redirects and elided words, just as the
@@ -41504,6 +41513,7 @@ typedef struct {
   uint16_t env_owner_count[SHELL_DEP_MAX_NODES];
   bool command_assignment[SHELL_DEP_MAX_NODES];
   bool unowned_assignment;
+  bool has_group_or_redirect;
   /* The group of a GROUP containment edge into a command, plus one. */
   uint32_t command_group[SHELL_DEP_MAX_NODES];
   bool command_group_conflict[SHELL_DEP_MAX_NODES];
@@ -41808,6 +41818,10 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->endpoint_topology_valid[node] = true;
     index->control_head[node] = 0;
     index->has_group |= graph->nodes[node].type == SHELL_NODE_GROUP;
+    index->has_group_or_redirect |=
+        graph->nodes[node].type == SHELL_NODE_GROUP ||
+        (graph->nodes[node].type == SHELL_NODE_CMD &&
+         graph->nodes[node].cmd.has_redirections);
     if (graph->nodes[node].type == SHELL_NODE_CMD) {
       const shell_dep_cmd_t *cmd = &graph->nodes[node].cmd;
       dep_validation_index_pipe_pair(graph, index, cmd->pipe_stdin_source,
@@ -47596,22 +47610,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   /* Substitution pipes alone do not rename inherited descriptors. Exclude
    * any explicit setup or compound owner before extending the flat stream
    * identity proofs to nested simple commands. */
-  bool unremapped_streams =
-      r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED);
+  bool check_test_body = r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED);
+  bool unremapped_streams = check_test_body && !index.has_group_or_redirect;
   uint8_t observer_cache[SHELL_DEP_MAX_NODES] = {0};
-  bool pure_test_body[SHELL_DEP_MAX_NODES] = {false};
-  if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
-    for (uint32_t n = 0; n < g->node_count; ++n) {
-      const shell_dep_node_t *node = &g->nodes[n];
-      if (node->type == SHELL_NODE_GROUP ||
-          (node->type == SHELL_NODE_CMD && node->cmd.has_redirections))
-        unremapped_streams = false;
-      if (node->type == SHELL_NODE_CMD &&
-          node->cmd.kind == SHELL_COMMAND_SIMPLE)
-        pure_test_body[n] = dep_file_observer_cached(g, observer_cache, n);
-    }
-    unremapped_streams &= !index.explicit_stream_setup;
-  }
+  unremapped_streams &= !index.explicit_stream_setup;
 
   for (uint32_t i = 0;
        i < g->edge_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
@@ -48464,12 +48466,14 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     if (ok &&
         ((e->type == SHELL_EDGE_READ || e->type == SHELL_EDGE_PIPE ||
           (e->type == SHELL_EDGE_SUBST && e->target_fd != SHELL_DEP_FD_NONE)) &&
-         pure_test_body[e->to]))
+         check_test_body &&
+         dep_pure_test_body(&g->nodes[e->to], &observer_cache[e->to])))
       ok = false;
     if (ok &&
         (e->type == SHELL_EDGE_WRITE || e->type == SHELL_EDGE_APPEND ||
          e->type == SHELL_EDGE_PIPE || e->type == SHELL_EDGE_SUBST) &&
-        pure_test_body[e->from] && e->source_fd != 2)
+        e->source_fd != 2 && check_test_body &&
+        dep_pure_test_body(&g->nodes[e->from], &observer_cache[e->from]))
       ok = false;
 
     if (!ok) {
