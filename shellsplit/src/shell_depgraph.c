@@ -23264,15 +23264,26 @@ static SHELL_NONNULL(1, 3, 5) bool dep_case_question_containment(
     size_t stop = at + chunk;
     if (!a->kind) {
       const char *hit = memchr(value + at, a->literal, chunk);
-      if (!hit) {
-        at = stop;
-        continue;
+      if (hit) {
+        possible = true;
+        if (left != SIZE_MAX && right != SIZE_MAX) {
+          size_t begin = at > left ? at : left;
+          size_t finish = stop < length - right ? stop : length - right;
+          size_t first_hit = (size_t)(hit - value);
+          if (begin < finish && first_hit < finish &&
+              (first_hit >= begin ||
+               memchr(value + begin, a->literal, finish - begin))) {
+            *full = true;
+            return true;
+          }
+        }
       }
-      at = (size_t)(hit - value);
+      at = stop;
+      continue;
     }
     for (; at < stop; ++at) {
       unsigned char c = (unsigned char)value[at];
-      if (a->kind ? c >= 128u || !members[c] : c != a->literal)
+      if (c >= 128u || !members[c])
         continue;
       if (left != SIZE_MAX && right != SIZE_MAX && at >= left &&
           length - at - 1u >= right) {
