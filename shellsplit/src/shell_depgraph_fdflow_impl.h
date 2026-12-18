@@ -5849,6 +5849,12 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_factor_choices(
     dep_route_journal_t *journal) {
   if (!have_choice[0] || !have_choice[1])
     return true;
+  if (chosen[0].root == chosen[1].root) {
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+    have_choice[1] = false;
+    return true;
+  }
   dep_route_state_t factored = chosen[0];
   bool apart = false;
   if (!dep_fd_factor_origins(&factored, journal, chosen[1].root, &apart))
