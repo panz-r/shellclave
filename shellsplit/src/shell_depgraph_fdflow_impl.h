@@ -8971,8 +8971,13 @@ bool shellsplit_test_collection_census_work_contract(void *workspace) {
   dep_fd_flow_t empty = {0};
   shellsplit_test_source_scan_reset();
   dep_route_mark_flow(j, &empty);
+  if (shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_COLLECTION_ROOTS))
+    return false;
+  dep_fd_flow_t sparse = {.mask = 1u | 16u};
+  dep_route_mark_flow(j, &sparse);
+  /* One visit and one state mark for each present outcome. */
   return shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_COLLECTION_ROOTS) ==
-         5;
+         4;
 }
 
 /* Indirection must retain the no-save alternatives, including their causes. */

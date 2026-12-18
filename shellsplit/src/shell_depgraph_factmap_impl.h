@@ -392,10 +392,10 @@ static SHELL_NONNULL(1, 2) void dep_route_mark_state(
 static SHELL_NONNULL(1,
                      2) void dep_route_mark_flow(dep_route_journal_t *journal,
                                                  const dep_fd_flow_t *flow) {
-  for (unsigned i = 0; i < 5; i++) {
+  for (unsigned active = flow->mask & 31u; active; active &= active - 1) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_COLLECTION_ROOTS);
-    if (flow->mask & (1u << i))
-      dep_route_mark_state(journal, &flow->state[i]);
+    const unsigned i = (unsigned)shell_ctz32(active);
+    dep_route_mark_state(journal, &flow->state[i]);
   }
 }
 
