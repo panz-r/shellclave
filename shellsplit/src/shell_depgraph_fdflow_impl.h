@@ -1636,13 +1636,13 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
   }
   bool relative = source_places && !source_known;
   shell_fd_occupancy_t domain = dep_fd_occupancy_masks(state, journal);
-  bool observable[64] = {false};
+  uint64_t observable = 0;
   for (uint32_t i = 0; i < journal->observable_fd_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_INVENTORY);
     uint32_t fd = journal->observable_fds[i];
     if (fd >= 64)
       break;
-    observable[fd] = true;
+    observable |= UINT64_C(1) << fd;
   }
   shell_fd_occupancy_t hidden = {0, 0}, hidden_only = {0, 0};
   shell_fd_occupancy_t by_place[64], hidden_tail = {0, 0};
@@ -1680,7 +1680,7 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
       }
     }
     if (selected_low != -2) {
-      if (observable[fd]) {
+      if (observable & (UINT64_C(1) << fd)) {
         if (!dep_allocation_choice_add(choices,
                                        (dep_fd_route_t){DEP_ROUTE_ALIAS, fd},
                                        selected, selected_low))
