@@ -40202,6 +40202,17 @@ static bool dep_validation_descriptor_exec(const shell_dep_cmd_t *cmd,
              DEP_EXEC_DESCRIPTORS;
 }
 
+static SHELL_NONNULL(1, 2) bool dep_validation_cached_descriptor_exec(
+    const shell_dep_graph_t *graph, uint8_t *cache, uint32_t node) {
+  if ((graph->status & SHELL_DEP_STATUS_TRUNCATED) ||
+      graph->nodes[node].type != SHELL_NODE_CMD)
+    return false;
+  if (!cache[node])
+    cache[node] =
+        dep_validation_descriptor_exec(&graph->nodes[node].cmd, true) ? 2 : 1;
+  return cache[node] == 2;
+}
+
 /* The implicit |& copy is published only on a path where exec can retain
  * its descriptors. A missing suffix can complete an option, but cannot undo
  * a retained, statically established replacement target. */
@@ -46033,12 +46044,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   uint8_t consumer_facts[DEP_CONSUMER_CONTEXTS][SHELL_DEP_MAX_NODES] = {{0}};
   dep_file_capture_inventory_t capture_inventory = {0};
   dep_group_ancestry_t group_ancestry[SHELL_DEP_MAX_NODES] = {0};
-  bool descriptor_exec[SHELL_DEP_MAX_NODES] = {false};
-  if (!(g->status & SHELL_DEP_STATUS_TRUNCATED))
-    for (uint32_t i = 0; i < g->node_count; ++i)
-      if (g->nodes[i].type == SHELL_NODE_CMD)
-        descriptor_exec[i] =
-            dep_validation_descriptor_exec(&g->nodes[i].cmd, true);
+  uint8_t descriptor_exec[SHELL_DEP_MAX_NODES] = {0};
   if (index.pipe_neighbor_conflict)
     dep_validation_error(&r, "conflicting syntactic pipe neighbors");
   uint64_t used_argument_tokens[SHELL_DEP_MAX_NODES] = {0};
@@ -47685,20 +47691,22 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     bool ok = true;
     switch (e->type) {
     case SHELL_EDGE_PIPE:
-      ok =
-          (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
-           ft == SHELL_NODE_TIME) &&
-          (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP ||
-           (tt == SHELL_NODE_ENDPOINT &&
-            g->nodes[e->to].endpoint.reserved == DEP_ENDPOINT_TERMINAL_PIPE &&
-            e->target_fd == 0)) &&
-          e->source_fd != SHELL_DEP_FD_NONE &&
-          e->target_fd != SHELL_DEP_FD_NONE &&
-          dep_execution_ordinal(&g->nodes[e->from]) ==
-              dep_execution_ordinal(&g->nodes[e->to]) &&
-          !dep_expression_command(g, e->to) && !descriptor_exec[e->to] &&
-          ((!dep_expression_command(g, e->from) && !descriptor_exec[e->from]) ||
-           e->source_fd == 2);
+      ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
+            ft == SHELL_NODE_TIME) &&
+           (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP ||
+            (tt == SHELL_NODE_ENDPOINT &&
+             g->nodes[e->to].endpoint.reserved == DEP_ENDPOINT_TERMINAL_PIPE &&
+             e->target_fd == 0)) &&
+           e->source_fd != SHELL_DEP_FD_NONE &&
+           e->target_fd != SHELL_DEP_FD_NONE &&
+           dep_execution_ordinal(&g->nodes[e->from]) ==
+               dep_execution_ordinal(&g->nodes[e->to]) &&
+           !dep_expression_command(g, e->to) &&
+           !dep_validation_cached_descriptor_exec(g, descriptor_exec, e->to) &&
+           ((!dep_expression_command(g, e->from) &&
+             !dep_validation_cached_descriptor_exec(g, descriptor_exec,
+                                                    e->from)) ||
+            e->source_fd == 2);
       if (ok && ft == SHELL_NODE_CMD && tt == SHELL_NODE_CMD &&
           !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
           !g->nodes[e->from].cmd.has_redirections &&
@@ -47734,22 +47742,23 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       }
       break;
     case SHELL_EDGE_SUBST:
-      ok =
-          (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
-           ft == SHELL_NODE_ENDPOINT || ft == SHELL_NODE_TIME ||
-           (ft == SHELL_NODE_DOC &&
-            g->nodes[e->from].doc.kind == SHELL_DOC_FILE &&
-            !dep_expansion_failed_document(g, e->from) &&
-            !(g->nodes[e->from].doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT) &&
-            (e->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
-                         SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) != 0)) &&
-          (((ft == SHELL_NODE_ENDPOINT || ft == SHELL_NODE_DOC) &&
-            e->source_fd == SHELL_DEP_FD_NONE) ||
-           ((ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
-             ft == SHELL_NODE_TIME) &&
-            e->source_fd != SHELL_DEP_FD_NONE)) &&
-          ((!dep_expression_command(g, e->from) && !descriptor_exec[e->from]) ||
-           e->source_fd == 2);
+      ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
+            ft == SHELL_NODE_ENDPOINT || ft == SHELL_NODE_TIME ||
+            (ft == SHELL_NODE_DOC &&
+             g->nodes[e->from].doc.kind == SHELL_DOC_FILE &&
+             !dep_expansion_failed_document(g, e->from) &&
+             !(g->nodes[e->from].doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT) &&
+             (e->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
+                          SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) != 0)) &&
+           (((ft == SHELL_NODE_ENDPOINT || ft == SHELL_NODE_DOC) &&
+             e->source_fd == SHELL_DEP_FD_NONE) ||
+            ((ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
+              ft == SHELL_NODE_TIME) &&
+             e->source_fd != SHELL_DEP_FD_NONE)) &&
+           ((!dep_expression_command(g, e->from) &&
+             !dep_validation_cached_descriptor_exec(g, descriptor_exec,
+                                                    e->from)) ||
+            e->source_fd == 2);
       if ((e->flags & SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME) != 0) {
         /* Resolution removes name uncertainty, not the filename-selection
          * dependency. A failed open also retains expansions reached first. */
@@ -47789,7 +47798,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              (e->target_fd != SHELL_DEP_FD_NONE ||
               dep_validation_consumer(g, &index, e->to, DEP_CONSUMER_PROCESS,
                                       consumer_facts)) &&
-             ((!dep_expression_command(g, e->to) && !descriptor_exec[e->to]) ||
+             ((!dep_expression_command(g, e->to) &&
+               !dep_validation_cached_descriptor_exec(g, descriptor_exec,
+                                                      e->to)) ||
               e->target_fd == SHELL_DEP_FD_NONE);
         /* A local pipe installs stdin before explicit redirects. Without
          * those redirects it cannot also receive process-substitution bytes. */
@@ -47895,7 +47906,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              g->nodes[e->from].doc.kind != SHELL_DOC_ENVVAR) ||
             ft == SHELL_NODE_FD) &&
            (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
-           !dep_expression_command(g, e->to) && !descriptor_exec[e->to] &&
+           !dep_expression_command(g, e->to) &&
+           !dep_validation_cached_descriptor_exec(g, descriptor_exec, e->to) &&
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd != SHELL_DEP_FD_NONE &&
            !dep_expansion_failed_document(g, e->from);
@@ -47906,18 +47918,19 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     case SHELL_EDGE_APPEND:
       /* Only a file takes written bytes: a heredoc or here-string is an input
        * resource, and a file whose name failed to expand was never opened. */
-      ok =
-          (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
-           ft == SHELL_NODE_TIME) &&
-          (tt == SHELL_NODE_ENDPOINT ||
-           (tt == SHELL_NODE_DOC &&
-            g->nodes[e->to].doc.kind == SHELL_DOC_FILE &&
-            !dep_expansion_failed_document(g, e->to)) ||
-           (tt == SHELL_NODE_FD && e->type == SHELL_EDGE_WRITE)) &&
-          e->source_fd != SHELL_DEP_FD_NONE &&
-          e->target_fd == SHELL_DEP_FD_NONE &&
-          ((!dep_expression_command(g, e->from) && !descriptor_exec[e->from]) ||
-           e->source_fd == 2);
+      ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
+            ft == SHELL_NODE_TIME) &&
+           (tt == SHELL_NODE_ENDPOINT ||
+            (tt == SHELL_NODE_DOC &&
+             g->nodes[e->to].doc.kind == SHELL_DOC_FILE &&
+             !dep_expansion_failed_document(g, e->to)) ||
+            (tt == SHELL_NODE_FD && e->type == SHELL_EDGE_WRITE)) &&
+           e->source_fd != SHELL_DEP_FD_NONE &&
+           e->target_fd == SHELL_DEP_FD_NONE &&
+           ((!dep_expression_command(g, e->from) &&
+             !dep_validation_cached_descriptor_exec(g, descriptor_exec,
+                                                    e->from)) ||
+            e->source_fd == 2);
       /* A nested process producer cannot also own the process word supplied
        * by its collector. Numeric pipe routing has different semantics. */
       if (ok && tt == SHELL_NODE_ENDPOINT &&
