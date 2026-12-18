@@ -290,6 +290,11 @@ static SHELL_NONNULL(1, 2) bool dep_setup_begin(dep_route_state_t *state,
     return false;
   if (modes != DEP_UNDO_BOTH)
     return true;
+  dep_route_set_t dispatch[2] = {0};
+  dep_route_set_set(&dispatch[0],
+                    (dep_fd_route_t){DEP_ROUTE_INHERITED, DEP_UNDO_CHILD});
+  dep_route_set_set(&dispatch[1],
+                    (dep_fd_route_t){DEP_ROUTE_INHERITED, DEP_UNDO_COMMAND});
   dep_route_iterator_t iterator = dep_route_iterator(state);
   dep_route_state_t result = {0};
   uint32_t root;
@@ -297,13 +302,11 @@ static SHELL_NONNULL(1, 2) bool dep_setup_begin(dep_route_state_t *state,
   while (dep_route_next(&iterator, journal, &root)) {
     if (shell_source_resource_error() != SHELL_OK)
       return false;
-    for (uint8_t mode = DEP_UNDO_CHILD; mode <= DEP_UNDO_COMMAND; mode <<= 1) {
+    for (unsigned mode = 0; mode < 2; mode++) {
       dep_route_state_t one = dep_route_state_single(root);
-      dep_route_set_t fact = {0};
-      dep_route_set_set(&fact, (dep_fd_route_t){DEP_ROUTE_INHERITED, mode});
-      if (!dep_route_state_store_access(&one, journal,
-                                        dep_fd_numeric(SHELL_DEP_FD_NONE),
-                                        DEP_FD_ACCESS_SETUP_MODE, fact))
+      if (!dep_route_state_store_access(
+              &one, journal, dep_fd_numeric(SHELL_DEP_FD_NONE),
+              DEP_FD_ACCESS_SETUP_MODE, dispatch[mode]))
         return false;
       if (first) {
         result = one;
