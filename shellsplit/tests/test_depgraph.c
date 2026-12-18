@@ -15582,6 +15582,54 @@ TEST(validation_rejects_process_word_collector_setup) {
   pass_count++;
 }
 
+TEST(diagnostic_sinks_are_seeded_only_for_local_files) {
+  enum { stages = 24 };
+  static const char assignment[] = "BASHOPTS=ignored >not-opened";
+  char source[stages * 2 + sizeof(assignment)];
+  for (size_t i = 0; i < stages; i++)
+    memcpy(source + 2 * i, ":;", 2);
+  memcpy(source + 2 * stages, assignment, sizeof(assignment));
+  shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_DIAGNOSTIC_ROUTES) <= 2);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_nth_cmd(&graph, stages);
+  ASSERT(owner >= 0);
+  bool wrote_inherited = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    const shell_dep_node_t *target = &graph.nodes[edge->to];
+    wrote_inherited |= edge->from == (uint32_t)owner &&
+                       edge->type == SHELL_EDGE_WRITE && edge->source_fd == 2 &&
+                       target->type == SHELL_NODE_FD && target->fd.number == 2;
+  }
+  ASSERT(wrote_inherited);
+
+  ASSERT(parse("exec 2>>err; BASHOPTS=ignored >not-opened", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int error_file = find_file_doc(&graph, "err");
+  owner = find_nth_cmd(&graph, 1);
+  ASSERT(error_file >= 0 && owner >= 0);
+  unsigned diagnostics = 0;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    if (edge->from == (uint32_t)owner && edge->to == (uint32_t)error_file &&
+        edge->source_fd == 2) {
+      ASSERT(edge->type == SHELL_EDGE_APPEND);
+      diagnostics++;
+    }
+  }
+  ASSERT(diagnostics == 1);
+  pass_count++;
+}
+
 TEST(truncated_recursive_expression_diagnostics_are_flow) {
   static const struct {
     const char *source;
@@ -31445,6 +31493,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_wrong_group_opener_kind);
   RUN(validation_rejects_process_word_collector_setup);
   RUN(truncated_recursive_expression_diagnostics_are_flow);
+  RUN(diagnostic_sinks_are_seeded_only_for_local_files);
   RUN(validation_rejects_missing_group_closer);
   RUN(validation_rejects_duplicate_here_input_occurrence);
   RUN(validation_rejects_truncated_cross_group_list_connector);

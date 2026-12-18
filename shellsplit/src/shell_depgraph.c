@@ -16111,16 +16111,7 @@ static SHELL_NONNULL(1, 3, 4, 5) bool dep_publish_diagnostic_routes(
   dep_stream_use_t *sinks = workspace->import_join.endpoints;
   shell_avl_node_t *index = workspace->import_join.endpoint_index;
   uint32_t count = 0, root = 0;
-  for (uint32_t i = 0; i < graph->edge_count; i++) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DIAGNOSTIC_ROUTES);
-    const shell_dep_edge_t *edge = &graph->edges[i];
-    if ((edge->type == SHELL_EDGE_WRITE || edge->type == SHELL_EDGE_APPEND) &&
-        edge->source_fd == 2 &&
-        !dep_record_stream_use(sinks, &count, index, &root, edge->from,
-                               dep_fd_numeric(2), DEP_FD_ACCESS_WRITE,
-                               edge->to))
-      return false;
-  }
+  bool seeded = false;
   for (uint32_t i = 0; i < diagnostics->count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DIAGNOSTIC_ROUTES);
     const dep_diagnostic_use_t *use = &diagnostics->uses[i];
@@ -16154,6 +16145,22 @@ static SHELL_NONNULL(1, 3, 4, 5) bool dep_publish_diagnostic_routes(
         type = original->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND
                    ? SHELL_EDGE_APPEND
                    : SHELL_EDGE_WRITE;
+      if (!seeded) {
+        /* Only local document diagnostics deduplicate against public edges.
+         * Earlier deferred diagnostics only updated their stream tables. */
+        for (uint32_t i = 0; i < graph->edge_count; i++) {
+          DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DIAGNOSTIC_ROUTES);
+          const shell_dep_edge_t *edge = &graph->edges[i];
+          if ((edge->type == SHELL_EDGE_WRITE ||
+               edge->type == SHELL_EDGE_APPEND) &&
+              edge->source_fd == 2 &&
+              !dep_record_stream_use(sinks, &count, index, &root, edge->from,
+                                     dep_fd_numeric(2), DEP_FD_ACCESS_WRITE,
+                                     edge->to))
+            return false;
+        }
+        seeded = true;
+      }
       uint32_t before = count;
       if (!dep_record_stream_use(sinks, &count, index, &root, use->owner,
                                  dep_fd_numeric(2), DEP_FD_ACCESS_WRITE,
