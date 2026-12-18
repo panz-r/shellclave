@@ -24269,7 +24269,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
   if (retain) {
     const char *literal = p->operand;
     size_t width = p->operand_length;
-    if (dep_trim_moving_literal(p->op, &literal, &width) &&
+    bool moving_literal = dep_trim_moving_literal(p->op, &literal, &width);
+    if (moving_literal &&
         dep_literal_absence_proved(cache, input, size, literal, width))
       return true;
     if (shell_source_work_exhausted())
@@ -24280,11 +24281,11 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
       if (cache->trims[j].value == input && cache->trims[j].length == size &&
           cache->trims[j].op != p->op &&
           cache->trims[j].result_length == size) {
-        const char *a = cache->trims[j].pattern, *b = p->operand;
-        size_t an = cache->trims[j].pattern_length, bn = p->operand_length;
-        if (dep_trim_moving_literal(cache->trims[j].op, &a, &an) &&
-            dep_trim_moving_literal(p->op, &b, &bn) && an == bn &&
-            shell_test_span_equal(a, b, an))
+        const char *a = cache->trims[j].pattern;
+        size_t an = cache->trims[j].pattern_length;
+        if (moving_literal &&
+            dep_trim_moving_literal(cache->trims[j].op, &a, &an) &&
+            an == width && shell_test_span_equal(a, literal, an))
           return true;
         if (shell_source_work_exhausted())
           return false;
