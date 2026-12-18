@@ -32714,7 +32714,9 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_collect_external_routes(
     for (;;) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_BOUNDARY);
       bool group = graph->nodes[node].type == SHELL_NODE_GROUP;
-      workspace->external_active_start[node] = workspace->external_active_count;
+      if (group)
+        workspace->external_active_start[node] =
+            workspace->external_active_count;
       if (eligible[node])
         dep_external_owner_collect(graph, streams, workspace, node,
                                    group ? DEP_EXTERNAL_GROUP
@@ -32730,8 +32732,9 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_collect_external_routes(
         continue;
       }
       for (;;) {
-        while (workspace->external_active_count >
-               workspace->external_active_start[node]) {
+        while (graph->nodes[node].type == SHELL_NODE_GROUP &&
+               workspace->external_active_count >
+                   workspace->external_active_start[node]) {
           uint32_t resource =
               workspace->external_resource[--workspace->external_active_count];
           workspace->external_outermost[resource] = UINT32_MAX;
