@@ -26846,7 +26846,12 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
   if (!axes || (!symbolic && cap == SIZE_MAX))
     return false;
 
-  dep_empty_product_t product = {.axes = axes};
+  /* Only interned states have reachable adjacency rows. Initialize those
+   * rows lazily instead of clearing the full bounded product up front. */
+  dep_empty_product_t product;
+  product.axes = axes;
+  product.letters = 0;
+  product.root = 0;
   unsigned alphabet[DEP_CASE_MACHINE_ALPHABET];
   /* Equal transition classes may share a product edge, but enumeration
    * later visits every concrete ASCII member. OTHER is always separate. */
@@ -26868,12 +26873,15 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
       alphabet[product.letters++] = ch;
     product.classes[ch - 1] = (unsigned char)k;
   }
+  product.states[0] = (dep_empty_product_state_t){0};
+  memset(product.predecessors[0], 0, sizeof(product.predecessors[0]));
   for (size_t a = 0; a < axes; ++a)
     product.states[0].subset[a] = starts[a];
   product.states[0].ascii_prefix = ascii_prefix_needed;
   product.used = 1;
   bool accepted = false;
   for (size_t i = 0; i < product.used; ++i) {
+    memset(product.edges[i], 0, product.letters * sizeof(product.edges[i][0]));
     for (size_t j = 0; j < product.letters; ++j) {
       unsigned ch = alphabet[j];
       dep_empty_product_state_t next = {0};
@@ -26929,8 +26937,11 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
           dep_empty_product_compare, &product, &next, &match);
       if (!match || shell_source_work_exhausted())
         return false;
-      if (match == candidate)
+      if (match == candidate) {
+        memset(product.predecessors[product.used], 0,
+               sizeof(product.predecessors[0]));
         product.states[product.used++] = next;
+      }
       product.edges[i][j] = (unsigned char)match;
       if (!shell_source_work_charge(1))
         return false;
@@ -26942,6 +26953,8 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
     return !shell_source_work_exhausted();
   /* Mark every state with an accepting continuation, so dead cycles and
    * dead OTHER transitions cannot prevent a finite proof. */
+  memset(product.live, 0, product.used * sizeof(product.live[0]));
+  memset(product.visiting, 0, product.used * sizeof(product.visiting[0]));
   if (!dep_empty_product_mark_live(&product))
     return false;
   char bytes[SHELL_TEST_INVERSE_BYTES];
