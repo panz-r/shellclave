@@ -26760,9 +26760,11 @@ static SHELL_NONNULL(1, 2) bool dep_empty_language_machine(
  * it may admit extra inputs, but cannot discard a genuine empty result. */
 static SHELL_NONNULL(1, 2) bool dep_empty_symbolic_disjoint(
     const dep_empty_input_t *a, const dep_empty_input_t *b) {
-  dep_case_machine_t left = {0}, right = {0};
-  if (!dep_empty_language_machine(a, &left, NULL) ||
-      !dep_empty_language_machine(b, &right, NULL))
+  dep_case_machine_t left = {0};
+  if (!dep_empty_language_machine(a, &left, NULL))
+    return false;
+  dep_case_machine_t right = {0};
+  if (!dep_empty_language_machine(b, &right, NULL))
     return false;
   /* Collapse equal transition classes. OTHER remains separate because
    * only that class can take the high-byte continuation loops. */
