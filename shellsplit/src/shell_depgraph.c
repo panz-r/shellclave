@@ -36621,11 +36621,15 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
-static size_t dep_sair_case_path_next(uint64_t path, size_t arm, size_t count) {
-  for (size_t i = arm + 1; i < count; ++i)
-    if (path & (UINT64_C(1) << i))
-      return i;
-  return SIZE_MAX;
+/* Return the next set arm of path after arm, or SIZE_MAX. path holds only
+ * arm indices below the span count, so each of its bits names a span. */
+static size_t dep_sair_case_path_next(uint64_t path, size_t arm) {
+  if (arm >= 63)
+    return SIZE_MAX;
+  path &= UINT64_MAX << (arm + 1);
+  if (!path)
+    return SIZE_MAX;
+  return shell_ctz64(path);
 }
 
 typedef enum {
@@ -36995,11 +36999,11 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
         break;
       case DEP_LOOP_LOWER_CASE_AFTER_ARM: {
         top->transfer = top->child_transfer;
-        size_t next = top->transfer == DEP_LOOP_TRANSFER_NONE
-                          ? dep_sair_case_path_next(
-                                top->as.compound.case_path.arms,
-                                top->as.compound.body_index, script->span_count)
-                          : SIZE_MAX;
+        size_t next =
+            top->transfer == DEP_LOOP_TRANSFER_NONE
+                ? dep_sair_case_path_next(top->as.compound.case_path.arms,
+                                          top->as.compound.body_index)
+                : SIZE_MAX;
         if (next == SIZE_MAX) {
           if (top->transfer == DEP_LOOP_TRANSFER_NONE &&
               top->as.compound.case_path.unresolved_tail) {
@@ -44909,11 +44913,11 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
         break;
       case DEP_SAIR_JOURNAL_COMPOUND_AFTER_CASE_ARM: {
         top->transfer = top->child_transfer;
-        size_t next = top->transfer == DEP_LOOP_TRANSFER_NONE
-                          ? dep_sair_case_path_next(
-                                top->as.compound.case_path.arms,
-                                top->as.compound.body_index, r->span_count)
-                          : SIZE_MAX;
+        size_t next =
+            top->transfer == DEP_LOOP_TRANSFER_NONE
+                ? dep_sair_case_path_next(top->as.compound.case_path.arms,
+                                          top->as.compound.body_index)
+                : SIZE_MAX;
         if (next == SIZE_MAX) {
           if (top->transfer == DEP_LOOP_TRANSFER_NONE &&
               top->as.compound.case_path.unresolved_tail)
