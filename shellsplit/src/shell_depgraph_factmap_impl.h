@@ -452,21 +452,21 @@ static SHELL_NONNULL(1) void dep_route_tree_collection_end(
  * a private free slot after it has been removed from the canonical index. */
 static SHELL_NONNULL(1) void dep_route_snapshot_collection_end(
     dep_route_journal_t *journal) {
+  uint32_t live_end = 0;
   for (uint32_t i = 0; i < journal->arena->snapshot_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SNAPSHOT_COLLECTION);
     dep_route_set_t *snapshot = &journal->arena->snapshots[i];
-    if (snapshot->count == UINT32_MAX || (journal->arena->marks[i] & 16u))
+    if (snapshot->count == UINT32_MAX)
       continue;
+    if (journal->arena->marks[i] & 16u) {
+      live_end = i + 1;
+      continue;
+    }
     journal->arena->snapshot_root = dep_snapshot_index_remove(
         journal, journal->arena->snapshot_root, snapshot);
     snapshot->count = UINT32_MAX;
   }
-  while (journal->arena->snapshot_count &&
-         journal->arena->snapshots[journal->arena->snapshot_count - 1].count ==
-             UINT32_MAX) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SNAPSHOT_COLLECTION);
-    journal->arena->snapshot_count--;
-  }
+  journal->arena->snapshot_count = live_end;
   journal->arena->snapshot_free = journal->arena->snapshot_free_count = 0;
   for (uint32_t i = journal->arena->snapshot_count; i-- != 0;) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SNAPSHOT_COLLECTION);
