@@ -43894,13 +43894,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
                              variables, &variables[index], &match);
       }
     }
-    const shell_dep_doc_t *path_by_token[SHELL_DEP_MAX_TOKENS] = {0};
+    _Static_assert(SHELL_DEP_MAX_TOKENS <= 64, "argument presence mask");
+    const shell_dep_doc_t *path_by_token[SHELL_DEP_MAX_TOKENS];
+    uint64_t path_tokens = 0;
     for (uint32_t link = first_arg_edge[i]; link;
          link = next_arg_edge[link - 1]) {
       uint32_t e = link - 1;
       const shell_dep_edge_t *edge = &g->edges[e];
       uint32_t doc = edge->from == i ? edge->to : edge->from;
-      path_by_token[token_by_arg_edge[e]] = &g->nodes[doc].doc;
+      unsigned token = token_by_arg_edge[e];
+      path_by_token[token] = &g->nodes[doc].doc;
+      path_tokens |= UINT64_C(1) << token;
     }
     const shell_dep_cmd_t *cmd = &node->cmd;
     /* Conditional commands have no argv. Their unused token slots can
@@ -43943,7 +43947,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
     for (uint32_t w = 1; w < cmd->token_count; ++w) {
       const char *word = cmd->tokens[w];
       size_t length = cmd->token_lens[w];
-      const shell_dep_doc_t *doc = path_by_token[w];
+      const shell_dep_doc_t *doc =
+          (path_tokens & (UINT64_C(1) << w)) ? path_by_token[w] : NULL;
       if (abstract & (UINT64_C(1) << w)) {
         if (doc)
           dep_validation_error(
