@@ -21772,7 +21772,8 @@ static SHELL_NONNULL(4) bool dep_entry_scalars_index(
   names->entries = entry;
   names->root = 0;
   names->charge = charge;
-  dep_entry_span_cache_t spans = {0};
+  dep_entry_span_cache_t spans;
+  spans.count = 0;
   for (size_t i = 0; i < count; ++i) {
     const shell_dep_entry_scalar_t *fact = &entry[i];
     DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_ENTRY_FACT_VALIDATION);
