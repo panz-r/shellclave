@@ -43885,7 +43885,8 @@ static SHELL_NONNULL(1,
                                                              size_t length,
                                                              void *context) {
   dep_lowered_path_match_t *field = context;
-  field->path_like |= dep_bytes_look_like_path(bytes, length);
+  if (!field->path_like)
+    field->path_like = dep_bytes_look_like_path(bytes, length);
   if (field->position < sizeof(field->role_bytes) &&
       length <= sizeof(field->role_bytes) - field->position)
     memcpy(field->role_bytes + field->position, bytes, length);
