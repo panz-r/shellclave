@@ -41595,6 +41595,7 @@ typedef struct {
   /* The ordered FILE operands of a comparison, as node ids plus one. */
   uint32_t comparison_left_doc[SHELL_DEP_MAX_NODES];
   uint32_t comparison_right_doc[SHELL_DEP_MAX_NODES];
+  bool has_nonenv_doc;
   bool doc_effective[SHELL_DEP_MAX_NODES];
   uint32_t first_implicit_foreground_read; /* Edge index plus one. */
   uint16_t env_read_count[SHELL_DEP_MAX_NODES];
@@ -41921,6 +41922,9 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       dep_validation_index_pipe_pair(graph, index, cmd->pipe_stdout_source,
                                      cmd->pipe_stdout_target);
     }
+    if (graph->nodes[node].type == SHELL_NODE_DOC &&
+        graph->nodes[node].doc.kind != SHELL_DOC_ENVVAR)
+      index->has_nonenv_doc = true;
     if (graph->nodes[node].type == SHELL_NODE_DOC &&
         (graph->nodes[node].doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT)) {
       index->implicit_invalid[node] = implicit != UINT32_MAX;
@@ -49133,25 +49137,27 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       }
     }
 
-    for (uint32_t i = 0;
-         i < g->node_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
-         ++i) {
-      const shell_dep_node_t *node = &g->nodes[i];
-      /* A trailing asynchronous compound may have no BACKGROUND connector;
-       * its public group metadata does not retain a background flag. A
-       * group-free complete graph, however, retains every async stage as a
-       * backgrounded CMD. Do not require each individual reader to have that
-       * flag: a nested substitution can inherit a parent's input. */
-      possible_background |=
-          node->type == SHELL_NODE_GROUP ||
-          (node->type == SHELL_NODE_CMD && node->cmd.backgrounded);
-      if (node->type != SHELL_NODE_DOC || node->doc.kind == SHELL_DOC_ENVVAR)
-        continue;
-      if (node->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT)
-        implicit_input = true;
-      else if (index.doc_descriptor_use[i] && !index.doc_setup[i] &&
-               !document_opener_candidate[i])
-        dep_validation_error(&r, "DOC node %u: no opening owner", i);
+    if (index.has_nonenv_doc) {
+      for (uint32_t i = 0;
+           i < g->node_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
+           ++i) {
+        const shell_dep_node_t *node = &g->nodes[i];
+        /* A trailing asynchronous compound may have no BACKGROUND connector;
+         * its public group metadata does not retain a background flag. A
+         * group-free complete graph, however, retains every async stage as a
+         * backgrounded CMD. Do not require each individual reader to have that
+         * flag: a nested substitution can inherit a parent's input. */
+        possible_background |=
+            node->type == SHELL_NODE_GROUP ||
+            (node->type == SHELL_NODE_CMD && node->cmd.backgrounded);
+        if (node->type != SHELL_NODE_DOC || node->doc.kind == SHELL_DOC_ENVVAR)
+          continue;
+        if (node->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT)
+          implicit_input = true;
+        else if (index.doc_descriptor_use[i] && !index.doc_setup[i] &&
+                 !document_opener_candidate[i])
+          dep_validation_error(&r, "DOC node %u: no opening owner", i);
+      }
     }
     if (index.has_list_predecessor) {
       /* List connectors identify separate stages of the same lexical scope.
