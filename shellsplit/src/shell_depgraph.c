@@ -18702,16 +18702,17 @@ static SHELL_NONNULL(1, 5, 6, 7, 10, 11) bool dep_append_process_pipe_routes(
     const shell_dep_graph_t *child, const dep_subgraph_streams_t *streams,
     uint32_t owner, bool child_writes, const dep_fd_ref_t *fd,
     uint32_t parent_edges[3], dep_fd_access_t access, bool combined) {
+  uint32_t parent_count = (access & DEP_FD_ACCESS_READ ? 1u : 0u) +
+                          (access & DEP_FD_ACCESS_WRITE ? 1u : 0u) +
+                          (combined ? 1u : 0u);
   if (child->node_count + 1 > max_nodes - out->node_count ||
-      child->edge_count > max_edges - out->edge_count)
+      child->edge_count > max_edges - out->edge_count ||
+      parent_count > max_edges - out->edge_count - child->edge_count)
     return false;
   dep_endpoint_list_t endpoints;
   dep_collect_capture_endpoints(
       child, streams, child_writes ? DEP_FD_ACCESS_WRITE : DEP_FD_ACCESS_READ,
       &endpoints);
-  uint32_t parent_count = (access & DEP_FD_ACCESS_READ ? 1u : 0u) +
-                          (access & DEP_FD_ACCESS_WRITE ? 1u : 0u) +
-                          (combined ? 1u : 0u);
   uint32_t edge_budget = max_edges - out->edge_count;
   uint32_t reserved = child->edge_count + endpoints.count + parent_count;
   if (reserved > edge_budget ||
