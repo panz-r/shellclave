@@ -22471,8 +22471,8 @@ static SHELL_NONNULL(1, 4, 5, 6) bool dep_for_decode_composition_literals(
     if (shell_word_literal_step(word, end, &start, quote, &byte,
                                 &protected_byte)) {
       if (!protected_byte && byte < 0x80 &&
-          !dep_for_composition_literal_byte_is_inert(byte) &&
-          !(case_word && dep_for_case_literal_byte_is_inert(byte)))
+          !(case_word ? dep_for_case_literal_byte_is_inert(byte)
+                      : dep_for_composition_literal_byte_is_inert(byte)))
         return false;
       if (*length == SIZE_MAX)
         return false;
@@ -28050,9 +28050,10 @@ static bool dep_partial_decoded_gap(const char *word, size_t start, size_t end,
       return false;
     if (shell_word_literal_step(word, end, &start, quote, &byte,
                                 &protected_byte)) {
-      if (!byte || (!protected_byte &&
-                    !dep_for_composition_literal_byte_is_inert(byte) &&
-                    !(case_word && dep_for_case_literal_byte_is_inert(byte))))
+      if (!byte ||
+          (!protected_byte &&
+           !(case_word ? dep_for_case_literal_byte_is_inert(byte)
+                       : dep_for_composition_literal_byte_is_inert(byte))))
         return false;
       literal[used++] = (char)byte;
       if (used == sizeof(literal)) {
