@@ -251,6 +251,9 @@ static SHELL_NONNULL(1) shell_error_t
       goto work_exhausted;
     char byte = input[i];
     brackets += byte == '[';
+    /* Later markers cannot change the chosen workspace size. */
+    if (conditional || (document && grouped))
+      continue;
     /* The sizing predicates use the same continued successor. */
     if ((byte == '[' && !conditional) ||
         (byte == '<' && (!document || !grouped)) ||
