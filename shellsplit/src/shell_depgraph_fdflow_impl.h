@@ -4205,6 +4205,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_route_state_publish(
     dep_route_set_t saved =
         dep_fd_raw_fact(&executed_branch, changes,
                         dep_fd_numeric(SHELL_DEP_FD_NONE), DEP_FD_ACCESS_ENTRY);
+    if (saved.truncated)
+      return false;
     dep_route_state_t branch = dep_route_state_single(
         saved.count ? saved.routes[0].value : entry_root);
     /* A factored executed version can name several entry roots. Keep each
@@ -4212,8 +4214,6 @@ static SHELL_NONNULL(1, 2, 3) bool dep_route_state_publish(
     for (uint32_t i = 1; i < saved.count; i++)
       if (!dep_route_state_add_root(&branch, changes, saved.routes[i].value))
         return false;
-    if (saved.truncated)
-      return false;
     dep_route_state_inherit(&branch, &entry);
     dep_route_state_inherit(&branch, executed_state);
     if (!dep_route_state_publish_one(&branch, changes, &executed_branch, ops,
