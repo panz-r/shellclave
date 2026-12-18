@@ -12543,11 +12543,8 @@ static SHELL_NONNULL(1) void dep_control_stream_initialize(
     if (stream->field)                                                         \
       memset(stream->field, 0, (capacity) * sizeof(*stream->field));           \
   } while (0)
-  DEP_CONTROL_CLEAR(status, stream->event_capacity);
-  DEP_CONTROL_CLEAR(execution, stream->event_capacity);
-  DEP_CONTROL_CLEAR(scoped_execution, stream->event_capacity);
-  DEP_CONTROL_CLEAR(entry_status, stream->event_capacity);
-  DEP_CONTROL_CLEAR(entry_connector, stream->event_capacity);
+  /* Each event initializes its own status, execution and entry fields
+   * before the cursor advances. Later events read only initialized entries. */
   DEP_CONTROL_CLEAR(async_entry_status, stream->event_slot_capacity);
   DEP_CONTROL_CLEAR(group_event, stream->group_capacity);
   DEP_CONTROL_CLEAR(active, stream->group_capacity);
