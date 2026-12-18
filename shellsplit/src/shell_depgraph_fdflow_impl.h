@@ -4257,6 +4257,18 @@ static SHELL_NONNULL(1,
                                                   dep_route_journal_t *journal,
                                                   const uint32_t *scratch_keys,
                                                   uint32_t scratch_count) {
+  /* A lone version needs no disjunction rebuild. No undo keys means an
+   * exact identity, including the loss marker and root membership. */
+  if (!scratch_count && state->alternative_count <= 1)
+    return state->alternative_count == 0 ||
+           shell_source_resource_error() == SHELL_OK;
+  if (!state->alternative_count) {
+    dep_route_state_t one = *state;
+    if (!dep_fd_restore_slots_one(&one, journal, scratch_keys, scratch_count))
+      return false;
+    *state = one;
+    return true;
+  }
   dep_route_state_t restored = {0};
   uint32_t paths = dep_route_state_count(state);
   dep_route_iterator_t iterator = dep_route_iterator(state);
