@@ -691,6 +691,8 @@ static SHELL_NONNULL(1, 2) dep_fd_occupancy_t
       result.may_be_occupied = true;
       break;
     }
+    if (result.may_be_free && result.may_be_occupied)
+      break;
   }
   return result;
 }
