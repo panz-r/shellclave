@@ -16833,8 +16833,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     int32_t named_scope =
         dep_owner_named_scope(graph, fast, pipeline, group_exec, node_range,
                               node_group, owner, &one_shot_scope);
-    int32_t enclosing_group = dep_owner_enclosing_group(
-        graph, fast, pipeline, node_range, node_group, owner);
+    int32_t enclosing_group = control_group;
     if (named_scope >= 0) {
       if (!workspace->scoped_state_active[named_scope]) {
         bool effective_parent = enclosing_group >= 0 &&
