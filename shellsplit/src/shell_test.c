@@ -2680,11 +2680,15 @@ static unsigned test_correlated_state_lookup(const char *name, size_t length,
 
 /* Add a magnitude cut point in sorted order. Equal cuts need no new cell. */
 static bool test_length_cut(intmax_t *cuts, unsigned *count, intmax_t value) {
-  unsigned i = 0;
-  while (i < *count && cuts[i] < value) {
+  unsigned i = 0, end = *count;
+  while (i < end) {
     if (!shell_source_work_charge(1))
       return false;
-    ++i;
+    unsigned mid = i + (end - i) / 2u;
+    if (cuts[mid] < value)
+      i = mid + 1u;
+    else
+      end = mid;
   }
   if (i < *count && cuts[i] == value)
     return true;
