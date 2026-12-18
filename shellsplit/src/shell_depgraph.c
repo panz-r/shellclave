@@ -26841,10 +26841,11 @@ static bool dep_empty_input_contains(const dep_empty_input_t *input,
     return false;
   if (!shell_source_work_charge(n))
     return true;
-  for (size_t i = 0; i < n; ++i)
-    if (value.value[i] != input->literal.value[i % width])
-      return false;
-  return true;
+  /* The first block must match the generator, and every later block must
+   * equal its predecessor. These overlapping ranges are read-only. */
+  return !n ||
+         (!memcmp(value.value, input->literal.value, width) &&
+          (n == width || !memcmp(value.value, value.value + width, n - width)));
 }
 
 /* Intersect two finite, fixed or positive-repetition languages. Two
