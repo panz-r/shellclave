@@ -4294,6 +4294,7 @@ static bool dep_restore_continuation_route_state(
 static dep_route_set_t
 dep_time_report_for_fd2(const dep_route_state_t *state,
                         const dep_route_journal_t *changes) {
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_TIME_SNAPSHOTS);
   return dep_route_state_get(state, changes, dep_fd_numeric(2));
 }
 

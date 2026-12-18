@@ -10229,6 +10229,33 @@ TEST(timing_report_document_liveness) {
   pass_count++;
 }
 
+TEST(timing_snapshots_require_a_local_boundary) {
+  static const struct {
+    const char *source;
+    bool timed;
+  } cases[] = {
+      {"printf time; { printf x >&2; } 2>out", false},
+      {"exec {fd}>out; printf x >&$fd; exec {fd}>&-", false},
+      {"echo \"$(printf x 2>err)\"", false},
+      {"{ time true; } 2>outer", true},
+      {"echo \"$(time true)\"", true},
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT((shellsplit_test_metadata_work(
+                SHELLSPLIT_TEST_WORK_TIME_SNAPSHOTS) != 0) == cases[i].timed);
+#endif
+    ASSERT((find_time(&graph) >= 0) == cases[i].timed);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(bash_pipeline_time_report_routes) {
   shell_dep_graph_t graph = {0};
   /* Name enumeration is not indirect dereferencing and cannot contribute an
@@ -30758,6 +30785,7 @@ int main(int argc, char **argv) {
   RUN(truncated_case_selector_diagnostic);
 
   printf("\nOperators:\n");
+  RUN(timing_snapshots_require_a_local_boundary);
   RUN(bash_pipeline_time_report_routes);
   RUN(timing_report_document_liveness);
   RUN(bash_pipeline_time_document_stages);
