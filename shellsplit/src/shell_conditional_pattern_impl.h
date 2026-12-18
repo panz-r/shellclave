@@ -1021,9 +1021,15 @@ static SHELL_NONNULL(1,
 static SHELL_NONNULL(1, 2, 3) bool evaluate_sets(
     const conditional_set_pattern_t *sets,
     const shell_conditional_value_t *subject, bool *matched) {
-  if (subject->length &&
-      !shell_scalar_valid_literal_utf8(subject->data, subject->length))
-    return false;
+  bool ascii = true;
+  if (subject->length) {
+    shell_scalar_character_bounds_t bounds;
+    if (!shell_scalar_character_bounds(subject->data, subject->length,
+                                       &bounds) ||
+        !bounds.utf8_valid)
+      return false;
+    ascii = bounds.prefix == subject->length;
+  }
   const char *data = subject->length ? subject->data : "";
   size_t length = subject->length;
   bool bytes, characters;
@@ -1032,8 +1038,10 @@ static SHELL_NONNULL(1, 2, 3) bool evaluate_sets(
     return false;
   data = subject->length ? subject->data : "";
   length = subject->length;
-  if (!shell_scalar_pattern_match(sets->atoms, sets->count, true, true, true,
-                                  &data, &length, &characters) ||
+  characters = bytes;
+  if ((!ascii &&
+       !shell_scalar_pattern_match(sets->atoms, sets->count, true, true, true,
+                                   &data, &length, &characters)) ||
       shell_source_resource_error() != SHELL_OK)
     return false;
   if (sets->has_locale_set) {
