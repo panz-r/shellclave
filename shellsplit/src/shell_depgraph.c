@@ -21048,21 +21048,21 @@ static SHELL_NONNULL(1) void dep_finalize_time_report_route(
   }
 }
 
-static SHELL_NONNULL(1, 4, 5) bool dep_materialize_time_report_route(
+static SHELL_NONNULL(1, 4, 5, 6) bool dep_materialize_time_report_route(
     shell_dep_graph_t *graph, uint32_t timer, uint32_t max_edges,
     dep_route_workspace_t *workspace, dep_subgraph_streams_t *streams,
-    dep_route_set_t snapshot) {
+    const dep_route_set_t *snapshot) {
   shell_dep_time_t *time = &graph->nodes[timer].time;
   time->report_target_fd = SHELL_DEP_FD_NONE;
   time->report_route = SHELL_TIME_REPORT_UNKNOWN;
   time->report_route_flags = SHELL_TIME_REPORT_ROUTE_NONE;
   time->report_external_fd_count = 0;
-  if (!snapshot.ready || snapshot.count == 0) {
+  if (!snapshot->ready || snapshot->count == 0) {
     time->report_route_flags = SHELL_TIME_REPORT_ROUTE_UNKNOWN;
     return false;
   }
 
-  bool complete = !snapshot.truncated;
+  bool complete = !snapshot->truncated;
   uint32_t retained_graph_routes = 0;
   shell_avl_node_t links[SHELL_DEP_MAX_EDGES];
   dep_route_edge_index_t route_index;
@@ -21071,8 +21071,8 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_time_report_route(
   route_index.first = graph->edge_count;
   route_index.graph = graph;
   route_index.imported = false;
-  for (uint32_t i = 0; i < snapshot.count; i++) {
-    dep_fd_route_t route = snapshot.routes[i];
+  for (uint32_t i = 0; i < snapshot->count; i++) {
+    dep_fd_route_t route = snapshot->routes[i];
     uint32_t before_edges = graph->edge_count;
     uint32_t before_imports = streams->fd_import_use_count;
     uint32_t before_captures = streams->capture_use_count;
@@ -21152,7 +21152,7 @@ static SHELL_NONNULL(
                   SHELL_DEP_FD_NONE);
     if (!dep_materialize_time_report_route(
             graph, timer, max_edges, workspace, streams,
-            workspace->time_reports[group_node[group]]))
+            &workspace->time_reports[group_node[group]]))
       graph->status |= SHELL_DEP_STATUS_TRUNCATED;
     dep_set_group_time_owner(graph, group_node, group, timer);
     dep_set_following_pipeline_time_owners(
@@ -21204,7 +21204,7 @@ static SHELL_NONNULL(
                   SHELL_DEP_FD_NONE);
     if (!dep_materialize_time_report_route(graph, timer, max_edges, workspace,
                                            streams,
-                                           workspace->time_reports[target]))
+                                           &workspace->time_reports[target]))
       graph->status |= SHELL_DEP_STATUS_TRUNCATED;
     dep_set_command_time_owner(graph, range_node, range, timer);
     dep_set_following_pipeline_time_owners(
