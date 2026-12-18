@@ -374,6 +374,8 @@ class SourceStatusContract(unittest.TestCase):
             b'for x in a; do p=a*b q=a?b r=[ab]; echo "$p" "$q" "$r"; done',
             b'n=3; for f in a b; do n=$((n-1)); echo "$n"; done',
             b'n=3; while test "$n" -gt 0; do for n in "$((n-1))"; do echo "$n"; done; done',
+            b'for n in -5 " 5 " +7 "" 2#101; do n=$((n-1)); echo "$n"; done',
+            b'for x in b; do y=*$x z=$x* q=$x"*" a="$x"-a; echo "$y" "$z" "$q" "$a"; done',
             b'for f in a b; do last="$f"; done; echo "$last"',
             b'first=ab; for f in a; do x="$first" y="$x"; echo "$y"; done; x=done; echo "$x"',
             b'for x in a b; do if test "$x" = a && true; then echo "$x"; fi; done',

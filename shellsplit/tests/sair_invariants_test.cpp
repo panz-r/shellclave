@@ -363,7 +363,12 @@ bool next_boundaries(arena &workspace) {
   }
 
   for (const std::string source :
-       {"if false; then :; else cat <<'EOF'\nbody\nEOF\nfi",
+       {"{ cat <<'EOF'\nbody\nEOF\n}",
+        "if false; then :; elif true; then cat <<'EOF'\nbody\nEOF\nfi",
+        "case x in x) cat <<'EOF'\nbody\nEOF\n;;\nesac",
+        "for x in a; do cat <<'EOF'\nEOF\ndone",
+        "for x in a; do cat <<''\n\ndone",
+        "if false; then :; else cat <<'EOF'\nbody\nEOF\nfi",
         "for x in a; do if false; then :; else cat <<'EOF'\nbody\nEOF\nfi; "
         "echo hi; done"}) {
     shell_dep_graph_t graph;
@@ -380,7 +385,9 @@ bool next_boundaries(arena &workspace) {
           node.doc.kind == SHELL_DOC_HEREDOC &&
           node.doc.flags == SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL &&
           edge.target_fd == 0 &&
-          std::string(node.doc.value, node.doc.value_len) == "body\n")
+          (source.find("body") == std::string::npos
+               ? node.doc.value_len == 0
+               : std::string(node.doc.value, node.doc.value_len) == "body\n"))
         ++reads;
     }
     if (reads != 1)
@@ -515,6 +522,24 @@ bool next_boundaries(arena &workspace) {
     }
     if (!generated(files, workspace, true))
       return false;
+  }
+  for (const std::string source :
+       {R"(e=err; f=out; for x in a; do echo hi >"$f" 2>"$e"; done)",
+        R"(for f in a; do echo hi >"$f" <"$f"; done)"}) {
+    shell_dep_graph_t graph;
+    if (shell_dep_graph_parse(source.data(), source.size(), "/workspace",
+                              &limits, &graph) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("redirect order", source);
+    std::vector<size_t> offsets;
+    for (uint32_t j = 0; j < graph.sair_operation_count; j++) {
+      const auto &op = graph.sair_operations[j];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          op.source_offset > source.find('>'))
+        offsets.push_back(op.source_offset);
+    }
+    if (offsets != std::vector<size_t>{source.find('"'), source.rfind('"') - 3})
+      return fail("redirect composition order", source);
   }
   example redirected;
   redirected.source =
@@ -1227,6 +1252,11 @@ bool entry_extensions(arena &workspace) {
       {"b",
        R"(y=*$x z=$x* q=$x"*" a="$x"-a b=*"$x" c=$((2+3))$x; echo "$y" "$z" "$q" "$a" "$b" "$c")",
        {{"echo", "*b", "b*", "b*", "b-a", "*b", "5b"}}},
+      {"-5", R"(y=$((x-1)); echo "$y")", {{"echo", "-6"}}},
+      {" 5 ", R"(y=$((x-1)); echo "$y")", {{"echo", "4"}}},
+      {"+7", R"(y=$((x-1)); echo "$y")", {{"echo", "6"}}},
+      {"", R"(y=$((x-1)); echo "$y")", {{"echo", "-1"}}},
+      {"2#101", R"(y=$((x-1)); echo "$y")", {{"echo", "4"}}},
       {"010", R"(y=$((x-1)); echo "$y")", {{"echo", "7"}}},
       {"0x10", R"(y=$((x-1)); echo "$y")", {{"echo", "15"}}},
       {"a *", R"(y=$x; echo "$y")", {{"echo", "a *"}}},
