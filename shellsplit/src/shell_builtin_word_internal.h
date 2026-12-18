@@ -1183,9 +1183,13 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_parse_replacement_impl
         !shell_source_work_charge(out->pattern_length))
       return false;
     bool literal = true;
-    for (size_t i = start; i < at; ++i)
-      literal &= shell_scalar_operand_unprotected(text + start, i - start,
-                                                  SHELL_SCALAR_DATA_PATTERN);
+    for (size_t i = start; i < at; ++i) {
+      if (!shell_scalar_operand_unprotected(text + start, i - start,
+                                            SHELL_SCALAR_DATA_PATTERN)) {
+        literal = false;
+        break;
+      }
+    }
     if (!literal) {
       if (!out->pattern_length ||
           (!memchr(out->pattern, '*', out->pattern_length) &&
