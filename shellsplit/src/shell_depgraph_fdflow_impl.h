@@ -5273,7 +5273,7 @@ static bool dep_fd_union_roots(dep_route_journal_t *journal, uint32_t left,
  * r are the facts they store. A version without one has the occupancy of its
  * binding facts. */
 typedef struct {
-  bool ready;
+  bool ready, partition_ready;
   shell_fd_occupancy_t masks;
   shell_fd_partition_t partition;
 } dep_fd_domain_cache_t;
@@ -5287,10 +5287,15 @@ static SHELL_NONNULL(1, 5) shell_fd_occupancy_t
   if (!cache->ready) {
     dep_route_state_t one = dep_route_state_single(root);
     cache->masks = dep_fd_occupancy_masks(&one, journal);
-    cache->partition = shell_fd_partition_split(&cache->masks);
     cache->ready = true;
   }
-  return part == DEP_DOMAIN_UNION ? cache->masks : cache->partition.part[part];
+  if (part == DEP_DOMAIN_UNION)
+    return cache->masks;
+  if (!cache->partition_ready) {
+    cache->partition = shell_fd_partition_split(&cache->masks);
+    cache->partition_ready = true;
+  }
+  return cache->partition.part[part];
 }
 
 static SHELL_NONNULL(1, 7) dep_route_set_t
