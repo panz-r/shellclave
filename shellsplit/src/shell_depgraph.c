@@ -16261,6 +16261,7 @@ static SHELL_NONNULL(1, 3, 4, 5) bool dep_publish_diagnostic_routes(
     const dep_diagnostic_use_t *use = &diagnostics->uses[i];
     dep_fd_route_t route = use->route;
     bool retained;
+    uint32_t local_pipe;
     if (dep_route_foreign(route, streams->depth)) {
       retained = dep_record_fd_import_use(
           streams, use->owner, dep_fd_numeric(2), DEP_FD_ACCESS_WRITE, route);
@@ -16271,14 +16272,12 @@ static SHELL_NONNULL(1, 3, 4, 5) bool dep_publish_diagnostic_routes(
       retained = dep_record_actual_capture(
           streams, use->owner, dep_fd_numeric(2), DEP_FD_ACCESS_WRITE,
           dep_resource_index(route.value));
-    } else if (dep_find_local_pipe_index(workspace, route) != UINT32_MAX) {
+    } else if ((local_pipe = dep_find_local_pipe_index(workspace, route)) !=
+               UINT32_MAX) {
       retained = dep_record_retained_stream_use(
           streams, DEP_RETAIN_PIPE, use->owner, dep_fd_numeric(2),
           DEP_FD_ACCESS_WRITE,
-          workspace
-              ->original_edges[workspace->pipes[dep_find_local_pipe_index(
-                  workspace, route)]]
-              .from);
+          workspace->original_edges[workspace->pipes[local_pipe]].from);
     } else {
       /* Runtime-unknown routes are not concrete resource references. Do not
        * return a complete graph after losing their diagnostic destination. */
@@ -16525,6 +16524,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
         for (uint32_t choice = 0; choice < routes.count; choice++) {
           dep_fd_route_t route = routes.routes[choice];
           bool retained = true;
+          uint32_t local_pipe;
           if (route.kind == DEP_ROUTE_CLOSED ||
               route.kind == DEP_ROUTE_ABSENT ||
               route.kind == DEP_ROUTE_UNAVAILABLE)
@@ -16540,11 +16540,10 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
             retained = dep_record_actual_capture(
                 streams, owner, display, DEP_FD_ACCESS_READ,
                 dep_resource_index(route.value));
-          else if (dep_find_local_pipe_index(workspace, route) != UINT32_MAX) {
+          else if ((local_pipe = dep_find_local_pipe_index(workspace, route)) !=
+                   UINT32_MAX) {
             const shell_dep_edge_t *pipe =
-                &workspace->original_edges
-                     [workspace
-                          ->pipes[dep_find_local_pipe_index(workspace, route)]];
+                &workspace->original_edges[workspace->pipes[local_pipe]];
             /* An enclosing group may already expose this same pipe side for
              * ordinary members. Keep a selected auxiliary use distinct, but
              * do not duplicate its aggregate fd-0 relation on a read member. */
