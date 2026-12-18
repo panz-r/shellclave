@@ -2188,7 +2188,10 @@ static SHELL_NONNULL(1, 3) void literal_emit_leaf(literal_piece_t *current,
         byte == '\t')
       continue;
     line_start = byte == '\n';
-    (void)literal_emit_byte_filtered(emitter, filter, byte);
+    if (filter)
+      (void)literal_emit_byte_filtered(emitter, filter, byte);
+    else
+      emitter->output.byte(byte, emitter->output.context);
   }
 }
 
