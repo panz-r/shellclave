@@ -13790,11 +13790,13 @@ static SHELL_NONNULL(1, 3, 7, 9) shell_dep_error_t dep_snapshot_fd_imports(
   uint32_t root = 0;
   for (uint32_t path = 0; path < paths; path++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_EXPORTS);
-    if (path % variants == 0)
+    /* There is one variant, or a pair with the assignment-only path first. */
+    bool first_variant = (path & (variants - 1u)) == 0;
+    if (base_paths > 1 && first_variant)
       root = dep_route_take(&iterator, changes);
     dep_route_state_t selected =
         base_paths == 1 ? alternatives : dep_route_state_single(root);
-    bool assignment_only = null_path && (variants == 1 || path % variants == 0);
+    bool assignment_only = null_path && first_variant;
     if (assignment_source &&
         !dep_prior_assignments(&selected, changes, assignment_source,
                                context->cmd + position, assignment_only))
