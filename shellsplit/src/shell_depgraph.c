@@ -12395,9 +12395,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_execution_events(
    * recent condition list of an `if` scope; section[scope] the list of its
    * latest event. */
   uint32_t last[SHELL_MAX_GROUPS + 1], cond[SHELL_MAX_GROUPS + 1];
-  uint8_t section[SHELL_MAX_GROUPS + 1][2] = {{0}};
-  for (uint32_t i = 0; i <= SHELL_MAX_GROUPS; i++)
+  uint8_t section[SHELL_MAX_GROUPS + 1][2];
+  /* Scope zero is the root; all other scopes name a parsed group. */
+  for (uint32_t i = 0; i <= fast->group_count; i++) {
     last[i] = cond[i] = UINT32_MAX;
+    section[i][0] = section[i][1] = 0;
+  }
   for (uint32_t begin = 0; begin < *count;) {
     uint32_t end = begin + 1;
     while (end < *count && owners[end].start == owners[begin].start)
