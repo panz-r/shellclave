@@ -46178,7 +46178,7 @@ typedef struct {
   uint8_t known, facts;
 } dep_validation_span_t;
 typedef struct {
-  uint32_t root, count;
+  uint32_t root, count, recent;
   shell_avl_node_t links[DEP_VALIDATION_SPAN_CAPACITY];
   dep_validation_span_t spans[DEP_VALIDATION_SPAN_CAPACITY];
 } dep_validation_spans_t;
@@ -46197,10 +46197,13 @@ static bool dep_validation_span_fact(dep_validation_spans_t *cache,
                                      const char *bytes, uint32_t length,
                                      uint8_t fact) {
   dep_validation_span_t key = {.bytes = bytes, .length = length};
-  uint32_t candidate = cache->count + 1, match = 0;
-  cache->root = shell_avl_insert(
-      cache->links, cache->root, candidate, DEP_VALIDATION_SPAN_CAPACITY,
-      dep_validation_span_compare, cache, &key, &match);
+  uint32_t candidate = cache->count + 1, match = cache->recent;
+  if (!match || cache->spans[match - 1].bytes != bytes ||
+      cache->spans[match - 1].length != length)
+    cache->root = shell_avl_insert(
+        cache->links, cache->root, candidate, DEP_VALIDATION_SPAN_CAPACITY,
+        dep_validation_span_compare, cache, &key, &match);
+  cache->recent = match;
   /* At most two distinct spans per retained FILE node are queried. */
   if (!match)
     return false;
@@ -46397,7 +46400,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   dep_validation_index_t index;
   dep_validation_index_build(g, &index);
   dep_validation_spans_t file_spans;
-  file_spans.root = file_spans.count = 0;
+  file_spans.root = file_spans.count = file_spans.recent = 0;
   uint8_t consumer_facts[DEP_CONSUMER_CONTEXTS][SHELL_DEP_MAX_NODES] = {{0}};
   dep_file_capture_inventory_t capture_inventory = {0};
   dep_group_ancestry_t group_ancestry[SHELL_DEP_MAX_NODES] = {0};
