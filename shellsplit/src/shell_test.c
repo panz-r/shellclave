@@ -2795,11 +2795,22 @@ static unsigned test_evaluate_length_order(
   unsigned counts[TEST_LENGTH_AXES] = {0};
   unsigned visits = 1;
   for (unsigned a = 0; a < axes; ++a) {
-    for (unsigned i = 0; i < count; ++i) {
+    /* Both cell endpoints increase monotonically; covered cells form one
+     * contiguous interval. */
+    unsigned first = 0, end = count;
+    while (first < end) {
       if (!shell_source_work_charge(1))
         return initial;
-      if (cells[i].low < ranges[a].low || cells[i].high > ranges[a].high)
-        continue;
+      unsigned mid = first + (end - first) / 2u;
+      if (cells[mid].low < ranges[a].low)
+        first = mid + 1u;
+      else
+        end = mid;
+    }
+    for (unsigned i = first; i < count && cells[i].high <= ranges[a].high;
+         ++i) {
+      if (!shell_source_work_charge(1))
+        return initial;
       intmax_t span = cells[i].high - cells[i].low;
       unsigned ranks = span >= (intmax_t)axes - 1 ? axes : (unsigned)span + 1;
       for (unsigned r = 0; r < ranks; ++r) {
