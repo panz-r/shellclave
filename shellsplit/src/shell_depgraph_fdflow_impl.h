@@ -697,6 +697,18 @@ static SHELL_NONNULL(1, 2) dep_fd_occupancy_t
   return result;
 }
 
+/* A single version's stored union is already in canonical tagged form. */
+static SHELL_NONNULL(2) const dep_route_set_t *dep_fd_stored_union(
+    uint32_t root, const dep_route_journal_t *journal) {
+  uint32_t snapshot =
+      dep_route_root_snapshot(root, journal, dep_fd_numeric(DEP_DOMAIN_UNION),
+                              DEP_FD_ACCESS_PROCESS_DOMAIN);
+  if (!snapshot)
+    return NULL;
+  const dep_route_set_t *fact = &journal->arena->snapshots[snapshot - 1];
+  return fact->count ? fact : NULL;
+}
+
 static SHELL_NONNULL(1, 2) dep_fd_occupancy_t
     dep_fd_occupancy(const dep_route_state_t *state,
                      const dep_route_journal_t *journal, uint32_t fd) {
@@ -717,13 +729,10 @@ static SHELL_NONNULL(1, 2) dep_fd_occupancy_t
     }
     return result;
   }
-  dep_route_set_t domain =
-      fd < 64
-          ? dep_fd_raw_fact(state, journal, dep_fd_numeric(DEP_DOMAIN_UNION),
-                            DEP_FD_ACCESS_PROCESS_DOMAIN)
-          : (dep_route_set_t){.ready = true};
-  if (domain.count) {
-    shell_fd_occupancy_t value = dep_domain_value(&domain);
+  const dep_route_set_t *domain =
+      fd < 64 ? dep_fd_stored_union(state->root, journal) : NULL;
+  if (domain) {
+    shell_fd_occupancy_t value = dep_domain_value(domain);
     uint64_t bit = UINT64_C(1) << fd;
     return (dep_fd_occupancy_t){(value.may_free & bit) != 0,
                                 (value.may_occupied & bit) != 0};
@@ -747,11 +756,9 @@ static SHELL_NONNULL(1, 2) shell_fd_occupancy_t
     }
     return masks;
   }
-  dep_route_set_t domain =
-      dep_fd_raw_fact(state, journal, dep_fd_numeric(DEP_DOMAIN_UNION),
-                      DEP_FD_ACCESS_PROCESS_DOMAIN);
-  if (domain.count)
-    return dep_domain_value(&domain);
+  const dep_route_set_t *domain = dep_fd_stored_union(state->root, journal);
+  if (domain)
+    return dep_domain_value(domain);
   shell_fd_occupancy_t masks = {0, 0};
   for (uint32_t fd = 0; fd < 64; fd++) {
     dep_fd_occupancy_t one = dep_fd_binding_occupancy(state, journal, fd);
