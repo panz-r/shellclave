@@ -21519,6 +21519,13 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
 static SHELL_NONNULL(1) size_t
     dep_for_decode_double_quoted_literal(const char *word, size_t start,
                                          size_t end, char *out) {
+  size_t raw = end - start;
+  if (raw >= 32u && !memchr(word + start, '\\', raw) &&
+      !memchr(word + start, '"', raw)) {
+    if (out)
+      memcpy(out, word + start, raw);
+    return raw;
+  }
   char quote = '"';
   size_t used = 0;
   while (start < end) {
