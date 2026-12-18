@@ -28958,7 +28958,9 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_dep_error_t
                                 const dep_loop_variable_view_t *variables,
                                 dep_partial_test_t *proof, uint32_t end,
                                 shell_test_category_values_t *projections) {
-  shell_test_abstract_constraint_t constraints[SHELL_DEP_MAX_TOKENS] = {0};
+  shell_test_abstract_constraint_t constraints[SHELL_DEP_MAX_TOKENS];
+  /* The compiled program can retain the final bracket as a word. */
+  memset(constraints, 0, (tokens->count - 1) * sizeof(*constraints));
   for (uint32_t t = 1; t < end; ++t) {
     shell_dep_scalar_fact_kind_t kind =
         dep_partial_operand(&tokens->tokens[t], variables, &constraints[t - 1],
