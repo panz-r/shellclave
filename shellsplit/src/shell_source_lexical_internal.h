@@ -491,6 +491,15 @@ static inline bool shell_source_match_logical_punctuation(const char *input,
     *after = position;
   if (!input || !spelling || spelling[0] == '\0' || position >= length)
     return false;
+  if (length - position >= 2 && input[position] == spelling[0] &&
+      input[position + 1] == spelling[1] && spelling[1] &&
+      spelling[1] != '\\' && !spelling[2]) {
+    if (shell_source_work_exhausted())
+      return false;
+    if (after)
+      *after = position + 2;
+    return true;
+  }
   size_t cursor = position;
   for (size_t index = 0; spelling[index] != '\0'; index++) {
     if (cursor >= length || input[cursor] != spelling[index])
