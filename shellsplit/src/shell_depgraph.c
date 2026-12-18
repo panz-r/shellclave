@@ -16507,25 +16507,21 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   uint32_t pipe_count = 0;
   dep_ordered_owner_t owner_order[SHELL_DEP_MAX_NODES];
   uint32_t owner_count = 0;
-  for (uint32_t edge = 0; edge < original_edge_count; edge++) {
+  /* Prepending in reverse keeps each owner's IO list in edge order. Stage
+   * pipes from the end of the same buffer so their order is preserved too. */
+  for (uint32_t edge = original_edge_count; edge-- > 0;) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_EDGES);
     const shell_dep_edge_t *item = &original_edges[edge];
     if (item->type == SHELL_EDGE_PIPE || item->type == SHELL_EDGE_BACKGROUND) {
       owner_edges->private_execution[item->from] = true;
       owner_edges->private_execution[item->to] = true;
     }
-    if (item->type != SHELL_EDGE_PIPE ||
-        !dep_is_execution_node(graph, item->from) ||
-        !dep_is_execution_node(graph, item->to) || !local_owner[item->from] ||
-        !local_owner[item->to])
-      continue;
-    if (pipe_count < SHELL_DEP_MAX_EDGES)
-      pipes[pipe_count++] = *item;
-  }
+    if (item->type == SHELL_EDGE_PIPE &&
+        dep_is_execution_node(graph, item->from) &&
+        dep_is_execution_node(graph, item->to) && local_owner[item->from] &&
+        local_owner[item->to])
+      pipes[original_edge_count - ++pipe_count] = *item;
 
-  for (uint32_t edge = original_edge_count; edge-- > 0;) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_EDGES);
-    const shell_dep_edge_t *item = &original_edges[edge];
     uint32_t owner = UINT32_MAX;
     uint32_t *head = NULL;
     if (dep_is_direct_io_edge(graph, item, &owner)) {
@@ -16545,6 +16541,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       *head = edge;
     }
   }
+  if (pipe_count && pipe_count != original_edge_count)
+    memmove(pipes, pipes + original_edge_count - pipe_count,
+            pipe_count * sizeof(*pipes));
   for (uint32_t pipe = pipe_count; pipe-- > 0;) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_EDGES);
     uint32_t from = pipes[pipe].from, to = pipes[pipe].to;
