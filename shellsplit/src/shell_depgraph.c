@@ -44454,10 +44454,11 @@ static uint32_t dep_sair_command_prefix(const shell_dep_graph_t *g,
   return i;
 }
 
-static SHELL_NONNULL(1, 5, 6, 7) bool dep_sair_validate_command_ops(
+static SHELL_NONNULL(1, 5, 6, 7, 8) bool dep_sair_validate_command_ops(
     const shell_dep_graph_t *g, uint32_t i, uint32_t node, uint32_t cursor,
     const uint16_t *read_head, const uint16_t *read_next,
-    const dep_loop_redirects_t *targets) {
+    const dep_loop_redirects_t *targets, uint64_t *dynamic_tokens) {
+  *dynamic_tokens = 0;
   const shell_sair_operation_t *command = &g->sair_operations[i];
   const shell_dep_cmd_t *cmd = &g->nodes[node].cmd;
   dep_token_t name = {cmd->tokens[0], cmd->token_lens[0]};
@@ -44467,6 +44468,7 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_sair_validate_command_ops(
     if (!shell_source_argument_has_dynamic_syntax(cmd->tokens[t],
                                                   cmd->token_lens[t]))
       continue;
+    *dynamic_tokens |= UINT64_C(1) << t;
     uint32_t start = cursor;
     if (!predicate)
       while (cursor < i &&
@@ -45386,6 +45388,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
   uint32_t commands = 0, assignment = 0, node = 0, last = UINT32_MAX;
   shell_conditional_truth_t guard_truth[SHELL_DEP_MAX_NODES] = {0};
   uint32_t last_command_op = UINT32_MAX;
+  uint64_t last_dynamic_tokens = 0;
   bool seen_case = false, seen_abstract_case = false;
   uint64_t active_case_path[SHELL_MAX_GROUPS] = {0};
   dep_sair_case_path_t *case_paths = NULL;
@@ -45677,10 +45680,10 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
                   command->tokens[last_token] + command->token_lens[last_token];
       }
       uint32_t first = dep_sair_command_prefix(graph, i);
-      ok &=
-          dep_sair_validate_command_ops(graph, i, node, first, index->read_head,
-                                        index->read_next, &redirects[node]) &&
-          dep_sair_claim_observations(claimed, first, i);
+      ok &= dep_sair_validate_command_ops(
+                graph, i, node, first, index->read_head, index->read_next,
+                &redirects[node], &last_dynamic_tokens) &&
+            dep_sair_claim_observations(claimed, first, i);
       dep_token_t name = {command->tokens[0], command->token_lens[0]};
       if (!conditional && (dep_token_static_equals(&name, "break") ||
                            dep_token_static_equals(&name, "continue")))
@@ -45735,8 +45738,14 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
              * for this prefix. Predicate reads follow all composed operands. */
             uint32_t cursor = dep_sair_command_prefix(graph, cursor_op);
             for (uint32_t t = 1; t < command->token_count; ++t) {
-              if (shell_source_argument_has_dynamic_syntax(
-                      command->tokens[t], command->token_lens[t]))
+              /* Only the last command's validator recorded its dynamic
+               * tokens; earlier stages are examined here. */
+              bool dynamic =
+                  cursor_op == last_command_op
+                      ? (last_dynamic_tokens & (UINT64_C(1) << t))
+                      : shell_source_argument_has_dynamic_syntax(
+                            command->tokens[t], command->token_lens[t]);
+              if (dynamic)
                 retained[t] = &graph->sair_operations[cursor++];
             }
             if (!dep_validation_borrow_argv(command, command->token_count,
