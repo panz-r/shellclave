@@ -23027,18 +23027,24 @@ static SHELL_NONNULL(1, 3) bool dep_case_pattern_width_disjoint(
     size_t length) {
   if (!shell_source_work_charge(count))
     return false;
-  size_t required = 0;
+  if (length < count) {
+    size_t required = 0;
+    for (size_t j = 0; j < count; ++j)
+      if (atoms[j].kind != '*' && ++required > length)
+        return true;
+    return false;
+  }
+  if (length == count)
+    return false;
   for (size_t j = 0; j < count; ++j)
-    required += atoms[j].kind != '*';
-  if (required > length)
-    return true;
-  return required == count && length > count &&
-         (dep_for_ascii_edge(value, length, count + 1, true) ||
-          dep_for_ascii_edge(value, length, count + 1, false) ||
-          dep_pattern_sample_lower(value, length, count + 1u, false, NULL) >
-              count ||
-          dep_pattern_sample_lower(value, length, count + 1u, true, NULL) >
-              count);
+    if (atoms[j].kind == '*')
+      return false;
+  return dep_for_ascii_edge(value, length, count + 1, true) ||
+         dep_for_ascii_edge(value, length, count + 1, false) ||
+         dep_pattern_sample_lower(value, length, count + 1u, false, NULL) >
+             count ||
+         dep_pattern_sample_lower(value, length, count + 1u, true, NULL) >
+             count;
 }
 
 /* A whole-value case match must satisfy both anchored runs. A mismatch
