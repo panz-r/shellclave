@@ -13228,15 +13228,8 @@ static SHELL_NONNULL(1) bool dep_snapshot_frame_initialize(
          frame->event_slot_capacity * sizeof(*frame->event_report));
   memset(frame->event_scope, 0,
          frame->event_slot_capacity * sizeof(*frame->event_scope));
-  /* A source without groups allocates no per-group tables. */
-  if (frame->group_capacity) {
-    memset(frame->group_scope, 0,
-           frame->group_capacity * sizeof(*frame->group_scope));
-    memset(frame->group_failure, 0,
-           frame->group_capacity * sizeof(*frame->group_failure));
-    memset(frame->group_parent, 0,
-           frame->group_capacity * sizeof(*frame->group_parent));
-  }
+  /* dep_snapshot_complete_groups fills each group's completion records
+   * before final routing reads them. */
 
   for (uint32_t owner = 0; owner < frame->node_capacity; owner++) {
     frame->cached_entry[owner] = UINT32_MAX;
