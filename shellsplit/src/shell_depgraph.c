@@ -6618,12 +6618,23 @@ static SHELL_NONNULL(1, 3) int dep_stream_compare(const void *context,
   return dep_stream_order(&uses[index], key);
 }
 
+/* Keep the inherited-use index in public edge order, including for partial
+ * graphs that run out of output space. Other stream indexes need access
+ * before owner for range queries and keep their separate order. */
 static SHELL_NONNULL(1, 3) int dep_external_stream_compare(const void *context,
                                                            uint32_t index,
                                                            const void *key) {
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_BOUNDARY);
   const dep_stream_use_t *uses = context;
-  return dep_stream_order(&uses[index], key);
+  const dep_stream_use_t *a = &uses[index], *b = key;
+  if (a->anchor != b->anchor)
+    return a->anchor < b->anchor ? -1 : 1;
+  if (a->owner != b->owner)
+    return a->owner < b->owner ? -1 : 1;
+  int fd_order = dep_fd_ref_compare(dep_stream_fd(a), dep_stream_fd(b));
+  if (fd_order)
+    return fd_order;
+  return a->access < b->access ? -1 : a->access != b->access;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_record_stream_use(
@@ -14235,12 +14246,14 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
   uint32_t kept_edges = 0;
   for (uint32_t edge = 0; edge < graph->edge_count; edge++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
-    shell_dep_edge_t current = graph->edges[edge];
-    if (discard[current.from] || discard[current.to])
+    const shell_dep_edge_t *source = &graph->edges[edge];
+    if (discard[source->from] || discard[source->to])
       continue;
-    current.from = remap[current.from];
-    current.to = remap[current.to];
-    graph->edges[kept_edges++] = current;
+    if (kept_edges != edge)
+      graph->edges[kept_edges] = *source;
+    shell_dep_edge_t *current = &graph->edges[kept_edges++];
+    current->from = remap[current->from];
+    current->to = remap[current->to];
   }
   graph->edge_count = kept_edges;
 
@@ -14248,30 +14261,36 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
     if (discard[node])
       continue;
-    shell_dep_node_t current = graph->nodes[node];
-    if (current.type == SHELL_NODE_CMD) {
-      if (current.cmd.pipeline_time_id != 0)
-        current.cmd.pipeline_time_id =
-            remap[current.cmd.pipeline_time_id - 1] + 1;
-      if (current.cmd.pipe_stdin_source != UINT32_MAX)
-        current.cmd.pipe_stdin_source = remap[current.cmd.pipe_stdin_source];
-      if (current.cmd.pipe_stdin_target != UINT32_MAX)
-        current.cmd.pipe_stdin_target = remap[current.cmd.pipe_stdin_target];
-      if (current.cmd.pipe_stdout_source != UINT32_MAX)
-        current.cmd.pipe_stdout_source = remap[current.cmd.pipe_stdout_source];
-      if (current.cmd.pipe_stdout_target != UINT32_MAX)
-        current.cmd.pipe_stdout_target = remap[current.cmd.pipe_stdout_target];
+    uint32_t destination = remap[node];
+    if (destination != node) {
+      graph->nodes[destination] = graph->nodes[node];
+      if (streams)
+        streams->unresolved_paths[destination] =
+            streams->unresolved_paths[node];
     }
-    if (current.type == SHELL_NODE_GROUP) {
-      if (current.group.pipeline_time_id != 0)
-        current.group.pipeline_time_id =
-            remap[current.group.pipeline_time_id - 1] + 1;
-      if (current.group.parent != UINT32_MAX)
-        current.group.parent = remap[current.group.parent];
+    shell_dep_node_t *current = &graph->nodes[destination];
+    if (current->type == SHELL_NODE_CMD) {
+      if (current->cmd.pipeline_time_id != 0)
+        current->cmd.pipeline_time_id =
+            remap[current->cmd.pipeline_time_id - 1] + 1;
+      if (current->cmd.pipe_stdin_source != UINT32_MAX)
+        current->cmd.pipe_stdin_source = remap[current->cmd.pipe_stdin_source];
+      if (current->cmd.pipe_stdin_target != UINT32_MAX)
+        current->cmd.pipe_stdin_target = remap[current->cmd.pipe_stdin_target];
+      if (current->cmd.pipe_stdout_source != UINT32_MAX)
+        current->cmd.pipe_stdout_source =
+            remap[current->cmd.pipe_stdout_source];
+      if (current->cmd.pipe_stdout_target != UINT32_MAX)
+        current->cmd.pipe_stdout_target =
+            remap[current->cmd.pipe_stdout_target];
     }
-    graph->nodes[remap[node]] = current;
-    if (streams)
-      streams->unresolved_paths[remap[node]] = streams->unresolved_paths[node];
+    if (current->type == SHELL_NODE_GROUP) {
+      if (current->group.pipeline_time_id != 0)
+        current->group.pipeline_time_id =
+            remap[current->group.pipeline_time_id - 1] + 1;
+      if (current->group.parent != UINT32_MAX)
+        current->group.parent = remap[current->group.parent];
+    }
   }
   if (streams) {
     for (uint32_t use = 0; use < streams->external_use_count; use++) {
@@ -14295,18 +14314,9 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
       streams->pipe_uses[use].anchor = remap[streams->pipe_uses[use].anchor];
     }
   }
-  /* Owner IDs changed, so rebuild the bounded external-use index once. */
-  if (streams) {
-    streams->external_root = 0;
-    for (uint32_t use = 0; use < streams->external_use_count; use++) {
-      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
-      uint32_t match = 0;
-      streams->external_root = shell_avl_insert(
-          streams->external_index, streams->external_root, use + 1,
-          DEP_EXTERNAL_USE_CAPACITY, dep_external_stream_compare,
-          streams->external_uses, &streams->external_uses[use], &match);
-    }
-  }
+  /* The remap is strictly increasing on retained owners. Stream records
+   * keep their slots and all key comparisons keep their order, so the AVL
+   * links and heights remain valid after remapping. */
   graph->node_count = kept_nodes;
   return true;
 }
@@ -32040,19 +32050,6 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_collect_external_routes(
   }
 }
 
-static int dep_external_use_compare(const void *left, const void *right) {
-  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_BOUNDARY);
-  const dep_stream_use_t *a = left, *b = right;
-  if (a->anchor != b->anchor)
-    return a->anchor < b->anchor ? -1 : 1;
-  if (a->owner != b->owner)
-    return a->owner < b->owner ? -1 : 1;
-  int fd_order = dep_fd_ref_compare(dep_stream_fd(a), dep_stream_fd(b));
-  if (fd_order)
-    return fd_order;
-  return a->access < b->access ? -1 : a->access != b->access;
-}
-
 /* Materialize only at the root, after child remapping and endpoint pruning.
  * Node and edge reservations are paired: a failed reservation never leaves
  * an unused boundary node or an out-of-bounds public relation. */
@@ -32060,9 +32057,6 @@ static SHELL_NONNULL(1, 2, 3) void dep_publish_external_routes(
     shell_dep_graph_t *graph, dep_subgraph_streams_t *streams,
     const shell_dep_limits_t *limits, const uint32_t *timers,
     uint32_t timer_count) {
-  shell_sort_inplace(streams->external_uses, streams->external_use_count,
-                     sizeof(streams->external_uses[0]),
-                     dep_external_use_compare);
   uint32_t max_nodes = limits->max_nodes < SHELL_DEP_MAX_NODES
                            ? limits->max_nodes
                            : SHELL_DEP_MAX_NODES;
@@ -32076,7 +32070,19 @@ static SHELL_NONNULL(1, 2, 3) void dep_publish_external_routes(
     time->report_route_flags &= ~SHELL_TIME_REPORT_ROUTE_EXTERNAL;
   }
   uint32_t inherited = SHELL_DEP_FD_NONE, endpoint = UINT32_MAX;
-  for (uint32_t use = 0; use < streams->external_use_count; use++) {
+  /* With at most UINT16_MAX nodes, an AVL tree has height below 32:
+   * every two levels at least double its minimum size. */
+  _Static_assert(DEP_EXTERNAL_USE_CAPACITY <= UINT16_MAX,
+                 "external-use AVL links must fit in uint16_t");
+  uint16_t ancestors[32];
+  uint32_t depth = 0, cursor = streams->external_root;
+  while (cursor || depth) {
+    while (cursor) {
+      ancestors[depth++] = (uint16_t)cursor;
+      cursor = streams->external_index[cursor - 1].left;
+    }
+    uint32_t use = ancestors[--depth] - 1;
+    cursor = streams->external_index[use].right;
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_BOUNDARY);
     const dep_stream_use_t *item = &streams->external_uses[use];
     bool timer = graph->nodes[item->owner].type == SHELL_NODE_TIME;
@@ -32128,6 +32134,56 @@ static SHELL_NONNULL(1, 2, 3) void dep_publish_external_routes(
                        item->fd_name, item->fd_name_len);
   }
 }
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+bool shellsplit_test_external_publication_order(void) {
+  /* Deliberately insert out of public order, then compact the unused endpoint.
+   * In addition to exact route order, check duplicates after owner remapping
+   * and the retained prefix at every output edge capacity. */
+  static const uint32_t from[] = {3, 3, 0, 4};
+  static const uint32_t to[] = {1, 2, 4, 1};
+  for (uint32_t cap = 0; cap <= 4; ++cap) {
+    shell_dep_graph_t graph = {.node_count = 4};
+    dep_subgraph_streams_t streams = {0};
+    uint8_t paths[SHELL_DEP_MAX_NODES] = {0};
+    streams.unresolved_paths = paths;
+    for (uint32_t n = 0; n < graph.node_count; ++n) {
+      graph.nodes[n].cmd.pipe_stdin_source = UINT32_MAX;
+      graph.nodes[n].cmd.pipe_stdin_target = UINT32_MAX;
+      graph.nodes[n].cmd.pipe_stdout_source = UINT32_MAX;
+      graph.nodes[n].cmd.pipe_stdout_target = UINT32_MAX;
+    }
+    graph.nodes[1] = (shell_dep_node_t){.type = SHELL_NODE_ENDPOINT};
+    const dep_fd_ref_t input = dep_fd_numeric(0), output = dep_fd_numeric(1);
+    if (!dep_record_external_use(&streams, 3, input, DEP_FD_ACCESS_READ, 0) ||
+        !dep_record_external_use(&streams, 2, input, DEP_FD_ACCESS_READ, 1) ||
+        !dep_record_external_use(&streams, 0, output, DEP_FD_ACCESS_WRITE, 1) ||
+        !dep_record_external_use(&streams, 2, input, DEP_FD_ACCESS_READ, 0) ||
+        !dep_prune_unfed_endpoints(&graph, &streams) || graph.node_count != 3 ||
+        !dep_record_external_use(&streams, 1, input, DEP_FD_ACCESS_READ, 0) ||
+        streams.external_use_count != 4)
+      return false;
+    shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+    limits.max_edges = cap;
+    size_t before =
+        shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_BOUNDARY);
+    dep_publish_external_routes(&graph, &streams, &limits, NULL, 0);
+    if (shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_BOUNDARY) - before !=
+            4 ||
+        graph.edge_count != cap ||
+        graph.node_count != (cap == 0   ? 3u
+                             : cap <= 2 ? 4u
+                                        : 5u) ||
+        graph.status != (cap < 4 ? SHELL_DEP_STATUS_TRUNCATED : 0))
+      return false;
+    for (uint32_t e = 0; e < cap; ++e)
+      if (graph.edges[e].from != from[e] || graph.edges[e].to != to[e] ||
+          graph.edges[e].type != (e == 2 ? SHELL_EDGE_WRITE : SHELL_EDGE_READ))
+        return false;
+  }
+  return true;
+}
+#endif
 
 /* A capacity stop can occur before the parent resolves a copied child's
  * deferred report stream. Public partial graphs must describe retained edges,

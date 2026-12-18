@@ -227,6 +227,7 @@ bool shellsplit_test_guard_program_transactions(void);
 bool shellsplit_test_cwd_cutoff_contract(void);
 bool shellsplit_test_route_intern_cutoff_contract(void);
 bool shellsplit_test_stream_inventory_cutoff_contract(void);
+bool shellsplit_test_external_publication_order(void);
 bool shellsplit_test_route_join_cutoff_contract(void);
 bool shellsplit_test_preparation_cutoff_contract(void);
 bool shellsplit_test_guard_domain_cutoff_contract(void);
