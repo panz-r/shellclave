@@ -2015,16 +2015,15 @@ static SHELL_NONNULL(1, 2,
                                              selector, places))
               return false;
           }
+          dep_route_set_t fact = {.ready = true, .count = 1};
           for (unsigned access = DEP_FD_ACCESS_READ;
                access <= DEP_FD_ACCESS_BINDING; access <<= 1) {
-            dep_route_set_t fact = {.ready = true};
-            dep_route_set_set(
-                &fact,
+            fact.routes[0] =
                 access == DEP_FD_ACCESS_BINDING
                     ? (dep_fd_route_t){DEP_ROUTE_INHERITED, UINT32_MAX}
                 : access == op->access
                     ? (dep_fd_route_t){DEP_ROUTE_DYNAMIC, op->edge_index}
-                    : (dep_fd_route_t){DEP_ROUTE_UNAVAILABLE, UINT32_MAX});
+                    : (dep_fd_route_t){DEP_ROUTE_UNAVAILABLE, UINT32_MAX};
             /* The selected occupancy already includes this pipe end; publish
              * its binding without updating the occupancy again. */
             if (!(access == DEP_FD_ACCESS_BINDING
