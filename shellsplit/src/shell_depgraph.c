@@ -18267,20 +18267,22 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
     uint32_t *cwd_offset = NULL;
     if (node->type == SHELL_NODE_CMD) {
       cwd_offset = &node->cmd.cwd_offset;
-      if (node->cmd.pipeline_time_id != 0)
-        node->cmd.pipeline_time_id += node_offset;
-      if (node->cmd.pipe_stdin_source != UINT32_MAX)
-        node->cmd.pipe_stdin_source += node_offset;
-      if (node->cmd.pipe_stdin_target != UINT32_MAX)
-        node->cmd.pipe_stdin_target += node_offset;
-      if (node->cmd.pipe_stdout_source != UINT32_MAX)
-        node->cmd.pipe_stdout_source += node_offset;
-      if (node->cmd.pipe_stdout_target != UINT32_MAX)
-        node->cmd.pipe_stdout_target += node_offset;
+      if (node_offset) {
+        if (node->cmd.pipeline_time_id != 0)
+          node->cmd.pipeline_time_id += node_offset;
+        if (node->cmd.pipe_stdin_source != UINT32_MAX)
+          node->cmd.pipe_stdin_source += node_offset;
+        if (node->cmd.pipe_stdin_target != UINT32_MAX)
+          node->cmd.pipe_stdin_target += node_offset;
+        if (node->cmd.pipe_stdout_source != UINT32_MAX)
+          node->cmd.pipe_stdout_source += node_offset;
+        if (node->cmd.pipe_stdout_target != UINT32_MAX)
+          node->cmd.pipe_stdout_target += node_offset;
+      }
     } else if (node->type == SHELL_NODE_DOC &&
                node->doc.kind == SHELL_DOC_FILE && node->doc.cwd_known) {
       cwd_offset = &node->doc.cwd_offset;
-    } else if (node->type == SHELL_NODE_GROUP) {
+    } else if (node_offset && node->type == SHELL_NODE_GROUP) {
       if (node->group.pipeline_time_id != 0)
         node->group.pipeline_time_id += node_offset;
       if (node->group.parent != UINT32_MAX)
