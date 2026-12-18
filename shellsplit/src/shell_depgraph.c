@@ -27157,22 +27157,21 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
     memset(product.edges[i], 0, product.letters * sizeof(product.edges[i][0]));
     for (size_t j = 0; j < product.letters; ++j) {
       unsigned ch = alphabet[j];
-      dep_empty_product_state_t next = {0};
-      next.ascii_prefix =
-          product.states[i].ascii_prefix && ch != DEP_CASE_MACHINE_ALPHABET;
-      if (cap != SIZE_MAX) {
-        next.other = ch == DEP_CASE_MACHINE_ALPHABET;
-        size_t lower =
-            product.states[i].lower + (!next.other || !product.states[i].other);
-        if (lower > cap)
-          continue;
-        next.lower = (unsigned char)lower;
-      }
-      next.accept = true;
+      const dep_empty_product_state_t *old = &product.states[i];
+      bool high = ch == DEP_CASE_MACHINE_ALPHABET;
+      bool other = cap != SIZE_MAX && high;
+      size_t lower = cap == SIZE_MAX ? 0 : old->lower + (!other || !old->other);
+      if (lower > cap)
+        continue;
+      /* Only transitions within the length bound need a product record. */
+      dep_empty_product_state_t next = {.ascii_prefix =
+                                            old->ascii_prefix && !high,
+                                        .other = other,
+                                        .lower = (unsigned char)lower,
+                                        .accept = true};
       size_t a = 0;
       for (; a < axes; ++a) {
         const dep_case_machine_t *m = &machines[a];
-        const dep_empty_product_state_t *old = &product.states[i];
         /* A shortest prefix trim that has already matched a strict
          * prefix cannot erase any extension of it. */
         if ((modes[a] == DEP_EMPTY_SHORTEST_PREFIX ||
