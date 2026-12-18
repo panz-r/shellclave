@@ -312,12 +312,16 @@ static SHELL_NONNULL(1) size_t
     abstract_visit_double_quoted(const char *text, size_t len,
                                  bool (*visit)(unsigned char, size_t, void *),
                                  void *context) {
+  if (shell_source_work_exhausted())
+    return 0;
   size_t decoded = 0;
   for (size_t position = 0; position < len;) {
-    size_t next = shell_source_skip_escaped_line_endings(text, len, position);
-    if (next != position) {
-      position = next;
-      continue;
+    if (text[position] == '\\') {
+      size_t next = shell_source_skip_escaped_line_endings(text, len, position);
+      if (next != position) {
+        position = next;
+        continue;
+      }
     }
     if (text[position] == '\\' && position + 1 < len &&
         text[position + 1] != '\0' && strchr("$`\"\\", text[position + 1]))
