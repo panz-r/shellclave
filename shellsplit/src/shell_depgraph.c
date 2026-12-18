@@ -35362,13 +35362,13 @@ static SHELL_NONNULL(1, 7) bool dep_case_anchor_states(
   /* The prefix initialization below assigns each active column. */
   row[0] = true;
   size_t cost = count + 1;
+  matched[0] = row[0];
   for (size_t j = 0; j < count; ++j) {
     const shell_scalar_pattern_atom_t *atom =
         &atoms[reverse ? count - j - 1 : j];
-    row[j + 1] = row[j] && atom->kind == '*';
+    matched[j + 1] = row[j + 1] = row[j] && atom->kind == '*';
     cost += 10u * (atom->set_length + 1u);
   }
-  memcpy(matched, row, (count + 1) * sizeof(*row));
   size_t bytes = affix.value_len;
   if (bytes > DEP_CASE_ATOM_CAPACITY) {
     bytes = DEP_CASE_ATOM_CAPACITY;
