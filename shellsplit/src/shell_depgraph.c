@@ -16660,7 +16660,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   /* Only a local timing boundary can consume these fd 2 snapshots. Child
    * graphs resolve their own boundaries before their routes are imported. */
   bool collect_time_reports = time_boundary_count != 0;
-  memset(workspace->time_reports, 0, sizeof(workspace->time_reports));
+  memset(workspace->time_reports, 0,
+         graph->node_count * sizeof(workspace->time_reports[0]));
   memset(workspace->group_time_routes_ready, 0,
          fast->group_count * sizeof(workspace->group_time_routes_ready[0]));
   memset(workspace->group_shell_time_routes_ready, 0,
