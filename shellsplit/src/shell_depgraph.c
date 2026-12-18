@@ -19977,7 +19977,10 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                              uint32_t expansion_owner, uint32_t consumer_node,
                              dep_subst_kind_t kind, bool heredoc,
                              const dep_process_guard_t *inherited_guard) {
-  memset(walk, 0, sizeof(*walk));
+  walk->top = NULL;
+  walk->root = walk->cursor = NULL;
+  walk->event = 0;
+  walk->child_ready = false;
   walk->base = shell_source_stack_mark();
   dep_expansion_cursor_t *root =
       shell_source_stack_push(sizeof(*root), _Alignof(dep_expansion_cursor_t));
