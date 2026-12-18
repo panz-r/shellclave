@@ -125,6 +125,8 @@ static SHELL_NONNULL(1) arithmetic_value_t number(arithmetic_parser_t *p) {
     return (arithmetic_value_t){0};
   }
   unsigned base = literal.base;
+  uint64_t max_prefix = (uint64_t)INT64_MAX / base;
+  unsigned max_digit = (unsigned)((uint64_t)INT64_MAX % base);
   int64_t value = 0;
   bool fits = true;
   for (size_t i = literal.digits; i < literal.after;) {
@@ -138,14 +140,16 @@ static SHELL_NONNULL(1) arithmetic_value_t number(arithmetic_parser_t *p) {
     if (i == literal.after)
       break;
     unsigned char c = (unsigned char)p->source[i++];
+    if (!fits)
+      continue;
     unsigned digit = c >= '0' && c <= '9'   ? (unsigned)(c - '0')
                      : c >= 'a' && c <= 'z' ? 10u + c - 'a'
                      : c >= 'A' && c <= 'Z' ? (base <= 36 ? 10u : 36u) + c - 'A'
                      : c == '@'             ? 62u
                                             : 63u;
-    int64_t product;
-    if (fits && multiply(value, base, &product) && product <= INT64_MAX - digit)
-      value = product + digit;
+    if ((uint64_t)value < max_prefix ||
+        ((uint64_t)value == max_prefix && digit <= max_digit))
+      value = (int64_t)((uint64_t)value * base + digit);
     else
       fits = false;
   }
