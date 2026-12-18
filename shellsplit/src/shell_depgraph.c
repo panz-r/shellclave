@@ -12342,6 +12342,29 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_execution_events(
     uint32_t end = begin + 1;
     while (end < *count && owners[end].start == owners[begin].start)
       end++;
+    if (end == begin + 1) {
+      /* A lone event can publish immediately. Only tied events need the
+       * second pass to give all members the same incoming history. */
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
+      int32_t group = dep_event_group(fast, execution, owners[begin].owner);
+      uint32_t scope = (uint32_t)(group + 1);
+      uint8_t role, arm;
+      previous[begin] = last[scope];
+      if (dep_lexical_event_section(fast, owners[begin].owner, group, &role,
+                                    &arm)) {
+        if ((role != section[scope][0] || arm != section[scope][1]) &&
+            role != SHELL_RANGE_ROLE_THEN)
+          previous[begin] =
+              role == SHELL_RANGE_ROLE_CASE ? UINT32_MAX : cond[scope];
+        section[scope][0] = role;
+        section[scope][1] = arm;
+        if (role == SHELL_RANGE_ROLE_CONDITION)
+          cond[scope] = begin;
+      }
+      last[scope] = begin;
+      begin = end;
+      continue;
+    }
     for (uint32_t i = begin; i < end; i++) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
       int32_t group = dep_event_group(fast, execution, owners[i].owner);
