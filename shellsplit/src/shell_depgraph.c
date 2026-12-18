@@ -17769,7 +17769,7 @@ static SHELL_NONNULL(1) void dep_add_subst_edge(shell_dep_graph_t *graph,
 
 /* Join the child's unique CWD entries before publishing any nodes or
  * edges. Roll back only entries installed by this join if it does not fit.
- * The map is indexed only at entry starts in the parser-produced child pool.
+ * The map is indexed by ordinal in the parser-produced child CWD index.
  * inherited_cwd, when non-NULL, points to the exact first child entry in the
  * parent pool; construction establishes this without comparing path bytes. */
 static SHELL_NONNULL(1, 2, 3, 4, 6) bool dep_merge_cwd_pool(
@@ -17800,7 +17800,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) bool dep_merge_cwd_pool(
       }
       return false;
     }
-    offsets[source] = (uint16_t)target;
+    offsets[entry] = (uint16_t)target;
   }
   return true;
 }
@@ -17963,7 +17963,7 @@ bool shellsplit_test_cwd_cutoff_contract(void) {
                            &offset) &&
                 dep_cwd_intern(&child, &child_index, sizeof child.data,
                                "/other", 7, &offset));
-  uint16_t offsets[SHELL_DEP_CWD_BUF_SIZE];
+  uint16_t offsets[DEP_CWD_INDEX_CAPACITY];
   count = index.count;
   length = pool.len;
   bool partial = false, complete = false;
@@ -17972,7 +17972,7 @@ bool shellsplit_test_cwd_cutoff_contract(void) {
     dep_cwd_index_t trial_index = index;
     shell_source_limits_restore(saved);
     shell_source_work_limit(budget);
-    offsets[0] = offsets[5] = UINT16_MAX;
+    offsets[0] = offsets[1] = UINT16_MAX;
     hit = dep_merge_cwd_pool(&trial, &trial_index, &child, &child_index,
                              sizeof trial.data, offsets, NULL);
     if (shell_source_work_exhausted()) {
@@ -17986,7 +17986,7 @@ bool shellsplit_test_cwd_cutoff_contract(void) {
        * They demonstrate that at least one failure followed insertion. */
       partial |= !strcmp(trial.data + length, "/new");
       shell_source_limits_restore(saved);
-      offsets[0] = offsets[5] = UINT16_MAX;
+      offsets[0] = offsets[1] = UINT16_MAX;
       hit = dep_merge_cwd_pool(&trial, &trial_index, &child, &child_index,
                                sizeof trial.data, offsets, NULL);
       CWD_CHECK("join retry", hit);
@@ -17994,9 +17994,9 @@ bool shellsplit_test_cwd_cutoff_contract(void) {
       complete = true;
     CWD_CHECK("joined paths", hit && trial_index.count == count + 2 &&
                                   offsets[0] == length &&
-                                  offsets[5] == length + 5 &&
+                                  offsets[1] == length + 5 &&
                                   !strcmp(trial.data + offsets[0], "/new") &&
-                                  !strcmp(trial.data + offsets[5], "/other"));
+                                  !strcmp(trial.data + offsets[1], "/other"));
     if (complete)
       break;
   }
@@ -18073,46 +18073,60 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
     uint32_t node_offset, uint32_t cwd_capacity,
     dep_subgraph_streams_t *out_streams,
     const dep_subgraph_streams_t *subgraph_streams) {
-  uint16_t cwd_offsets[SHELL_DEP_CWD_BUF_SIZE];
+  uint16_t cwd_offsets[DEP_CWD_INDEX_CAPACITY];
+  const dep_cwd_index_t *child_cwd = &subgraph_streams->cwd_index;
   if (!dep_merge_cwd_pool(&out->cwd_buf, &out_streams->cwd_index,
-                          &subgraph->cwd_buf, &subgraph_streams->cwd_index,
-                          cwd_capacity, cwd_offsets,
-                          subgraph_streams->inherited_cwd))
+                          &subgraph->cwd_buf, child_cwd, cwd_capacity,
+                          cwd_offsets, subgraph_streams->inherited_cwd))
     return false;
   out_streams->has_time_nodes |= subgraph_streams->has_time_nodes;
   out_streams->has_bash_candidate |= subgraph_streams->has_bash_candidate;
   out_streams->may_have_prunable_endpoints |=
       subgraph_streams->may_have_prunable_endpoints;
+  uint32_t last_offset = 0, last_entry = 0;
   for (uint32_t i = 0; i < subgraph->node_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
     out_streams->unresolved_paths[node_offset + i] =
         subgraph_streams->unresolved_paths[i];
-    out->nodes[out->node_count] = subgraph->nodes[i];
-    if (out->nodes[out->node_count].type == SHELL_NODE_CMD) {
-      out->nodes[out->node_count].cmd.cwd_offset =
-          cwd_offsets[out->nodes[out->node_count].cmd.cwd_offset];
-      if (out->nodes[out->node_count].cmd.pipeline_time_id != 0)
-        out->nodes[out->node_count].cmd.pipeline_time_id += node_offset;
-      if (out->nodes[out->node_count].cmd.pipe_stdin_source != UINT32_MAX)
-        out->nodes[out->node_count].cmd.pipe_stdin_source += node_offset;
-      if (out->nodes[out->node_count].cmd.pipe_stdin_target != UINT32_MAX)
-        out->nodes[out->node_count].cmd.pipe_stdin_target += node_offset;
-      if (out->nodes[out->node_count].cmd.pipe_stdout_source != UINT32_MAX)
-        out->nodes[out->node_count].cmd.pipe_stdout_source += node_offset;
-      if (out->nodes[out->node_count].cmd.pipe_stdout_target != UINT32_MAX)
-        out->nodes[out->node_count].cmd.pipe_stdout_target += node_offset;
-    } else if (out->nodes[out->node_count].type == SHELL_NODE_DOC &&
-               out->nodes[out->node_count].doc.kind == SHELL_DOC_FILE &&
-               out->nodes[out->node_count].doc.cwd_known)
-      out->nodes[out->node_count].doc.cwd_offset =
-          cwd_offsets[out->nodes[out->node_count].doc.cwd_offset];
-    else if (out->nodes[out->node_count].type == SHELL_NODE_GROUP) {
-      if (out->nodes[out->node_count].group.pipeline_time_id != 0)
-        out->nodes[out->node_count].group.pipeline_time_id += node_offset;
-      if (out->nodes[out->node_count].group.parent != UINT32_MAX)
-        out->nodes[out->node_count].group.parent += node_offset;
+    shell_dep_node_t *node = &out->nodes[out->node_count++];
+    *node = subgraph->nodes[i];
+    uint32_t *cwd_offset = NULL;
+    if (node->type == SHELL_NODE_CMD) {
+      cwd_offset = &node->cmd.cwd_offset;
+      if (node->cmd.pipeline_time_id != 0)
+        node->cmd.pipeline_time_id += node_offset;
+      if (node->cmd.pipe_stdin_source != UINT32_MAX)
+        node->cmd.pipe_stdin_source += node_offset;
+      if (node->cmd.pipe_stdin_target != UINT32_MAX)
+        node->cmd.pipe_stdin_target += node_offset;
+      if (node->cmd.pipe_stdout_source != UINT32_MAX)
+        node->cmd.pipe_stdout_source += node_offset;
+      if (node->cmd.pipe_stdout_target != UINT32_MAX)
+        node->cmd.pipe_stdout_target += node_offset;
+    } else if (node->type == SHELL_NODE_DOC &&
+               node->doc.kind == SHELL_DOC_FILE && node->doc.cwd_known) {
+      cwd_offset = &node->doc.cwd_offset;
+    } else if (node->type == SHELL_NODE_GROUP) {
+      if (node->group.pipeline_time_id != 0)
+        node->group.pipeline_time_id += node_offset;
+      if (node->group.parent != UINT32_MAX)
+        node->group.parent += node_offset;
     }
-    out->node_count++;
+    if (cwd_offset) {
+      /* Entry zero and repeated directories need no index search. */
+      uint32_t source = *cwd_offset;
+      if (source && source != last_offset) {
+        last_entry = dep_cwd_offset_entry(child_cwd, source);
+        last_offset = source;
+      }
+      /* dep_merge_cwd_pool writes every ordinal below the child index count,
+       * and graph construction always installs that index's first entry. The
+       * analyzer loses that relation across the call. */
+#ifdef __clang_analyzer__
+      __attribute__((suppress))
+#endif
+      *cwd_offset = cwd_offsets[source ? last_entry : 0];
+    }
   }
   for (uint32_t i = 0; i < subgraph->edge_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
