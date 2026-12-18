@@ -1030,6 +1030,8 @@ static SHELL_NONNULL(1, 2) unsigned dep_fd_low_modes(
       occupancy.may_be_free = occupancy.may_be_occupied = true;
     low_free |= occupancy.may_be_free;
     low_full &= occupancy.may_be_occupied;
+    if (low_free && !low_full)
+      break;
   }
   return (low_free ? 1u : 0u) | (low_full ? 2u : 0u);
 }
