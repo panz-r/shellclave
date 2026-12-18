@@ -12584,6 +12584,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
   /* Entry can be queried before constructing the current command's words.
    * Its reachability is fixed, but its outcome is committed from completed
    * construction before the next event consumes it. */
+  if (stream->cursor >= limit)
+    return; /* Repeated entry queries only consume the cached reachability. */
   if (stream->cursor) {
     uint32_t index = stream->cursor - 1;
     uint32_t event = events[index].owner;
