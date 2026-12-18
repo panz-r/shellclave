@@ -8877,13 +8877,6 @@ static shell_dep_edge_type_t dep_snapshot_connector_type(uint16_t connector) {
   return SHELL_EDGE_SEQ;
 }
 
-static shell_dep_edge_type_t
-dep_snapshot_group_predecessor_type(const dep_parse_context_t *context,
-                                    uint32_t group) {
-  return dep_snapshot_connector_type(
-      context->execution->pipeline.group_connector[group]);
-}
-
 static int dep_ordered_owner_compare(const void *left, const void *right) {
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_EVENT_ORDER);
   const dep_ordered_owner_t *a = left;
@@ -12946,22 +12939,23 @@ static SHELL_NONNULL(1) dep_cwd_state_t
  * The validated source metadata supplies the scope and connector relation. */
 static SHELL_NONNULL(1) uint8_t
     dep_cwd_run_mask(const dep_parse_context_t *context, uint32_t event) {
+  const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
   uint16_t source_connector =
       event < SHELL_MAX_GROUPS
-          ? context->execution->pipeline.group_connector[event]
-          : context->execution->pipeline
-                .range_connector[event - SHELL_MAX_GROUPS];
-  if (source_connector == SHELL_TYPE_PIPELINE)
+          ? pipeline->group_connector[event]
+          : pipeline->range_connector[event - SHELL_MAX_GROUPS];
+  if (source_connector == SHELL_TYPE_PIPELINE) {
     event =
         context->snapshot
             ->cwd_pipeline_event[dep_snapshot_event_group(context, event) + 1] -
         1;
+    source_connector =
+        event < SHELL_MAX_GROUPS
+            ? pipeline->group_connector[event]
+            : pipeline->range_connector[event - SHELL_MAX_GROUPS];
+  }
   shell_dep_edge_type_t connector =
-      event < SHELL_MAX_GROUPS
-          ? dep_snapshot_group_predecessor_type(context, event)
-          : dep_snapshot_connector_type(
-                context->execution->pipeline
-                    .range_connector[event - SHELL_MAX_GROUPS]);
+      dep_snapshot_connector_type(source_connector);
   return connector == SHELL_EDGE_AND  ? DEP_STATUS_MAY_SUCCEED
          : connector == SHELL_EDGE_OR ? DEP_STATUS_MAY_FAIL
                                       : DEP_STATUS_EITHER;
