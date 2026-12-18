@@ -45382,6 +45382,11 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
     goto finish;
   }
   dep_loop_redirects_t redirects[SHELL_DEP_MAX_NODES] = {0};
+  _Static_assert(SHELL_MAX_GROUPS <= 64, "SAIR FOR span mask");
+  uint64_t for_spans = 0;
+  for (size_t j = 0; j < span_count; ++j)
+    if (spans[j].kind == SHELL_LOOP_FOR_LIST)
+      for_spans |= UINT64_C(1) << j;
   for (uint32_t e = graph->edge_count; e > 0; --e) {
     const shell_dep_edge_t *edge = &graph->edges[e - 1];
     bool input = edge->type == SHELL_EDGE_READ;
@@ -45557,13 +45562,14 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
           graph->sair_operations[i + 1].kind == SHELL_SAIR_SCALAR_ASSIGNMENT &&
           graph->sair_operations[i + 1].source_offset < op->source_offset)
         context = SHELL_SOURCE_WORD_ASSIGNMENT;
-      for (size_t j = 0; j < span_count; ++j)
-        if (spans[j].kind == SHELL_LOOP_FOR_LIST &&
-            op->source_offset >= spans[j].words_start &&
+      for (uint64_t pending = for_spans; pending; pending &= pending - 1u) {
+        size_t j = (size_t)shell_ctz64(pending);
+        if (op->source_offset >= spans[j].words_start &&
             op->source_offset + op->source_length <= spans[j].words_end) {
           context = SHELL_SOURCE_WORD_FOR_LIST;
           break;
         }
+      }
       ok &= !op->index && !op->detail &&
             op->value_kind != SHELL_SAIR_VALUE_NONE &&
             (context == SHELL_SOURCE_WORD_CASE ||
