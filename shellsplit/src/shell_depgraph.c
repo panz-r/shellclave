@@ -44540,13 +44540,14 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_sair_loop_assignment(
  * a case selector, or the pre-assignment snapshot of a dynamic for list.
  * Do not let an otherwise valid value or logical name become a free-standing
  * observation at an unrelated source position. */
-static SHELL_NONNULL(1) bool dep_sair_claim_observations(bool *claimed,
+static SHELL_NONNULL(1) bool dep_sair_claim_observations(uint64_t *claimed,
                                                          uint32_t first,
                                                          uint32_t end) {
   for (uint32_t j = first; j < end; ++j) {
-    if (claimed[j])
+    uint64_t bit = UINT64_C(1) << (j & 63u);
+    if (claimed[j >> 6] & bit)
       return false;
-    claimed[j] = true;
+    claimed[j >> 6] |= bit;
   }
   return true;
 }
@@ -45344,7 +45345,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
   }
   dep_sair_loop_state_t loop_state[SHELL_MAX_GROUPS] = {0};
   dep_sair_guard_state_t guard_state[SHELL_MAX_GROUPS] = {0};
-  bool claimed[SHELL_SAIR_MAX_OPERATIONS] = {false};
+  uint64_t claimed[(SHELL_SAIR_MAX_OPERATIONS + 63u) / 64u] = {0};
   for (uint32_t i = 0; i < graph->sair_operation_count && result->valid; ++i) {
     /* Decoded operands are temporary proof inputs, not journal storage.
      * Retained source indices reserve space separately; all value proofs
@@ -45858,7 +45859,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
     shell_sair_operation_kind_t kind = graph->sair_operations[j].kind;
     if ((kind == SHELL_SAIR_SCALAR_READ ||
          kind == SHELL_SAIR_VALUE_COMPOSITION) &&
-        !claimed[j])
+        !(claimed[j >> 6] & (UINT64_C(1) << (j & 63u))))
       dep_validation_error(result, "unowned SAIR observation %u", j);
   }
   if (result->valid) {
