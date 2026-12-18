@@ -6879,22 +6879,25 @@ static SHELL_NONNULL(1, 2, 5) bool dep_fd_bindings(
       dep_route_state_t one = dep_route_state_single(root);
       dep_route_set_t fact =
           dep_fd_raw_root_fact(root, journal, fd, DEP_FD_ACCESS_BINDING);
-      dep_route_set_t bound = {.ready = true, .truncated = fact.truncated};
-      for (uint32_t r = 0; r < fact.count; ++r) {
-        dep_fd_route_t route = fact.routes[r];
-        if (route.kind != DEP_ROUTE_ALIAS)
-          route = (dep_fd_route_t){DEP_ROUTE_INHERITED, UINT32_MAX};
-        if (!dep_route_set_add(&bound, route))
+      /* A single concrete alias already has canonical binding form. */
+      if (fact.count != 1 || fact.routes[0].kind != DEP_ROUTE_ALIAS) {
+        dep_route_set_t bound = {.ready = true, .truncated = fact.truncated};
+        for (uint32_t r = 0; r < fact.count; ++r) {
+          dep_fd_route_t route = fact.routes[r];
+          if (route.kind != DEP_ROUTE_ALIAS)
+            route = (dep_fd_route_t){DEP_ROUTE_INHERITED, UINT32_MAX};
+          if (!dep_route_set_add(&bound, route))
+            return false;
+        }
+        if (!bound.count &&
+            !dep_route_set_add(
+                &bound, (dep_fd_route_t){DEP_ROUTE_INHERITED, UINT32_MAX}))
+          return false;
+        if (!dep_route_sets_equal(&fact, &bound) &&
+            !dep_route_state_append_one(&one, journal, fd,
+                                        DEP_FD_ACCESS_BINDING, bound))
           return false;
       }
-      if (!bound.count &&
-          !dep_route_set_add(&bound,
-                             (dep_fd_route_t){DEP_ROUTE_INHERITED, UINT32_MAX}))
-        return false;
-      if (!dep_route_sets_equal(&fact, &bound) &&
-          !dep_route_state_append_one(&one, journal, fd, DEP_FD_ACCESS_BINDING,
-                                      bound))
-        return false;
       if (!dep_route_state_join_version(&result, &have, &one, journal))
         return false;
     }
