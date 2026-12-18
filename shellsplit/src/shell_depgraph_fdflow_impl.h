@@ -5871,6 +5871,9 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_join_versions(
     dep_route_iterator_t iterator =
         dep_route_iterator(side ? source : destination);
     uint32_t root;
+    /* joined already contains the destination's primary version. */
+    if (!side)
+      iterator.first = false;
     while (dep_route_next(&iterator, journal, &root))
       if (!dep_fd_join_tagged_roots(journal, joined.root, root, &joined.root,
                                     tag))
