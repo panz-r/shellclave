@@ -13228,17 +13228,20 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) void dep_complete_cwd_groups(
       }
     }
     dep_cwd_finish(context, group, &completed);
+    uint16_t parent = context->fast->groups[group].parent;
+    const dep_cwd_flow_t *parent_flow =
+        &frame->cwd_scope[parent == UINT16_MAX ? 0 : parent + 1];
+    if (!(parent_flow->mask & DEP_STATUS_EITHER))
+      continue; /* No returning path changes the diagnostic directory. */
     uint32_t *destination_offset = offset;
     bool *destination_known = known, *destination_absolute = absolute;
-    uint16_t parent = context->fast->groups[group].parent;
     if (parent != UINT16_MAX) {
       destination_offset = &groups[parent].cwd_offset;
       destination_known = &groups[parent].cwd_known;
       destination_absolute = &groups[parent].cwd_absolute;
     }
     dep_cwd_state_t continued = dep_cwd_selected(
-        &frame->cwd_scope[parent == UINT16_MAX ? 0 : parent + 1],
-        DEP_STATUS_EITHER,
+        parent_flow, DEP_STATUS_EITHER,
         (dep_cwd_state_t){*destination_offset, *destination_known,
                           *destination_absolute});
     *destination_offset = continued.offset;
