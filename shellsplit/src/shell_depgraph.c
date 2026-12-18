@@ -23502,11 +23502,23 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
           size_t chunk = extent - done < 64u ? extent - done : 64u;
           if (!shell_source_work_charge(chunk))
             return false;
-          for (size_t j = 0; j < chunk; ++j) {
+          size_t j = 0;
+          if (prefix == nearest) {
+            /* The existing traversal advances to increasing byte addresses. */
+            size_t pos = nearest ? 1u + done : extent - done;
+            size_t offset = prefix ? pos : *length - pos - 1u;
+            const char *hit = memchr(*value + offset, literal->literal, chunk);
+            j = hit ? (size_t)(hit - (*value + offset)) : chunk;
+          } else {
+            for (; j < chunk; ++j) {
+              size_t pos = nearest ? 1u + done + j : extent - done - j;
+              if ((unsigned char)(*value)[prefix ? pos : *length - pos - 1u] ==
+                  literal->literal)
+                break;
+            }
+          }
+          if (j < chunk) {
             size_t pos = nearest ? 1u + done + j : extent - done - j;
-            if ((unsigned char)(*value)[prefix ? pos : *length - pos - 1u] !=
-                literal->literal)
-              continue;
             size_t removed = parameter->longest && tail ? *length : pos + 1u;
             if (prefix)
               *value += removed;
