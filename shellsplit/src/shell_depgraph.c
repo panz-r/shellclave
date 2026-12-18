@@ -45569,8 +45569,14 @@ static void dep_validate_static_containment(const shell_dep_graph_t *g,
     }
     occurrences[count++] = (dep_containment_occurrence_t){(uintptr_t)start, i};
   }
-  shell_sort_inplace(occurrences, count, sizeof(occurrences[0]),
-                     dep_containment_compare);
+  /* A strictly ordered inventory needs no sort. Keep the existing sort
+   * for ties as well as inversions, so their diagnostic order is unchanged. */
+  for (uint32_t i = 1; i < count; ++i)
+    if (occurrences[i - 1].start >= occurrences[i].start) {
+      shell_sort_inplace(occurrences, count, sizeof(occurrences[0]),
+                         dep_containment_compare);
+      break;
+    }
   uint32_t stack[SHELL_DEP_MAX_NODES], depth = 0;
   for (uint32_t i = 0; i < count && r->valid; ++i) {
     uint32_t id = occurrences[i].node;
