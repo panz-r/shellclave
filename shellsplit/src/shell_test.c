@@ -1321,10 +1321,14 @@ static SHELL_NONNULL(1, 2, 4) bool test_literal_preimages(
       for (unsigned mask = 0; mask < (1u << n); ++mask) {
         if (!shell_source_work_charge(length + 1u))
           return false;
-        memcpy(bytes, target, length);
-        for (size_t j = 0; j < n; ++j)
-          if (mask & (1u << j))
-            bytes[positions[j]] = inverse->pattern.value[0];
+        if (!mask)
+          memcpy(bytes, target, length);
+        else
+          /* Only the marked replacement positions vary by candidate. */
+          for (size_t j = 0; j < n; ++j)
+            bytes[positions[j]] = (mask & (1u << j))
+                                      ? inverse->pattern.value[0]
+                                      : inverse->replacement.value[0];
         if (!test_preimage_add(out, bytes, length))
           return false;
       }
