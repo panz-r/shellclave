@@ -48371,18 +48371,20 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   uint32_t entry_command = UINT32_MAX;
   if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
     uint32_t sole = UINT32_MAX, command_count = 0;
+    const char *sole_occurrence = NULL;
     bool flat = !index.expansion_substitution;
     bool plain_entries = true;
     for (uint32_t i = 0; i < g->node_count && flat; ++i) {
       const shell_dep_node_t *node = &g->nodes[i];
       if (node->type == SHELL_NODE_CMD) {
         ++command_count;
-        plain_entries &= !node->cmd.has_redirections &&
-                         dep_execution_occurrence(node) != NULL;
+        const char *occurrence = dep_execution_occurrence(node);
+        plain_entries &= !node->cmd.has_redirections && occurrence != NULL;
         if (sole == UINT32_MAX ||
-            (uintptr_t)dep_execution_occurrence(node) <
-                (uintptr_t)dep_execution_occurrence(&g->nodes[sole]))
+            (uintptr_t)occurrence < (uintptr_t)sole_occurrence) {
           sole = i;
+          sole_occurrence = occurrence;
+        }
       } else if (node->type == SHELL_NODE_GROUP ||
                  node->type == SHELL_NODE_ENDPOINT) {
         flat = false;
