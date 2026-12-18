@@ -2284,21 +2284,21 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo_one(
                       (dep_fd_route_t){DEP_ROUTE_INHERITED, before.root});
     dep_route_set_t physical = {0};
     dep_route_set_set(&physical, (dep_fd_route_t){DEP_ROUTE_ALIAS, op->fd});
-    dep_route_set_t scratch =
-        dep_fd_raw_fact(state, journal, target, DEP_FD_ACCESS_SCRATCH);
-    /* exec restores a target that was a shell-owned scratch descriptor. A
-     * place only marked as possibly holding a save may or may not be one:
-     * record both answers. */
-    bool definite_scratch = dep_scratch_definite(&scratch);
-    bool possible_scratch = dep_scratch_possible(&scratch);
     dep_route_set_t exec_restore = {0};
-    dep_route_set_set(
-        &exec_restore,
-        (dep_fd_route_t){DEP_ROUTE_INHERITED,
-                         op->kind != DEP_FD_OP_CLOSE && definite_scratch});
-    if (op->kind != DEP_FD_OP_CLOSE && possible_scratch && !definite_scratch)
-      (void)dep_route_set_add(&exec_restore,
-                              (dep_fd_route_t){DEP_ROUTE_INHERITED, 1});
+    if (op->kind == DEP_FD_OP_CLOSE) {
+      dep_route_set_set(&exec_restore,
+                        (dep_fd_route_t){DEP_ROUTE_INHERITED, 0});
+    } else {
+      dep_route_set_t scratch =
+          dep_fd_raw_fact(state, journal, target, DEP_FD_ACCESS_SCRATCH);
+      /* A possible save needs both answers; a definite save needs one. */
+      bool definite = dep_scratch_definite(&scratch);
+      dep_route_set_set(&exec_restore,
+                        (dep_fd_route_t){DEP_ROUTE_INHERITED, definite});
+      if (!definite && dep_scratch_possible(&scratch))
+        (void)dep_route_set_add(&exec_restore,
+                                (dep_fd_route_t){DEP_ROUTE_INHERITED, 1});
+    }
     if (!dep_route_state_store_access(&before, journal,
                                       dep_fd_numeric(undo_key),
                                       DEP_FD_ACCESS_UNDO_ENTRY, entry) ||
