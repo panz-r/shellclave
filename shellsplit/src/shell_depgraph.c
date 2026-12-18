@@ -34137,10 +34137,15 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   dep_loop_test_t form = dep_loop_classify_test_argv(
       tokens->tokens, tokens->count, &left, &right, &negated);
   if (form == DEP_LOOP_TEST_INVALID) {
-    const char *prepared[SHELL_DEP_MAX_TOKENS] = {0};
+    /* The loops below clear, resolve and consume prepared slots, all
+     * bounded by count. */
+    const uint32_t count = tokens->count;
+    const char *prepared[SHELL_DEP_MAX_TOKENS];
     size_t prepared_lengths[SHELL_DEP_MAX_TOKENS];
+    for (uint32_t t = 1; t < count; ++t)
+      prepared[t] = NULL;
     if (cache && !retained) {
-      for (uint32_t t = 1; t < tokens->count; ++t) {
+      for (uint32_t t = 1; t < count; ++t) {
         const dep_token_t *word = &tokens->tokens[t];
         if (!shell_source_argument_has_dynamic_syntax(word->start, word->len))
           continue;
@@ -34155,17 +34160,18 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     shell_test_program_t program;
     unsigned outcomes = 0;
     shell_dep_error_t status = SHELL_DEP_EUNMODELED;
-    if (dep_loop_template_test_program(tokens->tokens, tokens->count,
-                                       &program)) {
+    if (dep_loop_template_test_program(tokens->tokens, count, &program)) {
       status = SHELL_DEP_OK;
       uint64_t numeric = shell_test_numeric_operand_mask(&program);
       uint64_t immutable = 0;
-      for (uint32_t i = 0; i < program.word_count; ++i) {
+      for (uint32_t i = 0; i + 1 < count; ++i) {
         const dep_token_t *word = &tokens->tokens[i + 1];
         if (!shell_source_argument_has_dynamic_syntax(word->start, word->len))
           continue;
         const char *bytes;
         size_t length;
+        /* The template program compiles the count - 1 words after the test
+         * command, so i + 1 names exactly the slots cleared above. */
         if (prepared[i + 1]) {
           bytes = prepared[i + 1];
           length = prepared_lengths[i + 1];
