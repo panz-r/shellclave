@@ -14397,7 +14397,8 @@ static bool dep_add_pipeline_time_nodes(
     const shell_parse_result_t *fast, const shell_pipeline_index_t *pipeline,
     const uint32_t *range_node, const uint32_t *group_node, uint32_t max_nodes,
     uint32_t max_edges, dep_route_workspace_t *workspace,
-    dep_subgraph_streams_t *streams);
+    dep_subgraph_streams_t *streams, const dep_time_boundary_t *boundaries,
+    const uint32_t *target_boundary);
 static void dep_finalize_time_report_route(shell_dep_graph_t *graph,
                                            uint32_t timer,
                                            uint32_t retained_graph_routes);
@@ -17535,7 +17536,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
    * imported-route owners are compacted together with the rest of the graph. */
   if (!dep_add_pipeline_time_nodes(graph, cmd, cmd_len, fast, pipeline,
                                    range_node, group_node, max_nodes, max_edges,
-                                   workspace, streams))
+                                   workspace, streams, time_boundaries,
+                                   target_time_boundary))
     return SHELL_DEP_EPARSE;
   /* Timing-report writes are effective document byte uses too. Classify
    * documents only after those routes have been materialized. */
@@ -20714,13 +20716,22 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_time_report_route(
 /* Add one shell-owned timing operation for every reserved `time` pipeline.
  * Route resolution deliberately runs first so the TIME node can materialize
  * the shell-owned report route without becoming an executable descriptor
- * owner. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 10, 11) bool dep_add_pipeline_time_nodes(
-    shell_dep_graph_t *graph, const char *cmd, uint32_t command_length,
-    const shell_parse_result_t *fast, const shell_pipeline_index_t *pipeline,
-    const uint32_t *range_node, const uint32_t *group_node, uint32_t max_nodes,
-    uint32_t max_edges, dep_route_workspace_t *workspace,
-    dep_subgraph_streams_t *streams) {
+ * owner. Reuse the completion extent by target, but keep the group/range
+ * publication order and the walk that assigns timer IDs to later stages. */
+static SHELL_NONNULL(
+    1, 2, 4, 5, 6, 7, 10, 11, 12,
+    13) bool dep_add_pipeline_time_nodes(shell_dep_graph_t *graph,
+                                         const char *cmd,
+                                         uint32_t command_length,
+                                         const shell_parse_result_t *fast,
+                                         const shell_pipeline_index_t *pipeline,
+                                         const uint32_t *range_node,
+                                         const uint32_t *group_node,
+                                         uint32_t max_nodes, uint32_t max_edges,
+                                         dep_route_workspace_t *workspace,
+                                         dep_subgraph_streams_t *streams,
+                                         const dep_time_boundary_t *boundaries,
+                                         const uint32_t *target_boundary) {
   for (uint32_t group = 0; group < fast->group_count; group++) {
     const shell_group_t *descriptor = &fast->groups[group];
     if (descriptor->pipeline_time_mode == SHELL_PIPE_TIME_NONE ||
@@ -20729,15 +20740,19 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 10, 11) bool dep_add_pipeline_time_nodes(
     shell_source_compound_tail_t tail = pipeline->group_tail[group];
     uint32_t cursor = descriptor->first_command + descriptor->command_count;
     uint32_t member_limit = shell_pipeline_group_limit(fast, descriptor);
-    uint32_t end = (uint32_t)tail.redirect_end;
+    uint32_t boundary = target_boundary[group_node[group]];
     if (tail.has_pipeline)
       cursor = dep_pipeline_range_at_or_after(fast, cursor, member_limit,
                                               tail.next_stage);
     else
       cursor = member_limit;
-    end = dep_timed_pipeline_end(
-        cmd, command_length, fast, pipeline, cursor, member_limit, end,
-        (shell_pipeline_time_mode_t)descriptor->pipeline_time_mode);
+    uint32_t end =
+        boundary
+            ? boundaries[boundary - 1].end
+            : dep_timed_pipeline_end(
+                  cmd, command_length, fast, pipeline, cursor, member_limit,
+                  (uint32_t)tail.redirect_end,
+                  (shell_pipeline_time_mode_t)descriptor->pipeline_time_mode);
     if (descriptor->start >= end || end > command_length ||
         graph->node_count >= max_nodes || graph->edge_count >= max_edges) {
       graph->status |= SHELL_DEP_STATUS_TRUNCATED;
@@ -20778,10 +20793,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 10, 11) bool dep_add_pipeline_time_nodes(
     uint32_t target = range_node[range];
     uint32_t start = descriptor->start;
     uint32_t member_limit = shell_pipeline_range_limit(fast, pipeline, range);
-    uint32_t end = dep_timed_pipeline_end(
-        cmd, command_length, fast, pipeline, range + 1, member_limit,
-        start + descriptor->len,
-        (shell_pipeline_time_mode_t)descriptor->pipeline_time_mode);
+    uint32_t boundary = target == UINT32_MAX ? 0 : target_boundary[target];
+    uint32_t end =
+        boundary
+            ? boundaries[boundary - 1].end
+            : dep_timed_pipeline_end(
+                  cmd, command_length, fast, pipeline, range + 1, member_limit,
+                  start + descriptor->len,
+                  (shell_pipeline_time_mode_t)descriptor->pipeline_time_mode);
     bool empty_pipeline = shell_pipeline_range_is_empty_timing(cmd, descriptor);
     if (empty_pipeline)
       start = end;
