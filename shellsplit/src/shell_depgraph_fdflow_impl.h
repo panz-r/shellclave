@@ -6341,10 +6341,12 @@ static SHELL_NONNULL(1, 2, 4) bool dep_fd_branch_finish(
   bool no_arm_event = kind == SHELL_GROUP_CASE &&
                       stream->if_section[group][0] == SHELL_RANGE_ROLE_NONE;
   uint32_t widenings = journal->widenings;
-  for (unsigned outcome = no_arm_event ? 2 : 0; outcome < 5; outcome++)
-    if ((flow->mask & (1u << outcome)) &&
-        !dep_fd_add(exit, outcome, flow->state[outcome], journal))
+  unsigned active = flow->mask & (no_arm_event ? 28u : 31u);
+  for (; active; active &= active - 1) {
+    unsigned outcome = (unsigned)shell_ctz32(active);
+    if (!dep_fd_add(exit, outcome, flow->state[outcome], journal))
       return false;
+  }
   if (kind == SHELL_GROUP_CASE) {
     const dep_fd_flow_t *entry =
         no_arm_event ? flow : &stream->if_failure[group];
