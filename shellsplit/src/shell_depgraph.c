@@ -21916,7 +21916,9 @@ typedef struct {
 static SHELL_NONNULL(1, 2, 3) void dep_loop_probe_word(
     const dep_loop_word_cache_t *cache, const dep_loop_word_lookup_t *lookup,
     dep_loop_word_probe_t *probe) {
-  *probe = (dep_loop_word_probe_t){0};
+  probe->match = 0;
+  probe->depth = 0;
+  probe->directions = 0;
   uint32_t node = cache->root;
   while (node) {
     int order = dep_loop_compare_word_cache_keys(cache, node - 1, lookup);
@@ -25549,7 +25551,7 @@ static SHELL_NONNULL(1, 2, 7) shell_dep_error_t
   dep_loop_word_key_t key = {.source_word = word->start,
                              .bindings = plan.identities,
                              .binding_count = plan.count};
-  dep_loop_word_probe_t probe = {0};
+  dep_loop_word_probe_t probe;
   const shell_dep_word_value_t *cached = NULL;
   size_t mark = shell_source_scratch_mark();
   if (cache) {
@@ -25835,7 +25837,7 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     *value = &binding->word;
     return SHELL_DEP_OK;
   }
-  dep_loop_word_probe_t probe = {0};
+  dep_loop_word_probe_t probe;
   dep_loop_word_key_t key = {.span_identity = (uintptr_t)binding->word.first,
                              .span_length = binding->word.first_length,
                              .prefix = prefix,
