@@ -9019,6 +9019,25 @@ TEST(validation_test_body_phantom_byte_routes) {
 
 /* --- COMPLEX COMMANDS --- */
 
+/* Flat graphs publish inherited routes without a separate resource census. */
+TEST(flat_external_boundary_work) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  enum { count = 32 };
+  char source[4 * count + 1] = "";
+  for (unsigned i = 0; i < count; ++i)
+    strcat(source, "wc; ");
+  shell_dep_graph_t graph;
+  shellsplit_test_source_scan_reset();
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(graph.node_count == count + 3);
+  ASSERT(graph.edge_count == 4 * count - 1);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_OWNER_STREAMS) <=
+         6 * count);
+#endif
+  pass_count++;
+}
+
 TEST(graph_dump_contract) {
   FILE *output = tmpfile();
   ASSERT(output != NULL);
@@ -31262,6 +31281,7 @@ int main(int argc, char **argv) {
   RUN(validation_test_body_phantom_byte_routes);
 
   printf("\nComplex:\n");
+  RUN(flat_external_boundary_work);
   RUN(graph_dump_contract);
   RUN(name_helpers);
 
