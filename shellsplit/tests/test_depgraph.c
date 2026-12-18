@@ -27237,6 +27237,40 @@ TEST(opposite_ascii_anchors_share_overlap) {
   pass_count++;
 }
 
+TEST(case_single_symbol_union_without_subset_search) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const shell_dep_entry_scalar_t fact = {
+      .name = "X", .name_len = 1, .kind = SHELL_DEP_SCALAR_NONEMPTY};
+  static const char *const scripts[] = {
+      "case \"k${X:0:1}s\" in k[ab]s|k[!ab]s) cat p/yes;; *) cat p/no;; esac",
+      ("case \"k${X:1:1}s\" in ks|k[ab]s|k[!ab]s) cat p/yes;; *) cat p/no;; "
+       "esac"),
+      "case \"k${X:1:1}s\" in k[ab]s|k[!ab]s) cat p/yes;; *) cat p/no;; esac",
+  };
+  for (size_t i = 0; i < sizeof(scripts) / sizeof(*scripts); i++) {
+    shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               scripts[i], strlen(scripts[i]), "/tmp", &limits, &fact, 1,
+               &graph) == (i == 2 ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK));
+    if (i == 2) {
+      ASSERT(!graph.node_count);
+    } else {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+      ASSERT(shellsplit_test_metadata_work(
+                 SHELLSPLIT_TEST_WORK_CASE_STATE_COMPARE) == 0);
+#endif
+      ASSERT(shell_dep_graph_validate(&graph).valid);
+      ASSERT(find_file_doc(&graph, "p/yes") >= 0);
+      ASSERT(find_file_doc(&graph, "p/no") < 0);
+    }
+  }
+  pass_count++;
+}
+
 TEST(case_bounded_noncontiguous_character_lower_bound) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -31156,6 +31190,7 @@ int main(int argc, char **argv) {
   RUN(recursive_guard_equal_span_reuse);
   RUN(inert_containing_span_admission);
   RUN(opposite_ascii_anchors_share_overlap);
+  RUN(case_single_symbol_union_without_subset_search);
   RUN(case_bounded_noncontiguous_character_lower_bound);
   RUN(case_arm_catchall_precedes_expensive_matching);
   RUN(replacement_search_proofs_across_words);
