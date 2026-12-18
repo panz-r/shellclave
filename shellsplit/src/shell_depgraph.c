@@ -33068,7 +33068,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
                           value->word.first, value->word.first_length);
 }
 
-/* Allow one bare parameter or arithmetic expansion as the whole value.
+/* Skip expansion syntax before checking the surrounding literal bytes.
  * In literal text, glob metacharacters are data. Tilde expansion stays
  * unsupported. */
 static SHELL_NONNULL(1, 2) bool dep_loop_assignment(const dep_token_t *word,
@@ -33077,16 +33077,6 @@ static SHELL_NONNULL(1, 2) bool dep_loop_assignment(const dep_token_t *word,
   if (!shell_source_assignment_equals(s, word->len, eq) ||
       !dep_logical_env_name_valid(s, *eq) || memchr(s, '\\', *eq))
     return false;
-  size_t start = *eq + 1;
-  if (start < word->len && s[start] == '$') {
-    shell_word_fragment_scan_t scan = {0};
-    shell_word_fragment_view_t fragment;
-    return shell_source_next_word_fragment(s + start, word->len - start, &scan,
-                                           &fragment) &&
-           (fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER ||
-            fragment.kind == SHELL_WORD_FRAGMENT_ARITHMETIC) &&
-           !fragment.start && fragment.after == word->len - start;
-  }
   for (size_t i = *eq + 1; i < word->len; i++) {
     if (s[i] == '"' || s[i] == '\'') {
       char quote = s[i];
@@ -33096,6 +33086,16 @@ static SHELL_NONNULL(1, 2) bool dep_loop_assignment(const dep_token_t *word,
       }
       if (i >= word->len)
         return false;
+    } else if (s[i] == '$') {
+      shell_word_fragment_scan_t scan = {0};
+      shell_word_fragment_view_t fragment;
+      if (!shell_source_next_word_fragment(s + i, word->len - i, &scan,
+                                           &fragment) ||
+          fragment.start ||
+          (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER &&
+           fragment.kind != SHELL_WORD_FRAGMENT_ARITHMETIC))
+        return false;
+      i += fragment.after - 1;
     } else if (!dep_for_field_byte_is_inert(s[i]) &&
                !shell_ascii_in("*?[]", s[i]))
       return false;
