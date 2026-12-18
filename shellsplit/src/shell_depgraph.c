@@ -23029,13 +23029,14 @@ static SHELL_NONNULL(1) size_t
   size_t lower = 0;
   bool nonascii_run = false;
   size_t j = 0;
-  for (; j < extent && lower < needed; ++j) {
-    if (!shell_source_work_charge(1))
-      return 0;
+  size_t probe = shell_source_work_probe_limit(extent);
+  for (; j < probe && lower < needed; ++j) {
     bool nonascii = (unsigned char)value[reverse ? length - j - 1u : j] >= 128;
     lower += !nonascii || !nonascii_run;
     nonascii_run = nonascii;
   }
+  if ((j && !shell_source_work_charge(j)) || (j < extent && lower < needed))
+    return 0;
   if (edge)
     *edge = j;
   return lower;
