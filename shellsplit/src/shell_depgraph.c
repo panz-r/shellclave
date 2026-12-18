@@ -39761,9 +39761,13 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp) {
     const char *arrow = e->dir == SHELL_DIR_FORWARD ? "->"
                         : e->dir == SHELL_DIR_UNDIR ? "<>"
                                                     : "<->";
-    fprintf(fp, "  [%u] %s[%u:%u] %s %u %s %u", i,
+    bool plain = !e->source_fd_name && !e->target_fd_name &&
+                 e->flags == SHELL_DEP_EDGE_FLAG_NONE;
+    fprintf(fp, "  [%u] %s[%u:%u] %s %u %s %u%s", i,
             shell_dep_edge_type_name(e->type), e->source_fd, e->target_fd,
-            arrow, e->from, arrow, e->to);
+            arrow, e->from, arrow, e->to, plain ? "\n" : "");
+    if (plain)
+      continue;
     if (e->source_fd_name) {
       fputs(" source-name=\"", fp);
       dep_dump_escaped_span(fp, e->source_fd_name, e->source_fd_name_len);
