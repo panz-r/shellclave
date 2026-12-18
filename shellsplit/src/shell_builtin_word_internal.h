@@ -563,8 +563,36 @@ static inline SHELL_NONNULL(1) bool shell_scalar_valid_literal_utf8(
  * introducers. A literal ampersand is allowed in patterns, not replacement
  * text, where patsub_replacement can give it a special meaning. */
 static inline bool shell_scalar_pattern_literal_byte(unsigned char c) {
-  return shell_scalar_inert_byte(c) ||
-         (c && strchr(":=,+%@!^#;&|<>]() \t\n\r\v\f", c));
+  if (shell_scalar_inert_byte(c))
+    return true;
+  switch (c) {
+  case ':':
+  case '=':
+  case ',':
+  case '+':
+  case '%':
+  case '@':
+  case '!':
+  case '^':
+  case '#':
+  case ';':
+  case '&':
+  case '|':
+  case '<':
+  case '>':
+  case ']':
+  case '(':
+  case ')':
+  case ' ':
+  case '\t':
+  case '\n':
+  case '\r':
+  case '\v':
+  case '\f':
+    return true;
+  default:
+    return false;
+  }
 }
 
 /* Literal projections of a concatenation of protected and unprotected
