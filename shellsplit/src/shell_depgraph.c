@@ -16721,13 +16721,19 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
          original_edge_count * sizeof(owner_edges->effective_document[0]));
   memcpy(original_edges, graph->edges,
          original_edge_count * sizeof(original_edges[0]));
-  bool dynamic_route_edges[SHELL_DEP_MAX_EDGES] = {false};
-  bool setup_only_edges[SHELL_DEP_MAX_EDGES] = {false};
+  bool dynamic_route_edges[SHELL_DEP_MAX_EDGES];
+  memset(dynamic_route_edges, 0,
+         original_edge_count * sizeof(dynamic_route_edges[0]));
+  bool setup_only_edges[SHELL_DEP_MAX_EDGES];
+  memset(setup_only_edges, 0,
+         original_edge_count * sizeof(setup_only_edges[0]));
   /* Later passes keep the original edge IDs and endpoint types. Reuse the
    * direct-document classification from the owner index. */
   uint64_t direct_io_bits[(SHELL_DEP_MAX_EDGES + 63) / 64] = {0};
   bool undo_stopped[SHELL_DEP_MAX_NODES] = {false};
-  bool reached_named_opens[SHELL_DEP_MAX_EDGES] = {false};
+  bool reached_named_opens[SHELL_DEP_MAX_EDGES];
+  memset(reached_named_opens, 0,
+         original_edge_count * sizeof(reached_named_opens[0]));
   uint32_t fd_transition_count = 0;
   bool has_precise_input = false;
   uint32_t pipe_count = 0;
