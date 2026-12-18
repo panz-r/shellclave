@@ -18390,6 +18390,25 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_fd_imports_fit(
   return true;
 }
 
+static SHELL_NONNULL(1, 2) bool dep_import_route_edge_add(
+    shell_dep_graph_t *graph, dep_route_edge_index_t *index, bool singleton,
+    uint32_t max_edges, uint32_t from, uint32_t to, shell_dep_edge_type_t type,
+    dep_fd_ref_t source_fd, dep_fd_ref_t target_fd, uint8_t flags) {
+  if (!singleton)
+    return dep_route_edge_add(graph, index, max_edges, from, to, type,
+                              source_fd, target_fd, flags);
+
+  /* The first and only use cannot duplicate an edge emitted in this join.
+   * Refuse an exhausted budget before appending the route. */
+  if (shell_source_resource_error() != SHELL_OK ||
+      !shell_source_work_charge(1)) {
+    graph->status |= SHELL_DEP_STATUS_TRUNCATED;
+    return false;
+  }
+  return dep_add_resolved_edge_refs(graph, max_edges, from, to, type, source_fd,
+                                    target_fd, flags);
+}
+
 /* Resolve child uses against the original parent resources after appending
  * the child nodes. The child graph does not clone inherited resource nodes. */
 static SHELL_NONNULL(1, 4, 5) bool dep_materialize_fd_import_uses(
@@ -18409,6 +18428,7 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_fd_import_uses(
   index.first = out->edge_count;
   index.graph = out;
   index.imported = true;
+  bool singleton = subgraph_streams->fd_import_use_count == 1;
   for (uint32_t i = 0; i < subgraph_streams->fd_import_use_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
     const dep_fd_import_use_t *use = &subgraph_streams->fd_import_uses[i];
@@ -18466,14 +18486,14 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_fd_import_uses(
       if ((type != SHELL_EDGE_READ && type != SHELL_EDGE_SUBST) ||
           original->from >= out->node_count)
         return false;
-      if (!dep_route_edge_add(out, &index, max_edges, original->from, child,
-                              type, dep_fd_numeric(original->source_fd),
-                              (dep_fd_ref_t){.name = use->fd_name,
-                                             .value = use->fd,
-                                             .name_len = use->fd_name_len},
-                              type == SHELL_EDGE_SUBST
-                                  ? original->flags
-                                  : SHELL_DEP_EDGE_FLAG_NONE))
+      if (!dep_import_route_edge_add(
+              out, &index, singleton, max_edges, original->from, child, type,
+              dep_fd_numeric(original->source_fd),
+              (dep_fd_ref_t){.name = use->fd_name,
+                             .value = use->fd,
+                             .name_len = use->fd_name_len},
+              type == SHELL_EDGE_SUBST ? original->flags
+                                       : SHELL_DEP_EDGE_FLAG_NONE))
         return false;
     } else {
       shell_dep_edge_type_t type = original->type;
@@ -18484,12 +18504,12 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_fd_import_uses(
       if ((type != SHELL_EDGE_WRITE && type != SHELL_EDGE_APPEND) ||
           original->to >= out->node_count)
         return false;
-      if (!dep_route_edge_add(out, &index, max_edges, child, original->to, type,
-                              (dep_fd_ref_t){.name = use->fd_name,
-                                             .value = use->fd,
-                                             .name_len = use->fd_name_len},
-                              dep_fd_numeric(original->target_fd),
-                              SHELL_DEP_EDGE_FLAG_NONE))
+      if (!dep_import_route_edge_add(
+              out, &index, singleton, max_edges, child, original->to, type,
+              (dep_fd_ref_t){.name = use->fd_name,
+                             .value = use->fd,
+                             .name_len = use->fd_name_len},
+              dep_fd_numeric(original->target_fd), SHELL_DEP_EDGE_FLAG_NONE))
         return false;
     }
   }
