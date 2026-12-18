@@ -30371,10 +30371,15 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
   }
 
-  if (group_event_count > 1)
-    shell_sort_inplace(group_redirects->events, group_event_count,
-                       sizeof(group_redirects->events[0]),
-                       dep_group_event_compare);
+  /* Equal positions retain the existing heapsort tie behavior. */
+  for (uint32_t i = 1; i < group_event_count; ++i)
+    if (dep_group_event_compare(&group_redirects->events[i - 1],
+                                &group_redirects->events[i]) >= 0) {
+      shell_sort_inplace(group_redirects->events, group_event_count,
+                         sizeof(group_redirects->events[0]),
+                         dep_group_event_compare);
+      break;
+    }
   uint32_t *group_event_head = locals->group_event_head;
   uint32_t *group_file_head = locals->group_file_head;
   for (uint32_t group = 0; group < fast->group_count; group++) {
