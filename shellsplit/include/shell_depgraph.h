@@ -1794,7 +1794,8 @@ typedef struct {
  * scanning; active source globs and brace expansion remain excluded. An
  * unquoted result must contain at least one byte. Skipped lists still undergo
  * syntax checks. A simple command in a compound body may end in one << with a
- * quoted delimiter immediately followed by a newline. The literal body and
+ * quoted delimiter. A single pipe to a command with plain literal words may
+ * follow the delimiter on the same line. The literal body and
  * closing delimiter must fit inside the same list. Deferred bodies crossing
  * compound boundaries remain unsupported. Analysis starts with Bash's default
  * IFS and inherited standard descriptors. SEQ edges join the lowered command
