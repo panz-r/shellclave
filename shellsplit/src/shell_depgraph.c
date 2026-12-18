@@ -22860,8 +22860,12 @@ static SHELL_NONNULL(1, 2) bool dep_literal_search_init(dep_literal_search_t *s,
                                                         const char *literal,
                                                         size_t length,
                                                         bool reverse) {
-  *s = (dep_literal_search_t){
-      .literal = literal, .length = length, .reverse = reverse};
+  s->literal = literal;
+  s->length = length;
+  s->matched = 0;
+  s->reverse = reverse;
+  /* Each later slot is assigned before a fallback can reach it. */
+  s->failure[0] = 0;
   size_t matched = 0;
   for (size_t i = 1; i < length; ++i) {
     if (!dep_literal_search_advance(s, dep_literal_search_byte(s, i), &matched))
