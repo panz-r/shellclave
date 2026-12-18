@@ -455,8 +455,9 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
    * handles adjacent literals/positive sets without repeated candidates.
    * Every run fits in 64 bits because at least one of the <=65 atoms is
    * a star. Non-ASCII bytes never match any of these consuming atoms. */
-  if (count >= 3u && *length >= 256u) {
-    bool admitted = true, has_star = false, has_set = false;
+  bool admitted = count >= 3u && *length >= 256u;
+  bool has_star = false, has_set = false;
+  if (admitted) {
     for (size_t j = 0; j < count; ++j) {
       const shell_scalar_pattern_atom_t *a = &atoms[j];
       if (a->kind == '*') {
@@ -573,118 +574,110 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
    * earliest intermediate occurrences leave the largest possible suffix.
    * If there is no terminal star, longest removal must find the last
    * occurrence of the final run, including overlapping candidates. */
-  if (count >= 3u && *length >= 256u) {
-    bool literal_runs = true, star = false;
-    for (size_t j = 0; j < count; ++j) {
-      star |= atoms[j].kind == '*';
-      literal_runs &=
-          atoms[j].kind == '*' || (!atoms[j].kind && atoms[j].literal < 128u);
-    }
-    if (literal_runs && star) {
-      if (!shell_source_work_charge(count))
-        return false;
-      bool terminal = atoms[prefix ? count - 1u : 0].kind == '*';
-      size_t pos = 0, at = 0;
-      bool found = true;
+  if (admitted && has_star && !has_set) {
+    if (!shell_source_work_charge(count))
+      return false;
+    bool terminal = atoms[prefix ? count - 1u : 0].kind == '*';
+    size_t pos = 0, at = 0;
+    bool found = true;
+    while (pos < count) {
+      if (atoms[prefix ? pos : count - pos - 1u].kind == '*') {
+        ++pos;
+        continue;
+      }
+      bool anchored = pos == 0;
+      unsigned char needle[SHELL_SCALAR_PATTERN_BYTES];
+      uint8_t failure[SHELL_SCALAR_PATTERN_BYTES] = {0};
+      size_t width = 0;
       while (pos < count) {
-        if (atoms[prefix ? pos : count - pos - 1u].kind == '*') {
-          ++pos;
-          continue;
-        }
-        bool anchored = pos == 0;
-        unsigned char needle[SHELL_SCALAR_PATTERN_BYTES];
-        uint8_t failure[SHELL_SCALAR_PATTERN_BYTES] = {0};
-        size_t width = 0;
-        while (pos < count) {
-          const shell_scalar_pattern_atom_t *a =
-              &atoms[prefix ? pos : count - pos - 1u];
-          if (a->kind == '*')
-            break;
-          needle[width++] = a->literal;
-          ++pos;
-        }
-        if (anchored) {
-          if (width > *length || !shell_source_work_charge(width)) {
-            if (shell_source_work_exhausted())
-              return false;
-            found = false;
-            break;
-          }
-          for (size_t j = 0; j < width; ++j)
-            if ((unsigned char)(*value)[prefix ? j : *length - j - 1u] !=
-                needle[j]) {
-              found = false;
-              break;
-            }
-          if (!found)
-            break;
-          at = width;
-          continue;
-        }
-        /* Earliest preceding runs maximize the available suffix. For a
-         * longest anchored final run, search backwards from the far end
-         * rather than visiting every occurrence in that suffix. */
-        bool last_run = longest && pos == count;
-        if (last_run)
-          for (size_t j = 0; j < width / 2u; ++j) {
-            unsigned char tmp = needle[j];
-            needle[j] = needle[width - j - 1u];
-            needle[width - j - 1u] = tmp;
-          }
-        size_t k = 0;
-        for (size_t j = 1; j < width; ++j) {
-          for (;;) {
-            if (!shell_source_work_charge(1))
-              return false;
-            if (needle[j] == needle[k]) {
-              ++k;
-              break;
-            }
-            if (!k)
-              break;
-            k = failure[k - 1u];
-          }
-          failure[j] = (uint8_t)k;
-        }
-        size_t match = 0;
-        k = 0;
-        size_t scan = last_run ? *length : at;
-        while (last_run ? scan > at : scan < *length) {
-          size_t i = last_run ? --scan : scan++;
-          unsigned char c =
-              (unsigned char)(*value)[prefix ? i : *length - i - 1u];
-          for (;;) {
-            if (!shell_source_work_charge(1))
-              return false;
-            if (c == needle[k]) {
-              ++k;
-              break;
-            }
-            if (!k)
-              break;
-            k = failure[k - 1u];
-          }
-          if (k == width) {
-            match = last_run ? i + width : scan;
-            break;
-          }
-        }
-        if (!match) {
+        const shell_scalar_pattern_atom_t *a =
+            &atoms[prefix ? pos : count - pos - 1u];
+        if (a->kind == '*')
+          break;
+        needle[width++] = a->literal;
+        ++pos;
+      }
+      if (anchored) {
+        if (width > *length || !shell_source_work_charge(width)) {
+          if (shell_source_work_exhausted())
+            return false;
           found = false;
           break;
         }
-        at = match;
+        for (size_t j = 0; j < width; ++j)
+          if ((unsigned char)(*value)[prefix ? j : *length - j - 1u] !=
+              needle[j]) {
+            found = false;
+            break;
+          }
+        if (!found)
+          break;
+        at = width;
+        continue;
       }
-      size_t matched = found ? (longest && terminal ? *length : at) : 0;
-      if (full_match)
-        *full_match = found && matched == *length;
-      if (found) {
-        if (prefix)
-          *value += matched;
-        *length -= matched;
+      /* Earliest preceding runs maximize the available suffix. For a
+       * longest anchored final run, search backwards from the far end
+       * rather than visiting every occurrence in that suffix. */
+      bool last_run = longest && pos == count;
+      if (last_run)
+        for (size_t j = 0; j < width / 2u; ++j) {
+          unsigned char tmp = needle[j];
+          needle[j] = needle[width - j - 1u];
+          needle[width - j - 1u] = tmp;
+        }
+      size_t k = 0;
+      for (size_t j = 1; j < width; ++j) {
+        for (;;) {
+          if (!shell_source_work_charge(1))
+            return false;
+          if (needle[j] == needle[k]) {
+            ++k;
+            break;
+          }
+          if (!k)
+            break;
+          k = failure[k - 1u];
+        }
+        failure[j] = (uint8_t)k;
       }
-      return true;
+      size_t match = 0;
+      k = 0;
+      size_t scan = last_run ? *length : at;
+      while (last_run ? scan > at : scan < *length) {
+        size_t i = last_run ? --scan : scan++;
+        unsigned char c =
+            (unsigned char)(*value)[prefix ? i : *length - i - 1u];
+        for (;;) {
+          if (!shell_source_work_charge(1))
+            return false;
+          if (c == needle[k]) {
+            ++k;
+            break;
+          }
+          if (!k)
+            break;
+          k = failure[k - 1u];
+        }
+        if (k == width) {
+          match = last_run ? i + width : scan;
+          break;
+        }
+      }
+      if (!match) {
+        found = false;
+        break;
+      }
+      at = match;
     }
+    size_t matched = found ? (longest && terminal ? *length : at) : 0;
+    if (full_match)
+      *full_match = found && matched == *length;
+    if (found) {
+      if (prefix)
+        *value += matched;
+      *length -= matched;
+    }
+    return true;
   }
   if (count >= 3u && *length >= 256u) {
     /* The compressed transition table has ASCII entries and a single
