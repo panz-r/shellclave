@@ -748,10 +748,12 @@ exhausted:
   return UINT16_MAX;
 }
 
-shell_conditional_t shell_conditional_parse_prefix(const char *s, size_t n,
-                                                   size_t start,
-                                                   size_t *classified_end) {
-  shell_conditional_t r = {0};
+/* classified_end is optional: a NULL leaves the classified prefix
+ * unreported. */
+static SHELL_NONNULL(1, 5) void conditional_parse_prefix_into(
+    const char *s, size_t n, size_t start, size_t *classified_end,
+    shell_conditional_t *r) {
+  *r = (shell_conditional_t){0};
   if (classified_end)
     *classified_end = start;
   size_t p, after;
@@ -766,23 +768,23 @@ shell_conditional_t shell_conditional_parse_prefix(const char *s, size_t n,
   if (p < n && (s[p] == '<' || s[p] == '>') &&
       shell_source_process_substitution_open(s, n, p, NULL))
     goto done;
-  r.content = p;
-  r.end = r.after = n;
-  r.frame = SHELL_CONDITIONAL_COMPLETE;
-  r.features = SHELL_FEAT_CONDITIONALS;
+  r->content = p;
+  r->end = r->after = n;
+  r->frame = SHELL_CONDITIONAL_COMPLETE;
+  r->features = SHELL_FEAT_CONDITIONALS;
   condition_parser_t parser = {
-      .source = s, .length = n, .position = p, .result = &r};
-  r.root = condition_expression(&parser);
+      .source = s, .length = n, .position = p, .result = r};
+  r->root = condition_expression(&parser);
   if (classified_end)
     *classified_end = parser.position;
   if (shell_source_resource_error() != SHELL_OK)
     goto done;
-  if (r.root == UINT16_MAX) {
+  if (r->root == UINT16_MAX) {
     /* Unsupported value semantics do not erase a later grammar proof. A
      * primary which cannot be framed still reports UNSUPPORTED itself. */
-    if (parser.unsupported && r.frame != SHELL_CONDITIONAL_LIMIT &&
-        r.frame != SHELL_CONDITIONAL_INVALID)
-      r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
+    if (parser.unsupported && r->frame != SHELL_CONDITIONAL_LIMIT &&
+        r->frame != SHELL_CONDITIONAL_INVALID)
+      r->frame = SHELL_CONDITIONAL_UNSUPPORTED;
     goto done;
   }
   p = trivia(s, n, parser.position, true);
@@ -796,30 +798,37 @@ shell_conditional_t shell_conditional_parse_prefix(const char *s, size_t n,
         closer == CONDITIONAL_TOKEN_PREFIX || condition_join_prefix(s, n, p);
     if (incomplete && classified_end)
       *classified_end = n;
-    r.frame = !incomplete          ? SHELL_CONDITIONAL_INVALID
-              : parser.unsupported ? SHELL_CONDITIONAL_UNSUPPORTED
-                                   : SHELL_CONDITIONAL_INCOMPLETE;
+    r->frame = !incomplete          ? SHELL_CONDITIONAL_INVALID
+               : parser.unsupported ? SHELL_CONDITIONAL_UNSUPPORTED
+                                    : SHELL_CONDITIONAL_INCOMPLETE;
     goto done;
   }
-  r.end = p;
-  r.after = after;
+  r->end = p;
+  r->after = after;
   if (classified_end)
     *classified_end = after;
   if (parser.unsupported)
-    r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
+    r->frame = SHELL_CONDITIONAL_UNSUPPORTED;
 done:
   /* A failed resource probe is not a grammar decision. In particular,
    * the final join-prefix lookahead can consume work after the closer probe,
    * and operand framing can exhaust scratch without exhausting work. */
   if (shell_source_resource_error() != SHELL_OK) {
-    if (r.frame == SHELL_CONDITIONAL_NONE) {
-      r.content = start;
-      r.root = UINT16_MAX;
+    if (r->frame == SHELL_CONDITIONAL_NONE) {
+      r->content = start;
+      r->root = UINT16_MAX;
     }
-    r.frame = SHELL_CONDITIONAL_LIMIT;
-    r.end = r.after = n;
+    r->frame = SHELL_CONDITIONAL_LIMIT;
+    r->end = r->after = n;
   }
-  return r;
+}
+
+shell_conditional_t shell_conditional_parse_prefix(const char *s, size_t n,
+                                                   size_t start,
+                                                   size_t *classified_end) {
+  shell_conditional_t result;
+  conditional_parse_prefix_into(s, n, start, classified_end, &result);
+  return result;
 }
 
 shell_conditional_t shell_conditional_parse(const char *s, size_t n,
@@ -835,7 +844,7 @@ __attribute__((noinline))
 #endif
 void shell_conditional_parse_into(const char *source, size_t length,
                                   size_t start, shell_conditional_t *result) {
-  *result = shell_conditional_parse_prefix(source, length, start, NULL);
+  conditional_parse_prefix_into(source, length, start, NULL, result);
 }
 
 /* The complete fixed-capacity tree is needed only during this projection.
@@ -846,8 +855,9 @@ __attribute__((noinline))
 #endif
 void shell_conditional_project(const char *source, size_t length, size_t start,
                                shell_conditional_projection_t *projection) {
-  shell_conditional_t condition = shell_conditional_parse_prefix(
-      source, length, start, &projection->classified_end);
+  shell_conditional_t condition;
+  conditional_parse_prefix_into(source, length, start,
+                                &projection->classified_end, &condition);
   projection->summary = (shell_conditional_primary_t){
       .frame = condition.frame,
       .content = condition.content,
