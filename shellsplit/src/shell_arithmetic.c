@@ -626,6 +626,22 @@ static SHELL_NONNULL(1) shell_arithmetic_scalar_result_t
   if (shell_source_resource_error() != SHELL_OK)
     return (shell_arithmetic_scalar_result_t){0};
   for (size_t i = 0; i < length; ++i) {
+    if (length - i >= sizeof(uint64_t) &&
+        shell_source_work_probe_limit(sizeof(uint64_t)) == sizeof(uint64_t)) {
+      uint64_t word;
+      memcpy(&word, source + i, sizeof(word));
+      const uint64_t ones = UINT64_C(0x0101010101010101);
+      const uint64_t high = UINT64_C(0x8080808080808080);
+      uint64_t dollar = word ^ UINT64_C(0x2424242424242424);
+      uint64_t slash = word ^ UINT64_C(0x5c5c5c5c5c5c5c5c);
+      if (!((((dollar - ones) & ~dollar) | ((slash - ones) & ~slash)) & high)) {
+        SHELL_SOURCE_WORD_SCAN(sizeof(word));
+        if (shell_source_work_exhausted())
+          return (shell_arithmetic_scalar_result_t){0};
+        i += sizeof(word) - 1;
+        continue;
+      }
+    }
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted() || source[i] == '$' || source[i] == '\\')
       return (shell_arithmetic_scalar_result_t){0};
