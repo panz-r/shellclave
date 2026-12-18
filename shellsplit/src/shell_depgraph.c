@@ -41328,6 +41328,7 @@ typedef struct {
   uint32_t pipe_successor_node[SHELL_DEP_MAX_NODES];   /* node id plus one */
   uint32_t pipe_predecessor_node[SHELL_DEP_MAX_NODES]; /* node id plus one */
   bool explicit_stream_setup;
+  bool has_control_arc;
   bool pipe_neighbor_conflict;
   bool stderr_piped[SHELL_DEP_MAX_NODES];
   uint8_t list_outgoing_connector_mask[SHELL_DEP_MAX_NODES];
@@ -41604,6 +41605,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_pipe_pair(
   }
   *successor = to + 1;
   *predecessor = from + 1;
+  index->has_control_arc = true;
 }
 
 /* This is the validation boundary for caller-supplied graph contents. Build
@@ -41968,6 +41970,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->control_next[edge_index] = index->control_head[edge->from];
       index->control_head[edge->from] = edge_index;
       index->control_indegree[edge->to]++;
+      index->has_control_arc = true;
     }
   }
   /* A failed or unreachable assignment may retain its source without an
@@ -48990,7 +48993,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     }
   }
 
-  if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
+  if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS && index.has_control_arc &&
       !dep_validation_control_acyclic(g, &index, false)) {
     dep_validation_error(&r, "control topology contains a cycle");
   }
