@@ -4590,6 +4590,12 @@ static SHELL_NONNULL(1, 2) dep_route_set_t
     dep_fd_raw_fact(const dep_route_state_t *state,
                     const dep_route_journal_t *journal, dep_fd_ref_t fd,
                     dep_fd_access_t access) {
+  if (access == DEP_FD_ACCESS_SCRATCH && !state->alternative_head) {
+    dep_route_set_t fact =
+        dep_fd_raw_root_fact(state->root, journal, fd, access);
+    fact.truncated |= state->truncated;
+    return fact;
+  }
   dep_route_set_t result = {.ready = true, .truncated = state->truncated};
   dep_route_iterator_t iterator = dep_route_iterator(state);
   uint32_t root;
