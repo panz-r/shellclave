@@ -1819,8 +1819,13 @@ static SHELL_NONNULL(1, 2) bool dep_process_add_choice(
   if (shell_source_resource_error() != SHELL_OK)
     return false;
   if (i == slots->count) {
-    if (!dep_route_set_add(slots, (dep_fd_route_t){DEP_ROUTE_ALIAS, slot}))
+    /* The search above already established that this alias is new. */
+    if (slots->count >= SHELL_DEP_TIME_MAX_EXTERNAL_FDS) {
+      slots->truncated = true;
       return false;
+    }
+    slots->routes[slots->count++] = (dep_fd_route_t){DEP_ROUTE_ALIAS, slot};
+    slots->ready = true;
     domains[i] = domain;
   } else {
     shell_fd_occupancy_join(&domains[i], &domain);
