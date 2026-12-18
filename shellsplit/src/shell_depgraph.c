@@ -43925,12 +43925,13 @@ static SHELL_NONNULL(1) bool dep_cwd_entry_normalized(const char *path,
     return offset == 0;
   bool absolute = *path == '/', ordinary = false;
   const char *p = path + absolute;
+  const char *end = path + length;
   if (length == 1 && (absolute || *p == '.'))
     return true;
-  while (*p) {
+  while (p < end) {
     const char *start = p;
-    while (*p && *p != '/')
-      ++p;
+    const char *slash = memchr(p, '/', (size_t)(end - p));
+    p = slash ? slash : end;
     size_t n = (size_t)(p - start);
     if (!n || (n == 1 && start[0] == '.'))
       return false;
@@ -43938,7 +43939,7 @@ static SHELL_NONNULL(1) bool dep_cwd_entry_normalized(const char *path,
     if (parent && (absolute || ordinary))
       return false;
     ordinary |= !parent;
-    if (*p && !*++p)
+    if (p < end && ++p == end)
       return false;
   }
   return true;
