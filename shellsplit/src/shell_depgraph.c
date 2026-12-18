@@ -44021,10 +44021,13 @@ static SHELL_NONNULL(1) dep_cwd_pool_check_t
   return result;
 }
 
-static uint32_t dep_find_list_component_root(uint32_t *parent, uint32_t node) {
-  while (parent[node] != node) {
-    parent[node] = parent[parent[node]];
-    node = parent[node];
+static SHELL_NONNULL(1) uint32_t
+    dep_find_list_component_root(int16_t *parent, uint32_t node) {
+  while (parent[node] >= 0) {
+    uint32_t next = (uint32_t)parent[node];
+    if (parent[next] >= 0)
+      parent[node] = parent[next];
+    node = (uint32_t)parent[node];
   }
   return node;
 }
@@ -44034,7 +44037,7 @@ static uint32_t dep_find_list_component_root(uint32_t *parent, uint32_t node) {
  * inherit that pipe, even if it is not an immediate list neighbor. */
 static bool dep_validation_pipe_list_escape(const shell_dep_graph_t *g,
                                             const dep_validation_index_t *index,
-                                            uint32_t *list_component_parent,
+                                            int16_t *list_component_parent,
                                             uint32_t owner, uint32_t from,
                                             uint32_t to) {
   /* The node-level check has already established the pair's bounds and
@@ -49357,10 +49360,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       /* List connectors identify separate stages of the same lexical scope.
        * Index their components once, so a nonpersistent open cannot escape to
        * any such stage, not just its immediate successor. */
-      uint32_t list_component_parent[SHELL_DEP_MAX_NODES];
-      uint8_t list_component_rank[SHELL_DEP_MAX_NODES] = {0};
+      _Static_assert(SHELL_DEP_MAX_NODES <= INT16_MAX,
+                     "list component indices and sizes must fit int16_t");
+      /* A negative root entry is the negated component size. */
+      int16_t list_component_parent[SHELL_DEP_MAX_NODES];
       for (uint32_t i = 0; i < g->node_count; ++i)
-        list_component_parent[i] = i;
+        list_component_parent[i] = -1;
       if (r.valid)
         for (uint32_t i = 0; i < g->node_count; ++i) {
           if (!index.list_predecessor_node[i])
@@ -49371,15 +49376,15 @@ dep_validate_graph(const shell_dep_graph_t *g) {
               list_component_parent, index.list_predecessor_node[i] - 1);
           if (stage_root == predecessor_root)
             continue;
-          if (list_component_rank[stage_root] <
-              list_component_rank[predecessor_root])
-            list_component_parent[stage_root] = predecessor_root;
-          else {
-            list_component_parent[predecessor_root] = stage_root;
-            if (list_component_rank[stage_root] ==
-                list_component_rank[predecessor_root])
-              ++list_component_rank[stage_root];
+          if (list_component_parent[stage_root] >
+              list_component_parent[predecessor_root]) {
+            uint32_t swap = stage_root;
+            stage_root = predecessor_root;
+            predecessor_root = swap;
           }
+          list_component_parent[stage_root] +=
+              list_component_parent[predecessor_root];
+          list_component_parent[predecessor_root] = (int16_t)stage_root;
         }
       if (!(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
         for (uint32_t i = 0; i < g->node_count && r.valid; ++i) {
