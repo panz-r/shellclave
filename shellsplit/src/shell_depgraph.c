@@ -12504,7 +12504,8 @@ static SHELL_NONNULL(1, 2) void dep_async_plan_build(
     /* A list of an `if` starts a unit even though its connector relates it to
      * a condition: `&` ends only the list that holds it. */
     uint8_t role, arm;
-    if (dep_event_section(context, event, &role, &arm)) {
+    if (dep_lexical_event_section(context->fast, event, (int32_t)scope - 1,
+                                  &role, &arm)) {
       if (role != section[scope][0] || arm != section[scope][1])
         continuation = false;
       section[scope][0] = role;
