@@ -30795,6 +30795,42 @@ TEST(publication_restores_unregistered_numeric_undo) {
   pass_count++;
 }
 
+TEST(redirect_frames_reuse_only_initialized_rows) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  size_t need;
+  ASSERT(shell_dep_workspace_size(&limits, &need));
+  memset(limits.workspace, 0xa5, need);
+  shell_dep_graph_t graph;
+  const char nested[] = "{ { cat; } <input; cat; } >output; cat";
+  ASSERT(raw_dep_graph_parse(nested, sizeof(nested) - 1, "/tmp", &limits,
+                             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int input = find_file_doc(&graph, "input");
+  int output = find_file_doc(&graph, "output");
+  int tail = find_nth_cmd(&graph, 2);
+  uint32_t stdin_fd = round10_fd(&graph, 0);
+  uint32_t stdout_fd = round10_fd(&graph, 1);
+  ASSERT(input >= 0 && output >= 0 && tail >= 0 && stdin_fd != UINT32_MAX &&
+         stdout_fd != UINT32_MAX);
+  ASSERT(has_edge(&graph, SHELL_EDGE_READ, stdin_fd, (uint32_t)tail));
+  ASSERT(has_edge(&graph, SHELL_EDGE_WRITE, (uint32_t)tail, stdout_fd));
+  ASSERT(!has_edge(&graph, SHELL_EDGE_READ, (uint32_t)input, (uint32_t)tail));
+  ASSERT(!has_edge(&graph, SHELL_EDGE_WRITE, (uint32_t)tail, (uint32_t)output));
+
+  const char plain[] = "{ { cat; }; cat; }; cat";
+  ASSERT(raw_dep_graph_parse(plain, sizeof(plain) - 1, "/tmp", &limits,
+                             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  tail = find_nth_cmd(&graph, 2);
+  stdin_fd = round10_fd(&graph, 0);
+  stdout_fd = round10_fd(&graph, 1);
+  ASSERT(tail >= 0 && stdin_fd != UINT32_MAX && stdout_fd != UINT32_MAX);
+  ASSERT(has_edge(&graph, SHELL_EDGE_READ, stdin_fd, (uint32_t)tail));
+  ASSERT(has_edge(&graph, SHELL_EDGE_WRITE, (uint32_t)tail, stdout_fd));
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -30806,6 +30842,7 @@ int main(int argc, char **argv) {
   RUN(correlated_failure_restores_unobserved_numeric_redirects);
   RUN(descriptor_assumption_preserves_symbolic_save);
   RUN(publication_restores_unregistered_numeric_undo);
+  RUN(redirect_frames_reuse_only_initialized_rows);
   RUN(failure_join_skips_unreached_process_slots);
   RUN(validation_rejects_missing_lowered_list_command);
   RUN(validation_compound_initial_file_independent);
