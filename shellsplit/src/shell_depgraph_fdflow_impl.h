@@ -7694,11 +7694,12 @@ static SHELL_NONNULL(1, 2, 3, 8, 9, 10, 11) bool dep_fd_setup_failure_states(
   bool has_move = false, has_named = false, high_target = false,
        fallible = false;
   for (uint32_t op = 0; op < op_count; op++) {
+    const bool self_dup = dep_fd_op_numeric_self_dup(ops + op);
     fallible |= ops[op].kind != DEP_FD_OP_PROCESS &&
                 ops[op].kind != DEP_FD_OP_IDENTITY &&
                 !(ops[op].kind == DEP_FD_OP_CLOSE &&
                   ops[op].fd != SHELL_DEP_FD_NAMED) &&
-                !dep_fd_op_numeric_self_dup(ops + op);
+                !self_dup;
     has_move |= ops[op].kind == DEP_FD_OP_MOVE;
     has_named |= ops[op].fd == SHELL_DEP_FD_NAMED;
     numeric_only &=
@@ -7712,15 +7713,12 @@ static SHELL_NONNULL(1, 2, 3, 8, 9, 10, 11) bool dep_fd_setup_failure_states(
        * allocation can inspect those saves and need the correlated engine. */
       numeric_only &= (!high_target || ops[op].paired_open ||
                        ops[op].kind == DEP_FD_OP_CLOSE ||
-                       ops[op].kind == DEP_FD_OP_IDENTITY ||
-                       dep_fd_op_numeric_self_dup(ops + op)) &&
+                       ops[op].kind == DEP_FD_OP_IDENTITY || self_dup) &&
                       ops[op].kind != DEP_FD_OP_PROCESS &&
-                      (!dep_fd_op_copies(ops[op].kind) ||
-                       dep_fd_op_numeric_self_dup(ops + op) ||
+                      (!dep_fd_op_copies(ops[op].kind) || self_dup ||
                        ops[op].target_fd < DEP_BASH_VARREDIR_MIN_FD);
       high_target |= ops[op].fd >= DEP_BASH_VARREDIR_MIN_FD &&
-                     ops[op].kind != DEP_FD_OP_IDENTITY &&
-                     !dep_fd_op_numeric_self_dup(ops + op);
+                     ops[op].kind != DEP_FD_OP_IDENTITY && !self_dup;
     }
   }
   /* These prepared operations have no shell setup-failure outcome. In
