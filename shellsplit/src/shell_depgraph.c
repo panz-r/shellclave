@@ -23132,25 +23132,26 @@ static SHELL_NONNULL(1, 3, 5) bool dep_pattern_full_match_proved(
     const shell_scalar_pattern_atom_t *atoms, size_t count, const char *value,
     size_t length, const shell_scalar_character_bounds_t *bounds) {
   size_t required = 0, first_star = count, last_star = count;
+  bool fixed_after_star = false, bad_middle = false;
   for (size_t j = 0; j < count; ++j) {
     if (atoms[j].kind == '*') {
       if (first_star == count)
         first_star = j;
       last_star = j;
-    } else
+      bad_middle |= fixed_after_star;
+    } else {
       ++required;
+      fixed_after_star |= first_star != count && atoms[j].kind != '?';
+    }
   }
   if (!shell_source_work_charge(count + 1u) || first_star == count ||
-      required > bounds->lower)
+      required > bounds->lower || bad_middle)
     return false;
   size_t first = first_star, after = last_star + 1u;
   while (first && atoms[first - 1u].kind == '?')
     --first;
   while (after < count && atoms[after].kind == '?')
     ++after;
-  for (size_t j = first; j < after; ++j)
-    if (atoms[j].kind != '*' && atoms[j].kind != '?')
-      return false;
   size_t tail = count - after;
   if (first > bounds->prefix || tail > bounds->suffix || first + tail > length)
     return false;
