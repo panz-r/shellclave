@@ -17828,12 +17828,14 @@ static SHELL_NONNULL(1, 2, 4) void dep_collect_capture_endpoints(
         continue;
       }
       for (;;) {
-        for (uint32_t i = scratch->capture_first_use[node]; i != UINT32_MAX;
-             i = scratch->capture_next_use[i]) {
-          DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
-          uint32_t resource = scratch->capture_resource[i];
-          if (scratch->capture_outermost[resource] == node)
-            scratch->capture_outermost[resource] = UINT32_MAX;
+        if (graph->nodes[node].type == SHELL_NODE_GROUP) {
+          for (uint32_t i = scratch->capture_first_use[node]; i != UINT32_MAX;
+               i = scratch->capture_next_use[i]) {
+            DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
+            uint32_t resource = scratch->capture_resource[i];
+            if (scratch->capture_outermost[resource] == node)
+              scratch->capture_outermost[resource] = UINT32_MAX;
+          }
         }
         if (node == root_node)
           break;
