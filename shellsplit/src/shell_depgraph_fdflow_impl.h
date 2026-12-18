@@ -652,11 +652,16 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_domain_stored(
     return true;
   }
   for (uint32_t part = 0; part < SHELL_FD_PARTS; part++) {
-    dep_route_set_t fact = dep_fd_raw_fact(state, journal, dep_fd_numeric(part),
-                                           DEP_FD_ACCESS_PROCESS_DOMAIN);
-    if (!fact.count)
+    uint32_t snapshot =
+        dep_route_root_snapshot(state->root, journal, dep_fd_numeric(part),
+                                DEP_FD_ACCESS_PROCESS_DOMAIN);
+    if (!snapshot)
       return false;
-    partition->part[part] = dep_domain_value(&fact);
+    /* Stored partitions use the four position-tagged occupancy words. */
+    const dep_route_set_t *fact = &journal->arena->snapshots[snapshot - 1];
+    if (!fact->count)
+      return false;
+    partition->part[part] = dep_domain_value(fact);
   }
   return true;
 }
