@@ -238,6 +238,9 @@ static SHELL_NONNULL(1) char *abstract_variable_name_copy(
     return NULL;
   const char *name = text + variable_start + info.name_start;
   size_t raw_length = info.name_length;
+  if (shell_source_resource_error() == SHELL_OK &&
+      !memchr(name, '\\', raw_length))
+    return strndup(name, raw_length);
   size_t logical_length = 0;
   for (size_t position = 0; position < raw_length;) {
     size_t next =
