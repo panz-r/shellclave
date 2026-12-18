@@ -41541,6 +41541,7 @@ typedef struct {
   bool has_group;
   bool containment_context_may_differ;
   bool expansion_substitution;
+  bool has_case_read_candidate, has_env_read_edge;
   bool expansion_collector[SHELL_DEP_MAX_NODES];
   uint32_t expansion_consumer[SHELL_DEP_MAX_NODES];
   /* Edge indices plus one; zero ends each adjacency list. */
@@ -41818,6 +41819,10 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->endpoint_topology_valid[node] = true;
     index->control_head[node] = 0;
     index->has_group |= graph->nodes[node].type == SHELL_NODE_GROUP;
+    index->has_case_read_candidate |=
+        graph->nodes[node].type == SHELL_NODE_GROUP &&
+        graph->nodes[node].group.kind == SHELL_GROUP_CASE &&
+        graph->nodes[node].group.case_selector_unresolved;
     index->has_group_or_redirect |=
         graph->nodes[node].type == SHELL_NODE_GROUP ||
         (graph->nodes[node].type == SHELL_NODE_CMD &&
@@ -41855,6 +41860,8 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     if (edge->from >= graph->node_count || edge->to >= graph->node_count)
       continue;
     index->edge_in_bounds[edge_index] = true;
+    index->has_env_read_edge |= edge->type == SHELL_EDGE_ENV &&
+                                edge->flags == SHELL_DEP_EDGE_FLAG_ENV_READ;
     bool expansion_substitution =
         edge->type == SHELL_EDGE_SUBST &&
         (edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
@@ -48661,7 +48668,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     }
   }
 
-  if (r.valid)
+  if (r.valid && (entry_command != UINT32_MAX || lowered_command_count ||
+                  index.has_env_read_edge ||
+                  (index.has_case_read_candidate &&
+                   !(g->status & SHELL_DEP_STATUS_TRUNCATED))))
     dep_validate_parameter_reads(g, &index, entry_command, &r);
   /* In the substitution-free static brace/subshell subset, source spans
    * establish immediate containment even if a GROUP edge is absent. Sort
