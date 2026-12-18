@@ -48371,9 +48371,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       if (!dep_validation_effective_token(cmd, &target) ||
           shell_source_static_builtin_kind(target.start, target.len) ==
               SHELL_SOURCE_BUILTIN_EXPORT ||
-          shell_source_static_builtin_kind(cmd->tokens[0],
-                                           cmd->token_lens[0]) ==
-              SHELL_SOURCE_BUILTIN_EXPORT)
+          (cmd->effective_command_token != 0 &&
+           shell_source_static_builtin_kind(cmd->tokens[0],
+                                            cmd->token_lens[0]) ==
+               SHELL_SOURCE_BUILTIN_EXPORT))
         continue;
       for (; missing; missing &= missing - 1u) {
         unsigned w = (unsigned)shell_ctz64(missing);
