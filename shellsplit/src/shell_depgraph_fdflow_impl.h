@@ -870,28 +870,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_fd_domain_views(
     }
     partition = dep_fd_domain(state, journal);
   }
-  unsigned cases[2] = {0, 0};
+  unsigned active = 0;
   for (uint32_t part = 0; part < SHELL_FD_PARTS; part++)
     if (shell_fd_occupancy_feasible(&partition.part[part]))
-      cases[part >> 1] |= 1u << (part & 1u);
-  bool split = cases[0] && cases[1] && cases[0] != cases[1] &&
+      active |= 1u << part;
+  unsigned inherited_free = active & 3u, inherited_full = active >> 2;
+  bool split = inherited_free && inherited_full &&
+               inherited_free != inherited_full &&
                (journal->observable_fd_count || journal->named_closes);
-  shell_fd_partition_t grouped[SHELL_FD_PARTS] = {{{{0, 0}}}};
-  bool used[SHELL_FD_PARTS] = {false};
-  for (uint32_t part = 0; part < SHELL_FD_PARTS; part++) {
-    if (!shell_fd_occupancy_feasible(&partition.part[part]))
-      continue;
-    uint32_t key = split ? part : part & 1u;
-    grouped[key].part[part] = partition.part[part];
-    used[key] = true;
-  }
-  if (used[0] + used[1] + used[2] + used[3] < 2) {
+  unsigned keys = split ? active : inherited_free | inherited_full;
+  if (!(keys & (keys - 1))) {
     views[(*count)++] = *state;
     return true;
   }
-  for (uint32_t key = 0; key < SHELL_FD_PARTS; key++) {
-    if (!used[key])
-      continue;
+  shell_fd_partition_t grouped[SHELL_FD_PARTS] = {{{{0, 0}}}};
+  for (; active; active &= active - 1) {
+    unsigned part = (unsigned)shell_ctz32(active);
+    unsigned key = split ? part : part & 1u;
+    grouped[key].part[part] = partition.part[part];
+  }
+  for (; keys; keys &= keys - 1) {
+    unsigned key = (unsigned)shell_ctz32(keys);
     views[*count] = *state;
     origins[*count] = split ? (uint8_t)(key >> 1) : 0;
     if (!dep_fd_domain_store(&views[(*count)++], journal, &grouped[key]))
