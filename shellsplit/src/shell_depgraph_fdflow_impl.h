@@ -7273,14 +7273,15 @@ static SHELL_NONNULL(1, 2, 3) uint32_t
 /* Whether state holds a registration of the undo key, and its access. */
 static SHELL_NONNULL(1, 2) bool dep_fd_cleanup_registered(
     const dep_route_state_t *state, const dep_route_journal_t *journal,
-    uint32_t key, dep_fd_access_t *access) {
+    uint32_t key, bool *target) {
   if (key == SHELL_DEP_FD_NONE)
     return false;
-  *access = journal->arena->allocations[key - SHELL_DEP_FD_MAX - 1].role ==
-                    DEP_ALLOCATION_BINDING
-                ? DEP_FD_ACCESS_ALLOCATION_SLOTS
-                : DEP_FD_ACCESS_UNDO_TARGET;
-  return dep_fd_raw_fact(state, journal, dep_fd_numeric(key), *access).count !=
+  unsigned role = journal->arena->allocations[key - SHELL_DEP_FD_MAX - 1].role;
+  *target = role == DEP_ALLOCATION_TARGET_UNDO;
+  dep_fd_access_t access = role == DEP_ALLOCATION_BINDING
+                               ? DEP_FD_ACCESS_ALLOCATION_SLOTS
+                               : DEP_FD_ACCESS_UNDO_TARGET;
+  return dep_fd_raw_fact(state, journal, dep_fd_numeric(key), access).count !=
          0;
 }
 
@@ -7295,12 +7296,10 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_undo_result_t
     uint32_t count = dep_fd_cleanup_keys(journal, ops + op, keys);
     bool target_saved = false;
     for (uint32_t i = 0; i < count; i++) {
-      dep_fd_access_t access;
-      if (!dep_fd_cleanup_registered(state, journal, keys[i], &access))
+      bool target;
+      if (!dep_fd_cleanup_registered(state, journal, keys[i], &target))
         continue;
-      if (journal->arena->allocations[keys[i] - SHELL_DEP_FD_MAX - 1].role ==
-          DEP_ALLOCATION_TARGET_UNDO)
-        target_saved = true;
+      target_saved |= target;
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FAILURE_UNDO);
       list = dep_fd_unwind_key(state, journal, keys[i], false, list);
       if (list == DEP_UNDO_EXHAUSTED)
