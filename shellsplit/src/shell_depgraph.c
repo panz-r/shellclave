@@ -37554,6 +37554,9 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     dep_token_t name = {begin, cmd->token_lens[0]};
     bool predicate = conditional || ((arguments.view.count || read_head[n]) &&
                                      dep_loop_is_test_command(&name));
+    size_t cursor = 0;
+    uintptr_t previous_word = 0;
+    bool seek = true;
     if (arguments.view.count) {
       for (uint32_t t = 1; t < cmd->token_count + targets[n].count; ++t) {
         const shell_dep_doc_t *target =
@@ -37561,8 +37564,31 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
         dep_token_t word =
             target ? (dep_token_t){target->path, target->path_len}
                    : (dep_token_t){cmd->tokens[t], cmd->token_lens[t]};
+        uintptr_t position = (uintptr_t)word.start;
+        if (seek || position < previous_word) {
+          size_t first = 0, end = arguments.view.count;
+          while (first < end) {
+            DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
+            size_t mid = first + (end - first) / 2;
+            if ((uintptr_t)arguments.view.entries[mid].word < position)
+              first = mid + 1;
+            else
+              end = mid;
+          }
+          cursor = first;
+          seek = false;
+        }
+        while (cursor < arguments.view.count &&
+               (uintptr_t)arguments.view.entries[cursor].word < position) {
+          DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
+          ++cursor;
+        }
+        previous_word = position;
         const shell_dep_word_value_t *value =
-            shell_analysis_argument_lookup(&arguments.view, word.start);
+            cursor < arguments.view.count &&
+                    arguments.view.entries[cursor].word == word.start
+                ? arguments.view.entries[cursor].value
+                : NULL;
         if (!value)
           continue;
         if (!predicate) {
