@@ -44597,15 +44597,17 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_sair_loop_assignment(
  * a case selector, or the pre-assignment snapshot of a dynamic for list.
  * Do not let an otherwise valid value or logical name become a free-standing
  * observation at an unrelated source position. */
-static SHELL_NONNULL(1) bool dep_sair_claim_observations(uint64_t *claimed,
-                                                         uint32_t first,
-                                                         uint32_t end) {
+static SHELL_NONNULL(1, 4) bool dep_sair_claim_observations(uint64_t *claimed,
+                                                            uint32_t first,
+                                                            uint32_t end,
+                                                            uint32_t *count) {
   for (uint32_t j = first; j < end; ++j) {
     uint64_t bit = UINT64_C(1) << (j & 63u);
     if (claimed[j >> 6] & bit)
       return false;
     claimed[j >> 6] |= bit;
   }
+  *count += end - first;
   return true;
 }
 
@@ -45303,8 +45305,11 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
   shell_source_workspace_scope_t scope;
   shell_source_workspace_begin_retained(
       &scope, graph->sair_source, graph->sair_source_len, scratch, 64u * 1024u);
+  uint32_t observation_count = 0, claimed_count = 0;
   for (uint32_t i = 0; i < graph->sair_operation_count; ++i) {
     const shell_sair_operation_t *op = &graph->sair_operations[i];
+    observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
+                         op->kind == SHELL_SAIR_VALUE_COMPOSITION;
     bool value_ok =
         op->value_kind == SHELL_SAIR_VALUE_NONE ? !op->value && !op->value_len
         : op->value_kind == SHELL_SAIR_VALUE_EXACT
@@ -45559,7 +45564,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
                 !memcmp(rhs->value, event->value, event->value_len) &&
                 dep_sair_validate_word_reads(graph, i - 1, &reads) &&
                 reads == first &&
-                dep_sair_claim_observations(claimed, first, i);
+                dep_sair_claim_observations(claimed, first, i, &claimed_count);
         } else
           ok = false;
       } else {
@@ -45625,7 +45630,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
                  start == end;
           }
           if (ok)
-            ok = dep_sair_claim_observations(claimed, first, i);
+            ok = dep_sair_claim_observations(claimed, first, i, &claimed_count);
         } else {
           ok &= first == i;
         }
@@ -45683,7 +45688,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
       ok &= dep_sair_validate_command_ops(
                 graph, i, node, first, index->read_head, index->read_next,
                 &redirects[node], &last_dynamic_tokens) &&
-            dep_sair_claim_observations(claimed, first, i);
+            dep_sair_claim_observations(claimed, first, i, &claimed_count);
       dep_token_t name = {command->tokens[0], command->token_lens[0]};
       if (!conditional && (dep_token_static_equals(&name, "break") ||
                            dep_token_static_equals(&name, "continue")))
@@ -45807,7 +45812,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
           value->source_length ==
               spans[owner].words_end - spans[owner].words_start &&
           dep_sair_validate_word_reads(graph, i - 1, &first) &&
-          dep_sair_claim_observations(claimed, first, i) &&
+          dep_sair_claim_observations(claimed, first, i, &claimed_count) &&
           dep_sair_validate_value(graph->sair_source, value, &variable_view,
                                   SHELL_SOURCE_WORD_CASE, &selector,
                                   value_cache) &&
@@ -45925,7 +45930,9 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
         !dep_sair_loop_complete(graph->sair_source, &spans[j], &loop_state[j]))
       dep_validation_error(result, "incomplete SAIR loop assignment history");
   }
-  for (uint32_t j = 0; j < graph->sair_operation_count && result->valid; ++j) {
+  for (uint32_t j = 0; claimed_count != observation_count &&
+                       j < graph->sair_operation_count && result->valid;
+       ++j) {
     shell_sair_operation_kind_t kind = graph->sair_operations[j].kind;
     if ((kind == SHELL_SAIR_SCALAR_READ ||
          kind == SHELL_SAIR_VALUE_COMPOSITION) &&
