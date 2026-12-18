@@ -43378,7 +43378,8 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
       /* Operand expansion records direct reads even when arithmetic
        * evaluation cannot establish the operand's value. */
       uint16_t direct_remaining[SHELL_DEP_MAX_NODES];
-      memcpy(direct_remaining, remaining, sizeof(direct_remaining));
+      memcpy(direct_remaining, remaining,
+             graph->node_count * sizeof(remaining[0]));
       dep_parameter_read_replay_t direct = replay;
       direct.remaining = direct_remaining;
       bool direct_proved = true;
@@ -43402,7 +43403,8 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
       if (i == entry_command && !cmd->has_redirections && !cmd->group_depth &&
           !index->command_assignment[i] && !index->unowned_assignment) {
         uint16_t first_remaining[SHELL_DEP_MAX_NODES];
-        memcpy(first_remaining, remaining, sizeof(first_remaining));
+        memcpy(first_remaining, remaining,
+               graph->node_count * sizeof(remaining[0]));
         dep_parameter_read_replay_t first = replay;
         first.remaining = first_remaining;
         if (dep_compound_first_reads(cmd, &first) &&
