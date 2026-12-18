@@ -19952,9 +19952,8 @@ typedef struct {
 typedef struct {
   dep_expansion_walk_t walk;
   const char *cwd;
-  uint32_t owner, position, consumer;
+  uint32_t owner, position;
   dep_snapshot_phase_t phase;
-  dep_subst_kind_t kind;
   bool syntax_only;
 } dep_expansion_operation_t;
 
@@ -20107,9 +20106,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
   operation->cwd = cwd;
   operation->owner = owner;
   operation->position = position;
-  operation->consumer = consumer;
   operation->phase = phase;
-  operation->kind = kind;
   operation->syntax_only = syntax_only;
   return dep_expansion_walk_begin(&operation->walk, word, context, owner,
                                   consumer, kind, heredoc, guard);
