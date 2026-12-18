@@ -246,15 +246,25 @@ static SHELL_NONNULL(1) shell_error_t
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted())
       goto work_exhausted;
-    brackets += input[i] == '[';
-    conditional = conditional ||
-                  (input[i] == '[' &&
-                   shell_source_logical_next_is(input, length, i, '[', NULL));
-    document =
-        document || (input[i] == '<' &&
-                     shell_source_logical_next_is(input, length, i, '<', NULL));
-    grouped = grouped || shell_source_heredoc_fragment_open(input, length, i) ||
-              shell_source_process_substitution_open(input, length, i, NULL);
+    char byte = input[i];
+    brackets += byte == '[';
+    /* The sizing predicates use the same continued successor. */
+    if ((byte == '[' && !conditional) ||
+        (byte == '<' && (!document || !grouped)) ||
+        ((byte == '>' || byte == '$') && !grouped)) {
+      size_t next = shell_source_logical_following(input, length, i);
+      if (next < length) {
+        char following = input[next];
+        if (byte == '[')
+          conditional |= following == '[';
+        else if (byte == '<')
+          document |= following == '<';
+        if (!grouped)
+          grouped = ((byte == '<' || byte == '>') && following == '(') ||
+                    (byte == '$' && (following == '{' || following == '(' ||
+                                     following == '['));
+      }
+    }
   }
   if (shell_source_work_exhausted())
     goto work_exhausted;
