@@ -22568,6 +22568,17 @@ static SHELL_NONNULL(1, 4, 5, 6) bool dep_for_decode_composition_literals(
     const char *word, size_t start, size_t end, char *quote, bool *quoted_word,
     size_t *length, dep_loop_emit_bytes_t emit, void *context, bool case_word) {
   while (start < end) {
+    if (!emit && *quote == '\'' && end - start >= 32u) {
+      const char *closer = memchr(word + start, '\'', end - start);
+      size_t run = closer ? (size_t)(closer - (word + start)) : end - start;
+      if (run) {
+        if (run > SIZE_MAX - *length)
+          return false;
+        *length += run;
+        start += run;
+        continue;
+      }
+    }
     unsigned char byte;
     bool protected_byte;
     char prior = *quote;
