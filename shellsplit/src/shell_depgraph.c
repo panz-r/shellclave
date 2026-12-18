@@ -26695,7 +26695,9 @@ static SHELL_NONNULL(1, 2) bool dep_empty_symbolic_disjoint(
     if (i == letters)
       alphabet[letters++] = ch;
   }
-  dep_case_subset_queue_t queue = {0};
+  /* Enqueue initializes each state and AVL link before it is reachable. */
+  dep_case_subset_queue_t queue;
+  queue.root = queue.used = 0;
   /* The first entry is the empty-input start. Test acceptance only after
    * consuming a symbol, including a transition back to the start pair. */
   if (!dep_case_subset_enqueue(&queue,
@@ -35533,7 +35535,9 @@ dep_case_machine_match(const dep_case_machine_t *m,
            : outcomes == SHELL_TEST_FALSE ? DEP_CASE_CANNOT_MATCH
                                           : DEP_CASE_MAY_MATCH;
   }
-  dep_case_subset_queue_t queue = {0};
+  /* Enqueue initializes each state and AVL link before it is reachable. */
+  dep_case_subset_queue_t queue;
+  queue.root = queue.used = 0;
   if (decimal) {
     for (unsigned ch = '1'; ch <= '9'; ++ch)
       if (!dep_case_subset_enqueue(
