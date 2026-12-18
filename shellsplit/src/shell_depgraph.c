@@ -41150,6 +41150,8 @@ typedef struct {
   bool doc_effective[SHELL_DEP_MAX_NODES];
   uint16_t env_read_count[SHELL_DEP_MAX_NODES];
   uint16_t parameter_env_reads[SHELL_DEP_MAX_NODES];
+  /* Ascending one-based edge IDs, shared by both observation replays. */
+  uint16_t read_head[SHELL_DEP_MAX_NODES];
   bool time_topology_valid[SHELL_DEP_MAX_NODES];
   bool endpoint_input_direction[SHELL_DEP_MAX_NODES];
   bool endpoint_output_direction[SHELL_DEP_MAX_NODES];
@@ -41171,6 +41173,7 @@ typedef struct {
   uint16_t comparison_left[SHELL_DEP_MAX_NODES];
   uint16_t comparison_right[SHELL_DEP_MAX_NODES];
   uint32_t control_indegree[SHELL_DEP_MAX_NODES];
+  uint16_t read_next[SHELL_DEP_MAX_EDGES]; /* Initialized only for ENV_READ. */
 } dep_validation_index_t;
 
 /* The enclosing group depth and kinds of a command, from its containment
@@ -41412,7 +41415,10 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_pipe_pair(
  * the edge array or dereferencing an untrusted endpoint. */
 static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     const shell_dep_graph_t *graph, dep_validation_index_t *index) {
-  memset(index, 0, sizeof(*index));
+  _Static_assert(SHELL_DEP_MAX_EDGES <= UINT16_MAX,
+                 "one-based observation edge IDs fit the index");
+  memset(index, 0, offsetof(dep_validation_index_t, read_next));
+  uint16_t read_tail[SHELL_DEP_MAX_NODES] = {0};
   unsigned inherited_fds = 0;
   /* The internal timing-report routes seen so far, by identity: an identical
    * edge is no second destination. */
@@ -41608,6 +41614,14 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
         from->type == SHELL_NODE_DOC) {
       index->env_read_count[edge->from]++;
       index->parameter_env_reads[edge->to]++;
+      uint16_t id = (uint16_t)(edge_index + 1);
+      index->read_next[edge_index] = 0;
+      uint16_t *tail = &read_tail[edge->to];
+      if (*tail)
+        index->read_next[*tail - 1] = id;
+      else
+        index->read_head[edge->to] = id;
+      *tail = id;
     }
     if (from->type == SHELL_NODE_FD && edge->type == SHELL_EDGE_READ)
       index->fd_used[edge->from] = true;
@@ -43083,22 +43097,20 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
                                          uint32_t entry_command,
                                          shell_dep_graph_validation_t *result) {
   shell_avl_node_t names[SHELL_DEP_MAX_NODES];
-  uint32_t roots[SHELL_DEP_MAX_NODES] = {0};
   uint16_t remaining[SHELL_DEP_MAX_NODES] = {0};
-  for (uint32_t i = 0; i < graph->edge_count; ++i) {
-    const shell_dep_edge_t *edge = &graph->edges[i];
-    if (edge->type != SHELL_EDGE_ENV ||
-        edge->flags != SHELL_DEP_EDGE_FLAG_ENV_READ)
-      continue;
-    const shell_dep_doc_t *doc = &graph->nodes[edge->from].doc;
-    dep_token_t key = {doc->name, doc->name_len};
-    uint32_t match = 0;
-    roots[edge->to] = shell_avl_insert(
-        names, roots[edge->to], edge->from + 1, SHELL_DEP_MAX_NODES,
-        dep_parameter_read_name_compare, graph, &key, &match);
-    ++remaining[match - 1];
-  }
   for (uint32_t i = 0; i < graph->node_count; ++i) {
+    uint32_t root = 0;
+    for (uint16_t link = index->read_head[i]; link;
+         link = index->read_next[link - 1]) {
+      const shell_dep_edge_t *edge = &graph->edges[link - 1];
+      const shell_dep_doc_t *doc = &graph->nodes[edge->from].doc;
+      dep_token_t key = {doc->name, doc->name_len};
+      uint32_t match = 0;
+      root = shell_avl_insert(names, root, edge->from + 1, SHELL_DEP_MAX_NODES,
+                              dep_parameter_read_name_compare, graph, &key,
+                              &match);
+      ++remaining[match - 1];
+    }
     const shell_dep_node_t *node = &graph->nodes[i];
     dep_token_t target;
     bool direct_test =
@@ -43111,7 +43123,7 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
                         node->group.kind == SHELL_GROUP_CASE &&
                         node->group.case_selector_unresolved &&
                         !(graph->status & SHELL_DEP_STATUS_TRUNCATED);
-    if (!roots[i] && !lowered_test && !reached_case &&
+    if (!root && !lowered_test && !reached_case &&
         (i != entry_command || node->type != SHELL_NODE_CMD ||
          (node->cmd.kind != SHELL_COMMAND_CONDITIONAL && !direct_test)))
       continue;
@@ -43138,8 +43150,7 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
     uint32_t count = simple    ? cmd->token_count
                      : primary ? cmd->conditional_operand_count
                                : 1;
-    dep_parameter_read_replay_t replay = {graph,    names, remaining,
-                                          roots[i], 0,     0};
+    dep_parameter_read_replay_t replay = {graph, names, remaining, root, 0, 0};
     shell_source_suspension_t previous;
     shell_source_operation_suspend(&previous);
     bool proved = true;
@@ -44777,7 +44788,6 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
     goto finish;
   }
   dep_loop_redirects_t redirects[SHELL_DEP_MAX_NODES] = {0};
-  uint16_t read_head[SHELL_DEP_MAX_NODES] = {0}, read_next[SHELL_DEP_MAX_EDGES];
   for (uint32_t e = graph->edge_count; e > 0; --e) {
     const shell_dep_edge_t *edge = &graph->edges[e - 1];
     bool input = edge->type == SHELL_EDGE_READ;
@@ -44791,11 +44801,6 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
         dep_validation_error(result, "too many redirects on lowered command");
         goto finish;
       }
-    }
-    if (edge->type == SHELL_EDGE_ENV &&
-        edge->flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
-      read_next[e - 1] = read_head[edge->to];
-      read_head[edge->to] = (uint16_t)e;
     }
   }
 
@@ -45110,8 +45115,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
               source + op->source_length ==
                   command->tokens[last_token] + command->token_lens[last_token];
       }
-      ok &= dep_sair_validate_command_ops(graph, i, node, read_head, read_next,
-                                          &redirects[node]) &&
+      ok &= dep_sair_validate_command_ops(graph, i, node, index->read_head,
+                                          index->read_next, &redirects[node]) &&
             dep_sair_claim_observations(claimed,
                                         dep_sair_command_prefix(graph, i), i);
       dep_token_t name = {command->tokens[0], command->token_lens[0]};
