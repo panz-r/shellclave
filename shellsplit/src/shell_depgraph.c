@@ -13170,17 +13170,14 @@ static SHELL_NONNULL(1) void dep_cwd_finish_command(
   dep_cwd_state_t stopped =
       dep_cwd_selected(&context->snapshot->cwd_entry[event],
                        dep_cwd_run_mask(context, event), candidate);
-  uint32_t owner = context->range_node[event - SHELL_MAX_GROUPS];
-  if (context->owner_setup_stop[owner] != UINT32_MAX ||
-      context->execution->pipeline
-          .local_process[context->execution->owner[event - SHELL_MAX_GROUPS]])
+  uint32_t range = event - SHELL_MAX_GROUPS;
+  uint32_t owner = context->range_node[range];
+  bool local_process = context->execution->pipeline
+                           .local_process[context->execution->owner[range]];
+  if (context->owner_setup_stop[owner] != UINT32_MAX || local_process)
     candidate = stopped;
-  const shell_range_t *cmd = &context->fast->cmds[event - SHELL_MAX_GROUPS];
+  const shell_range_t *cmd = &context->fast->cmds[range];
   bool negated = cmd->pipeline_negation_count & 1u;
-  bool setup_negated = dep_setup_failure_negated(
-      cmd->kind, cmd->pipeline_negation_count,
-      context->execution->pipeline
-          .local_process[context->execution->owner[event - SHELL_MAX_GROUPS]]);
   for (unsigned i = 0; i < 5; i++)
     executed.state[i] = i < 2 && (!changes_directory || i == (unsigned)negated)
                             ? candidate
@@ -13192,6 +13189,8 @@ static SHELL_NONNULL(1) void dep_cwd_finish_command(
     executed.state[failure] = dep_cwd_join(stopped, candidate);
   }
   if (!changes_directory && setup_may_fail) {
+    bool setup_negated = dep_setup_failure_negated(
+        cmd->kind, cmd->pipeline_negation_count, local_process);
     unsigned failure = setup_negated ? 0 : 1;
     executed.state[failure] = dep_cwd_join(executed.state[failure], stopped);
   }
