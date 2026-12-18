@@ -24810,7 +24810,10 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
         const dep_token_t *word, const dep_loop_variable_view_t *variables,
         bool default_ifs, bool case_word, dep_loop_composition_t *plan,
         dep_word_mode_t mode) {
-  *plan = (dep_loop_composition_t){.case_word = case_word};
+  plan->case_word = case_word;
+  plan->payload = 0;
+  plan->count = 0;
+  plan->match_count = 0;
   if (!shell_source_work_charge(word->len))
     return SHELL_DEP_ETRUNC;
   if (!dep_for_word_tilde_is_inert(word))
@@ -25083,6 +25086,8 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
       return SHELL_DEP_ETRUNC;
     plan->payload += emitted_length;
     size_t i = plan->count++;
+    if (!replacement)
+      plan->replacements[i] = (dep_loop_replacement_plan_t){0};
     plan->fragments[i] = parameter;
     plan->values[i] = selected;
     plan->lengths[i] = selected_length;
