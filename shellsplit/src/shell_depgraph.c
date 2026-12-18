@@ -12977,12 +12977,14 @@ static SHELL_NONNULL(1) void dep_cwd_branch_enter(
   if (role == SHELL_RANGE_ROLE_CASE) {
     if (section[0] == SHELL_RANGE_ROLE_NONE)
       frame->cwd_if_failure[group] = *flow;
-    for (unsigned outcome = section[0] == SHELL_RANGE_ROLE_NONE ? 2 : 0;
-         outcome < 5; outcome++)
-      if (flow->mask & (1u << outcome))
-        dep_case_cwd_add(&frame->cwd_if_exit[group], outcome,
-                         flow->state[outcome],
-                         &context->cases->join_imprecise[group]);
+    unsigned pending =
+        flow->mask & (section[0] == SHELL_RANGE_ROLE_NONE ? 0x1cu : 0x1fu);
+    for (; pending; pending &= pending - 1u) {
+      unsigned outcome = (unsigned)shell_ctz32(pending);
+      dep_case_cwd_add(&frame->cwd_if_exit[group], outcome,
+                       flow->state[outcome],
+                       &context->cases->join_imprecise[group]);
+    }
     *flow = frame->cwd_if_failure[group];
     bool possible =
         context->cases->possible[context->cases->arm_base[group] + arm];
