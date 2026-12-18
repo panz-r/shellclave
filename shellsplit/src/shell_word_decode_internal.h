@@ -174,6 +174,33 @@ static inline SHELL_NONNULL(1, 3) shell_process_status_t
         shell_source_scratch_exhausted())
       return SHELL_PROCESS_EOUTPUT_LIMIT;
     if (dynamic) {
+      size_t span = dynamic_after - i;
+      if (!sink->visitor && !sink->stopped && span >= 32u && span < SIZE_MAX &&
+          span <= SIZE_MAX - sink->output_length &&
+          shell_source_work_probe_limit(span + 1) > span) {
+        char *destination = NULL;
+        bool can_copy = !sink->destination;
+        if (sink->destination &&
+            sink->output_length <= sink->destination_size &&
+            span <= sink->destination_size - sink->output_length) {
+          destination = sink->destination + sink->output_length;
+          uintptr_t source_address = (uintptr_t)(text + i);
+          uintptr_t destination_address = (uintptr_t)destination;
+          can_copy = source_address > destination_address
+                         ? source_address - destination_address >= span
+                         : destination_address - source_address >= span;
+        }
+        if (can_copy) {
+          SHELL_SOURCE_WORD_SCAN(span);
+          if (shell_source_work_exhausted())
+            return SHELL_PROCESS_EOUTPUT_LIMIT;
+          if (destination)
+            memcpy(destination, text + i, span);
+          sink->output_length += span;
+          i = dynamic_after;
+          continue;
+        }
+      }
       for (; i < dynamic_after; i++) {
         SHELL_SOURCE_WORD_SCAN(1);
         if (shell_source_work_exhausted())
