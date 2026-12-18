@@ -45685,7 +45685,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
       ok &= op->value_kind == SHELL_SAIR_VALUE_EXACT &&
             op->before_ordinal == event->before_ordinal &&
             op->value_len == event->value_len && op->value &&
-            !memcmp(op->value, event->value, event->value_len);
+            (op->value == event->value ||
+             !memcmp(op->value, event->value, event->value_len));
       dep_token_t word = {source, op->source_length};
       size_t eq;
       if (dep_loop_assignment(&word, &eq)) {
