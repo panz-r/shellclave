@@ -717,6 +717,21 @@ void shell_source_limits_restore(shell_source_limits_t limits) {
       (limits.limits & SHELL_SOURCE_LIMIT_SCRATCH) != 0;
 }
 
+/* Keep the byte-based budget when searching in spans. The extra byte
+ * allowed by probe_limit produces the same refusal as a scalar scan. */
+static SHELL_NONNULL(1, 3, 4) bool source_array_next_open(
+    const char *source, size_t length, size_t *position, const char **bracket) {
+  const char *begin = source + *position;
+  size_t limit = shell_source_work_probe_limit(length - *position);
+  if (!limit)
+    return false;
+  *bracket = memchr(begin, '[', limit);
+  size_t examined = *bracket ? (size_t)(*bracket - begin) + 1 : limit;
+  SHELL_SOURCE_WORD_SCAN(examined);
+  *position += examined;
+  return !shell_source_work_exhausted();
+}
+
 /* Reserve persistent facts from the arena's tail. Temporary source-scratch
  * marks release only its front; they cannot overwrite the index while
  * unwinding. Counting and filling are two linear storage-preparation passes,
@@ -737,11 +752,11 @@ static bool source_array_index_prepare(void) {
    * unmeasured: a requested opening bracket proves the count is nonzero. */
   size_t count = index->count;
   if (!count) {
-    for (size_t i = 0; i < length; ++i) {
-      SHELL_SOURCE_WORD_SCAN(1);
-      if (shell_source_work_exhausted())
+    for (size_t i = 0; i < length;) {
+      const char *bracket;
+      if (!source_array_next_open(source, length, &i, &bracket))
         return false;
-      count += source[i] == '[';
+      count += bracket != NULL;
     }
   }
   size_t capacity = source_operation.workspace_size;
@@ -761,13 +776,13 @@ static bool source_array_index_prepare(void) {
     entries = (shell_source_array_boundary_t *)at;
   }
   size_t entry = 0;
-  for (size_t i = 0; i < length; ++i) {
-    SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted())
+  for (size_t i = 0; i < length;) {
+    const char *bracket;
+    if (!source_array_next_open(source, length, &i, &bracket))
       return false;
-    if (source[i] == '[')
+    if (bracket)
       entries[entry++] =
-          (shell_source_array_boundary_t){.key = (uintptr_t)(source + i)};
+          (shell_source_array_boundary_t){.key = (uintptr_t)bracket};
   }
   /* Deferred syntax validation can restore limits from before a failed
    * reservation or scan. Commit the tail reservation and the index only
