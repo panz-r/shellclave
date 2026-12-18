@@ -26196,9 +26196,22 @@ static SHELL_NONNULL(1, 2) bool dep_case_machine_add(
     if (!shell_source_work_charge(DEP_CASE_MACHINE_ALPHABET *
                                   (a->set_length + 1u)))
       return false;
-    for (unsigned ch = 1; ch <= DEP_CASE_MACHINE_ALPHABET; ++ch)
-      if (shell_scalar_pattern_atom_matches(a, (unsigned char)ch))
-        m->matches[ch - 1] |= bit;
+    /* A literal or positive set only sets explicitly named transitions.
+     * Keep the existing work charge even though the full scan is unnecessary.
+     */
+    if (!a->kind) {
+      m->matches[a->literal - 1] |= bit;
+    } else if (a->kind == '[' && !a->negate) {
+      for (size_t member = 0; member < a->set_length; ++member) {
+        unsigned ch = (unsigned char)a->set[member];
+        if (ch && ch <= DEP_CASE_MACHINE_ALPHABET)
+          m->matches[ch - 1] |= bit;
+      }
+    } else {
+      for (unsigned ch = 1; ch <= DEP_CASE_MACHINE_ALPHABET; ++ch)
+        if (shell_scalar_pattern_atom_matches(a, (unsigned char)ch))
+          m->matches[ch - 1] |= bit;
+    }
     if (byte_language && (a->kind == '?' || a->negate)) {
       /* A character-sensitive atom may consume multiple high bytes in
        * UTF-8. Overapproximate by allowing extra high bytes after ANY

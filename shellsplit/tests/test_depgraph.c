@@ -25917,6 +25917,28 @@ TEST(opposite_trim_directions_share_nonmatch_proof) {
   pass_count++;
 }
 
+TEST(case_sparse_positive_atom_transitions) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const shell_dep_entry_scalar_t fact = {
+      .name = "X", .name_len = 1, .kind = SHELL_DEP_SCALAR_NONEMPTY};
+  static const char *const scripts[] = {
+      "case \"${X-}\" in ''|[aab]*|[!ab]*) cat p/yes;; *) cat p/no;; esac",
+      "if test -n \"${X##a[bbcc]*}${X##a[ddee]*}\"; "
+      "then cat p/yes; else cat p/no; fi",
+  };
+  for (size_t i = 0; i < sizeof(scripts) / sizeof(*scripts); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               scripts[i], strlen(scripts[i]), "/tmp", &limits, &fact, 1,
+               &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(find_file_doc(&graph, "p/yes") >= 0);
+    ASSERT(find_file_doc(&graph, "p/no") < 0);
+  }
+  pass_count++;
+}
+
 TEST(case_positive_set_bounded_full_match) {
   static char bytes[200000];
   memset(bytes, 'a', sizeof(bytes));
@@ -30962,6 +30984,7 @@ int main(int argc, char **argv) {
   RUN(locale_candidate_skips_anchored_trim_mismatch);
   RUN(shortest_trim_free_star_proof_reuse);
   RUN(opposite_trim_directions_share_nonmatch_proof);
+  RUN(case_sparse_positive_atom_transitions);
   RUN(case_positive_set_bounded_full_match);
   RUN(census_overlap_field_admission);
   RUN(overlap_ascii_substring_edges);
