@@ -5821,16 +5821,7 @@ struct dep_snapshot_source {
   dep_assignment_ifs_t assignment_ifs[SHELL_DEP_MAX_TOKENS];
   uint32_t assignment_ifs_count, assignment_ifs_cursor;
   uint32_t redirect_entry_table;
-  dep_fd_op_t ops[SHELL_DEP_MAX_TOKENS * 3];
-  shell_avl_node_t op_index[SHELL_DEP_MAX_TOKENS * 3];
   uint32_t op_root;
-  /* Operand checkpoints and deferred heredoc boundaries share the owner's
-   * incoming table. Append-only operations are consumed only over the delta
-   * between checkpoints, never by replaying an entire redirect prefix. */
-  uint32_t checkpoint_position[SHELL_DEP_MAX_TOKENS * 3];
-  uint32_t checkpoint_table[SHELL_DEP_MAX_TOKENS * 3];
-  bool checkpoint_diagnostic[SHELL_DEP_MAX_TOKENS * 3];
-  shell_avl_node_t checkpoint_index[SHELL_DEP_MAX_TOKENS * 3];
   uint32_t checkpoint_root, checkpoint_count;
   uint32_t diagnostic_checkpoint_count;
   uint32_t op_count;
@@ -5855,6 +5846,15 @@ struct dep_snapshot_source {
   uint8_t assignment_dispatch;
   uint32_t readonly_stop;
   bool prepared;
+
+  /* Append-only rows. Counts and roots above govern their validity. */
+  dep_fd_op_t ops[SHELL_DEP_MAX_TOKENS * 3];
+  shell_avl_node_t op_index[SHELL_DEP_MAX_TOKENS * 3];
+  /* Operands and deferred heredoc boundaries share the incoming table. */
+  uint32_t checkpoint_position[SHELL_DEP_MAX_TOKENS * 3];
+  uint32_t checkpoint_table[SHELL_DEP_MAX_TOKENS * 3];
+  bool checkpoint_diagnostic[SHELL_DEP_MAX_TOKENS * 3];
+  shell_avl_node_t checkpoint_index[SHELL_DEP_MAX_TOKENS * 3];
 };
 
 /* A bounded product of execution outcome and lexical CWD. Distinct outcomes
@@ -8988,6 +8988,15 @@ static dep_fd_op_t dep_pipe_both_operation(void) {
                        .target_closed_locally = true};
 }
 
+static SHELL_NONNULL(1) void dep_snapshot_source_init(
+    dep_snapshot_source_t *source) {
+  /* Operations and checkpoints publish rows before they can be looked up;
+   * AVL insertion initializes each linked node. Reset their counts and roots,
+   * not the unused capacity, including when nested parses reuse this slot. */
+  memset(source, 0, offsetof(dep_snapshot_source_t, ops));
+  source->redirect_entry_table = UINT32_MAX;
+}
+
 /* Construction already owns the complete tokenization of a retained command.
  * Record that bounded value once; later descriptor snapshots must not rescan a
  * narrower fast-parser fragment and silently lose attached redirects. */
@@ -9003,8 +9012,7 @@ static SHELL_NONNULL(1, 3) bool dep_snapshot_record_owner_tokens(
       return false;
     slot = workspace->snapshot_source_count++;
     frame->prepared_source[owner] = slot;
-    workspace->snapshot_sources[slot] = (dep_snapshot_source_t){0};
-    workspace->snapshot_sources[slot].redirect_entry_table = UINT32_MAX;
+    dep_snapshot_source_init(&workspace->snapshot_sources[slot]);
   }
   workspace->snapshot_sources[slot].tokens = *tokens;
   workspace->snapshot_sources[slot].entry_diagnostic =
@@ -9095,9 +9103,7 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
       return SHELL_DEP_ETRUNC;
     slot = workspace->snapshot_source_count++;
     frame->prepared_source[owner] = slot;
-    dep_snapshot_source_t *source = &workspace->snapshot_sources[slot];
-    *source = (dep_snapshot_source_t){0};
-    source->redirect_entry_table = UINT32_MAX;
+    dep_snapshot_source_init(&workspace->snapshot_sources[slot]);
   }
   dep_snapshot_source_t *source = &workspace->snapshot_sources[slot];
   if (!source->prepared) {
