@@ -2203,9 +2203,11 @@ static bool literal_emit_filtered(literal_piece_t *piece,
                                   literal_emit_filter_t *filter) {
   if (shell_source_resource_error() != SHELL_OK)
     return false;
+  if (!piece)
+    return true;
   /* Most trees are one appended leaf. Its bytes need no list frame, and the
    * tail facts that literal_append computes are read from that leaf alone. */
-  if (piece && !piece->next && literal_piece_is_leaf(piece)) {
+  if (!piece->next && literal_piece_is_leaf(piece)) {
     literal_emitter_t emitter = {.output = output};
     literal_emit_leaf(piece, filter, &emitter);
     return !emitter.failed && shell_source_resource_error() == SHELL_OK;
