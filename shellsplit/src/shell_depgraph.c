@@ -36262,16 +36262,20 @@ static SHELL_NONNULL(1, 2, 3, 7, 8) shell_dep_error_t
      * Splitting an overapproximation is conservative, even if the empty
      * middle is actually excluded by a more precise fact. */
     char bytes[SHELL_CASE_LOCAL_BYTES];
-    if (!shell_source_work_charge((size_t)c->prefix.value_len +
-                                  c->suffix.value_len))
+    size_t empty_length = (size_t)c->prefix.value_len + c->suffix.value_len;
+    if (!shell_source_work_charge(empty_length))
       return SHELL_DEP_ETRUNC;
-    if (c->prefix.value_len)
+    const char *empty_value = "";
+    if (c->prefix.value_len && c->suffix.value_len) {
       memcpy(bytes, c->prefix.value, c->prefix.value_len);
-    if (c->suffix.value_len)
       memcpy(bytes + c->prefix.value_len, c->suffix.value, c->suffix.value_len);
-    dep_sair_selector_t empty = {.value = bytes,
-                                 .length = (size_t)c->prefix.value_len +
-                                           c->suffix.value_len,
+      empty_value = bytes;
+    } else if (c->prefix.value_len)
+      empty_value = c->prefix.value;
+    else if (c->suffix.value_len)
+      empty_value = c->suffix.value;
+    dep_sair_selector_t empty = {.value = empty_value,
+                                 .length = empty_length,
                                  .kind = SHELL_SAIR_VALUE_EXACT};
     dep_sair_selector_t nonempty = *selector;
     nonempty.constraint.middle_nonempty = true;
