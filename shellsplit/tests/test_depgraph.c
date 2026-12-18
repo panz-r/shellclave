@@ -9758,6 +9758,34 @@ TEST(bash_pipeline_time_external_count_validation) {
   pass_count++;
 }
 
+TEST(timed_pipeline_extents_preserve_publication_order) {
+  const char source[] =
+      "time printf b | { cat; } >end; time -p { printf a; } >out | cat";
+  const char *spans[] = {"{ printf a; } >out | cat",
+                         "printf b | { cat; } >end"};
+  const uint32_t caps[] = {SHELL_DEP_MAX_EDGES, 7};
+  for (size_t i = 0; i < sizeof(caps) / sizeof(*caps); i++) {
+    shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+    limits.max_edges = caps[i];
+    shell_dep_graph_t graph;
+    ASSERT(shell_dep_graph_parse(source, sizeof(source) - 1, "/tmp", &limits,
+                                 &graph) ==
+           (i ? SHELL_DEP_ETRUNC : SHELL_DEP_OK));
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned timers = 0;
+    for (uint32_t node = 0; node < graph.node_count; node++) {
+      if (graph.nodes[node].type != SHELL_NODE_TIME)
+        continue;
+      ASSERT(timers < sizeof(spans) / sizeof(*spans));
+      const shell_dep_time_t *time = &graph.nodes[node].time;
+      ASSERT_STRN_EQ(time->start, time->length, spans[timers]);
+      timers++;
+    }
+    ASSERT(timers == (i ? 1u : 2u));
+  }
+  pass_count++;
+}
+
 TEST(bash_pipeline_time_document_stages) {
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   static const struct {
@@ -30980,6 +31008,7 @@ int main(int argc, char **argv) {
   RUN(bash_pipeline_time_report_routes);
   RUN(timing_report_document_liveness);
   RUN(bash_pipeline_time_document_stages);
+  RUN(timed_pipeline_extents_preserve_publication_order);
   RUN(descriptor_contract);
   RUN(persistent_auxiliary_duplication_routes);
   RUN(exit_operand_and_status_transfer);
