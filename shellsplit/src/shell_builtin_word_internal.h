@@ -125,6 +125,22 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_builtin_signed_index(
   return true;
 }
 
+/* These bytes cannot change the offset/length framing state. */
+static inline SHELL_NONNULL(1) size_t
+    shell_scalar_substring_ordinary(const char *text, size_t length) {
+  size_t limit = shell_source_work_probe_limit(length);
+  if (limit > 64u)
+    limit = 64u;
+  size_t i = 0;
+  while (i < limit) {
+    char c = text[i];
+    if (c == '(' || c == ')' || c == '?' || c == ':')
+      break;
+    ++i;
+  }
+  return i;
+}
+
 /* Only pure checked arithmetic with bounded magnitudes. A colon separates
  * offset from length outside parentheses; ternaries must be parenthesized.
  * The caller distinguishes the selection operators :-, :+, := and :?. */
@@ -152,6 +168,15 @@ static inline SHELL_NONNULL(
     return false;
   size_t split = at, depth = 0;
   for (; split < end; ++split) {
+    if (end - split >= 32u) {
+      size_t run = shell_scalar_substring_ordinary(text + split, end - split);
+      if (run) {
+        if (!shell_source_work_charge(run))
+          return false;
+        split += run - 1;
+        continue;
+      }
+    }
     if (!shell_source_work_charge(1))
       return false;
     char c = text[split];
@@ -182,6 +207,15 @@ static inline SHELL_NONNULL(
     return true;
   /* An explicitly empty length is arithmetic zero, not unbounded. */
   for (size_t i = split + 1; i < end; ++i) {
+    if (end - i >= 32u) {
+      size_t run = shell_scalar_substring_ordinary(text + i, end - i);
+      if (run) {
+        if (!shell_source_work_charge(run))
+          return false;
+        i += run - 1;
+        continue;
+      }
+    }
     if (!shell_source_work_charge(1))
       return false;
     char c = text[i];
