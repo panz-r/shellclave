@@ -52,17 +52,18 @@ static inline SHELL_NONNULL(1, 2) size_t
       a->negate || !a->set_length)
     return 0;
   const char *unique[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
+  uint64_t seen[4] = {0};
   size_t used = 0;
   for (size_t j = 0; j < a->set_length; ++j) {
     if (!shell_source_work_charge(used + 1u))
       return 0;
-    size_t k = 0;
-    while (k < used && *unique[k] != a->set[j])
-      ++k;
-    if (k < used)
+    unsigned char c = (unsigned char)a->set[j];
+    uint64_t bit = UINT64_C(1) << (c % 64u);
+    if (seen[c / 64u] & bit)
       continue;
     if (used == SHELL_DEP_SCALAR_MAX_EXCLUSIONS)
       return 0;
+    seen[c / 64u] |= bit;
     unique[used++] = a->set + j;
   }
   memcpy(members, unique, used * sizeof(*members));
