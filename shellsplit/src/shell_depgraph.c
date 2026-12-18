@@ -6254,9 +6254,6 @@ typedef struct {
 } dep_low_observation_t;
 
 typedef struct {
-  uint32_t fds[DEP_ROUTE_OPERATION_CAPACITY];
-  bool required[DEP_ROUTE_OPERATION_CAPACITY];
-  shell_avl_node_t index[DEP_ROUTE_OPERATION_CAPACITY];
   uint32_t root, count;
   /* Root-only collection borrows the final-route journal's inventory until
    * construction copies it into the snapshot journal. Recursive inspections
@@ -6266,9 +6263,7 @@ typedef struct {
   dep_test_programs_t *tests;
   /* Source positions of descriptor-sensitive operations, including nested
    * bodies. Sort once, then query command/group lifetimes by lower bound. */
-  uint32_t positions[DEP_ROUTE_OPERATION_CAPACITY];
   uint32_t position_count;
-  dep_low_observation_t low[DEP_ROUTE_OPERATION_CAPACITY];
   uint32_t low_count;
   bool overflow;
   bool named_fds;
@@ -6279,6 +6274,12 @@ typedef struct {
   uint32_t pending_destination;
   const char *source;
   size_t source_length;
+  /* Payload rows are written before their counts make them visible. */
+  uint32_t fds[DEP_ROUTE_OPERATION_CAPACITY];
+  bool required[DEP_ROUTE_OPERATION_CAPACITY];
+  shell_avl_node_t index[DEP_ROUTE_OPERATION_CAPACITY];
+  uint32_t positions[DEP_ROUTE_OPERATION_CAPACITY];
+  dep_low_observation_t low[DEP_ROUTE_OPERATION_CAPACITY];
 } dep_observable_inventory_t;
 
 /* The parser and descriptor inventory fill fixed-capacity tables. Once
@@ -16035,8 +16036,10 @@ static SHELL_NONNULL(1) void dep_index_observable_fd(
     if (match == candidate) {
       DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_DESCRIPTOR_INVENTORY);
       inventory->fds[inventory->count++] = fd;
+      inventory->required[match - 1] = required;
+    } else {
+      inventory->required[match - 1] |= required;
     }
-    inventory->required[match - 1] |= required;
   }
 }
 
@@ -29782,7 +29785,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     out->status = SHELL_DEP_STATUS_ERROR;
     return SHELL_DEP_EPARSE;
   }
-  memset(observable, 0, sizeof(*observable));
+  memset(observable, 0, offsetof(dep_observable_inventory_t, fds));
   observable->source = cmd;
   observable->source_length = cmd_len;
   if (depth == 0 && limits->workspace) {
