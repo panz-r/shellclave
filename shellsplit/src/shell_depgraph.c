@@ -23887,11 +23887,8 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
       }
     }
   }
-  if (!r->wildcard) {
+  if (!r->wildcard)
     removed = fragment->count * r->pattern_length;
-    for (size_t j = 0; j < fragment->count; ++j)
-      plan->match_lengths[fragment->first_match + j] = r->pattern_length;
-  }
   fragment->wildcard = r->wildcard;
   fragment->removed = removed;
   size_t retained = length - removed;
@@ -24580,7 +24577,8 @@ static SHELL_NONNULL(1, 2) bool dep_for_replacement_field_is_inert(
     size_t at = plan->match_offsets[r->first_match + j];
     if (!dep_for_field_bytes_are_inert(value + consumed, at - consumed))
       return false;
-    consumed = at + plan->match_lengths[r->first_match + j];
+    consumed = at + (r->wildcard ? plan->match_lengths[r->first_match + j]
+                                 : r->pattern_length);
   }
   return dep_for_field_bytes_are_inert(value + consumed, length - consumed);
 }
@@ -24752,9 +24750,10 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
             memcpy(plan->match_offsets + plan->match_count,
                    plan->match_offsets + r.first_match,
                    r.count * sizeof(plan->match_offsets[0]));
-            memcpy(plan->match_lengths + plan->match_count,
-                   plan->match_lengths + r.first_match,
-                   r.count * sizeof(plan->match_lengths[0]));
+            if (r.wildcard)
+              memcpy(plan->match_lengths + plan->match_count,
+                     plan->match_lengths + r.first_match,
+                     r.count * sizeof(plan->match_lengths[0]));
             r.first_match = plan->match_count;
             plan->match_count += r.count;
             r.replacement = selection.replacement.replacement;
@@ -25022,7 +25021,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       dep_composition_emit_bytes(plan->values[i] + consumed, at - consumed,
                                  &sink);
       dep_composition_emit_bytes(r->replacement, r->replacement_length, &sink);
-      consumed = at + plan->match_lengths[r->first_match + j];
+      consumed = at + (r->wildcard ? plan->match_lengths[r->first_match + j]
+                                   : r->pattern_length);
     }
     if (consumed < plan->lengths[i])
       dep_composition_emit_bytes(plan->values[i] + consumed,
