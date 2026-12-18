@@ -33497,11 +33497,16 @@ static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
     }
   }
   match = 0;
-  /* An over-capacity candidate performs a lookup without mutating the tree. */
-  (void)shell_avl_insert(script->segment_plan_links, script->segment_plan_root,
-                         DEP_SCRIPT_UNROLL_LIMIT / 2 + 1,
-                         DEP_SCRIPT_UNROLL_LIMIT / 2,
-                         dep_compare_segment_plan_keys, script, &key, &match);
+  /* A lexical plan lookup never inserts or rebalances. */
+  for (uint32_t node = script->segment_plan_root; node;) {
+    int order = dep_compare_segment_plan_keys(script, node - 1, &key);
+    if (!order) {
+      match = node;
+      break;
+    }
+    const shell_avl_node_t *link = &script->segment_plan_links[node - 1];
+    node = order > 0 ? link->left : link->right;
+  }
   if (shell_source_work_exhausted())
     return SHELL_DEP_ETRUNC;
   if (match) {
