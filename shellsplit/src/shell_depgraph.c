@@ -40872,34 +40872,41 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
   bool single_field = graph->nodes[owner].execution_ordinal ||
                       !(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH);
   uintptr_t start = (uintptr_t)doc->path;
+  bool complete = !(graph->status & SHELL_DEP_STATUS_TRUNCATED);
+  uint64_t spelling_candidates = 0;
   for (uint32_t token = 1; token < cmd->token_count; ++token) {
-    if (!cmd->tokens[token] || !cmd->token_lens[token])
+    if (!cmd->tokens[token])
       continue;
     uintptr_t word = (uintptr_t)cmd->tokens[token];
     size_t length = cmd->token_lens[token];
-    if (start == word && doc->path_len == length) {
-      uint64_t bit = UINT64_C(1) << token;
-      if ((physical_tokens[owner] & bit) ||
-          (single_field && (resolved_tokens[owner] & bit)))
-        return false;
-      if (single_field)
-        physical_tokens[owner] |= bit;
-      else
-        resolved_tokens[owner] |= bit;
-    } else if (doc->path_len && (start <= word ? word - start < doc->path_len
-                                               : start - word < length)) {
-      return false;
-    }
-  }
-  if (graph->status & SHELL_DEP_STATUS_TRUNCATED)
-    return true;
-  for (uint32_t token = 1; token < cmd->token_count; token++) {
     uint64_t bit = UINT64_C(1) << token;
-    if (cmd->tokens[token] && cmd->token_lens[token] == doc->path_len &&
-        memcmp(cmd->tokens[token], doc->path, doc->path_len) == 0 &&
-        (!single_field || !(used_tokens[owner] & bit))) {
+    if (length) {
+      if (start == word && doc->path_len == length) {
+        if ((physical_tokens[owner] & bit) ||
+            (single_field && (resolved_tokens[owner] & bit)))
+          return false;
+        if (single_field)
+          physical_tokens[owner] |= bit;
+        else
+          resolved_tokens[owner] |= bit;
+      } else if (doc->path_len && (start <= word ? word - start < doc->path_len
+                                                 : start - word < length)) {
+        return false;
+      }
+    }
+    if (complete && length == doc->path_len &&
+        (!single_field || !(used_tokens[owner] & bit)))
+      spelling_candidates |= bit;
+  }
+  if (!complete)
+    return true;
+  while (spelling_candidates) {
+    unsigned token = (unsigned)shell_ctz64(spelling_candidates);
+    spelling_candidates &= spelling_candidates - 1;
+    if (cmd->tokens[token] == doc->path ||
+        memcmp(cmd->tokens[token], doc->path, doc->path_len) == 0) {
       if (single_field)
-        used_tokens[owner] |= bit;
+        used_tokens[owner] |= UINT64_C(1) << token;
       *matched_token = token;
       return true;
     }
