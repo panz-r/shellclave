@@ -826,7 +826,6 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do cat <<-'EOF'\nhi\nEOF\ndone",
       "for x in a; do cat <<'EOF'; done\nhi\nEOF\n",
       "for x in a; do cd sub/../other; done",
-      "for x in a; do readonly r=1; r=2; done",
       "for x in a; do declare -a a; done",
       "x=~; for f in a; do echo ok; done",
       "x=a:~; for f in a; do echo ok; done",
@@ -880,6 +879,17 @@ bool next_boundaries(arena &workspace) {
     if (!expect_status(source, limits, SHELL_DEP_EUNMODELED, 0))
       return false;
   if (!expect_status("for x in; do ( echo break ); done", limits, SHELL_DEP_OK))
+    return false;
+  for (const std::string source :
+       {"for x in a; do readonly r=1; r=2; done",
+        "for x in a; do readonly r=1; r=$unknown; done",
+        "readonly r=1; for r in a; do :; done",
+        "for x in a; do readonly r; r=2; done",
+        "for x in a b; do readonly x; done"})
+    if (!expect_status(source, limits, SHELL_DEP_EPARSE))
+      return false;
+  if (!expect_status("for x in a; do readonly r=1; done", limits,
+                     SHELL_DEP_EUNMODELED))
     return false;
   for (const char *source : rejected) {
     shell_dep_graph_t graph;
