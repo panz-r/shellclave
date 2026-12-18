@@ -13111,7 +13111,6 @@ static SHELL_NONNULL(1,
     for (unsigned i = 0; i < 2; i++)
       if (entry->mask & run & (1u << i))
         dep_cwd_add(&result, i + 2, entry->state[i]);
-  frame->cwd_scope[dep_snapshot_event_group(context, event) + 1] = result;
   uint32_t unit = context->async->unit[event];
   if (unit && context->async->last[unit - 1] == event) {
     result = frame->async_cwd_entry[unit - 1];
@@ -13121,8 +13120,9 @@ static SHELL_NONNULL(1,
       result.mask &= (uint8_t)~DEP_STATUS_EITHER;
       dep_cwd_add(&result, 0, incoming);
     }
-    frame->cwd_scope[dep_snapshot_event_group(context, event) + 1] = result;
   }
+  /* A completed asynchronous unit publishes only the parent result. */
+  frame->cwd_scope[dep_snapshot_event_group(context, event) + 1] = result;
 }
 
 /* event is a begun simple-command source event, not a group event. */
