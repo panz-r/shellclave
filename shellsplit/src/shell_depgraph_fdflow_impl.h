@@ -99,9 +99,10 @@ static SHELL_NONNULL(1, 2) uint32_t
   uint32_t change = dep_route_state_snapshot(state, journal,
                                              dep_fd_numeric(SHELL_DEP_FD_NONE),
                                              DEP_FD_ACCESS_PROCESS_OWNED);
-  dep_route_set_t owned = change ? journal->arena->snapshots[change - 1]
-                                 : (dep_route_set_t){.ready = true};
-  return owned.count ? owned.routes[0].value : 0;
+  if (!change)
+    return 0;
+  const dep_route_set_t *owned = &journal->arena->snapshots[change - 1];
+  return owned->count ? owned->routes[0].value : 0;
 }
 
 static SHELL_NONNULL(1, 2) bool dep_process_owned(
