@@ -8326,10 +8326,13 @@ static SHELL_NONNULL(1, 4, 5) shell_tokenize_status_t
     saw_conditional |= (nested_controls & SHELL_FEAT_CONDITIONALS) != 0;
     saw_if |= (nested_controls & SHELL_FEAT_IF) != 0;
     saw_case |= (nested_controls & SHELL_FEAT_CASE) != 0;
-    pathname_loop_cursor_t loop_cursor = {0};
+    pathname_loop_cursor_t loop_cursor;
     if (saw_loop || saw_coproc) {
       shell_tokenizer_init_prechecked(&loop_cursor.state, input, input_length);
-      loop_cursor.cases.enabled = structure_case;
+      loop_cursor.cases =
+          (shell_tokenizer_case_cursor_t){.enabled = structure_case};
+      loop_cursor.ready = false;
+      loop_cursor.exhausted = false;
       if (!allow_initial_time)
         loop_cursor.state.lexical_prefix &= (uint8_t)~LEXICAL_TIME_MASK;
     }
