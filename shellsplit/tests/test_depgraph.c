@@ -29683,6 +29683,27 @@ TEST(entry_name_index_scaling) {
 }
 
 /* Distinct lexical segments also exercise the full-cache fallback. */
+TEST(loop_segment_plan_recent_hit) {
+  shell_dep_graph_t graph;
+  const char source[] = "for x in a; do :; done; "
+                        "for y in i j k l m n o p; do cat \"q/$y\"; done";
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_LOOP_PLAN_LOOKUP) <=
+         9);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignment_count == 9);
+  for (char value = 'i'; value <= 'p'; value++) {
+    const char expected[] = {'q', '/', value, '\0'};
+    ASSERT(find_resolved_file_value(&graph, expected) >= 0);
+  }
+  pass_count++;
+}
+
 TEST(loop_segment_plan_index_scaling) {
   static const char loop[] = "for x in a; do :; done; ";
   for (unsigned count = 8; count <= 32; count *= 2) {
@@ -31080,6 +31101,7 @@ int main(int argc, char **argv) {
   RUN(auto_partition_hint_discovery);
   RUN(predicate_number_preparation_work);
   RUN(env_assignment_verification_reuse);
+  RUN(loop_segment_plan_recent_hit);
   RUN(loop_segment_plan_index_scaling);
   RUN(loop_reuses_immutable_segment_plans);
   RUN(validation_shared_cwd_reference_bounds);
