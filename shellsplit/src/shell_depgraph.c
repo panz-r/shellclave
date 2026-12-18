@@ -17594,18 +17594,20 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                                  index, root))
         graph->status |= SHELL_DEP_STATUS_TRUNCATED;
     }
-    workspace->time_pipe_start[pipe] = workspace->time_pipe_target_count;
-    workspace->time_pipe_count[pipe] = 0;
-    for (uint32_t in = 0; in < target_count; in++) {
+    uint32_t start = workspace->time_pipe_target_count;
+    uint32_t room = SHELL_DEP_MAX_EDGES - start;
+    uint32_t retained = target_count < room ? target_count : room;
+    bool overflow = retained < target_count;
+    for (uint32_t in = 0; in < retained; ++in)
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TIME_PIPE_TARGETS);
-      if (workspace->time_pipe_target_count == SHELL_DEP_MAX_EDGES) {
-        graph->status |= SHELL_DEP_STATUS_TRUNCATED;
-        break;
-      }
-      workspace->time_pipe_targets[workspace->time_pipe_target_count++] =
-          targets[in];
-      workspace->time_pipe_count[pipe]++;
-    }
+    if (retained)
+      memcpy(workspace->time_pipe_targets + start, targets,
+             retained * sizeof(*targets));
+    workspace->time_pipe_start[pipe] = start;
+    workspace->time_pipe_count[pipe] = retained;
+    workspace->time_pipe_target_count = start + retained;
+    if (overflow)
+      graph->status |= SHELL_DEP_STATUS_TRUNCATED;
     uint32_t terminal = UINT32_MAX;
     for (uint32_t out = 0; out < source_count; out++) {
       bool complete = true;
