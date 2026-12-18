@@ -47929,7 +47929,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   uint32_t named_fd_copy_root = 0;
   /* Candidate stage that opened each document, stored as node index plus one.
    */
-  uint32_t document_opener_candidate[SHELL_DEP_MAX_NODES] = {0};
+  _Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX,
+                 "one-based document opener index fits uint8_t");
+  uint8_t document_opener_candidate[SHELL_DEP_MAX_NODES] = {0};
   uint32_t document_opener_fd[SHELL_DEP_MAX_NODES];
   bool document_opener_ambiguous[SHELL_DEP_MAX_NODES] = {0};
   /* Lowered foreground commands without redirects retain a route for each
@@ -48774,7 +48776,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           if (document_opener_candidate[document] &&
               document_opener_candidate[document] != owner + 1)
             document_opener_ambiguous[document] = true;
-          document_opener_candidate[document] = owner + 1;
+          document_opener_candidate[document] = (uint8_t)(owner + 1);
           document_opener_fd[document] =
               document == e->from ? e->target_fd : e->source_fd;
         }
