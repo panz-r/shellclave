@@ -5867,17 +5867,26 @@ shell_source_dollar_has_dynamic_syntax(const char *input, size_t length,
 }
 
 /* Recognize a direct process-substitution operand, not a concatenated word.
- * Only removed physical line endings may follow the matching close. */
+ * Only removed physical line endings may follow the matching close. A NULL
+ * input is not one. */
+static inline SHELL_NONNULL(3, 4) bool shell_source_process_word_extent(
+    const char *input, size_t length, size_t *opening, size_t *closing) {
+  size_t after = 0, open = 0;
+  if (!input ||
+      !shell_source_process_substitution_open(input, length, 0, &open) ||
+      !shell_source_find_balanced_parentheses(input, length, open, &after) ||
+      shell_source_skip_escaped_line_endings(input, length, after) != length ||
+      shell_source_work_exhausted())
+    return false;
+  *opening = open;
+  *closing = after;
+  return true;
+}
+
 static inline bool shell_source_word_is_process_substitution(const char *input,
                                                              size_t length) {
-  size_t after = 0;
-  size_t open = 0;
-  return input &&
-         shell_source_process_substitution_open(input, length, 0, &open) &&
-         shell_source_find_balanced_parentheses(input, length, open, &after) &&
-         shell_source_skip_escaped_line_endings(input, length, after) ==
-             length &&
-         !shell_source_work_exhausted();
+  size_t open, after;
+  return shell_source_process_word_extent(input, length, &open, &after);
 }
 
 /* Detect executable substitutions in one complete source word. Parameter

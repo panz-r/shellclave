@@ -19265,14 +19265,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 8, 9, 10, 12, 13) shell_dep_error_t
       redirect != DEP_REDIRECT_BOTH && redirect != DEP_REDIRECT_BOTH_APPEND)
     return SHELL_DEP_OK;
 
-  if (!dep_redirect_target_is_process_substitution(target))
+  size_t open, after;
+  if (!shell_source_process_word_extent(target->start, target->len, &open,
+                                        &after))
     return SHELL_DEP_OK;
 
   *handled = true;
-  uint32_t sub_len = 0;
-  const char *sub_content = dep_extract_substitution_body(target, &sub_len);
-  if (!sub_content)
-    return SHELL_DEP_EPARSE;
+  uint32_t sub_len = (uint32_t)(after - open - 2);
+  const char *sub_content = target->start + open + 1;
   if (shell_source_empty_process_word(target->start, target->len)) {
     /* No pathname is produced: redirect expansion is ambiguous, not an open
      * of a fictional /dev/fd/N. Earlier argv expansions still ran. */
