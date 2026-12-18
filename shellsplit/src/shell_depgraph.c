@@ -18322,18 +18322,24 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_fd_import_edge_count(
    * consumes a new metadata slot, even when it needs no public edge yet.
    * Stage imported identities as well, so a failed join never leaves copied
    * TIME nodes promising a capture or pipe route that was not retained. */
-  uint32_t captures = 0, pipes = 0, foreign = 0;
+  uint32_t captures = SHELL_DEP_MAX_EDGES - out_streams->capture_use_count;
+  uint32_t pipes = SHELL_DEP_MAX_EDGES - out_streams->pipe_use_count;
+  uint32_t foreign = SHELL_DEP_MAX_EDGES - out_streams->fd_import_use_count;
   for (uint32_t i = 0; i < streams->fd_import_use_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
     const dep_fd_import_use_t *use = &streams->fd_import_uses[i];
     if (use->owner >= subgraph->node_count)
       return false;
     if (dep_resource_depth(use->route.value) != out_streams->depth) {
-      foreign++;
+      if (!foreign)
+        return false;
+      foreign--;
       continue;
     }
     if (use->route.kind == DEP_ROUTE_CAPTURE) {
-      captures++;
+      if (!captures)
+        return false;
+      captures--;
       continue;
     }
     if (use->route.kind == DEP_ROUTE_PIPE_INPUT ||
@@ -18341,7 +18347,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_fd_import_edge_count(
       if (dep_resource_index(use->route.value) >= out->node_count ||
           !dep_is_execution_node(out, dep_resource_index(use->route.value)))
         return false;
-      pipes++;
+      if (!pipes)
+        return false;
+      pipes--;
       continue;
     }
     if ((use->route.kind != DEP_ROUTE_DOC &&
@@ -18350,9 +18358,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_fd_import_edge_count(
       return false;
     (*count)++;
   }
-  return captures <= SHELL_DEP_MAX_EDGES - out_streams->capture_use_count &&
-         pipes <= SHELL_DEP_MAX_EDGES - out_streams->pipe_use_count &&
-         foreign <= SHELL_DEP_MAX_EDGES - out_streams->fd_import_use_count;
+  return true;
 }
 
 /* Resolve child uses against the original parent resources after appending
