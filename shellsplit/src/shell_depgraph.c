@@ -22808,10 +22808,17 @@ static SHELL_NONNULL(2) bool dep_for_ascii_edge_cached(
     size_t chunk = stop - *proved < 64u ? stop - *proved : 64u;
     if (!shell_source_work_charge(chunk))
       return false;
-    size_t end = *proved + chunk;
-    for (; *proved < end; ++*proved)
-      if ((unsigned char)value[prefix ? *proved : length - *proved - 1] >= 128)
-        return false;
+    size_t at = *proved, end = at + chunk;
+    if (prefix) {
+      while (at < end && (unsigned char)value[at] < 128)
+        ++at;
+    } else {
+      while (at < end && (unsigned char)value[length - at - 1] < 128)
+        ++at;
+    }
+    *proved = at;
+    if (at != end)
+      return false;
   }
   return true;
 }
