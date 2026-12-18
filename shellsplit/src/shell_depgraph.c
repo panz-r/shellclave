@@ -23233,19 +23233,24 @@ static SHELL_NONNULL(1, 3) bool dep_pattern_required_atom_absent(
   }
   if (!a)
     return false;
+  bool literal =
+      !a->kind || (a->kind == '[' && !a->negate && a->set_length == 1);
+  unsigned char needle =
+      literal && a->kind ? (unsigned char)a->set[0] : a->literal;
   bool members[128] = {0};
   if (a->kind == '[') {
     if (!shell_source_work_charge(128u + a->set_length))
       return false;
-    for (size_t j = 0; j < a->set_length; ++j)
-      members[(unsigned char)a->set[j]] = true;
+    if (!literal)
+      for (size_t j = 0; j < a->set_length; ++j)
+        members[(unsigned char)a->set[j]] = true;
   }
   for (size_t at = 0; at < length;) {
     size_t chunk = length - at < 64u ? length - at : 64u;
     if (!shell_source_work_charge(chunk))
       return false;
-    if (!a->kind) {
-      if (memchr(value + at, a->literal, chunk))
+    if (literal) {
+      if (memchr(value + at, needle, chunk))
         return false;
       at += chunk;
     } else {
