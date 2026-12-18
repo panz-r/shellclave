@@ -1434,14 +1434,14 @@ static SHELL_NONNULL(1, 2) bool dep_allocation_store_places(
     if (!places.candidates && !places.tail)
       return false;
   }
+  dep_route_set_t fact = dep_slot_places_fact(selector, places);
   if (slot != key &&
       !dep_route_state_store_access(state, journal, dep_fd_numeric(key),
-                                    DEP_FD_ACCESS_SELECTOR,
-                                    dep_slot_places_fact(selector, places)))
+                                    DEP_FD_ACCESS_SELECTOR, fact))
     return false;
+  fact.routes[0].value = token;
   return dep_route_state_store_access(state, journal, fd,
-                                      DEP_FD_ACCESS_SELECTOR,
-                                      dep_slot_places_fact(token, places));
+                                      DEP_FD_ACCESS_SELECTOR, fact);
 }
 
 static SHELL_NONNULL(1, 2, 3) bool dep_allocation_select_slot(
