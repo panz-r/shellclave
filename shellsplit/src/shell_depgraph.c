@@ -17768,87 +17768,99 @@ static SHELL_NONNULL(1, 2, 4) void dep_collect_capture_endpoints(
     return;
   }
   dep_import_join_t *scratch = streams->join;
-  for (uint32_t i = 0; i < graph->node_count; i++) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS);
-    scratch->group_parent[i] = UINT32_MAX;
-    scratch->capture_first_child[i] = UINT32_MAX;
-    scratch->capture_next_child[i] = UINT32_MAX;
-    scratch->capture_first_use[i] = UINT32_MAX;
-  }
-  for (uint32_t i = 0; i < graph->edge_count; i++) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
-    const shell_dep_edge_t *edge = &graph->edges[i];
-    if (edge->type == SHELL_EDGE_GROUP) {
-      scratch->group_parent[edge->to] = edge->from;
-      scratch->capture_next_child[edge->to] =
-          scratch->capture_first_child[edge->from];
-      scratch->capture_first_child[edge->from] = edge->to;
-    }
-  }
-  uint32_t resource_root = 0;
+  bool needs_forest = false;
   for (uint32_t i = 0; i < streams->capture_use_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
     const dep_stream_use_t *use = &streams->capture_uses[i];
-    if (use->access != access)
-      continue;
-    uint32_t match = 0;
-    resource_root = shell_avl_insert(
-        scratch->capture_resource_index, resource_root, i + 1,
-        streams->capture_use_count, dep_capture_resource_compare,
-        streams->capture_uses, use, &match);
-    scratch->capture_resource[i] = match - 1;
-    scratch->capture_outermost[match - 1] = UINT32_MAX;
-    scratch->capture_next_use[i] = scratch->capture_first_use[use->owner];
-    scratch->capture_first_use[use->owner] = i;
+    if (use->access == access &&
+        graph->nodes[use->owner].type == SHELL_NODE_GROUP) {
+      needs_forest = true;
+      break;
+    }
   }
-  if (!resource_root)
-    return;
-  /* Maintain the outermost exposure of each resource during one traversal of
-   * the structural forest. A leaf never searches its ancestors. TIME nodes
-   * without GROUP membership remain roots and retain their own endpoint. */
-  for (uint32_t root_node = 0; root_node < graph->node_count; root_node++) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS);
-    if (scratch->group_parent[root_node] != UINT32_MAX)
-      continue;
-    uint32_t node = root_node;
-    for (;;) {
+  if (needs_forest) {
+    for (uint32_t i = 0; i < graph->node_count; i++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS);
+      scratch->group_parent[i] = UINT32_MAX;
+      scratch->capture_first_child[i] = UINT32_MAX;
+      scratch->capture_next_child[i] = UINT32_MAX;
+      scratch->capture_first_use[i] = UINT32_MAX;
+    }
+    for (uint32_t i = 0; i < graph->edge_count; i++) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
-      bool group = graph->nodes[node].type == SHELL_NODE_GROUP;
-      for (uint32_t i = scratch->capture_first_use[node]; i != UINT32_MAX;
-           i = scratch->capture_next_use[i]) {
-        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
-        uint32_t resource = scratch->capture_resource[i];
-        if (group && scratch->capture_outermost[resource] == UINT32_MAX)
-          scratch->capture_outermost[resource] = node;
-        scratch->capture_endpoint[i] =
-            scratch->capture_outermost[resource] == UINT32_MAX
-                ? node
-                : scratch->capture_outermost[resource];
+      const shell_dep_edge_t *edge = &graph->edges[i];
+      if (edge->type == SHELL_EDGE_GROUP) {
+        scratch->group_parent[edge->to] = edge->from;
+        scratch->capture_next_child[edge->to] =
+            scratch->capture_first_child[edge->from];
+        scratch->capture_first_child[edge->from] = edge->to;
       }
-      if (scratch->capture_first_child[node] != UINT32_MAX) {
-        node = scratch->capture_first_child[node];
+    }
+    uint32_t resource_root = 0;
+    for (uint32_t i = 0; i < streams->capture_use_count; i++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
+      const dep_stream_use_t *use = &streams->capture_uses[i];
+      if (use->access != access)
         continue;
-      }
+      uint32_t match = 0;
+      resource_root = shell_avl_insert(
+          scratch->capture_resource_index, resource_root, i + 1,
+          streams->capture_use_count, dep_capture_resource_compare,
+          streams->capture_uses, use, &match);
+      scratch->capture_resource[i] = match - 1;
+      scratch->capture_outermost[match - 1] = UINT32_MAX;
+      scratch->capture_next_use[i] = scratch->capture_first_use[use->owner];
+      scratch->capture_first_use[use->owner] = i;
+    }
+    if (!resource_root)
+      return;
+    /* Maintain the outermost exposure of each resource during one traversal of
+     * the structural forest. A leaf never searches its ancestors. TIME nodes
+     * without GROUP membership remain roots and retain their own endpoint. */
+    for (uint32_t root_node = 0; root_node < graph->node_count; root_node++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS);
+      if (scratch->group_parent[root_node] != UINT32_MAX)
+        continue;
+      uint32_t node = root_node;
       for (;;) {
-        if (graph->nodes[node].type == SHELL_NODE_GROUP) {
-          for (uint32_t i = scratch->capture_first_use[node]; i != UINT32_MAX;
-               i = scratch->capture_next_use[i]) {
-            DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
-            uint32_t resource = scratch->capture_resource[i];
-            if (scratch->capture_outermost[resource] == node)
-              scratch->capture_outermost[resource] = UINT32_MAX;
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
+        bool group = graph->nodes[node].type == SHELL_NODE_GROUP;
+        for (uint32_t i = scratch->capture_first_use[node]; i != UINT32_MAX;
+             i = scratch->capture_next_use[i]) {
+          DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
+          uint32_t resource = scratch->capture_resource[i];
+          if (group && scratch->capture_outermost[resource] == UINT32_MAX)
+            scratch->capture_outermost[resource] = node;
+          scratch->capture_endpoint[i] =
+              scratch->capture_outermost[resource] == UINT32_MAX
+                  ? node
+                  : scratch->capture_outermost[resource];
+        }
+        if (scratch->capture_first_child[node] != UINT32_MAX) {
+          node = scratch->capture_first_child[node];
+          continue;
+        }
+        for (;;) {
+          if (graph->nodes[node].type == SHELL_NODE_GROUP) {
+            for (uint32_t i = scratch->capture_first_use[node]; i != UINT32_MAX;
+                 i = scratch->capture_next_use[i]) {
+              DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
+              uint32_t resource = scratch->capture_resource[i];
+              if (scratch->capture_outermost[resource] == node)
+                scratch->capture_outermost[resource] = UINT32_MAX;
+            }
           }
+          if (node == root_node)
+            break;
+          if (scratch->capture_next_child[node] != UINT32_MAX) {
+            node = scratch->capture_next_child[node];
+            break;
+          }
+          node = scratch->group_parent[node];
         }
         if (node == root_node)
           break;
-        if (scratch->capture_next_child[node] != UINT32_MAX) {
-          node = scratch->capture_next_child[node];
-          break;
-        }
-        node = scratch->group_parent[node];
       }
-      if (node == root_node)
-        break;
     }
   }
   uint32_t root = 0, count = 0;
@@ -17860,9 +17872,10 @@ static SHELL_NONNULL(1, 2, 4) void dep_collect_capture_endpoints(
         (graph->nodes[use->owner].type == SHELL_NODE_GROUP &&
          !use->actual_group))
       continue;
-    dep_record_stream_use(scratch->endpoints, &count, scratch->endpoint_index,
-                          &root, scratch->capture_endpoint[i],
-                          dep_stream_fd(use), access, use->anchor);
+    dep_record_stream_use(
+        scratch->endpoints, &count, scratch->endpoint_index, &root,
+        needs_forest ? scratch->capture_endpoint[i] : use->owner,
+        dep_stream_fd(use), access, use->anchor);
   }
   for (uint32_t i = 0; i < count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS);
