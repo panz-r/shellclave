@@ -13107,7 +13107,12 @@ static SHELL_NONNULL(1, 3, 4,
     frame->cwd_pipeline_event[scope] = outgoing ? event + 1 : 0;
   }
   flow = &frame->cwd_entry[event];
-  uint8_t run = dep_cwd_run_mask(context, event);
+  /* Only a pipeline member needs to recover its first stage's connector. */
+  uint8_t run = connector == SHELL_TYPE_PIPELINE
+                    ? dep_cwd_run_mask(context, event)
+                : connector == SHELL_TYPE_AND ? DEP_STATUS_MAY_SUCCEED
+                : connector == SHELL_TYPE_OR  ? DEP_STATUS_MAY_FAIL
+                                              : DEP_STATUS_EITHER;
   incoming = dep_cwd_selected(flow, run, incoming);
   *offset = incoming.offset;
   *known = incoming.known;
