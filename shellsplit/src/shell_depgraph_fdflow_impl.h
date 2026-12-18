@@ -1760,11 +1760,18 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
       /* The source can lie beyond any observed descriptor. Keep the
        * unknown tail and every possibly free observed place above a
        * feasible source, never fd 64 itself. */
-      uint32_t begin = minimum > 65 ? minimum : 65;
-      for (uint32_t i = 0; i < journal->observable_fd_count; ++i) {
+      uint64_t first = (uint64_t)(minimum > 65 ? minimum : 65) + rank - 1;
+      uint32_t lo = 0, hi = journal->observable_fd_count;
+      while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (journal->observable_fds[mid] < first)
+          lo = mid + 1;
+        else
+          hi = mid;
+      }
+      for (uint32_t i = lo; i < journal->observable_fd_count; ++i) {
         uint32_t fd = journal->observable_fds[i];
-        if (fd >= begin && fd - begin >= rank - 1 &&
-            dep_fd_occupancy(state, journal, fd).may_be_free &&
+        if (dep_fd_occupancy(state, journal, fd).may_be_free &&
             !dep_route_set_add(&slots, (dep_fd_route_t){DEP_ROUTE_ALIAS, fd}))
           return false;
       }
