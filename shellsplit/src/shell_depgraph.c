@@ -7186,8 +7186,13 @@ static SHELL_NONNULL(1, 3) int dep_closed_fd_compare(const void *context,
  * descriptor once; resource discovery cannot change this syntax-local fact. */
 static SHELL_NONNULL(1) void dep_prepare_fd_close_history(dep_fd_op_t *ops,
                                                           uint32_t count) {
+  if (!count)
+    return;
   shell_avl_node_t closed[DEP_ROUTE_OPERATION_CAPACITY];
   uint32_t root = 0;
+  /* Small numeric descriptors have no name or alias in this syntax-local
+   * index. A one-based operation index preserves the first close's position. */
+  uint32_t low_close[DEP_BASH_VARREDIR_MIN_FD] = {0};
   for (uint32_t i = 0; i < count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FD_OPERATIONS);
     dep_fd_op_t *op = &ops[i];
@@ -7195,15 +7200,22 @@ static SHELL_NONNULL(1) void dep_prepare_fd_close_history(dep_fd_op_t *ops,
       dep_fd_ref_t fd = {.name = op->target_fd_name,
                          .value = op->target_fd,
                          .name_len = op->target_fd_name_len};
-      uint32_t cursor = root;
-      while (cursor) {
-        int order = dep_closed_fd_compare(ops, cursor - 1, &fd);
-        if (!order) {
-          op->target_closed_locally = ops[cursor - 1].pos < op->pos;
-          break;
+      uint32_t first = 0;
+      if (fd.value < DEP_BASH_VARREDIR_MIN_FD) {
+        first = low_close[fd.value];
+      } else {
+        for (uint32_t cursor = root; cursor;) {
+          int order = dep_closed_fd_compare(ops, cursor - 1, &fd);
+          if (!order) {
+            first = cursor;
+            break;
+          }
+          cursor =
+              order > 0 ? closed[cursor - 1].left : closed[cursor - 1].right;
         }
-        cursor = order > 0 ? closed[cursor - 1].left : closed[cursor - 1].right;
       }
+      if (first)
+        op->target_closed_locally = ops[first - 1].pos < op->pos;
     }
     if (op->kind == DEP_FD_OP_CLOSE ||
         (op->kind == DEP_FD_OP_MOVE && !dep_fd_op_numeric_self_dup(op))) {
@@ -7214,9 +7226,14 @@ static SHELL_NONNULL(1) void dep_prepare_fd_close_history(dep_fd_op_t *ops,
                             : (dep_fd_ref_t){.name = op->fd_name,
                                              .value = op->fd,
                                              .name_len = op->fd_name_len};
-      uint32_t match = 0;
-      root = shell_avl_insert(closed, root, i + 1, count, dep_closed_fd_compare,
-                              ops, &fd, &match);
+      if (fd.value < DEP_BASH_VARREDIR_MIN_FD) {
+        if (!low_close[fd.value])
+          low_close[fd.value] = i + 1;
+      } else {
+        uint32_t match = 0;
+        root = shell_avl_insert(closed, root, i + 1, count,
+                                dep_closed_fd_compare, ops, &fd, &match);
+      }
     }
   }
 }
