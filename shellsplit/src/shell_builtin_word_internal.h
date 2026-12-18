@@ -769,8 +769,12 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern_impl(
   for (size_t i = 0; i < length; ++i) {
     unsigned char c = (unsigned char)text[i];
     if (c == '*' || c == '?') {
+      if (length > SHELL_SCALAR_PATTERN_BYTES)
+        return false;
       wildcard = true;
     } else if (c == '[') {
+      if (length > SHELL_SCALAR_PATTERN_BYTES)
+        return false;
       wildcard = true;
       ++i;
       if (i < length && (text[i] == '!' || text[i] == '^')) {
