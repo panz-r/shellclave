@@ -18253,13 +18253,15 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
   out_streams->has_bash_candidate |= subgraph_streams->has_bash_candidate;
   out_streams->may_have_prunable_endpoints |=
       subgraph_streams->may_have_prunable_endpoints;
+  if (subgraph->node_count)
+    memcpy(out_streams->unresolved_paths + node_offset,
+           subgraph_streams->unresolved_paths,
+           subgraph->node_count * sizeof(*subgraph_streams->unresolved_paths));
   uint32_t last_offset = 0, last_entry = 0;
   shell_dep_node_t *copy = &out->nodes[node_offset];
   out->node_count += subgraph->node_count;
   for (uint32_t i = 0; i < subgraph->node_count; i++, copy++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
-    out_streams->unresolved_paths[node_offset + i] =
-        subgraph_streams->unresolved_paths[i];
     shell_dep_node_t *node = copy;
     *node = subgraph->nodes[i];
     uint32_t *cwd_offset = NULL;
