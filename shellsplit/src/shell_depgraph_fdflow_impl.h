@@ -1041,12 +1041,12 @@ static SHELL_NONNULL(1, 2, 5) bool dep_allocation_rank_choices(
     const dep_route_state_t *state, dep_route_journal_t *journal,
     uint32_t private_slot, uint32_t rank, dep_route_set_t *slots,
     uint32_t minimum) {
+  if (private_slot == SHELL_DEP_FD_NONE)
+    return false;
   dep_route_set_t numeric = {0};
   bool abstract = false;
   if (!dep_allocation_rank_slots(state, journal, &numeric, rank, &abstract,
                                  minimum))
-    return false;
-  if (private_slot == SHELL_DEP_FD_NONE)
     return false;
   if (abstract && !dep_route_set_add(
                       slots, (dep_fd_route_t){DEP_ROUTE_ALIAS, private_slot}))
