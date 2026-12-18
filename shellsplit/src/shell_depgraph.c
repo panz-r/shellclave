@@ -6378,7 +6378,7 @@ struct dep_route_workspace {
   shell_dep_edge_t original_edges[SHELL_DEP_MAX_EDGES];
   dep_owner_edge_index_t owner_edges;
   dep_fd_transition_t fd_transitions[SHELL_DEP_MAX_EDGES];
-  shell_dep_edge_t pipes[SHELL_DEP_MAX_EDGES];
+  uint16_t pipes[SHELL_DEP_MAX_EDGES]; /* Indices into original_edges. */
   /* Destination slices are prepared with the resolved pipe join. Reports
    * consume only their pipe's targets, never search unrelated graph edges. */
   dep_stream_use_t time_pipe_targets[SHELL_DEP_MAX_EDGES];
@@ -16272,7 +16272,10 @@ static SHELL_NONNULL(1, 3, 4, 5) bool dep_publish_diagnostic_routes(
       retained = dep_record_retained_stream_use(
           streams, DEP_RETAIN_PIPE, use->owner, dep_fd_numeric(2),
           DEP_FD_ACCESS_WRITE,
-          workspace->pipes[dep_find_local_pipe_index(workspace, route)].from);
+          workspace
+              ->original_edges[workspace->pipes[dep_find_local_pipe_index(
+                  workspace, route)]]
+              .from);
     } else {
       /* Runtime-unknown routes are not concrete resource references. Do not
        * return a complete graph after losing their diagnostic destination. */
@@ -16535,7 +16538,9 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) bool dep_publish_read_inputs(
                 dep_resource_index(route.value));
           else if (dep_find_local_pipe_index(workspace, route) != UINT32_MAX) {
             const shell_dep_edge_t *pipe =
-                &workspace->pipes[dep_find_local_pipe_index(workspace, route)];
+                &workspace->original_edges
+                     [workspace
+                          ->pipes[dep_find_local_pipe_index(workspace, route)]];
             /* An enclosing group may already expose this same pipe side for
              * ordinary members. Keep a selected auxiliary use distinct, but
              * do not duplicate its aggregate fd-0 relation on a read member. */
@@ -16634,7 +16639,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   bool empty_timing_owner[SHELL_DEP_MAX_NODES] = {false};
   shell_dep_edge_t *original_edges = workspace->original_edges;
   dep_fd_transition_t *fd_transitions = workspace->fd_transitions;
-  shell_dep_edge_t *pipes = workspace->pipes;
+  _Static_assert(SHELL_DEP_MAX_EDGES <= UINT16_MAX, "pipe source index width");
+  uint16_t *pipes = workspace->pipes;
   dep_owner_edge_index_t *owner_edges = &workspace->owner_edges;
   for (uint32_t node = 0; node < graph->node_count; node++) {
     owner_edges->io_head[node] = UINT32_MAX;
@@ -16725,7 +16731,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
         dep_is_execution_node(graph, item->from) &&
         dep_is_execution_node(graph, item->to) && local_owner[item->from] &&
         local_owner[item->to])
-      pipes[original_edge_count - ++pipe_count] = *item;
+      pipes[original_edge_count - ++pipe_count] = (uint16_t)edge;
 
     uint32_t owner = UINT32_MAX;
     if (dep_is_direct_io_edge(graph, item, &owner)) {
@@ -16739,7 +16745,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
             pipe_count * sizeof(*pipes));
   for (uint32_t pipe = pipe_count; pipe-- > 0;) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_EDGES);
-    uint32_t from = pipes[pipe].from, to = pipes[pipe].to;
+    uint32_t from = original_edges[pipes[pipe]].from,
+             to = original_edges[pipes[pipe]].to;
     owner_edges->pipe_out[from] = pipe;
     owner_edges->pipe_in[to] = pipe;
   }
@@ -17166,12 +17173,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
             ? dep_find_local_pipe_index(workspace, output.routes[0])
             : UINT32_MAX;
     if (input_pipe != UINT32_MAX) {
-      command->pipe_stdin_source = pipes[input_pipe].from;
-      command->pipe_stdin_target = pipes[input_pipe].to;
+      command->pipe_stdin_source = original_edges[pipes[input_pipe]].from;
+      command->pipe_stdin_target = original_edges[pipes[input_pipe]].to;
     }
     if (output_pipe != UINT32_MAX) {
-      command->pipe_stdout_source = pipes[output_pipe].from;
-      command->pipe_stdout_target = pipes[output_pipe].to;
+      command->pipe_stdout_source = original_edges[pipes[output_pipe]].from;
+      command->pipe_stdout_target = original_edges[pipes[output_pipe]].to;
     }
   }
 
@@ -17494,7 +17501,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
 
   workspace->time_pipe_target_count = 0;
   for (uint32_t pipe = 0; pipe < pipe_count; pipe++) {
-    const shell_dep_edge_t *original = &pipes[pipe];
+    const shell_dep_edge_t *original = &original_edges[pipes[pipe]];
     dep_stream_use_t *sources = workspace->import_join.endpoints;
     dep_stream_use_t *targets = workspace->import_join.pipe_targets;
     shell_avl_node_t *source_index = workspace->import_join.endpoint_index;
