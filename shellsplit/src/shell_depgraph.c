@@ -23056,9 +23056,25 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_trim_single_star_pattern(
     bool found = false;
     for (size_t i = 0; i < extent; ++i) {
       size_t at = forward ? low + i : high + moving - i - 1;
-      if (!dep_literal_search_advance(&search, (unsigned char)(*value)[at],
-                                      &search.matched))
+      if (forward && !search.matched && extent - i >= 32u) {
+        size_t probe = shell_source_work_probe_limit(extent - i);
+        if (!probe) {
+          (void)shell_source_work_charge(1);
+          return false;
+        }
+        const char *hit = memchr(*value + at, (unsigned char)literal[0], probe);
+        size_t tested = hit ? (size_t)(hit - (*value + at)) + 1 : probe;
+        if (!shell_source_work_charge(tested))
+          return false;
+        i += tested - 1;
+        if (!hit)
+          continue;
+        at += tested - 1;
+        search.matched = 1;
+      } else if (!dep_literal_search_advance(
+                     &search, (unsigned char)(*value)[at], &search.matched)) {
         return false;
+      }
       if (search.matched == moving) {
         pos = forward ? at + 1 - moving : at;
         found = true;
