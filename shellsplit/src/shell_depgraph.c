@@ -26618,11 +26618,18 @@ static SHELL_NONNULL(1, 2) bool dep_empty_symbolic_disjoint(
     for (size_t j = 0; j < letters; ++j) {
       uint64_t l = dep_empty_language_step(&left, queue.states[i].left,
                                            alphabet[j], a->repeated);
+      /* A dead left successor cannot contribute a product transition.
+       * Budget exhaustion, however, cannot establish an empty successor. */
+      if (!l) {
+        if (shell_source_work_exhausted())
+          return false;
+        continue;
+      }
       uint64_t r = dep_empty_language_step(&right, queue.states[i].right,
                                            alphabet[j], b->repeated);
       if (shell_source_work_exhausted())
         return false;
-      if (!l || !r)
+      if (!r)
         continue;
       if ((l & left.accept) && (r & right.accept))
         return false;
