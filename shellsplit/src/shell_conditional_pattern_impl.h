@@ -845,6 +845,17 @@ static SHELL_NONNULL(1, 7) bool match_pattern(const pattern_unit_t *units,
       end++;
     }
     size_t size = end - run;
+    if (size == 1) {
+      if (cursor == stop)
+        return false;
+      const char *hit =
+          shell_source_find_byte(data + cursor, units[run].byte, stop - cursor);
+      if (!hit)
+        return false;
+      cursor = (size_t)(hit - data) + 1;
+      run = end + 1;
+      continue;
+    }
     prefix[0] = 0;
     for (size_t i = 1, matched = 0; i < size; ++i) {
       SHELL_SOURCE_WORD_SCAN(1);
