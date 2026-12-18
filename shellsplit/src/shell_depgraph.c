@@ -1872,6 +1872,35 @@ static const char *dep_extract_substitution_body(const dep_token_t *tok,
   return NULL;
 }
 
+/* The word scanner has already found the complete closing delimiter. */
+static SHELL_NONNULL(1, 2) const
+    char *dep_completed_substitution_body(const dep_token_t *tok,
+                                          uint32_t *out_len) {
+  shell_source_substitution_kind_t kind;
+  switch (tok->start[0]) {
+  case '$':
+    kind = SHELL_SOURCE_SUBST_COMMAND;
+    break;
+  case '`':
+    kind = SHELL_SOURCE_SUBST_BACKTICK;
+    break;
+  case '<':
+    kind = SHELL_SOURCE_SUBST_PROCESS_INPUT;
+    break;
+  case '>':
+    kind = SHELL_SOURCE_SUBST_PROCESS_OUTPUT;
+    break;
+  default:
+    return NULL;
+  }
+  size_t start, length;
+  if (!shell_source_executable_body_span(tok->start, tok->len, 0, tok->len,
+                                         kind, &start, &length))
+    return NULL;
+  *out_len = (uint32_t)length;
+  return tok->start + start;
+}
+
 typedef struct {
   const char *expected;
   size_t expected_length;
@@ -19821,7 +19850,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7, 12, 13, 14) shell_dep_error_t
     uint8_t substitution_status = DEP_EXPANSION_INCOMING;
     uint32_t sub_len = 0;
     const char *sub_content =
-        dep_extract_substitution_body(&subshell, &sub_len);
+        dep_completed_substitution_body(&subshell, &sub_len);
     if (!sub_content)
       return SHELL_DEP_EPARSE;
     bool process_fragment =
@@ -43101,7 +43130,7 @@ static SHELL_NONNULL(1, 3) bool dep_validation_file_capture_scan(
       continue;
     uint32_t content_len = 0, path_len = 0;
     const char *content =
-        dep_extract_substitution_body(&substitution, &content_len);
+        dep_completed_substitution_body(&substitution, &content_len);
     const char *path = NULL;
     if (!content || !dep_extract_file_substitution_operand(content, content_len,
                                                            &path, &path_len))
