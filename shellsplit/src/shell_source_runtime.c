@@ -1,8 +1,10 @@
 #include "alloc.h"
+#include "shell_bits_internal.h"
 #include "shell_heredoc_storage_internal.h"
 #include "shell_source.h"
 #include "shell_source_lexical_internal.h"
 #include "shell_source_runtime_internal.h"
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -91,8 +93,9 @@ void shell_source_work_begin(size_t length) {
   if (source_work.depth++ != 0)
     return;
   size_t levels = 1;
-  for (size_t n = length; n > 1; n >>= 1)
-    levels++;
+  if (length)
+    levels =
+        sizeof(uint64_t) * CHAR_BIT - (size_t)shell_clz64((uint64_t)length);
   size_t factor = 1024 * levels;
   source_work.remaining =
       length >= SIZE_MAX / factor ? SIZE_MAX : (length + 1) * factor;
