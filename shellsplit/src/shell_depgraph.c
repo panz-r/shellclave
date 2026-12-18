@@ -41081,14 +41081,19 @@ static SHELL_NONNULL(1, 2) bool dep_time_contains_command(
   return true;
 }
 
+/* Allow contributions from both endpoints, even if an invalid relation
+ * names the same node twice. Validation checks the edge cap first. */
+_Static_assert(SHELL_DEP_MAX_EDGES <= UINT16_MAX / 2,
+               "per-node relation counts fit the validation index");
+
 typedef struct {
   bool edge_in_bounds[SHELL_DEP_MAX_EDGES];
-  uint32_t group_parent_edges[SHELL_DEP_MAX_NODES];
+  uint16_t group_parent_edges[SHELL_DEP_MAX_NODES];
   uint32_t time_target[SHELL_DEP_MAX_NODES];
-  uint32_t time_target_count[SHELL_DEP_MAX_NODES];
-  uint32_t time_target_timer_count[SHELL_DEP_MAX_NODES];
-  uint32_t time_report_flow_count[SHELL_DEP_MAX_NODES];
-  uint32_t time_external_flow_count[SHELL_DEP_MAX_NODES];
+  uint16_t time_target_count[SHELL_DEP_MAX_NODES];
+  uint16_t time_target_timer_count[SHELL_DEP_MAX_NODES];
+  uint16_t time_report_flow_count[SHELL_DEP_MAX_NODES];
+  uint16_t time_external_flow_count[SHELL_DEP_MAX_NODES];
   uint32_t time_external_coverage[SHELL_DEP_MAX_NODES];
   bool time_external_match[SHELL_DEP_MAX_NODES];
   bool fd_duplicate[SHELL_DEP_MAX_NODES];
@@ -41107,8 +41112,8 @@ typedef struct {
    * the same descriptor; combined output opens may bind fd 1 and fd 2. */
   uint32_t doc_input_setup[SHELL_DEP_MAX_NODES];
   uint32_t doc_output_setup[SHELL_DEP_MAX_NODES];
-  uint32_t doc_input_setup_count[SHELL_DEP_MAX_NODES];
-  uint32_t doc_output_setup_count[SHELL_DEP_MAX_NODES];
+  uint16_t doc_input_setup_count[SHELL_DEP_MAX_NODES];
+  uint16_t doc_output_setup_count[SHELL_DEP_MAX_NODES];
   uint8_t doc_combined_output_mask[SHELL_DEP_MAX_NODES];
   uint32_t doc_setup_owner[SHELL_DEP_MAX_NODES];
   bool doc_setup_owner_conflict[SHELL_DEP_MAX_NODES];
@@ -41119,15 +41124,15 @@ typedef struct {
   bool doc_descriptor_use[SHELL_DEP_MAX_NODES];
   bool doc_required_use[SHELL_DEP_MAX_NODES];
   bool doc_optional_use[SHELL_DEP_MAX_NODES];
-  uint32_t argument_owner_count[SHELL_DEP_MAX_NODES];
-  uint32_t file_test_count[SHELL_DEP_MAX_NODES];
+  uint16_t argument_owner_count[SHELL_DEP_MAX_NODES];
+  uint16_t file_test_count[SHELL_DEP_MAX_NODES];
   /* Each single conditional primary has at most one filesystem observation. */
   uint16_t conditional_observations[SHELL_DEP_MAX_NODES];
-  uint32_t file_capture_consumers[SHELL_DEP_MAX_NODES];
-  uint32_t file_capture_inputs[SHELL_DEP_MAX_NODES];
+  uint16_t file_capture_consumers[SHELL_DEP_MAX_NODES];
+  uint16_t file_capture_inputs[SHELL_DEP_MAX_NODES];
   uint32_t comparison_owner_cmd[SHELL_DEP_MAX_NODES];
-  uint32_t comparison_operand_count[SHELL_DEP_MAX_NODES];
-  uint32_t list_incoming_edge_count[SHELL_DEP_MAX_NODES];
+  uint16_t comparison_operand_count[SHELL_DEP_MAX_NODES];
+  uint16_t list_incoming_edge_count[SHELL_DEP_MAX_NODES];
   uint32_t list_predecessor_node[SHELL_DEP_MAX_NODES]; /* node id plus one */
   const char *list_successor_start[SHELL_DEP_MAX_NODES];
   uint32_t pipe_successor_node[SHELL_DEP_MAX_NODES];   /* node id plus one */
@@ -41136,14 +41141,14 @@ typedef struct {
   uint8_t list_outgoing_connector_mask[SHELL_DEP_MAX_NODES];
   bool duplicate_list_outgoing_connector[SHELL_DEP_MAX_NODES];
   uint16_t cwd_transitions[SHELL_DEP_MAX_NODES];
-  uint32_t env_owner_count[SHELL_DEP_MAX_NODES];
+  uint16_t env_owner_count[SHELL_DEP_MAX_NODES];
   bool command_assignment[SHELL_DEP_MAX_NODES];
   bool unowned_assignment;
   /* The group of a GROUP containment edge into a command, plus one. */
   uint32_t command_group[SHELL_DEP_MAX_NODES];
   bool command_group_conflict[SHELL_DEP_MAX_NODES];
   /* A single-primary conditional can observe at most one file predicate. */
-  uint32_t conditional_file_observations[SHELL_DEP_MAX_NODES];
+  uint16_t conditional_file_observations[SHELL_DEP_MAX_NODES];
   /* The ordered FILE operands of a comparison, as node ids plus one. */
   uint32_t comparison_left_doc[SHELL_DEP_MAX_NODES];
   uint32_t comparison_right_doc[SHELL_DEP_MAX_NODES];
@@ -41158,7 +41163,7 @@ typedef struct {
   bool endpoint_has_producer[SHELL_DEP_MAX_NODES];
   bool endpoint_has_setup[SHELL_DEP_MAX_NODES];
   bool endpoint_has_consumer[SHELL_DEP_MAX_NODES];
-  uint32_t endpoint_consumer_count[SHELL_DEP_MAX_NODES];
+  uint16_t endpoint_consumer_count[SHELL_DEP_MAX_NODES];
   /* Descriptor-free process word ownership, stored as consumer id plus one. */
   uint32_t process_word_owner[SHELL_DEP_MAX_NODES];
   bool endpoint_topology_valid[SHELL_DEP_MAX_NODES];
