@@ -453,16 +453,15 @@ void shell_source_workspace_begin_retained(
 static SHELL_NONNULL(1) void source_workspace_end(
     const shell_source_workspace_scope_t *previous, bool propagate_failure) {
   bool failed = source_operation.scratch_exhausted;
-  size_t size = source_operation.workspace_size;
-  shell_source_array_index_t arrays = source_operation.arrays;
   source_operation.workspace = previous->buffer;
-  source_operation.workspace_size =
-      previous->share_arrays ? size : previous->size;
+  if (!previous->share_arrays) {
+    source_operation.workspace_size = previous->size;
+    source_operation.arrays = previous->arrays;
+  }
   source_operation.scratch_used = previous->used;
   source_operation.private_reserved = previous->private_reserved;
   source_operation.workspace_begin = previous->begin;
   source_operation.workspace_end = previous->end;
-  source_operation.arrays = previous->share_arrays ? arrays : previous->arrays;
   source_operation.inline_arrays = previous->previous_inline_arrays;
   source_operation.scratch_exhausted =
       previous->exhausted || (propagate_failure && previous->inherit && failed);
