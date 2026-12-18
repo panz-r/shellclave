@@ -18935,8 +18935,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 13) shell_dep_error_t
   if (!result)
     result = shell_source_stack_push(sizeof(*result),
                                      _Alignof(dep_nested_graph_result_t));
-  if (!result ||
-      !dep_subgraph_streams_storage_init(&result->streams, SHELL_DEP_MAX_NODES))
+  if (!result || !dep_subgraph_streams_storage_init(
+                     &result->streams, context->snapshot->node_capacity))
     return SHELL_DEP_EWORKSPACE;
   dep_fd_imports_t *imports = &result->streams.fd_imports;
   if (active) {
