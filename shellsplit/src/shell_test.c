@@ -2993,10 +2993,10 @@ unsigned shell_test_evaluate_abstract(
     memcpy(words, program->words, program->word_count * sizeof(*words));
     shell_test_program_t selected = *program;
     selected.words = words;
-    for (unsigned w = 0; w < program->word_count; ++w) {
+    for (uint64_t pending = abstract; pending; pending &= pending - 1) {
+      unsigned w = (unsigned)shell_ctz64(pending);
       size_t length;
-      if ((abstract & (UINT64_C(1) << w)) &&
-          shell_test_locale_word(&constraints[w], mode != 0, bytes[w],
+      if (shell_test_locale_word(&constraints[w], mode != 0, bytes[w],
                                  &length)) {
         if (!shell_source_work_charge(length))
           return SHELL_TEST_ERROR_RESULT;
