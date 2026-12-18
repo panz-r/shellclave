@@ -1998,13 +1998,18 @@ typedef struct {
 
 static SHELL_NONNULL(1) void dep_static_word_alias_byte(dep_static_word_t *word,
                                                         unsigned char byte) {
-  for (size_t i = 0;
-       i < sizeof(dep_stdin_alias_paths) / sizeof(dep_stdin_alias_paths[0]);
-       ++i)
-    if ((word->fd_zero_aliases & (1u << i)) &&
-        (word->fd_zero_length >= strlen(dep_stdin_alias_paths[i]) ||
-         (unsigned char)dep_stdin_alias_paths[i][word->fd_zero_length] != byte))
-      word->fd_zero_aliases &= (uint16_t)~(1u << i);
+  uint16_t remaining = word->fd_zero_aliases;
+  while (remaining) {
+    unsigned i = (unsigned)shell_ctz32((unsigned)remaining);
+    uint16_t bit = (uint16_t)(1u << i);
+    /* A surviving alias matched the entire prefix, so its next byte is
+     * either part of the alias or its NUL terminator. */
+    unsigned char next =
+        (unsigned char)dep_stdin_alias_paths[i][word->fd_zero_length];
+    if (!next || next != byte)
+      word->fd_zero_aliases &= (uint16_t)~bit;
+    remaining &= (uint16_t)(remaining - 1);
+  }
   word->fd_zero_length++;
   word->fd_zero_slash = byte == '/';
 }
