@@ -7130,15 +7130,18 @@ static SHELL_NONNULL(1) void dep_prepare_fd_operation_resets(
   shell_avl_node_t seen[SHELL_DEP_MAX_EDGES + SHELL_DEP_MAX_TOKENS];
   uint32_t root = 0;
   uint32_t first_high_open = UINT32_MAX;
+  bool distinct_positions = true;
   /* An open or copy onto a descriptor at or above 10 can land on a save of
    * an earlier redirection, so those saves are observable. */
-  for (uint32_t i = 0; i < count; i++)
+  for (uint32_t i = 0; i < count; i++) {
+    distinct_positions &= !i || ops[i - 1].pos < ops[i].pos;
     if (ops[i].fd >= DEP_BASH_VARREDIR_MIN_FD &&
         ops[i].fd <= SHELL_DEP_FD_MAX &&
         (ops[i].kind == DEP_FD_OP_DOCUMENT ||
          ops[i].kind == DEP_FD_OP_DYNAMIC || dep_fd_op_copies(ops[i].kind)) &&
         ops[i].pos < first_high_open)
       first_high_open = ops[i].pos;
+  }
   for (uint32_t i = 0; i < count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FD_OPERATIONS);
     ops[i].variable =
@@ -7150,15 +7153,20 @@ static SHELL_NONNULL(1) void dep_prepare_fd_operation_resets(
         (first_high_open != UINT32_MAX &&
          ops[i].fd < DEP_BASH_VARREDIR_MIN_FD && ops[i].pos < first_high_open);
     ops[i].undo_mode = undo_mode;
-    uint32_t match = 0;
-    root = shell_avl_insert(seen, root, i + 1, count, dep_fd_operation_compare,
-                            ops, &ops[i], &match);
+    /* Source position is the leading index key. Strictly increasing
+     * positions cannot contain a duplicate or a paired open. */
+    uint32_t match = i + 1;
+    if (!distinct_positions) {
+      match = 0;
+      root = shell_avl_insert(seen, root, i + 1, count,
+                              dep_fd_operation_compare, ops, &ops[i], &match);
+    }
     ops[i].resets_descriptor =
         match == i + 1 && ops[i].kind != DEP_FD_OP_CLOSE &&
         ops[i].kind != DEP_FD_OP_PROCESS &&
         (ops[i].fd == SHELL_DEP_FD_NAMED || !dep_fd_op_copies(ops[i].kind));
     ops[i].paired_open =
-        i != 0 && ops[i].pos == ops[i - 1].pos &&
+        !distinct_positions && i != 0 && ops[i].pos == ops[i - 1].pos &&
         ops[i].kind == ops[i - 1].kind &&
         (ops[i].kind == DEP_FD_OP_DOCUMENT ||
          ops[i].kind == DEP_FD_OP_DYNAMIC) &&
