@@ -6468,6 +6468,8 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_finish(
     const dep_fd_flow_t *executed, dep_route_journal_t *journal) {
   const dep_fd_flow_t *entry = &stream->entry[event];
   uint8_t run = dep_fd_run_mask(context, stream, event);
+  bool private = dep_fd_private(context, event);
+  uint32_t scope = (uint32_t)(dep_snapshot_event_group(context, event) + 1);
   dep_fd_flow_t result = *entry;
   result.mask &= (uint8_t)~run;
   if (entry->mask & run)
@@ -6475,7 +6477,7 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_finish(
       if (executed->mask & (1u << i)) {
         dep_route_state_t returned = executed->state[i];
         if (!dep_fd_retire_owner_facts(context, event, &returned, journal) ||
-            (dep_fd_private(context, event) &&
+            (private &&
              !dep_fd_private_project(&returned, journal, event, &returned)) ||
             !dep_fd_add(&result, i, returned, journal))
           return false;
@@ -6484,14 +6486,14 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_finish(
     for (unsigned i = 0; i < 2; i++)
       if (entry->mask & run & (1u << i)) {
         unsigned target = i + 2;
-        if (dep_fd_private(context, event))
+        if (private)
           target = i ^ (context->fast->cmds[event - SHELL_MAX_GROUPS]
                             .pipeline_negation_count &
                         1u);
         if (!dep_fd_add(&result, target, entry->state[i], journal))
           return false;
       }
-  stream->scope[dep_snapshot_event_group(context, event) + 1] = result;
+  stream->scope[scope] = result;
   uint32_t unit = context->async->unit[event];
   if (unit && context->async->last[unit - 1] == event) {
     /* The asynchronous interpreter's mutations never escape to its parent.
@@ -6506,7 +6508,7 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_finish(
       if (!dep_fd_add(&result, 0, launched, journal))
         return false;
     }
-    stream->scope[dep_snapshot_event_group(context, event) + 1] = result;
+    stream->scope[scope] = result;
     stream->async_entry[unit - 1] = (dep_fd_flow_t){0};
   }
   /* Per-event entries are live only while that event is being completed. A
@@ -6514,7 +6516,6 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_finish(
    * every stage starts from the same pre-pipeline shell state. Clearing dead
    * slots here lets bounded domain collection reclaim terminal alternatives
    * instead of retaining the whole historical event stream. */
-  uint32_t scope = (uint32_t)(dep_snapshot_event_group(context, event) + 1);
   uint32_t first =
       stream->pipeline_event[scope] ? stream->pipeline_event[scope] - 1 : event;
   bool outgoing = dep_fd_outgoing_pipeline(context, event);
