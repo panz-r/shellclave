@@ -18640,17 +18640,17 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_append_substitution_with_stream_routes
   return true;
 }
 
-static SHELL_NONNULL(1) bool dep_append_process_route_event(
+static SHELL_NONNULL(1) dep_process_route_t *dep_append_process_route_event(
     dep_process_route_map_t *routes, uint32_t edge, uint32_t owner,
     uint32_t position, bool input, dep_fd_ref_t fd) {
   /* Each parent-facing edge has at most one temporary creation and one
    * redirect installation, bounded by twice the graph edge capacity. */
   if (routes->count >= routes->entry_capacity ||
       shell_source_resource_error() != SHELL_OK)
-    return false;
+    return NULL;
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_ROUTES);
   if (shell_source_resource_error() != SHELL_OK)
-    return false;
+    return NULL;
   uint32_t slot = ++routes->count;
   routes->entries[slot - 1] = (dep_process_route_t){
       .position = position,
@@ -18662,7 +18662,7 @@ static SHELL_NONNULL(1) bool dep_append_process_route_event(
   else
     routes->first[owner] = slot;
   routes->last[owner] = slot;
-  return true;
+  return &routes->entries[slot - 1];
 }
 
 static SHELL_NONNULL(1, 5) bool dep_record_temporary_process_pipe(
@@ -18670,10 +18670,10 @@ static SHELL_NONNULL(1, 5) bool dep_record_temporary_process_pipe(
     uint32_t position, const char *source, bool input, bool command_word,
     bool byte_use, bool standalone, const dep_process_guard_t *guard,
     bool body_word) {
-  if (!dep_append_process_route_event(routes, edge, owner, position, input,
-                                      dep_fd_numeric(SHELL_DEP_FD_NONE)))
+  dep_process_route_t *route = dep_append_process_route_event(
+      routes, edge, owner, position, input, dep_fd_numeric(SHELL_DEP_FD_NONE));
+  if (!route)
     return false;
-  dep_process_route_t *route = &routes->entries[routes->last[owner] - 1];
   route->temporary = true;
   route->source = source;
   route->guard = guard;
