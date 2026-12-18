@@ -4705,13 +4705,14 @@ static SHELL_NONNULL(1, 2) bool dep_fd_bound(const dep_route_state_t *state,
 /* Derived tables need one usable representative. Only the journal determines
  * setup outcomes and carries all correlated alternatives, including closed
  * or unavailable directions. A representative is never a validity proof. */
-static dep_fd_route_t dep_fd_representative(dep_route_set_t routes) {
-  for (uint32_t i = 0; i < routes.count; i++)
-    if (routes.routes[i].kind != DEP_ROUTE_CLOSED &&
-        routes.routes[i].kind != DEP_ROUTE_UNAVAILABLE &&
-        routes.routes[i].kind != DEP_ROUTE_ABSENT)
-      return routes.routes[i];
-  return routes.routes[0];
+static SHELL_NONNULL(1) dep_fd_route_t
+    dep_fd_representative(const dep_route_set_t *routes) {
+  for (uint32_t i = 0; i < routes->count; i++)
+    if (routes->routes[i].kind != DEP_ROUTE_CLOSED &&
+        routes->routes[i].kind != DEP_ROUTE_UNAVAILABLE &&
+        routes->routes[i].kind != DEP_ROUTE_ABSENT)
+      return routes->routes[i];
+  return routes->routes[0];
 }
 
 /* One representative route of fd for a single-route consumer, not the
@@ -4740,7 +4741,7 @@ static SHELL_NONNULL(1, 2) dep_fd_route_t
           actual.routes[j].kind != DEP_ROUTE_UNAVAILABLE)
         return route;
   }
-  return dep_fd_representative(raw);
+  return dep_fd_representative(&raw);
 }
 
 /* The route publication reads for an owner's descriptor fd: its
