@@ -4767,7 +4767,7 @@ static SHELL_NONNULL(1) uint8_t
   if (facts->truncated)
     return DEP_STATUS_EITHER;
   uint8_t outcomes = 0;
-  for (uint32_t i = 0; i < facts->count; i++) {
+  for (uint32_t i = 0; i < facts->count && outcomes != DEP_STATUS_EITHER; i++) {
     dep_route_kind_t kind = facts->routes[i].kind;
     if (kind == DEP_ROUTE_CLOSED || kind == DEP_ROUTE_ABSENT ||
         kind == DEP_ROUTE_UNAVAILABLE)
