@@ -20965,6 +20965,27 @@ TEST(validation_rejects_missing_pipeline_stderr) {
   pass_count++;
 }
 
+TEST(cached_outgoing_pipe_mode_preserves_links) {
+  const char *sources[] = {"cat <input |& cat >result",
+                           "{ printf x; } 2>logging |& cat >result",
+                           "cat <input | cat >result"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned mask = 0;
+    for (uint32_t edge = 0; edge < graph.edge_count; edge++) {
+      const shell_dep_edge_t *item = &graph.edges[edge];
+      if (item->type == SHELL_EDGE_PIPE) {
+        ASSERT(item->target_fd == 0 && item->source_fd <= 2);
+        mask |= 1u << item->source_fd;
+      }
+    }
+    ASSERT(mask == (i == 2 ? 2u : 6u));
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_missing_pipeline_stage_flow) {
   shell_dep_graph_t graph;
   ASSERT(parse("cat | cat; cat", &graph) == SHELL_DEP_OK);
@@ -31271,6 +31292,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_disconnected_static_list);
   RUN(validation_rejects_missing_pipeline_stderr);
   RUN(validation_rejects_missing_pipeline_stage_flow);
+  RUN(cached_outgoing_pipe_mode_preserves_links);
   RUN(validation_static_streams_with_argument_documents);
   RUN(validation_rejects_missing_multi_async_input);
   RUN(validation_rejects_missing_list_argument);

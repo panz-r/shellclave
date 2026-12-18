@@ -5863,6 +5863,8 @@ struct dep_snapshot_source {
   /* Accumulated by the ordered setup walk, including cached prefixes. */
   bool setup_may_fail;
   bool setup_needs_walk;
+  /* Outgoing connector of this owner's exact lexical stage. */
+  bool pipe_out;
   bool stdin_redirect;
   bool has_redirects;
   /* Argument/RHS expansion and readonly-assignment diagnostics use entry
@@ -9088,14 +9090,16 @@ static SHELL_NONNULL(1, 3) bool dep_snapshot_record_owner_tokens(
   return true;
 }
 
-static SHELL_NONNULL(1) bool dep_owner_pipe_both(
-    const dep_parse_context_t *context, uint32_t owner) {
+static SHELL_NONNULL(1, 3) bool dep_prepare_owner_pipeline(
+    const dep_parse_context_t *context, uint32_t owner,
+    dep_snapshot_source_t *source) {
   uint32_t range = context->node_range[owner];
   shell_source_compound_tail_t tail =
       range < context->fast->count
           ? shell_source_parse_compound_tail(context->cmd, context->cmd_len,
                                              context->execution->end[range])
           : context->execution->pipeline.group_tail[context->node_group[owner]];
+  source->pipe_out = tail.has_pipeline;
   return tail.has_pipeline &&
          tail.pipe_mode == SHELL_PIPE_MODE_STDOUT_AND_STDERR;
 }
@@ -9194,7 +9198,7 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
       return SHELL_DEP_ETRUNC;
     if (invalid_dup)
       return SHELL_DEP_EPARSE;
-    if (dep_owner_pipe_both(context, owner)) {
+    if (dep_prepare_owner_pipeline(context, owner, source)) {
       if (source->op_count == sizeof(source->ops) / sizeof(source->ops[0]))
         return SHELL_DEP_ETRUNC;
       source->ops[source->op_count++] = dep_pipe_both_operation();
@@ -11411,29 +11415,20 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_source_closed_locally(
 /* Pipes are installed before expansion/redirection. Their stable source
  * owners are available even when the corresponding control edge is emitted
  * only after this owner's nested substitutions have been joined. */
-static bool dep_snapshot_install_pipeline(dep_route_state_t *alternatives,
-                                          dep_route_journal_t *changes,
-                                          const dep_parse_context_t *context,
-                                          uint32_t owner, bool *pipe_both) {
-  /* Source lookup needs no node type: groups have no node_range entry. */
+static bool dep_snapshot_install_pipeline(
+    dep_route_state_t *alternatives, dep_route_journal_t *changes,
+    const dep_parse_context_t *context, uint32_t owner,
+    const dep_snapshot_source_t *prepared) {
+  /* The owner was prepared above; only the incoming connector has a
+   * separate stage index. Do not scan the outgoing tail again. */
   uint32_t range = context->node_range[owner];
-  bool input;
-  shell_source_compound_tail_t tail;
-  if (range < context->fast->count) {
-    input = context->execution->pipeline.range_connector[range] ==
-            SHELL_TYPE_PIPELINE;
-    tail = shell_source_parse_compound_tail(context->cmd, context->cmd_len,
-                                            context->execution->end[range]);
-  } else {
-    uint32_t group = context->node_group[owner];
-    input = context->execution->pipeline.group_connector[group] ==
-            SHELL_TYPE_PIPELINE;
-    tail = context->execution->pipeline.group_tail[group];
-  }
-  *pipe_both =
-      tail.has_pipeline && tail.pipe_mode == SHELL_PIPE_MODE_STDOUT_AND_STDERR;
+  const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
+  bool input = (range < context->fast->count
+                    ? pipeline->range_connector[range]
+                    : pipeline->group_connector[context->node_group[owner]]) ==
+               SHELL_TYPE_PIPELINE;
   for (uint32_t fd = 0; fd <= 1; fd++) {
-    if ((fd == 0 && !input) || (fd == 1 && !tail.has_pipeline))
+    if ((fd == 0 && !input) || (fd == 1 && !prepared->pipe_out))
       continue;
     for (uint32_t access = DEP_FD_ACCESS_READ; access <= DEP_FD_ACCESS_WRITE;
          access <<= 1) {
@@ -13500,9 +13495,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
         frame->fd_stream.selected[event] = selected;
       /* The owner's pipe ends replace its standard streams after the
        * assignment phase: expansions see the entry without them. */
-      bool pipe_both = false;
       if (!dep_snapshot_install_pipeline(&selected, changes, context, owner,
-                                         &pipe_both))
+                                         prepared))
         return SHELL_DEP_ETRUNC;
     }
     if (!dep_snapshot_table_publish(*entry, &selected))
