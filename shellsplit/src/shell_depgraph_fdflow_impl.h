@@ -6495,17 +6495,22 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_begin(
                          ? stream->pipeline_event[scope] - 1
                          : event;
     uint8_t run = dep_fd_run_mask(context, stream, event);
-    for (unsigned outcome = 0; outcome < 5; outcome++)
-      if ((stream->entry[first].mask & run & (1u << outcome)) &&
-          !dep_process_cleanup(&stream->entry[first].state[outcome], journal))
+    unsigned active = stream->entry[first].mask & run & 31u;
+    for (; active; active &= active - 1) {
+      unsigned outcome = (unsigned)shell_ctz32(active);
+      if (!dep_process_cleanup(&stream->entry[first].state[outcome], journal))
         return false;
+    }
     stream->entry[event] = stream->entry[first];
-    if (async_unit == event + 1 && !context->async->wrapper[event])
-      for (unsigned outcome = 0; outcome < 5; outcome++)
-        if ((stream->async_entry[event].mask & run & (1u << outcome)) &&
-            !dep_process_cleanup(&stream->async_entry[event].state[outcome],
+    if (async_unit == event + 1 && !context->async->wrapper[event]) {
+      active = stream->async_entry[event].mask & run & 31u;
+      for (; active; active &= active - 1) {
+        unsigned outcome = (unsigned)shell_ctz32(active);
+        if (!dep_process_cleanup(&stream->async_entry[event].state[outcome],
                                  journal))
           return false;
+      }
+    }
   }
   stream->selected[event] = *selected;
   return true;
