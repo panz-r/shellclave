@@ -357,28 +357,30 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
   if (!shell_source_work_charge(length))
     return false;
   bool continuation = memchr(text, '\\', length) != NULL;
-  bool arithmetic = false;
-  /* Keep the unchanged, source-backed fast path. */
-  if (memchr(text, '$', length)) {
-    for (size_t i = 0; i + 2 < length; ++i) {
-      if (text[i] == '$' && text[i + 1] == '(' && text[i + 2] == '(') {
-        arithmetic = true;
-        break;
-      }
-    }
-  }
-  if (!continuation && (!arithmetic || length > SHELL_SCALAR_OPERAND_BYTES))
+  if (!continuation && length > SHELL_SCALAR_OPERAND_BYTES)
     return true;
+  bool arithmetic = false;
+  size_t starts = length >= 3 ? length - 2 : 0;
+  for (size_t i = 0; i < starts;) {
+    const char *dollar = memchr(text + i, '$', starts - i);
+    if (!dollar)
+      break;
+    if (dollar[1] == '(' && dollar[2] == '(') {
+      arithmetic = true;
+      break;
+    }
+    i = (size_t)(dollar - text) + 1;
+  }
   /* Never expose a tilde prefix by projecting arithmetic. In an operand
    * containing a bracket introducer in a matching/replacement operand,
    * admit only digit-only results: a computed minus could introduce a
    * range delimiter. Selection operands are data, not matching patterns.
    * The role-specific grammar still rejects active ranges and unsupported
    * sets. */
-  bool bracket = memchr(text, '[', length) != NULL;
   bool project = arithmetic && !memchr(text, '~', length);
   if (!continuation && !project)
     return true;
+  bool bracket = project && single_quotes && memchr(text, '[', length);
   bool changed = false;
   size_t used = 0;
   char quote = 0;
