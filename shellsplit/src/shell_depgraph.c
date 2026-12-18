@@ -7313,6 +7313,31 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_stores(
 static SHELL_NONNULL(1, 2) bool dep_owner_use_present(
     const dep_route_state_t *state, const dep_route_journal_t *journal,
     dep_fd_ref_t fd) {
+  if (fd.value != SHELL_DEP_FD_NAMED) {
+    /* Numeric READ, WRITE and BINDING keys have suffixes 0, 1 and 2
+     * within a four-key prefix. The fourth key (AVAILABLE) is allocator
+     * bookkeeping, not a byte use. A matching branch contains at least
+     * two distinct keys, so only a lone AVAILABLE leaf must be rejected.
+     * Map leaves always hold a nonzero snapshot. */
+    _Static_assert(DEP_FD_ACCESS_READ == 1 && DEP_FD_ACCESS_WRITE == 2 &&
+                       DEP_FD_ACCESS_BINDING == 4 &&
+                       DEP_FD_ACCESS_AVAILABLE == 8,
+                   "owner-use fact keys share a four-key prefix");
+    const shell_pmap_pool_t *maps = &journal->arena->maps;
+    uint64_t prefix = dep_route_key_of(fd.value, DEP_FD_ACCESS_READ);
+    uint64_t last = dep_route_key_of(fd.value, DEP_FD_ACCESS_BINDING);
+    dep_route_iterator_t versions = dep_route_iterator(state);
+    uint32_t root;
+    while (dep_route_next(&versions, journal, &root)) {
+      uint32_t matching = shell_pmap_restrict(maps, root, prefix, 1);
+      if (matching) {
+        const shell_pmap_node_t *node = shell_pmap_node(maps, matching);
+        if (node->bit != SHELL_PMAP_LEAF || node->key <= last)
+          return true;
+      }
+    }
+    return false;
+  }
   return dep_fd_bound(state, journal, fd) &&
          (dep_route_state_stores(state, journal, fd, DEP_FD_ACCESS_READ) ||
           dep_route_state_stores(state, journal, fd, DEP_FD_ACCESS_WRITE) ||
