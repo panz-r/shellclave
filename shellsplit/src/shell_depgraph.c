@@ -37435,37 +37435,39 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     }
     dep_token_t name = {begin, cmd->token_lens[0]};
     bool predicate = conditional || dep_loop_is_test_command(&name);
-    for (uint32_t t = 1; t < cmd->token_count + targets[n].count; ++t) {
-      const shell_dep_doc_t *target =
-          t < cmd->token_count ? NULL : targets[n].docs[t - cmd->token_count];
-      dep_token_t word =
-          target ? (dep_token_t){target->path, target->path_len}
-                 : (dep_token_t){cmd->tokens[t], cmd->token_lens[t]};
-      const shell_dep_word_value_t *value =
-          shell_analysis_argument_lookup(&arguments.view, word.start);
-      if (!value)
-        continue;
-      if (!predicate) {
-        status =
-            dep_sair_word_reads(source, &word, segment_ordinal,
-                                build->operations, &build->operation_count);
+    if (arguments.view.count) {
+      for (uint32_t t = 1; t < cmd->token_count + targets[n].count; ++t) {
+        const shell_dep_doc_t *target =
+            t < cmd->token_count ? NULL : targets[n].docs[t - cmd->token_count];
+        dep_token_t word =
+            target ? (dep_token_t){target->path, target->path_len}
+                   : (dep_token_t){cmd->tokens[t], cmd->token_lens[t]};
+        const shell_dep_word_value_t *value =
+            shell_analysis_argument_lookup(&arguments.view, word.start);
+        if (!value)
+          continue;
+        if (!predicate) {
+          status =
+              dep_sair_word_reads(source, &word, segment_ordinal,
+                                  build->operations, &build->operation_count);
+          if (status != SHELL_DEP_OK)
+            return status;
+        }
+        if (value->first_length > UINT32_MAX)
+          return SHELL_DEP_ETRUNC;
+        status = dep_sair_push(
+            build->operations, &build->operation_count,
+            (shell_sair_operation_t){
+                .kind = SHELL_SAIR_VALUE_COMPOSITION,
+                .before_ordinal = segment_ordinal,
+                .source_offset = (uint32_t)(word.start - source),
+                .source_length = word.len,
+                .value_kind = dep_sair_value_kind(value->abstract_kind),
+                .value = value->first,
+                .value_len = (uint32_t)value->first_length});
         if (status != SHELL_DEP_OK)
           return status;
       }
-      if (value->first_length > UINT32_MAX)
-        return SHELL_DEP_ETRUNC;
-      status = dep_sair_push(
-          build->operations, &build->operation_count,
-          (shell_sair_operation_t){
-              .kind = SHELL_SAIR_VALUE_COMPOSITION,
-              .before_ordinal = segment_ordinal,
-              .source_offset = (uint32_t)(word.start - source),
-              .source_length = word.len,
-              .value_kind = dep_sair_value_kind(value->abstract_kind),
-              .value = value->first,
-              .value_len = (uint32_t)value->first_length});
-      if (status != SHELL_DEP_OK)
-        return status;
     }
     /* Pure test graph observations include direct expansions and presence
      * queries. Mirror them once rather than counting a second read. */
