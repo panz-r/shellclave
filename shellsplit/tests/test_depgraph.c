@@ -19437,6 +19437,40 @@ oversized_graph_resolution(const shell_expand_word_request_t *request,
   return SHELL_EXPAND_RESOLVED;
 }
 
+static shell_expand_status_t
+resolve_one_argument_path(const shell_expand_word_request_t *request,
+                          const char **netargv, size_t *length, void *context) {
+  unsigned *calls = context;
+  *calls += request->purpose == SHELL_EXPAND_WORD_ARGUMENT;
+  static const char value[] = "7:./input,";
+  *netargv = value;
+  *length = sizeof(value) - 1;
+  return SHELL_EXPAND_RESOLVED;
+}
+
+TEST(argument_roles_are_prepared_for_resolution) {
+  const char source[] = "echo \"$p\"";
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  ASSERT(parse_cwd(source, "/tmp", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "./input") < 0);
+
+  unsigned calls = 0;
+  ASSERT(shell_dep_graph_parse_resolved(
+             source, sizeof(source) - 1, "/tmp", &limits, &graph,
+             resolve_one_argument_path, &calls, NULL) == SHELL_DEP_OK);
+  ASSERT(calls == 1);
+  int file = find_doc(&graph, SHELL_DOC_FILE);
+  ASSERT(file >= 0);
+  ASSERT(graph.nodes[file].doc.flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH);
+  ASSERT_STRN_EQ(graph.nodes[file].doc.value, graph.nodes[file].doc.value_len,
+                 "./input");
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(resolved_graph_preserves_work_limit_status) {
   shell_dep_graph_t graph;
   shell_dep_limits_t limits;
@@ -31002,6 +31036,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_standalone_async_input);
   RUN(heredoc_logical_header_framing);
   RUN(resolved_graph_preserves_work_limit_status);
+  RUN(argument_roles_are_prepared_for_resolution);
   RUN(dot_only_cd_reuses_cwd_identity);
   RUN(child_cwd_initialization_reuses_normalized_identity);
   RUN(child_join_maps_inherited_cwd_directly);

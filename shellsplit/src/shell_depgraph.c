@@ -30743,9 +30743,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     memset(argument_substitutions, 0, sizeof(locals->argument_substitutions));
     memset(prefix_expanded, 0, sizeof(locals->prefix_expanded));
     memset(argument_values, 0, sizeof(locals->argument_values));
-    dep_prepare_expandable_arguments(tokens, command, effective_command,
-                                     dynamic_command, effective_builtin,
-                                     &exec_analysis, expandable_arguments);
+    /* Argument eligibility is used only by the optional word resolver. */
+    if (parse_context.resolver)
+      dep_prepare_expandable_arguments(tokens, command, effective_command,
+                                       dynamic_command, effective_builtin,
+                                       &exec_analysis, expandable_arguments);
     dep_command_resume_t *command_resume;
     uint32_t word;
   resume_command_expansion:
@@ -30997,14 +30999,16 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           word++;
           continue;
         }
-        shell_dep_error_t resolution_error =
-            dep_resolve_word(out, &parse_context, argument,
-                             out->cwd_buf.data + *range_cwd_offset,
-                             cmd_node_idx, SHELL_EXPAND_WORD_ARGUMENT,
-                             command_word_active && expandable_arguments[word],
-                             UINT32_MAX, &argument_values[word]);
-        if (resolution_error != SHELL_DEP_OK)
-          return dep_stop_graph_construction(out, resolution_error);
+        if (parse_context.resolver) {
+          shell_dep_error_t resolution_error = dep_resolve_word(
+              out, &parse_context, argument,
+              out->cwd_buf.data + *range_cwd_offset, cmd_node_idx,
+              SHELL_EXPAND_WORD_ARGUMENT,
+              command_word_active && expandable_arguments[word], UINT32_MAX,
+              &argument_values[word]);
+          if (resolution_error != SHELL_DEP_OK)
+            return dep_stop_graph_construction(out, resolution_error);
+        }
         /* test/[ read their argument parameters before redirect setup,
          * even when that setup later prevents the builtin body from running.
          * Predicate effects below retain their separate body-phase guard. */
