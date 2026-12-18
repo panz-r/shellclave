@@ -6118,18 +6118,16 @@ static SHELL_NONNULL(1, 3, 4) bool dep_fd_select(const dep_fd_flow_t *flow,
                                                  dep_route_state_t *selected) {
   if (shell_source_resource_error() != SHELL_OK)
     return false;
-  bool found = false;
+  unsigned active = flow->mask & mask & 31u;
   dep_route_state_t candidate = {0};
-  for (unsigned i = 0; i < 5; i++)
-    if (flow->mask & mask & (1u << i)) {
-      if (found) {
-        if (!dep_fd_merge(&candidate, &flow->state[i], journal))
-          return false;
-      } else {
-        candidate = flow->state[i];
-        found = true;
-      }
+  if (active) {
+    candidate = flow->state[(unsigned)shell_ctz32(active)];
+    for (active &= active - 1; active; active &= active - 1) {
+      unsigned outcome = (unsigned)shell_ctz32(active);
+      if (!dep_fd_merge(&candidate, &flow->state[outcome], journal))
+        return false;
     }
+  }
   *selected = candidate;
   return true;
 }
