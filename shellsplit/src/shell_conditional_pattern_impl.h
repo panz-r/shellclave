@@ -245,6 +245,7 @@ static SHELL_NONNULL(1, 4) size_t
     *member = p->bytes[start + 2];
     return after;
   }
+  /* Keep these in ASCII lexicographic order for binary search. */
   static const struct {
     const char *name;
     unsigned char byte;
@@ -351,12 +352,23 @@ static SHELL_NONNULL(1, 4) size_t
   if (p->length - i < 2 || p->quoted[i] || p->quoted[i + 1] ||
       p->bytes[i] != marker || p->bytes[i + 1] != ']')
     return 0;
-  for (size_t j = 0; j < sizeof(named) / sizeof(*named); ++j) {
-    if (strlen(named[j].name) == i - name &&
-        !memcmp(p->bytes + name, named[j].name, i - name)) {
-      *member = named[j].byte;
-      return i + 2;
+  size_t first = 0, end = sizeof(named) / sizeof(*named);
+  size_t length = i - name;
+  while (first < end) {
+    size_t mid = first + (end - first) / 2;
+    const char *key = named[mid].name;
+    int order = strncmp((const char *)p->bytes + name, key, length);
+    if (!order) {
+      if (!key[length]) {
+        *member = named[mid].byte;
+        return i + 2;
+      }
+      order = -1;
     }
+    if (order < 0)
+      end = mid;
+    else
+      first = mid + 1;
   }
   return 0;
 }
