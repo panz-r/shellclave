@@ -546,9 +546,23 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_character_bounds(
  * spelling. Its matcher separately establishes valid input boundaries. */
 static inline SHELL_NONNULL(1) bool shell_scalar_valid_literal_utf8(
     const char *text, size_t length) {
-  shell_scalar_character_bounds_t bounds;
-  return shell_scalar_character_bounds(text, length, &bounds) &&
-         bounds.utf8_valid;
+  if (shell_source_resource_error() != SHELL_OK ||
+      !shell_source_work_charge(length))
+    return false;
+  for (size_t i = 0; i < length;) {
+    if ((unsigned char)text[i] < 128) {
+      ++i;
+      continue;
+    }
+    size_t remaining = length - i;
+    if (!shell_source_work_charge(remaining < 4u ? remaining : 4u))
+      return false;
+    size_t width = shell_scalar_utf8_width(text + i, remaining);
+    if (!width)
+      return false;
+    i += width;
+  }
+  return true;
 }
 
 /* The scalar pattern alphabet is deliberately byte-oriented. Bracket sets
