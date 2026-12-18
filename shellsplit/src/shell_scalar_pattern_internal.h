@@ -701,7 +701,10 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
       return shell_scalar_pattern_match_long(atoms, count, prefix, longest,
                                              utf8, value, length, full_match);
   }
-  size_t starts[SHELL_SCALAR_PATTERN_BYTES + 1], units = 0;
+  _Static_assert(SHELL_SCALAR_PATTERN_BYTES <= UINT8_MAX,
+                 "pattern offsets must fit a byte");
+  uint8_t starts[SHELL_SCALAR_PATTERN_BYTES + 1];
+  size_t units = 0;
   for (size_t j = 0; j < count;) {
     starts[units++] = j;
     size_t width = 1;
