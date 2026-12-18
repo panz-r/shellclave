@@ -502,7 +502,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_route_domains_collect(
     for (uint32_t i = 0; i < sizeof(pins->roots) / sizeof(pins->roots[0]);
          i++) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_COLLECTION_ROOTS);
-      if (pins->roots[i])
+      /* The explicit live and pending roots are marked below. */
+      if (pins->roots[i] && pins->roots[i] != live && pins->roots[i] != pending)
         dep_route_mark_state(journal, pins->roots[i]);
     }
     for (uint32_t i = 0; i < pins->state_count; i++)
