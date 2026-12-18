@@ -134,15 +134,26 @@ static SHELL_NONNULL(1, 4) bool operand_closer(const char *s, size_t n,
   return next < n && !shell_source_pending_process_opener(s, n, next);
 }
 
-#define COMPARISON_SPELLING(kind, name, ordinal, spelling) , spelling
-static const char *const binary_operators[] = {
-    "=", "==",
-    "!=" SHELL_FILE_COMPARISONS(COMPARISON_SPELLING)
-#define NUMERIC_SPELLING(kind, spelling) , spelling
-        SHELL_NUMERIC_COMPARISONS(NUMERIC_SPELLING),
-#undef NUMERIC_SPELLING
-    "<", ">"};
-#undef COMPARISON_SPELLING
+#define BINARY_OPERATOR(spelling, kind)                                        \
+  {spelling, sizeof(spelling) - 1, SHELL_CONDITIONAL_##kind}
+static const struct {
+  const char *spelling;
+  size_t length;
+  shell_conditional_predicate_t predicate;
+} binary_operators[] = {BINARY_OPERATOR("=", STRING_EQUAL),
+                        BINARY_OPERATOR("==", STRING_EQUAL),
+                        BINARY_OPERATOR("!=", STRING_NOT_EQUAL),
+#define FILE_BINARY(kind, name, ordinal, spelling)                             \
+  BINARY_OPERATOR(spelling, FILE_##kind),
+                        SHELL_FILE_COMPARISONS(FILE_BINARY)
+#undef FILE_BINARY
+#define NUMERIC_BINARY(kind, spelling)                                         \
+  BINARY_OPERATOR(spelling, NUMERIC_##kind),
+                            SHELL_NUMERIC_COMPARISONS(NUMERIC_BINARY)
+#undef NUMERIC_BINARY
+                                BINARY_OPERATOR("<", STRING_LESS),
+                        BINARY_OPERATOR(">", STRING_GREATER)};
+#undef BINARY_OPERATOR
 
 /* This error boundary follows a primary with no legal supported operator here.
  * Recognize complete supported words with the same lexical rules as admission;
@@ -158,7 +169,7 @@ static SHELL_NONNULL(1) bool misplaced_supported_operator(const char *s,
     return false;
   for (unsigned op = 0;
        op < sizeof(binary_operators) / sizeof(binary_operators[0]); ++op)
-    if (plain(s, n, p, end, binary_operators[op]))
+    if (plain(s, n, p, end, binary_operators[op].spelling))
       return true;
 #define FILE_OPERATOR(kind, name, ordinal, spelling, alias)                    \
   if (plain(s, n, p, end, spelling) ||                                         \
@@ -355,7 +366,9 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
       bool unmodeled_operator = op >= supported_count;
       const char *spelling = unmodeled_operator
                                  ? unmodeled[op - supported_count]
-                                 : binary_operators[op];
+                                 : binary_operators[op].spelling;
+      size_t operator_length =
+          unmodeled_operator ? 2 : binary_operators[op].length;
       size_t operator_end;
       /* < and > are punctuation, unlike the word-form binary predicates.
        * Their right operand need not be separated by whitespace. Do not
@@ -402,7 +415,7 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
        * Keep prefix recovery above, then apply the shared lexical boundary
        * before assigning an operator role or collecting a right operand. */
       if (!angle && !shell_source_match_plain_word(
-                        s, n, p, spelling, strlen(spelling), &operator_end)) {
+                        s, n, p, spelling, operator_length, &operator_end)) {
         r.frame = unmodeled_operator ? SHELL_CONDITIONAL_UNSUPPORTED
                                      : SHELL_CONDITIONAL_INVALID;
         return r;
@@ -410,18 +423,8 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
       if (unmodeled_operator) {
         r.unsupported = true;
         r.predicate = SHELL_CONDITIONAL_PREDICATE_NONE;
-      } else if (angle) {
-        r.predicate = *spelling == '<' ? SHELL_CONDITIONAL_STRING_LESS
-                                       : SHELL_CONDITIONAL_STRING_GREATER;
       } else {
-        shell_numeric_comparison_t numeric =
-            shell_numeric_comparison(spelling, strlen(spelling));
-        r.predicate = numeric != SHELL_NUMERIC_NONE
-                          ? SHELL_CONDITIONAL_NUMERIC_EQUAL + numeric -
-                                SHELL_NUMERIC_EQUAL
-                      : op >= 3 ? SHELL_CONDITIONAL_FILE_NEWER + op - 3
-                      : op == 2 ? SHELL_CONDITIONAL_STRING_NOT_EQUAL
-                                : SHELL_CONDITIONAL_STRING_EQUAL;
+        r.predicate = binary_operators[op].predicate;
       }
       p = trivia(s, n, operator_end, false);
       *classified_end = p;
