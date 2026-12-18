@@ -2143,11 +2143,6 @@ static SHELL_NONNULL(1, 2, 3) bool dep_process_close_owner(
       /* The end occupies exactly one of its possible places. Closing it is a
        * strong update only when there is one; otherwise each place may now be
        * closed or still hold what it held. */
-      uint32_t places = 0;
-      for (uint32_t slot = 0; slot < slots.count; slot++) {
-        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_CLEANUP);
-        places += slots.routes[slot].kind == DEP_ROUTE_ALIAS;
-      }
       for (uint32_t slot = 0; slot < slots.count; slot++) {
         DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_CLEANUP);
         if (slots.routes[slot].kind != DEP_ROUTE_ALIAS)
@@ -2158,7 +2153,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_process_close_owner(
         /* A place that may not hold this end keeps what it held: the same
          * byte route can be a duplicate there, so only an exact place is
          * replaced. */
-        bool certain = places == 1 && slots.count == 1 &&
+        bool certain = slots.count == 1 &&
                        dep_route_root_snapshot(
                            dep_process_owned_root(&one, journal), journal, fd,
                            DEP_FD_ACCESS_PROCESS_OWNED) == DEP_OWNED_CERTAIN;
