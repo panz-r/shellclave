@@ -41507,6 +41507,7 @@ typedef struct {
   bool has_control_arc;
   bool pipe_neighbor_conflict;
   bool stderr_piped[SHELL_DEP_MAX_NODES];
+  bool has_short_circuit_connector;
   uint8_t list_outgoing_connector_mask[SHELL_DEP_MAX_NODES];
   bool duplicate_list_outgoing_connector[SHELL_DEP_MAX_NODES];
   uint16_t cwd_transitions[SHELL_DEP_MAX_NODES];
@@ -41870,6 +41871,8 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
                         edge->flags == SHELL_DEP_EDGE_FLAG_NONE &&
                         edge->target_fd == SHELL_DEP_FD_NONE;
     index->expansion_substitution |= expansion_substitution || process_word;
+    index->has_short_circuit_connector |=
+        edge->type == SHELL_EDGE_AND || edge->type == SHELL_EDGE_OR;
     if (edge->type == SHELL_EDGE_FILE_COMPARE) {
       index->comparison_owner[edge->to]++;
       index->comparison_owner_cmd[edge->to] = edge->from + 1;
@@ -48797,76 +48800,79 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                                  i);
         }
       }
-      for (uint32_t i = 0; i < g->edge_count; ++i) {
-        const shell_dep_edge_t *edge = &g->edges[i];
-        if (edge->type == SHELL_EDGE_AND || edge->type == SHELL_EDGE_OR)
-          external_chain = external_sequence = false;
-        /* A direct, unnegated cd with one absolute operand may fail without
-         * changing CWD. A sequence joins both outcomes, OR selects failure,
-         * and AND selects success. */
-        if (!complex_streams && command_count == 2 &&
-            (edge->type == SHELL_EDGE_SEQ || edge->type == SHELL_EDGE_OR ||
-             edge->type == SHELL_EDGE_AND) &&
-            g->nodes[edge->from].type == SHELL_NODE_CMD &&
-            g->nodes[edge->to].type == SHELL_NODE_CMD &&
-            index.cwd_transitions[edge->from] &&
-            !index.list_incoming_edge_count[edge->from]) {
-          const shell_dep_cmd_t *a = &g->nodes[edge->from].cmd;
-          const shell_dep_cmd_t *b = &g->nodes[edge->to].cmd;
-          dep_token_t target;
-          if (a->token_count == 2 && a->tokens[1][0] == '/' &&
-              !a->pipeline_negation_count &&
-              a->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-              dep_validation_effective_token(a, &target) &&
-              dep_token_static_equals(&target, "cd") && a->cwd_known) {
-            if (edge->type != SHELL_EDGE_AND && b->cwd_known &&
-                a->cwd_offset != b->cwd_offset)
-              dep_validation_error(
-                  &r, "CMD node %u: CWD contradicts cd failure", edge->to);
-            if (edge->type == SHELL_EDGE_AND && a->token_lens[1] <= 4096) {
-              /* Decode only within the existing word-verification bound.
-               * A fallback through a symlink can select a different path;
-               * the constructor deliberately leaves that case unknown. */
-              char path[4097];
-              dep_token_t operand = {a->tokens[1], a->token_lens[1]};
-              size_t length;
-              if (shell_process_write_word_value(operand.start, operand.len,
-                                                 path, sizeof(path) - 1,
-                                                 &length) == SHELL_PROCESS_OK &&
-                  length && path[0] == '/') {
-                path[length] = '\0';
-                if (!cwd_operand_may_fallback(path)) {
-                  dep_normalize_path(path, (uint32_t)length, true);
-                  if (!b->cwd_known || !b->cwd_absolute ||
-                      strcmp(path, g->cwd_buf.data + b->cwd_offset))
-                    dep_validation_error(
-                        &r, "CMD node %u: CWD contradicts cd success",
-                        edge->to);
+      if (index.has_short_circuit_connector ||
+          (!complex_streams && command_count == 2 && cwd_changes)) {
+        for (uint32_t i = 0; i < g->edge_count; ++i) {
+          const shell_dep_edge_t *edge = &g->edges[i];
+          if (edge->type == SHELL_EDGE_AND || edge->type == SHELL_EDGE_OR)
+            external_chain = external_sequence = false;
+          /* A direct, unnegated cd with one absolute operand may fail without
+           * changing CWD. A sequence joins both outcomes, OR selects failure,
+           * and AND selects success. */
+          if (!complex_streams && command_count == 2 &&
+              (edge->type == SHELL_EDGE_SEQ || edge->type == SHELL_EDGE_OR ||
+               edge->type == SHELL_EDGE_AND) &&
+              g->nodes[edge->from].type == SHELL_NODE_CMD &&
+              g->nodes[edge->to].type == SHELL_NODE_CMD &&
+              index.cwd_transitions[edge->from] &&
+              !index.list_incoming_edge_count[edge->from]) {
+            const shell_dep_cmd_t *a = &g->nodes[edge->from].cmd;
+            const shell_dep_cmd_t *b = &g->nodes[edge->to].cmd;
+            dep_token_t target;
+            if (a->token_count == 2 && a->tokens[1][0] == '/' &&
+                !a->pipeline_negation_count &&
+                a->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+                dep_validation_effective_token(a, &target) &&
+                dep_token_static_equals(&target, "cd") && a->cwd_known) {
+              if (edge->type != SHELL_EDGE_AND && b->cwd_known &&
+                  a->cwd_offset != b->cwd_offset)
+                dep_validation_error(
+                    &r, "CMD node %u: CWD contradicts cd failure", edge->to);
+              if (edge->type == SHELL_EDGE_AND && a->token_lens[1] <= 4096) {
+                /* Decode only within the existing word-verification bound.
+                 * A fallback through a symlink can select a different path;
+                 * the constructor deliberately leaves that case unknown. */
+                char path[4097];
+                dep_token_t operand = {a->tokens[1], a->token_lens[1]};
+                size_t length;
+                if (shell_process_write_word_value(
+                        operand.start, operand.len, path, sizeof(path) - 1,
+                        &length) == SHELL_PROCESS_OK &&
+                    length && path[0] == '/') {
+                  path[length] = '\0';
+                  if (!cwd_operand_may_fallback(path)) {
+                    dep_normalize_path(path, (uint32_t)length, true);
+                    if (!b->cwd_known || !b->cwd_absolute ||
+                        strcmp(path, g->cwd_buf.data + b->cwd_offset))
+                      dep_validation_error(
+                          &r, "CMD node %u: CWD contradicts cd success",
+                          edge->to);
+                  }
                 }
               }
             }
           }
+          if ((edge->type != SHELL_EDGE_AND && edge->type != SHELL_EDGE_OR) ||
+              g->nodes[edge->from].type != SHELL_NODE_CMD ||
+              index.list_incoming_edge_count[edge->from] ||
+              index.pipe_predecessor_node[edge->from] ||
+              index.pipe_successor_node[edge->from])
+            continue;
+          /* Only the first, unpiped foreground stage is known to have run.
+           * A later connector may carry a skipped predecessor's status. */
+          const shell_dep_cmd_t *cmd = &g->nodes[edge->from].cmd;
+          dep_token_t target;
+          if (cmd->backgrounded ||
+              cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
+              !dep_validation_effective_token(cmd, &target))
+            continue;
+          uint8_t status = dep_static_command_status(&target);
+          if (cmd->pipeline_negated)
+            status = dep_status_negate(status);
+          skipped[edge->to] |=
+              (edge->type == SHELL_EDGE_AND && status == DEP_STATUS_MAY_FAIL) ||
+              (edge->type == SHELL_EDGE_OR && status == DEP_STATUS_MAY_SUCCEED);
         }
-        if ((edge->type != SHELL_EDGE_AND && edge->type != SHELL_EDGE_OR) ||
-            g->nodes[edge->from].type != SHELL_NODE_CMD ||
-            index.list_incoming_edge_count[edge->from] ||
-            index.pipe_predecessor_node[edge->from] ||
-            index.pipe_successor_node[edge->from])
-          continue;
-        /* Only the first, unpiped foreground stage is known to have run.
-         * A later connector may carry a skipped predecessor's status. */
-        const shell_dep_cmd_t *cmd = &g->nodes[edge->from].cmd;
-        dep_token_t target;
-        if (cmd->backgrounded ||
-            cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
-            !dep_validation_effective_token(cmd, &target))
-          continue;
-        uint8_t status = dep_static_command_status(&target);
-        if (cmd->pipeline_negated)
-          status = dep_status_negate(status);
-        skipped[edge->to] |=
-            (edge->type == SHELL_EDGE_AND && status == DEP_STATUS_MAY_FAIL) ||
-            (edge->type == SHELL_EDGE_OR && status == DEP_STATUS_MAY_SUCCEED);
       }
       enum {
         PLAIN_BODY_FLOW = 1u << 0,
