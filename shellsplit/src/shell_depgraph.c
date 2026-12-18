@@ -13131,15 +13131,18 @@ static SHELL_NONNULL(1,
                                             const dep_cwd_flow_t *executed) {
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
   dep_snapshot_frame_t *frame = context->snapshot;
+  uint32_t async_unit = context->async->unit[event];
+  bool returns_to_parent =
+      async_unit && context->async->last[async_unit - 1] == event;
   const dep_cwd_flow_t *entry = &frame->cwd_entry[event];
   uint8_t run = dep_cwd_run_mask(context, event);
   dep_cwd_flow_t result = *entry;
   result.mask &= (uint8_t)~run;
-  if (entry->mask & run)
+  if (!returns_to_parent && (entry->mask & run))
     for (unsigned i = 0; i < 5; i++)
       if (executed->mask & (1u << i))
         dep_cwd_add(&result, i, executed->state[i]);
-  if (executed->mask & DEP_STATUS_EXIT_INCOMING)
+  if (!returns_to_parent && (executed->mask & DEP_STATUS_EXIT_INCOMING))
     for (unsigned i = 0; i < 2; i++)
       if (entry->mask & run & (1u << i))
         dep_cwd_add(&result, i + 2, entry->state[i]);
