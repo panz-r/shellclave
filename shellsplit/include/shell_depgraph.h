@@ -1672,7 +1672,9 @@ typedef struct {
  * start of a brace group. Stable simple commands may precede that loop,
  * separate compounds or follow the last compound.
  * A simple command with arguments outside a guard or pipeline may end
- * in file redirects (<, >, >>, 2>, 2>>), one per descriptor. Each target
+ * in file redirects (<, >, >>, 2>, 2>>), one per descriptor. Combined output
+ * (&>, &>> or >& with a static pathname) occupies both output descriptors.
+ * Each target
  * must resolve to one pathname.
  * Brace groups preserve bindings and loop targets. Subshell groups and
  * redirects on the group itself are unsupported.

@@ -673,6 +673,7 @@ inline bool inspect_ir(const char *source, size_t length,
         return false;
     }
   }
+  std::vector<bool> counted(graph.node_count);
   for (uint32_t e = 0; e < graph.edge_count; ++e) {
     const auto &edge = graph.edges[e];
     bool read = edge.type == SHELL_EDGE_READ;
@@ -684,8 +685,10 @@ inline bool inspect_ir(const char *source, size_t length,
         to.doc.kind != SHELL_DOC_FILE ||
         !(to.doc.flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH))
       continue;
-    if (edge.type != SHELL_EDGE_ARG)
+    if (edge.type != SHELL_EDGE_ARG && !counted[read ? edge.from : edge.to]) {
+      counted[read ? edge.from : edge.to] = true;
       ++entries[from.execution_ordinal - 1];
+    }
     const auto &view = ir.segments[from.execution_ordinal - 1].arguments;
     const auto *value = shell_analysis_argument_lookup(&view, to.doc.path);
     if (to.execution_ordinal != from.execution_ordinal || !value ||

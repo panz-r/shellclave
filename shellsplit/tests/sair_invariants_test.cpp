@@ -501,8 +501,10 @@ bool next_boundaries(arena &workspace) {
       return false;
   }
 
-  for (const std::string op : {">", ">>", "<", "2>", "2>>"})
+  for (const std::string op : {">", ">>", "<", "2>", "2>>", "&>", "&>>", ">&"})
     for (bool dynamic : {false, true}) {
+      if (dynamic && op == ">&")
+        continue;
       example redirect;
       redirect.source = "for f in a b; do echo hi " + op +
                         (dynamic ? " \"$f\"" : " out") + "; done";
@@ -812,6 +814,8 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do y=1 echo hi; done",
       "for x in a; do echo hi >out >err; done",
       "for x in a; do echo hi 2>&3; done",
+      "for x in a; do echo hi &>out 2>err; done",
+      "for x in a; do echo hi 3>&1; done",
       "for x in a; do echo x; done && echo d",
       "for x in a; do ( break; ); done",
       R"(for x in a; do ( y=1 ); echo "$y"; done)",
