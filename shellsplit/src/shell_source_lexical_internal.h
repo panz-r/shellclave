@@ -176,11 +176,15 @@ static inline size_t shell_source_skip_list_trivia(const char *input,
     }
     if (shell_source_comment_starts(input[position], true)) {
       position++;
-      while (position < length && input[position] != '\n') {
-        SHELL_SOURCE_LINE_SCAN(1);
+      size_t probe = shell_source_work_probe_limit(length - position);
+      const char *lf =
+          probe ? (const char *)memchr(input + position, '\n', probe) : NULL;
+      size_t scanned = lf ? (size_t)(lf - (input + position)) : probe;
+      if (scanned) {
+        SHELL_SOURCE_LINE_SCAN(scanned);
         if (shell_source_work_exhausted())
-          return position;
-        position++;
+          return position + scanned - 1;
+        position += scanned;
       }
       continue;
     }
