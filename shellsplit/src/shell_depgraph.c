@@ -39221,8 +39221,14 @@ shell_dep_error_t shell_dep_graph_parse_with_fast_resolver(
 static SHELL_NONNULL(1, 2) void dep_dump_escaped_span(FILE *fp,
                                                       const char *value,
                                                       uint32_t length) {
+  uint32_t plain = 0;
   for (uint32_t i = 0; i < length; i++) {
     unsigned char byte = (unsigned char)value[i];
+    if (shell_ascii_print(byte) && byte != '\\' && byte != '"')
+      continue;
+    if (i != plain)
+      fwrite(value + plain, 1, i - plain, fp);
+    plain = i + 1;
     if (byte == '\\')
       fputs("\\\\", fp);
     else if (byte == '"')
@@ -39231,11 +39237,11 @@ static SHELL_NONNULL(1, 2) void dep_dump_escaped_span(FILE *fp,
       fputs("\\n", fp);
     else if (byte == '\r')
       fputs("\\r", fp);
-    else if (shell_ascii_print(byte))
-      fputc(byte, fp);
     else
       fprintf(fp, "\\x%02x", byte);
   }
+  if (length != plain)
+    fwrite(value + plain, 1, length - plain, fp);
 }
 
 void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp) {
