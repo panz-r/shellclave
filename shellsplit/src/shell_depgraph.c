@@ -22109,10 +22109,10 @@ static SHELL_NONNULL(2) bool dep_for_span_is_inert(
       if (cache->entries[j].bounds.inert)
         dep_proof_cover(cache->entries[j].value, cache->entries[j].length,
                         value, length, at, &covered, &next);
-      if (cache->inert[j].bounds.utf8_valid)
+      if (ascii && cache->inert[j].bounds.utf8_valid)
         dep_proof_cover(cache->inert[j].value, cache->inert[j].length, value,
                         length, at, &ascii_covered, &ascii_next);
-      if (cache->entries[j].bounds.utf8_valid) {
+      if (ascii && cache->entries[j].bounds.utf8_valid) {
         dep_proof_cover(cache->entries[j].value,
                         cache->entries[j].bounds.prefix, value, length, at,
                         &ascii_covered, &ascii_next);
@@ -22127,7 +22127,8 @@ static SHELL_NONNULL(2) bool dep_for_span_is_inert(
       at = covered;
       continue;
     }
-    if (!dep_for_scan_inert_bytes(value + at, next - at, &ascii)) {
+    if (!dep_for_scan_inert_bytes(value + at, next - at,
+                                  ascii ? &ascii : NULL)) {
       inert = false;
       break;
     }
