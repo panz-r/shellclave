@@ -39895,6 +39895,19 @@ static bool dep_file_observer_valid(const shell_dep_cmd_t *cmd,
          kind == SHELL_SOURCE_BUILTIN_BRACKET;
 }
 
+/* Both the node inventory and observation edges use the same classification
+ * for each immutable command. Zero denotes an unexamined owner. */
+static SHELL_NONNULL(1, 2) bool dep_file_observer_cached(
+    const shell_dep_graph_t *g, uint8_t *cache, uint32_t owner) {
+  if (!cache[owner])
+    cache[owner] =
+        dep_file_observer_valid(&g->nodes[owner].cmd,
+                                (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0)
+            ? 2
+            : 1;
+  return cache[owner] == 2;
+}
+
 /* Conditional ENV_READ records are emitted for numeric and terminal
  * operands. Compound summaries do not retain all primary predicates. */
 /* The retained argv omits prefixes, redirects and elided words, just as the
@@ -47330,6 +47343,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
    * identity proofs to nested simple commands. */
   bool unremapped_streams =
       r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED);
+  uint8_t observer_cache[SHELL_DEP_MAX_NODES] = {0};
   bool pure_test_body[SHELL_DEP_MAX_NODES] = {false};
   if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
     for (uint32_t n = 0; n < g->node_count; ++n) {
@@ -47339,7 +47353,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         unremapped_streams = false;
       if (node->type == SHELL_NODE_CMD &&
           node->cmd.kind == SHELL_COMMAND_SIMPLE)
-        pure_test_body[n] = dep_file_observer_valid(&node->cmd, false);
+        pure_test_body[n] = dep_file_observer_cached(g, observer_cache, n);
     }
     for (uint32_t i = 0; i < g->edge_count && unremapped_streams; ++i)
       if (g->edges[i].type == SHELL_EDGE_FD_OPEN ||
@@ -47844,9 +47858,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE &&
            (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ
-                ? dep_file_observer_valid(
-                      &g->nodes[e->to].cmd,
-                      (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0) &&
+                ? dep_file_observer_cached(g, observer_cache, e->to) &&
                       g->nodes[e->from].doc.value == NULL &&
                       g->nodes[e->from].doc.flags == 0
                 : e->flags == 0 && g->nodes[e->from].doc.value != NULL &&
@@ -47911,9 +47923,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     }
     case SHELL_EDGE_FILE_TEST:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_DOC &&
-           dep_file_observer_valid(&g->nodes[e->from].cmd,
-                                   (g->status & SHELL_DEP_STATUS_TRUNCATED) !=
-                                       0) &&
+           dep_file_observer_cached(g, observer_cache, e->from) &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
             (e->flags & (e->flags - 1u)) == 0) &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
@@ -47982,9 +47992,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       break;
     case SHELL_EDGE_FILE_COMPARE:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_FILE_COMPARISON &&
-           dep_file_observer_valid(&g->nodes[e->from].cmd,
-                                   (g->status & SHELL_DEP_STATUS_TRUNCATED) !=
-                                       0) &&
+           dep_file_observer_cached(g, observer_cache, e->from) &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
             (g->nodes[e->to].file_comparison.predicates &
              (g->nodes[e->to].file_comparison.predicates - 1u)) == 0) &&
@@ -48317,7 +48325,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       const shell_dep_cmd_t *cmd = &g->nodes[sole].cmd;
       if (cmd->kind == SHELL_COMMAND_SIMPLE && !cmd->has_redirections &&
           !cmd->group_depth && !index.command_assignment[sole]) {
-        if (dep_file_observer_valid(cmd, false) &&
+        if (dep_file_observer_cached(g, observer_cache, sole) &&
             !dep_static_test_observation_valid(
                 g, cmd, NULL, NULL, 0, UINT32_MAX,
                 &used_test_file_operands[sole],
