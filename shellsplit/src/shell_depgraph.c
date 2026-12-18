@@ -41638,6 +41638,8 @@ static SHELL_NONNULL(1, 2) bool dep_time_contains_command(
  * names the same node twice. Validation checks the edge cap first. */
 _Static_assert(SHELL_DEP_MAX_EDGES <= UINT16_MAX / 2,
                "per-node relation counts fit the validation index");
+_Static_assert(SHELL_DEP_TIME_MAX_EXTERNAL_FDS <= 16,
+               "timing descriptor coverage width");
 
 typedef struct {
   bool edge_in_bounds[SHELL_DEP_MAX_EDGES];
@@ -41647,7 +41649,7 @@ typedef struct {
   uint16_t time_target_timer_count[SHELL_DEP_MAX_NODES];
   uint16_t time_report_flow_count[SHELL_DEP_MAX_NODES];
   uint16_t time_external_flow_count[SHELL_DEP_MAX_NODES];
-  uint32_t time_external_coverage[SHELL_DEP_MAX_NODES];
+  uint16_t time_external_coverage[SHELL_DEP_MAX_NODES];
   bool time_external_match[SHELL_DEP_MAX_NODES];
   bool fd_duplicate[SHELL_DEP_MAX_NODES];
   bool fd_used[SHELL_DEP_MAX_NODES];
@@ -42297,7 +42299,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
           if (count <= SHELL_DEP_TIME_MAX_EXTERNAL_FDS)
             for (uint32_t i = 0; i < count; i++)
               if (from->time.report_external_fds[i] == to->fd.number) {
-                uint32_t bit = 1u << i;
+                uint16_t bit = (uint16_t)(1u << i);
                 declared =
                     (index->time_external_coverage[edge->from] & bit) == 0;
                 index->time_external_coverage[edge->from] |= bit;
