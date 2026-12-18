@@ -12034,6 +12034,31 @@ TEST(validation_rejects_append_read_access) {
   pass_count++;
 }
 
+TEST(standard_endpoint_use_order_after_replacement) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("printf x 1>before 2>&1 3>extra 1>after", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int documents[] = {find_file_doc(&graph, "after"),
+                     find_file_doc(&graph, "before"),
+                     find_file_doc(&graph, "extra")};
+  for (size_t i = 0; i < sizeof(documents) / sizeof(*documents); i++)
+    ASSERT(documents[i] >= 0);
+  unsigned next = 0;
+  for (uint32_t edge = 0; edge < graph.edge_count; edge++) {
+    const shell_dep_edge_t *item = &graph.edges[edge];
+    if (item->type != SHELL_EDGE_WRITE ||
+        graph.nodes[item->to].type != SHELL_NODE_DOC)
+      continue;
+    ASSERT(next < sizeof(documents) / sizeof(*documents));
+    ASSERT(item->to == (uint32_t)documents[next]);
+    ASSERT(item->source_fd == next + 1);
+    next++;
+  }
+  ASSERT(next == sizeof(documents) / sizeof(*documents));
+  pass_count++;
+}
+
 TEST(validation_rejects_split_setup_descriptor) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {"exec 3<>a; cat <&3 >&3",
@@ -31707,6 +31732,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_endpoint_setup_without_redirect);
   RUN(validation_rejects_append_read_access);
   RUN(validation_rejects_split_setup_descriptor);
+  RUN(standard_endpoint_use_order_after_replacement);
   RUN(validation_rejects_unmarked_transient_input_documents);
   RUN(overwritten_process_input_retains_raw_pipe);
   RUN(replaced_process_redirect_retains_child_pipe);

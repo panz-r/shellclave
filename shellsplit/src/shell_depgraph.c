@@ -5763,6 +5763,8 @@ enum { DEP_OWNER_USE_CAPACITY = SHELL_DEP_MAX_TOKENS * 3 + 3 };
 typedef struct {
   dep_owner_use_t records[DEP_OWNER_USE_CAPACITY];
   shell_avl_node_t links[DEP_OWNER_USE_CAPACITY];
+  /* The three fixed descriptors precede every indexed nonstandard use. */
+  uint8_t standard_touched[3], standard_count;
   uint32_t root, count;
 } dep_owner_use_builder_t;
 
@@ -7441,17 +7443,29 @@ static SHELL_NONNULL(1, 3, 4) bool dep_owner_use(
       !dep_owner_use_present(state, journal, dep_fd_numeric(fd)))
     return true;
   dep_owner_use_builder_t *builder = &workspace->owner_use_builder;
+  if (fd < 3) {
+    uint8_t mask = (uint8_t)(1u << fd);
+    uint8_t standard = workspace->route_standard_mask[owner];
+    if (!(standard & mask)) {
+      if (builder->count + builder->standard_count == DEP_OWNER_USE_CAPACITY)
+        return false;
+      builder->standard_count++;
+    }
+    if (touched || !(standard & mask))
+      builder->standard_touched[fd] = touched ? (uint8_t)access : 0;
+    workspace->route_standard_mask[owner] = standard | mask;
+    return true;
+  }
   uint32_t candidate = builder->count + 1, match = 0;
-  builder->root = shell_avl_insert(
-      builder->links, builder->root, candidate, DEP_OWNER_USE_CAPACITY,
-      dep_owner_use_compare, builder->records, &fd, &match);
+  /* Preserve the original total capacity, including standard entries. */
+  uint32_t limit = DEP_OWNER_USE_CAPACITY - builder->standard_count;
+  builder->root =
+      shell_avl_insert(builder->links, builder->root, candidate, limit,
+                       dep_owner_use_compare, builder->records, &fd, &match);
   if (!match)
     return false;
-  if (match == candidate) {
+  if (match == candidate)
     builder->records[builder->count++] = (dep_owner_use_t){fd, 0};
-    if (fd <= 2)
-      workspace->route_standard_mask[owner] |= (uint8_t)(1u << fd);
-  }
   if (touched)
     builder->records[match - 1].touched = (uint8_t)access;
   return true;
@@ -16885,6 +16899,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
      * because its backing slot happens to have that numeric identity. Uses
      * are recorded against the owner's final local state. */
     workspace->owner_use_builder.root = workspace->owner_use_builder.count = 0;
+    workspace->owner_use_builder.standard_count = 0;
     const dep_route_journal_t *use_journal = &workspace->journal;
     for (uint32_t op = 0; op < reached_op_count; op++) {
       const dep_fd_op_t *item = ops + op;
@@ -16919,11 +16934,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       if (!dep_owner_use(workspace, owner, &local_route_state, use_journal, fd,
                          0, false))
         return SHELL_DEP_ETRUNC;
-    dep_owner_use_t *ordered_uses = workspace->owner_uses[owner];
+    dep_owner_use_t *first_use = workspace->owner_uses[owner];
+    dep_owner_use_t *ordered_uses = first_use;
+    for (uint32_t fd = 0; fd < 3; fd++)
+      if (workspace->route_standard_mask[owner] & (1u << fd))
+        *ordered_uses++ = (dep_owner_use_t){
+            fd, workspace->owner_use_builder.standard_touched[fd]};
     dep_owner_use_emit(&workspace->owner_use_builder,
                        workspace->owner_use_builder.root, &ordered_uses);
-    workspace->owner_use_count[owner] =
-        (uint16_t)workspace->owner_use_builder.count;
+    workspace->owner_use_count[owner] = (uint16_t)(ordered_uses - first_use);
     workspace->owner_local_state[owner] = local_route_state;
     if (graph->nodes[owner].type == SHELL_NODE_GROUP &&
         !dep_redirect_frame_aliases(
