@@ -6476,7 +6476,7 @@ static SHELL_NONNULL(1) void dep_fd_imports_init(dep_fd_imports_t *imports) {
 static SHELL_NONNULL(1) bool dep_subgraph_streams_storage_init(
     dep_subgraph_streams_t *streams, uint32_t node_capacity) {
   streams->unresolved_paths = dep_snapshot_array(
-      node_capacity, sizeof(*streams->unresolved_paths), _Alignof(max_align_t));
+      node_capacity, sizeof(*streams->unresolved_paths), _Alignof(uint8_t));
   return !node_capacity || streams->unresolved_paths;
 }
 
