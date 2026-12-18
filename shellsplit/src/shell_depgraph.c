@@ -18287,12 +18287,20 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       *cwd_offset = cwd_offsets[source ? last_entry : 0];
     }
   }
-  for (uint32_t i = 0; i < subgraph->edge_count; i++) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
-    shell_dep_edge_t *copy = &out->edges[out->edge_count++];
-    *copy = subgraph->edges[i];
-    copy->from += node_offset;
-    copy->to += node_offset;
+  if (node_offset == 0) {
+    for (uint32_t i = 0; i < subgraph->edge_count; i++)
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
+    memcpy(&out->edges[out->edge_count], subgraph->edges,
+           subgraph->edge_count * sizeof(subgraph->edges[0]));
+    out->edge_count += subgraph->edge_count;
+  } else {
+    for (uint32_t i = 0; i < subgraph->edge_count; i++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
+      shell_dep_edge_t *copy = &out->edges[out->edge_count++];
+      *copy = subgraph->edges[i];
+      copy->from += node_offset;
+      copy->to += node_offset;
+    }
   }
   for (uint32_t i = 0; i < subgraph_streams->external_use_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
