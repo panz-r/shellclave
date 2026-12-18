@@ -18256,6 +18256,41 @@ TEST(validation_rejects_foreground_async_input) {
 
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
 /* Twelve possible persistent stdout opens, all reaching one later command. */
+TEST(setup_edges_preserve_original_order) {
+  enum { commands = 40 };
+  char source[1024];
+  size_t used = 0;
+  /* Each overwritten output contributes an FD_OPEN, with original edge IDs
+   * on both sides of the 64-edge boundary. */
+  for (unsigned i = 0; i < commands; i++) {
+    int appended = snprintf(source + used, sizeof(source) - used,
+                            "%sprintf x >p%u >q%u", i ? "; " : "", i, i);
+    ASSERT(appended > 0 && (size_t)appended < sizeof(source) - used);
+    used += (size_t)appended;
+  }
+  for (unsigned capped = 0; capped < 2; capped++) {
+    shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+    if (capped)
+      limits.max_edges = 125;
+    shell_dep_graph_t graph;
+    ASSERT(shell_dep_graph_parse(source, used, "/tmp", &limits, &graph) ==
+           (capped ? SHELL_DEP_ETRUNC : SHELL_DEP_OK));
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned setup = 0;
+    for (uint32_t i = 0; i < graph.edge_count; i++) {
+      const shell_dep_edge_t *edge = &graph.edges[i];
+      if (edge->type != SHELL_EDGE_FD_OPEN)
+        continue;
+      char expected[16];
+      snprintf(expected, sizeof(expected), "p%u", setup);
+      ASSERT((int)edge->to == find_file_doc(&graph, expected));
+      setup++;
+    }
+    ASSERT(setup == commands);
+  }
+  pass_count++;
+}
+
 TEST(resolved_route_publication_work_bound) {
   shell_dep_graph_t graph;
   char source[1024];
@@ -30817,6 +30852,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_cross_occurrence_argument_document);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(resolved_route_publication_work_bound);
+  RUN(setup_edges_preserve_original_order);
 #endif
   RUN(validation_rejects_plain_wrong_inherited_anchor);
   RUN(validation_rejects_plain_wrong_timing_route);
