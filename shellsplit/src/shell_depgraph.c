@@ -20105,7 +20105,6 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
                                   dep_subst_kind_t kind, bool heredoc,
                                   bool syntax_only,
                                   const dep_process_guard_t *guard) {
-  memset(operation, 0, sizeof(*operation));
   operation->cwd = cwd;
   operation->owner = owner;
   operation->position = position;
