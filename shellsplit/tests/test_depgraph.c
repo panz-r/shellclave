@@ -5739,6 +5739,27 @@ TEST(construction_stage_work_accounting) {
   pass_count++;
 }
 
+TEST(ordered_event_collections_use_linear_comparisons) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shell_dep_graph_t graph;
+  char source[3 * 48];
+  for (uint32_t count = 16; count <= 48; count += 16) {
+    for (uint32_t i = 0; i < count; ++i)
+      memcpy(source + 3 * i, ":; ", 3);
+    source[3 * count - 2] = '\0';
+    shellsplit_test_source_scan_reset();
+    ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+    ASSERT(count_type(&graph, SHELL_NODE_CMD) == count);
+    ASSERT(count_edge_type(&graph, SHELL_EDGE_SEQ) == count - 1);
+    /* Both the control-event and retained-owner collections are ordered. */
+    ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_EVENT_ORDER) <=
+           2 * (count - 1));
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+#endif
+  pass_count++;
+}
+
 /* Descending explicit descriptor uses must not shift a growing sorted array. */
 TEST(descending_owner_use_index_scaling) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
@@ -30859,6 +30880,7 @@ int main(int argc, char **argv) {
   RUN(pipeline_group_scope_state);
   RUN(unconnected_process_redirect_replaces_descriptor);
   RUN(descriptor_metadata_scaling);
+  RUN(ordered_event_collections_use_linear_comparisons);
   RUN(pipe_publication_respects_edge_budget);
   RUN(construction_stage_work_accounting);
   RUN(descending_owner_use_index_scaling);

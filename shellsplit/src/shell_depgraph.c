@@ -8740,6 +8740,19 @@ static int dep_ordered_owner_compare(const void *left, const void *right) {
   return 0;
 }
 
+/* Flat command lists normally arrive in source order. Check that order,
+ * including the owner-ID tie-break, before using bounded heapsort. */
+static SHELL_NONNULL(1) void dep_sort_ordered_owners(
+    dep_ordered_owner_t *owners, uint32_t count) {
+  for (uint32_t i = 1; i < count; ++i) {
+    if (dep_ordered_owner_compare(&owners[i - 1], &owners[i]) > 0) {
+      shell_sort_inplace(owners, count, sizeof(*owners),
+                         dep_ordered_owner_compare);
+      return;
+    }
+  }
+}
+
 static SHELL_NONNULL(1, 2, 3) bool dep_observation_apply(
     dep_route_state_t *state, dep_route_journal_t *journal,
     const dep_observation_program_t *program, uint32_t event);
@@ -12237,8 +12250,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_execution_events(
       owners[(*count)++] = (dep_ordered_owner_t){SHELL_MAX_GROUPS + range,
                                                  execution->start[range]};
     }
-  shell_sort_inplace(owners, *count, sizeof(*owners),
-                     dep_ordered_owner_compare);
+  dep_sort_ordered_owners(owners, *count);
   /* An `else` list and an `elif` condition follow the previous condition, not
    * the `then` list before them. cond[scope] is the last event of the most
    * recent condition list of an `if` scope; section[scope] the list of its
@@ -16524,8 +16536,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
           dep_owner_source_start(graph, fast, node_range, node_group, owner);
       owner_count++;
     }
-  shell_sort_inplace(owner_order, owner_count, sizeof(*owner_order),
-                     dep_ordered_owner_compare);
+  dep_sort_ordered_owners(owner_order, owner_count);
   const dep_ordered_owner_t *control_events = context->snapshot->owners;
   const uint32_t *control_previous = context->snapshot->previous_same_scope;
   uint32_t control_count = context->snapshot->owner_count;
