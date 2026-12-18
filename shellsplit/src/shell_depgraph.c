@@ -18348,7 +18348,28 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       copy->to += node_offset;
     }
   }
-  for (uint32_t i = 0; i < subgraph_streams->external_use_count; i++) {
+  uint32_t external_count = subgraph_streams->external_use_count;
+  /* The child's live AVL rows are already ordered. A uniform owner shift
+   * preserves that order; with no parent keys, no replay is needed. */
+  if (!out_streams->external_use_count && external_count > 1 &&
+      external_count <= DEP_EXTERNAL_USE_CAPACITY &&
+      shell_source_resource_error() == SHELL_OK &&
+      shell_source_work_probe_limit(2u * external_count + 1) >
+          2u * external_count &&
+      shell_source_work_charge(2u * external_count)) {
+    memcpy(out_streams->external_index, subgraph_streams->external_index,
+           external_count * sizeof(*out_streams->external_index));
+    memcpy(out_streams->external_uses, subgraph_streams->external_uses,
+           external_count * sizeof(*out_streams->external_uses));
+    for (uint32_t i = 0; i < external_count; i++) {
+      DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
+      out_streams->external_uses[i].owner += node_offset;
+    }
+    out_streams->external_root = subgraph_streams->external_root;
+    out_streams->external_use_count = external_count;
+    return true;
+  }
+  for (uint32_t i = 0; i < external_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
     const dep_stream_use_t *use = &subgraph_streams->external_uses[i];
     dep_record_external_use(out_streams, node_offset + use->owner,
