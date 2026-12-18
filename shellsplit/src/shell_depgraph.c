@@ -964,6 +964,27 @@ typedef struct {
   size_t bytes;
 } dep_cwd_key_t;
 
+/* Charge exactly the equal prefix plus its first differing byte (if any).
+ * The probe bound includes the first unpayable byte so a matching prefix
+ * that runs out of budget still triggers the existing cancellation path. */
+static SHELL_NONNULL(1, 2) int dep_cwd_compare_bytes(const unsigned char *a,
+                                                     const unsigned char *b,
+                                                     size_t length) {
+  size_t end = shell_source_work_probe_limit(length);
+  size_t i = 0;
+  while (end - i >= sizeof(uint64_t) && !memcmp(a + i, b + i, sizeof(uint64_t)))
+    i += sizeof(uint64_t);
+  while (i < end && a[i] == b[i])
+    ++i;
+  int order = i < end ? (int)a[i] - (int)b[i] : 0;
+  size_t inspected = i + (i < end);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  for (size_t byte = 0; byte < inspected; ++byte)
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+#endif
+  return shell_source_work_charge(inspected) ? order : 0;
+}
+
 /* Equal identities have equal lengths. Order first by that known length to
  * avoid comparing long common prefixes of distinct-length directory names. */
 static SHELL_NONNULL(1, 3) int dep_cwd_index_compare(const void *context,
@@ -983,10 +1004,10 @@ static SHELL_NONNULL(1, 3) int dep_cwd_index_compare(const void *context,
   if (bytes != key->bytes)
     return bytes < key->bytes ? -1 : 1;
   const unsigned char *right = (const unsigned char *)key->path;
+  if (view->cancellable)
+    return dep_cwd_compare_bytes(left, right, bytes);
   for (;;) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
-    if (view->cancellable && shell_source_work_exhausted())
-      return 0;
     if (*left != *right)
       return *left < *right ? -1 : 1;
     if (!*left)
@@ -1149,14 +1170,7 @@ static SHELL_NONNULL(1, 3) int dep_cwd_ancestor_compare(const void *context,
   const unsigned char *a = (const unsigned char *)view->pool->data +
                            ((left->parents & ~DEP_CWD_SUFFIX_TAG) >> 16);
   const unsigned char *b = (const unsigned char *)key->suffix;
-  for (uint32_t i = 0; i < length; ++i) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
-    if (shell_source_work_exhausted())
-      return 0;
-    if (a[i] != b[i])
-      return a[i] < b[i] ? -1 : 1;
-  }
-  return 0;
+  return dep_cwd_compare_bytes(a, b, length);
 }
 
 static SHELL_NONNULL(1, 2, 3) uint32_t
@@ -17824,6 +17838,33 @@ bool shellsplit_test_cwd_cutoff_contract(void) {
                                       sizeof path, &offset) &&
                            offset == 0);
   size_t length = pool.len;
+  /* Exercise either mismatch order and an equal key at chunk boundaries.
+   * The leading metadata step and exactly the inspected bytes are charged. */
+  dep_cwd_index_view_t view = {&pool, &index, true};
+  dep_cwd_key_t probe = {path, sizeof path};
+  const size_t positions[] = {7, 8, 63, sizeof path - 2, sizeof path};
+  for (size_t i = 0; i < sizeof positions / sizeof positions[0]; ++i) {
+    size_t pos = positions[i], inspected = pos < sizeof path ? pos + 1 : pos;
+    for (unsigned order = 0; order < 2; ++order) {
+      if (pos < sizeof path)
+        path[pos] = order ? 'b' : 'A';
+      for (unsigned enough = 0; enough < 2; ++enough) {
+        shell_source_limits_restore(saved);
+        shell_source_work_limit(inspected + enough);
+        shellsplit_test_source_scan_reset();
+        int result = dep_cwd_index_compare(&view, 0, &probe);
+        int expected = enough && pos < sizeof path ? (order ? -1 : 1) : 0;
+        CWD_CHECK("comparison boundary",
+                  (result > 0) - (result < 0) == expected &&
+                      shell_source_work_exhausted() == !enough &&
+                      shellsplit_test_metadata_work(
+                          SHELLSPLIT_TEST_WORK_CWD_INDEX) == inspected + 1);
+      }
+      if (pos < sizeof path)
+        path[pos] = 'a';
+    }
+  }
+  shell_source_limits_restore(saved);
   path[sizeof path - 2] = 'b';
   offset = UINT32_MAX;
   shellsplit_test_source_scan_reset();
