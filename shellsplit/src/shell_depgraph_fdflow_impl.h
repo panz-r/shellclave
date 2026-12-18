@@ -1358,13 +1358,13 @@ static SHELL_NONNULL(1, 2, 4, 7) bool dep_allocation_reuse_hidden(
         state, journal, dep_fd_numeric(slot), DEP_FD_ACCESS_SELECTOR);
     if (identity.truncated || (identity.count && identity.count != 4))
       return false;
-    if (!identity.count ||
-        !dep_fd_binding_occupancy(state, journal, slot).may_be_free)
+    if (!identity.count)
       continue;
     shell_fd_allocation_t closed = dep_slot_places(&identity);
     uint64_t overlap = closed.candidates & places.candidates;
     bool tail = closed.tail && places.tail;
-    if (!overlap && !tail)
+    if ((!overlap && !tail) ||
+        !dep_fd_binding_occupancy(state, journal, slot).may_be_free)
       continue;
     /* The selector of a reused identity is restricted to this intersection.
      * Its occupancy must describe the same choices, not the union for all
