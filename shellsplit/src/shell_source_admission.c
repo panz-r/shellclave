@@ -130,16 +130,20 @@ static bool admission_push_source(admission_task_t **current,
       shell_source_stack_push(sizeof(*task), _Alignof(admission_source_task_t));
   if (!task)
     return false;
-  *task = (admission_source_task_t){
-      .task = {.parent = parent,
-               .mark = mark,
-               .status = SHELL_SOURCE_COMPLETE,
-               .child_status = SHELL_SOURCE_COMPLETE,
-               .kind = ADMISSION_SOURCE,
-               .depth = depth},
-      .source = source,
-      .length = length,
+  task->task = (admission_task_t){
+      .parent = parent,
+      .mark = mark,
+      .status = SHELL_SOURCE_COMPLETE,
+      .child_status = SHELL_SOURCE_COMPLETE,
+      .kind = ADMISSION_SOURCE,
+      .depth = depth,
   };
+  task->source = source;
+  task->length = length;
+  /* The first step initializes the lexer; pending rows are filled on demand. */
+  task->pending_count = 0;
+  task->initialized = false;
+  task->phase = ADMISSION_SOURCE_SCAN;
   *current = &task->task;
   return true;
 }
