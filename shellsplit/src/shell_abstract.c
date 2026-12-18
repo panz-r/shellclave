@@ -334,10 +334,12 @@ static SHELL_NONNULL(1) abstract_path_shape_t
   if (shell_process_visit_word_value(text, len, abstract_path_shape_byte,
                                      &shape, &decoded) == SHELL_PROCESS_OK)
     return shape;
-  shape = (abstract_path_shape_t){0};
-  for (size_t i = 0; i < len; i++)
-    abstract_path_shape_byte((unsigned char)text[i], i, &shape);
-  return shape;
+  abstract_path_shape_t raw = {.length = len};
+  size_t prefix = len < sizeof(raw.prefix) ? len : sizeof(raw.prefix);
+  if (prefix)
+    memcpy(raw.prefix, text, prefix);
+  raw.has_slash = memchr(text, '/', len) != NULL;
+  return raw;
 }
 
 /**
