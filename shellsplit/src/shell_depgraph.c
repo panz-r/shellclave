@@ -45939,6 +45939,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   shell_avl_node_t time_occurrences[SHELL_DEP_MAX_NODES];
   uint32_t time_root = 0;
 
+  bool has_abstract_arguments = false;
   uint32_t previous_command_ordinal = 0;
   uint32_t previous_command_node = UINT32_MAX;
   uint32_t lowered_command_count = 0;
@@ -45967,6 +45968,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       dep_validation_error(
           &r, "node %u: ordinal on resource outside a lowered segment", i);
     if (n->type == SHELL_NODE_CMD) {
+      has_abstract_arguments |=
+          n->cmd.abstract_present_args || n->cmd.abstract_nonempty_args ||
+          n->cmd.abstract_predicate_truth != SHELL_CONDITIONAL_UNKNOWN;
       uint32_t ordinal = n->execution_ordinal;
       if (((g->scalar_assignment_count || g->entry_scalar_count) && !ordinal) ||
           (!command_seen && ordinal > 1) ||
@@ -48255,7 +48259,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     }
   }
 
-  if (r.valid) {
+  if (r.valid && has_abstract_arguments) {
     bool partial = false;
     uint32_t ordinal_members[DEP_SCRIPT_UNROLL_LIMIT + 1] = {0};
     for (uint32_t n = 0; n < g->node_count; ++n)
@@ -48285,6 +48289,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     }
     if (partial != !!(g->status & SHELL_DEP_STATUS_ABSTRACT_ARGV))
       dep_validation_error(&r, "inconsistent abstract argv graph status");
+  } else if (r.valid && (g->status & SHELL_DEP_STATUS_ABSTRACT_ARGV)) {
+    dep_validation_error(&r, "inconsistent abstract argv graph status");
   }
   if (r.valid && previous_command_ordinal)
     dep_validate_lowered_argument_paths(g, lowered_token_by_arg_edge, &r);
