@@ -17737,8 +17737,7 @@ typedef enum {
 } dep_subst_kind_t;
 
 typedef struct {
-  uint32_t nodes[SHELL_DEP_MAX_EDGES];
-  dep_fd_ref_t fds[SHELL_DEP_MAX_EDGES];
+  const dep_stream_use_t *rows;
   uint32_t count;
 } dep_endpoint_list_t;
 
@@ -17790,8 +17789,7 @@ static SHELL_NONNULL(1, 2, 4) void dep_collect_capture_endpoints(
         (graph->nodes[use->owner].type != SHELL_NODE_GROUP ||
          use->actual_group) &&
         shell_source_resource_error() == SHELL_OK) {
-      endpoints->nodes[0] = use->owner;
-      endpoints->fds[0] = dep_stream_fd(use);
+      endpoints->rows = use;
       endpoints->count = 1;
     }
     return;
@@ -17906,11 +17904,8 @@ static SHELL_NONNULL(1, 2, 4) void dep_collect_capture_endpoints(
         needs_forest ? scratch->capture_endpoint[i] : use->owner,
         dep_stream_fd(use), access, use->anchor);
   }
-  for (uint32_t i = 0; i < count; i++) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS);
-    endpoints->nodes[i] = scratch->endpoints[i].owner;
-    endpoints->fds[i] = dep_stream_fd(&scratch->endpoints[i]);
-  }
+  /* The caller renders these before any subsequent capture reconciliation. */
+  endpoints->rows = scratch->endpoints;
   endpoints->count = count;
 }
 
@@ -18676,8 +18671,8 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_append_substitution_with_stream_routes
   }
 
   if (!needs_collector) {
-    uint32_t producer = node_offset + endpoints.nodes[0];
-    dep_fd_ref_t source_fd = endpoints.fds[0];
+    uint32_t producer = node_offset + endpoints.rows[0].owner;
+    dep_fd_ref_t source_fd = dep_stream_fd(&endpoints.rows[0]);
     if (route_edge)
       *route_edge = out->edge_count;
     dep_add_subst_edge(out, producer, consumer_node, source_fd,
@@ -18700,13 +18695,14 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_append_substitution_with_stream_routes
         out, max_edges, consumer_node, collector, SHELL_EDGE_WRITE, producer_fd,
         dep_fd_numeric(SHELL_DEP_FD_NONE), SHELL_DEP_EDGE_FLAG_NONE);
     for (uint32_t i = 0; i < endpoints.count; i++)
-      dep_add_subst_edge(out, collector, node_offset + endpoints.nodes[i],
-                         dep_fd_numeric(SHELL_DEP_FD_NONE), endpoints.fds[i],
+      dep_add_subst_edge(out, collector, node_offset + endpoints.rows[i].owner,
+                         dep_fd_numeric(SHELL_DEP_FD_NONE),
+                         dep_stream_fd(&endpoints.rows[i]),
                          DEP_SUBST_PROCESS_OUTPUT);
   } else {
     for (uint32_t i = 0; i < endpoints.count; i++) {
-      uint32_t producer = node_offset + endpoints.nodes[i];
-      dep_fd_ref_t source_fd = endpoints.fds[i];
+      uint32_t producer = node_offset + endpoints.rows[i].owner;
+      dep_fd_ref_t source_fd = dep_stream_fd(&endpoints.rows[i]);
       dep_add_edge(out, producer, collector, SHELL_EDGE_WRITE, source_fd.value,
                    SHELL_DEP_FD_NONE);
       if (source_fd.value == SHELL_DEP_FD_NAMED)
@@ -18820,13 +18816,14 @@ static SHELL_NONNULL(1, 5, 6, 7, 10, 11) bool dep_append_process_pipe_routes(
   out->nodes[pipe].endpoint.reserved = DEP_ENDPOINT_PROCESS_PIPE;
   for (uint32_t i = 0; i < endpoints.count; i++) {
     if (child_writes)
-      dep_add_resolved_edge_refs(out, max_edges, offset + endpoints.nodes[i],
-                                 pipe, SHELL_EDGE_WRITE, endpoints.fds[i],
-                                 dep_fd_numeric(SHELL_DEP_FD_NONE),
-                                 SHELL_DEP_EDGE_FLAG_NONE);
+      dep_add_resolved_edge_refs(
+          out, max_edges, offset + endpoints.rows[i].owner, pipe,
+          SHELL_EDGE_WRITE, dep_stream_fd(&endpoints.rows[i]),
+          dep_fd_numeric(SHELL_DEP_FD_NONE), SHELL_DEP_EDGE_FLAG_NONE);
     else
-      dep_add_subst_edge(out, pipe, offset + endpoints.nodes[i],
-                         dep_fd_numeric(SHELL_DEP_FD_NONE), endpoints.fds[i],
+      dep_add_subst_edge(out, pipe, offset + endpoints.rows[i].owner,
+                         dep_fd_numeric(SHELL_DEP_FD_NONE),
+                         dep_stream_fd(&endpoints.rows[i]),
                          DEP_SUBST_PROCESS_OUTPUT);
   }
   bool named = fd->value == SHELL_DEP_FD_NAMED;
