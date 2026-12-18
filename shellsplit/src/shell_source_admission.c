@@ -7,6 +7,18 @@
 static SHELL_NONNULL(1) bool ascii_span(const char *source, size_t start,
                                         size_t end) {
   for (size_t i = start; i < end; i++) {
+    if (end - i >= sizeof(uint64_t) &&
+        shell_source_work_probe_limit(sizeof(uint64_t)) == sizeof(uint64_t)) {
+      uint64_t word;
+      memcpy(&word, source + i, sizeof(word));
+      if (!(word & UINT64_C(0x8080808080808080))) {
+        SHELL_SOURCE_WORD_SCAN(sizeof(word));
+        if (shell_source_work_exhausted())
+          return false;
+        i += sizeof(word) - 1;
+        continue;
+      }
+    }
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted())
       return false;
