@@ -25044,10 +25044,12 @@ static SHELL_NONNULL(1, 2) bool dep_word_locale_candidate(
         (p.op == 'S' && !p.offset && !p.bounded) || p.literal_trim ||
         dep_for_pattern_trims_entire_value(&p))
       continue;
-    if ((p.op == '#' || p.op == '%') &&
-        p.operand_length <= SHELL_SCALAR_PATTERN_BYTES) {
-      shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
-      size_t n = shell_scalar_pattern_atoms(p.operand, p.operand_length, atoms);
+    bool bounded_trim = (p.op == '#' || p.op == '%') &&
+                        p.operand_length <= SHELL_SCALAR_PATTERN_BYTES;
+    shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+    size_t n = 0;
+    if (bounded_trim) {
+      n = shell_scalar_pattern_atoms(p.operand, p.operand_length, atoms);
       if (!dep_pattern_character_sensitive(atoms, n) ||
           dep_longest_containment_shape(&p, atoms, n))
         continue;
@@ -25064,11 +25066,7 @@ static SHELL_NONNULL(1, 2) bool dep_word_locale_candidate(
         if (shell_source_work_exhausted())
           return false;
       }
-      if ((p.op == '#' || p.op == '%') &&
-          p.operand_length <= SHELL_SCALAR_PATTERN_BYTES) {
-        shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
-        size_t n =
-            shell_scalar_pattern_atoms(p.operand, p.operand_length, atoms);
+      if (bounded_trim) {
         if (dep_case_pattern_anchor_disjoint(atoms, n, v->value->word.first,
                                              v->value->word.first_length,
                                              p.op == '#') ||
