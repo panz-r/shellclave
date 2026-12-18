@@ -12672,7 +12672,7 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
      * statuses pass either way. */
     uint8_t role, arm;
     bool optional_case_arm = false;
-    if (dep_event_section(context, event, &role, &arm)) {
+    if (dep_lexical_event_section(context->fast, event, scope, &role, &arm)) {
       uint8_t *section = stream->if_section[scope];
       if (role == SHELL_RANGE_ROLE_CASE) {
         if (section[0] == SHELL_RANGE_ROLE_CASE && arm != section[1]) {
@@ -12705,7 +12705,7 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
     /* Input-unit recovery applies to the returning parent status, after any
      * asynchronous unit restores its entry, even when no child was launched. */
     if (context->input_unit_recovery && previous[index] != UINT32_MAX &&
-        dep_snapshot_event_group(context, event) < 0) {
+        scope < 0) {
       const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
       uint32_t predecessor = events[previous[index]].owner;
       uint32_t unit =
