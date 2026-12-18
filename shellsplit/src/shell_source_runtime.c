@@ -816,17 +816,17 @@ shell_source_array_boundary(const char *opening) {
   size_t low = 0, high = index->count;
   while (low < high) {
     size_t mid = low + (high - low) / 2;
-    if (entries[mid].key < key)
+    uintptr_t candidate = entries[mid].key;
+    if (candidate == key)
+      return &entries[mid];
+    if (candidate < key)
       low = mid + 1;
     else
       high = mid;
   }
-  if (low == index->count || entries[low].key != key) {
-    /* A foreign view must never use (or overwrite) another bracket's facts. */
-    source_operation.scratch_exhausted = true;
-    return NULL;
-  }
-  return &entries[low];
+  /* A foreign view must never use (or overwrite) another bracket's facts. */
+  source_operation.scratch_exhausted = true;
+  return NULL;
 }
 
 /* A public iterator can outlive one next() operation. Its supplied workspace
