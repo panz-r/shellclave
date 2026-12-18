@@ -6194,6 +6194,8 @@ static SHELL_NONNULL(1,
   dep_route_iterator_t iterator = dep_route_iterator(state);
   uint32_t root;
   bool first = true;
+  dep_route_set_t scope = {0};
+  dep_route_set_set(&scope, (dep_fd_route_t){DEP_ROUTE_INHERITED, event + 1});
   while (dep_route_next(&iterator, journal, &root)) {
     dep_route_state_t one = dep_route_state_single(root);
     uint32_t owned = dep_process_owned_root(&one, journal);
@@ -6218,8 +6220,6 @@ static SHELL_NONNULL(1,
     if (!dep_route_state_store_access(&one, journal, dep_fd_numeric(event),
                                       DEP_FD_ACCESS_PRIVATE_ENTRY, origin))
       return false;
-    dep_route_set_t scope = {0};
-    dep_route_set_set(&scope, (dep_fd_route_t){DEP_ROUTE_INHERITED, event + 1});
     if (!dep_route_state_store_access(&one, journal,
                                       dep_fd_numeric(SHELL_DEP_FD_NONE),
                                       DEP_FD_ACCESS_PRIVATE_SCOPE, scope))
