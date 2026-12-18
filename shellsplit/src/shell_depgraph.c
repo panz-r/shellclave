@@ -41267,6 +41267,7 @@ typedef struct {
   const char *list_successor_start[SHELL_DEP_MAX_NODES];
   uint32_t pipe_successor_node[SHELL_DEP_MAX_NODES];   /* node id plus one */
   uint32_t pipe_predecessor_node[SHELL_DEP_MAX_NODES]; /* node id plus one */
+  bool explicit_stream_setup;
   bool pipe_neighbor_conflict;
   bool stderr_piped[SHELL_DEP_MAX_NODES];
   uint8_t list_outgoing_connector_mask[SHELL_DEP_MAX_NODES];
@@ -41596,6 +41597,8 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     const shell_dep_edge_t *edge = &graph->edges[edge_index];
     if (edge->type == SHELL_EDGE_SUBST)
       index->containment_context_may_differ = true;
+    index->explicit_stream_setup |=
+        edge->type == SHELL_EDGE_FD_OPEN || edge->type == SHELL_EDGE_FD_CLOSE;
     if (edge->from >= graph->node_count || edge->to >= graph->node_count)
       continue;
     index->edge_in_bounds[edge_index] = true;
@@ -47355,10 +47358,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           node->cmd.kind == SHELL_COMMAND_SIMPLE)
         pure_test_body[n] = dep_file_observer_cached(g, observer_cache, n);
     }
-    for (uint32_t i = 0; i < g->edge_count && unremapped_streams; ++i)
-      if (g->edges[i].type == SHELL_EDGE_FD_OPEN ||
-          g->edges[i].type == SHELL_EDGE_FD_CLOSE)
-        unremapped_streams = false;
+    unremapped_streams &= !index.explicit_stream_setup;
   }
 
   for (uint32_t i = 0;
