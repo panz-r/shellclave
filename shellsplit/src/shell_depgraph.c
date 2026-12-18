@@ -13002,10 +13002,11 @@ static SHELL_NONNULL(1) void dep_cwd_branch_enter(
         flow->mask &= (uint8_t)~DEP_STATUS_MAY_FAIL;
       }
     } else {
-      for (unsigned outcome = 0; outcome < 5; outcome++)
-        if (flow->mask & (1u << outcome))
-          dep_cwd_add(&frame->cwd_if_exit[group], outcome,
-                      flow->state[outcome]);
+      for (unsigned pending = flow->mask & 0x1fu; pending;
+           pending &= pending - 1u) {
+        unsigned outcome = (unsigned)shell_ctz32(pending);
+        dep_cwd_add(&frame->cwd_if_exit[group], outcome, flow->state[outcome]);
+      }
       *flow = frame->cwd_if_failure[group];
       frame->cwd_if_failure[group] = (dep_cwd_flow_t){0};
     }
