@@ -5338,6 +5338,25 @@ TEST(recursive_fd_import_final_routes) {
   pass_count++;
 }
 
+TEST(control_cohort_branch_predecessors) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("if check0; then { first; }; elif check1; then second; "
+               "else third; fi; later; { producer; } | consumer",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int check0 = find_cmd_tokens(&graph, "check0", NULL);
+  int check1 = find_cmd_tokens(&graph, "check1", NULL);
+  int first = find_cmd_tokens(&graph, "first", NULL);
+  int second = find_cmd_tokens(&graph, "second", NULL);
+  int third = find_cmd_tokens(&graph, "third", NULL);
+  ASSERT(check0 >= 0 && check1 >= 0 && first >= 0 && second >= 0 && third >= 0);
+  ASSERT(has_edge(&graph, SHELL_EDGE_OR, (uint32_t)check0, (uint32_t)check1));
+  ASSERT(has_edge(&graph, SHELL_EDGE_AND, (uint32_t)check1, (uint32_t)second));
+  ASSERT(has_edge(&graph, SHELL_EDGE_OR, (uint32_t)check1, (uint32_t)third));
+  ASSERT(!has_edge(&graph, SHELL_EDGE_SEQ, (uint32_t)first, (uint32_t)check1));
+  pass_count++;
+}
+
 TEST(pipeline_group_scope_state) {
   static const char *const timed_sources[] = {
       "printf x | { exec 2>err && time true; }",
@@ -31359,6 +31378,7 @@ int main(int argc, char **argv) {
   RUN(expandable_heredoc_substitution_matrix);
   RUN(process_substitution_stream_topology);
   RUN(recursive_fd_import_final_routes);
+  RUN(control_cohort_branch_predecessors);
   RUN(pipeline_group_scope_state);
   RUN(unconnected_process_redirect_replaces_descriptor);
   RUN(descriptor_metadata_scaling);
