@@ -23883,6 +23883,26 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
         plan->match_offsets[plan->match_count++] = at;
         ++fragment->count;
       }
+    } else if (r->pattern_length == 1) {
+      for (size_t at = 0; at < length;) {
+        size_t probe = shell_source_work_probe_limit(length - at);
+        if (!probe)
+          return SHELL_DEP_ETRUNC;
+        const char *hit =
+            memchr(value + at, (unsigned char)r->pattern[0], probe);
+        size_t tested = hit ? (size_t)(hit - (value + at)) + 1 : probe;
+        if (!shell_source_work_charge(tested))
+          return SHELL_DEP_ETRUNC;
+        at += tested;
+        if (!hit)
+          continue;
+        if (plan->match_count == DEP_LOOP_WORD_MATCH_LIMIT)
+          return SHELL_DEP_EUNMODELED;
+        plan->match_offsets[plan->match_count++] = at - 1;
+        ++fragment->count;
+        if (r->mode != SHELL_SCALAR_REPLACE_ALL)
+          break;
+      }
     } else {
       dep_literal_search_t search;
       if (!dep_literal_search_init(&search, r->pattern, r->pattern_length,
