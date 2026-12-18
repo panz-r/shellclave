@@ -18803,6 +18803,26 @@ TEST(validation_rejects_unselected_auxiliary_route) {
 
 /* Bash leaves the target installed when the scratch save used by an undo
  * was closed by a move. Its opening witness must survive setup elision. */
+TEST(precise_read_gate_is_per_resolution) {
+  const char *sources[] = {
+      "cat <input; :",
+      "{ read -r entry <input; }; cat",
+      "read -r entry <input; cat",
+      "cat <input; :",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int input = find_file_doc(&graph, "input");
+    int owner = find_first_cmd(&graph);
+    ASSERT(input >= 0 && owner >= 0);
+    ASSERT(has_edge_fds(&graph, SHELL_EDGE_READ, (uint32_t)input,
+                        (uint32_t)owner, SHELL_DEP_FD_NONE, 0));
+  }
+  pass_count++;
+}
+
 TEST(stopped_numeric_undo_retains_open_witness) {
   static const struct {
     const char *source;
@@ -31295,6 +31315,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_argvless_default_io);
   RUN(validation_rejects_unselected_auxiliary_route);
   RUN(stopped_numeric_undo_retains_open_witness);
+  RUN(precise_read_gate_is_per_resolution);
   RUN(validation_rejects_nonpersistent_open_escape);
   RUN(validation_rejects_conditional_capture_provenance);
   RUN(validation_rejects_inline_capture_cwd_mismatch);
