@@ -45473,17 +45473,22 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
           ok &= op->kind == SHELL_SAIR_SCALAR_READ;
         continue;
       }
-      /* The independently proved path may reach more than one arm.
-       * Journal replay enforces order and completeness, including transfers. */
+      /* The independently proved path may reach more than one arm, and each
+       * of its bits names a span. Journal replay enforces order and
+       * completeness, including transfers. */
       bool in_arm = false;
-      for (size_t arm = j + 1;
-           arm < span_count && spans[arm].start < owner->end; ++arm)
-        if ((active_case_path[j] & (UINT64_C(1) << arm)) &&
-            op->source_offset >= spans[arm].body_start &&
+      uint64_t active =
+          j >= 63 ? 0 : active_case_path[j] & (UINT64_MAX << (j + 1));
+      for (; active; active &= active - 1) {
+        size_t arm = (size_t)shell_ctz64(active);
+        if (spans[arm].start >= owner->end)
+          break;
+        if (op->source_offset >= spans[arm].body_start &&
             op->source_offset < spans[arm].body_end) {
           in_arm = true;
           break;
         }
+      }
       ok &= in_arm;
     }
     if (op->kind != SHELL_SAIR_VALUE_COMPOSITION &&
