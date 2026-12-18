@@ -289,7 +289,8 @@ shell_error_t shell_tokenizer_loop_spans(const char *input, size_t input_length,
  * starts the else list and guard_end ends the condition. Each elif is a
  * synthetic if spanning that keyword through the shared fi; its parent
  * has_elif marks an else list containing that span (including the fi).
- * The ordinary loop collector
+ * A break or continue command in a subshell returns SHELL_EINPUT even
+ * in a skipped list. The ordinary loop collector
  * does not include these additional records. has_heredoc receives whether
  * a declaration in this list owns deferred body bytes; those may cross a
  * lowering boundary. The output follows the loop collector's storage and
