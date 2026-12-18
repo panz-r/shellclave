@@ -1,3 +1,4 @@
+#include "shell_bits_internal.h"
 #include "shell_builtin_word_internal.h"
 #include "shell_scalar_pattern_internal.h"
 #include "shell_source_internal.h"
@@ -2962,24 +2963,21 @@ unsigned shell_test_evaluate_abstract(
    * proved integer range. A nonnumeric output in any feasible category
    * is still an argument error, never a false predicate. */
   uint64_t numeric = 0;
-  for (unsigned w = 0; w < program->word_count; ++w) {
-    uint64_t bit = UINT64_C(1) << w;
-    if ((abstract & bit) && (shell_test_category_complete(&projections[w]) ||
-                             shell_test_abstract_integer(&constraints[w])))
-      numeric |= bit;
+  bool locale_words = false;
+  for (uint64_t pending = abstract; pending; pending &= pending - 1) {
+    unsigned w = (unsigned)shell_ctz64(pending);
+    const shell_test_abstract_constraint_t *c = &constraints[w];
+    if (shell_test_category_complete(&projections[w]) ||
+        shell_test_abstract_integer(c))
+      numeric |= UINT64_C(1) << w;
+    locale_words |= c->locale_values || c->length_two_modes ||
+                    c->repeat.length_two_modes || projections[w].locale_paired;
   }
   if (!pure_scalar_program(program, abstract, numeric))
     return SHELL_TEST_ERROR_RESULT;
   /* The executor locale is shared by all operands, not an independent
    * per-scalar choice. Use the existing category evaluator under each
    * interpretation; other ENV values remain abstract. */
-  bool locale_words = false;
-  for (unsigned w = 0; w < program->word_count; ++w)
-    locale_words |=
-        (abstract & (UINT64_C(1) << w)) &&
-        (constraints[w].locale_values || constraints[w].length_two_modes ||
-         constraints[w].repeat.length_two_modes ||
-         projections[w].locale_paired);
   if (!locale_words)
     return test_evaluate_correlated_states(program, nonempty, constraints,
                                            projections, lookup, context, false);
