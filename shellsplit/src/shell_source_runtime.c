@@ -647,6 +647,14 @@ void *shell_source_record_push(size_t size, size_t alignment) {
    * keeps them for the next. */
   shell_source_stack_block_t **link =
       block ? &block->next : &source_operation.record_blocks;
+  /* Both successors are outside the live record prefix. */
+  if (*link && size > (*link)->capacity && (*link)->next &&
+      size <= (*link)->next->capacity) {
+    shell_source_stack_block_t *small = *link, *large = small->next;
+    small->next = large->next;
+    large->next = small;
+    *link = large;
+  }
   if (!*link || size > (*link)->capacity) {
     size_t capacity = source_block_capacity(size);
     if (!capacity) {
