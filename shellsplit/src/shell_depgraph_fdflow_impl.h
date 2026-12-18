@@ -7757,8 +7757,8 @@ static SHELL_NONNULL(1, 2, 3, 8, 9, 10, 11) bool dep_fd_setup_failure_states(
   bool single_allocation = op_count && !mutations->count &&
                            ops[0].fd == SHELL_DEP_FD_NAMED &&
                            ops[0].resets_descriptor;
-  for (uint32_t op = 1; op < op_count; op++)
-    single_allocation &= ops[op].pos == ops[0].pos;
+  for (uint32_t op = 1; single_allocation && op < op_count; op++)
+    single_allocation = ops[op].pos == ops[0].pos;
   if (single_allocation) {
     *failures = (dep_fd_flow_t){0};
     uint8_t outcomes =
