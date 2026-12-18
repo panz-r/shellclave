@@ -508,9 +508,10 @@ static SHELL_NONNULL(1, 2) void *literal_walk_push(literal_walk_t *walk,
     literal_walk_fail(walk);
     return NULL;
   }
-  /* The assignment below covers the base only. Push functions fill named
-   * members; the rest of the unit must still start cleared. */
-  memset(frame, 0, size);
+  /* Word frames receive a complete initializer from literal_word_start.
+   * Other push helpers initialize only selected members after the base. */
+  if (step != LITERAL_WALK_WORD)
+    memset(frame, 0, size);
   *frame = (literal_walk_frame_t){walk->top, parser, mark, step, true};
   walk->top = frame;
   return frame;
