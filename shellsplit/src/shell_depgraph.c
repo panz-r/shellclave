@@ -41243,6 +41243,7 @@ typedef struct {
   uint32_t pipe_successor_node[SHELL_DEP_MAX_NODES];   /* node id plus one */
   uint32_t pipe_predecessor_node[SHELL_DEP_MAX_NODES]; /* node id plus one */
   bool pipe_neighbor_conflict;
+  bool stderr_piped[SHELL_DEP_MAX_NODES];
   uint8_t list_outgoing_connector_mask[SHELL_DEP_MAX_NODES];
   bool duplicate_list_outgoing_connector[SHELL_DEP_MAX_NODES];
   uint16_t cwd_transitions[SHELL_DEP_MAX_NODES];
@@ -41870,6 +41871,8 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       }
     }
 
+    if (edge->type == SHELL_EDGE_PIPE && edge->source_fd == 2)
+      index->stderr_piped[edge->from] = true;
     if (dep_validation_control_edge(edge->type) &&
         edge->dir == SHELL_DIR_FORWARD) {
       index->control_next[edge_index] = index->control_head[edge->from];
@@ -44184,7 +44187,6 @@ typedef struct {
   uint32_t guard_visits[SHELL_MAX_GROUPS];
   const dep_sair_case_path_t
       *case_paths; /* by initial CASE_SELECTION operation */
-  bool stderr_piped[SHELL_DEP_MAX_NODES];
 } dep_sair_journal_t;
 
 static SHELL_NONNULL(1) const shell_sair_operation_t *dep_sair_journal_take(
@@ -44313,7 +44315,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     uint32_t predecessor = r->index->pipe_predecessor_node[candidate->index];
     if (range->type == SHELL_TYPE_PIPELINE) {
       if (!last || predecessor != last->index + 1 ||
-          r->stderr_piped[last->index] !=
+          r->index->stderr_piped[last->index] !=
               (range->pipe_input_mode == SHELL_PIPE_MODE_STDOUT_AND_STDERR))
         return false;
     } else if (predecessor ||
@@ -45481,10 +45483,6 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
                                   .span_count = span_count,
                                   .ordinal = 1,
                                   .case_paths = case_paths};
-    for (uint32_t e = 0; e < graph->edge_count; ++e)
-      if (graph->edges[e].type == SHELL_EDGE_PIPE &&
-          graph->edges[e].source_fd == 2)
-        journal.stderr_piped[graph->edges[e].from] = true;
     dep_loop_transfer_t transfer;
     bool storage_failed = shell_source_allocation_failed();
     bool replayed =
