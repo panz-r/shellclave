@@ -36315,7 +36315,11 @@ static SHELL_NONNULL(1, 2, 3, 7, 8) shell_dep_error_t
     dep_sair_selector_t empty = {.value = empty_value,
                                  .length = empty_length,
                                  .kind = SHELL_SAIR_VALUE_EXACT};
-    dep_sair_selector_t nonempty = *selector;
+    dep_sair_selector_t nonempty;
+    nonempty.value = selector->value;
+    nonempty.length = selector->length;
+    nonempty.kind = selector->kind;
+    nonempty.constraint = selector->constraint;
     nonempty.constraint.middle_nonempty = true;
     size_t empty_arm, nonempty_arm;
     status = dep_sair_case_choose_one(cache, source, spans, count, owner,
@@ -36483,7 +36487,12 @@ static SHELL_NONNULL(1, 2, 3, 7, 8) shell_dep_error_t
   bool first = true;
   for (unsigned pending = v->domain; pending; pending &= pending - 1u) {
     unsigned i = (unsigned)shell_ctz32(pending);
-    dep_sair_selector_t projected = *selector;
+    /* The lower-level matcher reads the selector, not its category grid. */
+    dep_sair_selector_t projected;
+    projected.value = selector->value;
+    projected.length = selector->length;
+    projected.kind = selector->kind;
+    projected.constraint = selector->constraint;
     if (v->states & (1u << i)) {
       projected.value = v->bytes[i];
       projected.length = v->lengths[i];
