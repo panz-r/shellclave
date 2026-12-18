@@ -5921,13 +5921,9 @@ typedef struct {
  * source-ordered owner lists once, then visit only that owner's operations. */
 typedef struct {
   uint32_t io_head[SHELL_DEP_MAX_NODES];
-  uint32_t named_head[SHELL_DEP_MAX_NODES];
   uint32_t io_next[SHELL_DEP_MAX_EDGES];
   uint32_t pipe_out[SHELL_DEP_MAX_NODES];
   uint32_t pipe_in[SHELL_DEP_MAX_NODES];
-  uint32_t pipe_next_out[SHELL_DEP_MAX_EDGES];
-  uint32_t pipe_next_in[SHELL_DEP_MAX_EDGES];
-  bool private_execution[SHELL_DEP_MAX_NODES];
   bool effective_document[SHELL_DEP_MAX_EDGES];
 } dep_owner_edge_index_t;
 
@@ -6345,7 +6341,6 @@ struct dep_route_workspace {
   dep_route_set_t group_shell_time_routes[SHELL_MAX_GROUPS];
   bool group_shell_time_routes_ready[SHELL_MAX_GROUPS];
   uint32_t original_edge_count;
-  uint32_t pipe_count;
   /* Phase-local boundary reconciliation scratch. Only actual-flow resource
    * keys enter the index; redundant group exposures are never stored. */
   dep_stream_use_t external_keys[DEP_EXTERNAL_USE_CAPACITY];
@@ -16451,7 +16446,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   memset(owner_edges, 0, sizeof(*owner_edges));
   for (uint32_t node = 0; node < graph->node_count; node++) {
     owner_edges->io_head[node] = UINT32_MAX;
-    owner_edges->named_head[node] = UINT32_MAX;
     owner_edges->pipe_in[node] = UINT32_MAX;
     owner_edges->pipe_out[node] = UINT32_MAX;
   }
@@ -16526,10 +16520,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   for (uint32_t edge = original_edge_count; edge-- > 0;) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_EDGES);
     const shell_dep_edge_t *item = &original_edges[edge];
-    if (item->type == SHELL_EDGE_PIPE || item->type == SHELL_EDGE_BACKGROUND) {
-      owner_edges->private_execution[item->from] = true;
-      owner_edges->private_execution[item->to] = true;
-    }
     if (item->type == SHELL_EDGE_PIPE &&
         dep_is_execution_node(graph, item->from) &&
         dep_is_execution_node(graph, item->to) && local_owner[item->from] &&
@@ -16537,22 +16527,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       pipes[original_edge_count - ++pipe_count] = *item;
 
     uint32_t owner = UINT32_MAX;
-    uint32_t *head = NULL;
     if (dep_is_direct_io_edge(graph, item, &owner)) {
-      head = &owner_edges->io_head[owner];
-    } else if (item->type == SHELL_EDGE_FD_OPEN) {
-      if (item->target_fd == SHELL_DEP_FD_NAMED &&
-          graph->nodes[item->from].type == SHELL_NODE_DOC)
-        owner = item->to;
-      else if (item->source_fd == SHELL_DEP_FD_NAMED &&
-               graph->nodes[item->to].type == SHELL_NODE_DOC)
-        owner = item->from;
-      if (owner != UINT32_MAX)
-        head = &owner_edges->named_head[owner];
-    }
-    if (head) {
-      owner_edges->io_next[edge] = *head;
-      *head = edge;
+      owner_edges->io_next[edge] = owner_edges->io_head[owner];
+      owner_edges->io_head[owner] = edge;
     }
   }
   if (pipe_count && pipe_count != original_edge_count)
@@ -16561,9 +16538,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   for (uint32_t pipe = pipe_count; pipe-- > 0;) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_EDGES);
     uint32_t from = pipes[pipe].from, to = pipes[pipe].to;
-    owner_edges->pipe_next_out[pipe] = owner_edges->pipe_out[from];
     owner_edges->pipe_out[from] = pipe;
-    owner_edges->pipe_next_in[pipe] = owner_edges->pipe_in[to];
     owner_edges->pipe_in[to] = pipe;
   }
 
@@ -17515,8 +17490,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       dep_finalize_time_report_route(graph, timer, retained);
     }
   }
-
-  workspace->pipe_count = pipe_count;
 
   /* Resolved owner tables are still live here. Reconcile group exposures
    * before charging storage for executable uses, not at root publication. */
