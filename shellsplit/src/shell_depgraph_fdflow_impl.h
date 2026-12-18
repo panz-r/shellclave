@@ -7583,43 +7583,45 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
       }
     }
     /* Raise points of this batch join the running partition. */
-    for (uint32_t version = 0; version < scan->count[level]; version++) {
-      if (!dep_failure_bit(scan->raises[level], version))
-        continue;
-      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FAILURE_COMPOSITION);
-      dep_route_state_t raised =
-          dep_route_state_single(scan->root[level][version]);
-      dep_route_state_inherit(&raised, &scan->level[level]);
-      dep_route_state_t *running = &scan->pending[here][0][version];
-      if (!dep_failure_bit(scan->present[here][0], version)) {
-        *running = raised;
-        dep_failure_set(scan->present[here][0], version);
-      } else if (scan->anchor_level[here][version] == DEP_FAILURE_LEVELS) {
-        if (!dep_fd_join_versions(running, &raised, journal,
-                                  DEP_UNION_FAILURE_FACTS))
-          return false;
-      } else {
-        /* Walk the anchor's lineage back to this level: the running state
-         * differs from this raise point only where those batches changed
-         * something. Join into an uncorrelated copy, as dep_fd_join does: a
-         * correlated result stops a merge. */
-        dep_route_state_t joined = dep_route_state_single(running->root);
-        uint32_t left = running->root;
-        uint32_t walk = scan->anchor_version[here][version];
-        for (uint32_t at = scan->anchor_level[here][version]; at > level;
-             at--) {
-          uint32_t up = scan->parent[at][walk];
-          if (!dep_failure_join_batch(&joined, journal, left, raised.root,
-                                      scan->root[at - 1][up],
-                                      scan->root[at][walk]))
+    for (uint32_t word = 0; word * 64 < scan->count[level]; word++) {
+      uint64_t active = scan->raises[level][word];
+      for (; active; active &= active - 1) {
+        uint32_t version = word * 64 + (uint32_t)shell_ctz64(active);
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FAILURE_COMPOSITION);
+        dep_route_state_t raised =
+            dep_route_state_single(scan->root[level][version]);
+        dep_route_state_inherit(&raised, &scan->level[level]);
+        dep_route_state_t *running = &scan->pending[here][0][version];
+        if (!dep_failure_bit(scan->present[here][0], version)) {
+          *running = raised;
+          dep_failure_set(scan->present[here][0], version);
+        } else if (scan->anchor_level[here][version] == DEP_FAILURE_LEVELS) {
+          if (!dep_fd_join_versions(running, &raised, journal,
+                                    DEP_UNION_FAILURE_FACTS))
             return false;
-          walk = up;
+        } else {
+          /* Walk the anchor's lineage back to this level: the running state
+           * differs from this raise point only where those batches changed
+           * something. Join into an uncorrelated copy, as dep_fd_join does: a
+           * correlated result stops a merge. */
+          dep_route_state_t joined = dep_route_state_single(running->root);
+          uint32_t left = running->root;
+          uint32_t walk = scan->anchor_version[here][version];
+          for (uint32_t at = scan->anchor_level[here][version]; at > level;
+               at--) {
+            uint32_t up = scan->parent[at][walk];
+            if (!dep_failure_join_batch(&joined, journal, left, raised.root,
+                                        scan->root[at - 1][up],
+                                        scan->root[at][walk]))
+              return false;
+            walk = up;
+          }
+          running->root = joined.root;
+          running->truncated |= joined.truncated;
         }
-        running->root = joined.root;
-        running->truncated |= joined.truncated;
+        scan->anchor_level[here][version] = level;
+        scan->anchor_version[here][version] = version;
       }
-      scan->anchor_level[here][version] = level;
-      scan->anchor_version[here][version] = version;
     }
   }
   /* The undo-list classes matter only while unwinding: a version leaves one
