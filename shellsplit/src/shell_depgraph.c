@@ -41295,6 +41295,7 @@ typedef struct {
   uint16_t comparison_operand_count[SHELL_DEP_MAX_NODES];
   uint16_t list_incoming_edge_count[SHELL_DEP_MAX_NODES];
   uint32_t list_predecessor_node[SHELL_DEP_MAX_NODES]; /* node id plus one */
+  bool has_list_predecessor;
   const char *list_successor_start[SHELL_DEP_MAX_NODES];
   uint32_t pipe_successor_node[SHELL_DEP_MAX_NODES];   /* node id plus one */
   uint32_t pipe_predecessor_node[SHELL_DEP_MAX_NODES]; /* node id plus one */
@@ -41694,8 +41695,10 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     if (edge->type == SHELL_EDGE_SEQ || edge->type == SHELL_EDGE_AND ||
         edge->type == SHELL_EDGE_OR || edge->type == SHELL_EDGE_BACKGROUND) {
       index->list_incoming_edge_count[edge->to]++;
-      if (dep_is_execution_node(graph, edge->from))
+      if (dep_is_execution_node(graph, edge->from)) {
         index->list_predecessor_node[edge->to] = edge->from + 1;
+        index->has_list_predecessor = true;
+      }
       if (dep_is_execution_node(graph, edge->to) &&
           dep_execution_ordinal(from) == dep_execution_ordinal(to)) {
         const char *start = dep_execution_occurrence(to);
@@ -48813,109 +48816,112 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                !document_opener_candidate[i])
         dep_validation_error(&r, "DOC node %u: no opening owner", i);
     }
-    /* List connectors identify separate stages of the same lexical scope.
-     * Index their components once, so a nonpersistent open cannot escape to
-     * any such stage, not just its immediate successor. */
-    uint32_t list_component_parent[SHELL_DEP_MAX_NODES];
-    uint8_t list_component_rank[SHELL_DEP_MAX_NODES] = {0};
-    for (uint32_t i = 0; i < g->node_count; ++i)
-      list_component_parent[i] = i;
-    if (r.valid)
-      for (uint32_t i = 0; i < g->node_count; ++i) {
-        if (!index.list_predecessor_node[i])
-          continue;
-        uint32_t stage_root =
-            dep_find_list_component_root(list_component_parent, i);
-        uint32_t predecessor_root = dep_find_list_component_root(
-            list_component_parent, index.list_predecessor_node[i] - 1);
-        if (stage_root == predecessor_root)
-          continue;
-        if (list_component_rank[stage_root] <
-            list_component_rank[predecessor_root])
-          list_component_parent[stage_root] = predecessor_root;
-        else {
-          list_component_parent[predecessor_root] = stage_root;
-          if (list_component_rank[stage_root] ==
+    if (index.has_list_predecessor) {
+      /* List connectors identify separate stages of the same lexical scope.
+       * Index their components once, so a nonpersistent open cannot escape to
+       * any such stage, not just its immediate successor. */
+      uint32_t list_component_parent[SHELL_DEP_MAX_NODES];
+      uint8_t list_component_rank[SHELL_DEP_MAX_NODES] = {0};
+      for (uint32_t i = 0; i < g->node_count; ++i)
+        list_component_parent[i] = i;
+      if (r.valid)
+        for (uint32_t i = 0; i < g->node_count; ++i) {
+          if (!index.list_predecessor_node[i])
+            continue;
+          uint32_t stage_root =
+              dep_find_list_component_root(list_component_parent, i);
+          uint32_t predecessor_root = dep_find_list_component_root(
+              list_component_parent, index.list_predecessor_node[i] - 1);
+          if (stage_root == predecessor_root)
+            continue;
+          if (list_component_rank[stage_root] <
               list_component_rank[predecessor_root])
-            ++list_component_rank[stage_root];
+            list_component_parent[stage_root] = predecessor_root;
+          else {
+            list_component_parent[predecessor_root] = stage_root;
+            if (list_component_rank[stage_root] ==
+                list_component_rank[predecessor_root])
+              ++list_component_rank[stage_root];
+          }
+        }
+      if (!(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
+        for (uint32_t i = 0; i < g->node_count && r.valid; ++i) {
+          if (g->nodes[i].type != SHELL_NODE_CMD)
+            continue;
+          const shell_dep_cmd_t *cmd = &g->nodes[i].cmd;
+          if (dep_validation_pipe_list_escape(g, &index, list_component_parent,
+                                              i, cmd->pipe_stdin_source,
+                                              cmd->pipe_stdin_target) ||
+              dep_validation_pipe_list_escape(g, &index, list_component_parent,
+                                              i, cmd->pipe_stdout_source,
+                                              cmd->pipe_stdout_target))
+            dep_validation_error(
+                &r, "CMD node %u: pipe binding escapes list stage", i);
         }
       }
-    if (!(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
-      for (uint32_t i = 0; i < g->node_count && r.valid; ++i) {
-        if (g->nodes[i].type != SHELL_NODE_CMD)
+      for (uint32_t i = 0; i < g->edge_count && r.valid; ++i) {
+        const shell_dep_edge_t *edge = &g->edges[i];
+        if (((edge->type == SHELL_EDGE_PIPE &&
+              !(g->status & SHELL_DEP_STATUS_TRUNCATED)) ||
+             edge->type == SHELL_EDGE_FD_OPEN ||
+             (edge->type == SHELL_EDGE_SUBST &&
+              edge->flags == SHELL_DEP_EDGE_FLAG_NONE &&
+              edge->target_fd != SHELL_DEP_FD_NONE)) &&
+            edge->from != edge->to && dep_is_execution_node(g, edge->from) &&
+            dep_is_execution_node(g, edge->to) &&
+            dep_find_list_component_root(list_component_parent, edge->from) ==
+                dep_find_list_component_root(list_component_parent, edge->to)) {
+          dep_validation_edge_error(
+              &r, i,
+              edge->type == SHELL_EDGE_PIPE
+                  ? "pipe route crosses retained list scope"
+                  : "process route crosses retained list scope");
+          break;
+        }
+        if (edge->type != SHELL_EDGE_READ && edge->type != SHELL_EDGE_WRITE &&
+            edge->type != SHELL_EDGE_APPEND)
           continue;
-        const shell_dep_cmd_t *cmd = &g->nodes[i].cmd;
-        if (dep_validation_pipe_list_escape(g, &index, list_component_parent, i,
-                                            cmd->pipe_stdin_source,
-                                            cmd->pipe_stdin_target) ||
-            dep_validation_pipe_list_escape(g, &index, list_component_parent, i,
-                                            cmd->pipe_stdout_source,
-                                            cmd->pipe_stdout_target))
-          dep_validation_error(
-              &r, "CMD node %u: pipe binding escapes list stage", i);
+        uint32_t document = dep_edge_document_index(g, edge);
+        if (document == UINT32_MAX)
+          continue;
+        shell_dep_doc_kind_t kind = g->nodes[document].doc.kind;
+        if (kind != SHELL_DOC_FILE && kind != SHELL_DOC_HERESTRING &&
+            kind != SHELL_DOC_HEREDOC)
+          continue;
+        /* Named allocations may persist even on ordinary commands. Elided
+         * setup may also admit multiple opening witnesses if a substitution
+         * inherits a route and has redirections of its own. */
+        if (index.doc_setup[document] || document_opener_ambiguous[document])
+          continue;
+        uint32_t opener = document_opener_candidate[document];
+        if (!opener)
+          continue;
+        shell_dep_edge_t opener_fd_key = {
+            .from = opener - 1,
+            .source_fd = document_opener_fd[document],
+        };
+        uint32_t named_match = 0;
+        (void)shell_avl_insert(named_fd_copy_edges, named_fd_copy_root,
+                               SHELL_DEP_MAX_EDGES + 1, SHELL_DEP_MAX_EDGES,
+                               dep_compare_named_fd_copy_sources, g,
+                               &opener_fd_key, &named_match);
+        if (named_match)
+          continue;
+        uint32_t route_stage = document == edge->from ? edge->to : edge->from;
+        const shell_dep_node_t *opening_stage = &g->nodes[opener - 1];
+        dep_token_t target;
+        if (opening_stage->type != SHELL_NODE_CMD ||
+            g->nodes[route_stage].type != SHELL_NODE_CMD ||
+            route_stage == opener - 1 ||
+            dep_find_list_component_root(list_component_parent, route_stage) !=
+                dep_find_list_component_root(list_component_parent,
+                                             opener - 1) ||
+            !dep_validation_effective_token(&opening_stage->cmd, &target) ||
+            dep_token_static_equals(&target, "exec"))
+          continue;
+        dep_validation_edge_error(&r, i,
+                                  "document route escapes nonpersistent open");
       }
-    }
-    for (uint32_t i = 0; i < g->edge_count && r.valid; ++i) {
-      const shell_dep_edge_t *edge = &g->edges[i];
-      if (((edge->type == SHELL_EDGE_PIPE &&
-            !(g->status & SHELL_DEP_STATUS_TRUNCATED)) ||
-           edge->type == SHELL_EDGE_FD_OPEN ||
-           (edge->type == SHELL_EDGE_SUBST &&
-            edge->flags == SHELL_DEP_EDGE_FLAG_NONE &&
-            edge->target_fd != SHELL_DEP_FD_NONE)) &&
-          edge->from != edge->to && dep_is_execution_node(g, edge->from) &&
-          dep_is_execution_node(g, edge->to) &&
-          dep_find_list_component_root(list_component_parent, edge->from) ==
-              dep_find_list_component_root(list_component_parent, edge->to)) {
-        dep_validation_edge_error(
-            &r, i,
-            edge->type == SHELL_EDGE_PIPE
-                ? "pipe route crosses retained list scope"
-                : "process route crosses retained list scope");
-        break;
-      }
-      if (edge->type != SHELL_EDGE_READ && edge->type != SHELL_EDGE_WRITE &&
-          edge->type != SHELL_EDGE_APPEND)
-        continue;
-      uint32_t document = dep_edge_document_index(g, edge);
-      if (document == UINT32_MAX)
-        continue;
-      shell_dep_doc_kind_t kind = g->nodes[document].doc.kind;
-      if (kind != SHELL_DOC_FILE && kind != SHELL_DOC_HERESTRING &&
-          kind != SHELL_DOC_HEREDOC)
-        continue;
-      /* Named allocations may persist even on ordinary commands. Elided
-       * setup may also admit multiple opening witnesses if a substitution
-       * inherits a route and has redirections of its own. */
-      if (index.doc_setup[document] || document_opener_ambiguous[document])
-        continue;
-      uint32_t opener = document_opener_candidate[document];
-      if (!opener)
-        continue;
-      shell_dep_edge_t opener_fd_key = {
-          .from = opener - 1,
-          .source_fd = document_opener_fd[document],
-      };
-      uint32_t named_match = 0;
-      (void)shell_avl_insert(named_fd_copy_edges, named_fd_copy_root,
-                             SHELL_DEP_MAX_EDGES + 1, SHELL_DEP_MAX_EDGES,
-                             dep_compare_named_fd_copy_sources, g,
-                             &opener_fd_key, &named_match);
-      if (named_match)
-        continue;
-      uint32_t route_stage = document == edge->from ? edge->to : edge->from;
-      const shell_dep_node_t *opening_stage = &g->nodes[opener - 1];
-      dep_token_t target;
-      if (opening_stage->type != SHELL_NODE_CMD ||
-          g->nodes[route_stage].type != SHELL_NODE_CMD ||
-          route_stage == opener - 1 ||
-          dep_find_list_component_root(list_component_parent, route_stage) !=
-              dep_find_list_component_root(list_component_parent, opener - 1) ||
-          !dep_validation_effective_token(&opening_stage->cmd, &target) ||
-          dep_token_static_equals(&target, "exec"))
-        continue;
-      dep_validation_edge_error(&r, i,
-                                "document route escapes nonpersistent open");
     }
     if (r.valid && implicit_input && !possible_background)
       dep_validation_error(&r, "implicit async input without background stage");
