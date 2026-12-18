@@ -511,6 +511,24 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_character_bounds(
   bool nonascii_run = false;
   size_t utf8_end = 0, utf8_count = 0;
   for (size_t i = 0; i < length; ++i) {
+    if (!result.inert && length - i >= sizeof(uint64_t) &&
+        (!result.utf8_valid || i == utf8_end)) {
+      uint64_t word;
+      memcpy(&word, value + i, sizeof(word));
+      if (!(word & UINT64_C(0x8080808080808080))) {
+        result.lower += sizeof(word);
+        result.suffix += sizeof(word);
+        if (result.prefix == i)
+          result.prefix += sizeof(word);
+        nonascii_run = false;
+        if (result.utf8_valid) {
+          utf8_end += sizeof(word);
+          utf8_count += sizeof(word);
+        }
+        i += sizeof(word) - 1;
+        continue;
+      }
+    }
     bool nonascii = (unsigned char)value[i] >= 128;
     result.inert &= shell_scalar_inert_byte((unsigned char)value[i]);
     if (!nonascii || !nonascii_run)
