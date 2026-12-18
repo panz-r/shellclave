@@ -892,7 +892,8 @@ static SHELL_NONNULL(1, 2) unsigned dep_fd_domain_origins(
   shell_fd_partition_t partition = dep_fd_domain(state, journal);
   unsigned origins = 0;
   for (uint32_t part = 0; part < SHELL_FD_PARTS; part++)
-    if (shell_fd_occupancy_feasible(&partition.part[part]))
+    if (!(origins & (1u << (part >> 1))) &&
+        shell_fd_occupancy_feasible(&partition.part[part]))
       origins |= 1u << (part >> 1);
   return origins;
 }
