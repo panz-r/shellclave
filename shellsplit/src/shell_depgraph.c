@@ -13215,9 +13215,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) void dep_complete_cwd_groups(
         dep_cwd_add(&completed, i, entry);
       if (body.mask & (1u << i)) {
         dep_cwd_state_t state = groups[group].isolated ? entry : body.state[i];
-        for (unsigned target = 0; target < 5; target++)
-          if (completion.outcome[i] & (1u << target))
-            dep_cwd_add(&completed, target, state);
+        for (unsigned pending = completion.outcome[i] & 0x1fu; pending;
+             pending &= pending - 1u)
+          dep_cwd_add(&completed, (unsigned)shell_ctz32(pending), state);
       }
     }
     dep_cwd_finish(context, group, &completed);
