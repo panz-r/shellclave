@@ -1783,33 +1783,32 @@ typedef struct {
  * Spaces and tabs may surround an index. A signed offset requires whitespace
  * after the colon. A negative length marks an endpoint
  * relative to the end of the original value.
- * Arithmetic expansion requires a constant signed 64-bit value with no variable
- * reads or writes. Unprotected bytes must be inert under default IFS and
- * pathname expansion (extended globbing must be disabled). Expansion-produced
- * non-NUL bytes other than space, tab, newline, *, ? and [ are field-inert
- * under C/POSIX and UTF-8, including controls, backslashes, closing brackets
- * and malformed high-byte spans. This does not assert a character count.
- * Literal source affixes also admit high bytes, interior #, ] and tildes
- * proved inactive by whole-word scanning; active source globs and brace
- * expansion remain excluded. An unquoted result must contain at least one
- * byte.
- * Skipped lists still undergo syntax checks. A simple command in a loop body
- * may end in one << with a quoted delimiter immediately followed by a newline.
- * The literal body and closing delimiter must fit inside the same list.
- * Deferred bodies crossing compound boundaries remain unsupported. Analysis
- * starts with Bash's default IFS and inherited standard descriptors. SEQ edges
- * join the lowered command segments, including executed guards and loop
- * transfers. Compound exit-status consumers remain outside the lowered subset.
- * A script requiring more than 16 iterations for one loop entry, more than 64
- * visits to one lexical loop across enclosing iterations, or more than 64
- * lowered command stages returns SHELL_DEP_EUNMODELED. The shared
- * compound span inventory, work and graph limits still apply and can return
- * SHELL_DEP_ETRUNC. A script can exceed the fixed graph capacity of 128
- * nodes or 256 edges before reaching the stage limit. For example, 48
- * commands with two distinct file arguments each require at least 144
- * nodes. A loop graph is published only on success. Resolved path arguments
- * may borrow bytes from the workspace. Keep the workspace alive and do not
- * reuse it while reading those bytes.
+ * Outside assignments and for lists, arithmetic expansion requires a
+ * constant signed 64-bit value with no variable reads or writes. Unprotected
+ * bytes must be inert under default IFS and pathname expansion (extended
+ * globbing must be disabled). Expansion-produced non-NUL bytes other than
+ * space, tab, newline, *, ? and [ are field-inert under C/POSIX and UTF-8,
+ * including controls, backslashes, closing brackets and malformed high-byte
+ * spans. This does not assert a character count. Literal source affixes also
+ * admit high bytes, interior #, ] and tildes proved inactive by whole-word
+ * scanning; active source globs and brace expansion remain excluded. An
+ * unquoted result must contain at least one byte. Skipped lists still undergo
+ * syntax checks. A simple command in a loop body may end in one << with a
+ * quoted delimiter immediately followed by a newline. The literal body and
+ * closing delimiter must fit inside the same list. Deferred bodies crossing
+ * compound boundaries remain unsupported. Analysis starts with Bash's default
+ * IFS and inherited standard descriptors. SEQ edges join the lowered command
+ * segments, including executed guards and loop transfers. Compound exit-status
+ * consumers remain outside the lowered subset. A script requiring more than 16
+ * iterations for one loop entry, more than 64 visits to one lexical loop across
+ * enclosing iterations, or more than 64 lowered command stages returns
+ * SHELL_DEP_EUNMODELED. The shared compound span inventory, work and graph
+ * limits still apply and can return SHELL_DEP_ETRUNC. A script can exceed the
+ * fixed graph capacity of 128 nodes or 256 edges before reaching the stage
+ * limit. For example, 48 commands with two distinct file arguments each require
+ * at least 144 nodes. A loop graph is published only on success. Resolved path
+ * arguments may borrow bytes from the workspace. Keep the workspace alive and
+ * do not reuse it while reading those bytes.
  *
  * Cost. Descriptor analysis is one forward interpretation over the execution
  * events, on one persistent state: hash-consed Patricia maps keyed by 32-bit
