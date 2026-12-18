@@ -32629,18 +32629,18 @@ static SHELL_NONNULL(1, 2, 3) void dep_external_owner_collect(
       if (workspace->route_standard_mask[owner] & (1u << fd))
         continue;
     }
-    for (uint32_t access = DEP_FD_ACCESS_READ; access <= DEP_FD_ACCESS_WRITE;
-         access <<= 1) {
-      if ((access == DEP_FD_ACCESS_READ && !workspace->generic_read[owner]) ||
-          (workspace->test_body[owner] && fd != 2))
-        continue;
-      bool used =
-          sparse ? fd <= 2 ||
-                       (workspace->owner_uses[owner][use].touched & access) != 0
-                 : (fd == 0 ? access == DEP_FD_ACCESS_READ
-                            : access == DEP_FD_ACCESS_WRITE);
-      if (!used)
-        continue;
+    if (workspace->test_body[owner] && fd != 2)
+      continue;
+    uint32_t directions =
+        sparse    ? fd <= 2 ? DEP_FD_ACCESS_BOTH
+                            : workspace->owner_uses[owner][use].touched &
+                               DEP_FD_ACCESS_BOTH
+        : fd == 0 ? DEP_FD_ACCESS_READ
+                  : DEP_FD_ACCESS_WRITE;
+    if (!workspace->generic_read[owner])
+      directions &= ~((uint32_t)DEP_FD_ACCESS_READ);
+    for (; directions; directions &= directions - 1u) {
+      uint32_t access = directions & (0u - directions);
       dep_route_set_t choices = dep_route_state_get_access(
           &workspace->owner_route_state[owner], &workspace->journal,
           dep_fd_numeric(fd), (dep_fd_access_t)access);
