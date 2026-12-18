@@ -47364,7 +47364,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   /* Candidate stage that opened each document, stored as node index plus one.
    */
   uint32_t document_opener_candidate[SHELL_DEP_MAX_NODES] = {0};
-  uint32_t document_opener_fd[SHELL_DEP_MAX_NODES] = {0};
+  uint32_t document_opener_fd[SHELL_DEP_MAX_NODES];
   bool document_opener_ambiguous[SHELL_DEP_MAX_NODES] = {0};
   /* Lowered foreground commands without redirects retain a route for each
    * standard descriptor, even when argv contains resolved parameters. */
