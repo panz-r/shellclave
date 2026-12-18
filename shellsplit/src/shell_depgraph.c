@@ -12550,8 +12550,7 @@ static SHELL_NONNULL(1) void dep_control_stream_initialize(
   /* Each event initializes its own status, execution and entry fields
    * before the cursor advances. Later events read only initialized entries. */
   DEP_CONTROL_CLEAR(async_entry_status, stream->event_slot_capacity);
-  DEP_CONTROL_CLEAR(group_event, stream->group_capacity);
-  DEP_CONTROL_CLEAR(active, stream->group_capacity);
+  /* Pushing a group initializes its stack slot and event index. */
   DEP_CONTROL_CLEAR(if_exit, stream->group_capacity);
   DEP_CONTROL_CLEAR(if_section, stream->group_capacity);
   DEP_CONTROL_CLEAR(if_condition, stream->group_capacity);
