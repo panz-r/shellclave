@@ -35285,11 +35285,14 @@ static SHELL_NONNULL(1) bool dep_case_anchor_conflict(
     const shell_scalar_pattern_atom_t *atoms, size_t count,
     shell_dep_scalar_literal_t affix, bool reverse, bool extra,
     int middle_char) {
-  for (size_t j = 0; j < count; ++j) {
+  /* Only the affix and, optionally, one middle character are known. */
+  size_t limit = count;
+  if (affix.value_len < limit)
+    limit = affix.value_len + extra;
+  for (size_t j = 0; j < limit; ++j) {
     const shell_scalar_pattern_atom_t *atom =
         &atoms[reverse ? count - j - 1 : j];
-    if (atom->kind == '*' || j > affix.value_len ||
-        (j == affix.value_len && !extra))
+    if (atom->kind == '*')
       break;
     if (!shell_source_work_charge(10u * (atom->set_length + 1u)))
       return false;
