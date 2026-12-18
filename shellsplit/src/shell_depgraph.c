@@ -24191,14 +24191,18 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_value_impl(
     }
   } else if (op == '#' || op == '%') {
     size_t n = parameter->operand_length;
-    const char *star =
-        parameter->literal_trim ? NULL : memchr(parameter->operand, '*', n);
-    bool general =
-        !parameter->literal_trim &&
-        (memchr(parameter->operand, '?', n) ||
-         memchr(parameter->operand, '[', n) ||
-         (star &&
-          memchr(star + 1, '*', n - (size_t)(star - parameter->operand) - 1)));
+    const char *star = NULL;
+    bool general = false;
+    if (!parameter->literal_trim)
+      for (size_t i = 0; i < n; ++i) {
+        char c = parameter->operand[i];
+        if (c == '?' || c == '[' || (c == '*' && star)) {
+          general = true;
+          break;
+        }
+        if (c == '*')
+          star = parameter->operand + i;
+      }
     if (!dep_for_value_is_ascii(parameter->operand, n)) {
       /* Non-ASCII literal runs must match whole characters in a strictly
        * valid subject. Character-sensitive atoms additionally require
