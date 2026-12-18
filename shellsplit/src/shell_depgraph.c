@@ -14254,7 +14254,7 @@ static SHELL_NONNULL(1, 3) int dep_edge_identity_compare(const void *context,
                                                          const void *key);
 
 typedef struct {
-  shell_avl_node_t links[SHELL_DEP_MAX_EDGES];
+  shell_avl_node_t *links;
   uint32_t root, first;
   bool imported;
   const shell_dep_graph_t *graph;
@@ -14302,7 +14302,9 @@ static SHELL_NONNULL(1, 2) bool dep_route_edge_add(
 bool shellsplit_test_resolved_edge_scan_work_contract(void) {
   shell_dep_graph_t graph = {.node_count = 65};
   graph.nodes[0].type = SHELL_NODE_CMD;
+  shell_avl_node_t links[SHELL_DEP_MAX_EDGES];
   dep_route_edge_index_t index;
+  index.links = links;
   index.root = 0;
   index.first = 0;
   index.graph = &graph;
@@ -17349,7 +17351,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
             &owner_state, &workspace->journal, fd, direction);
         if (alternatives.truncated)
           graph->status |= SHELL_DEP_STATUS_TRUNCATED;
+        shell_avl_node_t links[SHELL_DEP_MAX_EDGES];
         dep_route_edge_index_t route_index;
+        route_index.links = links;
         route_index.root = 0;
         route_index.first = graph->edge_count;
         route_index.graph = graph;
@@ -18354,6 +18358,8 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_fd_import_uses(
    * child owners are fresh, so only this join's newly emitted edges can
    * duplicate another imported route. */
   dep_route_edge_index_t index;
+  /* Capture reconciliation has finished using the endpoint index. */
+  index.links = out_streams->join->endpoint_index;
   index.root = 0;
   index.first = out->edge_count;
   index.graph = out;
@@ -20879,7 +20885,9 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_time_report_route(
 
   bool complete = !snapshot.truncated;
   uint32_t retained_graph_routes = 0;
+  shell_avl_node_t links[SHELL_DEP_MAX_EDGES];
   dep_route_edge_index_t route_index;
+  route_index.links = links;
   route_index.root = 0;
   route_index.first = graph->edge_count;
   route_index.graph = graph;
@@ -48932,6 +48940,8 @@ bool shellsplit_test_stream_inventory_cutoff_contract(void) {
   g->node_count = 3;
   g->nodes[0].type = SHELL_NODE_CMD;
   g->nodes[1].type = g->nodes[2].type = SHELL_NODE_DOC;
+  shell_avl_node_t links[SHELL_DEP_MAX_EDGES];
+  edges->links = links;
   edges->graph = g;
   const dep_fd_ref_t fd = dep_fd_numeric(1);
   const dep_fd_ref_t name = {.name = source + 30,
