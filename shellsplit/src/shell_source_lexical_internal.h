@@ -321,6 +321,9 @@ static inline size_t shell_source_skip_escaped_line_endings(const char *input,
                                                             size_t position) {
   if (!input || position > length)
     return 0;
+  if (length - position < 2 || input[position] != '\\' ||
+      input[position + 1] != '\n')
+    return shell_source_work_exhausted() ? length : position;
   size_t start = position;
   size_t stop = position + shell_source_work_probe_limit(length - position);
   while (position < stop && position + 1 < length && input[position] == '\\') {
