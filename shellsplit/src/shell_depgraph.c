@@ -41389,8 +41389,9 @@ typedef struct {
   bool expansion_substitution;
   bool expansion_collector[SHELL_DEP_MAX_NODES];
   uint32_t expansion_consumer[SHELL_DEP_MAX_NODES];
-  uint32_t control_head[SHELL_DEP_MAX_NODES];
-  uint32_t control_next[SHELL_DEP_MAX_EDGES];
+  /* Edge indices plus one; zero ends each adjacency list. */
+  uint16_t control_head[SHELL_DEP_MAX_NODES];
+  uint16_t control_next[SHELL_DEP_MAX_EDGES];
   uint16_t comparison_owner[SHELL_DEP_MAX_NODES];
   uint16_t comparison_left[SHELL_DEP_MAX_NODES];
   uint16_t comparison_right[SHELL_DEP_MAX_NODES];
@@ -41656,7 +41657,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     }
     if (graph->nodes[node].type == SHELL_NODE_ENDPOINT)
       index->endpoint_topology_valid[node] = true;
-    index->control_head[node] = UINT32_MAX;
+    index->control_head[node] = 0;
     index->has_group |= graph->nodes[node].type == SHELL_NODE_GROUP;
     if (graph->nodes[node].type == SHELL_NODE_CMD) {
       const shell_dep_cmd_t *cmd = &graph->nodes[node].cmd;
@@ -41995,7 +41996,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     if (dep_validation_control_edge(edge->type) &&
         edge->dir == SHELL_DIR_FORWARD) {
       index->control_next[edge_index] = index->control_head[edge->from];
-      index->control_head[edge->from] = edge_index;
+      index->control_head[edge->from] = (uint16_t)(edge_index + 1);
       index->control_indegree[edge->to]++;
       index->has_control_arc = true;
     }
@@ -42422,8 +42423,9 @@ static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
       if (--indegree[target] == 0)
         queue[tail++] = (uint16_t)target;
     }
-    for (uint32_t edge = index->control_head[node]; edge != UINT32_MAX;
-         edge = index->control_next[edge]) {
+    for (uint32_t link = index->control_head[node]; link;
+         link = index->control_next[link - 1]) {
+      uint32_t edge = link - 1;
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
       const shell_dep_edge_t *relation = &graph->edges[edge];
       uint32_t target =
@@ -42444,7 +42446,7 @@ static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
 static SHELL_NONNULL(1, 2) bool dep_validation_expansion_acyclic(
     const shell_dep_graph_t *graph, dep_validation_index_t *index) {
   for (uint32_t node = 0; node < graph->node_count; node++) {
-    index->control_head[node] = UINT32_MAX;
+    index->control_head[node] = 0;
     index->control_indegree[node] = 0;
   }
   for (uint32_t i = 0; i < graph->edge_count; i++) {
@@ -42472,7 +42474,7 @@ static SHELL_NONNULL(1, 2) bool dep_validation_expansion_acyclic(
     uint32_t from = structural ? edge->to : edge->from;
     uint32_t to = structural ? edge->from : edge->to;
     index->control_next[i] = index->control_head[from];
-    index->control_head[from] = i;
+    index->control_head[from] = (uint16_t)(i + 1);
     index->control_indegree[to]++;
   }
   return dep_validation_control_acyclic(graph, index, true);
@@ -46071,8 +46073,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         uint32_t matched = 0;
         bool seq = false, pipe_out = false, pipe_err = false;
         if (command_seen)
-          for (uint32_t edge = index.control_head[previous_command_node];
-               edge != UINT32_MAX; edge = index.control_next[edge]) {
+          for (uint32_t link = index.control_head[previous_command_node]; link;
+               link = index.control_next[link - 1]) {
+            uint32_t edge = link - 1;
             DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
             const shell_dep_edge_t *relation = &g->edges[edge];
             if (relation->to != i)
@@ -46427,8 +46430,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                        !cmd->pipeline_negation_count &&
                        !index.pipe_predecessor_node[i] &&
                        !index.pipe_successor_node[i];
-            for (uint32_t edge = index.control_head[i]; edge != UINT32_MAX;
-                 edge = index.control_next[edge]) {
+            for (uint32_t link = index.control_head[i]; link;
+                 link = index.control_next[link - 1]) {
+              uint32_t edge = link - 1;
               DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
               if (g->nodes[g->edges[edge].to].execution_ordinal == ordinal)
                 admitted = false;
