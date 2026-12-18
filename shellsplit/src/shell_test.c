@@ -2871,6 +2871,8 @@ static unsigned test_evaluate_correlated_states(
     return SHELL_TEST_ERROR_RESULT;
   if (state.overflow || !state.count)
     return initial;
+  shell_test_abstract_constraint_t refined[SHELL_DEP_MAX_TOKENS];
+  bool refined_initialized = false;
   unsigned outcomes = 0, stride = 1, domain = 1;
   for (unsigned i = 0; i < state.count; ++i) {
     unsigned categories = state.axes[i].states;
@@ -2888,18 +2890,22 @@ static unsigned test_evaluate_correlated_states(
     }
     if (!shell_source_work_charge(program->count))
       return SHELL_TEST_ERROR_RESULT;
-    shell_test_abstract_constraint_t refined[SHELL_DEP_MAX_TOKENS];
     shell_test_value_t words[SHELL_DEP_MAX_TOKENS];
     shell_test_program_t selected_program = *program;
     uint64_t selected_nonempty = nonempty;
     if (constraints) {
-      memcpy(refined, constraints, program->word_count * sizeof(*refined));
+      if (!refined_initialized) {
+        memcpy(refined, constraints, program->word_count * sizeof(*refined));
+        refined_initialized = true;
+      }
       if (project_words) {
         memcpy(words, program->words, program->word_count * sizeof(*words));
         selected_program.words = words;
       }
       for (unsigned w = 0; w < program->word_count; ++w) {
         if (axis_of[w]) {
+          /* These are the only constraint fields derived from the tuple. */
+          refined[w].decimal_nonzero = constraints[w].decimal_nonzero;
           refined[w].scalar_states = state.axes[axis_of[w] - 1].selected;
           if (refined[w].finite)
             refined[w].finite_states = refined[w].scalar_states;
