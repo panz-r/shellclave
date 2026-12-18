@@ -44436,8 +44436,12 @@ static bool dep_sair_validate_word_reads(const shell_dep_graph_t *graph,
   const shell_sair_operation_t *value = &graph->sair_operations[composition];
   dep_token_t word = {graph->sair_source + value->source_offset,
                       value->source_length};
+  typedef struct {
+    const char *name;
+    uint32_t name_length, name_logical_length;
+  } read_name_t;
   struct {
-    dep_loop_parameter_t parameter;
+    read_name_t parameter;
     uint32_t source_offset, source_length;
   } expected[DEP_LOOP_WORD_FRAGMENT_LIMIT];
   size_t count = 0;
@@ -44452,7 +44456,9 @@ static bool dep_sair_validate_word_reads(const shell_dep_graph_t *graph,
       continue;
     if (count == DEP_LOOP_WORD_FRAGMENT_LIMIT)
       return false;
-    expected[count].parameter = parameter;
+    expected[count].parameter =
+        (read_name_t){parameter.name, (uint32_t)parameter.name_length,
+                      (uint32_t)parameter.name_logical_length};
     expected[count].source_offset =
         value->source_offset + (uint32_t)fragment.start;
     expected[count].source_length = (uint32_t)(fragment.after - fragment.start);
@@ -44465,7 +44471,7 @@ static bool dep_sair_validate_word_reads(const shell_dep_graph_t *graph,
   for (size_t j = 0; j < count; ++j) {
     const shell_sair_operation_t *op =
         &graph->sair_operations[composition - count + j];
-    const dep_loop_parameter_t *parameter = &expected[j].parameter;
+    const read_name_t *parameter = &expected[j].parameter;
     if (op->kind != SHELL_SAIR_SCALAR_READ ||
         op->before_ordinal != value->before_ordinal ||
         op->source_offset != expected[j].source_offset ||
