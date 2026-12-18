@@ -48821,11 +48821,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            * model. Do not infer this for builtins, wrappers, or pipelines. */
           dep_token_t external;
           if (!complex_streams && !cwd_changes &&
+              (!inherited_input[i] || !inherited_output[i] ||
+               !external_stderr[i]) &&
               cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
               dep_validation_effective_token(cmd, &external) &&
-              !shell_source_word_is_builtin(external.start, external.len) &&
-              (!inherited_input[i] || !inherited_output[i] ||
-               !external_stderr[i]))
+              !shell_source_word_is_builtin(external.start, external.len))
             dep_validation_error(&r, "CMD node %u: missing standard byte route",
                                  i);
           /* A reached redirect-free standalone external async command with
