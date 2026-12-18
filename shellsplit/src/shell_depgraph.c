@@ -16657,7 +16657,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     owner_edges->pipe_out[node] = UINT32_MAX;
   }
   dep_fd_op_t *ops = workspace->ops;
-  dep_time_boundary_t time_boundaries[SHELL_DEP_MAX_NODES] = {0};
+  dep_time_boundary_t time_boundaries[SHELL_DEP_MAX_NODES];
   uint32_t time_boundary_count = dep_collect_time_boundaries(
       graph, cmd, cmd_len, fast, pipeline, node_range, range_node, node_group,
       group_node, group_exec, time_boundaries, SHELL_DEP_MAX_NODES);
