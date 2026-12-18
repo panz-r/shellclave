@@ -720,6 +720,12 @@ if(BUILD_TESTING)
   target_link_libraries(shellsplit_leaf_modules_test PRIVATE
     shellsplit_graph_fixture shellsplit_test)
   set_property(TEST shellsplit_leaf_modules_test APPEND PROPERTY LABELS shellsplit)
+  shellclave_add_test(shellsplit_builtin_fallback_test
+    shellsplit/tests/builtin_fallback_test.c shellsplit_test)
+  target_include_directories(shellsplit_builtin_fallback_test PRIVATE
+    shellsplit/src)
+  set_property(TEST shellsplit_builtin_fallback_test APPEND PROPERTY LABELS
+    shellsplit)
   foreach(shellsplit_test_target IN ITEMS
       shellsplit_depgraph_test shellsplit_interop_test shellsplit_leaf_modules_test
       shellsplit_depgraph_production_test
