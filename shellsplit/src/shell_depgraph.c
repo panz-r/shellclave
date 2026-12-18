@@ -27041,7 +27041,7 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
   *out = (shell_test_preimages_t){0};
   if (count < 2)
     return false;
-  dep_case_machine_t machines[DEP_EMPTY_PRODUCT_AXES] = {0};
+  dep_case_machine_t machines[DEP_EMPTY_PRODUCT_AXES];
   bool repeated[DEP_EMPTY_PRODUCT_AXES];
   dep_empty_match_mode_t modes[DEP_EMPTY_PRODUCT_AXES];
   uint64_t starts[DEP_EMPTY_PRODUCT_AXES];
@@ -27060,6 +27060,8 @@ static SHELL_NONNULL(1, 3) bool dep_empty_symbolic_inventory(
       return false;
     symbolic |= in->pattern.value_len != 0;
     repeated[axes] = in->repeated;
+    /* Only admitted axes need a fresh transition table. */
+    machines[axes] = (dep_case_machine_t){0};
     if (!dep_empty_language_machine(in, &machines[axes], &modes[axes]))
       return false;
     starts[axes] =
