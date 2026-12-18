@@ -259,6 +259,9 @@ static SHELL_NONNULL(1,
       return false;
     dep_route_state_t one = dep_route_state_single(root);
     uint32_t owned = dep_process_owned_root(&one, journal);
+    /* With one version and no process ends, its state is unchanged. */
+    if (!owned && first && !iterator.next)
+      return shell_source_resource_error() == SHELL_OK;
     if (owned &&
         (!dep_process_fork_parent(&one, journal, owned) ||
          !dep_route_state_store_access(
