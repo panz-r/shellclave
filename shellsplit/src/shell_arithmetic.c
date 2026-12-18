@@ -1,4 +1,5 @@
 #include "shell_arithmetic_internal.h"
+#include "shell_bits_internal.h"
 #include "shell_source_internal.h"
 
 typedef struct {
@@ -162,12 +163,7 @@ static SHELL_NONNULL(1) arithmetic_value_t number(arithmetic_parser_t *p) {
 }
 
 static SHELL_NONNULL(3) bool multiply(int64_t a, int64_t b, int64_t *out) {
-  if (a > 0
-          ? (b > 0 ? a > INT64_MAX / b : b < INT64_MIN / a)
-          : (a < 0 && (b > 0 ? a < INT64_MIN / b : b < 0 && a < INT64_MAX / b)))
-    return false;
-  *out = a * b;
-  return true;
+  return !shell_mul_overflow64(a, b, out);
 }
 
 static arithmetic_value_t binary_value(arithmetic_operator_t op,

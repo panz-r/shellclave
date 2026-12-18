@@ -5,8 +5,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Bit helpers over fixed-width integers. GNU C and Clang supply the
- * builtins; every other C11 compiler takes the portable branches. A
+/* Bit and overflow helpers over fixed-width integers. GNU C and Clang supply
+ * the builtins; every other C11 compiler takes the portable branches. A
  * translation unit may define SHELL_BIT_BUILTINS as 0 before including this
  * header to compile the portable branches. */
 #ifndef SHELL_BIT_BUILTINS
@@ -65,6 +65,26 @@ static inline unsigned shell_popcount64(uint64_t value) {
   for (; value; value &= value - 1u)
     ++count;
   return count;
+#endif
+}
+
+/* Store a * b in *out and return false, or return true and leave *out
+ * unchanged when the product does not fit int64_t. */
+static inline SHELL_NONNULL(3) bool shell_mul_overflow64(int64_t a, int64_t b,
+                                                         int64_t *out) {
+#if SHELL_BIT_BUILTINS
+  int64_t product;
+  if (__builtin_mul_overflow(a, b, &product))
+    return true;
+  *out = product;
+  return false;
+#else
+  if (a > 0
+          ? (b > 0 ? a > INT64_MAX / b : b < INT64_MIN / a)
+          : (a < 0 && (b > 0 ? a < INT64_MIN / b : b < 0 && a < INT64_MAX / b)))
+    return true;
+  *out = a * b;
+  return false;
 #endif
 }
 

@@ -1,5 +1,6 @@
 /* The portable branches of shell_bits_internal.h: what a compiler without the
- * GNU builtins runs. Each is checked against a plain loop. */
+ * GNU builtins runs. Each is checked against a plain loop, and the multiply
+ * overflow check against an exact product of the magnitudes. */
 #define SHELL_BIT_BUILTINS 0
 #include "shell_bits_internal.h"
 #include <stddef.h>
@@ -41,6 +42,37 @@ static unsigned reference_popcount64(uint64_t value) {
   return count;
 }
 
+/* The exact product of two 64-bit values, in 32-bit halves. */
+static void reference_product(uint64_t a, uint64_t b, uint64_t *high,
+                              uint64_t *low) {
+  const uint64_t base = UINT64_C(1) << 32;
+  uint64_t a0 = a % base, a1 = a / base, b0 = b % base, b1 = b / base;
+  uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+  uint64_t middle = p01 + p10, middle_carry = middle < p01;
+  uint64_t sum = p00 + (middle % base) * base, low_carry = sum < p00;
+  *low = sum;
+  *high = p11 + middle / base + low_carry + middle_carry * base;
+}
+
+/* Sign and magnitude, so that it shares no division with the helper. */
+static bool reference_multiply(int64_t a, int64_t b, int64_t *out) {
+  uint64_t magnitude_a = a < 0 ? UINT64_C(0) - (uint64_t)a : (uint64_t)a;
+  uint64_t magnitude_b = b < 0 ? UINT64_C(0) - (uint64_t)b : (uint64_t)b;
+  bool negative = (a < 0) != (b < 0);
+  uint64_t high, low;
+  reference_product(magnitude_a, magnitude_b, &high, &low);
+  uint64_t limit = (UINT64_C(1) << 63) - (negative ? 0u : 1u);
+  if (high || low > limit)
+    return false;
+  if (!negative)
+    *out = (int64_t)low;
+  else if (low == UINT64_C(1) << 63)
+    *out = INT64_MIN;
+  else
+    *out = -(int64_t)low;
+  return true;
+}
+
 static uint64_t state = UINT64_C(0x9e3779b97f4a7c15);
 
 static uint64_t next(void) {
@@ -48,6 +80,14 @@ static uint64_t next(void) {
   state ^= state >> 7;
   state ^= state << 17;
   return state;
+}
+
+static int64_t as_signed(uint64_t value) {
+  union {
+    uint64_t unsigned_value;
+    int64_t signed_value;
+  } bits = {value};
+  return bits.signed_value;
 }
 
 static void check_bits(uint64_t value) {
@@ -62,6 +102,14 @@ static void check_bits(uint64_t value) {
     uint32_t upper = (uint32_t)(value >> 32) | (UINT32_C(1) << 31);
     CHECK(shell_ctz32(upper) == reference_ctz64(upper));
   }
+}
+
+static void check_multiply(int64_t a, int64_t b) {
+  const int64_t untouched = INT64_C(0x5555555555555555);
+  int64_t expected = 0, actual = untouched;
+  bool fits = reference_multiply(a, b, &expected);
+  CHECK(shell_mul_overflow64(a, b, &actual) == !fits);
+  CHECK(fits ? actual == expected : actual == untouched);
 }
 
 static void test_single_bits(void) {
@@ -109,10 +157,54 @@ static void test_random_values(void) {
   }
 }
 
+static void test_multiply_corners(void) {
+  static const int64_t corners[] = {
+      0, 1, -1, 2, -2, 3, -3, INT64_MAX, INT64_MAX - 1, INT64_MIN,
+      INT64_MIN + 1,
+      /* The last value whose square is below 2^63, and the first above. */
+      INT64_C(3037000499), INT64_C(3037000500), INT64_C(-3037000499),
+      INT64_C(-3037000500), INT64_C(1) << 32, -(INT64_C(1) << 32),
+      INT64_C(1) << 62, -(INT64_C(1) << 62)};
+  for (size_t i = 0; i < sizeof(corners) / sizeof(corners[0]); ++i)
+    for (size_t j = 0; j <= i; ++j)
+      check_multiply(corners[i], corners[j]);
+}
+
+static void test_multiply_powers(void) {
+  for (unsigned i = 0; i < 63; ++i)
+    for (unsigned j = 0; j < 63; ++j) {
+      int64_t a = INT64_C(1) << i, b = INT64_C(1) << j;
+      check_multiply(a, b);
+      check_multiply(-a, b);
+      check_multiply(a, -b);
+      check_multiply(-a, -b);
+    }
+}
+
+static void test_multiply_small(void) {
+  for (int64_t a = -300; a <= 300; ++a)
+    for (int64_t b = -300; b <= 300; ++b)
+      check_multiply(a, b);
+}
+
+static void test_multiply_random(void) {
+  for (unsigned round = 0; round < 200000; ++round) {
+    int64_t a = as_signed(next()), b = as_signed(next());
+    check_multiply(a, b);
+    check_multiply(a >> (unsigned)(next() % 64u), b);
+    check_multiply(a >> (unsigned)(next() % 64u),
+                   b >> (unsigned)(next() % 32u));
+  }
+}
+
 int main(void) {
   test_single_bits();
   test_bit_runs();
   test_ctz32();
   test_random_values();
+  test_multiply_corners();
+  test_multiply_powers();
+  test_multiply_small();
+  test_multiply_random();
   return 0;
 }
