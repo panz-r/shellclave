@@ -29395,8 +29395,19 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
    * from the immutable parser result. Keep that working state local rather
    * than modifying the caller's parse result. */
   bool has_provided_fast = provided_fast != NULL;
-  if (has_provided_fast)
-    *fast = *provided_fast;
+  /* A parse result's counts never exceed its fixed array capacities. */
+  if (has_provided_fast) {
+    fast->count = provided_fast->count;
+    fast->group_count = provided_fast->group_count;
+    fast->case_clause_count = provided_fast->case_clause_count;
+    fast->status = provided_fast->status;
+    memcpy(fast->cmds, provided_fast->cmds,
+           fast->count * sizeof(fast->cmds[0]));
+    memcpy(fast->groups, provided_fast->groups,
+           fast->group_count * sizeof(fast->groups[0]));
+    memcpy(fast->case_clauses, provided_fast->case_clauses,
+           fast->case_clause_count * sizeof(fast->case_clauses[0]));
+  }
 
   /* All graph offsets and traversal indices are 32-bit.  Reject an
    * unrepresentable length before the whitespace scan below can narrow it. */
