@@ -16473,11 +16473,12 @@ static SHELL_NONNULL(1) bool dep_read_status_consumed(
  * subsequently reassign that variable. An empty scalar leaves a literal FD,
  * published numerically. A selected auxiliary FD is a real use, unlike an
  * unreferenced allocation or undo save. */
-static SHELL_NONNULL(1, 3, 4, 5, 6, 7) bool dep_publish_read_inputs(
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
     shell_dep_graph_t *graph, uint32_t max_edges,
     dep_route_workspace_t *workspace, dep_subgraph_streams_t *streams,
     const dep_parse_context_t *context, const bool *eligible,
-    bool *used_documents) {
+    bool *used_documents, bool *has_used_documents) {
+  *has_used_documents = false;
   dep_stream_use_t *keys = workspace->import_join.endpoints;
   shell_avl_node_t *index = workspace->import_join.endpoint_index;
   uint32_t count = 0, key_root = 0;
@@ -16581,14 +16582,21 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) bool dep_publish_read_inputs(
             if (!dep_record_stream_use(keys, &count, index, &key_root, owner,
                                        display, DEP_FD_ACCESS_READ, from))
               return false;
-            used_documents[dep_resource_index(route.value)] |=
-                original->to == owner && original->target_fd == display.value &&
+            if (original->to == owner && original->target_fd == display.value &&
                 (display.value != SHELL_DEP_FD_NAMED ||
                  dep_fd_ref_equal(
                      (dep_fd_ref_t){.name = original->target_fd_name,
                                     .value = original->target_fd,
                                     .name_len = original->target_fd_name_len},
-                     display));
+                     display))) {
+              if (!*has_used_documents) {
+                memset(used_documents, 0,
+                       workspace->original_edge_count *
+                           sizeof(used_documents[0]));
+                *has_used_documents = true;
+              }
+              used_documents[dep_resource_index(route.value)] = true;
+            }
             if (count == before)
               continue;
             retained = dep_add_resolved_edge_refs(
@@ -17242,11 +17250,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     graph->edges[kept++] = original_edges[edge];
   }
   graph->edge_count = kept;
-  bool read_documents[SHELL_DEP_MAX_EDGES] = {false};
+  bool read_documents[SHELL_DEP_MAX_EDGES];
+  bool has_used_documents = false;
   /* Only an owner with a prepared read plan can publish precise input. */
   if (has_precise_input &&
       !dep_publish_read_inputs(graph, max_edges, workspace, streams, context,
-                               external_eligible, read_documents))
+                               external_eligible, read_documents,
+                               &has_used_documents))
     return SHELL_DEP_ETRUNC;
 
   /* Descriptor duplication and close are shell setup operations. A symbolic
@@ -17323,7 +17333,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     }
     /* A stopped undo can leave a command-local open installed. Retain its
      * setup witness even if the body also has a byte-flow edge. */
-    if (read_documents[edge] && !undo_stopped[owner])
+    if (has_used_documents && read_documents[edge] && !undo_stopped[owner])
       continue;
     uint8_t flags = original->type == SHELL_EDGE_APPEND
                         ? SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND
@@ -17358,7 +17368,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
         !workspace->generic_read[original->to] &&
         control_execution[original->to] != DEP_EXECUTION_NEVER;
     if ((!setup_only_edges[edge] && !precise_group_input) ||
-        read_documents[edge])
+        (has_used_documents && read_documents[edge]))
       continue;
     if (original->type == SHELL_EDGE_WRITE &&
         original->from < graph->node_count &&
