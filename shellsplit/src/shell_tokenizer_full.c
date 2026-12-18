@@ -2954,6 +2954,9 @@ static SHELL_NONNULL(1, 3,
   /* Boundary continuations are diagnostic tokens, never reserved words.
    * Matching through one would rescan the entire remaining continuation run
    * on every structured iterator step. */
+  if (token->length && input[token->position] != '\\' &&
+      input[token->position] != word[0])
+    return false;
   if (shell_source_is_escaped_line_ending(input, token->position,
                                           token->position + token->length))
     return false;
