@@ -7535,12 +7535,12 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
    * ends for the walk below. */
   scan->level[levels] = have_next ? local : (dep_route_state_t){0};
   collection.state_count = levels + 1;
-  memset(scan->present, 0, sizeof(scan->present));
-  memset(scan->pending, 0, sizeof(scan->pending));
+  /* The first destination is cleared below. Only its opposite bank is
+   * initially read, and absent bits make all stale payloads unreachable. */
+  memset(scan->present[levels & 1u], 0, sizeof(scan->present[0]));
   for (uint32_t level = levels; level-- > 0;) {
     uint32_t below = (level + 1) & 1u, here = level & 1u;
     memset(scan->present[here], 0, sizeof(scan->present[here]));
-    memset(scan->pending[here], 0, sizeof(scan->pending[here]));
     /* Run this batch's handlers on every state not yet unwound. */
     for (uint32_t child = 0; child < scan->count[level + 1]; child++) {
       uint32_t parent = scan->parent[level + 1][child];
