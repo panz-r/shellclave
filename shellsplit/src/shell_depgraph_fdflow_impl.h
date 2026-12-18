@@ -7573,43 +7573,50 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
     uint32_t below = (level + 1) & 1u, here = level & 1u;
     memset(scan->present[here], 0, sizeof(scan->present[here]));
     /* Run this batch's handlers on every state not yet unwound. */
-    for (uint32_t child = 0; child < scan->count[level + 1]; child++) {
-      uint32_t parent = scan->parent[level + 1][child];
-      for (uint32_t partition = 0; partition < DEP_FAILURE_CLASSES;
-           partition++) {
-        if (!dep_failure_bit(scan->present[below][partition], child))
-          continue;
-        dep_route_state_t state = scan->pending[below][partition][child];
-        dep_undo_result_t list = partition == 0   ? DEP_UNDO_DONE
-                                 : partition == 1 ? DEP_UNDO_MAYBE_STOPPED
-                                                  : DEP_UNDO_STOPPED;
-        dep_route_state_t entry =
-            dep_route_state_single(scan->root[level][parent]);
-        list = dep_fd_cleanup_range(&state, journal, &entry, ops,
-                                    scan->begin[level], scan->end[level], list);
-        if (list == DEP_UNDO_EXHAUSTED)
-          return false;
-        uint32_t into = list == DEP_UNDO_DONE            ? 0
-                        : list == DEP_UNDO_MAYBE_STOPPED ? 1
-                                                         : 2;
-        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FAILURE_COMPOSITION);
-        dep_route_state_t *target = &scan->pending[here][into][parent];
-        if (dep_failure_bit(scan->present[here][into], parent)) {
-          if (!dep_fd_join_versions(target, &state, journal,
-                                    DEP_UNION_FAILURE_FACTS))
+    for (uint32_t word = 0; word * 64 < scan->count[level + 1]; word++) {
+      uint64_t active = scan->present[below][0][word] |
+                        scan->present[below][1][word] |
+                        scan->present[below][2][word];
+      for (; active; active &= active - 1) {
+        uint32_t child = word * 64 + (uint32_t)shell_ctz64(active);
+        uint32_t parent = scan->parent[level + 1][child];
+        for (uint32_t partition = 0; partition < DEP_FAILURE_CLASSES;
+             partition++) {
+          if (!dep_failure_bit(scan->present[below][partition], child))
+            continue;
+          dep_route_state_t state = scan->pending[below][partition][child];
+          dep_undo_result_t list = partition == 0   ? DEP_UNDO_DONE
+                                   : partition == 1 ? DEP_UNDO_MAYBE_STOPPED
+                                                    : DEP_UNDO_STOPPED;
+          dep_route_state_t entry =
+              dep_route_state_single(scan->root[level][parent]);
+          list =
+              dep_fd_cleanup_range(&state, journal, &entry, ops,
+                                   scan->begin[level], scan->end[level], list);
+          if (list == DEP_UNDO_EXHAUSTED)
             return false;
-          if (into == 0)
-            scan->anchor_level[here][parent] = DEP_FAILURE_LEVELS;
-          continue;
-        }
-        *target = state;
-        dep_failure_set(scan->present[here][into], parent);
-        if (into == 0) {
-          scan->anchor_level[here][parent] =
-              partition == 0 ? scan->anchor_level[below][child]
-                             : DEP_FAILURE_LEVELS;
-          scan->anchor_version[here][parent] =
-              scan->anchor_version[below][child];
+          uint32_t into = list == DEP_UNDO_DONE            ? 0
+                          : list == DEP_UNDO_MAYBE_STOPPED ? 1
+                                                           : 2;
+          DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FAILURE_COMPOSITION);
+          dep_route_state_t *target = &scan->pending[here][into][parent];
+          if (dep_failure_bit(scan->present[here][into], parent)) {
+            if (!dep_fd_join_versions(target, &state, journal,
+                                      DEP_UNION_FAILURE_FACTS))
+              return false;
+            if (into == 0)
+              scan->anchor_level[here][parent] = DEP_FAILURE_LEVELS;
+            continue;
+          }
+          *target = state;
+          dep_failure_set(scan->present[here][into], parent);
+          if (into == 0) {
+            scan->anchor_level[here][parent] =
+                partition == 0 ? scan->anchor_level[below][child]
+                               : DEP_FAILURE_LEVELS;
+            scan->anchor_version[here][parent] =
+                scan->anchor_version[below][child];
+          }
         }
       }
     }
