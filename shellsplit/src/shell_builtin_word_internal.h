@@ -1118,6 +1118,22 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_parse_replacement_impl
   char quote = 0;
   bool protected_pattern = false;
   for (; at < length; ++at) {
+    if (!quote && length - at >= 32u) {
+      size_t limit = shell_source_work_probe_limit(length - at);
+      size_t run = 0;
+      while (run < limit) {
+        char c = text[at + run];
+        if (c == '\'' || c == '"' || c == '\\' || c == '/' || c == '$')
+          break;
+        ++run;
+      }
+      if (run) {
+        if (!shell_source_work_charge(run))
+          return false;
+        at += run - 1;
+        continue;
+      }
+    }
     if (!shell_source_work_charge(1))
       return false;
     char c = text[at];
