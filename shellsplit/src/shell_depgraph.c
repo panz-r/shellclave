@@ -11850,9 +11850,8 @@ static SHELL_NONNULL(1) uint8_t
     dep_group_completed_status(const dep_group_completion_t *completion,
                                uint8_t body) {
   uint8_t result = completion->added;
-  for (unsigned i = 0; i < 5; i++)
-    if (body & (1u << i))
-      result |= completion->outcome[i];
+  for (unsigned pending = body & 0x1fu; pending; pending &= pending - 1)
+    result |= completion->outcome[(unsigned)shell_ctz32(pending)];
   return result;
 }
 
