@@ -3543,6 +3543,18 @@ static bool decoded_path_indicator(unsigned char byte, size_t decoded_offset,
 }
 
 static bool token_looks_like_path(const dep_token_t *tok) {
+  /* Quote removal cannot create a path marker without an escape. Keep
+   * the full decoder for possible matches and cap the extra raw scan. */
+  if (tok->len <= 64 && shell_source_work_probe_limit(tok->len) == tok->len) {
+    size_t i = 0;
+    while (i < tok->len && tok->start[i] != '/' && tok->start[i] != '.' &&
+           tok->start[i] != '\\')
+      ++i;
+    if (i == tok->len) {
+      SHELL_SOURCE_WORD_SCAN(i);
+      return false;
+    }
+  }
   bool found = false;
   size_t decoded_length = 0;
   return shell_process_visit_word_value(tok->start, tok->len,
