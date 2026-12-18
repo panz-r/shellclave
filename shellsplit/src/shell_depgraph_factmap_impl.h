@@ -479,6 +479,16 @@ static SHELL_NONNULL(1) void dep_route_snapshot_collection_end(
   journal->arena->snapshot_allocations = 0;
 }
 
+/* Event tables preserve raw keys, reserving SHELL_MAX_GROUPS slots even
+ * when fewer groups exist. Groups precede command slots in collection order. */
+static SHELL_NONNULL(1) uint32_t
+    dep_collection_event_slot(const dep_snapshot_frame_t *frame,
+                              uint32_t event) {
+  return event < frame->group_capacity
+             ? event
+             : SHELL_MAX_GROUPS + event - frame->group_capacity;
+}
+
 static SHELL_NONNULL(1, 2, 3) void dep_route_domains_collect(
     dep_route_journal_t *journal, const dep_domain_collection_t *collection,
     const dep_route_state_t *live, const dep_route_state_t *pending) {
@@ -530,8 +540,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_route_domains_collect(
   const dep_snapshot_frame_t *root_frame = &workspace->root_snapshot;
   for (uint32_t i = 0; i < root_frame->node_capacity; i++)
     dep_route_mark_state(journal, &root_frame->capture[i]);
-  /* Event tables are indexed by raw event id, not by event ordinal. */
-  for (uint32_t i = 0; i < root_frame->event_slot_capacity; i++) {
+  for (uint32_t event = 0; event < root_frame->event_capacity; event++) {
+    uint32_t i = dep_collection_event_slot(root_frame, event);
     dep_route_mark_state(journal, &root_frame->event_entry[i]);
     dep_route_mark_state(journal, &root_frame->event_executed[i]);
     dep_route_mark_state(journal, &root_frame->event_report[i]);
@@ -565,7 +575,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_route_domains_collect(
         dep_route_mark_flow(journal, &construction->if_failure[i]);
         dep_route_mark_flow(journal, &construction->if_exit[i]);
       }
-      for (uint32_t i = 0; i < root_frame->event_slot_capacity; i++) {
+      for (uint32_t event = 0; event < root_frame->event_capacity; event++) {
+        uint32_t i = dep_collection_event_slot(root_frame, event);
         dep_route_mark_flow(journal, &construction->entry[i]);
         dep_route_mark_flow(journal, &construction->async_entry[i]);
         dep_route_mark_state(journal, &construction->selected[i]);
@@ -597,7 +608,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_route_domains_collect(
       dep_route_mark_flow(journal, &stream->if_failure[i]);
       dep_route_mark_flow(journal, &stream->if_exit[i]);
     }
-    for (uint32_t i = 0; i < owner->event_slot_capacity; i++) {
+    for (uint32_t event = 0; event < owner->event_capacity; event++) {
+      uint32_t i = dep_collection_event_slot(owner, event);
       dep_route_mark_flow(journal, &stream->entry[i]);
       dep_route_mark_flow(journal, &stream->async_entry[i]);
       dep_route_mark_state(journal, &stream->selected[i]);
