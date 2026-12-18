@@ -21842,6 +21842,10 @@ static SHELL_NONNULL(1, 4) int dep_for_compare_quoted_gap(const char *word,
                                                           const char *decoded) {
   if (!shell_source_work_charge(end - start))
     return 0;
+  size_t raw = end - start;
+  if (raw >= 32u && !memchr(word + start, '\\', raw) &&
+      !memchr(word + start, '"', raw))
+    return memcmp(decoded, word + start, raw);
   char quote = '"';
   while (start < end) {
     unsigned char byte;
