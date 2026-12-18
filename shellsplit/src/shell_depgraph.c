@@ -41015,6 +41015,8 @@ typedef struct {
   /* Descriptor-free process word ownership, stored as consumer id plus one. */
   uint32_t process_word_owner[SHELL_DEP_MAX_NODES];
   bool endpoint_topology_valid[SHELL_DEP_MAX_NODES];
+  bool has_group;
+  bool containment_context_may_differ;
   bool expansion_substitution;
   bool expansion_collector[SHELL_DEP_MAX_NODES];
   uint32_t expansion_consumer[SHELL_DEP_MAX_NODES];
@@ -41288,6 +41290,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     index->time_external_match[node] = true;
     index->endpoint_topology_valid[node] = true;
     index->control_head[node] = UINT32_MAX;
+    index->has_group |= graph->nodes[node].type == SHELL_NODE_GROUP;
     if (graph->nodes[node].type == SHELL_NODE_CMD) {
       const shell_dep_cmd_t *cmd = &graph->nodes[node].cmd;
       dep_validation_index_pipe_pair(graph, index, cmd->pipe_stdin_source,
@@ -41313,6 +41316,8 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
   for (uint32_t edge_index = 0; edge_index < graph->edge_count; edge_index++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
     const shell_dep_edge_t *edge = &graph->edges[edge_index];
+    if (edge->type == SHELL_EDGE_SUBST)
+      index->containment_context_may_differ = true;
     if (edge->from >= graph->node_count || edge->to >= graph->node_count)
       continue;
     index->edge_in_bounds[edge_index] = true;
@@ -41410,6 +41415,9 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->command_group[edge->to] = edge->from + 1;
     }
     if (edge->type == SHELL_EDGE_FD_OPEN) {
+      if ((from->type == SHELL_NODE_CMD || from->type == SHELL_NODE_GROUP) &&
+          (to->type == SHELL_NODE_CMD || to->type == SHELL_NODE_GROUP))
+        index->containment_context_may_differ = true;
       if (from->type == SHELL_NODE_DOC) {
         uint32_t owner = edge->to + 1;
         index->doc_setup[edge->from] = true;
@@ -45273,28 +45281,14 @@ static int dep_containment_compare(const void *a, const void *b) {
 static void dep_validate_static_containment(const shell_dep_graph_t *g,
                                             const dep_validation_index_t *index,
                                             shell_dep_graph_validation_t *r) {
-  if (index->expansion_substitution)
+  /* A process redirect can attach a separately parsed context whose span
+   * falls inside a group without belonging to it. This excludes every SUBST
+   * edge and every FD_OPEN between execution nodes, not just substitutions
+   * counted by the expansion-ancestry check. */
+  if (!index->has_group || index->containment_context_may_differ)
     return;
   dep_containment_occurrence_t occurrences[SHELL_DEP_MAX_NODES];
   uint32_t count = 0;
-  bool has_group = false;
-  for (uint32_t i = 0; i < g->node_count; ++i)
-    has_group |= g->nodes[i].type == SHELL_NODE_GROUP;
-  if (!has_group)
-    return;
-  /* A process redirect can attach a separately parsed execution context to a
-   * compound command. Its source may lie inside an enclosing group's span
-   * without belonging to that group. The interval proof only applies in the
-   * substitution-free subset; descriptor routes are not necessarily marked
-   * as expansion substitutions by the validation index. */
-  for (uint32_t i = 0; i < g->edge_count; ++i) {
-    const shell_dep_edge_t *edge = &g->edges[i];
-    if (edge->type == SHELL_EDGE_SUBST ||
-        (edge->type == SHELL_EDGE_FD_OPEN &&
-         dep_is_execution_node(g, edge->from) &&
-         dep_is_execution_node(g, edge->to)))
-      return;
-  }
   for (uint32_t i = 0; i < g->node_count; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
     const char *start;
