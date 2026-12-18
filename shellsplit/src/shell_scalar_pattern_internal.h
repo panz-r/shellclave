@@ -250,6 +250,20 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
     bool *full_match) {
   if (shell_source_resource_error() != SHELL_OK)
     return false;
+  if (count && atoms[0].kind == '*' && atoms[count - 1].kind == '*') {
+    size_t i = 1;
+    while (i < count && atoms[i].kind == '*')
+      ++i;
+    if (i == count) {
+      size_t matched = longest ? *length : 0;
+      if (full_match)
+        *full_match = matched == *length;
+      if (prefix && matched)
+        *value += matched;
+      *length -= matched;
+      return true;
+    }
+  }
   /* A star next to a bracket set needs only a boundary match or a search
    * for a matching character. Negated sets also match non-ASCII units;
    * walk complete units in UTF-8 mode, including when searching backwards.
