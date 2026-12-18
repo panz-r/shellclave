@@ -33,4 +33,13 @@
 /* Count actual word-scanner transitions, including failed delimiter probes. */
 #define SHELL_SOURCE_WORD_SCAN(length) SHELL_SOURCE_PREFIX_SCAN(length)
 
+/* For a scanner that must stop immediately when this charge is refused. */
+static inline bool shell_source_word_scan_ok(size_t units) {
+  bool ok = shell_source_work_charge(units);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_charge(units);
+#endif
+  return ok;
+}
+
 #endif

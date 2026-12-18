@@ -19,8 +19,7 @@ static SHELL_NONNULL(1) bool ascii_span(const char *source, size_t start,
         continue;
       }
     }
-    SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted())
+    if (!shell_source_word_scan_ok(1))
       return false;
     if ((unsigned char)source[i] >= 0x80)
       return false;
@@ -544,8 +543,7 @@ admission_source_step(admission_source_task_t *task,
       if (task->lexer.heredoc_error) {
         size_t op = task->token.position, after_operator;
         while (op < task->length && task->source[op] != '<') {
-          SHELL_SOURCE_WORD_SCAN(1);
-          if (shell_source_work_exhausted()) {
+          if (!shell_source_word_scan_ok(1)) {
             task->task.status = SHELL_SOURCE_TRUNCATED;
             return ADMISSION_TASK_DONE;
           }
@@ -790,8 +788,7 @@ shell_source_status_t shell_source_bytes_status(const char *input,
         continue;
       }
     }
-    SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted())
+    if (!shell_source_word_scan_ok(1))
       return SHELL_SOURCE_TRUNCATED;
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
     shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_BYTE_VALIDATION_BYTES);

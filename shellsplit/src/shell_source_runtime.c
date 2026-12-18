@@ -246,8 +246,7 @@ static SHELL_NONNULL(1) shell_error_t
   bool document = false, grouped = false, conditional = false;
   size_t brackets = 0;
   for (size_t i = 0; i < length; i++) {
-    SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted())
+    if (!shell_source_word_scan_ok(1))
       goto work_exhausted;
     char byte = input[i];
     brackets += byte == '[';
