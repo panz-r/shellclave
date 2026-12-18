@@ -32792,20 +32792,24 @@ static SHELL_NONNULL(3, 8, 11, 12) dep_graph_task_t *dep_push_graph_task(
     dep_subgraph_streams_t *streams, const dep_fd_imports_t *imports,
     bool effects_active, const shell_dep_word_resolver_t *resolver,
     size_t normalized_cwd_length, shell_source_stack_mark_t mark) {
-  dep_graph_task_t *frame =
-      shell_source_stack_push(sizeof(*frame), _Alignof(dep_graph_task_t));
-  if (!frame)
-    return NULL;
+  /* The task and its locals have the same lifetime. */
+  typedef struct {
+    dep_graph_task_t task;
+    dep_graph_parse_locals_t locals;
+  } dep_graph_activation_t;
+  dep_graph_task_t *frame;
   dep_graph_parse_locals_t *locals;
   dep_route_workspace_t *workspace = limits->workspace;
-  frame->saved = NULL;
   if (parent ? parent->locals->child_result != NULL
              : workspace && out != &workspace->segment_parse.graph) {
     dep_graph_buffers_t *buffers = &workspace->graph_buffers;
-    locals = shell_source_stack_push(sizeof(*locals),
-                                     _Alignof(dep_graph_parse_locals_t));
-    if (!locals)
-      goto failed;
+    dep_graph_activation_t *active = shell_source_stack_push(
+        sizeof(*active), _Alignof(dep_graph_activation_t));
+    if (!active)
+      return NULL;
+    frame = &active->task;
+    frame->saved = NULL;
+    locals = &active->locals;
     locals->scan = &buffers->scan;
     locals->child_result =
         out == &buffers->first.graph ? &buffers->second : &buffers->first;
@@ -32815,14 +32819,16 @@ static SHELL_NONNULL(3, 8, 11, 12) dep_graph_task_t *dep_push_graph_task(
   } else {
     /* Loop plans occupy the shared buffers throughout segment analysis. */
     typedef struct {
-      dep_graph_parse_locals_t locals;
+      dep_graph_activation_t active;
       dep_graph_scan_t scan;
     } dep_private_parse_t;
     dep_private_parse_t *parse =
         shell_source_stack_push(sizeof(*parse), _Alignof(dep_private_parse_t));
     if (!parse)
-      goto failed;
-    locals = &parse->locals;
+      return NULL;
+    frame = &parse->active.task;
+    frame->saved = NULL;
+    locals = &parse->active.locals;
     locals->child_result = NULL;
     locals->scan = &parse->scan;
   }
