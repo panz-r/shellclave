@@ -23185,12 +23185,16 @@ static SHELL_NONNULL(1, 3) bool dep_pattern_bounded_full_match(
       break;
     ++b.prefix;
   }
-  while (b.suffix < count && b.suffix < length) {
-    if (!shell_source_work_charge(1))
-      return false;
-    if ((unsigned char)value[length - b.suffix - 1] >= 128)
-      break;
-    ++b.suffix;
+  if (b.prefix == length) {
+    b.suffix = length;
+  } else {
+    while (b.suffix < count && b.suffix < length) {
+      if (!shell_source_work_charge(1))
+        return false;
+      if ((unsigned char)value[length - b.suffix - 1] >= 128)
+        break;
+      ++b.suffix;
+    }
   }
   b.lower = b.prefix > length - b.suffix ? length : b.prefix + b.suffix;
   b.lower += b.lower < length;
