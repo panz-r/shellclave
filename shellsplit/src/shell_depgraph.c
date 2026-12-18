@@ -45406,6 +45406,11 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
       goto finish;
     }
   }
+  struct {
+    uint32_t offset;
+    const shell_loop_span_t *owner;
+    bool used;
+  } transfer_owners[8] = {0};
   dep_sair_loop_state_t loop_state[SHELL_MAX_GROUPS] = {0};
   dep_sair_guard_state_t guard_state[SHELL_MAX_GROUPS] = {0};
   uint64_t claimed[(SHELL_SAIR_MAX_OPERATIONS + 63u) / 64u] = {0};
@@ -45887,17 +45892,31 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
                              ? shell_source_word_loop_level(
                                    command->tokens[1], command->token_lens[1])
                              : 0;
-        for (size_t j = span_count; j > 0 && level; --j) {
-          const shell_loop_span_t *span = &spans[j - 1];
-          if ((span->kind == SHELL_LOOP_FOR_LIST ||
-               span->kind == SHELL_LOOP_WHILE ||
-               span->kind == SHELL_LOOP_UNTIL) &&
-              span->body_start <= op->source_offset &&
-              op->source_offset < span->body_end) {
-            if (!--level)
-              owner = span;
-            else if (span->kind == SHELL_LOOP_FOR_LIST)
-              loop_state[j - 1].broken = true;
+        /* A bare transfer marks no skipped loop, so its owner depends only on
+         * the source offset and is reused when the operation is replayed. */
+        size_t slot = (op->source_offset >> 1) & 7u;
+        bool cached = level == 1 && transfer_owners[slot].used &&
+                      transfer_owners[slot].offset == op->source_offset;
+        if (cached) {
+          owner = transfer_owners[slot].owner;
+        } else {
+          for (size_t j = span_count; j > 0 && level; --j) {
+            const shell_loop_span_t *span = &spans[j - 1];
+            if ((span->kind == SHELL_LOOP_FOR_LIST ||
+                 span->kind == SHELL_LOOP_WHILE ||
+                 span->kind == SHELL_LOOP_UNTIL) &&
+                span->body_start <= op->source_offset &&
+                op->source_offset < span->body_end) {
+              if (!--level)
+                owner = span;
+              else if (span->kind == SHELL_LOOP_FOR_LIST)
+                loop_state[j - 1].broken = true;
+            }
+          }
+          if (owner) {
+            transfer_owners[slot].offset = op->source_offset;
+            transfer_owners[slot].owner = owner;
+            transfer_owners[slot].used = true;
           }
         }
         const shell_sair_operation_t *command_op =
