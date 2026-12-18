@@ -464,10 +464,37 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
           break;
         }
         bool anchored = first == 0;
-        bool farthest = longest && j == count && !anchored;
-        uint64_t members[128] = {0};
         if (!shell_source_work_charge(128u + width))
           return false;
+        if (anchored) {
+          /* Only one alignment is admissible. Keep the same work charges,
+           * but compare directly instead of building a search table. */
+          for (size_t k = 0; k < width; ++k) {
+            const shell_scalar_pattern_atom_t *a =
+                &atoms[prefix ? first + k : count - first - k - 1u];
+            if (a->kind && !shell_source_work_charge(a->set_length))
+              return false;
+          }
+          if (!shell_source_work_charge(width))
+            return false;
+          for (size_t k = 0; k < width; ++k) {
+            const shell_scalar_pattern_atom_t *a =
+                &atoms[prefix ? first + k : count - first - k - 1u];
+            size_t pos = at + k;
+            unsigned char c =
+                (unsigned char)(*value)[prefix ? pos : *length - pos - 1u];
+            if (c >= 128u || !shell_scalar_pattern_atom_matches(a, c)) {
+              found = false;
+              break;
+            }
+          }
+          if (!found)
+            break;
+          at += width;
+          continue;
+        }
+        bool farthest = longest && j == count;
+        uint64_t members[128] = {0};
         for (size_t k = 0; k < width; ++k) {
           size_t index = farthest ? j - k - 1u : first + k;
           const shell_scalar_pattern_atom_t *a =
@@ -484,7 +511,7 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
         }
         uint64_t state = 0, accept = UINT64_C(1) << (width - 1u);
         size_t scan = farthest ? *length : at;
-        size_t end = anchored ? at + width : *length;
+        size_t end = *length;
         bool hit = false;
         while (farthest ? scan > at : scan < end) {
           if (!shell_source_work_charge(1))
