@@ -105,8 +105,12 @@ static inline SHELL_NONNULL(1, 3) size_t shell_scalar_pattern_finite_literals(
   for (size_t i = 0; i < alternatives; ++i) {
     size_t rank = i;
     for (size_t j = 0; j < count; ++j) {
-      literals[i][j] = choices[j][rank % widths[j]];
-      rank /= widths[j];
+      if (widths[j] == 1) {
+        literals[i][j] = choices[j][0];
+      } else {
+        literals[i][j] = choices[j][rank % widths[j]];
+        rank /= widths[j];
+      }
     }
   }
   return alternatives;
