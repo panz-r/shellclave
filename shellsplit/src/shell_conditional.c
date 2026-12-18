@@ -507,6 +507,8 @@ typedef struct {
  * the right term; even a missing right term makes this a compound expression.
  * Lexical operand storage remains in the tree and pending primary. */
 static SHELL_NONNULL(1) void condition_compound(condition_parser_t *p) {
+  if (p->compound)
+    return;
   p->compound = true;
   p->result->predicate = SHELL_CONDITIONAL_PREDICATE_NONE;
   p->result->operand_count = 0;
