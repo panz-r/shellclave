@@ -44473,6 +44473,11 @@ static bool dep_sair_validate_word_reads(const shell_dep_graph_t *graph,
         op->value_len != parameter->name_logical_length ||
         !shell_source_work_charge(parameter->name_length))
       return false;
+    if (parameter->name_length == parameter->name_logical_length) {
+      if (memcmp(op->value, parameter->name, parameter->name_length))
+        return false;
+      continue;
+    }
     size_t at = 0;
     for (size_t k = 0; k < parameter->name_logical_length; ++k) {
       if (op->value[k] != parameter->name[at])
