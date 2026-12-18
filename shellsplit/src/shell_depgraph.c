@@ -47304,7 +47304,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
    * Compare only validated descriptor spellings. Repeated FD_OPEN/FD_CLOSE
    * operations are intentionally not included. */
   shell_avl_node_t flow_routes[SHELL_DEP_MAX_EDGES];
-  shell_avl_node_t named_fd_copy_edges[SHELL_DEP_MAX_EDGES] = {{0}};
+  shell_avl_node_t named_fd_copy_edges[SHELL_DEP_MAX_EDGES];
   uint32_t flow_root = 0;
   uint32_t named_fd_copy_root = 0;
   /* Candidate stage that opened each document, stored as node index plus one.
