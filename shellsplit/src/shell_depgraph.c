@@ -17801,6 +17801,8 @@ static SHELL_NONNULL(1, 2, 4) void dep_collect_capture_endpoints(
     scratch->capture_next_use[i] = scratch->capture_first_use[use->owner];
     scratch->capture_first_use[use->owner] = i;
   }
+  if (!resource_root)
+    return;
   /* Maintain the outermost exposure of each resource during one traversal of
    * the structural forest. A leaf never searches its ancestors. TIME nodes
    * without GROUP membership remain roots and retain their own endpoint. */
