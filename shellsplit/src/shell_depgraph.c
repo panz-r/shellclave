@@ -32980,7 +32980,7 @@ typedef struct {
     size_t start, length;
   } segment_plan_keys[DEP_SCRIPT_UNROLL_LIMIT / 2];
   shell_avl_node_t segment_plan_links[DEP_SCRIPT_UNROLL_LIMIT / 2];
-  uint32_t segment_plan_root;
+  uint32_t segment_plan_root, segment_plan_recent;
   dep_loop_variable_t variables[SHELL_MAX_GROUPS];
   bool readonly[SHELL_MAX_GROUPS];
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
@@ -33300,7 +33300,19 @@ static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
                               size_t length, shell_dep_for_plan_t *local,
                               const shell_dep_for_plan_t **result) {
   const struct dep_segment_plan_key key = {start, length};
-  uint32_t match = 0;
+  uint32_t match = script->segment_plan_recent;
+  if (match) {
+    const struct dep_segment_plan_key *recent =
+        &script->segment_plan_keys[match - 1];
+    if (recent->start == start && recent->length == length) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_LOOP_PLAN_LOOKUP);
+      if (shell_source_work_exhausted())
+        return SHELL_DEP_ETRUNC;
+      *result = &script->segment_plans[match - 1];
+      return SHELL_DEP_OK;
+    }
+  }
+  match = 0;
   /* An over-capacity candidate performs a lookup without mutating the tree. */
   (void)shell_avl_insert(script->segment_plan_links, script->segment_plan_root,
                          DEP_SCRIPT_UNROLL_LIMIT / 2 + 1,
@@ -33309,6 +33321,7 @@ static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
   if (shell_source_work_exhausted())
     return SHELL_DEP_ETRUNC;
   if (match) {
+    script->segment_plan_recent = match;
     *result = &script->segment_plans[match - 1];
     return SHELL_DEP_OK;
   }
@@ -33330,6 +33343,7 @@ static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
   if (shell_source_work_exhausted())
     return SHELL_DEP_ETRUNC;
   script->segment_plan_count++;
+  script->segment_plan_recent = (uint32_t)slot + 1;
   *result = plan;
   return SHELL_DEP_OK;
 }
