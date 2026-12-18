@@ -16627,7 +16627,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
         dep_route_workspace_t *workspace, const dep_parse_context_t *context) {
   memset(workspace->scoped_state_active, 0,
          sizeof(workspace->scoped_state_active));
-  memset(workspace->group_state_ready, 0, sizeof(workspace->group_state_ready));
+  memset(workspace->group_state_ready, 0,
+         fast->group_count * sizeof(workspace->group_state_ready[0]));
   bool resolved_owner[SHELL_DEP_MAX_NODES] = {false};
   bool local_owner[SHELL_DEP_MAX_NODES] = {false};
   bool empty_timing_owner[SHELL_DEP_MAX_NODES] = {false};
@@ -16662,17 +16663,19 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   bool collect_time_reports = time_boundary_count != 0;
   memset(workspace->time_reports, 0, sizeof(workspace->time_reports));
   memset(workspace->group_time_routes_ready, 0,
-         sizeof(workspace->group_time_routes_ready));
+         fast->group_count * sizeof(workspace->group_time_routes_ready[0]));
   memset(workspace->group_shell_time_routes_ready, 0,
-         sizeof(workspace->group_shell_time_routes_ready));
+         fast->group_count *
+             sizeof(workspace->group_shell_time_routes_ready[0]));
   for (uint32_t group = 0; group < fast->group_count; group++)
     dep_redirect_frame_reset(&workspace->group_redirect_frames[group]);
   workspace->persistent_route_state = (dep_route_state_t){0};
   memset(workspace->scoped_route_state, 0,
          sizeof(workspace->scoped_route_state));
-  memset(workspace->group_route_state, 0, sizeof(workspace->group_route_state));
+  memset(workspace->group_route_state, 0,
+         fast->group_count * sizeof(workspace->group_route_state[0]));
   memset(workspace->group_shell_route_state, 0,
-         sizeof(workspace->group_shell_route_state));
+         fast->group_count * sizeof(workspace->group_shell_route_state[0]));
   memset(workspace->owner_route_state, 0, sizeof(workspace->owner_route_state));
   memset(workspace->owner_local_state, 0, sizeof(workspace->owner_local_state));
   /* Construction imported this parse's entry (dep_snapshot_frame_initialize).
