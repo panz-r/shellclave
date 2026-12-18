@@ -18793,6 +18793,22 @@ static SHELL_NONNULL(1) shell_dep_error_t
   return status;
 }
 
+enum { DEP_OPEN_FLAG_UNKNOWN, DEP_OPEN_FLAG_OPTIONAL, DEP_OPEN_FLAG_REQUIRED };
+
+static SHELL_NONNULL(1, 2, 3) bool dep_required_open_endpoint(
+    const shell_dep_node_t *node, const dep_route_journal_t *journal,
+    uint8_t *fact) {
+  if (*fact == DEP_OPEN_FLAG_UNKNOWN) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OPEN_CAUSES);
+    const char *source = dep_document_source(node);
+    uint32_t cause = source ? dep_open_cause_find(journal, source) : UINT32_MAX;
+    *fact = cause != UINT32_MAX && journal->open_cause_required[cause]
+                ? DEP_OPEN_FLAG_REQUIRED
+                : DEP_OPEN_FLAG_OPTIONAL;
+  }
+  return *fact == DEP_OPEN_FLAG_REQUIRED;
+}
+
 /* Flag the open edges of this level's documents whose fallible open a
  * descriptor use requires (dep_route_journal_t.open_causes). Causes and
  * documents are both bounded by graph capacity. */
@@ -18800,19 +18816,17 @@ static SHELL_NONNULL(1, 2) void dep_flag_required_opens(
     shell_dep_graph_t *graph, const dep_route_journal_t *journal) {
   if (!journal->open_cause_any_required)
     return;
-  bool required[SHELL_DEP_MAX_NODES] = {false};
-  for (uint32_t node = 0; node < graph->node_count; node++) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OPEN_CAUSES);
-    const char *source = dep_document_source(&graph->nodes[node]);
-    uint32_t cause = source ? dep_open_cause_find(journal, source) : UINT32_MAX;
-    required[node] = cause != UINT32_MAX && journal->open_cause_required[cause];
-  }
+  uint8_t required[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t edge = 0; edge < graph->edge_count; edge++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OPEN_CAUSES);
     shell_dep_edge_t *item = &graph->edges[edge];
-    if ((required[item->from] || required[item->to]) &&
-        (item->type == SHELL_EDGE_FD_OPEN || item->type == SHELL_EDGE_READ ||
-         item->type == SHELL_EDGE_WRITE || item->type == SHELL_EDGE_APPEND))
+    if (item->type != SHELL_EDGE_FD_OPEN && item->type != SHELL_EDGE_READ &&
+        item->type != SHELL_EDGE_WRITE && item->type != SHELL_EDGE_APPEND)
+      continue;
+    if (dep_required_open_endpoint(&graph->nodes[item->from], journal,
+                                   &required[item->from]) ||
+        dep_required_open_endpoint(&graph->nodes[item->to], journal,
+                                   &required[item->to]))
       item->flags |= SHELL_DEP_EDGE_FLAG_REQUIRED;
   }
 }
@@ -18871,6 +18885,21 @@ bool shellsplit_test_open_cause_index_contract(void *workspace,
     if (!work || (prior && work > prior * 3))
       return false;
     prior = work;
+    /* Unused documents need no cause search, even if they share source
+     * spellings with documents that have qualified edges. */
+    shellsplit_test_source_scan_reset();
+    dep_flag_required_opens(graph, j);
+    size_t publication =
+        shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_OPEN_CAUSES);
+    uint32_t original_nodes = graph->node_count;
+    for (uint32_t i = original_nodes; i < SHELL_DEP_MAX_NODES; i++)
+      graph->nodes[i] = graph->nodes[1];
+    graph->node_count = SHELL_DEP_MAX_NODES;
+    shellsplit_test_source_scan_reset();
+    dep_flag_required_opens(graph, j);
+    if (shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_OPEN_CAUSES) !=
+        publication)
+      return false;
   }
   return true;
 }
