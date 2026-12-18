@@ -41702,6 +41702,7 @@ typedef struct {
   bool containment_context_may_differ;
   bool expansion_substitution;
   bool has_case_read_candidate, has_env_read_edge;
+  uint64_t expansion_candidates[(SHELL_DEP_MAX_EDGES + 63u) / 64u];
   bool expansion_collector[SHELL_DEP_MAX_NODES];
   uint32_t expansion_consumer[SHELL_DEP_MAX_NODES];
   /* Edge indices plus one; zero ends each adjacency list. */
@@ -42051,6 +42052,11 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     index->expansion_substitution |= expansion_substitution || process_word;
     index->has_short_circuit_connector |=
         edge->type == SHELL_EDGE_AND || edge->type == SHELL_EDGE_OR;
+    if (expansion_substitution || process_word ||
+        edge->type == SHELL_EDGE_WRITE || edge->type == SHELL_EDGE_GROUP ||
+        edge->type == SHELL_EDGE_TIME)
+      index->expansion_candidates[edge_index >> 6] |= UINT64_C(1)
+                                                      << (edge_index & 63u);
     if (edge->type == SHELL_EDGE_FILE_COMPARE) {
       index->comparison_owner[edge->to]++;
       index->comparison_owner_cmd[edge->to] = edge->from + 1;
@@ -42803,33 +42809,35 @@ static SHELL_NONNULL(1, 2) bool dep_validation_expansion_acyclic(
     index->control_head[node] = 0;
     index->control_indegree[node] = 0;
   }
-  for (uint32_t i = 0; i < graph->edge_count; i++) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
-    const shell_dep_edge_t *edge = &graph->edges[i];
-    if (!index->edge_in_bounds[i])
-      continue;
-    bool expansion =
-        edge->type == SHELL_EDGE_SUBST &&
-        ((edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
-                         SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) ||
-         (edge->flags == SHELL_DEP_EDGE_FLAG_NONE &&
-          edge->target_fd == SHELL_DEP_FD_NONE));
-    /* A multi-producer command substitution uses an intermediate collector.
-     * Its producer links are part of the expansion ancestry too. */
-    bool producer =
-        edge->type == SHELL_EDGE_WRITE && index->expansion_collector[edge->to];
-    bool structural =
-        edge->type == SHELL_EDGE_GROUP || edge->type == SHELL_EDGE_TIME;
-    if (!expansion && !producer && !structural)
-      continue;
-    /* A collector depends on its byte producers, a group on its body, and
-     * a timing report on its measured command. Structural edges point in
-     * the opposite direction to that ancestry. */
-    uint32_t from = structural ? edge->to : edge->from;
-    uint32_t to = structural ? edge->from : edge->to;
-    index->control_next[i] = index->control_head[from];
-    index->control_head[from] = (uint16_t)(i + 1);
-    index->control_indegree[to]++;
+  for (uint32_t word = 0; word < (graph->edge_count + 63u) / 64u; ++word) {
+    for (uint64_t pending = index->expansion_candidates[word]; pending;
+         pending &= pending - 1) {
+      uint32_t i = word * 64u + (uint32_t)shell_ctz64(pending);
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
+      const shell_dep_edge_t *edge = &graph->edges[i];
+      bool expansion =
+          edge->type == SHELL_EDGE_SUBST &&
+          ((edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
+                           SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) ||
+           (edge->flags == SHELL_DEP_EDGE_FLAG_NONE &&
+            edge->target_fd == SHELL_DEP_FD_NONE));
+      /* A multi-producer command substitution uses an intermediate collector.
+       * Its producer links are part of the expansion ancestry too. */
+      bool producer = edge->type == SHELL_EDGE_WRITE &&
+                      index->expansion_collector[edge->to];
+      bool structural =
+          edge->type == SHELL_EDGE_GROUP || edge->type == SHELL_EDGE_TIME;
+      if (!expansion && !producer && !structural)
+        continue;
+      /* A collector depends on its byte producers, a group on its body, and
+       * a timing report on its measured command. Structural edges point in
+       * the opposite direction to that ancestry. */
+      uint32_t from = structural ? edge->to : edge->from;
+      uint32_t to = structural ? edge->from : edge->to;
+      index->control_next[i] = index->control_head[from];
+      index->control_head[from] = (uint16_t)(i + 1);
+      index->control_indegree[to]++;
+    }
   }
   return dep_validation_control_acyclic(graph, index, true);
 }
