@@ -18372,6 +18372,8 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_fd_import_uses(
    * routes. Separate opens of a combined redirect can converge here. All
    * child owners are fresh, so only this join's newly emitted edges can
    * duplicate another imported route. */
+  if (!subgraph_streams->fd_import_use_count)
+    return true;
   dep_route_edge_index_t index;
   /* Capture reconciliation has finished using the endpoint index. */
   index.links = out_streams->join->endpoint_index;
