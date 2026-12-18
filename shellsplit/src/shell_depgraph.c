@@ -16635,8 +16635,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   memset(workspace->group_state_ready, 0,
          fast->group_count * sizeof(workspace->group_state_ready[0]));
   bool resolved_owner[SHELL_DEP_MAX_NODES] = {false};
-  bool local_owner[SHELL_DEP_MAX_NODES] = {false};
-  bool empty_timing_owner[SHELL_DEP_MAX_NODES] = {false};
+  bool local_owner[SHELL_DEP_MAX_NODES];
+  bool empty_timing_owner[SHELL_DEP_MAX_NODES];
   shell_dep_edge_t *original_edges = workspace->original_edges;
   dep_fd_transition_t *fd_transitions = workspace->fd_transitions;
   _Static_assert(SHELL_DEP_MAX_EDGES <= UINT16_MAX, "pipe source index width");
