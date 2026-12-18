@@ -201,6 +201,12 @@ static inline size_t shell_source_skip_list_trivia(const char *input,
 static inline SHELL_NONNULL(1) size_t
     shell_source_skip_blank_continuations(const char *input, size_t length,
                                           size_t position) {
+  if (position == length)
+    return length;
+  char first = input[position];
+  if (first != ' ' && first != '\t' && first != '\n' &&
+      (first != '\\' || length - position < 2 || input[position + 1] != '\n'))
+    return shell_source_work_exhausted() ? length : position;
   size_t start = position;
   size_t stop = position + shell_source_work_probe_limit(length - position);
   while (position < stop) {
