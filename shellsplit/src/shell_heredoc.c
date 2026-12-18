@@ -152,6 +152,10 @@ static SHELL_NONNULL(1) void literal_join(literal_rope_t *rope,
 static SHELL_NONNULL(1, 2, 3) void literal_text(literal_parser_t *parser,
                                                 literal_rope_t *rope,
                                                 const char *text) {
+  if (!parser->build) {
+    rope->any = true;
+    return;
+  }
   literal_append(parser, rope,
                  literal_piece(parser, LIT_BYTES, text, strlen(text)));
 }
