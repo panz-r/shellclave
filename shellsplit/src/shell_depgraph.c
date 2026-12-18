@@ -12901,12 +12901,13 @@ static SHELL_NONNULL(1) dep_cwd_state_t
     dep_cwd_selected(const dep_cwd_flow_t *flow, uint8_t mask,
                      dep_cwd_state_t fallback) {
   bool found = false;
-  for (unsigned i = 0; i < 5; i++)
-    if (flow->mask & mask & (1u << i)) {
-      fallback =
-          found ? dep_cwd_join(fallback, flow->state[i]) : flow->state[i];
-      found = true;
-    }
+  unsigned pending = flow->mask & mask & 0x1fu;
+  while (pending) {
+    unsigned i = (unsigned)shell_ctz32(pending);
+    pending &= pending - 1;
+    fallback = found ? dep_cwd_join(fallback, flow->state[i]) : flow->state[i];
+    found = true;
+  }
   return fallback;
 }
 
