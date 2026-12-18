@@ -5165,9 +5165,10 @@ static bool dep_fd_force_fact(dep_fd_union_t *u, dep_fd_ref_t fd,
      * execution alternative. Do not manufacture a closed binding with a live
      * capability. */
     bool unknown = false, unseen = false, live = false;
-    for (unsigned side = 0; side < 2; side++) {
+    for (unsigned side = 0; side < 2 && !unknown && !(unseen && live); side++) {
       const dep_route_set_t *facts = side ? &additional : &routes;
-      for (uint32_t i = 0; i < facts->count; i++) {
+      for (uint32_t i = 0; i < facts->count && !unknown && !(unseen && live);
+           i++) {
         unknown |= facts->routes[i].kind == DEP_ROUTE_DYNAMIC;
         unseen |= facts->routes[i].kind == DEP_ROUTE_UNSEEN;
         live |= facts->routes[i].kind == DEP_ROUTE_INHERITED ||
