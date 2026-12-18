@@ -12444,6 +12444,17 @@ static SHELL_NONNULL(1) void dep_construction_control_initialize(
 static SHELL_NONNULL(1, 2) void dep_async_plan_build(
     const dep_parse_context_t *context, dep_async_plan_t *plan) {
   dep_construction_control_initialize(context);
+  const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
+  /* Only a background successor publishes an asynchronous unit. In the
+   * foreground-only case, avoid classifying and linking every event. */
+  bool background = false;
+  for (uint32_t group = 0; group < context->fast->group_count && !background;
+       ++group)
+    background = pipeline->group_successor[group] == SHELL_TYPE_BACKGROUND;
+  for (uint32_t range = 0; range < context->fast->count && !background; ++range)
+    background = pipeline->range_successor[range] == SHELL_TYPE_BACKGROUND;
+  if (!background)
+    return;
   const dep_ordered_owner_t *events = context->snapshot->owners;
   const uint32_t *previous = context->snapshot->previous_same_scope;
   uint32_t count = context->snapshot->owner_count;
@@ -12455,7 +12466,6 @@ static SHELL_NONNULL(1, 2) void dep_async_plan_build(
   for (uint32_t i = 0; i < count; i++) {
     uint32_t event = events[i].owner;
     uint32_t scope = dep_snapshot_event_group(context, event) + 1;
-    const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
     uint16_t connector =
         event < SHELL_MAX_GROUPS
             ? pipeline->group_connector[event]
