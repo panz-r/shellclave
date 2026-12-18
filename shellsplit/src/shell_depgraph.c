@@ -18312,11 +18312,10 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
  * second best-effort append after copying child topology. In particular a
  * TIME node must never be retained with a report summary whose imported flow
  * was dropped for lack of space. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_fd_import_edge_count(
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_fd_imports_fit(
     const shell_dep_graph_t *out, const dep_subgraph_streams_t *out_streams,
     const shell_dep_graph_t *subgraph, const dep_subgraph_streams_t *streams,
-    uint32_t *count) {
-  *count = 0;
+    uint32_t edge_budget) {
   if (streams->external_use_count >
       DEP_EXTERNAL_USE_CAPACITY - out_streams->external_use_count)
     return false;
@@ -18363,7 +18362,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_fd_import_edge_count(
          use->route.kind != DEP_ROUTE_DYNAMIC) ||
         dep_resource_index(use->route.value) >= out->edge_count)
       return false;
-    (*count)++;
+    if (!edge_budget)
+      return false;
+    --edge_budget;
   }
   return true;
 }
@@ -18483,12 +18484,12 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_append_substitution_without_capture(
     uint32_t effective_cwd_buf_size, dep_subgraph_streams_t *out_streams,
     const shell_dep_graph_t *subgraph,
     const dep_subgraph_streams_t *subgraph_streams) {
-  uint32_t import_edges = 0;
+  uint32_t edge_budget = max_edges - out->edge_count;
+  uint32_t reserved = subgraph->edge_count;
   if (subgraph->node_count > max_nodes - out->node_count ||
-      subgraph->edge_count > max_edges - out->edge_count ||
-      !dep_fd_import_edge_count(out, out_streams, subgraph, subgraph_streams,
-                                &import_edges) ||
-      import_edges > max_edges - out->edge_count - subgraph->edge_count)
+      reserved > edge_budget ||
+      !dep_fd_imports_fit(out, out_streams, subgraph, subgraph_streams,
+                          edge_budget - reserved))
     return false;
   uint32_t node_offset = out->node_count;
   if (!dep_append_subgraph(out, subgraph, node_offset, effective_cwd_buf_size,
@@ -18543,13 +18544,12 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_append_substitution_with_stream_routes
     extra_edges = 1; /* descriptor installation for the retained raw pipe */
   }
 
-  uint32_t import_edges = 0;
+  uint32_t edge_budget = max_edges - out->edge_count;
+  uint32_t reserved = subgraph->edge_count + extra_edges;
   if (extra_nodes > max_nodes - out->node_count - subgraph->node_count ||
-      extra_edges > max_edges - out->edge_count - subgraph->edge_count ||
-      !dep_fd_import_edge_count(out, out_streams, subgraph, subgraph_streams,
-                                &import_edges) ||
-      import_edges >
-          max_edges - out->edge_count - subgraph->edge_count - extra_edges)
+      reserved > edge_budget ||
+      !dep_fd_imports_fit(out, out_streams, subgraph, subgraph_streams,
+                          edge_budget - reserved))
     return false;
 
   uint32_t node_offset = out->node_count;
@@ -18708,13 +18708,11 @@ static SHELL_NONNULL(1, 5, 6, 7, 10, 11) bool dep_append_process_pipe_routes(
   uint32_t parent_count = (access & DEP_FD_ACCESS_READ ? 1u : 0u) +
                           (access & DEP_FD_ACCESS_WRITE ? 1u : 0u) +
                           (combined ? 1u : 0u);
-  uint32_t import_edges = 0;
-  if (endpoints.count + parent_count >
-          max_edges - out->edge_count - child->edge_count ||
-      !dep_fd_import_edge_count(out, out_streams, child, streams,
-                                &import_edges) ||
-      import_edges > max_edges - out->edge_count - child->edge_count -
-                         endpoints.count - parent_count)
+  uint32_t edge_budget = max_edges - out->edge_count;
+  uint32_t reserved = child->edge_count + endpoints.count + parent_count;
+  if (reserved > edge_budget ||
+      !dep_fd_imports_fit(out, out_streams, child, streams,
+                          edge_budget - reserved))
     return false;
   uint32_t offset = out->node_count;
   if (!dep_append_subgraph(out, child, offset, cwd_capacity, out_streams,
