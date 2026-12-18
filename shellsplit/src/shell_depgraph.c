@@ -20014,7 +20014,8 @@ static SHELL_NONNULL(1, 5, 6, 7, 12, 13) shell_dep_error_t
   for (;;) {
     dep_file_pathname_t pathname = {0};
     dep_pathname_completion_t completion;
-    memset(&walk->nested, 0, sizeof(walk->nested));
+    walk->nested.child.result = NULL;
+    walk->nested.file_operand.start = NULL;
     error = dep_advance_expansions(
         out, max_nodes, max_edges, out_streams, cursor, cwd, context,
         expansion_owner, snapshot_position, snapshot_phase, syntax_only,
