@@ -41513,6 +41513,7 @@ typedef struct {
   uint32_t comparison_left_doc[SHELL_DEP_MAX_NODES];
   uint32_t comparison_right_doc[SHELL_DEP_MAX_NODES];
   bool doc_effective[SHELL_DEP_MAX_NODES];
+  uint32_t first_implicit_foreground_read; /* Edge index plus one. */
   uint16_t env_read_count[SHELL_DEP_MAX_NODES];
   uint16_t parameter_env_reads[SHELL_DEP_MAX_NODES];
   /* Ascending one-based edge IDs, shared by both observation replays. */
@@ -41865,6 +41866,11 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
 
     const shell_dep_node_t *from = &graph->nodes[edge->from];
     const shell_dep_node_t *to = &graph->nodes[edge->to];
+    if (!index->first_implicit_foreground_read &&
+        edge->type == SHELL_EDGE_READ && from->type == SHELL_NODE_DOC &&
+        (from->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT) &&
+        to->type == SHELL_NODE_CMD && !to->cmd.backgrounded)
+      index->first_implicit_foreground_read = edge_index + 1;
     if (edge->type == SHELL_EDGE_ARG) {
       index->argument_owner_count[edge->from] += from->type == SHELL_NODE_DOC;
       index->argument_owner_count[edge->to] += to->type == SHELL_NODE_DOC;
@@ -49166,40 +49172,28 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     }
     if (r.valid && implicit_input && !possible_background)
       dep_validation_error(&r, "implicit async input without background stage");
-    if (r.valid && implicit_input) {
-      for (uint32_t i = 0; i < g->edge_count && r.valid; ++i) {
-        const shell_dep_edge_t *edge = &g->edges[i];
-        const shell_dep_node_t *from = &g->nodes[edge->from];
-        const shell_dep_node_t *to = &g->nodes[edge->to];
-        if (edge->type == SHELL_EDGE_READ && from->type == SHELL_NODE_DOC &&
-            (from->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT) &&
-            to->type == SHELL_NODE_CMD && !to->cmd.backgrounded) {
-          /* Only inspect nesting after encountering a suspicious route.
-           * A nested stage may legitimately inherit asynchronous stdin. */
-          bool possible_nesting = index.unowned_assignment;
-          for (uint32_t j = 0; j < g->node_count && !possible_nesting; ++j) {
-            const shell_dep_node_t *node = &g->nodes[j];
-            if (node->type == SHELL_NODE_GROUP) {
-              possible_nesting = true;
-            } else if (node->type == SHELL_NODE_CMD) {
-              const shell_dep_cmd_t *cmd = &node->cmd;
-              possible_nesting = cmd->has_redirections ||
-                                 cmd->kind != SHELL_COMMAND_SIMPLE ||
-                                 index.command_assignment[j];
-              for (uint32_t w = 0; w < cmd->token_count && !possible_nesting;
-                   ++w)
-                if (cmd->tokens[w])
-                  possible_nesting = dep_validation_word_may_substitute(
-                      cmd->tokens[w], cmd->token_lens[w]);
-            }
-          }
-          if (!possible_nesting)
-            dep_validation_edge_error(
-                &r, i, "implicit async input at foreground stage");
-          /* All suspicious routes share the same nesting proof. */
-          break;
+    if (r.valid && implicit_input && index.first_implicit_foreground_read) {
+      /* Only inspect nesting after encountering a suspicious route.
+       * A nested stage may legitimately inherit asynchronous stdin. */
+      bool possible_nesting = index.unowned_assignment;
+      for (uint32_t j = 0; j < g->node_count && !possible_nesting; ++j) {
+        const shell_dep_node_t *node = &g->nodes[j];
+        if (node->type == SHELL_NODE_GROUP) {
+          possible_nesting = true;
+        } else if (node->type == SHELL_NODE_CMD) {
+          const shell_dep_cmd_t *cmd = &node->cmd;
+          possible_nesting = cmd->has_redirections ||
+                             cmd->kind != SHELL_COMMAND_SIMPLE ||
+                             index.command_assignment[j];
+          for (uint32_t w = 0; w < cmd->token_count && !possible_nesting; ++w)
+            if (cmd->tokens[w])
+              possible_nesting = dep_validation_word_may_substitute(
+                  cmd->tokens[w], cmd->token_lens[w]);
         }
       }
+      if (!possible_nesting)
+        dep_validation_edge_error(&r, index.first_implicit_foreground_read - 1,
+                                  "implicit async input at foreground stage");
     }
   }
 
