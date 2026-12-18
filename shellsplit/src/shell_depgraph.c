@@ -12483,10 +12483,14 @@ static SHELL_NONNULL(1, 2) void dep_async_plan_build(
   const uint32_t *previous = context->snapshot->previous_same_scope;
   uint32_t count = context->snapshot->owner_count;
   uint32_t first[SHELL_MAX_GROUPS + 1], prior[DEP_EXECUTION_EVENT_CAPACITY];
-  bool and_or[SHELL_MAX_GROUPS + 1] = {0};
-  uint8_t section[SHELL_MAX_GROUPS + 1][2] = {{0}};
-  for (uint32_t scope = 0; scope <= SHELL_MAX_GROUPS; scope++)
+  bool and_or[SHELL_MAX_GROUPS + 1];
+  uint8_t section[SHELL_MAX_GROUPS + 1][2];
+  /* Only the root and parsed groups can own an asynchronous list.
+   * The first event in each scope assigns and_or before it can be read. */
+  for (uint32_t scope = 0; scope <= context->fast->group_count; scope++) {
     first[scope] = UINT32_MAX;
+    section[scope][0] = section[scope][1] = 0;
+  }
   for (uint32_t i = 0; i < count; i++) {
     uint32_t event = events[i].owner;
     uint32_t scope = dep_snapshot_event_group(context, event) + 1;
