@@ -8105,6 +8105,28 @@ bool shellsplit_test_route_collection_contract(void *workspace) {
   dep_fd_flow_t flow = {.mask = 1u};
   flow.state[0] = flowed;
   dep_route_iterator_t cursor = dep_route_iterator(&remaining);
+  /* Pin one group and one command in the sparse event tables, without
+   * listing either fact as an explicit pin. */
+  dep_route_state_t entries[SHELL_MAX_GROUPS + 1] = {0};
+  dep_route_state_t executed[SHELL_MAX_GROUPS + 1] = {0};
+  dep_route_state_t reports[SHELL_MAX_GROUPS + 1] = {0};
+  dep_fd_flow_t scopes[SHELL_MAX_GROUPS + 1] = {0};
+  dep_fd_flow_t group_flow = {0};
+  dep_snapshot_frame_t *frame = &w->root_snapshot;
+  frame->group_capacity = 1;
+  frame->event_capacity = 2;
+  frame->event_slot_capacity = SHELL_MAX_GROUPS + 1;
+  frame->event_entry = entries;
+  frame->event_executed = executed;
+  frame->event_report = reports;
+  frame->event_scope = scopes;
+  frame->group_scope = frame->group_failure = frame->group_parent = &group_flow;
+  if (!dep_route_state_append_one(entries, journal, dep_fd_numeric(13),
+                                  DEP_FD_ACCESS_WRITE, fact) ||
+      !dep_route_state_append_one(&reports[SHELL_MAX_GROUPS], journal,
+                                  dep_fd_numeric(14), DEP_FD_ACCESS_WRITE,
+                                  fact))
+    return false;
   /* Fill the pools until a collection is due: more distinct descriptor
    * states than any source within the graph limits can produce. */
   dep_route_state_t junk = {0};
@@ -8139,6 +8161,10 @@ bool shellsplit_test_route_collection_contract(void *workspace) {
   /* Every pinned fact reads the same, through every kind of pin. */
   if (!dep_test_fact_is(&live, journal, 3, DEP_FD_ACCESS_WRITE,
                         DEP_ROUTE_INHERITED, 7) ||
+      !dep_test_fact_is(entries, journal, 13, DEP_FD_ACCESS_WRITE,
+                        DEP_ROUTE_INHERITED, 7) ||
+      !dep_test_fact_is(&reports[SHELL_MAX_GROUPS], journal, 14,
+                        DEP_FD_ACCESS_WRITE, DEP_ROUTE_INHERITED, 7) ||
       !dep_process_owned(&live, journal, dep_fd_numeric(5)) ||
       !dep_test_fact_is(&flowed, journal, 6, DEP_FD_ACCESS_WRITE,
                         DEP_ROUTE_INHERITED, 7) ||
