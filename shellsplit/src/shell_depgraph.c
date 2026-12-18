@@ -39848,27 +39848,29 @@ shell_dep_error_t shell_dep_graph_parse_with_fast_resolver(
 static SHELL_NONNULL(1, 2) void dep_dump_escaped_span(FILE *fp,
                                                       const char *value,
                                                       uint32_t length) {
-  uint32_t plain = 0;
-  for (uint32_t i = 0; i < length; i++) {
+  static const char hex[] = "0123456789abcdef";
+  char buffer[128];
+  size_t used = 0;
+  for (uint32_t i = 0; i < length; ++i) {
     unsigned char byte = (unsigned char)value[i];
-    if (shell_ascii_print(byte) && byte != '\\' && byte != '"')
-      continue;
-    if (i != plain)
-      fwrite(value + plain, 1, i - plain, fp);
-    plain = i + 1;
-    if (byte == '\\')
-      fputs("\\\\", fp);
-    else if (byte == '"')
-      fputs("\\\"", fp);
-    else if (byte == '\n')
-      fputs("\\n", fp);
-    else if (byte == '\r')
-      fputs("\\r", fp);
-    else
-      fprintf(fp, "\\x%02x", byte);
+    if (used > sizeof(buffer) - 4u) {
+      fwrite(buffer, 1, used, fp);
+      used = 0;
+    }
+    if (byte == '\\' || byte == '"' || byte == '\n' || byte == '\r') {
+      buffer[used++] = '\\';
+      buffer[used++] = byte == '\n' ? 'n' : byte == '\r' ? 'r' : (char)byte;
+    } else if (shell_ascii_print(byte)) {
+      buffer[used++] = (char)byte;
+    } else {
+      buffer[used++] = '\\';
+      buffer[used++] = 'x';
+      buffer[used++] = hex[byte >> 4];
+      buffer[used++] = hex[byte & 15u];
+    }
   }
-  if (length != plain)
-    fwrite(value + plain, 1, length - plain, fp);
+  if (used)
+    fwrite(buffer, 1, used, fp);
 }
 
 void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp) {
