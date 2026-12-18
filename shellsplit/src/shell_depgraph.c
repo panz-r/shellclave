@@ -41679,6 +41679,7 @@ typedef struct {
   bool doc_optional_use[SHELL_DEP_MAX_NODES];
   uint16_t argument_owner_count[SHELL_DEP_MAX_NODES];
   uint16_t file_test_count[SHELL_DEP_MAX_NODES];
+  bool has_group_or_endpoint;
   /* Each single conditional primary has at most one filesystem observation. */
   uint16_t conditional_observations[SHELL_DEP_MAX_NODES];
   uint16_t file_capture_consumers[SHELL_DEP_MAX_NODES];
@@ -42014,6 +42015,9 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->endpoint_topology_valid[node] = true;
     index->control_head[node] = 0;
     index->has_group |= graph->nodes[node].type == SHELL_NODE_GROUP;
+    index->has_group_or_endpoint |=
+        graph->nodes[node].type == SHELL_NODE_GROUP ||
+        graph->nodes[node].type == SHELL_NODE_ENDPOINT;
     index->has_case_read_candidate |=
         graph->nodes[node].type == SHELL_NODE_GROUP &&
         graph->nodes[node].group.kind == SHELL_GROUP_CASE &&
@@ -49001,7 +49005,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
      * proof rather than assuming every routed PIPE is syntactic. A FILE
      * with no descriptor or predicate use does not disprove this subset:
      * removing an ARG edge must not disable verification of that edge. */
-    bool plain_streams = true, complex_streams = false;
+    bool plain_streams = !index.has_group_or_endpoint, complex_streams = false;
     for (uint32_t i = 0; i < g->node_count && plain_streams; ++i) {
       const shell_dep_node_t *node = &g->nodes[i];
       if (node->type == SHELL_NODE_GROUP || node->type == SHELL_NODE_ENDPOINT ||
