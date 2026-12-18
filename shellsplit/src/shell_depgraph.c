@@ -16432,6 +16432,21 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) bool dep_publish_read_inputs(
   return true;
 }
 
+/* Iterate original edge IDs in publication order, skipping empty words. */
+static SHELL_NONNULL(1) uint32_t
+    dep_next_direct_io(const uint64_t *bits, uint32_t start, uint32_t count) {
+  if (start >= count)
+    return count;
+  uint32_t word = start / 64;
+  uint64_t pending = bits[word] & (UINT64_MAX << (start % 64));
+  while (!pending) {
+    if (++word * 64 >= count)
+      return count;
+    pending = bits[word];
+  }
+  return word * 64 + (uint32_t)__builtin_ctzll(pending);
+}
+
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                      17) shell_dep_error_t
     dep_resolve_effective_routes(
@@ -16520,6 +16535,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
          original_edge_count * sizeof(original_edges[0]));
   bool dynamic_route_edges[SHELL_DEP_MAX_EDGES] = {false};
   bool setup_only_edges[SHELL_DEP_MAX_EDGES] = {false};
+  /* Later passes keep the original edge IDs and endpoint types. Reuse the
+   * direct-document classification from the owner index. */
+  uint64_t direct_io_bits[(SHELL_DEP_MAX_EDGES + 63) / 64] = {0};
   bool undo_stopped[SHELL_DEP_MAX_NODES] = {false};
   bool reached_named_opens[SHELL_DEP_MAX_EDGES] = {false};
   uint32_t fd_transition_count = 0;
@@ -16539,6 +16557,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
 
     uint32_t owner = UINT32_MAX;
     if (dep_is_direct_io_edge(graph, item, &owner)) {
+      direct_io_bits[edge / 64] |= UINT64_C(1) << (edge % 64);
       owner_edges->io_next[edge] = owner_edges->io_head[owner];
       owner_edges->io_head[owner] = edge;
     }
@@ -16986,11 +17005,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   bool has_direct_process_input = false;
   uint32_t kept = 0;
   for (uint32_t edge = 0; edge < original_edge_count; edge++) {
-    uint32_t owner = UINT32_MAX;
-    bool direct_io =
-        dep_is_direct_io_edge(graph, &original_edges[edge], &owner) &&
-        owner < graph->node_count && local_owner[owner];
     const shell_dep_edge_t *original = &original_edges[edge];
+    bool direct_io =
+        ((direct_io_bits[edge / 64] >> (edge % 64)) & 1) &&
+        local_owner[original->type == SHELL_EDGE_READ ? original->to
+                                                      : original->from];
     /* Named FILE opens are setup effects, not final byte routes. Retain only
      * the operations reached before this owner's failed redirect. Earlier
      * successful allocations survive even if a later operation fails. */
@@ -17068,18 +17087,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
    * that setup relation as FD_OPEN for FILE documents instead of retaining a
    * stale READ/WRITE edge. The original direct edge and the final route have a
    * one-to-one identity, so this does not grow the bounded graph. */
-  for (uint32_t edge = 0; edge < original_edge_count; edge++) {
-    uint32_t owner = UINT32_MAX;
-    if (!dep_is_direct_io_edge(graph, &original_edges[edge], &owner) ||
-        owner >= graph->node_count || !resolved_owner[owner] ||
+  for (uint32_t edge =
+           dep_next_direct_io(direct_io_bits, 0, original_edge_count);
+       edge < original_edge_count;
+       edge =
+           dep_next_direct_io(direct_io_bits, edge + 1, original_edge_count)) {
+    const shell_dep_edge_t *original = &original_edges[edge];
+    bool input = original->type == SHELL_EDGE_READ;
+    uint32_t owner = input ? original->to : original->from;
+    if (!resolved_owner[owner] ||
         control_execution[owner] == DEP_EXECUTION_NEVER)
       continue;
-    const shell_dep_edge_t *original = &original_edges[edge];
-    uint32_t document =
-        original->type == SHELL_EDGE_READ ? original->from : original->to;
-    if (document >= graph->node_count ||
-        graph->nodes[document].type != SHELL_NODE_DOC)
-      continue;
+    uint32_t document = input ? original->from : original->to;
 
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_EDGES);
     const char *spelling = dep_document_source(&graph->nodes[document]);
