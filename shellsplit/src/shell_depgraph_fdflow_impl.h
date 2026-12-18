@@ -7147,8 +7147,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_save_added(
    * this operation respects the enclosing undo contract. */
   if (current.truncated)
     return true;
-  dep_route_set_t before =
-      dep_fd_raw_fact(earlier, journal, fd, DEP_FD_ACCESS_SCRATCH);
+  dep_route_set_t before;
+  bool have_before = false;
   for (uint32_t i = 0; i < current.count; i++) {
     /* A dup of a scratch descriptor inherits its close-on-exec property,
      * not the undo registration. Closing that copy cannot destroy the
@@ -7158,6 +7158,10 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_save_added(
         (current.routes[i].kind == DEP_ROUTE_INHERITED &&
          current.routes[i].value == UINT32_MAX))
       continue;
+    if (!have_before) {
+      before = dep_fd_raw_fact(earlier, journal, fd, DEP_FD_ACCESS_SCRATCH);
+      have_before = true;
+    }
     bool held = false;
     for (uint32_t j = 0; !held && j < before.count; j++)
       held = current.routes[i].kind == before.routes[j].kind &&
