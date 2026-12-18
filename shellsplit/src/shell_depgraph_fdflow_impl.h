@@ -6143,10 +6143,8 @@ static SHELL_NONNULL(1, 3, 4) bool dep_fd_select(const dep_fd_flow_t *flow,
 static SHELL_NONNULL(1, 2) dep_route_state_t
     dep_fd_point_version(const dep_fd_flow_t *flow,
                          const dep_route_state_t *fallback) {
-  for (unsigned outcome = 0; outcome < 5; outcome++)
-    if (flow->mask & (1u << outcome))
-      return flow->state[outcome];
-  return *fallback;
+  unsigned active = flow->mask & 31u;
+  return active ? flow->state[(unsigned)shell_ctz32(active)] : *fallback;
 }
 
 static SHELL_NONNULL(1, 2) uint8_t
