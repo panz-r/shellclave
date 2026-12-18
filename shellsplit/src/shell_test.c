@@ -745,7 +745,10 @@ static SHELL_NONNULL(1, 2, 4, 6) bool test_global_forward_equal(
     bool match = false;
     if (p <= input_length - at)
       for (size_t j = 0; j < member_count; ++j)
-        match |= !memcmp(input + at, members[j], p);
+        if (!memcmp(input + at, members[j], p)) {
+          match = true;
+          break;
+        }
     size_t n = match ? r : 1;
     const char *part = match ? inverse->replacement.value : input + at;
     if (n > length - out || !test_span_equal(part, target + out, n))
