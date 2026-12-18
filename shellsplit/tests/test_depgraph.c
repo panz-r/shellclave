@@ -26663,6 +26663,35 @@ TEST(partial_ascii_anchor_proves_borrowed_span) {
   pass_count++;
 }
 
+TEST(symbolic_disjoint_dead_successors) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const shell_dep_entry_scalar_t fact = {
+      .name = "X", .name_len = 1, .kind = SHELL_DEP_SCALAR_NONEMPTY};
+  static const char *const scripts[] = {
+      "if test -n \"${X##a[bc]*}${X##a[de]*}\"; "
+      "then cat p/yes; else cat p/no; fi",
+      "if test -n \"${X##a[de]*}${X##a[bc]*}\"; "
+      "then cat p/yes; else cat p/no; fi",
+      "if test -n \"${X##a[bc]*}${X##a[be]*}\"; "
+      "then cat p/yes; else cat p/no; fi",
+  };
+  for (size_t i = 0; i < sizeof(scripts) / sizeof(*scripts); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(shell_dep_graph_parse_with_abstract_predicates(
+               scripts[i], strlen(scripts[i]), "/tmp", &limits, &fact, 1,
+               &graph) == (i == 2 ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK));
+    if (i == 2) {
+      ASSERT(!graph.node_count);
+    } else {
+      ASSERT(shell_dep_graph_validate(&graph).valid);
+      ASSERT(find_file_doc(&graph, "p/yes") >= 0);
+      ASSERT(find_file_doc(&graph, "p/no") < 0);
+    }
+  }
+  pass_count++;
+}
+
 TEST(shortest_longest_trim_share_nonmatch_proof) {
   static char bytes[200000];
   memset(bytes, 'a', sizeof(bytes));
@@ -31110,6 +31139,7 @@ int main(int argc, char **argv) {
   RUN(trim_replacement_share_literal_absence);
   RUN(ordered_positive_set_runs_work);
   RUN(partial_ascii_anchor_proves_borrowed_span);
+  RUN(symbolic_disjoint_dead_successors);
   RUN(shortest_longest_trim_share_nonmatch_proof);
   RUN(locale_candidate_skips_invariant_zero_slice);
   RUN(locale_projection_skips_zero_length_slice);
