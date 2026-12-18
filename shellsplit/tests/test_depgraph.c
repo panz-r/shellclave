@@ -5761,6 +5761,14 @@ TEST(descending_owner_use_index_scaling) {
   pass_count++;
 }
 
+TEST(external_publication_order) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+  ASSERT(shellsplit_test_external_publication_order());
+#endif
+  pass_count++;
+}
+
 TEST(endpoint_compaction_work_accounting) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   shell_dep_graph_t graph;
@@ -30816,6 +30824,7 @@ int main(int argc, char **argv) {
   RUN(pipe_publication_respects_edge_budget);
   RUN(construction_stage_work_accounting);
   RUN(descending_owner_use_index_scaling);
+  RUN(external_publication_order);
   RUN(endpoint_compaction_work_accounting);
   RUN(capture_endpoint_work_accounting);
   RUN(nested_capture_publication_scaling);
