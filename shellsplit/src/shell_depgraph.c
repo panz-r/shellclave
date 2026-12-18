@@ -25231,21 +25231,18 @@ static SHELL_NONNULL(1, 2) unsigned dep_category_grid_domain(
     const dep_category_axes_t *axes, shell_test_category_values_t *values) {
   values->axis_count = axes->count;
   unsigned combinations = 1;
+  unsigned domain = 1;
   for (unsigned i = 0; i < axes->count; ++i) {
     values->names[i] = axes->names[i];
     values->categories[i] = axes->categories[i];
+    unsigned choices = axes->categories[i];
+    /* Each feasible value of the next digit repeats the lower-axis mask. */
+    domain = ((choices & 1u) ? domain : 0u) |
+             ((choices & 2u) ? domain << combinations : 0u) |
+             ((choices & 4u) ? domain << (2u * combinations) : 0u);
     combinations *= 3;
   }
-  for (unsigned k = 0; k < combinations; ++k) {
-    unsigned rank = k;
-    bool feasible = true;
-    for (unsigned i = 0; i < axes->count; ++i) {
-      feasible &= (axes->categories[i] & (1u << (rank % 3))) != 0;
-      rank /= 3;
-    }
-    if (feasible)
-      values->domain |= 1u << k;
-  }
+  values->domain |= domain;
   return combinations;
 }
 
