@@ -16636,7 +16636,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   dep_fd_transition_t *fd_transitions = workspace->fd_transitions;
   shell_dep_edge_t *pipes = workspace->pipes;
   dep_owner_edge_index_t *owner_edges = &workspace->owner_edges;
-  memset(owner_edges, 0, sizeof(*owner_edges));
   for (uint32_t node = 0; node < graph->node_count; node++) {
     owner_edges->io_head[node] = UINT32_MAX;
     owner_edges->pipe_in[node] = UINT32_MAX;
@@ -16700,6 +16699,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       local_owner[group_node[group]] = true;
   uint32_t original_edge_count = graph->edge_count;
   workspace->original_edge_count = original_edge_count;
+  memset(owner_edges->effective_document, 0,
+         original_edge_count * sizeof(owner_edges->effective_document[0]));
   memcpy(original_edges, graph->edges,
          original_edge_count * sizeof(original_edges[0]));
   bool dynamic_route_edges[SHELL_DEP_MAX_EDGES] = {false};
