@@ -14560,7 +14560,7 @@ static bool dep_add_pipeline_time_nodes(
     const uint32_t *range_node, const uint32_t *group_node, uint32_t max_nodes,
     uint32_t max_edges, dep_route_workspace_t *workspace,
     dep_subgraph_streams_t *streams, const dep_time_boundary_t *boundaries,
-    const uint32_t *target_boundary);
+    const uint8_t *target_boundary);
 static void dep_finalize_time_report_route(shell_dep_graph_t *graph,
                                            uint32_t timer,
                                            uint32_t retained_graph_routes);
@@ -16668,10 +16668,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   /* Each directly timed target owns exactly one boundary. Keep an owner
    * lookup beside the completion stream instead of rescanning that stream
    * for every group, conditional stage, and descriptor-only exec. */
-  uint32_t target_time_boundary[SHELL_DEP_MAX_NODES] = {0};
+  _Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX,
+                 "one-based timing boundary index fits uint8_t");
+  uint8_t target_time_boundary[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t i = 0; i < time_boundary_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TIME_BOUNDARIES);
-    target_time_boundary[time_boundaries[i].target] = i + 1;
+    target_time_boundary[time_boundaries[i].target] = (uint8_t)(i + 1);
   }
   uint32_t time_boundary_cursor = 0;
   /* Only a local timing boundary can consume these fd 2 snapshots. Child
@@ -21085,7 +21087,7 @@ static SHELL_NONNULL(
                                          dep_route_workspace_t *workspace,
                                          dep_subgraph_streams_t *streams,
                                          const dep_time_boundary_t *boundaries,
-                                         const uint32_t *target_boundary) {
+                                         const uint8_t *target_boundary) {
   for (uint32_t group = 0; group < fast->group_count; group++) {
     const shell_group_t *descriptor = &fast->groups[group];
     if (descriptor->pipeline_time_mode == SHELL_PIPE_TIME_NONE ||
