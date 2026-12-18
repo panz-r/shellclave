@@ -6440,6 +6440,20 @@ bool shell_dep_resolved_workspace_size(size_t command_length,
   return true;
 }
 
+/* A zero path count denotes one implicit empty version. Explicit paths
+ * initialize their rows as they are exported. */
+static SHELL_NONNULL(1) void dep_fd_imports_init(dep_fd_imports_t *imports) {
+  imports->ifs = 0;
+  imports->path_count = 0;
+  imports->process_capture_mask = 0;
+  imports->scalar_journal = NULL;
+  imports->observe_return = false;
+  imports->path_ifs[0] = 0;
+  imports->path_process_domain[0] = (shell_fd_partition_t){0};
+  imports->path_process_domain_present[0] = false;
+  imports->path_state[0] = (dep_route_state_t){0};
+}
+
 static SHELL_NONNULL(1) bool dep_subgraph_streams_storage_init(
     dep_subgraph_streams_t *streams, uint32_t node_capacity) {
   streams->unresolved_paths = dep_snapshot_array(
@@ -6458,7 +6472,7 @@ static SHELL_NONNULL(1) void dep_subgraph_streams_reset(
   streams->cwd_index.root = streams->cwd_index.count = 0;
   streams->cwd_index.ancestor_root = streams->cwd_index.ancestor_count = 0;
   if (!imports)
-    streams->fd_imports = (dep_fd_imports_t){0};
+    dep_fd_imports_init(&streams->fd_imports);
   else if (imports != &streams->fd_imports)
     streams->fd_imports = *imports;
 }
@@ -13648,7 +13662,7 @@ static SHELL_NONNULL(1, 3, 7, 9) shell_dep_error_t dep_snapshot_fd_imports(
     const dep_parse_context_t *context, uint32_t current_owner,
     uint32_t position, dep_snapshot_phase_t phase, dep_fd_imports_t *imports,
     const dep_process_guard_t *guard, bool *active) {
-  *imports = (dep_fd_imports_t){0};
+  dep_fd_imports_init(imports);
   uint32_t table;
   shell_dep_error_t error = dep_snapshot_phase_table(
       graph, streams, context, current_owner, position, phase, &table);
@@ -18873,7 +18887,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 13) shell_dep_error_t
     if (active)
       dep_fd_import_install_capture(imports, opening[0] == '>' ? 0 : 1);
   } else
-    *imports = (dep_fd_imports_t){0};
+    dep_fd_imports_init(imports);
   imports->observe_return = active && observe_return;
   *child = (dep_substitution_child_t){
       .content = content,
