@@ -32597,6 +32597,7 @@ typedef struct {
   shell_avl_node_t segment_plan_links[DEP_SCRIPT_UNROLL_LIMIT / 2];
   uint32_t segment_plan_root;
   dep_loop_variable_t variables[SHELL_MAX_GROUPS];
+  bool readonly[SHELL_MAX_GROUPS];
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   uint32_t variable_root, variable_count;
   dep_for_list_t lists[SHELL_MAX_GROUPS];
@@ -33117,10 +33118,27 @@ static SHELL_NONNULL(1, 2) bool dep_loop_assignment(const dep_token_t *word,
 }
 
 static SHELL_NONNULL(1, 2) shell_dep_error_t
-    dep_loop_assign_word(dep_loop_lowering_t *script, const dep_token_t *word) {
+    dep_loop_assign_word(dep_loop_lowering_t *script, const dep_token_t *word,
+                         bool readonly) {
   size_t eq;
-  if (!dep_loop_assignment(word, &eq))
-    return SHELL_DEP_EUNMODELED;
+  if (!dep_loop_assignment(word, &eq)) {
+    if (!readonly || !dep_logical_env_name_valid(word->start, word->len) ||
+        memchr(word->start, '\\', word->len))
+      return SHELL_DEP_EUNMODELED;
+    uint32_t slot;
+    shell_dep_error_t error =
+        dep_loop_register_variable(script, word->start, word->len, &slot);
+    if (error == SHELL_DEP_OK)
+      script->readonly[slot] = true;
+    return error;
+  }
+  uint32_t variable;
+  shell_dep_error_t status =
+      dep_loop_register_variable(script, word->start, eq, &variable);
+  if (status != SHELL_DEP_OK)
+    return status;
+  if (script->readonly[variable])
+    return SHELL_DEP_EPARSE;
   dep_token_t rhs = {word->start + eq + 1, word->len - eq - 1};
   size_t start = rhs.start - script->source;
   shell_dep_for_binding_t *binding = shell_source_scratch_take_array(
@@ -33129,7 +33147,6 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     return SHELL_DEP_EWORKSPACE;
   binding->source_start = start;
   binding->source_end = start + rhs.len;
-  shell_dep_error_t status;
   if (!rhs.len) {
     char *empty;
     status = dep_for_allocate_word_record(0, &binding->word, &empty);
@@ -33167,16 +33184,11 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     if (status != SHELL_DEP_OK)
       return status;
   }
-  uint32_t variable;
-  char *name = shell_source_scratch_take(eq);
-  if (!name)
-    return SHELL_DEP_EWORKSPACE;
-  memcpy(name, word->start, eq);
-  status = dep_loop_register_variable(script, name, eq, &variable);
-  if (status != SHELL_DEP_OK)
-    return status;
-  return dep_loop_bind(script, variable, binding, word->start - script->source,
-                       word->len);
+  status = dep_loop_bind(script, variable, binding,
+                         word->start - script->source, word->len);
+  if (status == SHELL_DEP_OK)
+    script->readonly[variable] = readonly;
+  return status;
 }
 
 /* Flush a run of commands before a binding changes. The next run sees
@@ -33199,9 +33211,18 @@ static SHELL_NONNULL(1) shell_dep_error_t
   for (uint32_t j = 0; j < plan->body.count; j++) {
     const shell_range_t *r = &plan->body.cmds[j];
     size_t offset = start + r->start, eq;
-    if (r->kind != SHELL_COMMAND_SIMPLE ||
-        !shell_source_assignment_equals(source + offset, r->len, &eq))
+    if (r->kind != SHELL_COMMAND_SIMPLE)
       continue;
+    bool declaration =
+        !shell_source_assignment_equals(source + offset, r->len, &eq);
+    if (declaration) {
+      size_t after;
+      if (!shell_source_skip_shell_word(source, offset + r->len, offset,
+                                        &after) ||
+          !shell_source_word_static_equals(source + offset, after - offset,
+                                           "readonly"))
+        continue;
+    }
     if (plan->body.group_count || r->modifiers ||
         (r->features & SHELL_FEAT_BACKGROUND) ||
         (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
@@ -33218,10 +33239,22 @@ static SHELL_NONNULL(1) shell_dep_error_t
       return SHELL_DEP_ETRUNC;
     if (tokens.malformed || !tokens.count)
       return SHELL_DEP_EPARSE;
-    for (uint32_t k = 0; k < tokens.count; k++) {
-      status = dep_loop_assign_word(script, &tokens.tokens[k]);
+    /* Keep readonly in the command stream. Although publication does
+     * not support the builtin, a reached reassignment is a parse error
+     * and takes precedence over that refusal. */
+    for (uint32_t k = declaration; k < tokens.count; k++) {
+      const dep_token_t *word = &tokens.tokens[k];
+      /* Declaration operands expand against the same entry state. */
+      if (declaration && tokens.count > 2 &&
+          shell_source_argument_has_dynamic_syntax(word->start, word->len))
+        return SHELL_DEP_EUNMODELED;
+      status = dep_loop_assign_word(script, word, declaration);
       if (status != SHELL_DEP_OK)
         return status;
+    }
+    if (declaration) {
+      cursor = offset;
+      continue;
     }
     cursor =
         shell_source_skip_inline_continuations(source, end, offset + r->len);
@@ -36346,6 +36379,10 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           goto fail;
         }
         dep_for_list_t *list = &script->lists[owner];
+        if (script->readonly[top->as.compound.variable]) {
+          status = SHELL_DEP_EPARSE;
+          goto fail;
+        }
         status =
             dep_loop_bind(script, top->as.compound.variable,
                           &list->values[top->as.compound.iteration],

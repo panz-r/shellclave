@@ -1680,6 +1680,8 @@ typedef struct {
  * redirects on the group itself are unsupported. Analysis rejects break
  * and continue in subshells even in skipped branches.
  * Assignment-only commands bind ordinary scalars from left to right.
+ * A reached scalar assignment or for binding to a name marked readonly
+ * returns SHELL_DEP_EPARSE. The declaration itself remains unsupported.
  * Values may combine literal glob characters and quoted text with bare
  * parameter and arithmetic expansions. Assignments preserve empty
  * values and spaces.
