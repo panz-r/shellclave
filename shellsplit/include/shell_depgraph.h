@@ -1674,8 +1674,9 @@ typedef struct {
  * A simple command with arguments outside a guard or pipeline may end
  * in file redirects (<, >, >>, 2>, 2>>), one per descriptor. Combined output
  * (&>, &>> or >& with a static pathname) occupies both output descriptors.
- * Each target
- * must resolve to one pathname.
+ * An output file redirect may be followed immediately by 2>&1 or 1>&2
+ * to copy the new route to the other stream. Each target must resolve to
+ * one pathname.
  * Brace groups preserve bindings and loop targets. Subshell groups and
  * redirects on the group itself are unsupported. Analysis rejects break
  * and continue in subshells even in skipped branches.

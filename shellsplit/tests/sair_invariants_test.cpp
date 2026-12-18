@@ -516,6 +516,41 @@ bool next_boundaries(arena &workspace) {
       if (!generated(redirect, workspace, true))
         return false;
     }
+  for (const std::string op : {">", ">>", "2>", "2>>"}) {
+    example shared;
+    std::string dup = op[0] == '2' ? " 1>&2" : " 2>&1";
+    shared.source =
+        "for f in a; do echo hi " + op + R"( "$f")" + dup + "; done";
+    shared.assign("f", "a");
+    shared.command({"echo", "hi"});
+    shared.literal += " " + op + " a" + dup;
+    if (!generated(shared, workspace, true))
+      return false;
+  }
+  for (const std::string source :
+       {"for f in a; do echo hi > out 2>&1; done",
+        "for f in a; do echo hi 2> err 1>&2; done"}) {
+    shell_dep_graph_t graph;
+    if (shell_dep_graph_parse(source.data(), source.size(), "/workspace",
+                              &limits, &graph) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("file duplication", source);
+    unsigned files = 0, outputs = 0;
+    for (uint32_t n = 0; n < graph.node_count; n++)
+      if (graph.nodes[n].type == SHELL_NODE_DOC &&
+          graph.nodes[n].doc.kind == SHELL_DOC_FILE)
+        ++files;
+    for (uint32_t e = 0; e < graph.edge_count; e++) {
+      const auto &edge = graph.edges[e];
+      if (edge.type == SHELL_EDGE_WRITE &&
+          graph.nodes[edge.to].type == SHELL_NODE_DOC) {
+        if (edge.source_fd == 1 || edge.source_fd == 2)
+          outputs |= 1u << edge.source_fd;
+      }
+    }
+    if (files != 1 || outputs != 6)
+      return fail("shared output file", source);
+  }
   for (bool dynamic : {false, true}) {
     example files;
     files.source =
@@ -816,6 +851,10 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do echo hi 2>&3; done",
       "for x in a; do echo hi &>out 2>err; done",
       "for x in a; do echo hi 3>&1; done",
+      "for x in a; do echo hi >out 1>&2; done",
+      "for x in a; do echo hi 2>&1 >out; done",
+      "for x in a; do echo hi >out 2>&1 | cat; done",
+      "for x in a; do echo hi >out 2>&1 2>err; done",
       "for x in a; do echo x; done && echo d",
       "for x in a; do ( break; ); done",
       R"(for x in a; do ( y=1 ); echo "$y"; done)",
