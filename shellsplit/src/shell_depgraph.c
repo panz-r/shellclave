@@ -35238,7 +35238,9 @@ static SHELL_NONNULL(1, 7) bool dep_case_anchor_states(
     const shell_scalar_pattern_atom_t *atoms, size_t count,
     shell_dep_scalar_literal_t affix, bool reverse, bool extra, int middle_char,
     bool *matched) {
-  bool row[DEP_CASE_ATOM_CAPACITY + 1u] = {true};
+  bool row[DEP_CASE_ATOM_CAPACITY + 1u];
+  /* The prefix initialization below assigns each active column. */
+  row[0] = true;
   size_t cost = count + 1;
   for (size_t j = 0; j < count; ++j) {
     const shell_scalar_pattern_atom_t *atom =
