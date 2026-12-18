@@ -16674,8 +16674,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   uint32_t time_boundary_count = dep_collect_time_boundaries(
       graph, cmd, cmd_len, fast, pipeline, node_range, range_node, node_group,
       group_node, group_exec, time_boundaries, SHELL_DEP_MAX_NODES);
-  shell_sort_inplace(time_boundaries, time_boundary_count,
-                     sizeof(time_boundaries[0]), dep_time_boundary_compare);
+  bool time_ordered = true;
+  for (uint32_t i = 1; i < time_boundary_count; ++i)
+    if (dep_time_boundary_compare(&time_boundaries[i - 1],
+                                  &time_boundaries[i]) > 0) {
+      time_ordered = false;
+      break;
+    }
+  if (!time_ordered)
+    shell_sort_inplace(time_boundaries, time_boundary_count,
+                       sizeof(time_boundaries[0]), dep_time_boundary_compare);
   /* Each directly timed target owns exactly one boundary. Keep an owner
    * lookup beside the completion stream instead of rescanning that stream
    * for every group, conditional stage, and descriptor-only exec. */
