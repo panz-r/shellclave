@@ -45442,6 +45442,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
     const shell_loop_span_t *owner;
     bool used;
   } transfer_owners[8] = {0};
+  uint32_t assignment_offset = 0, assignment_length = 0;
+  size_t assignment_owner = span_count;
   dep_sair_loop_state_t loop_state[SHELL_MAX_GROUPS] = {0};
   dep_sair_guard_state_t guard_state[SHELL_MAX_GROUPS] = {0};
   uint64_t claimed[(SHELL_SAIR_MAX_OPERATIONS + 63u) / 64u] = {0};
@@ -45611,13 +45613,20 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
                                              dep_sair_validate_byte, &name,
                                              &decoded) == SHELL_PROCESS_OK &&
               name.matches && decoded == event->name_len;
-        size_t owner = 0;
-        while (owner < span_count &&
-               (spans[owner].kind != SHELL_LOOP_FOR_LIST ||
-                spans[owner].name_start != op->source_offset ||
-                spans[owner].name_end - spans[owner].name_start !=
-                    op->source_length))
-          ++owner;
+        size_t owner = assignment_owner;
+        if (assignment_offset != op->source_offset ||
+            assignment_length != op->source_length) {
+          owner = 0;
+          while (owner < span_count &&
+                 (spans[owner].kind != SHELL_LOOP_FOR_LIST ||
+                  spans[owner].name_start != op->source_offset ||
+                  spans[owner].name_end - spans[owner].name_start !=
+                      op->source_length))
+            ++owner;
+          assignment_offset = op->source_offset;
+          assignment_length = op->source_length;
+          assignment_owner = owner;
+        }
         if (owner == span_count) {
           ok = false;
           break;
