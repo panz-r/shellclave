@@ -362,6 +362,31 @@ bool next_boundaries(arena &workspace) {
       return fail("loop heredoc stages", source);
   }
 
+  for (const std::string source :
+       {"if false; then :; else cat <<'EOF'\nbody\nEOF\nfi",
+        "for x in a; do if false; then :; else cat <<'EOF'\nbody\nEOF\nfi; "
+        "echo hi; done"}) {
+    shell_dep_graph_t graph;
+    if (shell_dep_graph_parse_with_entry_scalars(source.data(), source.size(),
+                                                 "/workspace", &limits, nullptr,
+                                                 0, &graph) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("compound heredoc", source);
+    unsigned reads = 0;
+    for (uint32_t e = 0; e < graph.edge_count; ++e) {
+      const auto &edge = graph.edges[e];
+      const auto &node = graph.nodes[edge.from];
+      if (edge.type == SHELL_EDGE_READ && node.type == SHELL_NODE_DOC &&
+          node.doc.kind == SHELL_DOC_HEREDOC &&
+          node.doc.flags == SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL &&
+          edge.target_fd == 0 &&
+          std::string(node.doc.value, node.doc.value_len) == "body\n")
+        ++reads;
+    }
+    if (reads != 1)
+      return fail("compound heredoc read", source);
+  }
+
   // A selected nested branch transfers to the nearest enclosing loop.
   example conditional;
   conditional.source = "for x in a b; do if false; then :; elif true; then "

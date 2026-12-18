@@ -36748,12 +36748,20 @@ static SHELL_NONNULL(1, 3, 5) bool dep_loop_literal_documents(
         after >= length || source[after] != '\n' || span->start != after + 1)
       return false;
     bool inside = false;
-    for (size_t j = 0; j < count; j++)
-      if (loops[j].body_start <= marker && marker < loops[j].body_end) {
-        if (span->end > loops[j].body_end)
-          return false;
-        inside = true;
-      }
+    for (size_t j = 0; j < count; j++) {
+      const shell_loop_span_t *owner = &loops[j];
+      size_t end;
+      if (owner->body_start <= marker && marker < owner->body_end)
+        end = owner->body_end;
+      else if (owner->else_start && owner->else_start <= marker &&
+               marker < owner->else_end)
+        end = owner->else_end;
+      else
+        continue;
+      if (span->end > end)
+        return false;
+      inside = true;
+    }
     if (!inside)
       return false;
   }
