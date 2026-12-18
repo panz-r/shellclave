@@ -44398,8 +44398,8 @@ static uint32_t dep_sair_command_prefix(const shell_dep_graph_t *g,
   return i;
 }
 
-static SHELL_NONNULL(1, 4, 5, 6) bool dep_sair_validate_command_ops(
-    const shell_dep_graph_t *g, uint32_t i, uint32_t node,
+static SHELL_NONNULL(1, 5, 6, 7) bool dep_sair_validate_command_ops(
+    const shell_dep_graph_t *g, uint32_t i, uint32_t node, uint32_t cursor,
     const uint16_t *read_head, const uint16_t *read_next,
     const dep_loop_redirects_t *targets) {
   const shell_sair_operation_t *command = &g->sair_operations[i];
@@ -44407,7 +44407,6 @@ static SHELL_NONNULL(1, 4, 5, 6) bool dep_sair_validate_command_ops(
   dep_token_t name = {cmd->tokens[0], cmd->token_lens[0]};
   bool predicate =
       cmd->kind == SHELL_COMMAND_CONDITIONAL || dep_loop_is_test_command(&name);
-  uint32_t cursor = dep_sair_command_prefix(g, i);
   for (uint32_t t = 1; t < cmd->token_count; ++t) {
     if (!shell_source_argument_has_dynamic_syntax(cmd->tokens[t],
                                                   cmd->token_lens[t]))
@@ -45616,10 +45615,11 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
               source + op->source_length ==
                   command->tokens[last_token] + command->token_lens[last_token];
       }
-      ok &= dep_sair_validate_command_ops(graph, i, node, index->read_head,
-                                          index->read_next, &redirects[node]) &&
-            dep_sair_claim_observations(claimed,
-                                        dep_sair_command_prefix(graph, i), i);
+      uint32_t first = dep_sair_command_prefix(graph, i);
+      ok &=
+          dep_sair_validate_command_ops(graph, i, node, first, index->read_head,
+                                        index->read_next, &redirects[node]) &&
+          dep_sair_claim_observations(claimed, first, i);
       dep_token_t name = {command->tokens[0], command->token_lens[0]};
       if (!conditional && (dep_token_static_equals(&name, "break") ||
                            dep_token_static_equals(&name, "continue")))
