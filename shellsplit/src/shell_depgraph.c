@@ -29688,13 +29688,15 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   for (uint32_t event = 0; event < DEP_EXECUTION_EVENT_CAPACITY; event++)
     memset(expansion_status[event].phase, DEP_EXPANSION_INCOMING,
            sizeof(expansion_status[event].phase));
+  /* Active ranges and retained owner slots bound these local tables. */
   bool *range_cd_writes = locals->range_cd_writes;
-  memset(range_cd_writes, 0, sizeof(locals->range_cd_writes));
+  memset(range_cd_writes, 0, fast->count * sizeof(*range_cd_writes));
   bool *range_cd_failure_writes = locals->range_cd_failure_writes;
-  memset(range_cd_failure_writes, 0, sizeof(locals->range_cd_failure_writes));
+  memset(range_cd_failure_writes, 0,
+         fast->count * sizeof(*range_cd_failure_writes));
   uint32_t *owner_assignment_stop = locals->owner_assignment_stop;
   uint32_t *owner_setup_stop = locals->owner_setup_stop;
-  for (uint32_t node = 0; node < SHELL_DEP_MAX_NODES; node++)
+  for (uint32_t node = 0; node < max_nodes; node++)
     owner_assignment_stop[node] = owner_setup_stop[node] = UINT32_MAX;
   dep_route_workspace_t *route_workspace = limits->workspace;
   streams->join = &route_workspace->import_join;
