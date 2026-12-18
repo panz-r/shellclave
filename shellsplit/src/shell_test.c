@@ -2828,13 +2828,12 @@ static unsigned test_evaluate_length_order(
     visits *= counts[a];
   }
   unsigned outcomes = 0;
+  unsigned ranks[TEST_LENGTH_AXES] = {0};
   for (unsigned v = 0; v < visits; ++v) {
     if (!shell_source_work_charge(p->count + axes))
       return SHELL_TEST_ERROR_RESULT;
-    unsigned rank = v;
     for (unsigned a = 0; a < axes; ++a) {
-      unsigned selected = rank % counts[a];
-      rank /= counts[a];
+      unsigned selected = ranks[a];
       order.selected[a] = cells[choices[a][selected].cell];
       order.selected[a].rank = choices[a][selected].rank;
     }
@@ -2844,6 +2843,12 @@ static unsigned test_evaluate_length_order(
       return SHELL_TEST_ERROR_RESULT;
     if (outcomes != SHELL_TEST_TRUE && outcomes != SHELL_TEST_FALSE)
       return initial; /* No universal Boolean proof. */
+    /* Advance in the original mixed-radix order, least axis first. */
+    for (unsigned a = 0; a < axes; ++a) {
+      if (++ranks[a] < counts[a])
+        break;
+      ranks[a] = 0;
+    }
   }
   return outcomes ? outcomes : initial;
 }
