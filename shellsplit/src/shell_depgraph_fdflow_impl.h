@@ -4655,11 +4655,7 @@ static SHELL_NONNULL(1, 2) bool dep_fd_bound(const dep_route_state_t *state,
   while (dep_route_next(&versions, journal, &root)) {
     dep_route_set_t facts =
         dep_fd_raw_root_fact(root, journal, fd, DEP_FD_ACCESS_BINDING);
-    dep_route_set_t effect_state =
-        dep_fd_raw_root_fact(root, journal, fd, DEP_FD_ACCESS_EFFECT_STATE);
-    if (facts.truncated || effect_state.truncated ||
-        dep_effect_state_has(&effect_state,
-                             DEP_EFFECT_STATE_ORPHANED_ALLOCATION))
+    if (facts.truncated)
       return false;
     for (uint32_t i = 0; i < facts.count; i++) {
       if (facts.routes[i].kind == DEP_ROUTE_DYNAMIC ||
@@ -4668,6 +4664,12 @@ static SHELL_NONNULL(1, 2) bool dep_fd_bound(const dep_route_state_t *state,
       live |= facts.routes[i].kind == DEP_ROUTE_INHERITED ||
               facts.routes[i].kind == DEP_ROUTE_ALIAS;
     }
+    dep_route_set_t effect_state =
+        dep_fd_raw_root_fact(root, journal, fd, DEP_FD_ACCESS_EFFECT_STATE);
+    if (effect_state.truncated ||
+        dep_effect_state_has(&effect_state,
+                             DEP_EFFECT_STATE_ORPHANED_ALLOCATION))
+      return false;
   }
   return live;
 }
