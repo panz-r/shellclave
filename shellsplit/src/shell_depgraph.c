@@ -11423,10 +11423,18 @@ static SHELL_NONNULL(1, 3) int dep_numeric_fd_compare(const void *context,
   return stored < fd ? -1 : stored != fd;
 }
 
+/* Entries are appended before use, and AVL insertion initializes each node.
+ * Empty roots and counts make all old rows unreachable. */
+static SHELL_NONNULL(1) void dep_redirect_frame_reset(
+    dep_redirect_frame_t *frame) {
+  frame->root = frame->count = 0;
+  frame->scratch_root = frame->scratch_count = 0;
+}
+
 /* ops is a prepared interval; NULL is meaningful only for an empty span. */
 static SHELL_NONNULL(1) bool dep_redirect_frame_record(
     dep_redirect_frame_t *frame, const dep_fd_op_t *ops, uint32_t op_count) {
-  *frame = (dep_redirect_frame_t){0};
+  dep_redirect_frame_reset(frame);
   for (uint32_t op = 0; op < op_count; op++) {
     uint32_t fd = ops[op].fd;
     if (!dep_fd_op_saves_numeric(ops + op))
@@ -16524,8 +16532,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
          sizeof(workspace->group_time_routes_ready));
   memset(workspace->group_shell_time_routes_ready, 0,
          sizeof(workspace->group_shell_time_routes_ready));
-  memset(workspace->group_redirect_frames, 0,
-         sizeof(workspace->group_redirect_frames));
+  for (uint32_t group = 0; group < fast->group_count; group++)
+    dep_redirect_frame_reset(&workspace->group_redirect_frames[group]);
   workspace->persistent_route_state = (dep_route_state_t){0};
   memset(workspace->scoped_route_state, 0,
          sizeof(workspace->scoped_route_state));
@@ -29572,7 +29580,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         shell_source_stack_push(bytes, _Alignof(dep_redirect_frame_t));
     if (!snapshot->redirect_frames)
       return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
-    memset(snapshot->redirect_frames, 0, bytes);
+    for (uint32_t group = 0; group < fast->group_count; group++)
+      dep_redirect_frame_reset(&snapshot->redirect_frames[group]);
   }
   for (uint32_t owner = 0; owner < snapshot->node_capacity; owner++) {
     snapshot->cached_entry[owner] = UINT32_MAX;
