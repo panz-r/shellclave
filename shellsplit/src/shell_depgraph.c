@@ -19664,7 +19664,7 @@ typedef struct {
   const dep_process_guard_t *inherited_guard;
   uint32_t consumer;
   dep_subst_kind_t kind;
-  bool started, active, guarded;
+  bool started, active, guarded, has_substitution;
 } dep_expansion_cursor_t;
 
 typedef struct {
@@ -19714,6 +19714,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7, 12, 13, 14) shell_dep_error_t
              dep_owner_phase_active(context, expansion_owner, snapshot_phase,
                                     snapshot_position);
     scan_status = dep_next_word_substitution(word, scan, &subshell);
+    cursor->has_substitution = scan_status == SHELL_SOURCE_SCAN_FOUND;
     /* A parameter/arithmetic-only word can stop the shell without yielding a
      * child substitution. Establish its redirect checkpoint before publishing
      * any expansion effect. Plain words need neither a checkpoint nor imports;
@@ -20111,24 +20112,6 @@ typedef struct {
     dep_inline_document_operation_t inline_documents;
   };
 } dep_nested_operation_t;
-
-/* A false result also covers resource exhaustion. The resource status is
- * sticky and leaves the answer indeterminate, not a proof of a plain word:
- * check it before relying on false as "no substitution". */
-static SHELL_NONNULL(1) bool dep_word_has_substitution(
-    const dep_token_t *word) {
-  shell_source_stack_mark_t mark = shell_source_stack_mark();
-  shell_source_substitution_scan_t *scan = shell_source_stack_push(
-      sizeof(*scan), _Alignof(shell_source_substitution_scan_t));
-  if (!scan)
-    return false;
-  memset(scan, 0, sizeof(*scan));
-  dep_token_t fragment;
-  bool found = dep_next_word_substitution(word, scan, &fragment) ==
-               SHELL_SOURCE_SCAN_FOUND;
-  shell_source_stack_rewind(mark);
-  return found;
-}
 
 /* Read documents carry a logical parameter name and no assignment value. */
 typedef struct {
@@ -31133,6 +31116,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         locals->pending_child = &operation->expansion.walk.nested.child;
         return DEP_GRAPH_PENDING;
       }
+      if (expansion_error == SHELL_DEP_OK &&
+          resumed_phase == DEP_GRAPH_RESUME_COMMAND_ARGUMENT)
+        argument_substitutions[command_resume->word] =
+            operation->expansion.walk.root->has_substitution;
       dep_expansion_walk_end(&operation->expansion.walk, &parse_context);
       shell_source_stack_rewind(operation_mark);
       locals->resume = DEP_GRAPH_RESUME_NONE;
@@ -31230,9 +31217,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         }
         if (shell_source_resource_error() != SHELL_OK)
           return dep_graph_resource_status(out, SHELL_DEP_OK);
-        argument_substitutions[word] = dep_word_has_substitution(argument);
-        if (shell_source_resource_error() != SHELL_OK)
-          return dep_graph_resource_status(out, SHELL_DEP_OK);
         /* Bash expands the complete argv before its redirect list. In
          * particular a later word's process FD is already visible to an
          * earlier redirect operand. Prefix assignment RHSs stay in their
@@ -31267,6 +31251,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           locals->pending_status = SHELL_DEP_OK;
           return DEP_GRAPH_PENDING;
         }
+        if (expansion_error == SHELL_DEP_OK)
+          argument_substitutions[word] =
+              operation->expansion.walk.root->has_substitution;
         dep_expansion_walk_end(&operation->expansion.walk, &parse_context);
         shell_source_stack_rewind(operation_mark);
         if (expansion_error != SHELL_DEP_OK)
