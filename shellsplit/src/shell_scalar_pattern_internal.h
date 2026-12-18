@@ -259,38 +259,50 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
     const shell_scalar_pattern_atom_t *last = &atoms[prefix ? 1 : 0];
     const shell_scalar_pattern_atom_t *set = first->kind == '*' ? last : first;
     if ((first->kind == '*' || last->kind == '*') && set->kind == '[') {
-      bool members[128] = {0};
       if (!shell_source_work_charge(128u + set->set_length))
         return false;
-      for (size_t j = 0; j < set->set_length; ++j)
-        members[(unsigned char)set->set[j]] = true;
       size_t matched = 0;
       bool anchored = first->kind != '*';
       bool farthest = longest && !anchored;
       bool forward = prefix != farthest;
-      for (size_t n = 0; n < *length;) {
-        size_t at = forward ? n : *length - n - 1u, width = 1u;
-        if (utf8) {
-          if (forward)
-            width = shell_scalar_utf8_width(*value + at, *length - at);
-          else
-            while (((unsigned char)(*value)[at] & 0xc0u) == 0x80u) {
-              --at;
-              ++width;
-            }
-        }
-        if (!shell_source_work_charge(width))
+      if (forward && !anchored && !set->negate && set->set_length == 1) {
+        size_t probe = shell_source_work_probe_limit(*length);
+        if (!probe)
           return false;
-        unsigned char c = (unsigned char)(*value)[at];
-        if ((c < 128u && members[c]) != set->negate) {
-          matched = anchored && longest ? *length
-                    : farthest          ? *length - n
-                                        : n + width;
-          break;
+        const char *hit = memchr(*value, (unsigned char)set->set[0], probe);
+        size_t tested = hit ? (size_t)(hit - *value) + 1 : probe;
+        if (!shell_source_work_charge(tested))
+          return false;
+        if (hit)
+          matched = farthest ? *length - (tested - 1) : tested;
+      } else {
+        bool members[128] = {0};
+        for (size_t j = 0; j < set->set_length; ++j)
+          members[(unsigned char)set->set[j]] = true;
+        for (size_t n = 0; n < *length;) {
+          size_t at = forward ? n : *length - n - 1u, width = 1u;
+          if (utf8) {
+            if (forward)
+              width = shell_scalar_utf8_width(*value + at, *length - at);
+            else
+              while (((unsigned char)(*value)[at] & 0xc0u) == 0x80u) {
+                --at;
+                ++width;
+              }
+          }
+          if (!shell_source_work_charge(width))
+            return false;
+          unsigned char c = (unsigned char)(*value)[at];
+          if ((c < 128u && members[c]) != set->negate) {
+            matched = anchored && longest ? *length
+                      : farthest          ? *length - n
+                                          : n + width;
+            break;
+          }
+          if (anchored)
+            break;
+          n += width;
         }
-        if (anchored)
-          break;
-        n += width;
       }
       if (full_match)
         *full_match = matched == *length;
