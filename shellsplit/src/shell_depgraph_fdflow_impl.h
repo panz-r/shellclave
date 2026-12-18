@@ -7626,27 +7626,33 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
   }
   /* The undo-list classes matter only while unwinding: a version leaves one
    * failure state, the join of its classes. */
-  for (uint32_t version = 0; version < scan->count[0]; version++) {
-    dep_route_state_t failed = {0};
-    bool have_failed = false;
-    for (uint32_t partition = 0; partition < DEP_FAILURE_CLASSES; partition++) {
-      if (!dep_failure_bit(scan->present[0][partition], version))
-        continue;
-      dep_route_state_t finished = scan->pending[0][partition][version];
-      if (!dep_failure_finish(&finished, journal,
-                              partition == 0   ? DEP_UNDO_DONE
-                              : partition == 1 ? DEP_UNDO_MAYBE_STOPPED
-                                               : DEP_UNDO_STOPPED))
-        return false;
-      if (!have_failed) {
-        failed = finished;
-        have_failed = true;
-      } else if (!dep_fd_join_versions(&failed, &finished, journal,
-                                       DEP_UNION_FAILURE_FACTS))
+  for (uint32_t word = 0; word * 64 < scan->count[0]; word++) {
+    uint64_t active = scan->present[0][0][word] | scan->present[0][1][word] |
+                      scan->present[0][2][word];
+    for (; active; active &= active - 1) {
+      uint32_t version = word * 64 + (uint32_t)shell_ctz64(active);
+      dep_route_state_t failed = {0};
+      bool have_failed = false;
+      for (uint32_t partition = 0; partition < DEP_FAILURE_CLASSES;
+           partition++) {
+        if (!dep_failure_bit(scan->present[0][partition], version))
+          continue;
+        dep_route_state_t finished = scan->pending[0][partition][version];
+        if (!dep_failure_finish(&finished, journal,
+                                partition == 0   ? DEP_UNDO_DONE
+                                : partition == 1 ? DEP_UNDO_MAYBE_STOPPED
+                                                 : DEP_UNDO_STOPPED))
+          return false;
+        if (!have_failed) {
+          failed = finished;
+          have_failed = true;
+        } else if (!dep_fd_join_versions(&failed, &finished, journal,
+                                         DEP_UNION_FAILURE_FACTS))
+          return false;
+      }
+      if (have_failed && !dep_fd_add(failures, 1, failed, journal))
         return false;
     }
-    if (have_failed && !dep_fd_add(failures, 1, failed, journal))
-      return false;
   }
   return true;
 }
