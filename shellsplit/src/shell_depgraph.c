@@ -48695,13 +48695,16 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             (edge->type == SHELL_EDGE_AND && status == DEP_STATUS_MAY_FAIL) ||
             (edge->type == SHELL_EDGE_OR && status == DEP_STATUS_MAY_SUCCEED);
       }
-      bool body_flow[SHELL_DEP_MAX_NODES] = {false};
-      bool inherited_input[SHELL_DEP_MAX_NODES] = {false};
-      bool inherited_output[SHELL_DEP_MAX_NODES] = {false};
-      bool async_input[SHELL_DEP_MAX_NODES] = {false};
-      bool stdout_pipe[SHELL_DEP_MAX_NODES] = {false};
-      bool piped_stderr[SHELL_DEP_MAX_NODES] = {false};
-      bool external_stderr[SHELL_DEP_MAX_NODES] = {false};
+      enum {
+        PLAIN_BODY_FLOW = 1u << 0,
+        PLAIN_INHERITED_INPUT = 1u << 1,
+        PLAIN_INHERITED_OUTPUT = 1u << 2,
+        PLAIN_ASYNC_INPUT = 1u << 3,
+        PLAIN_STDOUT_PIPE = 1u << 4,
+        PLAIN_PIPED_STDERR = 1u << 5,
+        PLAIN_EXTERNAL_STDERR = 1u << 6
+      };
+      uint8_t node_flow[SHELL_DEP_MAX_NODES] = {0};
       for (uint32_t i = 0; i < g->edge_count && r.valid; ++i) {
         const shell_dep_edge_t *edge = &g->edges[i];
         const shell_dep_node_t *from = &g->nodes[edge->from];
@@ -48719,14 +48722,17 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                                     "plain asynchronous input is not fd 0");
         if (edge->type == SHELL_EDGE_READ && edge->target_fd == 0 &&
             to->type == SHELL_NODE_CMD) {
-          inherited_input[edge->to] |= from->type == SHELL_NODE_FD;
-          async_input[edge->to] |=
-              from->type == SHELL_NODE_DOC &&
-              (from->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT);
+          node_flow[edge->to] |=
+              (from->type == SHELL_NODE_FD) ? PLAIN_INHERITED_INPUT : 0;
+          node_flow[edge->to] |=
+              (from->type == SHELL_NODE_DOC &&
+               (from->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT))
+                  ? PLAIN_ASYNC_INPUT
+                  : 0;
         }
         if (edge->type == SHELL_EDGE_WRITE && edge->source_fd == 1 &&
             from->type == SHELL_NODE_CMD && to->type == SHELL_NODE_FD)
-          inherited_output[edge->from] = true;
+          node_flow[edge->from] |= PLAIN_INHERITED_OUTPUT;
         if ((edge->type == SHELL_EDGE_READ && skipped[edge->to]) ||
             (edge->type == SHELL_EDGE_WRITE && skipped[edge->from]) ||
             (edge->type == SHELL_EDGE_PIPE &&
@@ -48738,14 +48744,15 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                                     "CWD transition on provably skipped stage");
         if ((edge->type == SHELL_EDGE_READ || edge->type == SHELL_EDGE_PIPE) &&
             to->type == SHELL_NODE_CMD)
-          body_flow[edge->to] = true;
+          node_flow[edge->to] |= PLAIN_BODY_FLOW;
         if ((edge->type == SHELL_EDGE_WRITE || edge->type == SHELL_EDGE_PIPE) &&
             from->type == SHELL_NODE_CMD)
-          body_flow[edge->from] = true;
+          node_flow[edge->from] |= PLAIN_BODY_FLOW;
         if (edge->type == SHELL_EDGE_PIPE && from->type == SHELL_NODE_CMD &&
             to->type == SHELL_NODE_CMD) {
-          stdout_pipe[edge->from] |=
-              edge->source_fd == 1 && edge->target_fd == 0;
+          node_flow[edge->from] |=
+              (edge->source_fd == 1 && edge->target_fd == 0) ? PLAIN_STDOUT_PIPE
+                                                             : 0;
           if ((edge->source_fd != 1 && edge->source_fd != 2) ||
               edge->target_fd != 0)
             dep_validation_edge_error(&r, i,
@@ -48756,17 +48763,19 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                    to->cmd.pipe_stdin_target != edge->to)
             dep_validation_edge_error(&r, i,
                                       "plain pipeline lacks local bindings");
-          piped_stderr[edge->from] |= edge->source_fd == 2;
+          node_flow[edge->from] |=
+              (edge->source_fd == 2) ? PLAIN_PIPED_STDERR : 0;
         } else if (edge->type == SHELL_EDGE_WRITE &&
                    from->type == SHELL_NODE_CMD && to->type == SHELL_NODE_FD &&
                    edge->source_fd == 2) {
-          external_stderr[edge->from] = true;
+          node_flow[edge->from] |= PLAIN_EXTERNAL_STDERR;
         }
       }
       for (uint32_t i = 0; i < g->node_count && r.valid; ++i) {
+        unsigned flow = node_flow[i];
         /* A background pipeline can retain entry-descriptor routes as
          * alternatives to its private pipeline routes. */
-        if (piped_stderr[i] && external_stderr[i] &&
+        if ((flow & PLAIN_PIPED_STDERR) && (flow & PLAIN_EXTERNAL_STDERR) &&
             !g->nodes[i].cmd.backgrounded)
           dep_validation_error(
               &r, "CMD node %u: contradictory plain stderr routes", i);
@@ -48777,7 +48786,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           if (target < g->node_count &&
               ((skipped[target] &&
                 time->report_route != SHELL_TIME_REPORT_UNAVAILABLE) ||
-               (body_flow[target] &&
+               ((node_flow[target] & PLAIN_BODY_FLOW) &&
                 time->report_route == SHELL_TIME_REPORT_UNAVAILABLE)))
             dep_validation_error(
                 &r, "TIME node %u: report contradicts stage reachability", i);
@@ -48797,27 +48806,30 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            * runs with its syntactic standard descriptor bindings. A missing
            * body route cannot itself defeat that reachability proof. */
           if (complex_streams &&
-              ((!index.pipe_predecessor_node[i] && !inherited_input[i]) ||
-               (!index.pipe_successor_node[i] && !inherited_output[i]) ||
-               (index.pipe_successor_node[i] && !stdout_pipe[i]) ||
-               (!external_stderr[i] && !piped_stderr[i])))
+              ((!index.pipe_predecessor_node[i] &&
+                !(flow & PLAIN_INHERITED_INPUT)) ||
+               (!index.pipe_successor_node[i] &&
+                !(flow & PLAIN_INHERITED_OUTPUT)) ||
+               (index.pipe_successor_node[i] && !(flow & PLAIN_STDOUT_PIPE)) ||
+               (!(flow & PLAIN_EXTERNAL_STDERR) &&
+                !(flow & PLAIN_PIPED_STDERR))))
             dep_validation_error(
                 &r, "CMD node %u: missing external pipeline route", i);
           /* An asynchronous stage at a pipeline entry has the same two
            * modeled input alternatives as an unpiped asynchronous stage.
            * An interior stage receives its private pipe instead. */
           if (cmd->backgrounded && !index.pipe_predecessor_node[i] &&
-              (!inherited_input[i] || !async_input[i]))
+              (!(flow & PLAIN_INHERITED_INPUT) || !(flow & PLAIN_ASYNC_INPUT)))
             dep_validation_error(&r, "CMD node %u: missing asynchronous input",
                                  i);
         }
         if (node->type == SHELL_NODE_CMD &&
-            (body_flow[i] || external_sequence)) {
+            ((flow & PLAIN_BODY_FLOW) || external_sequence)) {
           const shell_dep_cmd_t *cmd = &node->cmd;
           uint32_t peer = cmd->pipe_stdout_target;
           dep_token_t a, b;
-          if (!stdout_pipe[i] && cmd->pipe_stdout_source == i &&
-              peer < g->node_count && body_flow[peer] &&
+          if (!(flow & PLAIN_STDOUT_PIPE) && cmd->pipe_stdout_source == i &&
+              peer < g->node_count && (node_flow[peer] & PLAIN_BODY_FLOW) &&
               g->nodes[peer].type == SHELL_NODE_CMD &&
               g->nodes[peer].cmd.pipe_stdin_source == i &&
               g->nodes[peer].cmd.pipe_stdin_target == peer &&
@@ -48830,7 +48842,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
               !shell_source_word_is_builtin(b.start, b.len))
             dep_validation_error(
                 &r, "CMD node %u: reached plain pipe lacks stdout flow", i);
-          if (body_flow[i] && !cwd_changes &&
+          if ((flow & PLAIN_BODY_FLOW) && !cwd_changes &&
               (!cmd->cwd_known || cmd->cwd_offset != 0))
             dep_validation_error(
                 &r, "CMD node %u: plain CWD lost without transition", i);
@@ -48839,8 +48851,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            * model. Do not infer this for builtins, wrappers, or pipelines. */
           dep_token_t external;
           if (!complex_streams && !cwd_changes &&
-              (!inherited_input[i] || !inherited_output[i] ||
-               !external_stderr[i]) &&
+              (!(flow & PLAIN_INHERITED_INPUT) ||
+               !(flow & PLAIN_INHERITED_OUTPUT) ||
+               !(flow & PLAIN_EXTERNAL_STDERR)) &&
               cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
               dep_validation_effective_token(cmd, &external) &&
               !shell_source_word_is_builtin(external.start, external.len))
@@ -48851,8 +48864,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            * Do not infer this for builtins, pipeline members or nested scopes.
            */
           dep_token_t target;
-          if (command_count == 1 && cmd->backgrounded && inherited_input[i] &&
-              !async_input[i] && dep_validation_effective_token(cmd, &target) &&
+          if (command_count == 1 && cmd->backgrounded &&
+              (flow & PLAIN_INHERITED_INPUT) && !(flow & PLAIN_ASYNC_INPUT) &&
+              dep_validation_effective_token(cmd, &target) &&
               !shell_source_word_is_builtin(target.start, target.len))
             dep_validation_error(&r, "CMD node %u: missing asynchronous input",
                                  i);
