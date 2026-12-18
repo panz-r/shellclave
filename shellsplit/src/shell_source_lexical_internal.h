@@ -69,10 +69,18 @@ static inline SHELL_NONNULL(4, 5) shell_source_io_number_t
     if (!shell_ascii_digit((unsigned char)input[position]))
       break;
     uint32_t digit = (uint32_t)(input[position] - '0');
-    if (value > ((uint64_t)INT_MAX - digit) / 10u)
-      overflow = true;
-    if (!overflow)
+#if INT_MAX <= (UINT64_MAX - 9u) / 10u
+    if (!overflow) {
       value = value * 10u + digit;
+      overflow = value > (uint64_t)INT_MAX;
+    }
+#else
+    if (!overflow) {
+      overflow = value > ((uint64_t)INT_MAX - digit) / 10u;
+      if (!overflow)
+        value = value * 10u + digit;
+    }
+#endif
     position++;
   }
   /* Decimal digits and removed continuations are source work even when
