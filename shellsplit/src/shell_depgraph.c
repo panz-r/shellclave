@@ -43093,64 +43093,71 @@ static SHELL_NONNULL(1, 3) int dep_cwd_entry_compare(const void *context,
   return memcmp(index->pool->data + entry->offset, key->start, length);
 }
 
-/* Complete graphs contain normalized lexical CWD identities. An empty
- * initial spelling is permitted; a truncated graph may retain a clipped
- * diagnostic prefix and is deliberately exempt from this check. */
-static SHELL_NONNULL(1) bool dep_cwd_pool_normalized(
-    const shell_dep_cwd_buf_t *pool) {
-  for (size_t offset = 0; offset < pool->len;) {
-    const char *p = pool->data + offset;
-    size_t length = strlen(p);
-    if (!length && offset)
-      return false;
-    offset += length + 1;
-    bool absolute = *p == '/', ordinary = false;
-    if (absolute)
+/* Empty initial spelling, "." and "/" are canonical. Elsewhere, "." and
+ * redundant separators are removed, as are resolvable ".." components. */
+static SHELL_NONNULL(1) bool dep_cwd_entry_normalized(const char *path,
+                                                      uint32_t offset,
+                                                      uint32_t length) {
+  if (!length)
+    return offset == 0;
+  bool absolute = *path == '/', ordinary = false;
+  const char *p = path + absolute;
+  if (length == 1 && (absolute || *p == '.'))
+    return true;
+  while (*p) {
+    const char *start = p;
+    while (*p && *p != '/')
       ++p;
-    if (!*p || (!absolute && !strcmp(p, ".")))
-      continue;
-    while (*p) {
-      const char *start = p;
-      while (*p && *p != '/')
-        ++p;
-      size_t n = (size_t)(p - start);
-      if (!n || (n == 1 && start[0] == '.'))
-        return false;
-      bool parent = n == 2 && start[0] == '.' && start[1] == '.';
-      if (parent && (absolute || ordinary))
-        return false;
-      ordinary |= !parent;
-      if (*p && !*++p)
-        return false;
-    }
+    size_t n = (size_t)(p - start);
+    if (!n || (n == 1 && start[0] == '.'))
+      return false;
+    bool parent = n == 2 && start[0] == '.' && start[1] == '.';
+    if (parent && (absolute || ordinary))
+      return false;
+    ordinary |= !parent;
+    if (*p && !*++p)
+      return false;
   }
   return true;
 }
 
-static SHELL_NONNULL(1) bool dep_cwd_pool_unique(
-    const shell_dep_cwd_buf_t *pool) {
+typedef struct {
+  bool unique, normalized;
+} dep_cwd_pool_check_t;
+
+static SHELL_NONNULL(1) dep_cwd_pool_check_t
+    dep_check_cwd_pool(const shell_dep_cwd_buf_t *pool, bool check_normalized) {
   shell_avl_node_t entries[DEP_VALIDATION_CWD_ENTRIES];
   dep_validation_cwd_index_t index;
   index.pool = pool;
   uint32_t root = 0, count = 0;
+  dep_cwd_pool_check_t result = {true, true};
   for (uint32_t offset = 0; offset < pool->len;) {
-    if (count == DEP_VALIDATION_CWD_ENTRIES)
-      return false;
-    uint32_t match = 0;
     const char *entry = pool->data + offset;
     uint32_t length = (uint32_t)strlen(entry);
-    index.entries[count] =
-        (dep_validation_cwd_entry_t){(uint16_t)offset, (uint16_t)length};
-    dep_token_t key = {entry, length};
-    uint32_t candidate = ++count;
-    root =
-        shell_avl_insert(entries, root, candidate, DEP_VALIDATION_CWD_ENTRIES,
-                         dep_cwd_entry_compare, &index, &key, &match);
-    if (match != candidate)
-      return false;
+    if (check_normalized && result.normalized)
+      result.normalized = dep_cwd_entry_normalized(entry, offset, length);
+    if (result.unique) {
+      if (count == DEP_VALIDATION_CWD_ENTRIES) {
+        result.unique = false;
+      } else {
+        index.entries[count] =
+            (dep_validation_cwd_entry_t){(uint16_t)offset, (uint16_t)length};
+        dep_token_t key = {entry, length};
+        uint32_t candidate = ++count, match = 0;
+        root = shell_avl_insert(entries, root, candidate,
+                                DEP_VALIDATION_CWD_ENTRIES,
+                                dep_cwd_entry_compare, &index, &key, &match);
+        result.unique = match == candidate;
+      }
+    }
+    /* Preserve both diagnostics: a duplicate does not imply a
+     * non-normalized entry, or vice versa. */
+    if (!result.unique && (!check_normalized || !result.normalized))
+      break;
     offset += length + 1;
   }
-  return true;
+  return result;
 }
 
 static uint32_t dep_find_list_component_root(uint32_t *parent, uint32_t node) {
@@ -45501,10 +45508,13 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   /* The bounded pool ends with a NUL. Every in-bounds offset therefore
    * has a terminator; node references only need a bounds and entry-start
    * check, not another scan of the shared directory bytes. */
-  if (!dep_cwd_pool_unique(&g->cwd_buf))
+  /* A truncated graph may retain a clipped diagnostic prefix. Uniqueness
+   * still applies, but normalization is checked only on complete graphs. */
+  dep_cwd_pool_check_t cwd = dep_check_cwd_pool(
+      &g->cwd_buf, !(g->status & SHELL_DEP_STATUS_TRUNCATED));
+  if (!cwd.unique)
     dep_validation_error(&r, "CWD pool contains duplicate entries");
-  if (!(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
-      !dep_cwd_pool_normalized(&g->cwd_buf))
+  if (!cwd.normalized)
     dep_validation_error(&r, "CWD pool contains a non-normalized entry");
 
   dep_validation_index_t index;
