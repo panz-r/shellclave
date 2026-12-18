@@ -5814,6 +5814,35 @@ TEST(capture_endpoint_work_accounting) {
   pass_count++;
 }
 
+/* A single output producer does not depend on other child graph nodes. */
+TEST(single_capture_endpoint_work) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  char source[512] = "echo \"$(";
+  for (unsigned i = 0; i < 24; ++i)
+    strcat(source, "a=b; ");
+  strcat(source, "printf one)\"");
+
+  shell_dep_graph_t graph;
+  shellsplit_test_source_scan_reset();
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  size_t work =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS);
+  ASSERT(work == 1);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int producer = find_cmd_tokens(&graph, "printf", "one");
+  ASSERT(producer >= 0);
+  unsigned captures = 0;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST) {
+      ASSERT(graph.edges[i].from == (uint32_t)producer);
+      ASSERT(graph.edges[i].source_fd == 1);
+      captures++;
+    }
+  ASSERT(captures == 1);
+#endif
+  pass_count++;
+}
+
 TEST(nested_capture_publication_scaling) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   static const char *units[] = {"true; ", "exec 3>&1; ", "unset unused; "};
@@ -31274,6 +31303,7 @@ int main(int argc, char **argv) {
   RUN(test_unused_output_file_setup);
   RUN(test_unused_process_descriptor_setup);
   RUN(validation_mixed_word_substitution_kind);
+  RUN(single_capture_endpoint_work);
   RUN(validation_direct_capture_producer_fd);
   RUN(validation_nested_inherited_fd_identity);
   RUN(validation_nested_async_input_fd);

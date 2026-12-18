@@ -17587,6 +17587,21 @@ static SHELL_NONNULL(1, 2, 4) void dep_collect_capture_endpoints(
   endpoints->count = 0;
   if (!streams->capture_use_count)
     return;
+  if (streams->capture_use_count == 1) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS);
+    const dep_stream_use_t *use = &streams->capture_uses[0];
+    /* No other use can expose this resource through an ancestor or require
+     * deduplication. A group exposure alone still cannot produce an edge. */
+    if (use->access == access &&
+        (graph->nodes[use->owner].type != SHELL_NODE_GROUP ||
+         use->actual_group) &&
+        shell_source_resource_error() == SHELL_OK) {
+      endpoints->nodes[0] = use->owner;
+      endpoints->fds[0] = dep_stream_fd(use);
+      endpoints->count = 1;
+    }
+    return;
+  }
   dep_import_join_t *scratch = streams->join;
   for (uint32_t i = 0; i < graph->node_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS);
