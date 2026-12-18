@@ -7417,6 +7417,11 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
   collection.flow = failures;
   uint32_t count = dep_route_state_count(setup_entry);
   dep_route_iterator_t iterator = dep_route_iterator(setup_entry);
+  /* Numeric-only lists do not have named reset targets to replay. */
+  uint32_t first_reset = 0;
+  while (first_reset < op_count && (ops[first_reset].fd != SHELL_DEP_FD_NAMED ||
+                                    !ops[first_reset].resets_descriptor))
+    first_reset++;
   for (uint32_t path = 0; path < count; path++) {
     dep_route_state_t one =
         dep_route_state_single(dep_route_take(&iterator, journal));
@@ -7427,7 +7432,7 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
                                       dep_fd_numeric(SHELL_DEP_FD_NONE),
                                       DEP_FD_ACCESS_ENTRY, frame))
       return false;
-    for (uint32_t op = 0; op < op_count; op++)
+    for (uint32_t op = first_reset; op < op_count; op++)
       if (ops[op].fd == SHELL_DEP_FD_NAMED && ops[op].resets_descriptor &&
           !dep_fd_mark_absent(&one, journal, dep_fd_operation_target(ops + op)))
         return false;
