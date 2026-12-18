@@ -1340,6 +1340,22 @@ static inline SHELL_NONNULL(1, 4) size_t
     return start;
   size_t at = start;
   do {
+    if (end - at >= 32u) {
+      size_t limit = shell_source_work_probe_limit(end - at);
+      if (limit > 64u)
+        limit = 64u;
+      size_t run = 0;
+      while (run < limit && (shell_ascii_alnum((unsigned char)text[at + run]) ||
+                             text[at + run] == '_'))
+        ++run;
+      if (run >= 2 && shell_source_work_probe_limit(run + 1u) > run) {
+        if (!shell_source_work_charge(run))
+          return start;
+        *logical_length += run;
+        at = shell_source_logical_following(text, end, at + run - 1);
+        continue;
+      }
+    }
     if (!shell_source_work_charge(1))
       return start;
     ++*logical_length;
