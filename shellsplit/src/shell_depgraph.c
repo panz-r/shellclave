@@ -42020,31 +42020,30 @@ static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd) {
 static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
     const shell_dep_graph_t *graph, const dep_validation_index_t *index,
     bool reverse_structural) {
-  uint32_t indegree[SHELL_DEP_MAX_NODES];
-  uint32_t queue[SHELL_DEP_MAX_NODES];
-  memcpy(indegree, index->control_indegree,
-         graph->node_count * sizeof(indegree[0]));
+  _Static_assert(SHELL_DEP_MAX_EDGES < UINT16_MAX,
+                 "one extra syntactic predecessor fits the indegree");
+  _Static_assert(SHELL_DEP_MAX_NODES <= UINT16_MAX,
+                 "control queue stores bounded node IDs");
+  uint16_t indegree[SHELL_DEP_MAX_NODES];
+  uint16_t queue[SHELL_DEP_MAX_NODES];
+  uint32_t head = 0, tail = 0;
   /* Retained syntactic pipe pairs may survive without an effective PIPE
    * edge. They are control topology too, including when neither endpoint
    * retains argv with which to prove source order. */
-  if (!reverse_structural)
-    for (uint32_t node = 0; node < graph->node_count; ++node)
-      indegree[node] += index->pipe_predecessor_node[node] != 0;
-  uint32_t head = 0;
-  uint32_t tail = 0;
-  uint32_t visited = 0;
   for (uint32_t node = 0; node < graph->node_count; node++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
-    if (indegree[node] == 0)
-      queue[tail++] = node;
+    uint32_t degree = index->control_indegree[node];
+    degree += !reverse_structural && index->pipe_predecessor_node[node] != 0;
+    indegree[node] = (uint16_t)degree;
+    if (!degree)
+      queue[tail++] = (uint16_t)node;
   }
   while (head < tail) {
     uint32_t node = queue[head++];
-    visited++;
     if (!reverse_structural && index->pipe_successor_node[node]) {
       uint32_t target = index->pipe_successor_node[node] - 1;
       if (--indegree[target] == 0)
-        queue[tail++] = target;
+        queue[tail++] = (uint16_t)target;
     }
     for (uint32_t edge = index->control_head[node]; edge != UINT32_MAX;
          edge = index->control_next[edge]) {
@@ -42056,10 +42055,10 @@ static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
               ? relation->from
               : relation->to;
       if (--indegree[target] == 0)
-        queue[tail++] = target;
+        queue[tail++] = (uint16_t)target;
     }
   }
-  return visited == graph->node_count;
+  return head == graph->node_count;
 }
 
 /* Word and pathname expansions and descriptor-free process words form
