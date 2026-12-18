@@ -505,8 +505,7 @@ void *shell_source_scratch_take_array(size_t count, size_t element_size,
                             : source_local_storage()->scratch;
   size_t padding =
       (-(uintptr_t)(base + source_operation.scratch_used)) & (alignment - 1);
-  if (count > SIZE_MAX / element_size ||
-      count * element_size > SIZE_MAX - padding) {
+  if (count > (SIZE_MAX - padding) / element_size) {
     source_operation.scratch_exhausted = true;
     return NULL;
   }
