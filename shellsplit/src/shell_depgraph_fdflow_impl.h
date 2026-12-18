@@ -1311,6 +1311,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_process_guard_select(
   return true;
 }
 
+/* Append a descriptor already known not to appear in the choices. */
+static SHELL_NONNULL(1) bool dep_allocation_choice_append(
+    dep_allocation_choices_t *choices, dep_fd_route_t slot,
+    shell_fd_occupancy_t domain, int low_state) {
+  if (choices->count == sizeof(choices->slots) / sizeof(choices->slots[0]))
+    return false;
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_CHOICES);
+  if (shell_source_resource_error() != SHELL_OK)
+    return false;
+  choices->slots[choices->count] = slot;
+  choices->low_states[choices->count] = (int8_t)low_state;
+  choices->domains[choices->count++] = domain;
+  return true;
+}
+
 /* Repeated tail identities have the same completed occupancy. Concrete low
  * identities are emitted once. This helper does not merge distinct domains. */
 static SHELL_NONNULL(1) bool dep_allocation_choice_add(
@@ -1325,15 +1340,7 @@ static SHELL_NONNULL(1) bool dep_allocation_choice_add(
     if (choices->slots[i].value == slot.value)
       return true;
   }
-  if (choices->count == sizeof(choices->slots) / sizeof(choices->slots[0]))
-    return false;
-  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_CHOICES);
-  if (shell_source_resource_error() != SHELL_OK)
-    return false;
-  choices->slots[choices->count] = slot;
-  choices->low_states[choices->count] = (int8_t)low_state;
-  choices->domains[choices->count++] = domain;
-  return true;
+  return dep_allocation_choice_append(choices, slot, domain, low_state);
 }
 
 /* A closed named variable still stores its numeric value. Reusing that
@@ -1690,9 +1697,9 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
     }
     if (selected_low != -2) {
       if (observable & (UINT64_C(1) << fd)) {
-        if (!dep_allocation_choice_add(choices,
-                                       (dep_fd_route_t){DEP_ROUTE_ALIAS, fd},
-                                       selected, selected_low))
+        if (!dep_allocation_choice_append(choices,
+                                          (dep_fd_route_t){DEP_ROUTE_ALIAS, fd},
+                                          selected, selected_low))
           return false;
       } else {
         hidden_count++;
