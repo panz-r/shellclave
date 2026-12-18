@@ -41718,8 +41718,10 @@ typedef struct {
  * any other kind is reported by its own node check and leaves the command
  * without an expectation (*kinds becomes UINT8_MAX). Also collect retained
  * asynchronous ancestors, independently of missing outer ancestry. */
+_Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX,
+               "completed ancestry depth fits one byte");
 typedef struct {
-  uint32_t depth;
+  uint8_t depth;
   uint8_t kinds;
   bool backgrounded;
 } dep_group_ancestry_t;
