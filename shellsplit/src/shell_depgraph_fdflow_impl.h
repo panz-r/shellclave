@@ -1651,9 +1651,9 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
   int hidden_low = -2, hidden_only_low = -1;
   unsigned certain = 0;
   bool bounded = false;
-  for (uint32_t fd = minimum; fd < 64; fd++) {
-    if (!(domain.may_free & (UINT64_C(1) << fd)))
-      continue;
+  for (uint64_t candidates = domain.may_free & shell_fd_range_from(minimum);
+       candidates; candidates &= candidates - 1) {
+    uint32_t fd = shell_fd_lowest(candidates);
     shell_fd_occupancy_t selected = {0, 0};
     int selected_low = -2;
     if (!relative) {
