@@ -119,6 +119,27 @@ static inline SHELL_NONNULL(1, 3) shell_process_status_t
                            shell_source_ansi_mode_t mode) {
   char quote = 0;
   for (size_t i = 0; i < length;) {
+    if (!quote && !sink->destination && !sink->visitor && !sink->stopped &&
+        length - i >= 32u) {
+      size_t limit = shell_source_work_probe_limit(length - i), run = 0;
+      while (run < limit) {
+        char c = text[i + run];
+        if (c == '\'' || c == '"' || c == '\\' || c == '$' || c == '`' ||
+            c == '<' || c == '>')
+          break;
+        ++run;
+      }
+      if (run && run < SIZE_MAX && run <= SIZE_MAX - sink->output_length &&
+          shell_source_work_probe_limit(run + 1) > run) {
+        SHELL_SOURCE_WORD_SCAN(run);
+        if (shell_source_structural_exhausted() ||
+            shell_source_work_exhausted() || shell_source_scratch_exhausted())
+          return SHELL_PROCESS_EOUTPUT_LIMIT;
+        sink->output_length += run;
+        i += run;
+        continue;
+      }
+    }
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted())
       return SHELL_PROCESS_EOUTPUT_LIMIT;
