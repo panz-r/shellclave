@@ -874,6 +874,13 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do if true >out; then :; fi; done",
       "for x in a; do cat $'\\u00e9/'$x; done",
   };
+  for (const std::string source :
+       {"for x in a; do if false; then ( break; ); fi; done",
+        "for x in; do ( 'continue' ); done"})
+    if (!expect_status(source, limits, SHELL_DEP_EUNMODELED, 0))
+      return false;
+  if (!expect_status("for x in; do ( echo break ); done", limits, SHELL_DEP_OK))
+    return false;
   for (const char *source : rejected) {
     shell_dep_graph_t graph;
     shell_analysis_ir_t ir;

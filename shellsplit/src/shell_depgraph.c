@@ -36833,7 +36833,9 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
         cmd, length, spans, SHELL_MAX_GROUPS, &count, &has_heredoc, false);
   if (parsed != SHELL_OK)
     return dep_stop_graph_construction(
-        out, parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE);
+        out, parsed == SHELL_EINPUT   ? SHELL_DEP_EUNMODELED
+             : parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC
+                                      : SHELL_DEP_EPARSE);
   if (opening == length || (count && spans[0].start < opening))
     return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
   if (has_heredoc) {
@@ -38338,6 +38340,7 @@ static SHELL_NONNULL(1, 3, 6) shell_dep_error_t
   shell_error_t parsed = shell_tokenizer_analysis_spans(
       cmd, length, spans, SHELL_MAX_GROUPS, &count, &heredoc, true);
   shell_dep_error_t status = parsed == SHELL_OK       ? SHELL_DEP_OK
+                             : parsed == SHELL_EINPUT ? SHELL_DEP_EUNMODELED
                              : parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC
                                                       : SHELL_DEP_EPARSE;
   if (status == SHELL_DEP_OK && heredoc)

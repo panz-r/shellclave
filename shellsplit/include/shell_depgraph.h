@@ -1677,7 +1677,8 @@ typedef struct {
  * Each target
  * must resolve to one pathname.
  * Brace groups preserve bindings and loop targets. Subshell groups and
- * redirects on the group itself are unsupported.
+ * redirects on the group itself are unsupported. Analysis rejects break
+ * and continue in subshells even in skipped branches.
  * Assignment-only commands bind ordinary scalars from left to right.
  * Values may combine literal glob characters and quoted text with bare
  * parameter and arithmetic expansions. Assignments preserve empty

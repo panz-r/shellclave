@@ -4670,6 +4670,19 @@ static shell_error_t shell_list_validate_substitutions(
           brace->end = token.position + token.length;
         }
       }
+      /* A subshell has its own loop context. Refuse transfers before
+       * reachability or an outer loop can hide the scope boundary. */
+      if (loops && loops->analysis && prior_paren_depth && at_command &&
+          !for_header && !prefix_only && control_token_is_word(&token)) {
+        size_t after;
+        if (shell_source_skip_shell_word(input, input_length, token.position,
+                                         &after) &&
+            (shell_source_word_static_equals(input + token.position,
+                                             after - token.position, "break") ||
+             shell_source_word_static_equals(
+                 input + token.position, after - token.position, "continue")))
+          return SHELL_EINPUT;
+      }
       /* Record the first direct transfer in its owning loop or if list.
        * Do not cut across an intervening group, case, pipeline or guard. */
       if (loops && loops->analysis && loop_count && !for_header && at_command &&
