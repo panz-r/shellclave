@@ -17501,6 +17501,45 @@ TEST(validation_rejects_foreign_herestring_setup) {
   pass_count++;
 }
 
+TEST(group_undo_preserves_following_routes) {
+  const char *sources[] = {
+      "{ cat <input; }; cat",
+      "{ cat <input; } >output; cat",
+      "if probe; then { cat <input; }; else :; fi; cat",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int input = find_file_doc(&graph, "input");
+    int last = -1;
+    for (uint32_t n = 0; n < graph.node_count; n++)
+      if (graph.nodes[n].type == SHELL_NODE_CMD)
+        last = (int)n;
+    uint32_t stdin_fd = UINT32_MAX, stdout_fd = UINT32_MAX;
+    for (uint32_t n = 0; n < graph.node_count; n++) {
+      if (graph.nodes[n].type != SHELL_NODE_FD)
+        continue;
+      if (graph.nodes[n].fd.number == 0)
+        stdin_fd = n;
+      if (graph.nodes[n].fd.number == 1)
+        stdout_fd = n;
+    }
+    ASSERT(input >= 0 && last >= 0);
+    ASSERT(stdin_fd != UINT32_MAX && stdout_fd != UINT32_MAX);
+    ASSERT(has_edge(&graph, SHELL_EDGE_READ, stdin_fd, (uint32_t)last));
+    ASSERT(has_edge(&graph, SHELL_EDGE_WRITE, (uint32_t)last, stdout_fd));
+    ASSERT(!has_edge(&graph, SHELL_EDGE_READ, (uint32_t)input, (uint32_t)last));
+    if (i == 1) {
+      int output = find_file_doc(&graph, "output");
+      ASSERT(output >= 0);
+      ASSERT(!has_edge(&graph, SHELL_EDGE_WRITE, (uint32_t)last,
+                       (uint32_t)output));
+    }
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_foreign_group_setup) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {"{ a; } >f >g; { b; } >h",
@@ -31776,6 +31815,7 @@ int main(int argc, char **argv) {
 
   RUN(validation_rejects_file_operands_crossing_pipe);
   RUN(validation_rejects_foreign_herestring_setup);
+  RUN(group_undo_preserves_following_routes);
   RUN(validation_rejects_foreign_group_setup);
   RUN(validation_rejects_expression_body_as_setup_operand);
   RUN(validation_rejects_required_bash_stdin_absence);
