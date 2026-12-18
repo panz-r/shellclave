@@ -20422,7 +20422,7 @@ static SHELL_NONNULL(1, 6, 7) void dep_prepare_expandable_arguments(
     uint32_t effective_command, bool dynamic_command,
     const dep_token_t *effective_builtin, const dep_exec_analysis_t *exec,
     bool eligible[SHELL_DEP_MAX_TOKENS]) {
-  memset(eligible, 0, SHELL_DEP_MAX_TOKENS * sizeof(eligible[0]));
+  memset(eligible, 0, tokens->count * sizeof(eligible[0]));
   if (command == UINT32_MAX || dynamic_command || !effective_builtin)
     return;
 
@@ -30944,9 +30944,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     bool *argument_substitutions = locals->argument_substitutions;
     bool *prefix_expanded = locals->prefix_expanded;
     const shell_dep_word_value_t **argument_values = locals->argument_values;
-    memset(argument_substitutions, 0, sizeof(locals->argument_substitutions));
-    memset(prefix_expanded, 0, sizeof(locals->prefix_expanded));
-    memset(argument_values, 0, sizeof(locals->argument_values));
+    memset(argument_substitutions, 0,
+           tokens->count * sizeof(*argument_substitutions));
+    memset(prefix_expanded, 0, tokens->count * sizeof(*prefix_expanded));
+    memset(argument_values, 0, tokens->count * sizeof(*argument_values));
     /* Argument eligibility is used only by the optional word resolver. */
     if (parse_context.resolver)
       dep_prepare_expandable_arguments(tokens, command, effective_command,
