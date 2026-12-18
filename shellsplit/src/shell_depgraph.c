@@ -20004,7 +20004,6 @@ static SHELL_NONNULL(1, 5, 6, 7, 12, 13) shell_dep_error_t
         context, expansion_owner, snapshot_position, snapshot_phase,
         &walk->nested);
     shell_source_stack_rewind(walk->nested.mark);
-    memset(&walk->nested, 0, sizeof(walk->nested));
     walk->child_ready = false;
     if (error != SHELL_DEP_OK)
       return error;
