@@ -2256,7 +2256,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo_one(
   dep_route_set_t binding =
       dep_fd_fact(state, journal, target, DEP_FD_ACCESS_BINDING);
   bool may_be_free = binding.truncated, may_be_live = binding.truncated;
-  for (uint32_t route = 0; route < binding.count; route++) {
+  for (uint32_t route = 0;
+       route < binding.count && !(may_be_free && may_be_live); route++) {
     switch (binding.routes[route].kind) {
     case DEP_ROUTE_CLOSED:
     case DEP_ROUTE_ABSENT:
