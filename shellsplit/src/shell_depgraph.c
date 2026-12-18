@@ -21134,7 +21134,18 @@ static inline bool dep_for_field_byte_is_inert(unsigned char byte) {
  * Other non-NUL bytes, including controls and high bytes, remain data in
  * the admitted C/POSIX and UTF-8 locales. */
 static inline bool dep_for_expanded_byte_is_inert(unsigned char byte) {
-  return byte != 0 && !strchr(" \t\n*?[", byte);
+  switch (byte) {
+  case 0:
+  case ' ':
+  case '\t':
+  case '\n':
+  case '*':
+  case '?':
+  case '[':
+    return false;
+  default:
+    return true;
+  }
 }
 
 /* These bytes are ordinary literal data within an admitted argument word.
