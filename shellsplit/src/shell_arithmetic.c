@@ -434,7 +434,22 @@ static SHELL_NONNULL(1, 2) bool next_operator(arithmetic_parser_t *p,
                                               unsigned minimum) {
   skip_space(p);
   size_t saved = p->position;
+  if (!p->valid)
+    return false;
+  size_t misses = 0;
   for (size_t i = 0; i < sizeof(operators) / sizeof(operators[0]); ++i) {
+    if (saved == p->length || p->source[saved] != operators[i].text[0]) {
+      ++misses;
+      continue;
+    }
+    if (misses) {
+      SHELL_SOURCE_WORD_SCAN(shell_source_work_probe_limit(misses));
+      misses = 0;
+      if (shell_source_resource_error() != SHELL_OK) {
+        p->valid = false;
+        break;
+      }
+    }
     if (match(p, operators[i].text)) {
       if (operators[i].precedence >= minimum) {
         *selected = i;
@@ -442,6 +457,13 @@ static SHELL_NONNULL(1, 2) bool next_operator(arithmetic_parser_t *p,
       }
       break;
     }
+    if (!p->valid)
+      break;
+  }
+  if (misses) {
+    SHELL_SOURCE_WORD_SCAN(shell_source_work_probe_limit(misses));
+    if (shell_source_resource_error() != SHELL_OK)
+      p->valid = false;
   }
   p->position = saved;
   return false;
