@@ -1311,6 +1311,15 @@ bool entry_extensions(arena &workspace) {
       {"ab",
        R"(while test -n "$x"; do x="${x#?}"; done)",
        {{"test", "-n", "ab"}, {"test", "-n", "b"}, {"test", "-n", ""}}},
+      {"ab",
+       R"(p=ab; if [[ $x == "$p" ]]; then echo yes; else echo no; fi)",
+       {{}, {"echo", "yes"}}},
+      {"a*",
+       R"(p='a*'; if [[ "$x" == "$p" ]]; then echo yes; else echo no; fi)",
+       {{}, {"echo", "yes"}}},
+      {"ab",
+       R"(p='a*'; if [[ $x == "$p" ]]; then echo yes; else echo no; fi)",
+       {{}, {"echo", "no"}}},
       {"ab", R"(x=1; echo "$x")", {{"echo", "1"}}},
       {"e", "for x in; do echo never; done", {}}};
   for (const auto &loop : loops) {

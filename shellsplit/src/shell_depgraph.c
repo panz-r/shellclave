@@ -25807,9 +25807,8 @@ static SHELL_NONNULL(1) bool dep_loop_test_requires_data(
     const dep_token_t *tokens, uint32_t count) {
   uint32_t left, right;
   bool negated;
-  return dep_loop_is_test_command(tokens) &&
-         dep_loop_classify_test_argv(tokens, count, &left, &right, &negated) ==
-             DEP_LOOP_TEST_INVALID;
+  return dep_loop_classify_test_argv(tokens, count, &left, &right, &negated) ==
+         DEP_LOOP_TEST_INVALID;
 }
 
 typedef struct {
@@ -43128,15 +43127,21 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
       path_by_token[token_by_arg_edge[e]] = &g->nodes[doc].doc;
     }
     const shell_dep_cmd_t *cmd = &node->cmd;
-    dep_token_t command = {cmd->tokens[0], cmd->token_lens[0]};
+    /* Conditional commands have no argv. Their unused token slots can
+     * retain bytes from an earlier command in the same workspace. */
+    bool is_test = false;
+    if (cmd->token_count) {
+      dep_token_t command = {cmd->tokens[0], cmd->token_lens[0]};
+      is_test = dep_loop_is_test_command(&command);
+    }
     bool require_data = false;
     uint64_t abstract =
         cmd->abstract_present_args | cmd->abstract_nonempty_args;
-    if (abstract && !dep_loop_is_test_command(&command)) {
+    if (abstract && !is_test) {
       dep_validation_error(r, "CMD node %u: abstract non-predicate argv", i);
       break;
     }
-    if (dep_loop_is_test_command(&command)) {
+    if (is_test) {
       dep_token_list_t argv;
       if (!dep_validation_borrow_argv(cmd, cmd->token_count, &argv)) {
         dep_validation_error(r, "CMD node %u: malformed lowered test argv", i);
