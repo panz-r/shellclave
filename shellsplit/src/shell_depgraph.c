@@ -48362,6 +48362,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           node->cmd.kind != SHELL_COMMAND_SIMPLE)
         continue;
       const shell_dep_cmd_t *cmd = &node->cmd;
+      uint64_t observed = used_argument_tokens[i] | resolved_argument_tokens[i];
+      uint64_t missing =
+          ((UINT64_C(1) << cmd->token_count) - 1u) & ~UINT64_C(1) & ~observed;
+      if (!missing)
+        continue;
       dep_token_t target;
       if (!dep_validation_effective_token(cmd, &target) ||
           shell_source_static_builtin_kind(target.start, target.len) ==
@@ -48370,11 +48375,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                                            cmd->token_lens[0]) ==
               SHELL_SOURCE_BUILTIN_EXPORT)
         continue;
-      for (uint32_t w = 1; w < cmd->token_count; ++w) {
+      for (; missing; missing &= missing - 1u) {
+        unsigned w = (unsigned)shell_ctz64(missing);
         dep_token_t word = {cmd->tokens[w], cmd->token_lens[w]};
-        if (!((used_argument_tokens[i] | resolved_argument_tokens[i]) &
-              (UINT64_C(1) << w)) &&
-            !shell_source_argument_has_dynamic_syntax(word.start, word.len) &&
+        if (!shell_source_argument_has_dynamic_syntax(word.start, word.len) &&
             token_looks_like_path(&word))
           dep_validation_error(
               &r, "CMD node %u: missing literal ARG observation", i);
