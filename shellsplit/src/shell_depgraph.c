@@ -19786,7 +19786,6 @@ static SHELL_NONNULL(1, 4, 5, 6, 7, 12, 13, 14) shell_dep_error_t
       return dep_resource_status(SHELL_DEP_ETRUNC);
     guarded |= guard != inherited_guard;
     uint8_t substitution_status = DEP_EXPANSION_INCOMING;
-    shell_source_stack_mark_t child_mark = shell_source_stack_mark();
     uint32_t sub_len = 0;
     const char *sub_content =
         dep_extract_substitution_body(&subshell, &sub_len);
@@ -19797,6 +19796,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7, 12, 13, 14) shell_dep_error_t
     if (sub_len > 0 &&
         !(process_fragment &&
           shell_source_empty_process_word(subshell.start, subshell.len))) {
+      shell_source_stack_mark_t child_mark = shell_source_stack_mark();
       bool file_handled = false;
       shell_dep_error_t file_error = SHELL_DEP_OK;
       if (!process_fragment)
