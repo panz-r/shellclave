@@ -36430,9 +36430,8 @@ static SHELL_NONNULL(1, 2, 3, 7, 8) shell_dep_error_t
     /* Both mode grids were established transactionally. Match every
      * feasible tuple in its own mode, preserving first-match ordering. */
     bool first = true;
-    for (unsigned i = 0; i < SHELL_TEST_CATEGORY_VALUE_COUNT; ++i) {
-      if (!(v->domain & (1u << i)))
-        continue;
+    for (unsigned pending = v->domain; pending; pending &= pending - 1u) {
+      unsigned i = (unsigned)shell_ctz32(pending);
       for (unsigned m = 0; m < 2; ++m) {
         unsigned slot = shell_test_category_slot(v, i, m != 0);
         size_t arm;
@@ -36482,9 +36481,8 @@ static SHELL_NONNULL(1, 2, 3, 7, 8) shell_dep_error_t
       return status;
   }
   bool first = true;
-  for (unsigned i = 0; i < SHELL_TEST_CATEGORY_VALUE_COUNT; ++i) {
-    if (!(v->domain & (1u << i)))
-      continue;
+  for (unsigned pending = v->domain; pending; pending &= pending - 1u) {
+    unsigned i = (unsigned)shell_ctz32(pending);
     dep_sair_selector_t projected = *selector;
     if (v->states & (1u << i)) {
       projected.value = v->bytes[i];
