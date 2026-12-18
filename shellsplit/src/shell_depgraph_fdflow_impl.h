@@ -7358,6 +7358,8 @@ static bool dep_failure_join_key(void *context, dep_fd_ref_t fd,
 static SHELL_NONNULL(1, 2) bool dep_failure_join_batch(
     dep_route_state_t *joined, dep_route_journal_t *journal, uint32_t left,
     uint32_t source, uint32_t from, uint32_t to) {
+  if (from == to)
+    return shell_source_resource_error() == SHELL_OK;
   dep_failure_join_walk_t walk = {joined, journal, left, source};
   return dep_route_map_diff(journal, from, to, dep_failure_join_key, &walk);
 }
