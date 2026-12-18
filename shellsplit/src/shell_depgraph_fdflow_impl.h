@@ -3706,6 +3706,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_retire_operation(
               state, journal, dep_fd_numeric(undo_key), DEP_FD_ACCESS_SCRATCH,
               (dep_route_set_t){.ready = true}))
         return false;
+      /* The route set contains each alias identity at most once. */
+      break;
     }
   return dep_fd_discard_undo(state, journal, undo_key);
 }
