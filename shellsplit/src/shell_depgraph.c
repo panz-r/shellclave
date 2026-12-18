@@ -41638,10 +41638,13 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
   uint32_t report_root = 0;
   uint32_t implicit = UINT32_MAX;
   for (uint32_t node = 0; node < graph->node_count; node++) {
-    index->time_target[node] = UINT32_MAX;
-    index->time_topology_valid[node] = true;
-    index->time_external_match[node] = true;
-    index->endpoint_topology_valid[node] = true;
+    if (graph->nodes[node].type == SHELL_NODE_TIME) {
+      index->time_target[node] = UINT32_MAX;
+      index->time_topology_valid[node] = true;
+      index->time_external_match[node] = true;
+    }
+    if (graph->nodes[node].type == SHELL_NODE_ENDPOINT)
+      index->endpoint_topology_valid[node] = true;
     index->control_head[node] = UINT32_MAX;
     index->has_group |= graph->nodes[node].type == SHELL_NODE_GROUP;
     if (graph->nodes[node].type == SHELL_NODE_CMD) {
