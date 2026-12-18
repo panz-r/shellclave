@@ -18318,10 +18318,10 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_append_substitution_without_capture(
     const shell_dep_graph_t *subgraph,
     const dep_subgraph_streams_t *subgraph_streams) {
   uint32_t import_edges = 0;
-  if (!dep_fd_import_edge_count(out, out_streams, subgraph, subgraph_streams,
-                                &import_edges) ||
-      subgraph->node_count > max_nodes - out->node_count ||
+  if (subgraph->node_count > max_nodes - out->node_count ||
       subgraph->edge_count > max_edges - out->edge_count ||
+      !dep_fd_import_edge_count(out, out_streams, subgraph, subgraph_streams,
+                                &import_edges) ||
       import_edges > max_edges - out->edge_count - subgraph->edge_count)
     return false;
   uint32_t node_offset = out->node_count;
@@ -18346,6 +18346,10 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_append_substitution_with_stream_routes
     const shell_dep_graph_t *subgraph,
     const dep_subgraph_streams_t *subgraph_streams, uint32_t consumer_node,
     dep_subst_kind_t kind, dep_fd_ref_t producer_fd, uint32_t *route_edge) {
+  /* The child topology must fit before inspecting its deferred routes. */
+  if (subgraph->node_count > max_nodes - out->node_count ||
+      subgraph->edge_count > max_edges - out->edge_count)
+    return false;
   bool named_setup = producer_fd.value == SHELL_DEP_FD_NAMED;
   dep_endpoint_list_t endpoints;
   dep_collect_capture_endpoints(subgraph, subgraph_streams,
@@ -18374,12 +18378,10 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_append_substitution_with_stream_routes
   }
 
   uint32_t import_edges = 0;
-  if (!dep_fd_import_edge_count(out, out_streams, subgraph, subgraph_streams,
-                                &import_edges) ||
-      subgraph->node_count > max_nodes - out->node_count ||
-      subgraph->edge_count > max_edges - out->edge_count ||
-      extra_nodes > max_nodes - out->node_count - subgraph->node_count ||
+  if (extra_nodes > max_nodes - out->node_count - subgraph->node_count ||
       extra_edges > max_edges - out->edge_count - subgraph->edge_count ||
+      !dep_fd_import_edge_count(out, out_streams, subgraph, subgraph_streams,
+                                &import_edges) ||
       import_edges >
           max_edges - out->edge_count - subgraph->edge_count - extra_edges)
     return false;
@@ -18530,6 +18532,9 @@ static SHELL_NONNULL(1, 5, 6, 7, 10, 11) bool dep_append_process_pipe_routes(
     const shell_dep_graph_t *child, const dep_subgraph_streams_t *streams,
     uint32_t owner, bool child_writes, const dep_fd_ref_t *fd,
     uint32_t parent_edges[3], dep_fd_access_t access, bool combined) {
+  if (child->node_count + 1 > max_nodes - out->node_count ||
+      child->edge_count > max_edges - out->edge_count)
+    return false;
   dep_endpoint_list_t endpoints;
   dep_collect_capture_endpoints(
       child, streams, child_writes ? DEP_FD_ACCESS_WRITE : DEP_FD_ACCESS_READ,
@@ -18538,12 +18543,10 @@ static SHELL_NONNULL(1, 5, 6, 7, 10, 11) bool dep_append_process_pipe_routes(
                           (access & DEP_FD_ACCESS_WRITE ? 1u : 0u) +
                           (combined ? 1u : 0u);
   uint32_t import_edges = 0;
-  if (!dep_fd_import_edge_count(out, out_streams, child, streams,
-                                &import_edges) ||
-      child->node_count + 1 > max_nodes - out->node_count ||
-      child->edge_count > max_edges - out->edge_count ||
-      endpoints.count + parent_count >
+  if (endpoints.count + parent_count >
           max_edges - out->edge_count - child->edge_count ||
+      !dep_fd_import_edge_count(out, out_streams, child, streams,
+                                &import_edges) ||
       import_edges > max_edges - out->edge_count - child->edge_count -
                          endpoints.count - parent_count)
     return false;

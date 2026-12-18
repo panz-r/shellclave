@@ -6244,6 +6244,30 @@ TEST(nested_node_limit_contract) {
   pass_count++;
 }
 
+TEST(subgraph_join_checks_topology_before_routes) {
+  const char source[] =
+      "exec 3>resource && echo \"$(probe resource 3>&3; cat; cat)\"";
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.max_edges = 2;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse(source, sizeof(source) - 1, "/tmp", &limits,
+                               &graph) == SHELL_DEP_ETRUNC);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS) == 0);
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_IMPORT_USES) <= 3);
+#endif
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.edge_count > limits.max_edges);
+  pass_count++;
+}
+
 TEST(stream_resource_limit_contract) {
   static const char *const sources[] = {
       "echo \"$(exec 3>&1 >out; probe && exec >&3; printf value)\"",
@@ -31293,6 +31317,7 @@ int main(int argc, char **argv) {
   RUN(descriptor_import_identity_scaling);
   RUN(process_pipe_descriptor_installation);
   RUN(stream_resource_limit_contract);
+  RUN(subgraph_join_checks_topology_before_routes);
   RUN(nested_node_limit_contract);
   RUN(recursive_fd_import_survives_endpoint_pruning);
   RUN(composite_process_substitution_redirects);
