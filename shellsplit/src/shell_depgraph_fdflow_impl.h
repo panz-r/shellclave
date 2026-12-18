@@ -933,23 +933,14 @@ static SHELL_NONNULL(1, 2, 3) bool dep_allocation_rank_slots(
     }
 
     dep_fd_occupancy_t occupancy = dep_fd_occupancy(state, journal, fd);
-    bool next[2] = {false, false};
-    for (uint32_t count = 0; count < rank; count++) {
-      if (!possible[count])
-        continue;
-      if (occupancy.may_be_occupied)
-        next[count] = true;
-      if (!occupancy.may_be_free)
-        continue;
-      if (count + 1 == rank) {
-        if (!dep_route_set_add(numeric, (dep_fd_route_t){DEP_ROUTE_ALIAS, fd}))
-          return false;
-      } else {
-        next[count + 1] = true;
-      }
-    }
-    possible[0] = next[0];
-    possible[1] = next[1];
+    /* The only ranks are one and two: select at the target rank,
+     * otherwise carry the reachable counts below that rank. */
+    if (possible[rank - 1] && occupancy.may_be_free &&
+        !dep_route_set_add(numeric, (dep_fd_route_t){DEP_ROUTE_ALIAS, fd}))
+      return false;
+    possible[1] = rank == 2 && ((possible[1] && occupancy.may_be_occupied) ||
+                                (possible[0] && occupancy.may_be_free));
+    possible[0] &= occupancy.may_be_occupied;
     if ((!possible[0] && !possible[1]) || fd == UINT32_MAX)
       break;
     previous = fd + 1;
