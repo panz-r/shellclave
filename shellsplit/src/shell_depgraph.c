@@ -39545,6 +39545,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp) {
     }
   }
   fprintf(fp, "Nodes:\n");
+  const char *last_cwd = NULL;
+  uint32_t last_cwd_length = 0;
   for (uint32_t i = 0; i < g->node_count; i++) {
     const shell_dep_node_t *n = &g->nodes[i];
     if (n->type == SHELL_NODE_CMD) {
@@ -39559,7 +39561,12 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp) {
                               ? g->cwd_buf.data + n->cmd.cwd_offset
                               : "?";
         fprintf(fp, "  [%u] CMD cwd=\"", i);
-        dep_dump_escaped_span(fp, cwd, (uint32_t)strlen(cwd));
+        /* Most adjacent commands share one interned CWD entry. */
+        if (cwd != last_cwd) {
+          last_cwd = cwd;
+          last_cwd_length = (uint32_t)strlen(cwd);
+        }
+        dep_dump_escaped_span(fp, cwd, last_cwd_length);
         fputc('"', fp);
       }
       if (n->cmd.pipeline_negation_count != 0)
