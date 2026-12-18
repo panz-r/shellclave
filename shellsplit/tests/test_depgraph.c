@@ -13398,6 +13398,46 @@ TEST(recursive_cwd_pool_dedup) {
   pass_count++;
 }
 
+TEST(recursive_cwd_ordinal_remap) {
+  const char source[] =
+      "cd /earlier && echo \"$(cat <zero; cd /child && cat <one; "
+      "cd /wide && cat <two; cd /child && cat <three)\"";
+  const char *names[] = {"zero", "one", "two", "three"};
+  const char *expected[] = {
+      "/earlier/zero",
+      "/child/one",
+      "/wide/two",
+      "/child/three",
+  };
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd(source, "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+    int document = find_file_doc(&graph, names[i]);
+    ASSERT(document >= 0);
+    const shell_dep_doc_t *doc = &graph.nodes[document].doc;
+    ASSERT(doc->cwd_known && doc->cwd_offset != 0);
+    char path[64];
+    shell_dep_file_identity_t identity;
+    ASSERT(shell_dep_doc_file_identity_write(&graph, doc, path, sizeof(path),
+                                             &identity));
+    ASSERT(identity.length == strlen(expected[i]) &&
+           !memcmp(path, expected[i], identity.length));
+    bool linked = false;
+    for (uint32_t edge = 0; edge < graph.edge_count; edge++) {
+      const shell_dep_edge_t *item = &graph.edges[edge];
+      if (item->type == SHELL_EDGE_READ && item->from == (uint32_t)document) {
+        const shell_dep_node_t *command = &graph.nodes[item->to];
+        ASSERT(command->type == SHELL_NODE_CMD &&
+               command->cmd.cwd_offset == doc->cwd_offset);
+        linked = true;
+      }
+    }
+    ASSERT(linked);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_non_cd_cwd_edge) {
   shell_dep_graph_t graph;
   ASSERT(parse("cd /tmp; echo x", &graph) == SHELL_DEP_OK);
@@ -31326,6 +31366,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_unordered_argv_spans);
   RUN(validation_rejects_required_implicit_read);
   RUN(recursive_cwd_pool_dedup);
+  RUN(recursive_cwd_ordinal_remap);
   RUN(validation_rejects_non_cd_cwd_edge);
   RUN(cwd_logical_physical_fallback);
   RUN(normalized_cwd_capacity);
