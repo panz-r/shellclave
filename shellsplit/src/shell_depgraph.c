@@ -25372,13 +25372,10 @@ static SHELL_NONNULL(1, 2) bool dep_category_common_value(
     const shell_test_category_values_t *v, unsigned *first) {
   if (!shell_test_category_complete(v))
     return false;
-  unsigned i = 0;
-  while (!(v->domain & (1u << i)))
-    ++i;
-  *first = i;
-  for (; i < SHELL_TEST_CATEGORY_VALUE_COUNT; ++i) {
-    if (!(v->domain & (1u << i)))
-      continue;
+  unsigned pending = v->domain;
+  *first = (unsigned)shell_ctz32(pending);
+  for (; pending; pending &= pending - 1) {
+    unsigned i = (unsigned)shell_ctz32(pending);
     for (unsigned m = 0; m < (v->locale_paired ? 2u : 1u); ++m) {
       unsigned slot = shell_test_category_slot(v, i, m != 0);
       if (slot != *first &&
