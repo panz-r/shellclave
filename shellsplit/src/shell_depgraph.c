@@ -13035,9 +13035,11 @@ static SHELL_NONNULL(1) void dep_cwd_branch_finish(
                       frame->cwd_if_section[group][0] == SHELL_RANGE_ROLE_NONE;
   if (kind == SHELL_GROUP_CASE) {
     bool *imprecise = &context->cases->join_imprecise[group];
-    for (unsigned outcome = no_arm_event ? 2 : 0; outcome < 5; outcome++)
-      if (flow->mask & (1u << outcome))
-        dep_case_cwd_add(exit, outcome, flow->state[outcome], imprecise);
+    for (unsigned pending = flow->mask & (no_arm_event ? 0x1cu : 0x1fu);
+         pending; pending &= pending - 1u) {
+      unsigned outcome = (unsigned)shell_ctz32(pending);
+      dep_case_cwd_add(exit, outcome, flow->state[outcome], imprecise);
+    }
     const dep_cwd_flow_t *entry =
         no_arm_event ? flow : &frame->cwd_if_failure[group];
     if (context->cases->group[group].empty_success)
@@ -13045,9 +13047,11 @@ static SHELL_NONNULL(1) void dep_cwd_branch_finish(
         if (entry->mask & (1u << outcome))
           dep_case_cwd_add(exit, 0, entry->state[outcome], imprecise);
   } else {
-    for (unsigned outcome = 0; outcome < 5; outcome++)
-      if (flow->mask & (1u << outcome))
-        dep_cwd_add(exit, outcome, flow->state[outcome]);
+    for (unsigned pending = flow->mask & 0x1fu; pending;
+         pending &= pending - 1u) {
+      unsigned outcome = (unsigned)shell_ctz32(pending);
+      dep_cwd_add(exit, outcome, flow->state[outcome]);
+    }
     if (frame->cwd_if_section[group][0] == SHELL_RANGE_ROLE_THEN &&
         (frame->cwd_if_failure[group].mask & DEP_STATUS_MAY_FAIL))
       dep_cwd_add(exit, 0, frame->cwd_if_failure[group].state[1]);
