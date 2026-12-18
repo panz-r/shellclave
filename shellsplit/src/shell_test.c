@@ -2077,16 +2077,19 @@ test_finite_relation(const shell_test_abstract_constraint_t *a,
     return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   bool correlated = test_constraint_same_scalar(a, b);
   unsigned outcomes = 0;
-  for (unsigned av = 1; av <= SHELL_TEST_SCALAR_NONEMPTY; av <<= 1)
-    for (unsigned bv = 1; bv <= SHELL_TEST_SCALAR_NONEMPTY; bv <<= 1) {
-      if (!(a->finite_states & av) || !(b->finite_states & bv) ||
-          (correlated && av != bv))
-        continue;
+  for (unsigned left = a->finite_states & SHELL_TEST_SCALAR_ANY; left;
+       left &= left - 1u) {
+    unsigned av = left & (0u - left);
+    unsigned right =
+        b->finite_states & (correlated ? av : SHELL_TEST_SCALAR_ANY);
+    for (; right; right &= right - 1u) {
+      unsigned bv = right & (0u - right);
       outcomes |= test_finite_equal(a, test_selector_literal(a->transform, av),
                                     b, test_selector_literal(b->transform, bv))
                       ? SHELL_TEST_TRUE
                       : SHELL_TEST_FALSE;
     }
+  }
   return outcomes ? outcomes : SHELL_TEST_ERROR_RESULT;
 }
 
