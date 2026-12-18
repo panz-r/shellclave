@@ -10827,6 +10827,48 @@ static SHELL_NONNULL(1) bool dep_test_incomplete_occupancy(void *workspace) {
          fact.routes[0].kind == DEP_ROUTE_CLOSED;
 }
 
+/* Numeric owner use is an existential test over facts and versions,
+ * excluding allocator-only and unrelated entries. */
+static SHELL_NONNULL(1) bool dep_test_numeric_owner_use(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_fd_ref_t fd = dep_fd_numeric(3);
+  dep_route_set_t fact = {0};
+  dep_route_set_set(&fact, (dep_fd_route_t){DEP_ROUTE_INHERITED, 3});
+  dep_route_state_t available = {0};
+  if (!dep_route_state_append_map(&available, j, fd, DEP_FD_ACCESS_AVAILABLE,
+                                  fact))
+    return false;
+  size_t before = shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_MAP_STEPS);
+  if (dep_owner_use_present(&available, j, fd) ||
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_MAP_STEPS) - before !=
+          1)
+    return false;
+
+  dep_route_state_t unrelated = {0};
+  if (!dep_route_state_append_map(&unrelated, j, fd, DEP_FD_ACCESS_SCRATCH,
+                                  fact) ||
+      !dep_route_state_append_map(&unrelated, j, dep_fd_numeric(2),
+                                  DEP_FD_ACCESS_WRITE, fact))
+    return false;
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    dep_route_state_t state = unrelated;
+    for (unsigned access = DEP_FD_ACCESS_READ;
+         access <= DEP_FD_ACCESS_AVAILABLE; access <<= 1)
+      if ((mask & access) &&
+          !dep_route_state_append_map(&state, j, fd, access, fact))
+        return false;
+    bool expected = (mask & (DEP_FD_ACCESS_BOTH | DEP_FD_ACCESS_BINDING)) != 0;
+    if (dep_owner_use_present(&state, j, fd) != expected)
+      return false;
+    dep_route_state_t alternatives = available;
+    if (!dep_route_state_add_root(&alternatives, j, state.root) ||
+        dep_owner_use_present(&alternatives, j, fd) != expected)
+      return false;
+  }
+  return true;
+}
+
 /* The representative must resolve the alias in the version that owns it. */
 static SHELL_NONNULL(1) bool dep_test_correlated_representative(
     void *workspace) {
@@ -10980,7 +11022,8 @@ bool shellsplit_test_round15_contract(void *workspace, unsigned test) {
   case 1:
     return dep_test_incomplete_occupancy(workspace);
   case 2:
-    return dep_test_correlated_representative(workspace);
+    return dep_test_numeric_owner_use(workspace) &&
+           dep_test_correlated_representative(workspace);
   case 3:
     return dep_test_incomplete_capture(workspace);
   case 4:
