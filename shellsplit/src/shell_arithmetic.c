@@ -75,8 +75,12 @@ static SHELL_NONNULL(1) void skip_space(arithmetic_parser_t *p) {
     if (p->position == p->length ||
         !shell_source_space((unsigned char)p->source[p->position]))
       return;
-    SHELL_SOURCE_WORD_SCAN(1);
-    p->position++;
+    size_t start = p->position;
+    size_t end = start + shell_source_work_probe_limit(p->length - start);
+    while (p->position < end &&
+           shell_source_space((unsigned char)p->source[p->position]))
+      ++p->position;
+    SHELL_SOURCE_WORD_SCAN(p->position - start);
   }
 }
 
