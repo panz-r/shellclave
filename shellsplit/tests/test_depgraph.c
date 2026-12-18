@@ -29098,6 +29098,8 @@ TEST(subgraph_snapshot_copy_work) {
   size_t copies = shellsplit_test_metadata_work(
       SHELLSPLIT_TEST_WORK_SUBGRAPH_SNAPSHOT_COPY);
   ASSERT(copies > 0 && copies % 2 == 0);
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_SUBGRAPH_SNAPSHOT_RESERVE) == 2);
 #endif
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "p/a") >= 0 &&
