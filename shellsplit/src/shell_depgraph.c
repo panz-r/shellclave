@@ -41113,15 +41113,6 @@ static bool dep_command_ancestry(const shell_dep_graph_t *g,
   return true;
 }
 
-static SHELL_NONNULL(1, 3) int dep_boundary_number_compare(const void *context,
-                                                           uint32_t node,
-                                                           const void *key) {
-  const shell_dep_graph_t *graph = context;
-  uint32_t number = graph->nodes[node].fd.number,
-           other = *(const uint32_t *)key;
-  return number < other ? -1 : number != other;
-}
-
 /* Execution nodes retain their first surviving argv occurrence, expression
  * span, or group opener. Two nodes cannot represent the same occurrence. */
 static SHELL_NONNULL(1) const
@@ -41292,8 +41283,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_pipe_pair(
 static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     const shell_dep_graph_t *graph, dep_validation_index_t *index) {
   memset(index, 0, sizeof(*index));
-  shell_avl_node_t descriptors[SHELL_DEP_MAX_NODES];
-  uint32_t descriptor_root = 0;
+  unsigned inherited_fds = 0;
   /* The internal timing-report routes seen so far, by identity: an identical
    * edge is no second destination. */
   shell_avl_node_t report_routes[SHELL_DEP_MAX_EDGES];
@@ -41319,12 +41309,13 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       implicit = node;
     }
     if (graph->nodes[node].type == SHELL_NODE_FD) {
-      uint32_t match = 0;
-      descriptor_root =
-          shell_avl_insert(descriptors, descriptor_root, node + 1,
-                           SHELL_DEP_MAX_NODES, dep_boundary_number_compare,
-                           graph, &graph->nodes[node].fd.number, &match);
-      index->fd_duplicate[node] = match != node + 1;
+      uint32_t fd = graph->nodes[node].fd.number;
+      /* Invalid numbers are rejected independently of duplication. */
+      if (fd <= 2) {
+        unsigned bit = 1u << fd;
+        index->fd_duplicate[node] = (inherited_fds & bit) != 0;
+        inherited_fds |= bit;
+      }
     }
   }
 
