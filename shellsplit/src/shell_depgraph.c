@@ -37527,7 +37527,8 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
                           cmd->token_lens[last_token] - begin);
     }
     dep_token_t name = {begin, cmd->token_lens[0]};
-    bool predicate = conditional || dep_loop_is_test_command(&name);
+    bool predicate = conditional || ((arguments.view.count || read_head[n]) &&
+                                     dep_loop_is_test_command(&name));
     if (arguments.view.count) {
       for (uint32_t t = 1; t < cmd->token_count + targets[n].count; ++t) {
         const shell_dep_doc_t *target =
