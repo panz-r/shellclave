@@ -1656,7 +1656,7 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
       /* For rank one, the latest start has the weakest preceding-occupancy
        * constraint and already contains the choices from earlier starts. */
       if (rank == 1 && sources)
-        sources = UINT64_C(1) << (63 - __builtin_clzll(sources));
+        sources = UINT64_C(1) << (63 - shell_clz64(sources));
       while (sources) {
         uint32_t source = shell_fd_lowest(sources);
         sources &= sources - 1;
@@ -1710,7 +1710,7 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
       selected = (shell_fd_occupancy_t){0, 0};
       uint64_t sources = source_places->candidates;
       if (rank == 1 && sources)
-        sources = UINT64_C(1) << (63 - __builtin_clzll(sources));
+        sources = UINT64_C(1) << (63 - shell_clz64(sources));
       while (sources) {
         uint32_t source = shell_fd_lowest(sources);
         sources &= sources - 1;

@@ -1,6 +1,7 @@
 #ifndef SHELL_FD_OCCUPANCY_INTERNAL_H
 #define SHELL_FD_OCCUPANCY_INTERNAL_H
 
+#include "shell_bits_internal.h"
 #include "shell_contract.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -43,7 +44,7 @@ static inline uint64_t shell_fd_range_below(uint32_t limit) {
 
 /* Lowest set fd of mask, or 64 for an empty mask. */
 static inline uint32_t shell_fd_lowest(uint64_t mask) {
-  return mask ? (uint32_t)__builtin_ctzll(mask) : 64;
+  return mask ? (uint32_t)shell_ctz64(mask) : 64;
 }
 
 static inline SHELL_NONNULL(1) uint64_t
@@ -54,13 +55,12 @@ static inline SHELL_NONNULL(1) uint64_t
 /* Free descriptors in mask that are certainly / possibly free. */
 static inline SHELL_NONNULL(1) unsigned shell_fd_certain_count(
     const shell_fd_occupancy_t *occupancy, uint64_t mask) {
-  return (unsigned)__builtin_popcountll(shell_fd_certainly_free(occupancy) &
-                                        mask);
+  return (unsigned)shell_popcount64(shell_fd_certainly_free(occupancy) & mask);
 }
 
 static inline SHELL_NONNULL(1) unsigned shell_fd_possible_count(
     const shell_fd_occupancy_t *occupancy, uint64_t mask) {
-  return (unsigned)__builtin_popcountll(occupancy->may_free & mask);
+  return (unsigned)shell_popcount64(occupancy->may_free & mask);
 }
 
 /* Some path has between minimum and maximum free descriptors in mask. With
@@ -82,9 +82,9 @@ static inline SHELL_NONNULL(1) bool shell_fd_occupancy_restrict(
     shell_fd_occupancy_t *occupancy, uint64_t mask, unsigned minimum,
     unsigned maximum) {
   uint64_t certain = shell_fd_certainly_free(occupancy) & mask;
-  unsigned certain_count = (unsigned)__builtin_popcountll(certain);
+  unsigned certain_count = (unsigned)shell_popcount64(certain);
   unsigned possible_count =
-      (unsigned)__builtin_popcountll(occupancy->may_free & mask);
+      (unsigned)shell_popcount64(occupancy->may_free & mask);
   bool bounded = maximum < 2;
   if (possible_count < minimum || (bounded && certain_count > maximum))
     return false;

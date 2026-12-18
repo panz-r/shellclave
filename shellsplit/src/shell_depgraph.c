@@ -30,6 +30,7 @@
 #include "shell_ascii.h"
 #include "shell_avl_index_internal.h"
 #include "shell_bash_options_internal.h"
+#include "shell_bits_internal.h"
 #include "shell_builtin_internal.h"
 #include "shell_case_pattern_internal.h"
 #include "shell_conditional_internal.h"
@@ -67,8 +68,8 @@
 /* The position of an access kind's bit, for a decision event: at most 31, and
  * 31 for no bit or one that high. */
 #define DEP_ACCESS_INDEX(access)                                               \
-  ((access) && __builtin_ctzll((unsigned long long)(access)) < 31              \
-       ? (unsigned)__builtin_ctzll((unsigned long long)(access))               \
+  ((access) && shell_ctz64((uint64_t)(access)) < 31                            \
+       ? (unsigned)shell_ctz64((uint64_t)(access))                             \
        : 31u)
 #else
 #define DEP_METADATA_WORK(kind) ((void)shell_source_work_charge(1))
@@ -5429,7 +5430,7 @@ _Static_assert(DEP_ROUTE_STORAGE_BYTES <= 48u * DEP_ROUTE_CHANGE_CAPACITY,
 
 /* Descriptor-map callers supply one access bit. */
 static uint8_t dep_fd_access_key(dep_fd_access_t access) {
-  return (uint8_t)__builtin_ctzll(access);
+  return (uint8_t)shell_ctz64(access);
 }
 
 /* Scope bookkeeping, as opposed to facts a forked child inherits: execution
@@ -10648,7 +10649,7 @@ static SHELL_NONNULL(1, 2) bool dep_observation_export(
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER);
     if (shell_source_resource_error() != SHELL_OK)
       goto failed;
-    unsigned outcome = (unsigned)__builtin_ctz(pending);
+    unsigned outcome = (unsigned)shell_ctz32(pending);
     dep_route_iterator_t versions = dep_route_iterator(&flow->state[outcome]);
     uint32_t root;
     while (dep_route_next(&versions, journal, &root)) {
@@ -10730,7 +10731,7 @@ static SHELL_NONNULL(1, 5, 6) bool dep_read_frontier_add(
     dep_read_frontier_t *frontier, unsigned mode, unsigned phase, uint64_t bits,
     const dep_route_state_t *state, dep_route_journal_t *journal) {
   for (; bits; bits &= bits - 1) {
-    unsigned selection = (unsigned)__builtin_ctzll(bits);
+    unsigned selection = (unsigned)shell_ctz64(bits);
     uint64_t bit = UINT64_C(1) << selection;
     if (!dep_read_state_add(&frontier->states[mode][phase][selection],
                             (frontier->ready[mode][phase] & bit) != 0, state,
@@ -10835,7 +10836,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_read_complete(
   if (!mode && (bit & readable)) {
     result->input |= bit;
     if (observations) {
-      unsigned selection = (unsigned)__builtin_ctzll(bit);
+      unsigned selection = (unsigned)shell_ctz64(bit);
       if (!dep_read_state_add(&observations->inputs[selection],
                               (observations->input_mask & bit) != 0, state,
                               journal))
@@ -10984,7 +10985,7 @@ static SHELL_NONNULL(1, 2, 3) dep_read_result_t
         uint64_t pending = phases[mode][phase];
         while (pending) {
           DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_READ_INPUT);
-          unsigned selection = (unsigned)__builtin_ctzll(pending);
+          unsigned selection = (unsigned)shell_ctz64(pending);
           uint64_t choices = UINT64_C(1) << selection;
           pending &= pending - 1;
           dep_route_state_t one =
@@ -11206,7 +11207,7 @@ static SHELL_NONNULL(1, 2, 3) dep_read_result_t
     for (unsigned phase = 0; phase < DEP_READ_PHASES; phase++)
       for (uint64_t pending = phases[mode][phase]; pending;
            pending &= pending - 1) {
-        unsigned selection = (unsigned)__builtin_ctzll(pending);
+        unsigned selection = (unsigned)shell_ctz64(pending);
         uint64_t bit = UINT64_C(1) << selection;
         dep_route_state_t one =
             observations
@@ -16576,7 +16577,7 @@ static SHELL_NONNULL(1) uint32_t
       return count;
     pending = bits[word];
   }
-  return word * 64 + (uint32_t)__builtin_ctzll(pending);
+  return word * 64 + (uint32_t)shell_ctz64(pending);
 }
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
@@ -26943,7 +26944,7 @@ static SHELL_NONNULL(1) bool dep_empty_product_mark_live(
         DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CASE_LIVE_EDGE);
         if (shell_source_work_exhausted())
           return false;
-        size_t prior = w * 64u + (unsigned)__builtin_ctzll(bits);
+        size_t prior = w * 64u + (unsigned)shell_ctz64(bits);
         bits &= bits - 1;
         if (!product->live[prior]) {
           product->live[prior] = true;

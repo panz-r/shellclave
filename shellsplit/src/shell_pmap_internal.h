@@ -1,6 +1,7 @@
 #ifndef SHELL_PMAP_INTERNAL_H
 #define SHELL_PMAP_INTERNAL_H
 
+#include "shell_bits_internal.h"
 #include "shell_contract.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -317,7 +318,7 @@ static inline uint64_t shell_pmap_mask(uint64_t key, unsigned bit) {
 }
 
 static inline unsigned shell_pmap_highest(uint64_t difference) {
-  return 63u - (unsigned)__builtin_clzll(difference);
+  return 63u - (unsigned)shell_clz64(difference);
 }
 
 /* Join two nonempty tries with disjoint prefixes; 0 when the pool is full. */
