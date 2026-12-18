@@ -1880,8 +1880,10 @@ static SHELL_NONNULL(3) bool dep_static_word_match_byte(unsigned char byte,
                                                         void *context) {
   dep_static_word_match_t *match = context;
   if (position >= match->expected_length ||
-      byte != (unsigned char)match->expected[position])
+      byte != (unsigned char)match->expected[position]) {
     match->matches = false;
+    return false;
+  }
   match->position = position + 1;
   return true;
 }
