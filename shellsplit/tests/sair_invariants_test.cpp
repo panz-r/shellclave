@@ -363,7 +363,8 @@ bool next_boundaries(arena &workspace) {
   }
 
   for (const std::string source :
-       {"{ cat <<'EOF'\nbody\nEOF\n}",
+       {"for x in a; do cat <<'EOF' | wc -c\nbody\nEOF\ndone",
+        "{ cat <<'EOF'\nbody\nEOF\n}",
         "if false; then :; elif true; then cat <<'EOF'\nbody\nEOF\nfi",
         "case x in x) cat <<'EOF'\nbody\nEOF\n;;\nesac",
         "for x in a; do cat <<'EOF'\nEOF\ndone",
@@ -377,10 +378,15 @@ bool next_boundaries(arena &workspace) {
                                                  0, &graph) != SHELL_DEP_OK ||
         !shell_dep_graph_validate(&graph).valid)
       return fail("compound heredoc", source);
-    unsigned reads = 0;
+    unsigned reads = 0, pipes = 0;
     for (uint32_t e = 0; e < graph.edge_count; ++e) {
       const auto &edge = graph.edges[e];
       const auto &node = graph.nodes[edge.from];
+      if (edge.type == SHELL_EDGE_PIPE && node.type == SHELL_NODE_CMD &&
+          graph.nodes[edge.to].type == SHELL_NODE_CMD &&
+          node.cmd.token_count == 1 &&
+          graph.nodes[edge.to].cmd.token_count == 2)
+        ++pipes;
       if (edge.type == SHELL_EDGE_READ && node.type == SHELL_NODE_DOC &&
           node.doc.kind == SHELL_DOC_HEREDOC &&
           node.doc.flags == SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL &&
@@ -390,7 +396,7 @@ bool next_boundaries(arena &workspace) {
                : std::string(node.doc.value, node.doc.value_len) == "body\n"))
         ++reads;
     }
-    if (reads != 1)
+    if (reads != 1 || pipes != (source.find("| wc") != std::string::npos))
       return fail("compound heredoc read", source);
   }
 

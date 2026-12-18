@@ -36744,8 +36744,19 @@ static SHELL_NONNULL(1, 3, 5) bool dep_loop_literal_documents(
         !shell_source_parse_heredoc_delimiter(source, length, &after,
                                               &pending) ||
         pending.strip_tabs ||
-        !shell_source_heredoc_delimiter_is_quoted(&pending) ||
-        after >= length || source[after] != '\n' || span->start != after + 1)
+        !shell_source_heredoc_delimiter_is_quoted(&pending) || after >= length)
+      return false;
+    /* A literal pipeline consumer may follow the delimiter on the same
+     * line. Keep list separators and deferred bodies out of the suffix. */
+    while (after < length && shell_ascii_in(" \t", source[after]))
+      ++after;
+    if (after < length && source[after] == '|') {
+      ++after;
+      while (after < length && (dep_for_field_byte_is_inert(source[after]) ||
+                                shell_ascii_in(" \t", source[after])))
+        ++after;
+    }
+    if (after >= length || source[after] != '\n' || span->start != after + 1)
       return false;
     bool inside = false;
     for (size_t j = 0; j < count; j++) {
