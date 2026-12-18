@@ -1914,6 +1914,33 @@ TEST(named_descriptor_clobber_redirect) {
   pass_count++;
 }
 
+TEST(close_history_numeric_index_boundary) {
+  const unsigned moved[] = {3, 9, 10};
+  for (size_t i = 0; i < sizeof(moved) / sizeof(*moved); i++) {
+    char source[128];
+    snprintf(source, sizeof(source), "cat %u<first 4<&%u- 3>&- 10>&- <&4 >last",
+             moved[i], moved[i]);
+    shell_dep_graph_t graph;
+    ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int input = find_file_doc(&graph, "first");
+    int command = find_first_cmd(&graph);
+    ASSERT(input >= 0 && command >= 0);
+    uint32_t first_close = SHELL_DEP_FD_NONE;
+    bool stdin_from_file = false;
+    for (uint32_t edge = 0; edge < graph.edge_count; edge++) {
+      const shell_dep_edge_t *item = &graph.edges[edge];
+      if (item->type == SHELL_EDGE_FD_CLOSE && first_close == SHELL_DEP_FD_NONE)
+        first_close = item->source_fd;
+      stdin_from_file |= item->type == SHELL_EDGE_READ &&
+                         item->from == (uint32_t)input &&
+                         item->to == (uint32_t)command && item->target_fd == 0;
+    }
+    ASSERT(first_close == moved[i] && stdin_from_file);
+  }
+  pass_count++;
+}
+
 TEST(continued_descriptor_close_marker) {
   static const char *const pairs[][2] = {
       {": >&-file", ": >&\\\n-file"},
@@ -31047,6 +31074,7 @@ int main(int argc, char **argv) {
   RUN(spaced_close_marker_ends_the_redirect);
   RUN(named_descriptor_clobber_redirect);
   RUN(continued_descriptor_close_marker);
+  RUN(close_history_numeric_index_boundary);
   RUN(dump_shows_an_unknown_cwd);
   RUN(bash_stdin_code_alias_dot_components);
   RUN(bash_stdin_code_parent_components_may_alias);
