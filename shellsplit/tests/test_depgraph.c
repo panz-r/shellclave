@@ -5613,6 +5613,23 @@ TEST(process_pipe_descriptor_installation) {
   pass_count++;
 }
 
+/* One edge census builds the owner lists and collects pipeline edges. */
+TEST(owner_edge_census_work) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  enum { count = 32 };
+  char source[6 * count] = "cat";
+  for (unsigned i = 1; i < count; ++i)
+    strcat(source, " | cat");
+  shell_dep_graph_t graph;
+  shellsplit_test_source_scan_reset();
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  size_t work = shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_OWNER_EDGES);
+  ASSERT(work > 0 && work <= 5 * count);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+#endif
+  pass_count++;
+}
+
 TEST(pipe_publication_respects_edge_budget) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   const char *source =
@@ -30826,6 +30843,7 @@ int main(int argc, char **argv) {
   RUN(truncation_incomplete_and_or_unit);
   RUN(truncation_group_redirect_events);
   RUN(truncation_group_inline_document_events);
+  RUN(owner_edge_census_work);
   RUN(graph_pipeline_negation_parity);
   RUN(timed_empty_stage_connector_scope);
   RUN(document_prefix_preserves_conditional_looking_argv);
