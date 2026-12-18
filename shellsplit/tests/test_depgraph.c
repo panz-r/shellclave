@@ -17980,6 +17980,26 @@ TEST(validation_rejects_foreign_file_setup_operand) {
   pass_count++;
 }
 
+TEST(redirect_reset_position_paths) {
+  const char *sources[] = {"cat <input >output", "cat <>both",
+                           "cat 3<input 4>output <&3 >&4"};
+  const char *inputs[] = {"input", "both", "input"};
+  const char *outputs[] = {"output", "both", "output"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int input = find_file_doc(&graph, inputs[i]);
+    int output = find_file_doc(&graph, outputs[i]);
+    int owner = find_first_cmd(&graph);
+    ASSERT(input >= 0 && output >= 0 && owner >= 0);
+    ASSERT(has_edge(&graph, SHELL_EDGE_READ, (uint32_t)input, (uint32_t)owner));
+    ASSERT(
+        has_edge(&graph, SHELL_EDGE_WRITE, (uint32_t)owner, (uint32_t)output));
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_argv_as_file_setup_operand) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {"a >f x >g", "a <f x <g"};
@@ -31774,6 +31794,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_retained_alias_mode_conflict);
   RUN(validation_rejects_foreign_file_setup_operand);
   RUN(validation_rejects_argv_as_file_setup_operand);
+  RUN(redirect_reset_position_paths);
   RUN(test_unused_output_file_setup);
   RUN(test_unused_process_descriptor_setup);
   RUN(validation_mixed_word_substitution_kind);
