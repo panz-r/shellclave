@@ -17117,8 +17117,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                                &time_boundary_cursor, UINT32_MAX);
 
   bool external_eligible[SHELL_DEP_MAX_NODES] = {false};
-  memset(workspace->generic_read, 0, sizeof(workspace->generic_read));
-  memset(workspace->test_body, 0, sizeof(workspace->test_body));
+  memset(workspace->generic_read, 0,
+         graph->node_count * sizeof(workspace->generic_read[0]));
+  memset(workspace->test_body, 0,
+         graph->node_count * sizeof(workspace->test_body[0]));
   for (uint32_t owner = 0; owner < graph->node_count; owner++)
     if (resolved_owner[owner]) {
       external_eligible[owner] = dep_owner_has_body_io(
