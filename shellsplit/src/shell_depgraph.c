@@ -25296,9 +25296,9 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_for_category_values(
     const dep_category_axes_t *axes, bool default_ifs, bool case_word,
     shell_test_category_values_t *values) {
   unsigned combinations = dep_category_grid_domain(axes, values);
-  for (unsigned k = 0; k < combinations; ++k) {
-    if (!(values->domain & (1u << k)))
-      continue;
+  for (unsigned pending = values->domain & ((1u << combinations) - 1u); pending;
+       pending &= pending - 1u) {
+    unsigned k = (unsigned)shell_ctz32(pending);
     size_t mark = shell_source_scratch_mark();
     dep_loop_composition_t plan;
     if (dep_for_plan_categories(word, variables, axes, k, default_ifs,
@@ -25338,9 +25338,9 @@ static SHELL_NONNULL(1, 2, 3, 6) bool dep_for_category_locale_values(
     return false;
   unsigned combinations = dep_category_grid_domain(axes, values);
   values->locale_paired = true;
-  for (unsigned k = 0; k < combinations; ++k) {
-    if (!(values->domain & (1u << k)))
-      continue;
+  for (unsigned pending = values->domain & ((1u << combinations) - 1u); pending;
+       pending &= pending - 1u) {
+    unsigned k = (unsigned)shell_ctz32(pending);
     bool nonempty = true;
     for (unsigned m = 0; m < 2; ++m) {
       size_t mark = shell_source_scratch_mark();
