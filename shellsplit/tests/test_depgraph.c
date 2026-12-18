@@ -4815,6 +4815,35 @@ TEST(composite_process_substitution_redirects) {
   pass_count++;
 }
 
+TEST(snapshot_borrowed_command_tokens) {
+  const char source[] =
+      "exec 3>before; printf x >& 3; IFS=: BASHOPTS=ignored >not-opened";
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse(source, sizeof(source) - 1, "/tmp", NULL,
+                               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int before = find_file_doc(&graph, "before");
+  int unopened = find_file_doc(&graph, "not-opened");
+  ASSERT(before >= 0 && unopened >= 0);
+  bool wrote = false, committed_ifs = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    if (edge->type == SHELL_EDGE_WRITE) {
+      wrote |= edge->to == (uint32_t)before && edge->source_fd == 1;
+      ASSERT(edge->to != (uint32_t)unopened);
+    }
+    ASSERT(edge->type != SHELL_EDGE_FD_OPEN || edge->to != (uint32_t)unopened);
+    if (edge->type == SHELL_EDGE_ENV) {
+      ASSERT(graph.nodes[edge->from].type == SHELL_NODE_DOC);
+      const shell_dep_node_t *node = &graph.nodes[edge->from];
+      ASSERT(node->doc.name_len == 3 && memcmp(node->doc.name, "IFS", 3) == 0);
+      committed_ifs = true;
+    }
+  }
+  ASSERT(wrote && committed_ifs);
+  pass_count++;
+}
+
 TEST(process_substitution_stream_topology) {
   shell_dep_graph_t graph;
 
@@ -30890,6 +30919,7 @@ int main(int argc, char **argv) {
   RUN(exit_operand_and_status_transfer);
   RUN(scope_termination_descriptor_continuations);
   RUN(named_fd_allocation_cleanup);
+  RUN(snapshot_borrowed_command_tokens);
   RUN(redirect_setup_outcome_substitutions);
   RUN(reachability_cwd_transitions);
   RUN(skipped_duplication_operand_syntax);

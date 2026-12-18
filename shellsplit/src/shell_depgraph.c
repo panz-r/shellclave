@@ -6878,13 +6878,12 @@ static SHELL_NONNULL(
   return false;
 }
 
-static bool
-dep_add_prepared_dup_operations(const char *cmd, dep_token_list_t tokens,
-                                dep_fd_op_t *ops, uint32_t *op_count,
-                                uint32_t op_capacity, bool *invalid) {
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_add_prepared_dup_operations(
+    const char *cmd, const dep_token_list_t *tokens, dep_fd_op_t *ops,
+    uint32_t *op_count, uint32_t op_capacity, bool *invalid) {
   if (invalid)
     *invalid = false;
-  for (uint32_t i = 0; i < tokens.count; i++) {
+  for (uint32_t i = 0; i < tokens->count; i++) {
     bool close;
     bool move = false;
     bool failed = false;
@@ -6896,15 +6895,15 @@ dep_add_prepared_dup_operations(const char *cmd, dep_token_list_t tokens,
     const char *target_fd_name = NULL;
     uint32_t target_fd_name_len = 0;
     bool target_unquoted = false;
-    if (!dep_parse_dup_redirect(&tokens.tokens[i], &fd, &target_fd, &fd_name,
+    if (!dep_parse_dup_redirect(&tokens->tokens[i], &fd, &target_fd, &fd_name,
                                 &fd_name_len, &target_fd_name,
                                 &target_fd_name_len, &close, &access,
                                 &target_unquoted, &move)) {
-      const dep_token_t *redirect = &tokens.tokens[i];
+      const dep_token_t *redirect = &tokens->tokens[i];
       dep_redirect_t kind = classify_redirect(redirect);
-      if (kind == DEP_REDIRECT_DUP && i + 1 < tokens.count &&
+      if (kind == DEP_REDIRECT_DUP && i + 1 < tokens->count &&
           dep_redirect_is_legacy_combined_output(redirect,
-                                                 &tokens.tokens[i + 1])) {
+                                                 &tokens->tokens[i + 1])) {
         /* The main graph pass emits both FILE operations for this spelling.
          * It is not a descriptor duplication for effective-route purposes. */
         i++;
@@ -6915,12 +6914,12 @@ dep_add_prepared_dup_operations(const char *cmd, dep_token_list_t tokens,
                                           redirect->start, redirect->len);
       if (!bare_operand)
         continue;
-      if (++i >= tokens.count) {
+      if (++i >= tokens->count) {
         if (invalid)
           *invalid = true;
         return true;
       }
-      const dep_token_t *target = &tokens.tokens[i];
+      const dep_token_t *target = &tokens->tokens[i];
       size_t move_prefix = 0;
       move =
           shell_source_fd_move_prefix(target->start, target->len, &move_prefix);
@@ -6979,7 +6978,7 @@ dep_add_prepared_dup_operations(const char *cmd, dep_token_list_t tokens,
     if (*op_count >= op_capacity)
       return false;
     ops[(*op_count)++] = (dep_fd_op_t){
-        (uint32_t)(tokens.tokens[i].start - cmd),
+        (uint32_t)(tokens->tokens[i].start - cmd),
         failed  ? DEP_FD_OP_FAILED
         : close ? DEP_FD_OP_CLOSE
         : move  ? DEP_FD_OP_MOVE
@@ -8270,7 +8269,7 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_prepare(
  * SHELL_DEP_MAX_TOKENS). The required checkpoint destination has that many
  * entries; its borrowed commit boundaries share the tokens' source lifetime. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
-    dep_named_mutations_t *mutations, const dep_token_list_t *prepared,
+    dep_named_mutations_t *mutations, const dep_token_list_t *tokens,
     dep_prefix_assignment_set_t *prefix_assignments,
     dep_assignment_ifs_t *assignment_ifs, uint32_t *assignment_ifs_count,
     dep_named_mutations_t *null_mutations, uint32_t readonly_stop,
@@ -8279,15 +8278,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
   *null_mutations = (dep_named_mutations_t){.before_redirect = true};
   *prefix_assignments = (dep_prefix_assignment_set_t){0};
   *assignment_ifs_count = 0;
-  const dep_token_list_t tokens = *prepared;
   dep_named_mutations_t prefix_ifs = {0};
   uint32_t command = UINT32_MAX;
-  for (uint32_t token = 0; token < tokens.count; token++) {
-    const dep_token_t *word = &tokens.tokens[token];
+  for (uint32_t token = 0; token < tokens->count; token++) {
+    const dep_token_t *word = &tokens->tokens[token];
     dep_redirect_t redirect = classify_redirect(word);
     if (redirect != DEP_REDIRECT_NONE) {
       if (shell_source_redirection_consumes_word(word->start, word->len) &&
-          token + 1 < tokens.count)
+          token + 1 < tokens->count)
         token++;
       continue;
     }
@@ -8333,11 +8331,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
   uint32_t effective_command = command;
   shell_dep_command_wrapper_t wrapper;
   const dep_token_t *builtin = dep_effective_static_builtin(
-      &tokens, command, &effective_command, &dynamic_builtin, NULL, &wrapper,
+      tokens, command, &effective_command, &dynamic_builtin, NULL, &wrapper,
       NULL, NULL);
   if (dynamic_builtin) {
-    mutations->effects[mutations->count++] = (dep_named_effect_t){
-        .token = tokens.tokens[command], .kind = DEP_NAMED_EFFECT_OPAQUE_UNSET};
+    mutations->effects[mutations->count++] =
+        (dep_named_effect_t){.token = tokens->tokens[command],
+                             .kind = DEP_NAMED_EFFECT_OPAQUE_UNSET};
     dep_ifs_note(mutations, DEP_IFS_DIGITS, false);
     return;
   }
@@ -8363,10 +8362,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
         restores_prefixes ? prefix_assignments : NULL;
     shell_builtin_unset_t state = {.options = true};
     bool conditional_unsets = false;
-    for (uint32_t i = effective_command + 1; i < tokens.count; i++) {
-      if (dep_skip_nonargument(&tokens, &i))
+    for (uint32_t i = effective_command + 1; i < tokens->count; i++) {
+      if (dep_skip_nonargument(tokens, &i))
         continue;
-      const dep_token_t *target = &tokens.tokens[i];
+      const dep_token_t *target = &tokens->tokens[i];
       bool option_position = state.options;
       unsigned roles =
           shell_builtin_unset_word(&state, target->start, target->len);
@@ -8417,10 +8416,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
     mutations->restored_prefixes =
         restores_prefixes ? prefix_assignments : NULL;
     shell_builtin_read_t state = {.writing = SHELL_READ_OPTIONS};
-    for (uint32_t i = effective_command + 1; i < tokens.count; i++) {
-      if (dep_skip_nonargument(&tokens, &i))
+    for (uint32_t i = effective_command + 1; i < tokens->count; i++) {
+      if (dep_skip_nonargument(tokens, &i))
         continue;
-      const dep_token_t *target = &tokens.tokens[i];
+      const dep_token_t *target = &tokens->tokens[i];
       unsigned roles =
           shell_builtin_read_word(&state, target->start, target->len);
       if (!(roles & SHELL_BUILTIN_ROLE_WRITE))
@@ -8457,10 +8456,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
     dep_named_effect_t pending = {0};
     bool commit_target = false, target_ifs_write = false;
     uint32_t target_ifs = 0;
-    for (uint32_t i = effective_command + 1; i < tokens.count; i++) {
-      if (dep_skip_nonargument(&tokens, &i))
+    for (uint32_t i = effective_command + 1; i < tokens->count; i++) {
+      if (dep_skip_nonargument(tokens, &i))
         continue;
-      const dep_token_t *word = &tokens.tokens[i];
+      const dep_token_t *word = &tokens->tokens[i];
       unsigned roles =
           shell_builtin_printf_word(&state, word->start, word->len);
       if (roles & SHELL_BUILTIN_ROLE_DYNAMIC) {
@@ -8536,10 +8535,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
         .kind = builtin_kind,
         .options = true,
         .promotes_prefix = builtin_kind == SHELL_SOURCE_BUILTIN_EXPORT};
-    for (uint32_t i = effective_command + 1; i < tokens.count; i++) {
-      if (dep_skip_nonargument(&tokens, &i))
+    for (uint32_t i = effective_command + 1; i < tokens->count; i++) {
+      if (dep_skip_nonargument(tokens, &i))
         continue;
-      const dep_token_t *argument = &tokens.tokens[i];
+      const dep_token_t *argument = &tokens->tokens[i];
       unsigned roles = shell_builtin_declaration_word(&state, argument->start,
                                                       argument->len);
       if (roles & SHELL_BUILTIN_ROLE_WRITE) {
@@ -8583,10 +8582,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
   if (builtin_kind == SHELL_SOURCE_BUILTIN_GETOPTS) {
     shell_builtin_getopts_t state = {.phases = SHELL_GETOPTS_OPTIONS};
     bool definite_optarg_destination = false;
-    for (uint32_t i = effective_command + 1; i < tokens.count; i++) {
-      if (dep_skip_nonargument(&tokens, &i))
+    for (uint32_t i = effective_command + 1; i < tokens->count; i++) {
+      if (dep_skip_nonargument(tokens, &i))
         continue;
-      const dep_token_t *target = &tokens.tokens[i];
+      const dep_token_t *target = &tokens->tokens[i];
       bool definite =
           state.phases == SHELL_GETOPTS_TARGET && !state.may_fail_before_data;
       unsigned roles =
@@ -9123,7 +9122,7 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
     bool stopped = context->owner_assignment_stop[owner] != UINT32_MAX;
     if (!stopped &&
         !dep_add_prepared_dup_operations(
-            context->cmd, source->tokens, source->ops, &source->op_count,
+            context->cmd, &source->tokens, source->ops, &source->op_count,
             sizeof(source->ops) / sizeof(source->ops[0]), &invalid_dup))
       return SHELL_DEP_ETRUNC;
     if (invalid_dup)
@@ -9135,11 +9134,17 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
     }
     dep_prepare_fd_close_history(source->ops, source->op_count);
     if (graph->nodes[owner].type == SHELL_NODE_CMD) {
-      dep_token_list_t mutations = source->tokens;
-      if (stopped)
-        mutations.count = context->owner_assignment_stop[owner];
+      const dep_token_list_t *mutation_tokens = &source->tokens;
+      dep_token_list_t prefix;
+      if (stopped) {
+        /* Only the mutation scan sees the prefix before a failed assignment.
+         * Leave the owner's full token list available to the other scans. */
+        prefix = source->tokens;
+        prefix.count = context->owner_assignment_stop[owner];
+        mutation_tokens = &prefix;
+      }
       dep_prepare_named_mutations(
-          &source->mutations, &mutations, &source->prefix_assignments,
+          &source->mutations, mutation_tokens, &source->prefix_assignments,
           source->assignment_ifs, &source->assignment_ifs_count,
           &source->null_mutations,
           source->argv_presence & DEP_ARGV_EMPTY ? source->readonly_stop : 0,
