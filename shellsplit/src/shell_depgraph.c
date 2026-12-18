@@ -16676,8 +16676,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   for (uint32_t group = 0; group < fast->group_count; group++)
     dep_redirect_frame_reset(&workspace->group_redirect_frames[group]);
   workspace->persistent_route_state = (dep_route_state_t){0};
-  memset(workspace->scoped_route_state, 0,
-         sizeof(workspace->scoped_route_state));
   memset(workspace->group_route_state, 0,
          fast->group_count * sizeof(workspace->group_route_state[0]));
   memset(workspace->group_shell_route_state, 0,
