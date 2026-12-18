@@ -869,21 +869,28 @@ static size_t source_index_slot(uintptr_t key, unsigned kind, uintptr_t context,
          SHELL_SOURCE_INDEX_CAPACITY;
 }
 
+/* Find the entry for a key. With incoming_span, an unused generation slot or
+ * the shortest completed boundary that the incoming span outranks may be
+ * taken for an insertion. A NULL incoming_span is a pure lookup: only an
+ * exact match is returned and no slot is offered for eviction. */
 static SHELL_NONNULL(1) source_index_entry_t *source_index_entry(
     const char *input, size_t length, size_t position, unsigned kind,
-    uintptr_t context, size_t context_length) {
+    uintptr_t context, size_t context_length, const size_t *incoming_span) {
   if (!source_operation.index || !source_operation_contains(input, length))
     return NULL;
   uintptr_t key = (uintptr_t)input + position;
   size_t slot = source_index_slot(key, kind, context, context_length);
-  source_index_entry_t *available = NULL;
+  source_index_entry_t *available = NULL, *shortest = NULL;
+  size_t smallest = SIZE_MAX;
   for (size_t probe = 0; probe < SHELL_SOURCE_INDEX_PROBES; probe++) {
     source_index_entry_t *entry = &source_operation.index->entries[slot];
     if (entry->generation != source_operation.generation)
-      return available ? available : entry;
+      return incoming_span ? (available ? available : entry) : NULL;
     if (entry->key == key && entry->kind == kind && entry->context == context &&
         entry->context_length == context_length)
       return entry;
+    if (!incoming_span)
+      goto advance;
     uintptr_t after = entry->value;
     /* Completed siblings and facts outside the current body must not crowd
      * out its boundaries. Enclosing boundaries stay live while a child owns
@@ -894,19 +901,25 @@ static SHELL_NONNULL(1) source_index_entry_t *source_index_entry(
                        (entry->key >= source_operation.scope.begin &&
                         after <= source_operation.scope.frontier)))
       available = entry;
+    if (!available && (!shortest || after - entry->key < smallest)) {
+      smallest = after - entry->key;
+      shortest = entry;
+    }
+  advance:
     slot = (slot + 1) % SHELL_SOURCE_INDEX_CAPACITY;
   }
-  return available;
+  /* Do not evict a longer completed boundary for a shorter sibling. */
+  return available
+             ? available
+             : (incoming_span && *incoming_span >= smallest ? shortest : NULL);
 }
 
 static SHELL_NONNULL(1, 7, 8) bool source_index_get(
     const char *input, size_t length, size_t position, unsigned kind,
     uintptr_t context, size_t context_length, size_t *value, size_t *height) {
   source_index_entry_t *entry = source_index_entry(
-      input, length, position, kind, context, context_length);
-  if (!entry || entry->generation != source_operation.generation ||
-      entry->key != (uintptr_t)input + position || entry->kind != kind ||
-      entry->context != context || entry->context_length != context_length)
+      input, length, position, kind, context, context_length, NULL);
+  if (!entry)
     return false;
   *value = entry->value - (uintptr_t)input;
   *height = entry->height;
@@ -918,32 +931,11 @@ static SHELL_NONNULL(1) void source_index_put(const char *input, size_t length,
                                               uintptr_t context,
                                               size_t context_length,
                                               size_t value, size_t height) {
+  size_t span = value - position;
   source_index_entry_t *entry = source_index_entry(
-      input, length, position, kind, context, context_length);
-  if (!entry) {
-    if (!source_operation.index || !source_operation_contains(input, length))
-      return;
-    size_t slot = source_index_slot((uintptr_t)input + position, kind, context,
-                                    context_length);
-    entry = &source_operation.index->entries[slot];
-    size_t smallest = entry->value - entry->key;
-    for (size_t probe = 1; probe < SHELL_SOURCE_INDEX_PROBES; probe++) {
-      source_index_entry_t *candidate =
-          &source_operation.index
-               ->entries[(slot + probe) % SHELL_SOURCE_INDEX_CAPACITY];
-      size_t span = candidate->value - candidate->key;
-      if (span < smallest) {
-        entry = candidate;
-        smallest = span;
-      }
-    }
-    /* A short sibling must not evict an enclosing subtree boundary: losing
-     * that boundary causes its complete suffix to be visited at every level.
-     * Prefer the entries that avoid the largest source traversal. */
-    size_t span = value - position;
-    if (span < smallest)
-      return;
-  }
+      input, length, position, kind, context, context_length, &span);
+  if (!entry)
+    return;
   *entry = (source_index_entry_t){.key = (uintptr_t)input + position,
                                   .value = (uintptr_t)input + value,
                                   .context = context,
