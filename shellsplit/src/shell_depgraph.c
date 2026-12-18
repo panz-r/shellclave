@@ -1051,6 +1051,17 @@ static SHELL_NONNULL(1, 2, 4,
 static SHELL_NONNULL(1) uint32_t
     dep_cwd_offset_entry(const dep_cwd_index_t *index, uint32_t offset) {
   uint32_t lo = 0, hi = index->count;
+  if (hi) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+    /* The initial entry starts at zero. A freshly installed directory is
+     * the last entry; neither case needs the general lower-bound search. */
+    if (!offset)
+      return 0;
+    uint32_t last = index->offsets[hi - 1];
+    if (offset >= last)
+      return offset == last ? hi - 1 : hi;
+    --hi;
+  }
   while (lo < hi) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
     uint32_t mid = lo + (hi - lo) / 2;
@@ -18077,6 +18088,29 @@ bool shellsplit_test_cwd_cutoff_contract(void) {
                   layout.combined_len == 123);
     free(graph);
   }
+  /* The first and newest installed directories use one metered probe,
+   * even when other entries lie between them. */
+  shell_source_limits_restore(saved);
+  for (unsigned i = 0; i < 16; ++i) {
+    char short_path[16];
+    int bytes = snprintf(short_path, sizeof(short_path), "/leaf%u", i);
+    CWD_CHECK("offset lookup setup",
+              bytes > 0 && (size_t)bytes < sizeof(short_path) &&
+                  dep_cwd_intern(&child, &child_index, sizeof child.data,
+                                 short_path, (size_t)bytes + 1, &offset));
+  }
+  shellsplit_test_source_scan_reset();
+  CWD_CHECK("initial offset probe",
+            dep_cwd_offset_entry(&child_index, 0) == 0 &&
+                shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CWD_INDEX) ==
+                    1);
+  shellsplit_test_source_scan_reset();
+  CWD_CHECK(
+      "newest offset probe",
+      dep_cwd_offset_entry(&child_index, offset) == child_index.count - 1 &&
+          shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CWD_INDEX) == 1);
+  CWD_CHECK("interior offset probe",
+            dep_cwd_offset_entry(&child_index, child_index.offsets[1]) == 1);
 #undef CWD_CHECK
   shell_source_operation_end();
   return ok;
