@@ -779,8 +779,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 7) bool dep_identity_compact_decoded(
     for (size_t i = 0; i < layout->cwd_len; ++i)
       dep_identity_compact_byte((unsigned char)layout->cwd[i], i, &prefix);
   }
-  size_t split = length, left_end = prefix.length;
-  for (size_t i = 0; i < length;) {
+  uintptr_t dst = (uintptr_t)destination, src = (uintptr_t)path;
+  bool disjoint = dst < src ? src - dst > measure.length : dst - src >= length;
+  /* Disjoint output needs only the forward component walk. */
+  size_t split = disjoint ? 0 : length, left_end = prefix.length;
+  for (size_t i = 0; !disjoint && i < length;) {
     while (i < length && path[i] == '/')
       ++i;
     size_t begin = i;
