@@ -2869,20 +2869,21 @@ static unsigned test_evaluate_correlated_states(
     return SHELL_TEST_ERROR_RESULT;
   if (state.overflow || !state.count)
     return initial;
-  unsigned outcomes = 0, combinations = 1;
-  for (unsigned i = 0; i < state.count; ++i)
-    combinations *= 3;
-  /* At most 27 re-evaluations. All scans/comparisons share source work. */
-  for (unsigned k = 0; k < combinations; ++k) {
-    unsigned rank = k;
-    bool feasible = true;
+  unsigned outcomes = 0, stride = 1, domain = 1;
+  for (unsigned i = 0; i < state.count; ++i) {
+    unsigned categories = state.axes[i].states;
+    domain = ((categories & 1u) ? domain : 0u) |
+             ((categories & 2u) ? domain << stride : 0u) |
+             ((categories & 4u) ? domain << (2u * stride) : 0u);
+    stride *= 3u;
+  }
+  /* Enumerate only feasible tuples in the original ascending rank order. */
+  for (unsigned pending = domain; pending; pending &= pending - 1u) {
+    unsigned rank = (unsigned)shell_ctz32(pending);
     for (unsigned i = 0; i < state.count; ++i) {
-      state.axes[i].selected = 1u << (rank % 3);
-      rank /= 3;
-      feasible &= (state.axes[i].states & state.axes[i].selected) != 0;
+      state.axes[i].selected = 1u << (rank % 3u);
+      rank /= 3u;
     }
-    if (!feasible)
-      continue;
     if (!shell_source_work_charge(program->count))
       return SHELL_TEST_ERROR_RESULT;
     shell_test_abstract_constraint_t refined[SHELL_DEP_MAX_TOKENS];
