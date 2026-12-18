@@ -28039,6 +28039,8 @@ static bool dep_partial_decoded_gap(const char *word, size_t start, size_t end,
                                     bool case_word) {
   if (!shell_source_work_charge(end - start))
     return false;
+  char literal[SHELL_TEST_CATEGORY_AFFIX_BYTES];
+  size_t used = 0;
   while (start < end) {
     unsigned char byte;
     bool protected_byte;
@@ -28051,10 +28053,15 @@ static bool dep_partial_decoded_gap(const char *word, size_t start, size_t end,
                     !dep_for_composition_literal_byte_is_inert(byte) &&
                     !(case_word && dep_for_case_literal_byte_is_inert(byte))))
         return false;
-      char literal = (char)byte;
-      dep_partial_append_affix(a, middle, &literal, 1);
+      literal[used++] = (char)byte;
+      if (used == sizeof(literal)) {
+        dep_partial_append_affix(a, middle, literal, used);
+        used = 0;
+      }
     }
   }
+  if (used)
+    dep_partial_append_affix(a, middle, literal, used);
   return true;
 }
 
