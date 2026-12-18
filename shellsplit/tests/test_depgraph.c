@@ -19591,6 +19591,35 @@ TEST(validation_rejects_noncanonical_cwd_pool) {
   pass_count++;
 }
 
+TEST(validation_cwd_pool_independent_diagnostics) {
+  const char tails[][sizeof("/base\0/extra/.")] = {
+      "/base\0/extra/.",
+      "/extra/.\0/base",
+  };
+  for (size_t i = 0; i < sizeof(tails) / sizeof(tails[0]); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse_cwd("a; b", "/base", &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    memcpy(graph.cwd_buf.data + graph.cwd_buf.len, tails[i], sizeof(tails[i]));
+    graph.cwd_buf.len += sizeof(tails[i]);
+    shell_dep_graph_validation_t report = shell_dep_graph_validate(&graph);
+    ASSERT(!report.valid && report.error_count >= 2);
+    ASSERT(strstr(report.errors[0].msg, "CWD pool contains duplicate") != NULL);
+    ASSERT(strstr(report.errors[1].msg, "CWD pool contains a non-normalized") !=
+           NULL);
+
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    report = shell_dep_graph_validate(&graph);
+    ASSERT(!report.valid && report.error_count >= 1);
+    ASSERT(strstr(report.errors[0].msg, "CWD pool contains duplicate") != NULL);
+    for (uint32_t j = 0;
+         j < report.error_count && j < SHELL_DEP_MAX_VALIDATE_ERRORS; j++)
+      ASSERT(strstr(report.errors[j].msg,
+                    "CWD pool contains a non-normalized") == NULL);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_lost_initial_cwd_certainty) {
   shell_dep_graph_t graph;
   ASSERT(parse_cwd("cat", "/base", &graph) == SHELL_DEP_OK);
@@ -30825,6 +30854,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_ordinals_on_shared_resources);
   RUN(validation_rejects_gaps_in_lowered_guard_ordinals);
   RUN(validation_rejects_noncanonical_cwd_pool);
+  RUN(validation_cwd_pool_independent_diagnostics);
   RUN(validation_rejects_lost_initial_cwd_certainty);
   RUN(validation_rejects_missing_standalone_async_input);
   RUN(heredoc_logical_header_framing);
