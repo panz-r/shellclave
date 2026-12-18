@@ -33135,6 +33135,7 @@ typedef struct {
     uint8_t slots[DEP_LOOP_WORD_FRAGMENT_LIMIT], count;
     bool prepared, dynamic, exact_cached;
   } case_selectors[SHELL_MAX_GROUPS];
+  size_t cached_case_span_end;
   uint32_t visits[SHELL_MAX_GROUPS];
   shell_dep_scalar_assignment_t *assignments;
   const shell_dep_for_binding_t **assignment_values;
@@ -35089,7 +35090,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   }
   /* Identical selector spellings at distinct case owners can share the
    * scalar proof, but never the selection or occurrence metadata. */
-  for (size_t j = 0; j < script->span_count; ++j) {
+  for (size_t j = 0; j < script->cached_case_span_end; ++j) {
     if (j == owner || !script->case_selectors[j].exact_cached)
       continue;
     const shell_loop_span_t *prior = &script->spans[j];
@@ -35109,6 +35110,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     }
     if (i == script->case_selectors[j].count) {
       script->case_selectors[owner] = script->case_selectors[j];
+      if (script->cached_case_span_end <= owner)
+        script->cached_case_span_end = owner + 1;
       selector->value = script->case_selectors[j].literal;
       selector->length = script->case_selectors[j].length;
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_OK;
@@ -35157,6 +35160,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       memcpy(script->case_selectors[owner].slots, plan.slots,
              plan.count * sizeof(plan.slots[0]));
       script->case_selectors[owner].exact_cached = true;
+      if (script->cached_case_span_end <= owner)
+        script->cached_case_span_end = owner + 1;
     }
     return SHELL_DEP_OK;
   }
