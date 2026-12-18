@@ -381,7 +381,9 @@ void shell_source_operation_index(shell_source_index_t *index) {
   if (source_operation.owns_default_index)
     default_index_borrowed = false;
   source_operation.owns_default_index = false;
-  memset(index, 0, sizeof(*index));
+  /* A probe reads the payload only after its generation matches. */
+  for (size_t slot = 0; slot < SHELL_SOURCE_INDEX_CAPACITY; ++slot)
+    index->entries[slot].generation = 0;
   source_operation.index = index;
   source_operation.generation = 1;
 }
