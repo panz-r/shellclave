@@ -1904,6 +1904,11 @@ bool shell_test_abstract_data_only(const shell_test_abstract_constraint_t *c) {
   char word[2] = {'-', 0};
   if (!shell_source_work_charge(256))
     return false;
+  /* No operator has room for these required nonoverlapping affixes.
+   * Exact locale projections take precedence over the abstract affixes. */
+  if (!c->locale_values &&
+      (uint64_t)c->prefix.value_len + c->suffix.value_len > 3u)
+    return true;
   for (unsigned ch = 1; ch < 128; ++ch) {
     word[1] = (char)ch;
     if ((shell_test_static_roles(word + 1, 1) &&
