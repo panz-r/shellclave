@@ -28583,11 +28583,23 @@ typedef enum {
 
 /* Allow one trailing file redirect per standard descriptor outside
  * pipelines. Each target follows the same one-field proof as argv. */
-static SHELL_NONNULL(1) bool dep_loop_redirect(const dep_token_t *op) {
-  return (op->len == 1 && (*op->start == '<' || *op->start == '>')) ||
-         (op->len == 2 &&
-          (!memcmp(op->start, ">>", 2) || !memcmp(op->start, "2>", 2))) ||
-         (op->len == 3 && !memcmp(op->start, "2>>", 3));
+static SHELL_NONNULL(1,
+                     2) unsigned dep_loop_redirect(const dep_token_t *op,
+                                                   const dep_token_t *target) {
+  dep_redirect_t kind = classify_redirect(op);
+  if (kind == DEP_REDIRECT_BOTH || kind == DEP_REDIRECT_BOTH_APPEND ||
+      (kind == DEP_REDIRECT_DUP &&
+       dep_redirect_is_legacy_combined_output(op, target)))
+    return (1u << 1) | (1u << 2);
+  /* The operator alone selects the descriptor: `<` reads stdin, the `2`
+   * prefix writes stderr and the remaining spellings write stdout. */
+  if (op->len == 1 && (*op->start == '<' || *op->start == '>'))
+    return 1u << (*op->start == '<' ? 0 : 1);
+  if ((op->len == 2 &&
+       (!memcmp(op->start, ">>", 2) || !memcmp(op->start, "2>", 2))) ||
+      (op->len == 3 && !memcmp(op->start, "2>>", 3)))
+    return 1u << (op->start[0] == '2' ? 2 : 1);
+  return 0;
 }
 
 static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
@@ -28634,6 +28646,7 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
          range->type != SHELL_TYPE_SEMICOLON &&
          range->type != SHELL_TYPE_PIPELINE) ||
         (range->features & ~(SHELL_FEAT_VARS | SHELL_FEAT_PIPELINE |
+                             SHELL_FEAT_COMBINED_REDIRECT |
                              SHELL_FEAT_ANSI_C_QUOTE | SHELL_FEAT_ARITH)))
       goto failed;
     bool token_limit =
@@ -28681,15 +28694,15 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
       const dep_token_t *arg = &tokens.tokens[word];
       if (classify_redirect(arg) != DEP_REDIRECT_NONE) {
         if (!redirects || document || word < 2 || word + 1 >= tokens.count ||
-            !dep_loop_redirect(arg) || range->type == SHELL_TYPE_PIPELINE ||
+            range->type == SHELL_TYPE_PIPELINE ||
             (i + 1 < plan->body.count &&
              plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE) ||
             dep_loop_is_test_command(&tokens.tokens[0]))
           goto failed;
-        unsigned fd = arg->start[0] == '<' ? 0 : arg->start[0] == '2' ? 2 : 1;
-        if (redirected & (1u << fd))
+        unsigned mask = dep_loop_redirect(arg, &tokens.tokens[word + 1]);
+        if (!mask || (redirected & mask))
           goto failed;
-        redirected |= 1u << fd;
+        redirected |= mask;
         arg = &tokens.tokens[++word];
         if (classify_redirect(arg) != DEP_REDIRECT_NONE)
           goto failed;
@@ -36417,7 +36430,8 @@ typedef struct {
 typedef struct {
   const shell_dep_doc_t *heredoc;
   const shell_dep_doc_t *docs[3];
-  const shell_dep_edge_t *edges[3];
+  unsigned masks[3];
+  shell_dep_edge_type_t types[3];
   unsigned count;
 } dep_loop_redirects_t;
 
@@ -36433,16 +36447,29 @@ static SHELL_NONNULL(1, 2,
     list->heredoc = doc;
     return true;
   }
+  unsigned fd = edge->type == SHELL_EDGE_READ ? 0 : edge->source_fd;
+  if (fd > 2 || (!fd && edge->type != SHELL_EDGE_READ))
+    return false;
+  unsigned mask = 1u << fd;
+  for (unsigned j = 0; j < list->count; ++j)
+    if (list->docs[j] == doc) {
+      if (list->types[j] != edge->type || (list->masks[j] & mask))
+        return false;
+      list->masks[j] |= mask;
+      return true;
+    }
   if (list->heredoc || list->count == 3)
     return false;
   unsigned i = list->count++;
   while (i && (uintptr_t)doc->path < (uintptr_t)list->docs[i - 1]->path) {
     list->docs[i] = list->docs[i - 1];
-    list->edges[i] = list->edges[i - 1];
+    list->types[i] = list->types[i - 1];
+    list->masks[i] = list->masks[i - 1];
     --i;
   }
   list->docs[i] = doc;
-  list->edges[i] = edge;
+  list->types[i] = edge->type;
+  list->masks[i] = mask;
   return true;
 }
 
@@ -43695,26 +43722,22 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     }
     unsigned redirected = 0;
     for (unsigned k = list->count; k > 0; --k) {
-      if (guard || tokens.count < 4 ||
-          !dep_loop_redirect(&tokens.tokens[tokens.count - 2]))
+      if (guard || tokens.count < 4)
         return false;
-      const shell_dep_edge_t *edge = list->edges[k - 1];
       const dep_token_t *op = &tokens.tokens[tokens.count - 2],
                         *target = &tokens.tokens[tokens.count - 1];
-      bool input = op->start[0] == '<';
-      bool stderr_redirect = op->start[0] == '2';
-      bool append = op->len == 2u + stderr_redirect;
-      unsigned mask = 1u << (input ? 0 : stderr_redirect ? 2 : 1);
-      if (redirected & mask)
+      unsigned mask = dep_loop_redirect(op, target);
+      if (!mask || mask != list->masks[k - 1] || (redirected & mask))
         return false;
       redirected |= mask;
-      if ((!input && edge->source_fd != (stderr_redirect ? 2 : 1)) ||
-          edge->type != (input    ? SHELL_EDGE_READ
-                         : append ? SHELL_EDGE_APPEND
-                                  : SHELL_EDGE_WRITE))
+      dep_redirect_t kind = classify_redirect(op);
+      bool append =
+          kind == DEP_REDIRECT_APPEND || kind == DEP_REDIRECT_BOTH_APPEND;
+      if (list->types[k - 1] != (kind == DEP_REDIRECT_IN ? SHELL_EDGE_READ
+                                 : append                ? SHELL_EDGE_APPEND
+                                                         : SHELL_EDGE_WRITE))
         return false;
-      const shell_dep_doc_t *doc =
-          &r->graph->nodes[input ? edge->from : edge->to].doc;
+      const shell_dep_doc_t *doc = list->docs[k - 1];
       if (target->start != doc->path || target->len != doc->path_len)
         return false;
       tokens.count -= 2;
