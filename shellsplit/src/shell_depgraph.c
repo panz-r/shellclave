@@ -43756,21 +43756,10 @@ static bool dep_validate_partial_test(const dep_token_list_t *argv,
  * argument. Verify its pathname observation from the ordered assignments
  * without allocating or copying expanded bytes. Run only after node/edge
  * and assignment-table validation have succeeded. */
-static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
+static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
     const shell_dep_graph_t *g, const uint8_t *token_by_arg_edge,
+    const uint16_t *first_arg_edge, const uint16_t *next_arg_edge,
     shell_dep_graph_validation_t *r) {
-  /* Edge lists store index plus one; zero ends the list. */
-  uint32_t first_arg_edge[SHELL_DEP_MAX_NODES] = {0},
-           next_arg_edge[SHELL_DEP_MAX_EDGES];
-  for (uint32_t e = 0; e < g->edge_count; ++e) {
-    const shell_dep_edge_t *edge = &g->edges[e];
-    if (edge->type != SHELL_EDGE_ARG)
-      continue;
-    uint32_t owner =
-        g->nodes[edge->from].type == SHELL_NODE_CMD ? edge->from : edge->to;
-    next_arg_edge[e] = first_arg_edge[owner];
-    first_arg_edge[owner] = e + 1;
-  }
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
   /* Operand decoders may retain several bounded fragments for a single
@@ -47446,6 +47435,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   uint8_t lowered_routes[SHELL_DEP_MAX_NODES] = {0};
   /* ARG edges that belong to a lowered segment have one matched argv word. */
   uint8_t lowered_token_by_arg_edge[SHELL_DEP_MAX_EDGES];
+  /* In lowered segments only, collect valid ARG edges as index plus one. */
+  _Static_assert(SHELL_DEP_MAX_EDGES <= UINT16_MAX, "ARG edge index width");
+  uint16_t lowered_arg_head[SHELL_DEP_MAX_NODES];
+  uint16_t lowered_arg_next[SHELL_DEP_MAX_EDGES];
+  if (previous_command_ordinal)
+    memset(lowered_arg_head, 0, g->node_count * sizeof(*lowered_arg_head));
   /* Substitution pipes alone do not rename inherited descriptors. Exclude
    * any explicit setup or compound owner before extending the flat stream
    * identity proofs to nested simple commands. */
@@ -48005,6 +48000,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         }
         if (g->nodes[owner].execution_ordinal) {
           lowered_token_by_arg_edge[i] = (uint8_t)matched_token;
+          if (previous_command_ordinal) {
+            lowered_arg_next[i] = lowered_arg_head[owner];
+            lowered_arg_head[owner] = (uint16_t)(i + 1);
+          }
           if (doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME) {
             ok = false;
             break;
@@ -48366,7 +48365,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     dep_validation_error(&r, "inconsistent abstract argv graph status");
   }
   if (r.valid && previous_command_ordinal)
-    dep_validate_lowered_argument_paths(g, lowered_token_by_arg_edge, &r);
+    dep_validate_lowered_argument_paths(g, lowered_token_by_arg_edge,
+                                        lowered_arg_head, lowered_arg_next, &r);
 
   /* Literal argv observations are lexical, even when execution is skipped
    * or a redirect fails. Wrapper targets are arguments of the outer command.
