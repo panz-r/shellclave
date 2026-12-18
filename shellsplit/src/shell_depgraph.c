@@ -31931,12 +31931,19 @@ enum {
   DEP_EXTERNAL_KEYS,
   DEP_EXTERNAL_GROUP,
   DEP_EXTERNAL_FLOW,
+  DEP_EXTERNAL_DIRECT,
 };
 
 static SHELL_NONNULL(1, 2, 3, 4) void dep_external_owner_routes(
     shell_dep_graph_t *graph, dep_subgraph_streams_t *streams,
     dep_route_workspace_t *workspace, const dep_stream_use_t *key,
     unsigned phase) {
+  if (phase == DEP_EXTERNAL_DIRECT) {
+    if (!dep_record_external_use(streams, key->owner, dep_stream_fd(key),
+                                 (dep_fd_access_t)key->access, key->anchor))
+      graph->status |= SHELL_DEP_STATUS_TRUNCATED;
+    return;
+  }
   uint32_t resource = phase == DEP_EXTERNAL_KEYS
                           ? dep_external_key(workspace, key)
                           : dep_external_key_find(workspace, key);
@@ -32016,6 +32023,26 @@ static SHELL_NONNULL(1, 2, 3) void dep_external_owner_collect(
 static SHELL_NONNULL(1, 2, 3, 4) void dep_collect_external_routes(
     shell_dep_graph_t *graph, dep_subgraph_streams_t *streams,
     dep_route_workspace_t *workspace, const bool *eligible) {
+  if (streams->external_use_count == 0) {
+    uint32_t node = 0;
+    for (; node < graph->node_count; node++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_BOUNDARY);
+      if (graph->nodes[node].type == SHELL_NODE_GROUP)
+        break;
+    }
+    if (node == graph->node_count) {
+      /* Without groups or pending child flows, every use keeps its owner.
+       * The same owner order and output index retain the same bounded prefix.
+       * The omitted resource index has the same capacity and coarser keys. */
+      for (node = 0; node < graph->node_count; node++) {
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_BOUNDARY);
+        if (eligible[node] && graph->nodes[node].type == SHELL_NODE_CMD)
+          dep_external_owner_collect(graph, streams, workspace, node,
+                                     DEP_EXTERNAL_DIRECT);
+      }
+      return;
+    }
+  }
   dep_import_join_t *scratch = &workspace->import_join;
   workspace->external_key_root = workspace->external_key_count = 0;
   workspace->external_active_count = 0;
