@@ -5279,6 +5279,19 @@ static SHELL_NONNULL(1) dep_route_set_t
                                      caches);
 }
 
+/* Join a pair of descriptor facts the caller has already fetched. */
+static SHELL_NONNULL(1, 2, 5, 6) bool dep_fd_force_loaded_key(
+    dep_route_state_t *state, dep_route_journal_t *journal, dep_fd_ref_t fd,
+    dep_fd_access_t access, const dep_route_set_t *a,
+    const dep_route_set_t *b) {
+  dep_fd_union_t u = {journal, DEP_ROUTE_INHERITED, false, false};
+  dep_route_set_t joined;
+  if (!dep_fd_force_fact(&u, fd, access, a, b, &joined))
+    return false;
+  return dep_route_sets_equal(&joined, a) ||
+         dep_route_state_append_one(state, journal, fd, access, joined);
+}
+
 /* Join the fact of one key of the version rooted at source into state, whose
  * root before the join is left. */
 static bool dep_fd_force_key(dep_route_state_t *state,
@@ -5294,14 +5307,9 @@ static bool dep_fd_force_key(dep_route_state_t *state,
         dep_fd_domain_joined(journal, left, source, fd.value, l, r);
     return dep_route_state_append_one(state, journal, fd, access, fact);
   }
-  dep_fd_union_t u = {journal, DEP_ROUTE_INHERITED, false, false};
   dep_route_set_t a = dep_fd_raw_root_own_fact(left, journal, fd, access),
-                  b = dep_fd_raw_root_own_fact(source, journal, fd, access),
-                  joined;
-  if (!dep_fd_force_fact(&u, fd, access, &a, &b, &joined))
-    return false;
-  return dep_route_sets_equal(&joined, &a) ||
-         dep_route_state_append_one(state, journal, fd, access, joined);
+                  b = dep_fd_raw_root_own_fact(source, journal, fd, access);
+  return dep_fd_force_loaded_key(state, journal, fd, access, &a, &b);
 }
 
 typedef struct {
@@ -7360,6 +7368,8 @@ static bool dep_failure_join_key(void *context, dep_fd_ref_t fd,
              dep_route_state_append_one(walk->joined, walk->journal, fd, access,
                                         joined);
     }
+    return dep_fd_force_loaded_key(walk->joined, walk->journal, fd, access, &a,
+                                   &b);
   }
   return dep_fd_force_key(walk->joined, walk->journal, walk->left, walk->source,
                           fd, access);
