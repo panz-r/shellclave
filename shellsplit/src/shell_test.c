@@ -2851,6 +2851,7 @@ static unsigned test_evaluate_correlated_states(
   /* Associate category-dependent operands with their scalar, even when
    * there is no explicit -v predicate. All choices remain abstract; a
    * selected category is not a representative string. */
+  bool project_words = false;
   unsigned axis_of[SHELL_DEP_MAX_TOKENS] = {0};
   unsigned grid_axis[SHELL_DEP_MAX_TOKENS][SHELL_TEST_CATEGORY_VALUE_AXES] = {
       0};
@@ -2861,6 +2862,7 @@ static unsigned test_evaluate_correlated_states(
         axis_of[w] = test_correlated_state_axis(&state, c->scalar_name,
                                                 c->scalar_states);
       const shell_test_category_values_t *v = &projections[w];
+      project_words |= !program->words[w].known && v->axis_count != 0;
       for (unsigned i = 0; i < v->axis_count; ++i)
         grid_axis[w][i] =
             test_correlated_state_axis(&state, v->names[i], v->categories[i]);
@@ -2892,8 +2894,10 @@ static unsigned test_evaluate_correlated_states(
     uint64_t selected_nonempty = nonempty;
     if (constraints) {
       memcpy(refined, constraints, program->word_count * sizeof(*refined));
-      memcpy(words, program->words, program->word_count * sizeof(*words));
-      selected_program.words = words;
+      if (project_words) {
+        memcpy(words, program->words, program->word_count * sizeof(*words));
+        selected_program.words = words;
+      }
       for (unsigned w = 0; w < program->word_count; ++w) {
         if (axis_of[w]) {
           refined[w].scalar_states = state.axes[axis_of[w] - 1].selected;
@@ -2904,7 +2908,7 @@ static unsigned test_evaluate_correlated_states(
             refined[w].decimal_nonzero = true;
         }
         const shell_test_category_values_t *v = &projections[w];
-        if (!words[w].known && v->axis_count) {
+        if (!program->words[w].known && v->axis_count) {
           unsigned slot = 0, stride = 1;
           for (unsigned i = 0; i < v->axis_count; ++i) {
             unsigned selected = state.axes[grid_axis[w][i] - 1].selected;
