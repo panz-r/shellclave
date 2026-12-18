@@ -3726,6 +3726,12 @@ static SHELL_NONNULL(1, 2) dep_route_set_t
     dep_fd_entry_fact(const dep_route_set_t *entries,
                       const dep_route_journal_t *journal, dep_fd_ref_t fd,
                       dep_fd_access_t access) {
+  if (access == DEP_FD_ACCESS_SCRATCH && entries->count == 1) {
+    dep_route_set_t fact =
+        dep_fd_raw_root_fact(entries->routes[0].value, journal, fd, access);
+    fact.truncated |= entries->truncated;
+    return fact;
+  }
   dep_route_set_t result = {.ready = true, .truncated = entries->truncated};
   for (uint32_t i = 0; i < entries->count; i++) {
     dep_route_set_t fact =
