@@ -280,13 +280,16 @@ static inline SHELL_NONNULL(2) bool shell_scalar_ansi_operand_byte(
   if (!byte || byte == 1 || byte == 127 ||
       out->used == SHELL_SCALAR_OPERAND_BYTES || !shell_source_work_charge(1))
     return false;
-  out->storage[out->used++] = (char)byte;
+  if (out->storage)
+    out->storage[out->used] = (char)byte;
+  ++out->used;
   return true;
 }
 
-static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_ansi_operand(
-    const char *text, size_t length, size_t *at,
-    char storage[SHELL_SCALAR_OPERAND_BYTES], size_t *used) {
+/* storage receives the decoded operand; a NULL storage only counts the
+ * decoded bytes in *used. */
+static inline SHELL_NONNULL(1, 3, 5) bool shell_scalar_ansi_operand(
+    const char *text, size_t length, size_t *at, char *storage, size_t *used) {
   size_t begin = *at;
   shell_scalar_ansi_operand_t out = {storage, 0};
   shell_source_ansi_facts_t facts;
@@ -382,8 +385,7 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_logical_operand(
   for (size_t i = 0; i < length;) {
     if (!quote && text[i] == '$' && i + 1 < length && text[i + 1] == '\'') {
       size_t after = i, decoded;
-      char literal[SHELL_SCALAR_OPERAND_BYTES];
-      if (!shell_scalar_ansi_operand(text, length, &after, literal, &decoded) ||
+      if (!shell_scalar_ansi_operand(text, length, &after, NULL, &decoded) ||
           after - i > SHELL_SCALAR_OPERAND_BYTES - used)
         return false;
       memcpy(storage + used, text + i, after - i);
@@ -1153,8 +1155,7 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_parse_replacement_impl
     char c = text[at];
     if (!quote && c == '$' && at + 1 < length && text[at + 1] == '\'') {
       size_t after = at, decoded;
-      char literal[SHELL_SCALAR_OPERAND_BYTES];
-      if (!shell_scalar_ansi_operand(text, length, &after, literal, &decoded))
+      if (!shell_scalar_ansi_operand(text, length, &after, NULL, &decoded))
         return false;
       protected_pattern = true;
       at = after - 1;
