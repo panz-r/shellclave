@@ -29139,6 +29139,33 @@ TEST(subgraph_snapshot_copy_work) {
   pass_count++;
 }
 
+TEST(snapshot_source_reused_rows) {
+  /* Parsing only: the second nested child reuses source slots from the
+   * first, which has a different redirect and operand-checkpoint history. */
+  const char source[] = "echo \"$(cat 3<input-a <&3 >\"$(printf chosen)\")\" "
+                        "\"$(cat <input-b)\"";
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  size_t need;
+  ASSERT(shell_dep_workspace_size(&limits, &need));
+  memset(limits.workspace, 0xa5, need);
+  shell_dep_graph_t graph;
+  ASSERT(raw_dep_graph_parse(source, sizeof(source) - 1, "/tmp", &limits,
+                             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "input-a") >= 0);
+  ASSERT(find_file_doc(&graph, "input-b") >= 0);
+
+  const char again[] = "cat <last-input";
+  ASSERT(raw_dep_graph_parse(again, sizeof(again) - 1, "/tmp", &limits,
+                             &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "last-input") >= 0);
+  ASSERT(find_file_doc(&graph, "input-a") < 0);
+  ASSERT(find_file_doc(&graph, "input-b") < 0);
+  pass_count++;
+}
+
 TEST(entry_binding_lazy_argv) {
   size_t workspace_bytes;
   ASSERT(shell_dep_workspace_size(NULL, &workspace_bytes));
@@ -30499,6 +30526,7 @@ int main(int argc, char **argv) {
   RUN(loop_scalar_binding_lookup_scaling);
   RUN(loop_predicate_read_publication_scaling);
   RUN(partition_shared_preparation);
+  RUN(snapshot_source_reused_rows);
   RUN(entry_binding_lazy_argv);
   RUN(entry_binding_lazy_inert_work);
   RUN(dynamic_iteration_list_workspace);
