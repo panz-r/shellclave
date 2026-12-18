@@ -32412,11 +32412,14 @@ static SHELL_NONNULL(1, 2) void dep_graph_checkpoint_restore(
  * can reuse its grandparent's result for its own children. Save the rows
  * the parent will read on return. Restore them in place so pointers held by
  * suspended walkers remain valid. All copies expire at the child mark. */
-typedef struct dep_saved_rows {
-  struct dep_saved_rows *next;
+typedef struct {
   void *table;
   size_t bytes;
-  unsigned char data[];
+} dep_saved_span_t;
+
+typedef struct {
+  size_t count, bytes;
+  dep_saved_span_t spans[];
 } dep_saved_rows_t;
 
 /* Suspension copies are bounded table prefixes, not source bytes. Charge
@@ -32430,88 +32433,108 @@ static SHELL_NONNULL(1, 2) void dep_copy_saved_rows(void *destination,
   memcpy(destination, source, bytes);
 }
 
-static SHELL_NONNULL(1, 2) bool dep_save_rows(dep_saved_rows_t **head,
-                                              void *table, size_t bytes) {
-  if (!bytes)
-    return true;
-  /* Every span is a prefix of a fixed-capacity graph table. */
-  dep_saved_rows_t *copy = shell_source_stack_push(sizeof(*copy) + bytes,
-                                                   _Alignof(dep_saved_rows_t));
+/* Reserve a single frame for the live spans and their byte images. The rows
+ * are bounded prefixes of fixed-capacity tables, so the sum is bounded too. */
+static SHELL_NONNULL(1, 2) bool dep_save_rows(dep_saved_rows_t **saved,
+                                              const dep_saved_span_t *spans,
+                                              size_t count) {
+  size_t bytes = 0, live = 0;
+  for (size_t i = 0; i < count; ++i)
+    if (spans[i].bytes) {
+      bytes += spans[i].bytes;
+      ++live;
+    }
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SUBGRAPH_SNAPSHOT_RESERVE);
+  dep_saved_rows_t *copy = shell_source_stack_push(
+      sizeof(*copy) + live * sizeof(copy->spans[0]) + bytes,
+      _Alignof(dep_saved_rows_t));
   if (!copy)
     return false;
-  copy->next = *head;
-  copy->table = table;
+  copy->count = live;
   copy->bytes = bytes;
-  dep_copy_saved_rows(copy->data, table, bytes);
-  *head = copy;
+  unsigned char *data = (unsigned char *)(copy->spans + live);
+  for (size_t i = 0, row = 0; i < count; ++i) {
+    if (!spans[i].bytes)
+      continue;
+    if (shell_source_work_exhausted())
+      return false;
+    copy->spans[row++] = spans[i];
+    dep_copy_saved_rows(data, spans[i].table, spans[i].bytes);
+    data += spans[i].bytes;
+  }
+  *saved = copy;
   return true;
+}
+
+/* Return rows in reverse order, even after the child exhausted its budget. */
+static void dep_restore_saved_rows(dep_saved_rows_t *saved) {
+  if (!saved)
+    return;
+  unsigned char *data =
+      (unsigned char *)(saved->spans + saved->count) + saved->bytes;
+  for (size_t i = saved->count; i-- > 0;) {
+    const dep_saved_span_t *span = &saved->spans[i];
+    data -= span->bytes;
+    dep_copy_saved_rows(span->table, data, span->bytes);
+  }
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_suspend_graph(
     dep_saved_rows_t **saved, dep_graph_scan_t *scan, shell_dep_graph_t *graph,
     dep_subgraph_streams_t *streams, bool nested) {
-#define SAVE_ROWS(field, count)                                                \
-  do {                                                                         \
-    if (!dep_save_rows(saved, (field), (count) * sizeof(*(field))))            \
-      return false;                                                            \
-  } while (0)
+#define ROWS(field, count) {(field), (count) * sizeof(*(field))}
+#define NESTED_ROWS(field, count) ROWS(field, nested ? (count) : 0)
   shell_parse_result_t *fast = &scan->fast;
   size_t header = offsetof(shell_parse_result_t, count);
-  if (!dep_save_rows(saved, (unsigned char *)fast + header,
-                     sizeof(*fast) - header))
-    return false;
-  SAVE_ROWS(fast->cmds, fast->count);
-  SAVE_ROWS(fast->groups, fast->group_count);
-  SAVE_ROWS(fast->case_clauses, fast->case_clause_count);
-  /* Only dep_process_lifetime_observed reads the inventory after descent. */
   dep_observable_inventory_t *inventory = &scan->inventory;
-  SAVE_ROWS(&inventory->position_count, 1);
-  SAVE_ROWS(inventory->positions, inventory->position_count);
-  SAVE_ROWS(&inventory->low_count, 1);
-  SAVE_ROWS(inventory->low, inventory->low_count);
-  if (!nested)
-    return true;
-
-  SAVE_ROWS(&graph->node_count, 1);
-  SAVE_ROWS(graph->nodes, graph->node_count);
-  SAVE_ROWS(&graph->edge_count, 1);
-  SAVE_ROWS(graph->edges, graph->edge_count);
-  SAVE_ROWS(&graph->status, 1);
-  SAVE_ROWS(&graph->cwd_buf.len, 1);
-  SAVE_ROWS(graph->cwd_buf.data, graph->cwd_buf.len);
-
-  if (!dep_save_rows(saved, streams,
-                     offsetof(dep_subgraph_streams_t, cwd_index)))
-    return false;
   dep_cwd_index_t *cwd = &streams->cwd_index;
-  SAVE_ROWS(&cwd->root, 1);
-  SAVE_ROWS(&cwd->count, 1);
-  SAVE_ROWS(cwd->links, cwd->count);
-  SAVE_ROWS(cwd->offsets, cwd->count);
-  SAVE_ROWS(cwd->parents, cwd->count);
-  SAVE_ROWS(&cwd->ancestor_root, 1);
-  SAVE_ROWS(&cwd->ancestor_count, 1);
-  SAVE_ROWS(cwd->ancestor_links, cwd->ancestor_count);
-  SAVE_ROWS(cwd->ancestors, cwd->ancestor_count);
   dep_fd_imports_t *imports = &streams->fd_imports;
-  if (!dep_save_rows(saved, imports, offsetof(dep_fd_imports_t, path_ifs)))
-    return false;
   /* A zero count represents the single empty entry version. */
-  uint32_t paths = imports->path_count ? imports->path_count : 1;
-  SAVE_ROWS(imports->path_ifs, paths);
-  SAVE_ROWS(imports->path_state, paths);
-  SAVE_ROWS(imports->path_process_domain, paths);
-  SAVE_ROWS(imports->path_process_domain_present, paths);
-  SAVE_ROWS(streams->external_uses, streams->external_use_count);
-  SAVE_ROWS(streams->external_index, streams->external_use_count);
-  SAVE_ROWS(streams->capture_uses, streams->capture_use_count);
-  SAVE_ROWS(streams->capture_index, streams->capture_use_count);
-  SAVE_ROWS(streams->pipe_uses, streams->pipe_use_count);
-  SAVE_ROWS(streams->pipe_index, streams->pipe_use_count);
-  SAVE_ROWS(streams->fd_import_uses, streams->fd_import_use_count);
-  SAVE_ROWS(streams->fd_import_use_index, streams->fd_import_use_count);
-#undef SAVE_ROWS
-  return true;
+  uint32_t paths = nested && imports->path_count ? imports->path_count : 1;
+  const dep_saved_span_t spans[] = {
+      {(unsigned char *)fast + header, sizeof(*fast) - header},
+      ROWS(fast->cmds, fast->count),
+      ROWS(fast->groups, fast->group_count),
+      ROWS(fast->case_clauses, fast->case_clause_count),
+      /* Only dep_process_lifetime_observed reads inventory after descent. */
+      ROWS(&inventory->position_count, 1),
+      ROWS(inventory->positions, inventory->position_count),
+      ROWS(&inventory->low_count, 1),
+      ROWS(inventory->low, inventory->low_count),
+      NESTED_ROWS(&graph->node_count, 1),
+      NESTED_ROWS(graph->nodes, graph->node_count),
+      NESTED_ROWS(&graph->edge_count, 1),
+      NESTED_ROWS(graph->edges, graph->edge_count),
+      NESTED_ROWS(&graph->status, 1),
+      NESTED_ROWS(&graph->cwd_buf.len, 1),
+      NESTED_ROWS(graph->cwd_buf.data, graph->cwd_buf.len),
+      {streams, nested ? offsetof(dep_subgraph_streams_t, cwd_index) : 0},
+      NESTED_ROWS(&cwd->root, 1),
+      NESTED_ROWS(&cwd->count, 1),
+      NESTED_ROWS(cwd->links, cwd->count),
+      NESTED_ROWS(cwd->offsets, cwd->count),
+      NESTED_ROWS(cwd->parents, cwd->count),
+      NESTED_ROWS(&cwd->ancestor_root, 1),
+      NESTED_ROWS(&cwd->ancestor_count, 1),
+      NESTED_ROWS(cwd->ancestor_links, cwd->ancestor_count),
+      NESTED_ROWS(cwd->ancestors, cwd->ancestor_count),
+      {imports, nested ? offsetof(dep_fd_imports_t, path_ifs) : 0},
+      NESTED_ROWS(imports->path_ifs, paths),
+      NESTED_ROWS(imports->path_state, paths),
+      NESTED_ROWS(imports->path_process_domain, paths),
+      NESTED_ROWS(imports->path_process_domain_present, paths),
+      NESTED_ROWS(streams->external_uses, streams->external_use_count),
+      NESTED_ROWS(streams->external_index, streams->external_use_count),
+      NESTED_ROWS(streams->capture_uses, streams->capture_use_count),
+      NESTED_ROWS(streams->capture_index, streams->capture_use_count),
+      NESTED_ROWS(streams->pipe_uses, streams->pipe_use_count),
+      NESTED_ROWS(streams->pipe_index, streams->pipe_use_count),
+      NESTED_ROWS(streams->fd_import_uses, streams->fd_import_use_count),
+      NESTED_ROWS(streams->fd_import_use_index, streams->fd_import_use_count),
+  };
+#undef NESTED_ROWS
+#undef ROWS
+  return dep_save_rows(saved, spans, sizeof(spans) / sizeof(*spans));
 }
 
 typedef struct dep_graph_task dep_graph_task_t;
@@ -32656,8 +32679,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
 
     dep_graph_task_t *parent = frame->parent;
     dep_substitution_child_t *request = frame->request;
-    for (dep_saved_rows_t *row = frame->saved; row; row = row->next)
-      dep_copy_saved_rows(row->table, row->data, row->bytes);
+    dep_restore_saved_rows(frame->saved);
     dep_graph_checkpoint_restore(limits->workspace, &frame->checkpoint);
     if (status == SHELL_DEP_OK)
       dep_import_child_coverage(request->parent_graph, &request->result->graph,
