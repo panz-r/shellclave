@@ -41728,7 +41728,12 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
   shell_avl_node_t report_routes[SHELL_DEP_MAX_EDGES];
   uint32_t report_root = 0;
   uint32_t implicit = UINT32_MAX;
+  uint32_t unowned_env_count = 0;
   for (uint32_t node = 0; node < graph->node_count; node++) {
+    if (graph->nodes[node].type == SHELL_NODE_DOC &&
+        graph->nodes[node].doc.kind == SHELL_DOC_ENVVAR &&
+        graph->nodes[node].doc.value)
+      ++unowned_env_count;
     if (graph->nodes[node].type == SHELL_NODE_TIME) {
       index->time_target[node] = UINT32_MAX;
       index->time_topology_valid[node] = true;
@@ -41849,7 +41854,9 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->list_outgoing_connector_mask[edge->from] |= bit;
     }
     if (edge->type == SHELL_EDGE_ENV && from->type == SHELL_NODE_DOC) {
-      index->env_owner_count[edge->from]++;
+      if (!index->env_owner_count[edge->from]++ &&
+          from->doc.kind == SHELL_DOC_ENVVAR && from->doc.value)
+        --unowned_env_count;
       if (from->doc.kind == SHELL_DOC_ENVVAR && from->doc.value &&
           to->type == SHELL_NODE_CMD)
         index->command_assignment[edge->to] = true;
@@ -42082,11 +42089,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
   }
   /* A failed or unreachable assignment may retain its source without an
    * owner edge. Do not infer the absence of an assignment expansion then. */
-  for (uint32_t node = 0; node < graph->node_count; node++)
-    if (graph->nodes[node].type == SHELL_NODE_DOC &&
-        graph->nodes[node].doc.kind == SHELL_DOC_ENVVAR &&
-        graph->nodes[node].doc.value && !index->env_owner_count[node])
-      index->unowned_assignment = true;
+  index->unowned_assignment = unowned_env_count != 0;
 }
 
 /* A timing operation belongs to one local syntactic pipeline. Byte routes
