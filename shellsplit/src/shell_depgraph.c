@@ -44209,8 +44209,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
     variables[i] = (dep_loop_variable_t){
         fact->name, fact->name_len, &bindings[i], fact->kind,
         dep_fact_excludes(fact->kind) ? fact : NULL};
-  }
-  for (uint32_t i = 0; i < g->entry_scalar_count; ++i) {
     uint32_t match = 0;
     variable_view.root = shell_avl_insert(
         variable_links, variable_view.root, i + 1, SHELL_MAX_GROUPS,
