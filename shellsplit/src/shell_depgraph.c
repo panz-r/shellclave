@@ -22711,6 +22711,21 @@ static SHELL_NONNULL(1) bool dep_for_ascii_edge(const char *value,
 
 /* Return the length of the contiguous proved ASCII edge of this span,
  * combining adjacent proofs from retained spans. */
+static SHELL_NONNULL(3, 6) void dep_extend_ascii_edge(
+    const char *span, size_t span_length, const char *value, size_t length,
+    bool prefix, size_t *extended) {
+  size_t lo, hi;
+  if (!dep_proof_overlap(span, span_length, value, length, &lo, &hi))
+    return;
+  if (!prefix) {
+    size_t tmp = lo;
+    lo = length - hi;
+    hi = length - tmp;
+  }
+  if (lo <= *extended && hi > *extended)
+    *extended = hi;
+}
+
 static SHELL_NONNULL(1, 2) size_t
     dep_for_known_ascii_edge(dep_scalar_bounds_cache_t *cache,
                              const char *value, size_t length, bool prefix) {
@@ -22721,36 +22736,23 @@ static SHELL_NONNULL(1, 2) size_t
       if (!shell_source_work_charge(1))
         return proved;
       const dep_scalar_bounds_entry_t *e = &cache->entries[j];
-      const char *bases[5] = {NULL};
-      size_t sizes[5] = {0};
       if (e->value && e->bounds.utf8_valid) {
-        bases[0] = e->value;
-        sizes[0] = e->bounds.prefix;
-        bases[1] = e->value + e->length - e->bounds.suffix;
-        sizes[1] = e->bounds.suffix;
+        dep_extend_ascii_edge(e->value, e->bounds.prefix, value, length, prefix,
+                              &extended);
+        dep_extend_ascii_edge(e->value + e->length - e->bounds.suffix,
+                              e->bounds.suffix, value, length, prefix,
+                              &extended);
       }
-      if (cache->inert[j].bounds.utf8_valid) {
-        bases[2] = cache->inert[j].value;
-        sizes[2] = cache->inert[j].length;
-      }
+      if (cache->inert[j].bounds.utf8_valid)
+        dep_extend_ascii_edge(cache->inert[j].value, cache->inert[j].length,
+                              value, length, prefix, &extended);
       if (cache->anchors[j].value) {
-        bases[3] = cache->anchors[j].value;
-        sizes[3] = cache->anchors[j].prefix;
-        bases[4] = cache->anchors[j].value + cache->anchors[j].length -
-                   cache->anchors[j].suffix;
-        sizes[4] = cache->anchors[j].suffix;
-      }
-      for (size_t k = 0; k < 5; ++k) {
-        size_t lo, hi;
-        if (!dep_proof_overlap(bases[k], sizes[k], value, length, &lo, &hi))
-          continue;
-        if (!prefix) {
-          size_t tmp = lo;
-          lo = length - hi;
-          hi = length - tmp;
-        }
-        if (lo <= extended && hi > extended)
-          extended = hi;
+        dep_extend_ascii_edge(cache->anchors[j].value, cache->anchors[j].prefix,
+                              value, length, prefix, &extended);
+        dep_extend_ascii_edge(
+            cache->anchors[j].value + cache->anchors[j].length -
+                cache->anchors[j].suffix,
+            cache->anchors[j].suffix, value, length, prefix, &extended);
       }
     }
     if (extended == proved || extended == length)
