@@ -19176,7 +19176,6 @@ static SHELL_NONNULL(1, 2, 5, 6, 8, 9, 10, 12, 13) shell_dep_error_t
         bool *handled, bool *yielded) {
   (void)max_nodes;
   (void)max_edges;
-  memset(operation, 0, sizeof(*operation));
   *handled = false;
   *yielded = false;
   if (redirect != DEP_REDIRECT_IN && redirect != DEP_REDIRECT_OUT &&
