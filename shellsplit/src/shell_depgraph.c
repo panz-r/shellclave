@@ -41578,6 +41578,8 @@ typedef struct {
   bool pipe_neighbor_conflict;
   bool stderr_piped[SHELL_DEP_MAX_NODES];
   bool has_short_circuit_connector;
+  bool entry_has_compound, entry_has_nonplain;
+  uint32_t entry_cmd_count, entry_first_cmd; /* First command index plus one. */
   uint8_t list_outgoing_connector_mask[SHELL_DEP_MAX_NODES];
   bool duplicate_list_outgoing_connector[SHELL_DEP_MAX_NODES];
   uint16_t cwd_transitions[SHELL_DEP_MAX_NODES];
@@ -41898,6 +41900,20 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
         graph->nodes[node].type == SHELL_NODE_GROUP ||
         (graph->nodes[node].type == SHELL_NODE_CMD &&
          graph->nodes[node].cmd.has_redirections);
+    index->entry_has_compound |= graph->nodes[node].type == SHELL_NODE_GROUP ||
+                                 graph->nodes[node].type == SHELL_NODE_ENDPOINT;
+    if (graph->nodes[node].type == SHELL_NODE_CMD &&
+        !index->entry_has_compound) {
+      const char *occurrence = dep_execution_occurrence(&graph->nodes[node]);
+      ++index->entry_cmd_count;
+      index->entry_has_nonplain |=
+          graph->nodes[node].cmd.has_redirections || !occurrence;
+      if (!index->entry_first_cmd ||
+          (uintptr_t)occurrence <
+              (uintptr_t)dep_execution_occurrence(
+                  &graph->nodes[index->entry_first_cmd - 1]))
+        index->entry_first_cmd = node + 1;
+    }
     if (graph->nodes[node].type == SHELL_NODE_CMD) {
       const shell_dep_cmd_t *cmd = &graph->nodes[node].cmd;
       dep_validation_index_pipe_pair(graph, index, cmd->pipe_stdin_source,
@@ -48655,29 +48671,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
    * measures this command rather than introducing a separate stage. */
   uint32_t entry_command = UINT32_MAX;
   if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
-    uint32_t sole = UINT32_MAX, command_count = 0;
-    const char *sole_occurrence = NULL;
-    bool flat = !index.expansion_substitution;
-    bool plain_entries = true;
-    for (uint32_t i = 0; i < g->node_count && flat; ++i) {
-      const shell_dep_node_t *node = &g->nodes[i];
-      if (node->type == SHELL_NODE_CMD) {
-        ++command_count;
-        const char *occurrence = dep_execution_occurrence(node);
-        plain_entries &= !node->cmd.has_redirections && occurrence != NULL;
-        if (sole == UINT32_MAX ||
-            (uintptr_t)occurrence < (uintptr_t)sole_occurrence) {
-          sole = i;
-          sole_occurrence = occurrence;
-        }
-      } else if (node->type == SHELL_NODE_GROUP ||
-                 node->type == SHELL_NODE_ENDPOINT) {
-        flat = false;
-      }
-    }
-    if (flat && sole != UINT32_MAX &&
-        (command_count == 1 ||
-         (plain_entries && !g->nodes[sole].execution_ordinal &&
+    uint32_t sole = index.entry_first_cmd - 1;
+    uint32_t command_count = index.entry_cmd_count;
+    if (!index.expansion_substitution && !index.entry_has_compound &&
+        index.entry_first_cmd &&
+        (index.entry_cmd_count == 1 ||
+         (!index.entry_has_nonplain && !g->nodes[sole].execution_ordinal &&
           !index.list_incoming_edge_count[sole] &&
           !index.pipe_predecessor_node[sole] &&
           !index.pipe_successor_node[sole] &&
