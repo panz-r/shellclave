@@ -43305,6 +43305,10 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
   shell_avl_node_t names[SHELL_DEP_MAX_NODES];
   uint16_t remaining[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t i = 0; i < graph->node_count; ++i) {
+    const shell_dep_node_t *node = &graph->nodes[i];
+    if (node->type == SHELL_NODE_CMD && !index->read_head[i] &&
+        !node->execution_ordinal && i != entry_command)
+      continue;
     uint32_t root = 0;
     for (uint16_t link = index->read_head[i]; link;
          link = index->read_next[link - 1]) {
@@ -43317,7 +43321,6 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
                               &match);
       ++remaining[match - 1];
     }
-    const shell_dep_node_t *node = &graph->nodes[i];
     dep_token_t target;
     bool direct_test =
         node->type == SHELL_NODE_CMD &&
