@@ -28454,8 +28454,8 @@ static bool dep_partial_extended_spelling(const dep_token_t *word) {
     unsigned char c = (unsigned char)word->start[i];
     if (c == '\\' || c == '\'' || c >= 128)
       return true;
-    if (c == '"')
-      ++quotes;
+    if (c == '"' && ++quotes == 3)
+      return true;
   }
   return quotes && (quotes != 2 || word->start[0] != '"' ||
                     word->start[word->len - 1] != '"');
