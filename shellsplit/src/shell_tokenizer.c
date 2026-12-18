@@ -985,6 +985,24 @@ static SHELL_NONNULL(1, 4) uint32_t
   return (uint32_t)condition.after;
 }
 
+/* A document opener contains two logical '<' bytes. Quotes and here strings
+ * can pass this prefilter; the declaration scanner still decides syntax. */
+static SHELL_NONNULL(1) bool may_declare_heredoc(const char *text,
+                                                 size_t length) {
+  const char *end = text + length;
+  while (text < end) {
+    const char *first = memchr(text, '<', (size_t)(end - text));
+    if (!first)
+      break;
+    text = first + 1;
+    while ((size_t)(end - text) >= 2 && text[0] == '\\' && text[1] == '\n')
+      text += 2;
+    if (text < end && *text == '<')
+      return true;
+  }
+  return false;
+}
+
 static SHELL_NONNULL(1, 4) void detect_features_impl(
     const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
     bool allow_initial_time, fast_feature_context_t context,
@@ -1003,7 +1021,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
   shell_heredoc_body_span_t bodies[SHELL_MAX_SUBCOMMANDS];
   uint32_t body_count = 0, next_body = 0;
   /* A later incomplete frame does not invalidate earlier complete bodies. */
-  if (command_context && memchr(p, '<', len))
+  if (command_context && may_declare_heredoc(p, len))
     (void)shell_tokenizer_collect_heredoc_body_spans(
         p, len, bodies, SHELL_MAX_SUBCOMMANDS, &body_count, true,
         *features & FAST_FEATURE_ACTIVE_PATTERNS_ONLY, features);
