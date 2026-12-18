@@ -20528,15 +20528,19 @@ static void dep_prepare_partial_groups(shell_parse_result_t *fast) {
  * published in that case. Count retained group intervals in one sweep. */
 static SHELL_NONNULL(1) bool dep_partial_group_scopes_complete(
     const shell_parse_result_t *fast) {
-  int32_t depth_delta[SHELL_MAX_SUBCOMMANDS + 1] = {0};
+  int32_t depth_delta[SHELL_MAX_SUBCOMMANDS];
+  memset(depth_delta, 0, fast->count * sizeof(*depth_delta));
   for (uint32_t i = 0; i < fast->group_count; ++i) {
     const shell_group_t *group = &fast->groups[i];
     if (!group->end || !group->command_count)
       continue;
     uint32_t first = group->first_command;
     uint32_t end = first + group->command_count;
-    ++depth_delta[first];
-    --depth_delta[end];
+    /* Endpoints outside the retained prefix cannot affect its depths. */
+    if (first < fast->count)
+      ++depth_delta[first];
+    if (end < fast->count)
+      --depth_delta[end];
   }
   int32_t depth = 0;
   for (uint32_t i = 0; i < fast->count; ++i) {
