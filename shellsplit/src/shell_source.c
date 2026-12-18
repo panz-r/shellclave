@@ -76,7 +76,6 @@ static SHELL_NONNULL(1) uint32_t
       .complete = true,
       .compound = compound,
       .kind = compound ? SHELL_COMMAND_GROUP : SHELL_COMMAND_SIMPLE};
-  collector->last_redirect[id] = UINT32_MAX;
   return id;
 }
 
