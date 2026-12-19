@@ -13822,7 +13822,9 @@ static SHELL_NONNULL(1, 3, 7, 9) shell_dep_error_t dep_snapshot_fd_imports(
                                context->cmd + position, assignment_only))
       return SHELL_DEP_ETRUNC;
     imports->path_state[path] = selected;
-    uint32_t ifs = dep_ifs_get(&selected, changes);
+    uint32_t ifs = base_paths == 1 && !assignment_source
+                       ? imports->ifs
+                       : dep_ifs_get(&selected, changes);
     imports->path_ifs[path] =
         assignment_only && assignment_ifs
             ? assignment_ifs->value | (assignment_ifs->append ? ifs : 0)
