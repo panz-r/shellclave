@@ -684,6 +684,33 @@ static SHELL_NONNULL(1, 5, 6) bool abstract_decode_value(
   *decoded_length = 0;
   if (shell_source_resource_error() != SHELL_OK)
     return false;
+  if (!open_quote && !close_quote && length >= 32u && length < SIZE_MAX) {
+    size_t i = 0;
+    for (; i < length; ++i) {
+      unsigned char c = (unsigned char)text[i];
+      if (!c || c == '\'' || c == '"' || c == '\\' || c == '$' || c == '`' ||
+          c == '<' || c == '>')
+        break;
+    }
+    if (i == length) {
+      SHELL_SOURCE_WORD_SCAN(length);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
+      char *value = malloc(length + 1);
+      if (!value)
+        return false;
+      SHELL_SOURCE_WORD_SCAN(length);
+      if (shell_source_resource_error() != SHELL_OK) {
+        free(value);
+        return false;
+      }
+      memcpy(value, text, length);
+      value[length] = '\0';
+      *path = value;
+      *decoded_length = length;
+      return true;
+    }
+  }
   char *framed = NULL;
   if (open_quote || close_quote) {
     if (length > SIZE_MAX - 2)
