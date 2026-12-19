@@ -5546,11 +5546,7 @@ static SHELL_NONNULL(1, 5, 6, 7) void dep_fd_key_exact(
                                  route.kind == DEP_ROUTE_CLOSED))
               continue;
             present[direction] = true;
-            bool found = false;
-            for (uint32_t k = 0; k < to->count; k++)
-              found |= route.kind == to->routes[k].kind &&
-                       route.value == to->routes[k].value;
-            agree &= found;
+            agree = agree && dep_route_set_contains(to, route);
           }
         }
         bool missing = private_slot && (!present[0] || !present[1]);
