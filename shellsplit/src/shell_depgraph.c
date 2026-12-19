@@ -13168,7 +13168,8 @@ static SHELL_NONNULL(1) void dep_cwd_finish_command(
     const dep_parse_context_t *context, uint32_t event,
     dep_cwd_state_t candidate, bool changes_directory, bool setup_may_fail,
     bool may_change_on_failure) {
-  dep_cwd_flow_t executed = {.mask = context->event_static_status[event]};
+  dep_cwd_flow_t executed;
+  executed.mask = context->event_static_status[event];
   dep_cwd_state_t stopped =
       dep_cwd_selected(&context->snapshot->cwd_entry[event],
                        dep_cwd_run_mask(context, event), candidate);
@@ -13180,10 +13181,14 @@ static SHELL_NONNULL(1) void dep_cwd_finish_command(
     candidate = stopped;
   const shell_range_t *cmd = &context->fast->cmds[range];
   bool negated = cmd->pipeline_negation_count & 1u;
-  for (unsigned i = 0; i < 5; i++)
+  /* Only indexed outcomes are consumed by dep_cwd_finish. */
+  for (unsigned pending = executed.mask & 0x1fu; pending;
+       pending &= pending - 1u) {
+    unsigned i = (unsigned)shell_ctz32(pending);
     executed.state[i] = i < 2 && (!changes_directory || i == (unsigned)negated)
                             ? candidate
                             : stopped;
+  }
   /* Shell return status is not the chdir phase's status: reporting a selected
    * directory, or physical resolution, can fail after changing directory. */
   if (changes_directory && may_change_on_failure) {
@@ -13194,7 +13199,8 @@ static SHELL_NONNULL(1) void dep_cwd_finish_command(
     bool setup_negated = dep_setup_failure_negated(
         cmd->kind, cmd->pipeline_negation_count, local_process);
     unsigned failure = setup_negated ? 0 : 1;
-    executed.state[failure] = dep_cwd_join(executed.state[failure], stopped);
+    if (executed.mask & (1u << failure))
+      executed.state[failure] = dep_cwd_join(executed.state[failure], stopped);
   }
   dep_cwd_finish(context, event, &executed);
 }
