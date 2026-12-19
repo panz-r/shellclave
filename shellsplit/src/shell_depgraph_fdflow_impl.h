@@ -5650,6 +5650,8 @@ static uint32_t dep_fd_named_exact(dep_fd_exact_t *exact,
                              : (dep_fd_route_t){DEP_ROUTE_INHERITED, 0};
   if (left.kind != right.kind)
     return DEP_EXACT_APART;
+  if (left.value == right.value)
+    return 0;
   bool dynamic = left.kind == DEP_ROUTE_DYNAMIC;
   dep_fd_exact_t nested = {exact->journal,
                            dynamic ? DEP_ROUTE_DYNAMIC : DEP_ROUTE_INHERITED,
