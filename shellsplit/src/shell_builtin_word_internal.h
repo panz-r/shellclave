@@ -366,19 +366,19 @@ static inline SHELL_NONNULL(
   bool negative = result.value < 0;
   if (negative)
     magnitude = 0 - magnitude;
-  char reversed[20];
-  size_t n = 0;
+  char decimal[21];
+  char *end = decimal + sizeof(decimal), *digits = end;
   do {
-    reversed[n++] = (char)('0' + magnitude % 10);
+    *--digits = (char)('0' + magnitude % 10);
     magnitude /= 10;
   } while (magnitude);
-  if (n + negative > SHELL_SCALAR_OPERAND_BYTES - *used ||
-      !shell_source_work_charge(n + negative))
-    return false;
   if (negative)
-    storage[(*used)++] = '-';
-  while (n)
-    storage[(*used)++] = reversed[--n];
+    *--digits = '-';
+  size_t n = (size_t)(end - digits);
+  if (n > SHELL_SCALAR_OPERAND_BYTES - *used || !shell_source_work_charge(n))
+    return false;
+  memcpy(storage + *used, digits, n);
+  *used += n;
   *at = after;
   return true;
 }
