@@ -2087,26 +2087,26 @@ scan_group_io(const char *input, uint32_t length, const shell_group_t *group,
     after =
         (uint32_t)shell_source_skip_inline_continuations(input, length, after);
   }
-  size_t pipe_after = after;
-  bool pipe_stderr = shell_source_match_logical_punctuation(
-      input, length, after, "|&", &pipe_after);
-  bool logical_or =
-      shell_source_match_logical_punctuation(input, length, after, "||", NULL);
-  if (after < length && input[after] == '|' && !logical_or) {
-    if (!pipe_stderr)
-      pipe_after = after + 1;
-    status =
-        append_group_relation(sink, group_index,
-                              pipe_stderr ? SHELL_GROUP_IO_PIPE_OUTPUT_STDERR
-                                          : SHELL_GROUP_IO_PIPE_OUTPUT,
-                              after, (uint32_t)pipe_after);
+  if (after < length && input[after] == '|') {
+    size_t next = shell_source_logical_following(input, length, after);
+    status = process_complete_status(SHELL_PROCESS_OK);
     if (status != SHELL_PROCESS_OK)
       return status;
-    after = (uint32_t)pipe_after;
+    if (next == length || input[next] != '|') {
+      bool pipe_stderr = next < length && input[next] == '&';
+      uint32_t pipe_after = pipe_stderr ? (uint32_t)(next + 1) : after + 1;
+      status =
+          append_group_relation(sink, group_index,
+                                pipe_stderr ? SHELL_GROUP_IO_PIPE_OUTPUT_STDERR
+                                            : SHELL_GROUP_IO_PIPE_OUTPUT,
+                                after, pipe_after);
+      if (status != SHELL_PROCESS_OK)
+        return status;
+      after = pipe_after;
+    }
   }
-  bool logical_and =
-      shell_source_match_logical_punctuation(input, length, after, "&&", NULL);
-  if (after < length && input[after] == '&' && !logical_and)
+  if (after < length && input[after] == '&' &&
+      !shell_source_match_logical_punctuation(input, length, after, "&&", NULL))
     return append_group_relation(sink, group_index, SHELL_GROUP_IO_BACKGROUND,
                                  after, after + 1);
   return process_complete_status(SHELL_PROCESS_OK);
