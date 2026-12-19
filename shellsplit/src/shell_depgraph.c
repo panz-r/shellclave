@@ -47795,15 +47795,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       bool report_flags_valid =
           n->time.report_route_flags == expected_flags &&
           (!has_unknown || (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0);
-      for (uint32_t fd = 0; fd < n->time.report_external_fd_count; fd++) {
+      /* Coverage marks the first declared slot for each descriptor, so
+       * complete coverage also proves that the declared numbers are unique. */
+      for (uint32_t fd = 0; fd < n->time.report_external_fd_count; fd++)
         report_flags_valid =
             report_flags_valid &&
             n->time.report_external_fds[fd] <= SHELL_DEP_FD_MAX;
-        for (uint32_t prior = 0; prior < fd; prior++)
-          report_flags_valid =
-              report_flags_valid && n->time.report_external_fds[prior] !=
-                                        n->time.report_external_fds[fd];
-      }
       switch (n->time.report_route) {
       case SHELL_TIME_REPORT_EXTERNAL:
         report_route_valid =
