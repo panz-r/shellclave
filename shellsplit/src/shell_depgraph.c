@@ -13230,7 +13230,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) void dep_complete_cwd_groups(
                              groups[group].entry_cwd_absolute};
     dep_group_completion_t completion = dep_group_completion(context, group);
     dep_cwd_flow_t completed = {0};
-    for (unsigned i = 0; i < 5; i++) {
+    for (unsigned pending = (body->mask | completion.added) & 0x1fu; pending;
+         pending &= pending - 1u) {
+      unsigned i = (unsigned)shell_ctz32(pending);
       if (completion.added & (1u << i))
         dep_cwd_add(&completed, i, entry);
       if (body->mask & (1u << i)) {
