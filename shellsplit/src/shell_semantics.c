@@ -352,9 +352,24 @@ bool shell_bash_shopt_name(const char *name, size_t length) {
                                       "sourcepath",
                                       "varredir_close",
                                       "xpg_echo"};
-  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
-    if (strlen(names[i]) == length && !memcmp(names[i], name, length))
-      return true;
+  if (!length)
+    return false;
+  size_t low = 0, high = sizeof(names) / sizeof(names[0]);
+  while (low < high) {
+    size_t mid = low + (high - low) / 2;
+    size_t width = strlen(names[mid]);
+    size_t common = length < width ? length : width;
+    int order = memcmp(name, names[mid], common);
+    if (!order) {
+      if (length == width)
+        return true;
+      order = length < width ? -1 : 1;
+    }
+    if (order < 0)
+      high = mid;
+    else
+      low = mid + 1;
+  }
   return false;
 }
 
