@@ -13743,7 +13743,6 @@ static SHELL_NONNULL(1, 3, 7, 9) shell_dep_error_t dep_snapshot_fd_imports(
     const dep_parse_context_t *context, uint32_t current_owner,
     uint32_t position, dep_snapshot_phase_t phase, dep_fd_imports_t *imports,
     const dep_process_guard_t *guard, bool *active) {
-  dep_fd_imports_init(imports);
   uint32_t table;
   shell_dep_error_t error = dep_snapshot_phase_table(
       graph, streams, context, current_owner, position, phase, &table);
@@ -13761,6 +13760,7 @@ static SHELL_NONNULL(1, 3, 7, 9) shell_dep_error_t dep_snapshot_fd_imports(
                                   &possible))
       return SHELL_DEP_ETRUNC;
     if (!possible) {
+      dep_fd_imports_init(imports);
       *active = false;
       return SHELL_DEP_OK;
     }
@@ -13802,6 +13802,8 @@ static SHELL_NONNULL(1, 3, 7, 9) shell_dep_error_t dep_snapshot_fd_imports(
   uint32_t paths = base_paths * variants;
   if (paths > SHELL_DEP_MAX_NODES)
     return SHELL_DEP_ETRUNC;
+  imports->process_capture_mask = 0;
+  imports->observe_return = false;
   imports->path_count = paths;
   imports->scalar_journal = changes;
   dep_route_iterator_t iterator = dep_route_iterator(&alternatives);
