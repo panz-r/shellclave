@@ -33140,6 +33140,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_suspend_graph(
   dep_fd_imports_t *imports = &streams->fd_imports;
   /* A zero count represents the single empty entry version. */
   uint32_t paths = nested && imports->path_count ? imports->path_count : 1;
+  uint32_t domain_paths = nested ? paths : 0;
+  while (domain_paths &&
+         !imports->path_process_domain_present[domain_paths - 1])
+    --domain_paths;
   const dep_saved_span_t spans[] = {
       {(unsigned char *)fast + header, sizeof(*fast) - header},
       ROWS(fast->cmds, fast->count),
@@ -33170,7 +33174,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_suspend_graph(
       {imports, nested ? offsetof(dep_fd_imports_t, path_ifs) : 0},
       NESTED_ROWS(imports->path_ifs, paths),
       NESTED_ROWS(imports->path_state, paths),
-      NESTED_ROWS(imports->path_process_domain, paths),
+      NESTED_ROWS(imports->path_process_domain, domain_paths),
       NESTED_ROWS(imports->path_process_domain_present, paths),
       NESTED_ROWS(streams->external_uses, streams->external_use_count),
       NESTED_ROWS(streams->external_index, streams->external_use_count),
