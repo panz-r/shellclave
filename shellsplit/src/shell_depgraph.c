@@ -36765,6 +36765,11 @@ typedef struct {
   bool unresolved_tail;
 } dep_sair_case_path_t;
 
+typedef struct {
+  dep_sair_case_path_t path;
+  uint32_t operation;
+} dep_sair_case_record_t;
+
 static SHELL_NONNULL(1, 2, 3, 6, 7, 8) shell_dep_error_t
     dep_sair_case_path(dep_case_dispatch_cache_t *cache, const char *source,
                        const shell_loop_span_t *spans, size_t count,
@@ -44799,8 +44804,8 @@ typedef struct {
   const dep_loop_redirects_t *redirects;
   const shell_conditional_truth_t *truth;
   uint32_t guard_visits[SHELL_MAX_GROUPS];
-  const dep_sair_case_path_t
-      *case_paths; /* by initial CASE_SELECTION operation */
+  const dep_sair_case_record_t *case_paths;
+  uint32_t case_path_count;
 } dep_sair_journal_t;
 
 static SHELL_NONNULL(1) const shell_sair_operation_t *dep_sair_journal_take(
@@ -45219,8 +45224,18 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
               r, SHELL_SAIR_BRANCH_SELECTION, span->start, span->end, false);
           if (!selection || !branch)
             goto fail;
-          top->as.compound.case_path =
-              r->case_paths[selection - r->graph->sair_operations];
+          uint32_t op = (uint32_t)(selection - r->graph->sair_operations);
+          uint32_t low = 0, high = r->case_path_count;
+          while (low < high) {
+            uint32_t mid = low + (high - low) / 2;
+            if (r->case_paths[mid].operation < op)
+              low = mid + 1;
+            else
+              high = mid;
+          }
+          if (low == r->case_path_count || r->case_paths[low].operation != op)
+            goto fail;
+          top->as.compound.case_path = r->case_paths[low].path;
           if (selection->index == SHELL_SAIR_NO_SELECTION) {
             dep_sair_journal_skip(r, span->end);
             complete = true;
@@ -45472,8 +45487,11 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
   shell_source_workspace_begin_retained(
       &scope, graph->sair_source, graph->sair_source_len, scratch, 64u * 1024u);
   uint32_t observation_count = 0, claimed_count = 0;
+  uint32_t case_capacity = 0;
   for (uint32_t i = 0; i < graph->sair_operation_count; ++i) {
     const shell_sair_operation_t *op = &graph->sair_operations[i];
+    if (case_graph && op->kind == SHELL_SAIR_CASE_SELECTION)
+      ++case_capacity;
     observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION;
     bool value_ok =
@@ -45588,11 +45606,12 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
   uint64_t last_dynamic_tokens = 0;
   bool seen_case = false, seen_abstract_case = false;
   uint64_t active_case_path[SHELL_MAX_GROUPS] = {0};
-  dep_sair_case_path_t *case_paths = NULL;
-  if (case_graph) {
-    case_paths = shell_source_stack_push((size_t)graph->sair_operation_count *
-                                             sizeof(*case_paths),
-                                         _Alignof(dep_sair_case_path_t));
+  dep_sair_case_record_t *case_paths = NULL;
+  uint32_t case_path_count = 0;
+  if (case_capacity) {
+    case_paths =
+        shell_source_stack_push((size_t)case_capacity * sizeof(*case_paths),
+                                _Alignof(dep_sair_case_record_t));
     if (!case_paths) {
       dep_validation_error(result, "SAIR case paths need traversal storage");
       goto finish;
@@ -46014,30 +46033,32 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
       dep_sair_selector_t selector;
       size_t chosen = SIZE_MAX;
       uint32_t first;
-      ok &=
-          value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
-          value->before_ordinal == op->before_ordinal &&
-          value->source_offset == spans[owner].words_start &&
-          value->source_length ==
-              spans[owner].words_end - spans[owner].words_start &&
-          dep_sair_validate_word_reads(graph, i - 1, &first) &&
-          dep_sair_claim_observations(claimed, first, i, &claimed_count) &&
-          dep_sair_validate_value(graph->sair_source, value, &variable_view,
-                                  SHELL_SOURCE_WORD_CASE, &selector,
-                                  value_cache) &&
-          dep_sair_case_path(&case_cache, graph->sair_source, spans, span_count,
-                             owner, &selector, &chosen, &case_paths[i],
-                             &character_bounds) == SHELL_DEP_OK &&
-          op->index == (chosen == SIZE_MAX ? SHELL_SAIR_NO_SELECTION
-                                           : spans[chosen].start) &&
-          branch->kind == SHELL_SAIR_BRANCH_SELECTION &&
-          branch->before_ordinal == op->before_ordinal &&
-          branch->source_offset == op->source_offset &&
-          branch->source_length == op->source_length &&
-          branch->index == (chosen == SIZE_MAX ? SHELL_SAIR_NO_SELECTION
-                                               : spans[chosen].body_start);
-      if (ok)
-        active_case_path[owner] = case_paths[i].arms;
+      dep_sair_case_path_t path;
+      ok &= value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+            value->before_ordinal == op->before_ordinal &&
+            value->source_offset == spans[owner].words_start &&
+            value->source_length ==
+                spans[owner].words_end - spans[owner].words_start &&
+            dep_sair_validate_word_reads(graph, i - 1, &first) &&
+            dep_sair_claim_observations(claimed, first, i, &claimed_count) &&
+            dep_sair_validate_value(graph->sair_source, value, &variable_view,
+                                    SHELL_SOURCE_WORD_CASE, &selector,
+                                    value_cache) &&
+            dep_sair_case_path(&case_cache, graph->sair_source, spans,
+                               span_count, owner, &selector, &chosen, &path,
+                               &character_bounds) == SHELL_DEP_OK &&
+            op->index == (chosen == SIZE_MAX ? SHELL_SAIR_NO_SELECTION
+                                             : spans[chosen].start) &&
+            branch->kind == SHELL_SAIR_BRANCH_SELECTION &&
+            branch->before_ordinal == op->before_ordinal &&
+            branch->source_offset == op->source_offset &&
+            branch->source_length == op->source_length &&
+            branch->index == (chosen == SIZE_MAX ? SHELL_SAIR_NO_SELECTION
+                                                 : spans[chosen].body_start);
+      if (ok) {
+        active_case_path[owner] = path.arms;
+        case_paths[case_path_count++] = (dep_sair_case_record_t){path, i};
+      }
       seen_abstract_case |= value->value_kind != SHELL_SAIR_VALUE_EXACT;
       break;
     }
@@ -46171,7 +46192,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
                                   .spans = spans,
                                   .span_count = span_count,
                                   .ordinal = 1,
-                                  .case_paths = case_paths};
+                                  .case_paths = case_paths,
+                                  .case_path_count = case_path_count};
     dep_loop_transfer_t transfer;
     bool storage_failed = shell_source_allocation_failed();
     bool replayed =
