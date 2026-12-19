@@ -32702,27 +32702,53 @@ static SHELL_NONNULL(1, 2, 3) void dep_external_owner_collect(
 static SHELL_NONNULL(1, 2, 3, 4) void dep_collect_external_routes(
     shell_dep_graph_t *graph, dep_subgraph_streams_t *streams,
     dep_route_workspace_t *workspace, const bool *eligible) {
-  if (streams->external_use_count == 0) {
-    uint32_t node = 0;
-    for (; node < graph->node_count; node++) {
-      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_BOUNDARY);
-      if (graph->nodes[node].type == SHELL_NODE_GROUP)
+  dep_import_join_t *scratch = &workspace->import_join;
+  size_t key_bound = streams->external_use_count;
+  uint32_t node = 0;
+  for (; node < graph->node_count; node++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_BOUNDARY);
+    if (graph->nodes[node].type == SHELL_NODE_GROUP)
+      break;
+    if (streams->external_use_count && eligible[node]) {
+      /* Old key enrollment and later publication visit borrowed flows in
+       * different orders. Keep the old path if enrollment could overflow. */
+      key_bound += (workspace->owner_use_count[node] + 3u) *
+                   (2u * SHELL_DEP_TIME_MAX_EXTERNAL_FDS);
+      if (key_bound > DEP_EXTERNAL_USE_CAPACITY)
         break;
     }
-    if (node == graph->node_count) {
-      /* Without groups or pending child flows, every use keeps its owner.
-       * The same owner order and output index retain the same bounded prefix.
-       * The omitted resource index has the same capacity and coarser keys. */
-      for (node = 0; node < graph->node_count; node++) {
-        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_BOUNDARY);
-        if (eligible[node] && graph->nodes[node].type == SHELL_NODE_CMD)
-          dep_external_owner_collect(graph, streams, workspace, node,
-                                     DEP_EXTERNAL_DIRECT);
-      }
-      return;
-    }
   }
-  dep_import_join_t *scratch = &workspace->import_join;
+  if (node == graph->node_count) {
+    /* Without group exposures, borrowed child flows keep their owners.
+     * Emit local and borrowed flows in the original forest walk order. */
+    uint32_t pending = streams->external_use_count;
+    if (pending) {
+      memcpy(workspace->external_pending, streams->external_uses,
+             pending * sizeof(streams->external_uses[0]));
+      streams->external_use_count = streams->external_root = 0;
+      for (node = 0; node < graph->node_count; ++node)
+        scratch->capture_first_use[node] = UINT32_MAX;
+      for (uint32_t use = 0; use < pending; ++use) {
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_BOUNDARY);
+        uint32_t owner = workspace->external_pending[use].owner;
+        workspace->external_next_use[use] = scratch->capture_first_use[owner];
+        scratch->capture_first_use[owner] = use;
+      }
+    }
+    for (node = 0; node < graph->node_count; ++node) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_BOUNDARY);
+      if (eligible[node] && graph->nodes[node].type == SHELL_NODE_CMD)
+        dep_external_owner_collect(graph, streams, workspace, node,
+                                   DEP_EXTERNAL_DIRECT);
+      for (uint32_t use = pending ? scratch->capture_first_use[node]
+                                  : UINT32_MAX;
+           use != UINT32_MAX; use = workspace->external_next_use[use])
+        dep_external_owner_routes(graph, streams, workspace,
+                                  &workspace->external_pending[use],
+                                  DEP_EXTERNAL_DIRECT);
+    }
+    return;
+  }
   workspace->external_key_root = workspace->external_key_count = 0;
   workspace->external_active_count = 0;
   uint32_t pending = streams->external_use_count;
