@@ -2620,11 +2620,13 @@ static SHELL_NONNULL(1) const
     return "OPT";
   if (!shell_source_work_charge(shape.length))
     return "STR";
-  size_t prefix =
-      shape.length < sizeof(shape.prefix) ? shape.length : sizeof(shape.prefix);
-  memcpy(shape.prefix, value->first, prefix);
-  shape.has_slash = memchr(value->first, '/', shape.length) != NULL;
-  return is_relative_path(&shape, NULL, 0) ? "RP" : "STR";
+  const char *bytes = value->first;
+  size_t length = shape.length;
+  if (length && bytes[0] == '.' &&
+      (length == 1 || bytes[1] == '/' ||
+       (bytes[1] == '.' && (length == 2 || bytes[2] == '/'))))
+    return "RP";
+  return length && memchr(bytes, '/', length) ? "RP" : "STR";
 }
 
 /* Expression stages have no executable. Their anomaly signatures extend the
