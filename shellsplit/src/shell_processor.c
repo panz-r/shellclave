@@ -2183,8 +2183,6 @@ static SHELL_NONNULL(1, 3, 5, 7, 8) shell_process_status_t
   shell_range_t stage_range =
       shell_execution_range(parsed, execution, range_index);
   const shell_range_t *range = &stage_range;
-  shell_command_info_t *one = NULL;
-  size_t count = 0;
   PROCESS_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_GROUP_BOUNDARIES);
   /* A compound can have no flattened body ranges. Neither range index zero
    * nor opening_group establishes the local list position of this stage. */
@@ -2200,23 +2198,34 @@ static SHELL_NONNULL(1, 3, 5, 7, 8) shell_process_status_t
       allow_initial_time, true, NULL, NULL);
   if (status != SHELL_PROCESS_OK)
     return status;
-  status = shell_process_command_lexical_from_tokens(
-      stage_source, NULL, basic_commands, basic_count, &one, &count);
-  if (status != SHELL_PROCESS_OK)
-    return status;
-  if (count != 1) {
-    shell_command_infos_free(one, count);
-    return SHELL_PROCESS_EPARSE;
+  if (basic_count == 1) {
+    status = process_complete_status(SHELL_PROCESS_OK);
+    if (status == SHELL_PROCESS_OK)
+      status = process_single_command(&basic_commands[0], stage_source, info);
+    shell_commands_free(basic_commands, basic_count);
+    if (status != SHELL_PROCESS_OK)
+      return status;
+  } else {
+    shell_command_info_t *one = NULL;
+    size_t count = 0;
+    status = shell_process_command_lexical_from_tokens(
+        stage_source, NULL, basic_commands, basic_count, &one, &count);
+    if (status != SHELL_PROCESS_OK)
+      return status;
+    if (count != 1) {
+      shell_command_infos_free(one, count);
+      return SHELL_PROCESS_EPARSE;
+    }
+    *info = one[0];
+    free(one);
   }
-  bool omit = !retain_empty && one[0].kind == SHELL_COMMAND_SIMPLE &&
-              !command_info_has_arguments(&one[0]);
+  bool omit = !retain_empty && info->kind == SHELL_COMMAND_SIMPLE &&
+              !command_info_has_arguments(info);
   status = process_complete_status(SHELL_PROCESS_OK);
   if (omit || status != SHELL_PROCESS_OK) {
-    shell_command_infos_free(one, count);
+    clear_command_info(info);
     return status;
   }
-  *info = one[0];
-  free(one);
   /* The local stage has no enclosing delimiters. Restore the root grammar
    * context on its owned tokens, including redirect operators and operands. */
   for (size_t i = 0; i < info->command_token_count; i++) {
