@@ -1286,9 +1286,12 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_scalar_parse_replacement_impl
     size_t questions = 0;
     for (size_t i = 0; i < out->pattern_length; ++i) {
       char c = out->pattern[i];
-      star |= c == '*';
-      questions += c == '?';
-      only_wildcards &= c == '*' || c == '?';
+      if (c == '*') {
+        star = true;
+      } else if (c != '?' || ++questions > 1) {
+        only_wildcards = false;
+        break;
+      }
     }
     out->all_stars = only_wildcards && star && !questions;
     out->all_nonempty = only_wildcards && star && questions == 1;
