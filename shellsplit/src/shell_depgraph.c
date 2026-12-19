@@ -45469,7 +45469,11 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
     dep_validation_error(result, "invalid SAIR source spans");
     goto finish;
   }
-  dep_loop_redirects_t redirects[SHELL_DEP_MAX_NODES] = {0};
+  dep_loop_redirects_t redirects[SHELL_DEP_MAX_NODES];
+  for (uint32_t i = 0; i < graph->node_count; ++i) {
+    redirects[i].heredoc = NULL;
+    redirects[i].count = 0;
+  }
   _Static_assert(SHELL_MAX_GROUPS <= 64, "SAIR FOR span mask");
   uint64_t for_spans = 0;
   for (size_t j = 0; j < span_count; ++j)
