@@ -495,7 +495,7 @@ static SHELL_NONNULL(1, 3, 4) shell_process_status_t
     charge_group_io(const char *command_line, uint32_t command_length,
                     const shell_parse_result_t *parsed, size_t *remaining);
 
-static SHELL_NONNULL(1) shell_process_status_t
+static SHELL_NONNULL(1, 3) shell_process_status_t
     validate_supported_source(const char *command_line, size_t command_length,
                               shell_parse_result_t *parsed) {
   /* Preserve the processor API's input/grammar distinction at its validation
@@ -509,26 +509,24 @@ static SHELL_NONNULL(1) shell_process_status_t
     return bytes == SHELL_SOURCE_TRUNCATED ? SHELL_PROCESS_EOUTPUT_LIMIT
                                            : SHELL_PROCESS_EINPUT;
 
-  shell_parse_result_t local = {0};
-  shell_parse_result_t *target = parsed ? parsed : &local;
   shell_limits_t strict_limits = {
       .max_subcommands = SHELL_MAX_SUBCOMMANDS,
       .strict_mode = true,
   };
   shell_error_t error =
-      shell_parse_fast(command_line, command_length, &strict_limits, target);
+      shell_parse_fast(command_line, command_length, &strict_limits, parsed);
   if (error == SHELL_EINPUT)
     return SHELL_PROCESS_EINPUT;
   if (error == SHELL_ENOMEM)
     return SHELL_PROCESS_ENOMEM;
   if (error == SHELL_EPARSE)
     return SHELL_PROCESS_EPARSE;
-  if (error == SHELL_ETRUNC && target->count == 0)
+  if (error == SHELL_ETRUNC && parsed->count == 0)
     return SHELL_PROCESS_EOUTPUT_LIMIT;
   /* Syntax analysis completed before any range-capacity stop. Inspect the
    * entire source so a retained prefix cannot hide unsupported semantics. */
   bool unsupported = shell_tokenizer_parsed_has_unsupported_semantics(
-      command_line, command_length, target);
+      command_line, command_length, parsed);
   if (shell_source_allocation_failed())
     return SHELL_PROCESS_ENOMEM;
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
@@ -537,10 +535,21 @@ static SHELL_NONNULL(1) shell_process_status_t
   if (unsupported)
     return SHELL_PROCESS_EPARSE;
   if (error == SHELL_OK)
-    return target->count == 0 && target->group_count == 0 ? SHELL_PROCESS_BLANK
+    return parsed->count == 0 && parsed->group_count == 0 ? SHELL_PROCESS_BLANK
                                                           : SHELL_PROCESS_OK;
   return error == SHELL_ETRUNC ? SHELL_PROCESS_EOUTPUT_LIMIT
                                : SHELL_PROCESS_EPARSE;
+}
+
+/* No caller buffer is live on this branch. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static SHELL_NONNULL(1) shell_process_status_t
+    validate_supported_source_without_result(const char *command_line,
+                                             size_t command_length) {
+  shell_parse_result_t local = {0};
+  return validate_supported_source(command_line, command_length, &local);
 }
 
 shell_process_status_t
@@ -558,7 +567,9 @@ shell_process_validate_supported_source(const char *command_line,
 
   SHELL_SOURCE_OPERATION_BEGIN(inline_storage, command_line, command_length);
   shell_process_status_t status =
-      validate_supported_source(command_line, command_length, parsed);
+      parsed ? validate_supported_source(command_line, command_length, parsed)
+             : validate_supported_source_without_result(command_line,
+                                                        command_length);
   shell_source_operation_end();
   return status;
 }
