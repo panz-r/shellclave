@@ -33144,17 +33144,21 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_suspend_graph(
   while (domain_paths &&
          !imports->path_process_domain_present[domain_paths - 1])
     --domain_paths;
-  const dep_saved_span_t spans[] = {
-      {(unsigned char *)fast + header, sizeof(*fast) - header},
-      ROWS(fast->cmds, fast->count),
-      ROWS(fast->groups, fast->group_count),
-      ROWS(fast->case_clauses, fast->case_clause_count),
-      /* Only dep_process_lifetime_observed reads inventory after descent. */
-      ROWS(&inventory->position_count, 1),
-      ROWS(inventory->positions, inventory->position_count),
-      ROWS(&inventory->low_count, 1),
+  /* The root graph itself remains resident across a descent. */
+#define COMMON_SPANS                                                           \
+  {(unsigned char *)fast + header, sizeof(*fast) - header},                    \
+      ROWS(fast->cmds, fast->count), ROWS(fast->groups, fast->group_count),    \
+      ROWS(fast->case_clauses, fast->case_clause_count),                       \
+      ROWS(&inventory->position_count, 1),                                     \
+      ROWS(inventory->positions, inventory->position_count),                   \
+      ROWS(&inventory->low_count, 1),                                          \
       ROWS(inventory->low, inventory->low_count),
-      NESTED_ROWS(&graph->node_count, 1),
+  if (!nested) {
+    const dep_saved_span_t shallow[] = {COMMON_SPANS};
+    return dep_save_rows(saved, shallow, sizeof(shallow) / sizeof(*shallow));
+  }
+  const dep_saved_span_t spans[] = {
+      COMMON_SPANS NESTED_ROWS(&graph->node_count, 1),
       NESTED_ROWS(graph->nodes, graph->node_count),
       NESTED_ROWS(&graph->edge_count, 1),
       NESTED_ROWS(graph->edges, graph->edge_count),
@@ -33185,6 +33189,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_suspend_graph(
       NESTED_ROWS(streams->fd_import_uses, streams->fd_import_use_count),
       NESTED_ROWS(streams->fd_import_use_index, streams->fd_import_use_count),
   };
+#undef COMMON_SPANS
 #undef NESTED_ROWS
 #undef ROWS
   return dep_save_rows(saved, spans, sizeof(spans) / sizeof(*spans));
