@@ -5563,12 +5563,14 @@ static SHELL_NONNULL(1, 5, 6, 7) void dep_fd_key_exact(
     /* Alternatives infeasible under the requirements need no version. */
     dep_route_set_t left =
         dep_access_required_feasible(roots->left, journal, fd, &routes);
-    dep_route_set_t right =
-        dep_access_required_feasible(roots->right, journal, fd, &additional);
-    if (left.count && right.count &&
-        dep_read_access_outcomes(&left) != dep_read_access_outcomes(&right)) {
-      relation->apart = true;
-      return;
+    if (left.count) {
+      dep_route_set_t right =
+          dep_access_required_feasible(roots->right, journal, fd, &additional);
+      if (right.count &&
+          dep_read_access_outcomes(&left) != dep_read_access_outcomes(&right)) {
+        relation->apart = true;
+        return;
+      }
     }
   }
   if (access == DEP_FD_ACCESS_BINDING) {
