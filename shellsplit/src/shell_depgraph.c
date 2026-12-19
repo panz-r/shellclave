@@ -33116,12 +33116,14 @@ static SHELL_NONNULL(1, 2) void dep_copy_saved_rows(void *destination,
 /* Reserve a single frame for the live spans and their byte images. The rows
  * are bounded prefixes of fixed-capacity tables, so the sum is bounded too. */
 static SHELL_NONNULL(1, 2) bool dep_save_rows(dep_saved_rows_t **saved,
-                                              const dep_saved_span_t *spans,
+                                              dep_saved_span_t *spans,
                                               size_t count) {
   size_t bytes = 0, live = 0;
   for (size_t i = 0; i < count; ++i)
     if (spans[i].bytes) {
       bytes += spans[i].bytes;
+      if (live != i)
+        spans[live] = spans[i];
       ++live;
     }
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SUBGRAPH_SNAPSHOT_RESERVE);
@@ -33133,12 +33135,10 @@ static SHELL_NONNULL(1, 2) bool dep_save_rows(dep_saved_rows_t **saved,
   copy->count = live;
   copy->bytes = bytes;
   unsigned char *data = (unsigned char *)(copy->spans + live);
-  for (size_t i = 0, row = 0; i < count; ++i) {
-    if (!spans[i].bytes)
-      continue;
+  for (size_t i = 0; i < live; ++i) {
     if (shell_source_work_exhausted())
       return false;
-    copy->spans[row++] = spans[i];
+    copy->spans[i] = spans[i];
     dep_copy_saved_rows(data, spans[i].table, spans[i].bytes);
     data += spans[i].bytes;
   }
@@ -33185,10 +33185,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_suspend_graph(
       ROWS(&inventory->low_count, 1),                                          \
       ROWS(inventory->low, inventory->low_count),
   if (!nested) {
-    const dep_saved_span_t shallow[] = {COMMON_SPANS};
+    dep_saved_span_t shallow[] = {COMMON_SPANS};
     return dep_save_rows(saved, shallow, sizeof(shallow) / sizeof(*shallow));
   }
-  const dep_saved_span_t spans[] = {
+  dep_saved_span_t spans[] = {
       COMMON_SPANS NESTED_ROWS(&graph->node_count, 1),
       NESTED_ROWS(graph->nodes, graph->node_count),
       NESTED_ROWS(&graph->edge_count, 1),
