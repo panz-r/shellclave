@@ -2126,6 +2126,8 @@ static SHELL_NONNULL(1, 3) shell_process_status_t
 static SHELL_NONNULL(1, 3, 4) shell_process_status_t
     charge_group_io(const char *command_line, uint32_t command_length,
                     const shell_parse_result_t *parsed, size_t *remaining) {
+  if (!parsed->group_count)
+    return process_complete_status(SHELL_PROCESS_OK);
   group_redirect_sink_t sink = {.limit = *remaining};
   shell_pipeline_index_t pipeline;
   shell_pipeline_index_build(command_line, command_length, parsed, &pipeline);
