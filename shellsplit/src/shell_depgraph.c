@@ -45528,7 +45528,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
   shell_loop_span_t spans[SHELL_MAX_GROUPS];
   size_t span_count = 0;
   bool heredoc = false;
-  dep_loop_documents_t documents = {0};
+  dep_loop_documents_t documents;
+  documents.count = 0;
   if (shell_tokenizer_analysis_spans(graph->sair_source, graph->sair_source_len,
                                      spans, SHELL_MAX_GROUPS, &span_count,
                                      &heredoc, case_graph) != SHELL_OK ||
