@@ -99,15 +99,36 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_decimal_index(
   return true;
 }
 
-/* A sign immediately after the first colon is a selection operator.
- * Whitespace disambiguates a signed offset; a length can have a direct sign. */
-static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_builtin_signed_index(
-    const char *text, size_t end, size_t *at, size_t *value, bool *negative) {
-  while (*at < end && (text[*at] == ' ' || text[*at] == '\t')) {
+static inline SHELL_NONNULL(1, 3) bool shell_builtin_skip_index_blanks(
+    const char *text, size_t end, size_t *at) {
+  while (*at < end && shell_source_blank((unsigned char)text[*at])) {
+    if (end - *at >= 32u) {
+      size_t limit = shell_source_work_probe_limit(end - *at);
+      if (limit > 64u)
+        limit = 64u;
+      size_t run = 0;
+      while (run < limit && shell_source_blank((unsigned char)text[*at + run]))
+        ++run;
+      if (run >= 2 && shell_source_work_probe_limit(run + 1u) > run) {
+        if (!shell_source_work_charge(run))
+          return false;
+        *at += run;
+        continue;
+      }
+    }
     if (!shell_source_work_charge(1))
       return false;
     ++*at;
   }
+  return true;
+}
+
+/* A sign immediately after the first colon is a selection operator.
+ * Whitespace disambiguates a signed offset; a length can have a direct sign. */
+static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_builtin_signed_index(
+    const char *text, size_t end, size_t *at, size_t *value, bool *negative) {
+  if (!shell_builtin_skip_index_blanks(text, end, at))
+    return false;
   bool minus = *at < end && text[*at] == '-';
   if (*at < end && (minus || text[*at] == '+')) {
     if (!shell_source_work_charge(1))
@@ -117,11 +138,8 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_builtin_signed_index(
   if (!shell_builtin_decimal_index(text, end, at, value))
     return false;
   *negative = minus && *value != 0;
-  while (*at < end && (text[*at] == ' ' || text[*at] == '\t')) {
-    if (!shell_source_work_charge(1))
-      return false;
-    ++*at;
-  }
+  if (!shell_builtin_skip_index_blanks(text, end, at))
+    return false;
   return true;
 }
 
