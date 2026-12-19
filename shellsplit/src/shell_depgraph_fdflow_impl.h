@@ -5795,10 +5795,13 @@ static bool dep_fd_exact_roots(dep_route_journal_t *journal, uint32_t left,
   }
   dep_fd_merge_relation_t relation = {.origins = origins};
   dep_fd_context_walk_t walk = {journal, {left, right}, &relation};
-  bool complete = dep_route_map_diff(
-      journal, shell_pmap_restrict(&journal->arena->maps, left, 0, 12),
-      shell_pmap_restrict(&journal->arena->maps, right, 0, 12),
-      dep_fd_exact_context_key, &walk);
+  uint32_t context_left =
+      shell_pmap_restrict(&journal->arena->maps, left, 0, 12);
+  uint32_t context_right =
+      shell_pmap_restrict(&journal->arena->maps, right, 0, 12);
+  bool complete = context_left == context_right ||
+                  dep_route_map_diff(journal, context_left, context_right,
+                                     dep_fd_exact_context_key, &walk);
   /* The visitor can stop on a proved distinction; an exhausted walk cannot
    * establish that the remaining keys agree. */
   if (shell_source_resource_error() != SHELL_OK ||
