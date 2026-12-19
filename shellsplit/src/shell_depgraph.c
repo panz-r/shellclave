@@ -13076,12 +13076,12 @@ static SHELL_NONNULL(1, 3, 4,
   }
   dep_cwd_branch_enter(context, event, (int32_t)scope - 1);
   dep_cwd_flow_t *flow = &frame->cwd_scope[scope];
-  if (scope == 0) {
+  if (scope == 0 && context->input_unit_recovery) {
     const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
     uint32_t unit = event < SHELL_MAX_GROUPS
                         ? pipeline->group_input_unit[event]
                         : pipeline->range_input_unit[event - SHELL_MAX_GROUPS];
-    if (context->input_unit_recovery && unit != frame->cwd_input_unit &&
+    if (unit != frame->cwd_input_unit &&
         (flow->mask & DEP_STATUS_ABORT_FAILURE)) {
       dep_cwd_add(flow, 1, flow->state[4]);
       flow->mask &= (uint8_t)~DEP_STATUS_ABORT_FAILURE;
