@@ -2274,7 +2274,7 @@ static SHELL_NONNULL(1, 3, 5, 7, 8) shell_process_status_t
 static SHELL_NONNULL(1, 2, 4) shell_process_status_t
     append_processed_command(shell_processed_commands_t *result,
                              size_t *capacity, size_t maximum,
-                             shell_command_info_t *info) {
+                             const shell_command_info_t *info) {
   shell_process_status_t status = process_complete_status(SHELL_PROCESS_OK);
   if (status != SHELL_PROCESS_OK)
     return status;
@@ -2289,8 +2289,8 @@ static SHELL_NONNULL(1, 2, 4) shell_process_status_t
     result->commands = commands;
     *capacity = next_capacity;
   }
+  /* The caller relinquishes the payload on successful append. */
   result->commands[result->command_count++] = *info;
-  *info = (shell_command_info_t){0};
   return SHELL_PROCESS_OK;
 }
 
