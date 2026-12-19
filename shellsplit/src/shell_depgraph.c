@@ -41671,6 +41671,7 @@ _Static_assert(SHELL_DEP_TIME_MAX_EXTERNAL_FDS <= 16,
 
 typedef struct {
   bool edge_in_bounds[SHELL_DEP_MAX_EDGES];
+  uint64_t sair_redirects[(SHELL_DEP_MAX_EDGES + 63) / 64];
   uint16_t group_parent_edges[SHELL_DEP_MAX_NODES];
   uint32_t time_target[SHELL_DEP_MAX_NODES];
   uint16_t time_target_count[SHELL_DEP_MAX_NODES];
@@ -42140,6 +42141,11 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
 
     const shell_dep_node_t *from = &graph->nodes[edge->from];
     const shell_dep_node_t *to = &graph->nodes[edge->to];
+    if ((edge->type == SHELL_EDGE_READ && from->type == SHELL_NODE_DOC) ||
+        ((edge->type == SHELL_EDGE_WRITE || edge->type == SHELL_EDGE_APPEND) &&
+         to->type == SHELL_NODE_DOC))
+      index->sair_redirects[edge_index / 64u] |= UINT64_C(1)
+                                                 << (edge_index % 64u);
     if (!index->first_implicit_foreground_read &&
         edge->type == SHELL_EDGE_READ && from->type == SHELL_NODE_DOC &&
         (from->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT) &&
@@ -45494,12 +45500,14 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
       break;
     }
   }
-  for (uint32_t e = graph->edge_count; e > 0; --e) {
-    const shell_dep_edge_t *edge = &graph->edges[e - 1];
-    bool input = edge->type == SHELL_EDGE_READ;
-    if ((input || edge->type == SHELL_EDGE_WRITE ||
-         edge->type == SHELL_EDGE_APPEND) &&
-        graph->nodes[input ? edge->from : edge->to].type == SHELL_NODE_DOC) {
+  /* Equal source offsets retain the original descending edge order. */
+  for (uint32_t word = (graph->edge_count + 63u) / 64u; word-- > 0;) {
+    uint64_t candidates = index->sair_redirects[word];
+    while (candidates) {
+      unsigned bit = 63u - (unsigned)shell_clz64(candidates);
+      candidates &= ~(UINT64_C(1) << bit);
+      const shell_dep_edge_t *edge = &graph->edges[word * 64u + bit];
+      bool input = edge->type == SHELL_EDGE_READ;
       uint32_t owner = input ? edge->to : edge->from;
       if (!dep_loop_add_redirect(
               &redirects[owner], edge,
