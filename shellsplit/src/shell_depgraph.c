@@ -13212,7 +13212,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) void dep_complete_cwd_groups(
     frame->cwd_depth--;
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GROUP_EVENTS);
     dep_cwd_branch_finish(context, group);
-    dep_cwd_flow_t body = frame->cwd_scope[group + 1];
+    const dep_cwd_flow_t *body = &frame->cwd_scope[group + 1];
     dep_cwd_state_t entry = {groups[group].entry_cwd_offset,
                              groups[group].entry_cwd_known,
                              groups[group].entry_cwd_absolute};
@@ -13221,8 +13221,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) void dep_complete_cwd_groups(
     for (unsigned i = 0; i < 5; i++) {
       if (completion.added & (1u << i))
         dep_cwd_add(&completed, i, entry);
-      if (body.mask & (1u << i)) {
-        dep_cwd_state_t state = groups[group].isolated ? entry : body.state[i];
+      if (body->mask & (1u << i)) {
+        dep_cwd_state_t state = groups[group].isolated ? entry : body->state[i];
         for (unsigned pending = completion.outcome[i] & 0x1fu; pending;
              pending &= pending - 1u)
           dep_cwd_add(&completed, (unsigned)shell_ctz32(pending), state);
