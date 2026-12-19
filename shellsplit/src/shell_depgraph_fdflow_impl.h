@@ -5524,7 +5524,8 @@ static SHELL_NONNULL(1, 5, 6, 7) void dep_fd_key_exact(
       const dep_route_set_t *aliases = side ? &additional : &routes;
       for (uint32_t i = 0; i < aliases->count; i++) {
         dep_fd_route_t alias = aliases->routes[i];
-        if (alias.kind != DEP_ROUTE_ALIAS)
+        if (alias.kind != DEP_ROUTE_ALIAS ||
+            (side && dep_route_set_contains(&routes, alias)))
           continue;
         dep_fd_ref_t slot = dep_fd_numeric(alias.value);
         dep_route_set_t left =
