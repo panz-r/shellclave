@@ -13131,14 +13131,14 @@ static SHELL_NONNULL(1, 3, 4,
 static SHELL_NONNULL(1,
                      3) void dep_cwd_finish(const dep_parse_context_t *context,
                                             uint32_t event,
-                                            const dep_cwd_flow_t *executed) {
+                                            const dep_cwd_flow_t *executed,
+                                            uint8_t run) {
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
   dep_snapshot_frame_t *frame = context->snapshot;
   uint32_t async_unit = context->async->unit[event];
   bool returns_to_parent =
       async_unit && context->async->last[async_unit - 1] == event;
   const dep_cwd_flow_t *entry = &frame->cwd_entry[event];
-  uint8_t run = dep_cwd_run_mask(context, event);
   dep_cwd_flow_t result = *entry;
   result.mask &= (uint8_t)~run;
   if (!returns_to_parent && (entry->mask & run))
@@ -13170,9 +13170,9 @@ static SHELL_NONNULL(1) void dep_cwd_finish_command(
     bool may_change_on_failure) {
   dep_cwd_flow_t executed;
   executed.mask = context->event_static_status[event];
+  uint8_t run = dep_cwd_run_mask(context, event);
   dep_cwd_state_t stopped =
-      dep_cwd_selected(&context->snapshot->cwd_entry[event],
-                       dep_cwd_run_mask(context, event), candidate);
+      dep_cwd_selected(&context->snapshot->cwd_entry[event], run, candidate);
   uint32_t range = event - SHELL_MAX_GROUPS;
   uint32_t owner = context->range_node[range];
   bool local_process = context->execution->pipeline
@@ -13202,7 +13202,7 @@ static SHELL_NONNULL(1) void dep_cwd_finish_command(
     if (executed.mask & (1u << failure))
       executed.state[failure] = dep_cwd_join(executed.state[failure], stopped);
   }
-  dep_cwd_finish(context, event, &executed);
+  dep_cwd_finish(context, event, &executed, run);
 }
 
 /* Close each group once, composing its outcome-indexed CWD into the parent.
@@ -13234,7 +13234,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) void dep_complete_cwd_groups(
           dep_cwd_add(&completed, (unsigned)shell_ctz32(pending), state);
       }
     }
-    dep_cwd_finish(context, group, &completed);
+    dep_cwd_finish(context, group, &completed,
+                   dep_cwd_run_mask(context, group));
     uint16_t parent = context->fast->groups[group].parent;
     const dep_cwd_flow_t *parent_flow =
         &frame->cwd_scope[parent == UINT16_MAX ? 0 : parent + 1];
