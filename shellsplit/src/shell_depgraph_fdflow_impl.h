@@ -105,7 +105,7 @@ static SHELL_NONNULL(1, 2) uint32_t
   return owned->count ? owned->routes[0].value : 0;
 }
 
-static SHELL_NONNULL(1, 2) bool dep_process_owned(
+static inline SHELL_NONNULL(1, 2) bool dep_process_owned(
     const dep_route_state_t *state, const dep_route_journal_t *journal,
     dep_fd_ref_t fd) {
   return dep_route_root_snapshot(dep_process_owned_root(state, journal),
@@ -2148,15 +2148,15 @@ static SHELL_NONNULL(1, 2, 3) bool dep_process_close_owner(
         if (slots.routes[slot].kind != DEP_ROUTE_ALIAS)
           continue;
         dep_fd_ref_t fd = dep_fd_numeric(slots.routes[slot].value);
-        if (!dep_process_owned(&one, journal, fd))
+        uint32_t ownership =
+            dep_route_root_snapshot(dep_process_owned_root(&one, journal),
+                                    journal, fd, DEP_FD_ACCESS_PROCESS_OWNED);
+        if (!ownership)
           continue;
         /* A place that may not hold this end keeps what it held: the same
          * byte route can be a duplicate there, so only an exact place is
          * replaced. */
-        bool certain = slots.count == 1 &&
-                       dep_route_root_snapshot(
-                           dep_process_owned_root(&one, journal), journal, fd,
-                           DEP_FD_ACCESS_PROCESS_OWNED) == DEP_OWNED_CERTAIN;
+        bool certain = slots.count == 1 && ownership == DEP_OWNED_CERTAIN;
         if (!dep_process_close_place(&one, journal, fd, !certain))
           return false;
       }

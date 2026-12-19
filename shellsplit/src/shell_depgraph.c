@@ -11503,7 +11503,7 @@ static bool dep_snapshot_install_pipeline(
   return true;
 }
 
-static SHELL_NONNULL(1, 2) bool dep_process_owned(
+static inline SHELL_NONNULL(1, 2) bool dep_process_owned(
     const dep_route_state_t *state, const dep_route_journal_t *journal,
     dep_fd_ref_t fd);
 
