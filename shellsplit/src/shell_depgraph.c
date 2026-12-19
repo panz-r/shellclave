@@ -12734,8 +12734,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
     }
     /* Input-unit recovery applies to the returning parent status, after any
      * asynchronous unit restores its entry, even when no child was launched. */
-    if (context->input_unit_recovery && previous[index] != UINT32_MAX &&
-        scope < 0) {
+    if ((incoming & DEP_STATUS_ABORT_FAILURE) && context->input_unit_recovery &&
+        previous[index] != UINT32_MAX && scope < 0) {
       const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
       uint32_t predecessor = events[previous[index]].owner;
       uint32_t unit =
@@ -12746,7 +12746,7 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
           predecessor < SHELL_MAX_GROUPS
               ? pipeline->group_input_unit[predecessor]
               : pipeline->range_input_unit[predecessor - SHELL_MAX_GROUPS];
-      if (unit != prior_unit && (incoming & DEP_STATUS_ABORT_FAILURE))
+      if (unit != prior_unit)
         incoming = (incoming & ~DEP_STATUS_ABORT_FAILURE) | DEP_STATUS_MAY_FAIL;
     }
     if (context->async->unit[event] == event + 1)
