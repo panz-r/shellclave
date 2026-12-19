@@ -5408,12 +5408,13 @@ static bool dep_fd_force_context_keys(dep_route_journal_t *journal,
   uint32_t left = shell_pmap_restrict(&journal->arena->maps, left_root, 0, 12);
   uint32_t right =
       shell_pmap_restrict(&journal->arena->maps, right_root, 0, 12);
+  if (left == right)
+    return true;
   dep_fd_context_keys_t walk = {.journal = journal,
                                 .left_root = left_root,
                                 .right_root = right_root,
                                 .root = root};
-  return left == right ||
-         dep_route_map_diff(journal, left, right, dep_fd_context_key, &walk);
+  return dep_route_map_diff(journal, left, right, dep_fd_context_key, &walk);
 }
 
 /* The single version over-approximating the versions rooted at left and
