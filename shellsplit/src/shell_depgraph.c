@@ -45962,6 +45962,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
           else if (command->kind == SHELL_COMMAND_SIMPLE &&
                    dep_token_static_equals(&name, "false"))
             truth = SHELL_CONDITIONAL_FALSE;
+          uint32_t first = UINT32_MAX;
           if (truth == SHELL_CONDITIONAL_UNKNOWN &&
               dep_loop_is_test_command(&name)) {
             dep_token_list_t tokens;
@@ -45969,7 +45970,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
             const shell_sair_operation_t *retained[SHELL_DEP_MAX_TOKENS] = {0};
             /* Command ownership and composition checks have already succeeded
              * for this prefix. Predicate reads follow all composed operands. */
-            uint32_t cursor = dep_sair_command_prefix(graph, cursor_op);
+            first = dep_sair_command_prefix(graph, cursor_op);
+            uint32_t cursor = first;
             for (uint32_t t = 1; t < command->token_count; ++t) {
               /* Only the last command's validator recorded its dynamic
                * tokens; earlier stages are examined here. */
@@ -46000,7 +46002,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
               passed ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE;
           if (cursor_op == last_command_op)
             ok &= (op->detail == SHELL_CONDITIONAL_TRUE) == passed;
-          uint32_t first = dep_sair_command_prefix(graph, cursor_op);
+          if (first == UINT32_MAX)
+            first = dep_sair_command_prefix(graph, cursor_op);
           if (!first ||
               command->abstract_predicate_truth != SHELL_CONDITIONAL_UNKNOWN)
             break;
