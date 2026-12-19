@@ -261,6 +261,19 @@ static SHELL_NONNULL(1) char *abstract_variable_name_copy(
     return NULL;
   size_t written = 0;
   for (size_t position = 0; position < raw_length;) {
+    if (shell_source_resource_error() != SHELL_OK)
+      goto fail;
+    const char *slash = memchr(name + position, '\\', raw_length - position);
+    size_t run =
+        slash ? (size_t)(slash - (name + position)) : raw_length - position;
+    if (run) {
+      if (run > logical_length - written)
+        goto fail;
+      memcpy(copy + written, name + position, run);
+      written += run;
+      position += run;
+      continue;
+    }
     size_t next =
         shell_source_skip_escaped_line_endings(name, raw_length, position);
     if (shell_source_resource_error() != SHELL_OK)
