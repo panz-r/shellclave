@@ -12914,9 +12914,16 @@ static SHELL_NONNULL(1, 4) void dep_case_cwd_add(dep_cwd_flow_t *flow,
                                                  unsigned outcome,
                                                  dep_cwd_state_t state,
                                                  bool *join_imprecise) {
-  bool known = (flow->mask & (1u << outcome)) && flow->state[outcome].known;
-  dep_cwd_add(flow, outcome, state);
-  *join_imprecise |= (known || state.known) && !flow->state[outcome].known;
+  uint8_t bit = (uint8_t)(1u << outcome);
+  if (!(flow->mask & bit)) {
+    flow->state[outcome] = state;
+    flow->mask |= bit;
+    return;
+  }
+  dep_cwd_state_t prior = flow->state[outcome];
+  dep_cwd_state_t joined = dep_cwd_join(prior, state);
+  flow->state[outcome] = joined;
+  *join_imprecise |= (prior.known || state.known) && !joined.known;
 }
 
 /* A missing path leaves the diagnostic directory unchanged. Only present
