@@ -37404,9 +37404,9 @@ typedef struct {
 typedef struct {
   const shell_dep_doc_t *heredoc;
   const shell_dep_doc_t *docs[3];
-  unsigned masks[3];
   shell_dep_edge_type_t types[3];
-  unsigned count;
+  uint8_t masks[3];
+  uint8_t count;
 } dep_loop_redirects_t;
 
 static SHELL_NONNULL(1, 2,
