@@ -13266,14 +13266,7 @@ static SHELL_NONNULL(1) bool dep_snapshot_frame_initialize(
   for (uint32_t i = 0; i <= frame->group_capacity; i++)
     frame->persistent[i] = UINT32_MAX;
   frame->current_owner = UINT32_MAX;
-  memset(frame->event_entry, 0,
-         frame->event_slot_capacity * sizeof(*frame->event_entry));
-  memset(frame->event_executed, 0,
-         frame->event_slot_capacity * sizeof(*frame->event_executed));
-  memset(frame->event_report, 0,
-         frame->event_slot_capacity * sizeof(*frame->event_report));
-  memset(frame->event_scope, 0,
-         frame->event_slot_capacity * sizeof(*frame->event_scope));
+  /* Event, group, and capture tables were zeroed at frame allocation. */
   /* dep_snapshot_complete_groups fills each group's completion records
    * before final routing reads them. */
 
@@ -13297,7 +13290,6 @@ static SHELL_NONNULL(1) bool dep_snapshot_frame_initialize(
   frame->fd_stream.scope[0].state[0] = frame->fd_stream.scope[0].state[1] =
       alternatives;
   frame->diagnostics.count = frame->diagnostics.root = 0;
-  memset(frame->capture, 0, frame->node_capacity * sizeof(*frame->capture));
   frame->initialized = true;
   return true;
 }
