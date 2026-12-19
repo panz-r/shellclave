@@ -6498,7 +6498,6 @@ static SHELL_NONNULL(1) void dep_fd_imports_init(dep_fd_imports_t *imports) {
   imports->scalar_journal = NULL;
   imports->observe_return = false;
   imports->path_ifs[0] = 0;
-  imports->path_process_domain[0] = (shell_fd_partition_t){0};
   imports->path_process_domain_present[0] = false;
   imports->path_state[0] = (dep_route_state_t){0};
 }
