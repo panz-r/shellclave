@@ -44801,6 +44801,7 @@ typedef struct {
   size_t span_count, next_span;
   uint32_t cursor, ordinal, transfer_target;
   const dep_loop_documents_t *documents;
+  uint32_t last_heredoc; /* marked span index plus one */
   const dep_loop_redirects_t *redirects;
   const shell_conditional_truth_t *truth;
   uint32_t guard_visits[SHELL_MAX_GROUPS];
@@ -44951,12 +44952,18 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         return false;
       const shell_range_t *marker = &parsed.cmds[++j];
       const shell_dep_doc_t *doc = list->heredoc;
-      uint32_t h = 0;
-      while (h < r->documents->count &&
-             r->documents->spans[h].operator_position != start + marker->start)
-        ++h;
-      if (h == r->documents->count)
-        return false;
+      size_t position = start + marker->start;
+      uint32_t h = r->last_heredoc ? r->last_heredoc - 1u : 0;
+      if (!r->last_heredoc ||
+          r->documents->spans[h].operator_position != position) {
+        h = 0;
+        while (h < r->documents->count &&
+               r->documents->spans[h].operator_position != position)
+          ++h;
+        if (h == r->documents->count)
+          return false;
+        r->last_heredoc = h + 1;
+      }
       const shell_heredoc_body_span_t *span = &r->documents->spans[h];
       if (span->end > end || doc->value != source + span->start ||
           doc->value_len != span->body_end - span->start ||
