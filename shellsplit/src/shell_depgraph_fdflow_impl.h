@@ -5576,6 +5576,8 @@ static SHELL_NONNULL(1, 5, 6, 7) void dep_fd_key_exact(
      * execution alternative. Do not manufacture a closed binding with a live
      * capability (or let the representative discard a feasible open path). */
     unsigned observation = dep_read_binding_observation(journal, fd);
+    if (!observation)
+      return;
     /* Alternatives infeasible under the requirements need no version. */
     dep_route_set_t left = dep_required_feasible(&routes);
     dep_route_set_t right = dep_required_feasible(&additional);
@@ -5585,7 +5587,7 @@ static SHELL_NONNULL(1, 5, 6, 7) void dep_fd_key_exact(
       for (uint32_t i = 0; !different_argument && i < left.count; i++)
         different_argument = left.routes[i].kind != right.routes[i].kind ||
                              left.routes[i].value != right.routes[i].value;
-    if (observation && left.count && right.count &&
+    if (left.count && right.count &&
         (fd.value == SHELL_DEP_FD_NAMED
              ? (observation & DEP_READ_OBSERVE_IDENTITY
                     ? different_argument
