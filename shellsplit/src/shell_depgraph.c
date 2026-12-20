@@ -29556,18 +29556,22 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
     if (document &&
         (dep_loop_is_test_command(&tokens.tokens[0]) || range->modifiers))
       goto failed;
+    bool pipe_in = range->type == SHELL_TYPE_PIPELINE;
+    bool pipe_out = i + 1 < plan->body.count &&
+                    plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE;
+    bool pipe_stderr = pipe_out && plan->body.cmds[i + 1].pipe_input_mode ==
+                                       SHELL_PIPE_MODE_STDOUT_AND_STDERR;
     unsigned redirected = 0;
     for (uint32_t word = 1; word < tokens.count; ++word) {
       const dep_token_t *arg = &tokens.tokens[word];
       if (classify_redirect(arg) != DEP_REDIRECT_NONE) {
         if (!redirects || document || word + 1 >= tokens.count ||
-            range->type == SHELL_TYPE_PIPELINE ||
-            (i + 1 < plan->body.count &&
-             plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE) ||
             dep_loop_is_test_command(&tokens.tokens[0]))
           goto failed;
         if (word >= 3 && redirected &&
             dep_loop_duplicate_file(&tokens.tokens[word - 2])) {
+          if (pipe_in || pipe_out)
+            goto failed;
           unsigned mask = arg->start[0] == '2' ? 1u << 2 : 1u << 1;
           if (redirected & mask)
             goto failed;
@@ -29576,7 +29580,10 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
           continue;
         }
         unsigned mask = dep_loop_redirect(arg, &tokens.tokens[word + 1]);
-        if (!mask || (redirected & mask))
+        /* Independent stderr files do not replace either pipe endpoint.
+         * A following |& instead rebinds stderr after explicit redirects. */
+        if (!mask || (redirected & mask) ||
+            ((pipe_in || pipe_out) && (mask != (1u << 2) || pipe_stderr)))
           goto failed;
         redirected |= mask;
         arg = &tokens.tokens[++word];
