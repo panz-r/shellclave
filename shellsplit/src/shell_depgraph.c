@@ -12265,14 +12265,22 @@ static SHELL_NONNULL(1) bool dep_hash_missing_path(
   return false;
 }
 
-/* A chain of literal direct wrappers has no other argv to resolve. */
+/* Each wrapper consumes at most one option terminator. Only a
+ * chain of direct wrappers ending without a target returns here. */
 static SHELL_NONNULL(1) bool dep_empty_builtin_chain(
     const dep_token_list_t *tokens, uint32_t command) {
+  bool terminated = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
-    if (!dep_token_static_equals(&tokens->tokens[i], "builtin"))
+    const dep_token_t *word = &tokens->tokens[i];
+    if (!terminated && dep_token_static_equals(word, "--")) {
+      terminated = true;
+      continue;
+    }
+    if (!dep_token_static_equals(word, "builtin"))
       return false;
+    terminated = false;
   }
   return true;
 }
