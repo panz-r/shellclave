@@ -6091,10 +6091,10 @@ static void source_composed_pattern_members(void) {
       {"[[ a != @([[.space.]]|z) ]]", true, true},
       {"[[ a == @([[:alpha:]]|z) ]]", true, true},
       {"[[ a == @([![:alpha:]]|z) ]]", true, false},
-      {"[[ 7 == @([[:alpha:]]|z) ]]", false, false},
+      {"[[ 7 == @([[:alpha:]]|z) ]]", true, false},
       {"[[ 7z == @([[:alpha:]]|z) ]]", true, false},
       {"[[ a == !([[:alpha:]]|z) ]]", true, false},
-      {"[[ 7 == !([[:alpha:]]|z) ]]", false, false},
+      {"[[ 7 == !([[:alpha:]]|z) ]]", true, true},
       {"[[ z == @([[:alpha:]]*|z) ]]", true, true},
       {"[[ 77 == @([a-z]|z) ]]", true, false},
       {"[[ 7 == @([!a-z]|z) ]]", false, false},
@@ -6158,6 +6158,10 @@ static void source_composed_pattern_members(void) {
       {"[[ 3 == @([[:graph:]]|z) ]]", true, true},
       {"[[ ' ' == @([![:print:]]|z) ]]", true, false},
       {"[[ '\t' == @([[:print:]]|z) ]]", false, false},
+      {"[[ 4 == @([[:alpha:][:space:]]|z) ]]", true, false},
+      {"[[ 4 == @([![:alpha:][:space:]]|z) ]]", true, true},
+      {"[[ 4 == @([[:alpha:][:space:]4]|z) ]]", true, true},
+      {"[[ 4 == @([[:alpha:]a-z]|z) ]]", false, false},
       /* end of extended bracket and affix cases */
   };
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {

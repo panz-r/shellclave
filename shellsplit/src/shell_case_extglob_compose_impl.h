@@ -28,7 +28,7 @@ typedef struct {
 
 typedef struct {
   uint64_t bits[2], high_bytes[2];
-  uint8_t wide_begin, wide_count;
+  uint8_t wide_begin, wide_count, excluded;
   bool negate, uncertain;
 } case_nfa_set_t;
 
@@ -76,6 +76,21 @@ static SHELL_NONNULL(1) bool case_nfa_active(const case_nfa_t *n, size_t i,
   return i < n->word->count && !n->word->quoted[i] && n->word->bytes[i] == ch;
 }
 
+enum {
+  CASE_NFA_EXCLUDED_SPACE = 1u,
+  CASE_NFA_EXCLUDED_DIGIT = 2u,
+  CASE_NFA_EXCLUDED_LETTER = 4u,
+  CASE_NFA_EXCLUDED_ALL = 7u
+};
+
+static unsigned case_nfa_exclusion(unsigned char byte) {
+  if (byte == ' ')
+    return CASE_NFA_EXCLUDED_SPACE;
+  if (shell_ascii_digit(byte))
+    return CASE_NFA_EXCLUDED_DIGIT;
+  return shell_ascii_alnum(byte) ? CASE_NFA_EXCLUDED_LETTER : 0;
+}
+
 /* Explicit members, including raw UTF-8. Interior unprotected
  * hyphens are not interpreted as ranges by this compiler. */
 static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
@@ -83,6 +98,7 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
     return false;
   size_t i = n->cursor + 1;
   case_nfa_set_t set = {.wide_begin = n->wide_count,
+                        .excluded = CASE_NFA_EXCLUDED_ALL,
                         .negate = case_nfa_active(n, i, '!') ||
                                   case_nfa_active(n, i, '^')};
   i += set.negate;
@@ -108,16 +124,23 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       i += digits - 1u;
       continue;
     }
-    /* These classes have required witnesses in both executor modes.
-     * Their other characters remain possible, not guaranteed. */
+    /* Store only portable witnesses and exclusions. Membership of
+     * other characters remains possible, not guaranteed. */
     if (case_nfa_active(n, i, '[') && case_nfa_active(n, i + 1, ':')) {
       static const struct {
         char spelling[11];
-        unsigned char members;
+        uint8_t members, excluded;
       } classes[] = {
-          {"[:alpha:]", 3u},   {"[:alnum:]", 7u}, {"[:upper:]", 1u},
-          {"[:lower:]", 2u},   {"[:blank:]", 8u}, {"[:space:]", 24u},
-          {"[:xdigit:]", 36u}, {"[:graph:]", 7u}, {"[:print:]", 71u},
+          {"[:alpha:]", 3u, CASE_NFA_EXCLUDED_SPACE | CASE_NFA_EXCLUDED_DIGIT},
+          {"[:alnum:]", 7u, CASE_NFA_EXCLUDED_SPACE},
+          {"[:upper:]", 1u, CASE_NFA_EXCLUDED_SPACE | CASE_NFA_EXCLUDED_DIGIT},
+          {"[:lower:]", 2u, CASE_NFA_EXCLUDED_SPACE | CASE_NFA_EXCLUDED_DIGIT},
+          {"[:blank:]", 8u, CASE_NFA_EXCLUDED_DIGIT | CASE_NFA_EXCLUDED_LETTER},
+          {"[:space:]", 24u,
+           CASE_NFA_EXCLUDED_DIGIT | CASE_NFA_EXCLUDED_LETTER},
+          {"[:xdigit:]", 36u, 0},
+          {"[:graph:]", 7u, CASE_NFA_EXCLUDED_SPACE},
+          {"[:print:]", 71u, 0},
       };
       bool recognized = false;
       for (size_t k = 0; k < sizeof classes / sizeof *classes; ++k) {
@@ -151,6 +174,9 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
           if (witness & classes[k].members)
             set.bits[ch / 64u] |= UINT64_C(1) << (ch % 64u);
         }
+        /* A union excludes a portable byte only if every unknown term
+         * excludes it. Explicit members are checked independently. */
+        set.excluded &= classes[k].excluded;
         set.uncertain = n->uncertain_set = true;
         i += bytes - 1u;
         recognized = true;
@@ -180,6 +206,7 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
         !n->word->quoted[i + 2] && shell_ascii_alnum(n->word->bytes[i + 2])) {
       if (!shell_source_work_charge(2))
         return false;
+      set.excluded = 0;
       set.uncertain = n->uncertain_set = true;
       i += 2;
       continue;
@@ -196,6 +223,7 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
         return false;
       /* The portable name is valid, but equivalence is locale-defined.
        * Even the representative is not used as a membership witness. */
+      set.excluded = 0;
       set.uncertain = n->uncertain_set = true;
       i = after - 1u;
       continue;
@@ -438,8 +466,10 @@ static SHELL_NONNULL(1, 3) shell_case_match_t
           }
           /* Exact members win even when the set also contains a class.
            * For a non-witness, bound the whole transition after negation. */
-          bool accept = !member && set->uncertain ? allow_uncertain
-                                                  : member != set->negate;
+          bool unknown =
+              set->uncertain && !(set->excluded & case_nfa_exclusion(c));
+          bool accept =
+              !member && unknown ? allow_uncertain : member != set->negate;
           if (accept)
             case_nfa_add(next, state->next);
         }
