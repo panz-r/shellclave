@@ -158,9 +158,8 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match_long(
     const shell_scalar_pattern_atom_t *atoms, size_t count, bool prefix,
     bool longest, bool utf8, const char **value, size_t *length,
     bool *full_match) {
-  uint64_t low_table[129] = {0}, high_table[129];
-  if (count >= 64u)
-    memset(high_table, 0, sizeof(high_table));
+  uint64_t low_table[129], high_table[129];
+  bool explicit_low = false, explicit_high = false;
   shell_scalar_pattern_bits_t stars = {0}, wildcard = {0};
   size_t used = 0;
   bool terminal_star = false;
@@ -181,8 +180,19 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match_long(
       wildcard.low |= bit.low;
       wildcard.high |= bit.high;
     }
+    if (!a->kind || a->kind == '[') {
+      if (bit.low && !explicit_low) {
+        memset(low_table, 0, sizeof(low_table));
+        explicit_low = true;
+      }
+      if (bit.high && !explicit_high) {
+        memset(high_table, 0, sizeof(high_table));
+        explicit_high = true;
+      }
+    }
     if (!a->kind) {
-      low_table[a->literal] |= bit.low;
+      if (bit.low)
+        low_table[a->literal] |= bit.low;
       if (bit.high)
         high_table[a->literal] |= bit.high;
     } else if (a->kind == '[') {
@@ -190,7 +200,8 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match_long(
         return false;
       for (size_t k = 0; k < a->set_length; ++k) {
         unsigned char c = (unsigned char)a->set[k];
-        low_table[c] |= bit.low;
+        if (bit.low)
+          low_table[c] |= bit.low;
         if (bit.high)
           high_table[c] |= bit.high;
       }
@@ -226,9 +237,11 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match_long(
       return false;
     unsigned char c = (unsigned char)(*value)[at];
     unsigned int cls = c < 128 ? c : 128;
-    uint64_t low = state.low & (low_table[cls] ^ wildcard.low);
+    uint64_t low_mask = explicit_low ? low_table[cls] : 0;
+    uint64_t low = state.low & (low_mask ^ wildcard.low);
     if (accept.high) {
-      uint64_t high = state.high & (high_table[cls] ^ wildcard.high);
+      uint64_t high_mask = explicit_high ? high_table[cls] : 0;
+      uint64_t high = state.high & (high_mask ^ wildcard.high);
       state.high = (state.high & stars.high) | (high << 1) | (low >> 63);
     }
     state.low = (state.low & stars.low) | (low << 1);
