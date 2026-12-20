@@ -253,9 +253,68 @@ static void resumed_compound_setup(void) {
   }
 }
 
+typedef struct {
+  bool raw_success;
+  bool invoked;
+  bool exit_success, exit_failure;
+} setup_flow_probe_t;
+
+static SHELL_NONNULL(2, 3) shell_flow_visit_t
+    probe_normal_compound(uint16_t id, const shell_flow_point_t *point,
+                          void *data) {
+  (void)id;
+  setup_flow_probe_t *probe = data;
+  if (point->kind == SHELL_FLOW_INVOKE)
+    probe->invoked = true;
+  if (point->kind == SHELL_FLOW_EXIT_SUCCESS)
+    probe->exit_success = true;
+  if (point->kind == SHELL_FLOW_EXIT_FAILURE)
+    probe->exit_failure = true;
+  if (point->kind == (probe->raw_success ? SHELL_FLOW_RETURN_FAILURE
+                                         : SHELL_FLOW_RETURN_SUCCESS))
+    return SHELL_FLOW_CUT;
+  return SHELL_FLOW_FOLLOW;
+}
+
+/* Probe each outcome separately, not just whether either exit is reachable.
+ * All raw failures select the else arm in the conditional fixture. */
+static void negated_file_setup(void) {
+  static const char *scripts[] = {
+      "! { verify; } >log <config",
+      "! if probe; then verify; else inspect; fi <config >log",
+      "! ! { verify; } >log",
+      "! ! if probe; then verify; else inspect; fi <config",
+  };
+  static shell_dep_graph_t dep;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t flow;
+    CHECK(shellsplit_test_dep_graph_parse(scripts[t], strlen(scripts[t]),
+                                          "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    const shell_flow_point_t *setup =
+        &flow.points[flow.points[SHELL_FLOW_ENTRY_ID].successor[0]];
+    CHECK(setup->kind == SHELL_FLOW_ROUTE && setup->successor_count == 2);
+    setup_flow_probe_t failed = {0};
+    CHECK(shell_flow_walk(&flow, setup->successor[1], probe_normal_compound,
+                          &failed));
+    CHECK(!failed.invoked && !failed.exit_success && failed.exit_failure);
+
+    for (unsigned raw = 0; raw < 2; ++raw) {
+      setup_flow_probe_t normal = {.raw_success = raw != 0};
+      CHECK(shell_flow_walk(&flow, setup->successor[0], probe_normal_compound,
+                            &normal));
+      CHECK(normal.invoked);
+      CHECK(normal.exit_success == ((raw != 0) != (t < 2)));
+      CHECK(normal.exit_failure != normal.exit_success);
+    }
+  }
+}
+
 static void uncertified_compounds(void) {
   static const char *scripts[] = {
-      "! { verify; } >log && deploy",
+      "! { verify; } >log 2>&1 && deploy",
       "{ verify; } | inspect && deploy",
       "{ verify; } & deploy",
       "time { verify; } && deploy",
@@ -265,7 +324,7 @@ static void uncertified_compounds(void) {
       "{ verify; } >log 2>&1 && deploy",
       "{ verify; } 3>log && deploy",
       "{ verify; } <<<data && deploy",
-      "! if verify; then inspect; fi >log && deploy",
+      "! if verify; then inspect; fi >\"$DEST\" && deploy",
       "if verify; then inspect; fi 2>&1 && deploy",
   };
   static shell_dep_graph_t dep;
@@ -286,6 +345,7 @@ int main(void) {
   script_flows();
   compact_routes();
   resumed_compound_setup();
+  negated_file_setup();
   uncertified_compounds();
   puts("58,564 exhaustive rooted graphs, 2,000 larger graphs, a capacity "
        "graph, 14 script flows, and 5 unsupported shapes passed");

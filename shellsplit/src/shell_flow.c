@@ -269,7 +269,9 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
 
       const shell_dep_node_t *node = &b->dep->nodes[i];
       bool compound = node->type == SHELL_NODE_GROUP;
-      /* Invert the compound's result, not selection within it. */
+      /* Foreground compound setup can fail before the dispatcher, so
+       * its failure bypasses both the body and normal result inversion. */
+      uint16_t setup_failure = failure;
       if (compound ? node->group.pipeline_negated
                    : node->cmd.pipeline_negated) {
         uint16_t swap = success;
@@ -295,7 +297,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       /* Setup precedes both branch selection and brace body execution.
        * Failure is not the successful no-arm result of a conditional. */
       if (node->group.status_file_redirections)
-        control_link(out, stage, failure);
+        control_link(out, stage, setup_failure);
       if (node->group.kind == SHELL_GROUP_BRACE) {
         if (++scheduled > shape->stage_count)
           return false;

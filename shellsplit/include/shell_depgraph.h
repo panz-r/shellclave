@@ -753,7 +753,7 @@ typedef struct {
    * brace list; zero means not certified. Member entry markers and control
    * edges describe status composition for the separate control-flow tier. */
   uint8_t status_stage_count;
-  /* This certified unnegated compound has only static ordinary file opens
+  /* This certified foreground compound has only static ordinary file opens
    * in its trailing setup. Failure can skip the condition and body without
    * undoing earlier opens. */
   bool status_file_redirections;

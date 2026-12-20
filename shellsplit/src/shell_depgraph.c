@@ -33663,7 +33663,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
      * A non-file event invalidates the whole list, even if its byte edges
      * would otherwise look like ordinary file routing. */
     if (!depth && dep_status_group_supported(fast->groups[group].kind) &&
-        !out->nodes[redirect->owner].group.pipeline_negated &&
         !unsupported_status_setup[group]) {
       bool supported =
           redirect->kind == DEP_GROUP_EVENT_REDIRECT &&

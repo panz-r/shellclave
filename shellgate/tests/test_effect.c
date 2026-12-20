@@ -1141,7 +1141,7 @@ static void test_prior_success_if_list_table(sg_gate_t *gate) {
 }
 
 static bool oracle_elif(unsigned connector, unsigned guards, bool has_else,
-                        bool redirected) {
+                        bool redirected, bool inverted) {
   /* No verifier can have run on the compound setup failure route. */
   if (redirected && oracle_runs(connector, false))
     return true;
@@ -1157,7 +1157,7 @@ static bool oracle_elif(unsigned connector, unsigned guards, bool has_else,
       else if (has_else)
         selected = 16u;
     }
-    bool status = !selected || (outcomes & selected) != 0;
+    bool status = (!selected || (outcomes & selected) != 0) != inverted;
     bool verified = (outcomes & guards & (reached | selected)) != 0;
     if (oracle_runs(connector, status) && !verified)
       return true;
@@ -1186,16 +1186,18 @@ static void test_prior_success_elif_table(sg_gate_t *gate) {
     CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
     for (unsigned has_else = 0; has_else < 2; ++has_else)
       for (unsigned op = 0; op < 3; ++op)
-        for (unsigned redir = 0; redir < 3; ++redir) {
+        for (unsigned form = 0; form < 6; ++form) {
+          unsigned redir = form / 2u;
+          bool inverted = (form & 1u) != 0;
           static const char *redirects[] = {"", " >log <config",
                                             " <config >log"};
           char source[128];
-          int len =
-              snprintf(source, sizeof source,
-                       "if stage_a; then stage_b; elif stage_c; then stage_d; "
-                       "%sfi%s %s deploy",
-                       has_else ? "else stage_e; " : "", redirects[redir],
-                       operators[op]);
+          int len = snprintf(
+              source, sizeof source,
+              "%sif stage_a; then stage_b; elif stage_c; then stage_d; "
+              "%sfi%s %s deploy",
+              inverted ? "! " : "", has_else ? "else stage_e; " : "",
+              redirects[redir], operators[op]);
           CHECK(len > 0 && (size_t)len < sizeof source);
           CHECK(shell_dep_graph_parse(source, (size_t)len, "/project", NULL,
                                       &graph) == SHELL_DEP_OK);
@@ -1210,7 +1212,8 @@ static void test_prior_success_elif_table(sg_gate_t *gate) {
           sg_effect_result_t effect;
           CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
                 SG_OK);
-          bool unguarded = oracle_elif(op, masks[g], has_else != 0, redir != 0);
+          bool unguarded =
+              oracle_elif(op, masks[g], has_else != 0, redir != 0, inverted);
           CHECK(effect.status ==
                 (unguarded ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH));
           if (unguarded)
@@ -1363,7 +1366,7 @@ static void test_prior_success_brace(sg_gate_t *gate) {
     for (unsigned body = 0; body < 3; ++body)
       for (unsigned post = 0; post < 3; ++post)
         for (unsigned invert = 0; invert < 4; ++invert)
-          for (unsigned form = 0; form < ((invert & 2u) ? 2u : 6u); ++form) {
+          for (unsigned form = 0; form < 6; ++form) {
             static const char *redirects[] = {"", " >log <config",
                                               " <config >log"};
             bool branch = (form & 1u) != 0;
