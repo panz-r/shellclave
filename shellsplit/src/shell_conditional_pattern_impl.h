@@ -1501,9 +1501,9 @@ static SHELL_NONNULL(1) bool case_proof_aligned_star(const char *source,
   if (inner == end)
     return false;
   /* Atom parsing on both sides rejects escaped or additional stars. */
-  return case_proof_fixed_covers(source, other, outer, start, inner, false) &&
+  return case_proof_fixed_covers(source, other, outer, start, inner, true) &&
          case_proof_fixed_covers(source, outer + 1, other_end, inner + 1, end,
-                                 false);
+                                 true);
 }
 
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
