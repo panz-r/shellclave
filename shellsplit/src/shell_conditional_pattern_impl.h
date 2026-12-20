@@ -5175,6 +5175,7 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
         for (unsigned factor = 1; factor < 3u; ++factor) {
           size_t sibling = after;
           unsigned separation = 0;
+          bool separator_star = false;
           while (sibling < end) {
             size_t empty =
                 case_proof_empty_quote_width(source + sibling, end - sibling);
@@ -5188,6 +5189,12 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
               if (++separation >= 32u)
                 return true;
               ++sibling;
+            } else if (source[sibling] == '*' &&
+                       !case_proof_choice_opener(source, sibling, end)) {
+              if (!shell_source_work_charge(1))
+                return false;
+              separator_star = true;
+              ++sibling;
             } else {
               break;
             }
@@ -5197,6 +5204,7 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
           /* Fixed-width separators commute with the other factors in
            * a length-only language. Account for them in the final shift. */
           width += separation;
+          star |= separator_star;
           if (width >= 32u)
             return true;
           after = sibling;
