@@ -371,6 +371,9 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       if (b != 0 && a <= INT64_MAX / b)
         return a ? signed_magnitude(a * b) : known(0);
     }
+    /* The sum is in [0,2] and the difference in [-1,1]. */
+    if ((op == OP_ADD || op == OP_SUB) && left.boolean && right.boolean)
+      return (arithmetic_value_t){.defined = true};
     /* Evaluate the two possible endpoints of an arithmetic
      * offset. Neither operation may cross the signed 64-bit bounds. */
     if ((op == OP_ADD || op == OP_SUB) &&
@@ -800,7 +803,7 @@ static SHELL_NONNULL(1) arithmetic_value_t
       if (c == '!' && truth_nonzero(value))
         value = known(0);
       else if (value.defined && c == '-')
-        value = (arithmetic_value_t){0};
+        value = (arithmetic_value_t){.defined = value.boolean};
       else if (value.defined) {
         if (c == '!' || c == '~')
           value.boolean = c == '!';
