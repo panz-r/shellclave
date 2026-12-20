@@ -123,6 +123,8 @@ bool lowered_compound_file_guards(arena &workspace) {
       {"$x -nt /left || /right -ot $x", 2, false, 2},
       {"x && /left -nt $x", 3, false, 1},
       {"x && $unknown -ef /left", 3, false},
+      {"x && ${x}${x} -ef /left", 1, false, 2},
+      {"x && /left -nt ${x}${x}", 3, false, 2},
   };
   for (const auto &fixture : fixtures) {
     const std::string source = std::string("if [[ ") + fixture.expression +

@@ -34947,9 +34947,9 @@ static bool dep_loop_inert_subject_byte(unsigned char byte) {
   return shell_ascii_alnum(byte) || byte == '_' || byte == '-' || byte == '.';
 }
 
-static SHELL_NONNULL(1) bool dep_loop_plain_subject(const char *text,
-                                                    size_t length,
-                                                    bool allow_literals) {
+static SHELL_NONNULL(1) bool dep_loop_plain_subject(
+    const char *text, size_t length, bool allow_literals,
+    const dep_loop_variable_view_t *empty_variables) {
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment;
   size_t cursor = 0, count = 0;
@@ -34968,6 +34968,11 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(const char *text,
                                       fragment.after - fragment.start, &name,
                                       &raw, &logical))
       return false;
+    if (empty_variables &&
+        !dep_loop_exact_empty_path(text + fragment.start,
+                                   fragment.after - fragment.start,
+                                   empty_variables))
+      return false;
     cursor = fragment.after;
     ++count;
   }
@@ -34985,7 +34990,9 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(const char *text,
 static SHELL_NONNULL(1, 3, 4) bool dep_loop_comparison_empty(
     const char *word, size_t length, const dep_loop_variable_view_t *variables,
     bool *empty) {
-  if (dep_loop_exact_empty_path(word, length, variables)) {
+  if (dep_loop_exact_empty_path(word, length, variables) ||
+      (length && word[0] == '$' &&
+       dep_loop_plain_subject(word, length, false, variables))) {
     *empty = true;
     return true;
   }
@@ -35045,8 +35052,10 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                 word.len && word.start[0] == '$'
             ? dep_loop_exact_scalar(word.start, word.len, loop->variables)
             : NULL;
-    if (scalar && !scalar->value->word.first_length) {
-      /* A bare empty expansion is still one operand inside [[ ]]. */
+    if ((scalar && !scalar->value->word.first_length) ||
+        (binary_file && dep_loop_plain_subject(word.start, word.len, false,
+                                               loop->variables))) {
+      /* An exact empty expansion is still one operand inside [[ ]]. */
       static const char framed_empty[] = "0:,";
       static const shell_dep_word_value_t empty = {.netargv = framed_empty,
                                                    .length =
@@ -35075,7 +35084,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       memcpy(bytes, scalar->value->word.first, length);
       entry->value = one;
     } else if ((unary_string || binary_string_left) &&
-               dep_loop_plain_subject(word.start, word.len, true)) {
+               dep_loop_plain_subject(word.start, word.len, true, NULL)) {
       /* This is one conditional operand, not cached ordinary argv. */
       shell_dep_error_t status = dep_for_resolve_composed_argument(
           &word, loop->variables, true, NULL, true,
