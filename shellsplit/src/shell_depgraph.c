@@ -11989,6 +11989,29 @@ static SHELL_NONNULL(1, 2) uint32_t
              : 0;
 }
 
+typedef struct {
+  uint32_t bits;
+  size_t position;
+  bool delete;
+  bool attached;
+} dep_history_option_cluster_t;
+
+static SHELL_NONNULL(2) bool dep_history_option_cluster_byte(unsigned char byte,
+                                                             void *context) {
+  dep_history_option_cluster_t *cluster = context;
+  if (cluster->position++ == 0)
+    return byte == '-';
+  if (cluster->delete) {
+    cluster->attached = true;
+    return true;
+  }
+  if (!shell_ascii_in("acdnpsrw", byte))
+    return false;
+  cluster->bits |= UINT32_C(1) << (byte - 'a');
+  cluster->delete = byte == 'd';
+  return true;
+}
+
 /* Distinct history file modes conflict before history or file effects. */
 static SHELL_NONNULL(1) bool dep_history_file_conflict(
     const dep_token_list_t *tokens, uint32_t command) {
@@ -11996,14 +12019,27 @@ static SHELL_NONNULL(1) bool dep_history_file_conflict(
   const uint32_t files =
       (UINT32_C(1) << ('a' - 'a')) | (UINT32_C(1) << ('n' - 'a')) |
       (UINT32_C(1) << ('r' - 'a')) | (UINT32_C(1) << ('w' - 'a'));
+  bool owns_next = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
-    /* -d owns an argument; do not treat its attached bytes as flags. */
-    uint32_t flags = dep_static_short_flags(&tokens->tokens[i], "acnpsrw");
-    if (!flags)
+    const dep_token_t *word = &tokens->tokens[i];
+    if (owns_next) {
+      if (!dep_word_is_single_argument(word) ||
+          !shell_builtin_word_guarantees_argument(word->start, word->len))
+        return false;
+      owns_next = false;
+      continue;
+    }
+    dep_history_option_cluster_t cluster = {0};
+    if (!shell_source_visit_static_argument(word->start, word->len,
+                                            dep_history_option_cluster_byte,
+                                            &cluster) ||
+        !cluster.bits)
       return false;
-    mode |= flags & files;
+    /* -d owns the rest of the option cluster, or one subsequent argv word. */
+    owns_next = cluster.delete && !cluster.attached;
+    mode |= cluster.bits & files;
     if (mode && (mode & (mode - 1)))
       return true;
   }
