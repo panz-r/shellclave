@@ -753,7 +753,9 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
           bool subbracket = byte == '[' && !p->quoted[i] &&
                             i + 1u < p->length &&
                             strchr(":=.", p->bytes[i + 1u]);
-          if (byte < 33 || byte > 126 || subbracket ||
+          bool protected_space = p->quoted[i] && (byte == ' ' || byte == '\t' ||
+                                                  byte == '\n' || byte == '\r');
+          if ((byte < 33 && !protected_space) || byte > 126 || subbracket ||
               (!p->quoted[i] &&
                (byte == '\\' || (byte == '-' && !edge_hyphen))))
             return false;
