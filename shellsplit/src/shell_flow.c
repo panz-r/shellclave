@@ -141,6 +141,13 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
         to->type == SHELL_NODE_GROUP && to->group.kind == SHELL_GROUP_CASE &&
         to->group.case_selector_unresolved && stage[e->to] == CONTROL_STAGE)
       continue;
+    /* Direct external prefix assignment is command setup, not another
+     * status-list stage. Its effect remains available on the depgraph. */
+    if (e->type == SHELL_EDGE_ENV &&
+        e->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE)
+      continue;
     if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
         control_file_io(e, from, to))
       continue;

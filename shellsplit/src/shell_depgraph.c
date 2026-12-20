@@ -3070,7 +3070,8 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
     if (update)
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_STARTUP_REPLAY);
     const shell_dep_edge_t *edge = &graph->edges[e];
-    if (edge->type != SHELL_EDGE_ENV || edge->flags != 0 ||
+    if (edge->type != SHELL_EDGE_ENV ||
+        (edge->flags != 0 && edge->flags != SHELL_DEP_EDGE_FLAG_ENV_PREFIX) ||
         graph->nodes[edge->from].type != SHELL_NODE_DOC ||
         graph->nodes[edge->to].type != SHELL_NODE_CMD)
       continue;
@@ -4267,7 +4268,8 @@ static bool add_doc_envvar(shell_dep_graph_t *g, uint32_t max_nodes,
                            uint32_t max_edges, const char *name,
                            uint32_t name_len, const char *value,
                            uint32_t value_len, bool append, bool active,
-                           uint32_t cmd_idx, uint32_t *status) {
+                           uint32_t cmd_idx, bool launch_prefix,
+                           uint32_t *status) {
   if (g->node_count >= max_nodes || (active && g->edge_count >= max_edges)) {
     *status |= SHELL_DEP_STATUS_TRUNCATED;
     return false;
@@ -4289,6 +4291,8 @@ static bool add_doc_envvar(shell_dep_graph_t *g, uint32_t max_nodes,
     shell_dep_edge_t *e = &g->edges[g->edge_count++];
     dep_init_edge(e, g->node_count - 1, cmd_idx, SHELL_EDGE_ENV,
                   SHELL_DIR_FORWARD, SHELL_DEP_FD_NONE, SHELL_DEP_FD_NONE);
+    if (launch_prefix)
+      e->flags = SHELL_DEP_EDGE_FLAG_ENV_PREFIX;
   }
 
   return true;
@@ -35423,11 +35427,19 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                                         &assignment);
         bool assignment_active = active && ti < assignment_stop &&
                                  !(rejected_assignments & (UINT64_C(1) << ti));
-        if (!add_doc_envvar(out, max_nodes, max_edges, tok->start,
-                            assignment.name_end,
-                            tok->start + assignment.equals + 1,
-                            tok->len - assignment.equals - 1, assignment.append,
-                            assignment_active, cmd_node_idx, &out->status) &&
+        bool launch_prefix =
+            assignment_active && !depth &&
+            range->kind == SHELL_COMMAND_SIMPLE &&
+            argv_presence == DEP_ARGV_PRESENT && effective_builtin &&
+            effective_command == command &&
+            effective_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+            !shell_source_word_is_builtin(effective_builtin->start,
+                                          effective_builtin->len);
+        if (!add_doc_envvar(
+                out, max_nodes, max_edges, tok->start, assignment.name_end,
+                tok->start + assignment.equals + 1,
+                tok->len - assignment.equals - 1, assignment.append,
+                assignment_active, cmd_node_idx, launch_prefix, &out->status) &&
             assignment_active)
           return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         /* Temporary readonly prefixes are rejected before expanding their
@@ -35526,7 +35538,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                             tok->start + export_assignment.equals + 1,
                             tok->len - export_assignment.equals - 1,
                             export_assignment.append, export_active,
-                            cmd_node_idx, &out->status) &&
+                            cmd_node_idx, false, &out->status) &&
             export_active)
           return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         if (node->cmd.token_count < SHELL_DEP_MAX_TOKENS) {
@@ -52883,6 +52895,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                              SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND |
                              SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP |
                              SHELL_DEP_EDGE_FLAG_ENV_READ |
+                             SHELL_DEP_EDGE_FLAG_ENV_PREFIX |
                              SHELL_DEP_EDGE_FLAG_REQUIRED)) != 0 ||
                ((e->flags & SHELL_DEP_EDGE_FLAG_REQUIRED) != 0 &&
                 ((e->type != SHELL_EDGE_READ && e->type != SHELL_EDGE_WRITE &&
@@ -52895,7 +52908,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                ((e->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
                              SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) != 0 &&
                 e->type != SHELL_EDGE_SUBST) ||
-               ((e->flags & SHELL_DEP_EDGE_FLAG_ENV_READ) != 0 &&
+               ((e->flags & (SHELL_DEP_EDGE_FLAG_ENV_READ |
+                             SHELL_DEP_EDGE_FLAG_ENV_PREFIX)) != 0 &&
                 e->type != SHELL_EDGE_ENV) ||
                ((e->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND) != 0 &&
                 e->type != SHELL_EDGE_FD_OPEN) ||
@@ -53322,13 +53336,35 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                 ? dep_file_observer_cached(g, observer_cache, e->to) &&
                       g->nodes[e->from].doc.value == NULL &&
                       g->nodes[e->from].doc.flags == 0
-                : e->flags == 0 && g->nodes[e->from].doc.value != NULL &&
+                : (e->flags == 0 ||
+                   e->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX) &&
+                      g->nodes[e->from].doc.value != NULL &&
                       g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE &&
                       dep_assignment_owner_span_valid(
                           g, &g->nodes[e->to].cmd, &g->nodes[e->from].doc,
                           dep_validation_predecessor(g, &index, e->to),
                           dep_validation_successor_start(g, &index, e->to)));
-      if (ok && e->flags == 0 && index.command_group[e->to]) {
+      if (ok && e->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX) {
+        const shell_dep_cmd_t *owner = &g->nodes[e->to].cmd;
+        const shell_dep_doc_t *doc = &g->nodes[e->from].doc;
+        uintptr_t name = (uintptr_t)doc->name;
+        uintptr_t value = (uintptr_t)doc->value;
+        uintptr_t command = (uintptr_t)owner->tokens[0];
+        shell_source_assignment_word_t prefix;
+        ok = !g->nodes[e->to].execution_ordinal && owner->token_count &&
+             owner->effective_command_known &&
+             owner->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+             name < value && value <= command &&
+             doc->value_len <= command - value &&
+             !shell_source_word_is_builtin(owner->tokens[0],
+                                           owner->token_lens[0]) &&
+             shell_source_parse_scalar_assignment_word(
+                 doc->name, (size_t)(value - name) + doc->value_len, &prefix) &&
+             prefix.name_end == doc->name_len &&
+             prefix.equals + 1 == value - name;
+      }
+      if (ok && e->flags != SHELL_DEP_EDGE_FLAG_ENV_READ &&
+          index.command_group[e->to]) {
         const shell_dep_group_t *group =
             &g->nodes[index.command_group[e->to] - 1].group;
         const shell_dep_doc_t *doc = &g->nodes[e->from].doc;

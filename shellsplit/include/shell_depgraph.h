@@ -298,6 +298,10 @@ typedef enum {
    * not establish export, presence, unconditional execution or a complete
    * recursive value. */
   SHELL_DEP_EDGE_FLAG_ENV_READ = 1 << 23,
+  /* An active explicit prefix on a statically identified direct external
+   * command. On a successful launch this assigns the named environment
+   * entry. It does not record inherited exports or prove launch or value. */
+  SHELL_DEP_EDGE_FLAG_ENV_PREFIX = UINT32_C(1) << 25,
   /* The redirection open this edge records must succeed for a safe run: a
    * later descriptor use depends on it. An application must check or provide
    * the resource (for example, that the file exists and can be opened in this

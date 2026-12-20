@@ -16132,7 +16132,8 @@ TEST(validation_rejects_assignment_after_unrelated_argv) {
   ASSERT(parse("b; x=1 a", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
-  ASSERT(edge != UINT32_MAX && graph.edges[edge].flags == 0);
+  ASSERT(edge != UINT32_MAX &&
+         graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX);
   graph.edges[edge].to = find_nth_cmd(&graph, 0);
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   ASSERT(parse("x=1 export y=2; command export z=3", &graph) == SHELL_DEP_OK);
@@ -16245,7 +16246,8 @@ TEST(validation_rejects_duplicate_assignment_occurrence) {
   ASSERT(parse("x=1 a", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
-  ASSERT(edge != UINT32_MAX && graph.edges[edge].flags == 0);
+  ASSERT(edge != UINT32_MAX &&
+         graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX);
   uint32_t duplicate = graph.node_count++;
   graph.nodes[duplicate] = graph.nodes[graph.edges[edge].from];
   graph.edges[graph.edge_count] = graph.edges[edge];

@@ -494,6 +494,89 @@ static void test_context_opcodes(void) {
   st_policy_free(clean);
 }
 
+static void test_child_environment_prefix(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("compile_unit");
+  add_command_pattern(commands, "publish_release");
+  add_command_pattern(commands, "verify");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *build = command_policy("compile_unit");
+  char name[] = "RELEASE_KEY";
+  sg_effect_rule_t rule = {
+      .id = 135,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_PREFIX,
+                .environment_name = name,
+                .environment_name_length = sizeof("RELEASE_KEY") - 1,
+                .owner_policy = build},
+      .action = SG_EFFECT_DENY_IF,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  name[0] = 'X'; /* Installation copies the identifier. */
+  sg_effect_result_t binding = check(gate, "RELEASE_KEY=fixture compile_unit",
+                                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 135);
+  CHECK(result.subcommands[0].verdict == SG_VERDICT_ALLOW);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 135);
+  CHECK(binding.first_edge < graph.edge_count);
+  const shell_dep_edge_t *witness = &graph.edges[binding.first_edge];
+  CHECK(witness->type == SHELL_EDGE_ENV && witness->to == binding.first_owner);
+  CHECK(witness->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check(gate, "RELEASE_KEY= compile_unit", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        135);
+  check(gate, "RELEASE_KEY+=fixture compile_unit", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 135);
+  check(gate, "RELEASE_\\\nKEY=fixture compile_unit", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 135);
+  check(gate, "{ RELEASE_KEY=fixture compile_unit; }", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 135);
+  check(gate, "RELEASE_KEY=fixture publish_release; compile_unit",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "RELEASE_KEY=fixture; compile_unit", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "export RELEASE_KEY=fixture; compile_unit", SG_EFFECT_NO_MATCH, 0,
+        0); /* Inherited export is outside this predicate, not proven absent. */
+  check(gate, "OTHER_KEY=fixture compile_unit", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false && RELEASE_KEY=fixture compile_unit", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "RELEASE_KEY=fixture true; compile_unit", SG_EFFECT_NO_MATCH, 0,
+        0);
+
+  rule.first.environment_name = "9KEY";
+  rule.first.environment_name_length = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.environment_name = "RELEASE_KEY";
+  rule.first.environment_name_length = sizeof("RELEASE_KEY") - 1;
+  rule.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.owner_policy = build;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  check(gate, "RELEASE_KEY=fixture compile_unit", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 135);
+
+  /* Prefix observations do not make an otherwise modeled CFG opaque. */
+  st_policy_t *verify = command_policy("verify");
+  rule = (sg_effect_rule_t){
+      .id = 136,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = build},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = verify},
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify && RELEASE_KEY=fixture compile_unit", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "verify; RELEASE_KEY=fixture compile_unit", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 136);
+  sg_gate_free(gate);
+  st_policy_free(verify);
+  st_policy_free(build);
+  st_policy_free(commands);
+}
+
 static void test_aux_fd_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -1861,6 +1944,7 @@ int main(void) {
   test_policy_defined_utility();
   test_context_opcodes();
   test_aux_fd_handoff();
+  test_child_environment_prefix();
   test_prior_success();
   test_prior_success_status_table(gate);
   test_prior_success_if_list_table(gate);

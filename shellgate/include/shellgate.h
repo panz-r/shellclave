@@ -173,6 +173,11 @@ typedef enum {
    */
   SG_EFFECT_AUX_FD_HAS_FILE,
   SG_EFFECT_AUX_FD_LACKS_FILE,
+  /* Explicit assignment of environment_name to a direct external command
+   * selected by owner_policy (required). This only matches positive prefix
+   * evidence. It does not prove that the name is absent from another
+   * launch, nor does it test any value or inherited environment. */
+  SG_EFFECT_COMMAND_ENV_PREFIX,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -218,8 +223,15 @@ typedef struct {
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects, required for the CWD and FD predicates, prohibited otherwise.
    * Neither comparison nor normalization consults the filesystem. */
-  const char *path;
-  size_t path_length;
+  union {
+    const char *path;
+    /* Exact Bash identifier, copied at install for COMMAND_ENV_PREFIX. */
+    const char *environment_name;
+  };
+  union {
+    size_t path_length;
+    size_t environment_name_length;
+  };
   /* Optional borrowed Shelltype policies. Owner is the selected command,
    * file effect owner, or pipe producer; peer is only valid for PIPE.
    * v1 matches statically determined literal argv (not wrapper-stripped);

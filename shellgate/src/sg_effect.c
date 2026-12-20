@@ -84,6 +84,20 @@ static bool valid_operand_model(const sg_effect_operand_model_t *m) {
          valid_operand_bytes(m->unresolved_prefix);
 }
 
+static bool env_name_byte(unsigned char c) {
+  return c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+static bool valid_environment_name(const char *p, size_t n) {
+  if (!p || !n || n > SG_EFFECT_MAX_OPERAND_TEXT ||
+      !env_name_byte((unsigned char)p[0]))
+    return false;
+  for (size_t i = 1; i < n; ++i)
+    if (!env_name_byte((unsigned char)p[i]) && (p[i] < '0' || p[i] > '9'))
+      return false;
+  return true;
+}
+
 static bool valid_clause(const sg_effect_clause_t *c) {
   if (operand_kind(c->kind) ? !valid_operand_model(c->operand_model)
                             : c->operand_model != NULL)
@@ -92,6 +106,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return !c->path && !c->path_length;
   if (c->peer_policy)
     return false;
+  if (c->kind == SG_EFFECT_COMMAND_ENV_PREFIX)
+    return c->owner_policy &&
+           valid_environment_name(c->environment_name,
+                                  c->environment_name_length);
   if (cwd_kind(c->kind) || launch_file_kind(c->kind))
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
@@ -250,7 +268,7 @@ typedef enum { FACT_NO, FACT_UNKNOWN, FACT_YES } fact_truth_t;
 
 typedef struct {
   uint32_t owner, peer;
-  const shell_dep_doc_t *file;
+  const shell_dep_doc_t *document;
   fact_truth_t certainty;
 } effect_fact_t;
 
@@ -290,7 +308,7 @@ static bool project(const shell_dep_graph_t *g, uint32_t i,
       (node->doc.flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED))
     return false;
   *out = (effect_fact_t){.owner = read ? e->to : e->from,
-                         .file = &node->doc,
+                         .document = &node->doc,
                          .certainty = FACT_YES};
   return true;
 }
@@ -321,12 +339,12 @@ static fact_truth_t join_test(const shell_dep_graph_t *g, uint32_t join,
     return FACT_NO;
   if (!(join & SG_EFFECT_JOIN_FILE))
     return FACT_YES;
-  if (!a->file || !b->file)
+  if (!a->document || !b->document)
     return FACT_UNKNOWN;
   char pa[SG_EFFECT_MAX_PATH + 1], pb[SG_EFFECT_MAX_PATH + 1];
   shell_dep_file_identity_t ia, ib;
-  if (!shell_dep_doc_file_identity_write(g, a->file, pa, sizeof(pa), &ia) ||
-      !shell_dep_doc_file_identity_write(g, b->file, pb, sizeof(pb), &ib))
+  if (!shell_dep_doc_file_identity_write(g, a->document, pa, sizeof(pa), &ia) ||
+      !shell_dep_doc_file_identity_write(g, b->document, pb, sizeof(pb), &ib))
     return FACT_UNKNOWN;
   if (!ia.absolute || !ib.absolute)
     return FACT_UNKNOWN;
@@ -469,14 +487,46 @@ static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
                                     .value = value,
                                     .value_len = length,
                                     .flags = SHELL_DEP_DOC_FLAG_RESOLVED_PATH};
-  out->file = &storage->file;
+  out->document = &storage->file;
   out->certainty = FACT_YES;
   return true;
+}
+
+/* ENV_PREFIX certifies a scalar identifier. Its only nonliteral bytes
+ * are escaped physical newlines; comparison need not scan the RHS. */
+static bool prefix_name_matches(const shell_dep_doc_t *doc,
+                                const sg_effect_clause_t *c) {
+  size_t n = c->environment_name_length;
+  const char *name = c->environment_name;
+  if (doc->name_len <= n)
+    return doc->name_len == n && !memcmp(doc->name, name, n);
+  size_t i = 0, j = 0;
+  while (i < doc->name_len) {
+    char byte = doc->name[i++];
+    if (byte == '\\' && i < doc->name_len && doc->name[i] == '\n') {
+      ++i;
+      continue;
+    }
+    if (j == n || name[j++] != byte)
+      return false;
+  }
+  return j == n;
 }
 
 static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
                            const sg_effect_clause_t *clause, effect_fact_t *out,
                            operand_storage_t *storage, sg_error_t *error) {
+  if (clause->kind == SG_EFFECT_COMMAND_ENV_PREFIX) {
+    const shell_dep_edge_t *e = &g->edges[i];
+    if (e->type != SHELL_EDGE_ENV || e->flags != SHELL_DEP_EDGE_FLAG_ENV_PREFIX)
+      return false;
+    const shell_dep_doc_t *doc = &g->nodes[e->from].doc;
+    if (!prefix_name_matches(doc, clause))
+      return false;
+    *out =
+        (effect_fact_t){.owner = e->to, .document = doc, .certainty = FACT_YES};
+    return true;
+  }
   if (clause->operand_model)
     return project_operand(g, i, clause->operand_model, out, storage, error);
   if (!node_kind(clause->kind))
@@ -544,9 +594,11 @@ static fact_truth_t requirement_test(const shell_dep_graph_t *g,
 static fact_truth_t clause_test(const shell_dep_graph_t *g,
                                 const sg_effect_clause_t *c,
                                 const effect_fact_t *fact, sg_error_t *error) {
-  fact_truth_t result = total_property(c->kind)
-                            ? property_test(g, c, fact->owner)
-                            : path_test(g, fact->file, c);
+  fact_truth_t result = FACT_YES;
+  if (total_property(c->kind))
+    result = property_test(g, c, fact->owner);
+  else if (file_kind(c->kind))
+    result = path_test(g, fact->document, c);
   if (fact->certainty < result)
     result = fact->certainty;
   if (result != FACT_NO && c->owner_policy) {
