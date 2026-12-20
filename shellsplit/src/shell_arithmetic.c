@@ -454,6 +454,16 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         if (op == OP_GE && (right.value <= 0 || right.value > 1))
           return known(right.value <= 0);
       }
+      if (right.boolean && left.known) {
+        if (op == OP_LT && (left.value < 0 || left.value >= 1))
+          return known(left.value < 0);
+        if (op == OP_LE && (left.value <= 0 || left.value > 1))
+          return known(left.value <= 0);
+        if (op == OP_GT && (left.value <= 0 || left.value > 1))
+          return known(left.value > 1);
+        if (op == OP_GE && (left.value < 0 || left.value >= 1))
+          return known(left.value >= 1);
+      }
       if (left.magnitude_known && right.known) {
         if (right.value > left.value || right.value < -left.value)
           return known((right.value > 0) == (op == OP_LT || op == OP_LE));
@@ -474,6 +484,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     /* Values with different low bits cannot be equal. Equal low
      * bits alone do not prove equality. */
     if (op == OP_EQ || op == OP_NE) {
+      if ((left.boolean && right.known &&
+           (right.value < 0 || right.value > 1)) ||
+          (right.boolean && left.known && (left.value < 0 || left.value > 1)))
+        return known(op == OP_NE);
       int a = parity(left), b = parity(right);
       if (a != PARITY_UNKNOWN && b != PARITY_UNKNOWN && a != b)
         return known(op == OP_NE);
