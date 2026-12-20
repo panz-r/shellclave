@@ -14656,10 +14656,8 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
     const shell_case_dispatch_t *dispatch = &context->cases->group[i];
     bool supported_case =
         group->kind == SHELL_GROUP_CASE && context->cases->status_selector[i] &&
-        !context->cases->group[i].sequential &&
-        (dispatch->body_choices <= 1 ||
-         (dispatch->body_choices == 2 && !dispatch->empty_success &&
-          !context->group_exec[i].status_file_setup));
+        !context->cases->group[i].sequential && dispatch->body_choices <= 2 &&
+        !context->group_exec[i].status_file_setup;
     eligible[i] = context->group_node[i] != UINT32_MAX &&
                   (dep_status_group_supported(group->kind) || supported_case) &&
                   group->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&

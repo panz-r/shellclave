@@ -335,8 +335,15 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         continue;
       }
       uint8_t body = shape->body[i];
-      if (node->group.status_case_empty)
+      if (node->group.status_case_empty) {
         control_link(out, stage, success);
+        /* Only the three-way dispatch needs a second routing point. The
+         * empty result never enters either body. */
+        if (node->group.status_case_two_bodies) {
+          control_link(out, stage, stage + 1u);
+          ++stage;
+        }
+      }
       if (!body) {
         if (!node->group.status_case_empty)
           return false;
@@ -412,8 +419,13 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
     if (control_conditional(shape.connector[i]))
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
     build.base[i] = used;
-    if (node->type == SHELL_NODE_GROUP || node->cmd.status_file_redirections)
+    if (node->type == SHELL_NODE_GROUP) {
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
+      if (node->group.status_case_empty && node->group.status_case_two_bodies)
+        out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
+    } else if (node->cmd.status_file_redirections) {
+      out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
+    }
     if (node->type == SHELL_NODE_CMD) {
       out->points[used++] =
           (shell_flow_point_t){.owner = (uint8_t)i, .kind = SHELL_FLOW_INVOKE};
