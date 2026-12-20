@@ -28236,6 +28236,11 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     *state = left ? DEP_PRINTF_SIGNED_ALT_LEFT : DEP_PRINTF_SIGNED_ALT;
     return true;
   }
+  if ((*state == DEP_PRINTF_GROUPING || *state == DEP_PRINTF_GROUPING_LEFT) &&
+      byte == '0') {
+    /* As with other flags, zero before width can precede alignment. */
+    return true;
+  }
   if (*state == DEP_PRINTF_GROUPING && byte == '-') {
     /* Use the same grouped conversion set in either flag order. */
     *state = DEP_PRINTF_GROUPING_LEFT;
