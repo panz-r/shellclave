@@ -18210,7 +18210,7 @@ TEST(unsupported_semantics_are_rejected_atomically) {
       "cat <<EOF\n\"${items[0]}\"\nEOF\n",
       "echo $(cat <<EOF\n$(while true; do :; done)\nEOF\n)",
       "case value in [a-z]) :;; esac",
-      "case value in [[:xdigit:]]) :;; esac",
+      "case value in [[:alpha:]]) :;; esac",
   };
   for (size_t i = 0; i < ARRAY_COUNT(cases); i++) {
     const char *input = cases[i];

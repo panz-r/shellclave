@@ -839,6 +839,43 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
   return true;
 }
 
+/* Prove membership only for bytes the locale contract requires. A
+ * different known byte is unsupported, not evidence of nonmembership. */
+static SHELL_NONNULL(1, 5) shell_case_match_t
+    case_required_class_match(const conditional_set_pattern_t *p,
+                              const char *subject, size_t subject_length,
+                              bool *recognized, unsigned *modes) {
+  static const struct {
+    const char *term, *members;
+  } classes[] = {
+      {"[:xdigit:]", "0123456789ABCDEFabcdef"},
+  };
+  if (p->length < 4 || p->bytes[0] != '[' || p->bytes[p->length - 1] != ']')
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  for (size_t i = 0; i < p->length; ++i)
+    if (p->quoted[i])
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+  bool negate = p->bytes[1] == '!' || p->bytes[1] == '^';
+  size_t first = 1u + negate;
+  for (size_t i = 0; i < sizeof(classes) / sizeof(*classes); ++i) {
+    size_t width = strlen(classes[i].term);
+    if (p->length != first + width + 1u ||
+        memcmp(p->bytes + first, classes[i].term, width))
+      continue;
+    *recognized = true;
+    if (!subject)
+      return SHELL_CASE_MAY_MATCH;
+    if (subject_length != 1 || !subject[0] ||
+        !strchr(classes[i].members, (unsigned char)subject[0]))
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+    if (negate)
+      return SHELL_CASE_NO_MATCH;
+    *modes |= CASE_MATCH_BOTH_MODES;
+    return SHELL_CASE_MATCH;
+  }
+  return SHELL_CASE_UNSUPPORTED_PATTERN;
+}
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
@@ -848,8 +885,14 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
                             unsigned *modes) {
   conditional_set_pattern_t pattern = {0};
   if (!shell_source_visit_quoted_word_policy(word, length, conditional_set_byte,
-                                             &pattern, true) ||
-      !case_compile_explicit_sets(&pattern))
+                                             &pattern, true))
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  bool recognized = false;
+  shell_case_match_t required = case_required_class_match(
+      &pattern, subject, subject_length, &recognized, modes);
+  if (recognized)
+    return required;
+  if (!case_compile_explicit_sets(&pattern))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (!subject)
     return SHELL_CASE_MAY_MATCH;
