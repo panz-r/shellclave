@@ -20980,6 +20980,32 @@ TEST(lowered_loop_printf_sign_and_alternate_float) {
   pass_count++;
 }
 
+TEST(lowered_loop_printf_left_signed_alternate) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in 1; do printf '%#+-8.2f|%+-#.LA|%#- E' \"$i\" \"$i\" "
+               ">out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "out");
+  ASSERT(file >= 0);
+  unsigned writes = 0;
+  for (uint32_t j = 0; j < graph.edge_count; ++j) {
+    const shell_dep_edge_t *edge = &graph.edges[j];
+    writes += edge->type == SHELL_EDGE_WRITE && edge->to == (uint32_t)file &&
+              edge->source_fd == 1;
+  }
+  ASSERT(writes == 1);
+  ASSERT(parse("for i in 1; do printf '%#+-x' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%+-#.*f' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%#+-1025f' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%#+-n' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_printf_end_options) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do printf -- '-item=%s' \"$i\" >out; done",
@@ -40885,6 +40911,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_printf_omitted_precision_long);
   RUN(lowered_loop_printf_leading_zero_before_flags);
   RUN(lowered_loop_printf_sign_and_alternate_float);
+  RUN(lowered_loop_printf_left_signed_alternate);
   RUN(lowered_loop_printf_end_options);
   RUN(lowered_loop_printf_redirect_before_format);
   RUN(lowered_loop_printf_static_string_fields);

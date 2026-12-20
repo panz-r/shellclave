@@ -28104,6 +28104,7 @@ typedef enum {
   DEP_PRINTF_SIGNED_SIGN,
   DEP_PRINTF_SIGNED_LEFT,
   DEP_PRINTF_SIGNED_ALT,
+  DEP_PRINTF_SIGNED_ALT_LEFT,
   DEP_PRINTF_GROUPING,
   DEP_PRINTF_GROUPING_LEFT,
   DEP_PRINTF_LONG_LENGTH,
@@ -28193,15 +28194,23 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       return *state == DEP_PRINTF_TEXT;
     }
   }
-  if ((*state == DEP_PRINTF_ALT_FORM && !*modifier &&
+  if (((*state == DEP_PRINTF_ALT_FORM || *state == DEP_PRINTF_ALT_LEFT) &&
        (byte == '+' || byte == ' ')) ||
-      (*state == DEP_PRINTF_SIGNED_SIGN && byte == '#')) {
+      ((*state == DEP_PRINTF_SIGNED_SIGN || *state == DEP_PRINTF_SIGNED_LEFT) &&
+       byte == '#')) {
     /* Sign with alternate form is shared by floating conversions only. */
+    const bool left = *state == DEP_PRINTF_ALT_LEFT ||
+                      *state == DEP_PRINTF_SIGNED_LEFT ||
+                      (*state == DEP_PRINTF_ALT_FORM && *modifier == '#');
     *modifier = 'F';
-    *state = DEP_PRINTF_SIGNED_ALT;
+    *state = left ? DEP_PRINTF_SIGNED_ALT_LEFT : DEP_PRINTF_SIGNED_ALT;
     return true;
   }
-  if (*state == DEP_PRINTF_SIGNED_ALT) {
+  if (*state == DEP_PRINTF_SIGNED_ALT && byte == '-') {
+    *state = DEP_PRINTF_SIGNED_ALT_LEFT;
+    return true;
+  }
+  if (*state == DEP_PRINTF_SIGNED_ALT || *state == DEP_PRINTF_SIGNED_ALT_LEFT) {
     if (digit || byte == '.') {
       *state = DEP_PRINTF_WIDTH;
     } else if (byte == 'L') {
