@@ -27857,6 +27857,10 @@ static SHELL_NONNULL(2, 3,
     *state = DEP_PRINTF_PRECISION;
   if (*state == DEP_PRINTF_WIDTH || *state == DEP_PRINTF_PRECISION) {
     if (!digit) {
+      if (*state == DEP_PRINTF_PRECISION && byte == 'l') {
+        *state = DEP_PRINTF_WIDE_LENGTH;
+        return true;
+      }
       *state = byte == 's' || byte == 'b' || byte == 'd' || byte == 'i' ||
                        byte == 'q' || byte == 'Q' || byte == 'f' ||
                        byte == 'F' || byte == 'e' || byte == 'E' ||

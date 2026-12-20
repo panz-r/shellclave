@@ -21093,6 +21093,15 @@ TEST(lowered_loop_printf_wide_modifier) {
   ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in text; do printf '%1025ls' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
+  ASSERT(
+      parse("for i in text; do printf '%8.2ls %.1lc' \"$i\" \"$i\" >out; done",
+            &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in text; do printf '%.1025ls' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in text; do printf '%.2ln' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
   pass_count++;
 }
 
