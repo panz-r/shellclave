@@ -1874,18 +1874,26 @@ static SHELL_NONNULL(1) bool case_proof_protected_fixed_covers(
                                  SHELL_CASE_LOCAL_BYTES + b.length, true);
 }
 
+typedef struct {
+  uint64_t members;
+  bool complement;
+} case_proof_run_atom_t;
+
 static SHELL_NONNULL(1, 4, 6) bool case_proof_find_island(
-    const uint64_t *text, size_t start, size_t end, const char *island,
-    size_t length, size_t *after) {
+    const case_proof_run_atom_t *text, size_t start, size_t end,
+    const char *island, size_t length, size_t *after) {
   for (; start < end; ++start) {
     size_t atom_index = 0, target_index = start;
     while (atom_index < length && target_index < end) {
       bool complement;
       uint64_t atom =
           case_proof_fixed_atom(island, length, &atom_index, true, &complement);
-      if (!atom || complement)
+      if (!atom)
         return false;
-      if (text[target_index] & ~atom)
+      case_proof_run_atom_t target = text[target_index];
+      if (atom != UINT64_MAX &&
+          (complement != target.complement ||
+           (complement ? (atom & ~target.members) : (target.members & ~atom))))
         break;
       ++target_index;
       if (atom_index == length) {
@@ -1898,7 +1906,7 @@ static SHELL_NONNULL(1, 4, 6) bool case_proof_find_island(
 }
 
 typedef struct {
-  uint64_t atoms[SHELL_CASE_LOCAL_BYTES];
+  case_proof_run_atom_t atoms[SHELL_CASE_LOCAL_BYTES];
   uint16_t splits[3];
   size_t length, count;
 } case_proof_runs_t;
@@ -1919,7 +1927,8 @@ static SHELL_NONNULL(1,
       if (!shell_source_work_charge(1) || text[i] >= 128)
         return false;
       uint64_t member = case_proof_ascii_member(text[i]);
-      runs->atoms[i] = member ? member : UINT64_C(1) << 63;
+      runs->atoms[i] =
+          (case_proof_run_atom_t){member ? member : UINT64_C(1) << 63, false};
     }
     return true;
   }
@@ -1936,14 +1945,15 @@ static SHELL_NONNULL(1,
       runs->splits[runs->count++] = (uint16_t)runs->length;
       ++i;
     } else if (case_proof_ascii_member(c)) {
-      runs->atoms[runs->length++] = case_proof_ascii_member(c);
+      runs->atoms[runs->length++] =
+          (case_proof_run_atom_t){case_proof_ascii_member(c), false};
       ++i;
     } else {
       bool complement;
       uint64_t atom = case_proof_fixed_atom(source, end, &i, true, &complement);
       if (!atom)
         return false;
-      runs->atoms[runs->length++] = complement ? UINT64_MAX : atom;
+      runs->atoms[runs->length++] = (case_proof_run_atom_t){atom, complement};
     }
   }
   return true;
@@ -1966,9 +1976,7 @@ static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
     } else if (c == '[') {
       size_t after = i;
       bool complement;
-      if (!case_proof_fixed_atom(source, other_end, &after, true,
-                                 &complement) ||
-          complement)
+      if (!case_proof_fixed_atom(source, other_end, &after, true, &complement))
         return false;
       i = after - 1;
     } else if (c != '?' && !case_proof_ascii_member(c))
@@ -2000,13 +2008,13 @@ static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
     return false;
   size_t stop = target.length - right;
   for (size_t i = 0; i < left; ++i)
-    if (!shell_source_work_charge(1) ||
-        target.atoms[i] !=
+    if (!shell_source_work_charge(1) || target.atoms[i].complement ||
+        target.atoms[i].members !=
             case_proof_ascii_member((unsigned char)source[other + i]))
       return false;
   for (size_t i = 0; i < right; ++i)
-    if (!shell_source_work_charge(1) ||
-        target.atoms[stop + i] !=
+    if (!shell_source_work_charge(1) || target.atoms[stop + i].complement ||
+        target.atoms[stop + i].members !=
             case_proof_ascii_member((unsigned char)source[last_star + 1 + i]))
       return false;
   size_t cursor = left, run = 0;
