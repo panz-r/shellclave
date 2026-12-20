@@ -510,6 +510,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         (right.value == 2 || right.value == -2)) {
       if (parity(left) == PARITY_EVEN)
         return known(0);
+      if (left.upper_two) {
+        if (parity(left) == PARITY_ODD)
+          return known(1);
+        return (arithmetic_value_t){.defined = true, .boolean = true};
+      }
       if (parity(left) == PARITY_ODD)
         return nonzero_magnitude(1);
     }
