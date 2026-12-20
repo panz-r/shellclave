@@ -29813,8 +29813,7 @@ static SHELL_NONNULL(2) unsigned dep_loop_duplicate_file(
 
 /* Ignore non-argv tokens here; the route walk owns redirect admission. */
 static SHELL_NONNULL(1) uint32_t
-    dep_loop_printf_next_operand(const dep_token_list_t *tokens,
-                                 uint32_t word) {
+    dep_loop_next_operand(const dep_token_list_t *tokens, uint32_t word) {
   while (word < tokens->count && dep_skip_nonargument(tokens, &word))
     ++word;
   return word;
@@ -29925,21 +29924,25 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
     } else if (!dep_for_stable_command(&tokens.tokens[command_word])) {
       uint32_t first = command_word + 1;
       if (dep_token_static_equals(&tokens.tokens[command_word], "umask")) {
-        if (first != tokens.count &&
-            (tokens.count != first + 1 ||
-             !dep_loop_umask_query_option(&tokens.tokens[first])))
-          goto failed;
+        /* Each actual argument must be a known print option. Route
+         * admission remains the responsibility of the redirect walk. */
+        for (uint32_t option = dep_loop_next_operand(&tokens, first);
+             option < tokens.count;
+             option = dep_loop_next_operand(&tokens, option + 1)) {
+          if (!dep_loop_umask_query_option(&tokens.tokens[option]))
+            goto failed;
+        }
       } else {
         /* A literal data-only printf format cannot change shell state. */
         if (!dep_token_static_equals(&tokens.tokens[command_word], "printf"))
           goto failed;
-        first = dep_loop_printf_next_operand(&tokens, first);
+        first = dep_loop_next_operand(&tokens, first);
         if (first == tokens.count)
           goto failed;
         dep_printf_format_kind_t format =
             dep_loop_printf_format(&tokens.tokens[first], false);
         if (format == DEP_PRINTF_END_OPTIONS) {
-          first = dep_loop_printf_next_operand(&tokens, first + 1);
+          first = dep_loop_next_operand(&tokens, first + 1);
           if (first == tokens.count)
             goto failed;
           format = dep_loop_printf_format(&tokens.tokens[first], true);
@@ -45120,12 +45123,12 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
   if (dep_for_stable_command(&target) || dep_loop_is_test_command(&target))
     return true;
   if (dep_token_static_equals(&target, "umask")) {
-    if (cmd->token_count == 1)
-      return true;
-    if (cmd->token_count != 2)
-      return false;
-    dep_token_t option = {cmd->tokens[1], cmd->token_lens[1]};
-    return option.start && option.len && dep_loop_umask_query_option(&option);
+    for (uint32_t i = 1; i < cmd->token_count; ++i) {
+      dep_token_t option = {cmd->tokens[i], cmd->token_lens[i]};
+      if (!option.start || !option.len || !dep_loop_umask_query_option(&option))
+        return false;
+    }
+    return true;
   }
   if (dep_token_static_equals(&target, "printf")) {
     if (cmd->token_count < 2)
