@@ -1348,12 +1348,22 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           if (current >= 128u &&
               conditional_range_follows(&pattern, end + width)) {
             size_t rhs = end + width + 1u;
-            /* The compiled set proved equal raw endpoints in UTF-8.
-             * A still-live byte path requires a separate range proof. */
-            if (rhs >= stop || width > stop - rhs || byte_hit)
+            /* UTF-8 matches the one equal scalar endpoint. In C/POSIX
+             * the hyphen ranges from the last left byte to the first
+             * right byte. The other bytes are individual members. */
+            if (rhs >= stop || width > stop - rhs)
               return SHELL_CASE_UNSUPPORTED_PATTERN;
-            if (!shell_source_work_charge(width + 1u))
+            if (!shell_source_work_charge(width + 1u +
+                                          (byte_hit ? 2u * width : 0u)))
               return SHELL_CASE_MATCH_LIMIT;
+            if (byte_hit) {
+              unsigned char ch = (unsigned char)subject[atom];
+              byte_member |=
+                  (ch >= pattern.bytes[end + width - 1u] &&
+                   ch <= pattern.bytes[rhs]) ||
+                  memchr(pattern.bytes + end, ch, width - 1u) != NULL ||
+                  memchr(pattern.bytes + rhs + 1u, ch, width - 1u) != NULL;
+            }
             end = rhs + width;
             continue;
           }
