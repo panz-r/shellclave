@@ -2835,7 +2835,9 @@ typedef struct {
 
 static SHELL_NONNULL(1) bool case_proof_choice_opener(const char *pattern,
                                                       size_t i, size_t end) {
-  return end - i >= 2 && (pattern[i] == '@' || pattern[i] == '?') &&
+  return end - i >= 2 &&
+         (pattern[i] == '@' || pattern[i] == '?' || pattern[i] == '*' ||
+          pattern[i] == '+') &&
          pattern[i + 1] == '(';
 }
 
@@ -2895,6 +2897,19 @@ static SHELL_NONNULL(1) bool case_proof_nested_walk(
         if (!case_proof_choice_delimiter(pattern, close, end, &close))
           return false;
       } while (pattern[close++] == '|');
+      if (pattern[start] == '*' || pattern[start] == '+') {
+        /* Repeating an all-empty language any positive number of times
+         * (or zero times for star) still produces only the empty word. */
+        for (size_t arm = first; arm < close;) {
+          size_t stop;
+          if (!case_proof_choice_delimiter(pattern, arm, close, &stop) ||
+              stop != arm)
+            return false;
+          arm = stop + 1;
+        }
+        start = close;
+        continue;
+      }
       case_proof_tail_t resume = {close, end, tail};
       if (pattern[start] == '?' &&
           !case_proof_nested_walk(proof, close, end, tail, length, depth + 1))
