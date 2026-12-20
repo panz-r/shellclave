@@ -694,8 +694,23 @@ enum {
   CASE_MATCH_BOTH_MODES = CASE_MATCH_BYTE_MODE | CASE_MATCH_UTF8_MODE,
 };
 
-/* Ordinary case uses only explicit, locale-independent ASCII members.
- * Do not inherit ranges, classes or locale approximations from [[ ]]. */
+/* POSIX LC_CTYPE fixes digit to the ten portable decimal characters.
+ * Unlike xdigit and other classes, it cannot add locale-specific members.
+ * Restrict this proof to a complete class term, outside any range. */
+static SHELL_NONNULL(1) bool case_explicit_digit_class(
+    const conditional_set_pattern_t *p, size_t at) {
+  static const char spelling[] = "[:digit:]]";
+  size_t count = sizeof(spelling) - 1u;
+  if (count > p->length - at || memcmp(p->bytes + at, spelling, count))
+    return false;
+  for (size_t i = 0; i < count; ++i)
+    if (p->quoted[at + i])
+      return false;
+  return true;
+}
+
+/* Ordinary case uses ASCII members and the portable digit class.
+ * Do not inherit ranges or locale approximations from [[ ]]. */
 static SHELL_NONNULL(1) bool case_compile_explicit_sets(
     conditional_set_pattern_t *p) {
   size_t members = 0;
@@ -717,6 +732,16 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
             (p->bytes[i] == '!' || p->bytes[i] == '^')) {
           atom.negate = true;
           ++i;
+        }
+        if (case_explicit_digit_class(p, i)) {
+          static const char digits[] = "0123456789";
+          atom.kind = '[';
+          atom.set = digits;
+          atom.set_length = sizeof(digits) - 1u;
+          p->atoms[p->count++] = atom;
+          has_set = true;
+          i += sizeof("[:digit:]]") - 2u; /* Skip through the outer close. */
+          continue;
         }
         for (; i < p->length; ++i) {
           byte = p->bytes[i];

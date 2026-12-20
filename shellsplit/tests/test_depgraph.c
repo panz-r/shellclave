@@ -22816,6 +22816,28 @@ TEST(case_ordinary_negated_explicit_sets) {
   pass_count++;
 }
 
+TEST(case_ordinary_portable_digit_class) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const char *selected[] = {
+      "case 3 in [[:digit:]]) cat <p/yes;; *) cat <p/no;; esac",
+      "case a8é in a[[:digit:]]*) cat <p/yes;; *) cat <p/no;; esac",
+      "case x in [[:digit:]]) cat <p/no;; *) cat <p/yes;; esac",
+      "case ١ in [[:digit:]]) cat <p/no;; *) cat <p/yes;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(selected) / sizeof(*selected); ++i) {
+    ASSERT(shell_dep_graph_parse(selected[i], strlen(selected[i]), "/tmp",
+                                 &limits, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  const char xdigit[] =
+      "case f in [[:xdigit:]]) cat <p/yes;; *) cat <p/no;; esac";
+  ASSERT(shell_dep_graph_parse(xdigit, sizeof(xdigit) - 1, "/tmp", &limits,
+                               &graph) == SHELL_DEP_EPARSE);
+  pass_count++;
+}
+
 /* Field admission allows high bytes, but does not prove a locale-independent
  * character census. A preceding unquoted expansion must not change the
  * meaning of a later transform or make its branch falsely decisive. */
@@ -31297,6 +31319,7 @@ int main(int argc, char **argv) {
   RUN(case_ordinary_explicit_ascii_sets);
   RUN(case_ordinary_set_boundary_members);
   RUN(case_ordinary_negated_explicit_sets);
+  RUN(case_ordinary_portable_digit_class);
   RUN(sair_inert_utf8_is_not_ascii);
   RUN(sair_validation_reclaims_operand_scratch);
   RUN(sair_constant_arithmetic_parameter_operands);
