@@ -2522,6 +2522,77 @@ static SHELL_NONNULL(1) bool case_proof_projected_negative_covers(
                                     SHELL_CASE_LOCAL_BYTES + b.length);
 }
 
+typedef struct {
+  size_t list, close;
+  char operator;
+} case_proof_repetition_t;
+
+static SHELL_NONNULL(1, 4) bool case_proof_repetition_parts(
+    const char *source, size_t start, size_t end,
+    case_proof_repetition_t *parts) {
+  if (end - start < 4 || (source[start] != '*' && source[start] != '+') ||
+      source[start + 1] != '(' || !shell_source_work_charge(2))
+    return false;
+  size_t word = start + 2;
+  for (size_t i = word; i < end; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    unsigned char c = (unsigned char)source[i];
+    if (c == ')' || c == '|') {
+      if (i == word)
+        return false;
+      if (c == ')') {
+        *parts = (case_proof_repetition_t){start + 2, i, source[start]};
+        return i + 1 == end;
+      }
+      word = i + 1;
+    } else if (!case_proof_ascii_member(c))
+      return false;
+  }
+  return false;
+}
+
+static SHELL_NONNULL(1) size_t
+    case_proof_generator_end(const char *source, size_t start, size_t end) {
+  while (start < end) {
+    if (!shell_source_work_charge(1))
+      return end;
+    if (source[start] == '|')
+      break;
+    ++start;
+  }
+  return start;
+}
+
+/* Each occurrence of a narrower generator can use the same generator in
+ * the missed group. No arbitrary repetition or language equivalence test. */
+static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
+                                                          size_t other,
+                                                          size_t other_end,
+                                                          size_t start,
+                                                          size_t end) {
+  case_proof_repetition_t outer, inner;
+  if (!case_proof_repetition_parts(source, other, other_end, &outer) ||
+      !case_proof_repetition_parts(source, start, end, &inner) ||
+      outer.operator!= inner.operator)
+    return false;
+  for (size_t word = inner.list; word < inner.close;) {
+    size_t stop = case_proof_generator_end(source, word, inner.close);
+    bool found = false;
+    for (size_t earlier = outer.list; earlier < outer.close && !found;) {
+      size_t next = case_proof_generator_end(source, earlier, outer.close);
+      size_t length = stop - word;
+      found = length == next - earlier && shell_source_work_charge(length) &&
+              !memcmp(source + earlier, source + word, length);
+      earlier = next + 1;
+    }
+    if (!found)
+      return false;
+    word = stop + 1;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
     const char *source, const shell_case_clause_t *prior, size_t start,
     size_t end) {
@@ -2548,7 +2619,8 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
         case_proof_islands_cover(source, other, other_end, start, end) ||
         case_proof_negative_covers(source, other, other_end, start, end) ||
         case_proof_projected_negative_covers(source, other, other_end, start,
-                                             end))
+                                             end) ||
+        case_proof_repetition_covers(source, other, other_end, start, end))
       return true;
     if (shell_source_resource_error() != SHELL_OK)
       return false;
