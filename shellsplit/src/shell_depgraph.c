@@ -28078,6 +28078,7 @@ static SHELL_NONNULL(1) bool dep_for_stable_command(const dep_token_t *word) {
 typedef enum {
   DEP_PRINTF_TEXT,
   DEP_PRINTF_PERCENT,
+  DEP_PRINTF_ZERO_FLAG,
   DEP_PRINTF_ALT_FORM,
   DEP_PRINTF_ALT_LEFT,
   DEP_PRINTF_SIGNED_SIGN,
@@ -28126,6 +28127,17 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     unsigned char byte, dep_printf_state_t *state, unsigned *field,
     unsigned *escape_left, unsigned char *modifier) {
   bool digit = byte >= '0' && byte <= '9';
+  if (*state == DEP_PRINTF_PERCENT && byte == '0') {
+    *state = DEP_PRINTF_ZERO_FLAG;
+    return true;
+  }
+  if (*state == DEP_PRINTF_ZERO_FLAG) {
+    if (byte == '0')
+      return true;
+    /* Leading zeroes precede width digits and can precede another flag. */
+    *state =
+        shell_ascii_in("#+- '", byte) ? DEP_PRINTF_PERCENT : DEP_PRINTF_WIDTH;
+  }
   if (*state == DEP_PRINTF_PERCENT && (byte == '+' || byte == ' ')) {
     *state = DEP_PRINTF_SIGNED_SIGN;
     *modifier = byte;
