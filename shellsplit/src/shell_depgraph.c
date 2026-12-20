@@ -29600,8 +29600,9 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
     while (command_word < tokens.count &&
            classify_redirect(&tokens.tokens[command_word]) !=
                DEP_REDIRECT_NONE) {
-      if (!redirects || partial || transfer != DEP_LOOP_TRANSFER_NONE ||
-          command_word + 2 >= tokens.count ||
+      /* The terminal transfer's own token shape is checked below. A
+       * leading redirect on an earlier command does not belong to it. */
+      if (!redirects || partial || command_word + 2 >= tokens.count ||
           !dep_loop_redirect(&tokens.tokens[command_word],
                              &tokens.tokens[command_word + 1]) ||
           classify_redirect(&tokens.tokens[command_word + 1]) !=
