@@ -861,6 +861,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   } classes[] = {
       {"[:blank:]", " \t"},
       {"[:cntrl:]", ""},
+      {"[:punct:]", ""},
       {"[:digit:]", "0123456789"},
       {"[:space:]", " \t\n\v\f\r"},
       {"[:lower:]", "abcdefghijklmnopqrstuvwxyz"},
@@ -979,6 +980,8 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           (!strcmp(classes[i].term, "[:alpha:]") &&
            (shell_ascii_digit(byte) || byte == ' ')) ||
           (!strcmp(classes[i].term, "[:alnum:]") && byte == ' ') ||
+          (!strcmp(classes[i].term, "[:punct:]") &&
+           (shell_ascii_alnum(byte) || byte == ' ')) ||
           ((!strcmp(classes[i].term, "[:lower:]") ||
             !strcmp(classes[i].term, "[:upper:]")) &&
            (shell_ascii_digit(byte) || byte == ' ')) ||
@@ -1096,17 +1099,30 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     size_t i = set + 1u + negate;
     size_t end = pattern.length - suffix - 1u;
     for (; i < end;) {
-      if (shell_ascii_alnum(pattern.bytes[i]) ||
-          shell_ascii_in("_.,:+/@%", pattern.bytes[i]) ||
-          (pattern.bytes[i] < 128u && pattern.quoted[i])) {
+      if (pattern.bytes[i] == '[' && case_explicit_digit_class(&pattern, i)) {
+        i += sizeof("[:digit:]") - 1u;
+        continue;
+      }
+      if (pattern.bytes[i] == '[' && !pattern.quoted[i] && i + 1u < end &&
+          pattern.bytes[i + 1u] == '.' && !pattern.quoted[i + 1u]) {
+        unsigned char member;
+        size_t after = conditional_symbol_end(&pattern, i, '.', &member);
+        if (!after)
+          return SHELL_CASE_UNSUPPORTED_PATTERN;
+        /* This validated collating spelling projects to one ASCII member. */
+        i = after;
+        continue;
+      }
+      /* The set compiler already rejected ranges and unsupported
+       * subbrackets. After skipping the two supported special terms,
+       * any remaining ASCII byte here denotes a literal member. */
+      if (pattern.bytes[i] < 128u) {
         if (!shell_source_work_charge(1))
           return SHELL_CASE_MATCH_LIMIT;
         /* An ASCII member cannot equal this non-ASCII selector. */
         ++i;
         continue;
       }
-      if (pattern.bytes[i] < 128u)
-        return SHELL_CASE_UNSUPPORTED_PATTERN;
       size_t width = conditional_utf8_literal_width(&pattern, i);
       if (!width || width > end - i)
         return SHELL_CASE_UNSUPPORTED_PATTERN;
@@ -1364,6 +1380,76 @@ static SHELL_NONNULL(1) bool case_proof_star_covers(const char *source,
          !memcmp(source + outer_star + 1, source + end - suffix, suffix);
 }
 
+static SHELL_NONNULL(1) bool case_proof_literal_equal(const char *source,
+                                                      size_t other,
+                                                      size_t other_end,
+                                                      size_t start,
+                                                      size_t end) {
+  size_t outer_length = other_end - other, inner_length = end - start;
+  if (outer_length > SHELL_CASE_LOCAL_BYTES ||
+      inner_length > SHELL_CASE_LOCAL_BYTES)
+    return false;
+  unsigned char outer[SHELL_CASE_LOCAL_BYTES], inner[SHELL_CASE_LOCAL_BYTES];
+  case_pattern_builder_t a = {.bytes = outer, .capacity = outer_length};
+  case_pattern_builder_t b = {.bytes = inner, .capacity = inner_length};
+  return case_pattern_project(source + other, outer_length, &a) &&
+         !a.has_star &&
+         case_pattern_project(source + start, inner_length, &b) &&
+         !b.has_star && a.length == b.length &&
+         shell_source_work_charge(a.length) && !memcmp(outer, inner, a.length);
+}
+
+static uint64_t case_proof_ascii_member(unsigned char c) {
+  if (c >= 'a' && c <= 'z')
+    return UINT64_C(1) << (c - 'a');
+  if (c >= 'A' && c <= 'Z')
+    return UINT64_C(1) << (26 + c - 'A');
+  if (c >= '0' && c <= '9')
+    return UINT64_C(1) << (52 + c - '0');
+  return c == '_' ? UINT64_C(1) << 62 : 0;
+}
+
+/* Model one raw fixed-position atom. Question includes symbols outside
+ * the ASCII member domain, so a finite set cannot be mistaken for it. */
+static SHELL_NONNULL(1, 3) uint64_t
+    case_proof_fixed_atom(const char *source, size_t end, size_t *at,
+                          bool question, bool list) {
+  if (*at == end || !shell_source_work_charge(1))
+    return 0;
+  unsigned char c = (unsigned char)source[(*at)++];
+  if (question && c == '?')
+    return UINT64_MAX;
+  if (!list || c != '[')
+    return case_proof_ascii_member(c);
+  uint64_t members = 0;
+  while (*at < end) {
+    if (!shell_source_work_charge(1))
+      return 0;
+    c = (unsigned char)source[(*at)++];
+    if (c == ']')
+      return members;
+    uint64_t bit = case_proof_ascii_member(c);
+    if (!bit)
+      return 0;
+    members |= bit;
+  }
+  return 0;
+}
+
+static SHELL_NONNULL(1) bool case_proof_fixed_covers(const char *source,
+                                                     size_t other,
+                                                     size_t other_end,
+                                                     size_t start, size_t end) {
+  while (other < other_end && start < end) {
+    uint64_t outer =
+        case_proof_fixed_atom(source, other_end, &other, true, true);
+    uint64_t inner = case_proof_fixed_atom(source, end, &start, false, true);
+    if (!outer || !inner || (inner & ~outer))
+      return false;
+  }
+  return other == other_end && start == end;
+}
+
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
     const char *source, const shell_case_clause_t *prior, size_t start,
     size_t end) {
@@ -1376,7 +1462,9 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
     if (length == other_end - other && shell_source_work_charge(length) &&
         memcmp(source + start, source + other, length) == 0)
       return true;
-    if (case_proof_star_covers(source, other, other_end, start, end))
+    if (case_proof_star_covers(source, other, other_end, start, end) ||
+        case_proof_literal_equal(source, other, other_end, start, end) ||
+        case_proof_fixed_covers(source, other, other_end, start, end))
       return true;
     if (shell_source_resource_error() != SHELL_OK)
       return false;

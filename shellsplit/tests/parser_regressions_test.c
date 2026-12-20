@@ -12972,7 +12972,7 @@ static bool round7_conditional_bracket_pattern(void) {
   CHECK(round7_unmodeled_rhs("[[ a == [[:'alpha':]] ]]",
                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
                              SHELL_FEAT_EXTGLOB));
-  source = "case x in [[:punct:]]) :;; esac";
+  source = "case x in [[:ascii:]]) :;; esac";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
         SHELL_SOURCE_UNSUPPORTED);
   const char *const punctuation_members[] = {

@@ -336,6 +336,24 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                                     parity(right) == PARITY_EVEN
                                                 ? PARITY_EVEN
                                                 : PARITY_UNKNOWN};
+    /* Both signs of a bounded product fit every supported width. */
+    if (op == OP_MUL && magnitude_known(left) && magnitude_known(right)) {
+      uint64_t a = defined_magnitude(left), b = defined_magnitude(right);
+      if (b != 0 && a <= INT64_MAX / b)
+        return a ? signed_magnitude(a * b) : known(0);
+    }
+    /* Unequal operand magnitudes cannot cancel. Bound both
+     * signs of the result before retaining even a truth-only proof. */
+    if ((op == OP_ADD || op == OP_SUB) && magnitude_known(left) &&
+        magnitude_known(right)) {
+      uint64_t a = defined_magnitude(left), b = defined_magnitude(right);
+      if (a != b && b <= INT64_MAX && a <= INT64_MAX - b) {
+        if (a == 0)
+          return signed_magnitude(b);
+        /* Addition and subtraction share the XOR of operand low bits. */
+        return nonzero_magnitude(a ^ b);
+      }
+    }
     /* Bounded dividend magnitudes avoid the native minimum/-1 case.
      * Signs can change a nonzero result, but not its magnitude. */
     if ((op == OP_DIV || op == OP_MOD) && magnitude_known(left) &&
@@ -369,6 +387,20 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_POWER && left.magnitude_known && left.value == 1 &&
         right.known && right.value > 0)
       return ((uint64_t)right.value & 1) ? left : known(1);
+    /* Check every multiplication Bash performs, including the final
+     * squaring in ipow. Only a positive even power fixes the sign. */
+    if (op == OP_POWER && left.magnitude_known && right.known &&
+        right.value > 0) {
+      int64_t base = left.value, result = 1, exponent = right.value;
+      do {
+        if (((exponent & 1) && !multiply(result, base, &result)) ||
+            !multiply(base, base, &base))
+          return (arithmetic_value_t){0};
+        exponent >>= 1;
+      } while (exponent);
+      return (right.value & 1) ? signed_magnitude((uint64_t)result)
+                               : known(result);
+    }
     /* Bash evaluates the base first, then returns one for exponent
      * zero without multiplying. An unresolved base may still fail. */
     if (op == OP_POWER && truth_known(left) && right.known && right.value == 0)
@@ -392,6 +424,26 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         magnitude_known(right) &&
         defined_magnitude(left) != defined_magnitude(right))
       return known(op == OP_NE);
+    /* Inexact magnitudes bound the value on both sides of zero.
+     * An exact operand beyond that interval fixes the ordering. */
+    if (op == OP_LT || op == OP_LE || op == OP_GT || op == OP_GE) {
+      if (left.magnitude_known && right.known) {
+        if (right.value > left.value || right.value < -left.value)
+          return known((right.value > 0) == (op == OP_LT || op == OP_LE));
+        if (right.value == left.value && op == OP_LE)
+          return known(1);
+        if (right.value == -left.value && op == OP_GE)
+          return known(1);
+      }
+      if (right.magnitude_known && left.known) {
+        if (left.value > right.value || left.value < -right.value)
+          return known((left.value < 0) == (op == OP_LT || op == OP_LE));
+        if (left.value == right.value && op == OP_GE)
+          return known(1);
+        if (left.value == -right.value && op == OP_LE)
+          return known(1);
+      }
+    }
     /* Values with different low bits cannot be equal. Equal low
      * bits alone do not prove equality. */
     if (op == OP_EQ || op == OP_NE) {

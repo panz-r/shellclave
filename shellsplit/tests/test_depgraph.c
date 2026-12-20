@@ -1293,6 +1293,9 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd /tmp{part} && pwd", "/home/user", "/tmp{part}"},
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
+      {"pwd -LZ && cd /tmp; printf x", "/home/user", "/home/user"},
+      {"umask -SZ && cd /tmp; printf x", "/home/user", "/home/user"},
+      {"dirs -c || cd /tmp; printf x", "/home/user", "/home/user"},
       {"cd -PL /tmp && pwd", "/home/user", "/tmp"},
       {"cd -P / && pwd", "/home/user", "/"},
       {"cd -P /./../. && pwd", "/home/user", "/"},
@@ -1320,6 +1323,9 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "pwd -- -Z && cd \"$destination\"; printf x",
+      "umask -S && cd \"$destination\"; printf x",
+      "dirs -c -Z || cd \"$destination\"; printf x",
       "cd ~ && pwd",
       "cd ~/project && pwd",
       "cd && pwd",
@@ -20116,6 +20122,51 @@ TEST(lowered_loop_prefix_and_combined_file_routes) {
   pass_count++;
 }
 
+TEST(lowered_loop_pwd_standalone_and_pipeline) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in x y; do pwd -P >out; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned writes = 0;
+  for (uint32_t j = 0; j < graph.edge_count; ++j) {
+    const shell_dep_edge_t *e = &graph.edges[j];
+    const shell_dep_node_t *file = &graph.nodes[e->to];
+    writes += e->type == SHELL_EDGE_WRITE && e->source_fd == 1 &&
+              file->type == SHELL_NODE_DOC &&
+              file->doc.kind == SHELL_DOC_FILE && file->doc.path_len == 3 &&
+              !memcmp(file->doc.path, "out", 3);
+  }
+  ASSERT(writes == 2);
+  ASSERT(parse("for i in x; do pwd -L | cat; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned pipes = 0;
+  for (uint32_t j = 0; j < graph.edge_count; ++j)
+    pipes += graph.edges[j].type == SHELL_EDGE_PIPE &&
+             graph.edges[j].source_fd == 1 && graph.edges[j].target_fd == 0;
+  ASSERT(pipes == 1);
+  pass_count++;
+}
+
+TEST(lowered_loop_literal_printf_format) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in x; do printf '%s' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "out");
+  ASSERT(file >= 0);
+  unsigned writes = 0;
+  for (uint32_t j = 0; j < graph.edge_count; ++j) {
+    const shell_dep_edge_t *e = &graph.edges[j];
+    writes += e->type == SHELL_EDGE_WRITE && e->to == (uint32_t)file &&
+              e->source_fd == 1;
+  }
+  ASSERT(writes == 1);
+  ASSERT(parse("for i in x; do printf -v result '%s' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do printf \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -20155,6 +20206,8 @@ TEST(lowered_loop_adjacent_duplication_and_logical_fd) {
       {"for i in x; do >out 2>&1 echo text; done", "out", 6},
       {"for i in x; do >out echo 2>&1; done", "out", 6},
       {"for i in x; do echo >out text 2>&1; done", "out", 6},
+      {"for i in x; do >out echo one two three 2>&1; done", "out", 6},
+      {"for i in x; do echo 2>log one two >&2; done", "log", 6},
       {"for i in x; do echo text | cat >out 2>&1; done", "out", 6},
       {"for i in x; do echo text | 2>log >&2 cat; done", "log", 6},
       {"for i in x; do echo text >out 2>&01; done", "out", 6},
@@ -23694,6 +23747,75 @@ TEST(case_ordinary_protected_whitespace_class_affixes) {
       "<p/no;; esac",
       "case $'a\\t4x' in $'a\\t'[[:xdigit:]]$'\\n') cat <p/no;; *) cat "
       "<p/yes;; esac",
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(selected) / sizeof(*selected); ++i) {
+    ASSERT(shell_dep_graph_parse(selected[i], strlen(selected[i]), "/tmp",
+                                 &limits, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  pass_count++;
+}
+
+TEST(case_ordinary_unicode_set_with_ascii_collating_member) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const char *selected[] = {
+      "case é in [é[.slash.]]|?\?) cat <p/yes;; *) cat <p/no;; esac",
+      "case é in [!é[.x.]]) cat <p/no;; *) cat <p/yes;; esac",
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(selected) / sizeof(*selected); ++i) {
+    ASSERT(shell_dep_graph_parse(selected[i], strlen(selected[i]), "/tmp",
+                                 &limits, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  pass_count++;
+}
+
+TEST(case_ordinary_unicode_set_with_portable_digit_member) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const char *selected[] = {
+      "case é in [é[:digit:]]|?\?) cat <p/yes;; *) cat <p/no;; esac",
+      "case é in [![:digit:]é]) cat <p/no;; *) cat <p/yes;; esac",
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(selected) / sizeof(*selected); ++i) {
+    ASSERT(shell_dep_graph_parse(selected[i], strlen(selected[i]), "/tmp",
+                                 &limits, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  pass_count++;
+}
+
+TEST(case_ordinary_unicode_set_with_other_literal_members) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const char *selected[] = {
+      "case é in []é]|?\?) cat <p/yes;; *) cat <p/no;; esac",
+      "case é in [!é-]) cat <p/no;; *) cat <p/yes;; esac",
+      "case é in [é@=]|?\?) cat <p/yes;; *) cat <p/no;; esac",
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(selected) / sizeof(*selected); ++i) {
+    ASSERT(shell_dep_graph_parse(selected[i], strlen(selected[i]), "/tmp",
+                                 &limits, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  pass_count++;
+}
+
+TEST(case_ordinary_portable_punctuation_exclusions) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const char *selected[] = {
+      "case a in [[:punct:]]) cat <p/no;; *) cat <p/yes;; esac",
+      "case ' ' in [![:punct:]]) cat <p/yes;; *) cat <p/no;; esac",
   };
   shell_dep_graph_t graph;
   for (size_t i = 0; i < sizeof(selected) / sizeof(*selected); ++i) {
@@ -28503,11 +28625,11 @@ TEST(case_arm_catchall_precedes_expensive_matching) {
   ASSERT(shell_dep_graph_parse_with_abstract_predicates(
              ambiguous, sizeof(ambiguous) - 1, "/tmp", &limits, &fact, 1,
              &graph) == SHELL_DEP_EUNMODELED);
-  const char unsupported[] = "case \"$KEEP\" in [[:punct:]]|*) :;; esac";
+  const char unsupported[] = "case \"$KEEP\" in [[:ascii:]]|*) :;; esac";
   ASSERT(shell_dep_graph_parse_with_abstract_predicates(
              unsupported, sizeof(unsupported) - 1, "/tmp", &limits, &fact, 1,
              &graph) != SHELL_DEP_OK);
-  const char skipped[] = "case \"$KEEP\" in *|[[:punct:]]) :;; esac";
+  const char skipped[] = "case \"$KEEP\" in *|[[:ascii:]]) :;; esac";
   ASSERT(shell_dep_graph_parse_with_abstract_predicates(
              skipped, sizeof(skipped) - 1, "/tmp", &limits, &fact, 1, &graph) ==
          SHELL_DEP_OK);
@@ -31303,6 +31425,94 @@ TEST(case_missed_star_rules_out_narrower_star) {
   pass_count++;
 }
 
+TEST(case_quoted_literal_miss_covers_same_value) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case \"$mode\" in 'foo') : ;; foo) cat <unused ;& w) cat "
+               "<input ;; esac",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int input = find_file_doc(&graph, "input");
+  int unused = find_file_doc(&graph, "unused");
+  bool reads_input = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_READ) {
+      ASSERT(unused < 0 || graph.edges[i].from != (uint32_t)unused);
+      reads_input |= input >= 0 && graph.edges[i].from == (uint32_t)input;
+    }
+  ASSERT(reads_input);
+  ASSERT(parse("case \"$mode\" in 'foo') : ;; food) cat <unused ;& w) cat "
+               "<input ;; esac",
+               &graph) == SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
+TEST(case_question_miss_covers_fixed_ascii_literal) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case \"$mode\" in a?c) : ;; abc) cat <unused ;& w) cat <input "
+               ";; esac",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int input = find_file_doc(&graph, "input");
+  int unused = find_file_doc(&graph, "unused");
+  bool reads_input = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_READ) {
+      ASSERT(unused < 0 || graph.edges[i].from != (uint32_t)unused);
+      reads_input |= input >= 0 && graph.edges[i].from == (uint32_t)input;
+    }
+  ASSERT(reads_input);
+  ASSERT(parse("case \"$mode\" in a?c) : ;; abbc) cat <unused ;& w) cat <input "
+               ";; esac",
+               &graph) == SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
+TEST(case_explicit_list_miss_covers_member) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case \"$mode\" in a[bd]c) : ;; abc) cat <unused ;& w) cat "
+               "<input ;; esac",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int input = find_file_doc(&graph, "input");
+  int unused = find_file_doc(&graph, "unused");
+  bool reads_input = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_READ) {
+      ASSERT(unused < 0 || graph.edges[i].from != (uint32_t)unused);
+      reads_input |= input >= 0 && graph.edges[i].from == (uint32_t)input;
+    }
+  ASSERT(reads_input);
+  ASSERT(parse("case \"$mode\" in a[bd]c) : ;; axc) cat <unused ;& w) cat "
+               "<input ;; esac",
+               &graph) == SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
+TEST(case_explicit_list_miss_covers_smaller_list) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case \"$mode\" in a[bdx]c) : ;; a[xb]c) cat <unused ;& w) cat "
+               "<input ;; esac",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int input = find_file_doc(&graph, "input");
+  int unused = find_file_doc(&graph, "unused");
+  bool reads_input = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_READ) {
+      ASSERT(unused < 0 || graph.edges[i].from != (uint32_t)unused);
+      reads_input |= input >= 0 && graph.edges[i].from == (uint32_t)input;
+    }
+  ASSERT(reads_input);
+  ASSERT(parse("case \"$mode\" in a[bdx]c) : ;; a[yb]c) cat <unused ;& w) cat "
+               "<input ;; esac",
+               &graph) == SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -33090,6 +33300,10 @@ int main(int argc, char **argv) {
   RUN(case_ordinary_repeated_portable_digit_terms);
   RUN(case_ordinary_case_class_no_digit_or_space);
   RUN(case_ordinary_protected_whitespace_class_affixes);
+  RUN(case_ordinary_unicode_set_with_ascii_collating_member);
+  RUN(case_ordinary_unicode_set_with_portable_digit_member);
+  RUN(case_ordinary_unicode_set_with_other_literal_members);
+  RUN(case_ordinary_portable_punctuation_exclusions);
   RUN(case_ordinary_portable_digit_class);
   RUN(case_set_compound_digit_class);
   RUN(case_utf8_members_with_ascii_selector);
@@ -33284,6 +33498,10 @@ int main(int argc, char **argv) {
   RUN(case_break_misses_cover_alternative_union);
   RUN(case_missed_star_rules_out_literal);
   RUN(case_missed_star_rules_out_narrower_star);
+  RUN(case_quoted_literal_miss_covers_same_value);
+  RUN(case_question_miss_covers_fixed_ascii_literal);
+  RUN(case_explicit_list_miss_covers_member);
+  RUN(case_explicit_list_miss_covers_smaller_list);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);
@@ -33334,6 +33552,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_truncated_lowered_guard);
   RUN(validation_rejects_missing_lowered_bridge);
   RUN(lowered_loop_prefix_and_combined_file_routes);
+  RUN(lowered_loop_pwd_standalone_and_pipeline);
+  RUN(lowered_loop_literal_printf_format);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);

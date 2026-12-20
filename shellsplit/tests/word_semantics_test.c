@@ -2657,7 +2657,7 @@ static void semantics_test_modern_shell_syntax_boundaries(void) {
       "select item in one; do :; done",
       "coproc worker { echo ok; }",
       "case value in [a-z]) :;; esac",
-      "case value in [[:punct:]]) :;; esac",
+      "case value in [[:ascii:]]) :;; esac",
       SHELLSPLIT_TEST_UNMODELED_BINARY_CONDITION("/tmp/x"),
       "{ " SHELLSPLIT_TEST_UNMODELED_BINARY_CONDITION("value") "; }",
       "echo $( " SHELLSPLIT_TEST_UNMODELED_BINARY_CONDITION("/tmp/x") " )",

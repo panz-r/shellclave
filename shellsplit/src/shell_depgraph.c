@@ -11772,6 +11772,62 @@ static SHELL_NONNULL(1) uint8_t
 }
 
 typedef struct {
+  const char *allowed;
+  size_t position;
+  unsigned phase;
+  bool bad;
+} dep_short_options_t;
+
+static SHELL_NONNULL(2) bool dep_short_option_byte(unsigned char byte,
+                                                   void *context) {
+  dep_short_options_t *option = context;
+  size_t position = option->position++;
+  if (position == 0)
+    option->phase = byte == '-';
+  else if (position == 1 && option->phase == 1 && byte == '-')
+    option->phase = 0; /* Long forms and -- do not prove failure here. */
+  else if (option->phase) {
+    option->phase = 2;
+    option->bad |= !shell_ascii_in(option->allowed, byte);
+  }
+  return true;
+}
+
+/* Static short options with no argument operands. Stop at dynamic words,
+ * a non-option or --, because later words need not be parsed as options. */
+static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
+    const dep_token_list_t *tokens, uint32_t command, const char *allowed) {
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    dep_short_options_t option = {.allowed = allowed};
+    if (!shell_source_visit_static_argument(word->start, word->len,
+                                            dep_short_option_byte, &option) ||
+        option.phase != 2)
+      return false;
+    if (option.bad)
+      return true;
+  }
+  return false;
+}
+
+/* Clearing with the sole -c option returns before querying or printing the
+ * stack. Redirect and word-expansion failures are composed by the caller. */
+static SHELL_NONNULL(1) bool dep_dirs_clear_only(const dep_token_list_t *tokens,
+                                                 uint32_t command) {
+  bool clear = false;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    if (clear || !dep_token_static_equals(&tokens->tokens[i], "-c"))
+      return false;
+    clear = true;
+  }
+  return clear;
+}
+
+typedef struct {
   unsigned long long magnitude;
   size_t length;
   unsigned phase;
@@ -26428,6 +26484,7 @@ static bool dep_for_command_byte(unsigned char byte, size_t offset,
 static SHELL_NONNULL(1) bool dep_for_stable_command(const dep_token_t *word) {
   if (dep_token_static_equals(word, ":") ||
       dep_token_static_equals(word, "echo") ||
+      dep_token_static_equals(word, "pwd") ||
       dep_token_static_equals(word, "true") ||
       dep_token_static_equals(word, "false"))
     return true;
@@ -29646,7 +29703,12 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
         goto failed;
       }
     } else if (!dep_for_stable_command(&tokens.tokens[command_word])) {
-      goto failed;
+      /* A literal data-only printf format cannot change shell state.
+       * Other formats and option forms remain outside this subset. */
+      if (!dep_token_static_equals(&tokens.tokens[command_word], "printf") ||
+          command_word + 1 >= tokens.count ||
+          !dep_token_static_equals(&tokens.tokens[command_word + 1], "%s"))
+        goto failed;
     }
     bool document = i + 1 < plan->body.count &&
                     plan->body.cmds[i + 1].type == SHELL_TYPE_HEREDOC;
@@ -29668,11 +29730,10 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
         if (!redirects || document || word + 1 >= tokens.count ||
             dep_loop_is_test_command(&tokens.tokens[command_word]))
           goto failed;
-        /* At most one ordinary static word can separate the two routes.
+        /* Ordinary static words do not change the descriptor routes.
          * A dynamic intervening word drops the witness below. */
-        unsigned dup = preceding_file && word - preceding_operand <= 2u
-                           ? dep_loop_duplicate_file(preceding_file, arg)
-                           : 0;
+        unsigned dup =
+            preceding_file ? dep_loop_duplicate_file(preceding_file, arg) : 0;
         if (dup) {
           if (pipe_out || (redirected & dup))
             goto failed;
@@ -32728,6 +32789,16 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
               : DEP_STATUS_EITHER;
       if (effective_builtin)
         outcomes = dep_static_command_status(effective_builtin);
+      if (effective_builtin &&
+          ((dep_token_static_equals(effective_builtin, "pwd") &&
+            dep_bad_short_options(tokens, effective_command, "LP")) ||
+           (dep_token_static_equals(effective_builtin, "umask") &&
+            dep_bad_short_options(tokens, effective_command, "Sp"))))
+        outcomes = DEP_STATUS_MAY_FAIL;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "dirs") &&
+          dep_dirs_clear_only(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_SUCCEED;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED
@@ -35031,13 +35102,23 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
     ++*cursor;
     return true;
   }
-  if ((byte == '\'' || byte == '"') && limit - *cursor >= 2 &&
-      text[*cursor + 1] == (char)byte) {
-    *cursor += 2;
+  if (byte == '\'' || byte == '"') {
+    size_t end = *cursor + 1;
+    while (end < limit && text[end] != (char)byte) {
+      unsigned char interior = text[end++];
+      SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted() ||
+          (!shell_ascii_alnum(interior) &&
+           !shell_ascii_in(" _.-+/@:,?*[]", interior)))
+        return false;
+    }
+    if (end == limit)
+      return false;
+    *cursor = end + 1;
     return true;
   }
   if (byte == '\\' && limit - *cursor >= 2 &&
-      shell_ascii_in("*?[]", text[*cursor + 1])) {
+      shell_ascii_in("*?[] \t", text[*cursor + 1])) {
     *cursor += 2;
     return true;
   }
@@ -35077,6 +35158,14 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
       if (!dep_loop_subject_gap(text, start, &cursor, allow_literals))
         return false;
       literal = true;
+    }
+    if (allow_literals && fragment.kind == SHELL_WORD_FRAGMENT_ANSI_C &&
+        !fragment.quote && start == cursor) {
+      /* The bounded scalar planner decodes and validates the entire quote;
+       * it does not treat the resulting bytes as syntax or a scalar read. */
+      cursor = fragment.after;
+      literal = true;
+      continue;
     }
     const char *name;
     size_t raw, logical;
@@ -44731,8 +44820,9 @@ static int dep_compare_assignment_names(const void *context, uint32_t index,
   return memcmp(a->name, b->name, a->name_len);
 }
 
-/* A loop transfer must be a direct, unnegated command targeting one loop. */
-static bool dep_validate_lowered_command_target(const shell_dep_cmd_t *cmd) {
+/* Validate the direct lowered command; a transfer targets one loop. */
+static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
+    const shell_dep_cmd_t *cmd) {
   dep_token_t target;
   if (cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
       cmd->effective_command_token != 0 ||
@@ -44740,6 +44830,12 @@ static bool dep_validate_lowered_command_target(const shell_dep_cmd_t *cmd) {
     return false;
   if (dep_for_stable_command(&target) || dep_loop_is_test_command(&target))
     return true;
+  if (dep_token_static_equals(&target, "printf")) {
+    if (cmd->token_count < 2)
+      return false;
+    dep_token_t format = {cmd->tokens[1], cmd->token_lens[1]};
+    return format.start && format.len && dep_token_static_equals(&format, "%s");
+  }
   if (cmd->pipeline_negation_count ||
       (!dep_token_static_equals(&target, "break") &&
        !dep_token_static_equals(&target, "continue")))
@@ -45579,13 +45675,19 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       unsigned mask = dep_loop_redirect(op, target);
       uint32_t dup = t + 2;
       unsigned alias = 0;
-      if (mask && dup + 1 < tokens.count) {
-        const dep_token_t *next = &tokens.tokens[dup];
-        if (dup + 2 < tokens.count &&
-            classify_redirect(next) == DEP_REDIRECT_NONE &&
-            !shell_source_argument_has_dynamic_syntax(next->start, next->len))
+      if (mask == (1u << 1) || mask == (1u << 2)) {
+        /* Scan only as far as the next redirect or the first dynamic
+         * word. Neither can be crossed by a file-to-alias proof. */
+        while (dup + 1 < tokens.count) {
+          const dep_token_t *next = &tokens.tokens[dup];
+          if (classify_redirect(next) != DEP_REDIRECT_NONE) {
+            alias = dep_loop_duplicate_file(mask, next);
+            break;
+          }
+          if (shell_source_argument_has_dynamic_syntax(next->start, next->len))
+            break;
           ++dup;
-        alias = dep_loop_duplicate_file(mask, &tokens.tokens[dup]);
+        }
       }
       mask |= alias;
       if (!mask || mask != list->masks[redirect_index] || (redirected & mask))
@@ -45601,9 +45703,13 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       const shell_dep_doc_t *doc = list->docs[redirect_index++];
       if (target->start != doc->path || target->len != doc->path_len)
         return false;
-      if (alias && dup != t + 2)
-        tokens.tokens[argv_count++] = tokens.tokens[t + 2];
-      t = alias ? dup + 2 : t + 2;
+      if (alias) {
+        for (uint32_t word = t + 2; word < dup; ++word)
+          tokens.tokens[argv_count++] = tokens.tokens[word];
+        t = dup + 2;
+      } else {
+        t += 2;
+      }
     }
     if (!argv_count || redirect_index != list->count)
       return false;
@@ -47733,7 +47839,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                 dep_validation_test_program(argv.tokens, argv.count, true, true,
                                             NULL, NULL);
           } else {
-            admitted = dep_for_stable_command(&word);
+            /* The metadata pass checked printf's literal format. */
+            admitted = dep_for_stable_command(&word) ||
+                       dep_token_static_equals(&word, "printf");
           }
         }
         if (!admitted || !cmd->effective_command_known ||
