@@ -21390,6 +21390,29 @@ TEST(lowered_loop_printf_left_signed_numeric) {
   pass_count++;
 }
 
+TEST(lowered_loop_printf_flagged_hexadecimal_float) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in 1; do printf '%+8.2a|%#A' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "out");
+  ASSERT(file >= 0);
+  unsigned writes = 0;
+  for (uint32_t j = 0; j < graph.edge_count; ++j) {
+    const shell_dep_edge_t *edge = &graph.edges[j];
+    writes += edge->type == SHELL_EDGE_WRITE && edge->to == (uint32_t)file &&
+              edge->source_fd == 1;
+  }
+  ASSERT(writes == 1);
+  ASSERT(parse("for i in 1; do printf '%#*a' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%+1025A' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%#.1025A' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_umask_query_format) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do >out umask -S; done", &graph) == SHELL_DEP_OK);
@@ -39482,6 +39505,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_printf_empty_numeric_precision);
   RUN(lowered_loop_printf_intmax_length);
   RUN(lowered_loop_printf_left_signed_numeric);
+  RUN(lowered_loop_printf_flagged_hexadecimal_float);
   RUN(lowered_loop_umask_query_format);
   RUN(lowered_loop_umask_read_only_print_forms);
   RUN(lowered_loop_umask_separate_print_options);
