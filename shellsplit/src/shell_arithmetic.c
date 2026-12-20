@@ -355,6 +355,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return right;
       if (right.boolean && parity(left) == PARITY_ODD)
         return left;
+      /* The only even values in [-2,0] are -2 and zero. */
+      if ((left.lower_two && parity(left) == PARITY_EVEN && right.known &&
+           right.value == -2) ||
+          (right.lower_two && parity(right) == PARITY_EVEN && left.known &&
+           left.value == -2))
+        return known(-2);
       /* Every possible set bit of [0,2] is already set in this mask. */
       if (left.upper_two && right.known && ((uint64_t)right.value & 3u) == 3u)
         return right;
