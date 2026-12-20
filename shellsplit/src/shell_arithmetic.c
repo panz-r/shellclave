@@ -1566,7 +1566,9 @@ static SHELL_NONNULL(1) arithmetic_value_t
         value = known(0);
       else if (c == '~' && (value.boolean || value.upper_two)) {
         int low = parity(value);
+        /* Only the Boolean's complement is confined to {-2,-1}. */
         value = (arithmetic_value_t){.nonzero = true,
+                                     .lower_two = value.boolean,
                                      .parity = low == PARITY_EVEN ? PARITY_ODD
                                                : low == PARITY_ODD
                                                    ? PARITY_EVEN
