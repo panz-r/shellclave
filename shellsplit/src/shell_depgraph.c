@@ -12569,12 +12569,11 @@ static SHELL_NONNULL(2) bool dep_wait_name_byte(unsigned char byte,
   return true;
 }
 
-/* A sole literal name or digit-leading malformed PID cannot be waited on.
- * Do not assume failure survives a later wait operand. */
-static SHELL_NONNULL(1) bool dep_wait_bad_single_name(
+/* If every explicit operand is invalid, none can wait or replace the
+ * failure with a valid process or job status. */
+static SHELL_NONNULL(1) bool dep_wait_all_bad_names(
     const dep_token_list_t *tokens, uint32_t command) {
   bool end_options = false, consumed = false;
-  dep_wait_name_t name = {0};
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -12583,12 +12582,14 @@ static SHELL_NONNULL(1) bool dep_wait_bad_single_name(
       end_options = true;
       continue;
     }
-    if (consumed || !shell_source_visit_static_argument(
-                        word->start, word->len, dep_wait_name_byte, &name))
+    dep_wait_name_t name = {0};
+    if (!shell_source_visit_static_argument(word->start, word->len,
+                                            dep_wait_name_byte, &name) ||
+        !name.invalid)
       return false;
     consumed = true;
   }
-  return consumed && name.invalid;
+  return consumed;
 }
 
 /* Bash requires both an optstring and a destination before the getopts
@@ -34351,7 +34352,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_token_static_equals(effective_builtin, "wait") &&
           (dep_bad_short_options(tokens, effective_command, "fnp", false,
                                  "p") ||
-           dep_wait_bad_single_name(tokens, effective_command)))
+           dep_wait_all_bad_names(tokens, effective_command)))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
