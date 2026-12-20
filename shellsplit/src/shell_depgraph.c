@@ -36929,7 +36929,7 @@ static SHELL_NONNULL(1) bool dep_loop_literal_path_operand(
     unsigned char byte = choice->operand[j];
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted() ||
-        !(shell_ascii_alnum(byte) || shell_ascii_in("._/-", byte)))
+        !(shell_ascii_alnum(byte) || shell_ascii_in("._/-+@,:=", byte)))
       return false;
   }
   return true;
