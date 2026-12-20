@@ -888,8 +888,16 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   size_t first = left + 1u + negate;
   for (size_t i = 0; i < sizeof(classes) / sizeof(*classes); ++i) {
     size_t width = strlen(classes[i].term);
-    if (right != first + width + 1u ||
-        memcmp(p->bytes + first, classes[i].term, width))
+    size_t term = first;
+    while (term < right - 1u && shell_ascii_alnum(p->bytes[term]))
+      ++term;
+    if (width > right - 1u - term ||
+        memcmp(p->bytes + term, classes[i].term, width))
+      continue;
+    size_t after = term + width, end = right - 1u;
+    while (after < end && shell_ascii_alnum(p->bytes[after]))
+      ++after;
+    if (after != end)
       continue;
     *recognized = true;
     if (!subject)
@@ -917,7 +925,10 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
                  ? SHELL_CASE_NO_MATCH
                  : SHELL_CASE_UNSUPPORTED_PATTERN;
     }
-    if (!subject[0] || !strchr(classes[i].members, (unsigned char)subject[0]))
+    unsigned char byte = (unsigned char)subject[0];
+    if (!byte || (!strchr(classes[i].members, byte) &&
+                  !memchr(p->bytes + first, byte, term - first) &&
+                  !memchr(p->bytes + term + width, byte, end - term - width)))
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     if (negate)
       return SHELL_CASE_NO_MATCH;
