@@ -6074,13 +6074,15 @@ static SHELL_NONNULL(1, 2) bool dep_fd_widen(dep_route_state_t *state,
     }
     DEP_TRACE(SHELLSPLIT_TRACE_WIDEN, 1);
     widenings++;
+    bool new_root =
+        joined.root != roots[best_low] && joined.root != roots[best_high];
     roots[best_low] = joined.root;
     memmove(&roots[best_high], &roots[best_high + 1],
             (n - best_high - 1) * sizeof(roots[0]));
     n--;
     /* A join can subsume a third retained version. Count distinct roots,
      * otherwise we can perform an additional lossy widening needlessly. */
-    for (uint32_t i = 0; i < n; ++i) {
+    for (uint32_t i = 0; new_root && i < n; ++i) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_ALTERNATIVES);
       if (shell_source_resource_error() != SHELL_OK)
         return false;
