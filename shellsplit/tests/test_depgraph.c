@@ -21746,6 +21746,11 @@ TEST(lowered_loop_printf_alternate_unsigned) {
 
 TEST(lowered_loop_printf_ascii_unicode_escapes) {
   shell_dep_graph_t graph;
+  ASSERT(parse("for i in sample; do printf '\\u0025s%s\\U00000025' \"$i\" "
+               ">out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in x; do printf '\\u41:%s\\U42' \"$i\" >out; done",
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);

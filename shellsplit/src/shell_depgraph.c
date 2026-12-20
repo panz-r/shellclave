@@ -28173,10 +28173,9 @@ static const char *dep_printf_length_conversions(unsigned char modifier,
                                                                : "diouxX";
 }
 
-/* Short Unicode escapes enter only when their value is printable ASCII.
- * Exclude percent consistently with the complete Unicode escape subset. */
+/* Short Unicode escapes enter only when their value is printable ASCII. */
 static bool dep_printf_short_unicode_value(unsigned value) {
-  return value >= 32u && value <= 126u && value != '%';
+  return value >= 32u && value <= 126u;
 }
 
 static dep_printf_state_t dep_printf_integer_length(unsigned char byte) {
@@ -28679,7 +28678,8 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       }
       if (--*escape_left)
         return true;
-      *state = *field && *field != '%' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      /* Unicode escapes emit data directly, including a literal percent. */
+      *state = *field ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
       return *state == DEP_PRINTF_TEXT;
     }
     if (nibble < 16u) {
