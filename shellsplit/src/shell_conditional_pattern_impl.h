@@ -3634,11 +3634,11 @@ static SHELL_NONNULL(1, 4) bool case_proof_repetition_generators_cover(
   }
   case_proof_repetition_t inner;
   if (!case_proof_repetition_parts(source, word, stop, true, &inner)) {
-    /* With an empty witness in the earlier closure, any number of
-     * independently covered adjacent groups can be concatenated. */
-    if (!outer->nullable)
-      return false;
-    bool split = false;
+    /* For a positive earlier closure, admit empty intermediate factors
+     * only if a separate factor guarantees a nonempty whole product. */
+    case_proof_repetition_t product = *outer;
+    product.nullable = true;
+    bool split = false, nonempty = false;
     for (size_t at = word; at < stop;) {
       if (stop - at < 3 || (source[at] != '*' && source[at] != '+') ||
           source[at + 1] != '(' || !shell_source_work_charge(2))
@@ -3650,13 +3650,20 @@ static SHELL_NONNULL(1, 4) bool case_proof_repetition_generators_cover(
       } while (source[after++] == '|');
       if (after == stop && !split)
         return false;
-      if (!case_proof_repetition_generators_cover(source, at, after, outer,
+      if (!outer->nullable && !nonempty && source[at] == '+') {
+        size_t body = at + 2;
+        /* One unbranched nonempty literal generator guarantees at least
+         * one character. A wildcard or optional arm is not a witness. */
+        nonempty = body < after - 1 &&
+                   case_proof_repetition_literal(source, body, after - 1);
+      }
+      if (!case_proof_repetition_generators_cover(source, at, after, &product,
                                                   depth + 1))
         return false;
       split = true;
       at = after;
     }
-    return split;
+    return split && (outer->nullable || nonempty);
   }
   bool leading = inner.list != word + 2;
   bool trailing = inner.close + 1 != stop;
