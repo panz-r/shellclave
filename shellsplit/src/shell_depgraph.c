@@ -37909,7 +37909,7 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
       if (byte == '"' && interior == '\\')
         continue;
       if (interior < 0x80 && interior != '\t' && interior != '\n' &&
-          !shell_ascii_alnum(interior) &&
+          interior != '\r' && !shell_ascii_alnum(interior) &&
           !shell_ascii_in(" _.-+/@:,?*[]=;#&|<>(){}!~^%", interior))
         return false;
     }
@@ -37962,7 +37962,7 @@ static SHELL_NONNULL(1) bool dep_loop_literal_default(
 static bool dep_loop_subject_quoted_byte(unsigned char byte) {
   return byte >= 0x80 || shell_ascii_alnum(byte) ||
          shell_ascii_in(" _.-+/@:,?*[]=;#&|<>(){}!~^%", byte) || byte == '\t' ||
-         byte == '\n' || byte == '\'';
+         byte == '\n' || byte == '\r' || byte == '\'';
 }
 
 /* Forward gaps may contain a protected quote rather than a delimiter.
