@@ -220,10 +220,9 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
             return false;
           n->wide_positions[n->wide_count++] = (uint8_t)scalar;
           ++set.wide_count;
-        } else {
-          set.excluded = 0;
-          set.uncertain = n->uncertain_set = true;
         }
+        /* The byte matcher cannot resolve a multi-byte symbol spelling
+         * here. Its invalid sentinel is not a byte in a strict selector. */
         i = tail + 1u;
         continue;
       }
