@@ -19,6 +19,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {"! -n $x", "", true, true},
       {"-t $x", "", false, true},
       {"-o $x", "", false, true},
+      {R"("räksmörgås ${x}"${x} == "räksmörgås one twoone two")", "one two",
+       true, true, 2},
       {R"("${x} / ${x}"${x} == "one two / one twoone two")", "one two", true,
        true, 3},
       {R"("${x} post"${x} == "one two postone two")", "one two", true, true, 2},
