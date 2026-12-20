@@ -6458,6 +6458,12 @@ static SHELL_NONNULL(1, 2, 4) bool dep_fd_branch_finish(
       return false;
   }
   if (kind == SHELL_GROUP_CASE) {
+    if (context->cases->group[group].trailing_empty &&
+        (exit->mask & DEP_STATUS_MAY_FAIL)) {
+      if (!dep_fd_add(exit, 0, exit->state[1], journal))
+        return false;
+      exit->mask &= (uint8_t)~DEP_STATUS_MAY_FAIL;
+    }
     const dep_fd_flow_t *entry =
         no_arm_event ? flow : &stream->if_failure[group];
     if (context->cases->group[group].empty_success)

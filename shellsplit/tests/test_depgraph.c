@@ -29699,6 +29699,50 @@ TEST(case_empty_fallthrough_converges_on_universal_successor) {
   pass_count++;
 }
 
+TEST(case_trailing_empty_selected_arm_returns_success) {
+  const char *sources[] = {
+      "case x in x) false ;& y) ;; esac && cat <after",
+      "case x in x) false ;;& x) ;;& y) : ;; esac && cat <after",
+      "case \"$mode\" in *) false ;;& *) ;;& esac && cat <after",
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int input = find_file_doc(&graph, "after");
+    int cat = find_cmd_tokens(&graph, "cat", NULL);
+    ASSERT(input >= 0 && cat >= 0 &&
+           has_edge(&graph, SHELL_EDGE_READ, (uint32_t)input, (uint32_t)cat));
+  }
+  ASSERT(parse("case x in x) exec 3<input && false ;& y) ;; "
+               "esac && cat <&3",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int input = find_file_doc(&graph, "input");
+  int cat = find_cmd_tokens(&graph, "cat", NULL);
+  ASSERT(input >= 0 && cat >= 0 &&
+         has_edge(&graph, SHELL_EDGE_READ, (uint32_t)input, (uint32_t)cat));
+  ASSERT(parse("case x in x) cd /case-dir || exit; false ;& y) ;; "
+               "esac && cat <after",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  cat = find_cmd_tokens(&graph, "cat", NULL);
+  ASSERT(cat >= 0 && graph.nodes[cat].cmd.cwd_known);
+  ASSERT_STR_EQ(get_cwd_str(&graph, graph.nodes[cat].cmd.cwd_offset),
+                "/case-dir");
+  ASSERT(parse("case x in x) exit 1 ;& y) ;; esac && cat <after", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  input = find_file_doc(&graph, "after");
+  cat = find_cmd_tokens(&graph, "cat", NULL);
+  ASSERT(input < 0 || cat < 0 ||
+         !has_edge(&graph, SHELL_EDGE_READ, (uint32_t)input, (uint32_t)cat));
+  ASSERT(parse("case \"$mode\" in *) false ;;& x) ;;& esac", &graph) ==
+         SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -31604,6 +31648,7 @@ int main(int argc, char **argv) {
   RUN(case_retest_carries_state_past_unmatched_arms);
   RUN(case_universal_pattern_settles_sequential_unknown_selector);
   RUN(case_empty_fallthrough_converges_on_universal_successor);
+  RUN(case_trailing_empty_selected_arm_returns_success);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);

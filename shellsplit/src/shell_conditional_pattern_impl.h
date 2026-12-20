@@ -994,7 +994,7 @@ shell_error_t shell_case_select_arms(const char *source,
     return SHELL_ETRUNC;
   bool remaining = true;
   bool forced = false, ran_body = false, uncertain = false;
-  bool require_universal = false;
+  bool require_universal = false, last_empty = false;
   bool selected[SHELL_MAX_CASE_CLAUSES];
   shell_case_dispatch_t result = {.first_body = UINT16_MAX};
   uint16_t next = group->case_first_clause;
@@ -1034,6 +1034,14 @@ shell_error_t shell_case_select_arms(const char *source,
        * at the next body if its pattern covers all selectors. Nothing in
        * this empty arm changes cwd, descriptors or completion status. */
       require_universal = !empty_retest;
+      if (empty_retest && result.sequential && ran_body && remaining) {
+        /* Before the first body an empty retest is transparent. After a
+         * body it can replace that body's status even when no later
+         * patterns match, so require a definite answer. */
+        if (match != SHELL_CASE_MATCH)
+          return SHELL_EPARSE;
+        last_empty = true;
+      }
       selected[arm] = false;
       continue;
     }
@@ -1049,6 +1057,7 @@ shell_error_t shell_case_select_arms(const char *source,
       bool has_body = clause->command_count != 0 || clause->group_count != 0;
       if (has_body && !ran_body)
         result.first_body = arm;
+      last_empty = !has_body;
       ran_body |= has_body;
       if (!forced)
         result.choices++;
@@ -1062,6 +1071,7 @@ shell_error_t shell_case_select_arms(const char *source,
   }
   if (result.sequential && uncertain)
     return SHELL_EPARSE;
+  result.trailing_empty = result.sequential && ran_body && last_empty;
   result.choices = result.sequential ? 1 : result.choices + remaining;
   result.empty_success =
       result.sequential ? !ran_body : result.empty_success || remaining;

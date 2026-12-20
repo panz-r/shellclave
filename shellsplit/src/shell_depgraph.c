@@ -12687,6 +12687,9 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
         } else {
           body = stream->if_exit[group] | (last == UINT32_MAX ? 0 : body);
         }
+        if (context->cases->group[group].trailing_empty &&
+            (body & DEP_STATUS_EITHER))
+          body = (body & ~DEP_STATUS_EITHER) | DEP_STATUS_MAY_SUCCEED;
         if (context->cases->group[group].empty_success)
           body |= DEP_STATUS_MAY_SUCCEED;
       }
@@ -13120,6 +13123,11 @@ static SHELL_NONNULL(1) void dep_cwd_branch_finish(
          pending; pending &= pending - 1u) {
       unsigned outcome = (unsigned)shell_ctz32(pending);
       dep_case_cwd_add(exit, outcome, flow->state[outcome], imprecise);
+    }
+    if (context->cases->group[group].trailing_empty &&
+        (exit->mask & DEP_STATUS_MAY_FAIL)) {
+      dep_case_cwd_add(exit, 0, exit->state[1], imprecise);
+      exit->mask &= (uint8_t)~DEP_STATUS_MAY_FAIL;
     }
     const dep_cwd_flow_t *entry =
         no_arm_event ? flow : &frame->cwd_if_failure[group];
