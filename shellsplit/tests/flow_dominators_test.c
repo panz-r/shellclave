@@ -98,7 +98,9 @@ static void check_four_point_cuts(const shell_flow_graph_t *g,
     if (root_bits & (1u << id))
       roots[count++] = id;
   backward_probe_t probe = {0};
-  shell_flow_point_set_t reachable;
+  shell_flow_point_set_t reachable, begins = {0}, forward;
+  for (uint16_t r = 0; r < count; ++r)
+    shell_flow_point_insert(&begins, roots[r]);
   for (unsigned cut_bits = 0; cut_bits < 16; ++cut_bits) {
     shell_flow_point_set_t cuts = {0};
     shell_flow_graph_t pruned = {.point_count = 4};
@@ -122,6 +124,17 @@ static void check_four_point_cuts(const shell_flow_graph_t *g,
     CHECK(shell_flow_walk_reverse(g, &index, roots, count, record_backward,
                                   &probe));
     shell_flow_reverse_cut_index(g, &index, roots, count, &cuts, &reachable);
+    shell_flow_forward_cut_index(g, &begins, &cuts, &forward);
+    bool union_reached[4] = {0};
+    for (uint16_t r = 0; r < count; ++r) {
+      bool from_root[4];
+      closure(&pruned, roots[r], SHELL_FLOW_NO_POINT, from_root);
+      if (!probe.cuts[roots[r]])
+        for (uint16_t to = 0; to < 4; ++to)
+          union_reached[to] |= from_root[to];
+    }
+    for (uint16_t to = 0; to < 4; ++to)
+      CHECK(shell_flow_point_contains(&forward, to) == union_reached[to]);
     for (uint16_t start = 0; start < 4; ++start) {
       bool reached[4], can_exit = false;
       closure(&pruned, start, SHELL_FLOW_NO_POINT, reached);

@@ -148,6 +148,17 @@ static inline SHELL_NONNULL(1) bool shell_flow_point_contains(
 void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
                               shell_flow_point_set_t *out) SHELL_NONNULL(1, 3);
 
+/* Index points reachable from any root after removing all cut points.
+ * Roots and cuts are initialized sets for the same graph as the forward
+ * index; any root in cuts is ignored. out must not overlap any input.
+ * This handles disconnected and cyclic graphs in O(points + edges) time
+ * with no heap allocation. It reports graph paths, not runtime feasibility. */
+void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
+                                  const shell_flow_point_set_t *roots,
+                                  const shell_flow_point_set_t *cuts,
+                                  shell_flow_point_set_t *out)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Index points from which a root is reachable after removing every point in
  * cuts (including any roots in cuts). out replaces its previous contents.
  * graph, index and roots have the same topology and root preconditions as

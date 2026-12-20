@@ -626,6 +626,26 @@ void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
   }
 }
 
+void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
+                                  const shell_flow_point_set_t *roots,
+                                  const shell_flow_point_set_t *cuts,
+                                  shell_flow_point_set_t *out) {
+  memset(out->bits, 0, (graph->point_count + 7u) / 8u);
+  uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
+  for (uint16_t id = 0; id < graph->point_count; ++id)
+    if (shell_flow_point_contains(roots, id) &&
+        !shell_flow_point_contains(cuts, id))
+      flow_push_unseen(out->bits, pending, &count, id);
+  while (count) {
+    const shell_flow_point_t *point = &graph->points[pending[--count]];
+    for (uint8_t e = 0; e < point->successor_count; ++e) {
+      uint16_t next = point->successor[e];
+      if (!shell_flow_point_contains(cuts, next))
+        flow_push_unseen(out->bits, pending, &count, next);
+    }
+  }
+}
+
 bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,
                              const shell_flow_reverse_t *index,
                              const uint16_t *roots, uint16_t root_count,
