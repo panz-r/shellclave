@@ -753,6 +753,66 @@ static void test_cleanup_attempt(void) {
   st_policy_free(commands);
 }
 
+static void test_single_file_budget(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("discard_item *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 0");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *discard = command_policy("discard_item *");
+  sg_effect_operand_model_t model = {.shape_policy = discard,
+                                     .command = OPERAND_TEXT("discard_item"),
+                                     .argument = 1};
+  sg_effect_rule_t rule = {
+      .id = 143,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = discard,
+                .operand_model = &model},
+      .action = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char *const covered[] = {
+      "probe",
+      "discard_item a; discard_item ./a; discard_item /project/a",
+      "if probe; then discard_item a; else discard_item b; fi",
+      "if probe; then discard_item a; exit 0; fi; discard_item b",
+      "exit 0; discard_item a; discard_item b",
+  };
+  for (size_t i = 0; i < sizeof(covered) / sizeof(*covered); ++i)
+    check(gate, covered[i], SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char *const unproved[] = {
+      "discard_item a; discard_item b",
+      "if probe; then discard_item a; else discard_item b; fi; discard_item a",
+      "if probe; then discard_item a; fi; discard_item b",
+      "discard_item a | discard_item a",
+      "discard_item \"$target\"",
+  };
+  for (size_t i = 0; i < sizeof(unproved) / sizeof(*unproved); ++i) {
+    sg_effect_result_t got =
+        check(gate, unproved[i], SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 143);
+    CHECK(graph.nodes[got.first_owner].cmd.token_lens[0] == 12);
+    CHECK(!memcmp(graph.nodes[got.first_owner].cmd.tokens[0], "discard_item",
+                  12));
+    CHECK(sg_result_deciding_policy(&result).effect_rule_id == 143);
+  }
+  rule.first.path = "/project/a";
+  rule.first.path_length = sizeof("/project/a") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  rule.join = SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+
+  sg_gate_free(gate);
+  st_policy_free(discard);
+  st_policy_free(commands);
+}
+
 static void test_aux_fd_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -2190,6 +2250,7 @@ int main(void) {
   test_aux_fd_handoff();
   test_explicit_destination();
   test_cleanup_attempt();
+  test_single_file_budget();
   test_child_environment_prefix();
   test_prior_success();
   test_prior_success_pair_reuse();

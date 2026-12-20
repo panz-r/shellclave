@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <xxhash.h>
+
 typedef struct {
   sg_effect_rule_t rule;
   int rank;
@@ -125,8 +127,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            valid_operand_bytes((sg_effect_operand_bytes_t){
                c->destination, c->destination_length});
   if (c->kind == SG_EFFECT_COMMAND_FILE_OPERAND)
-    return c->owner_policy && c->path && valid_path(c->path, c->path_length) &&
-           !c->operand_model->no_file.length;
+    return c->owner_policy && !c->operand_model->no_file.length &&
+           (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
   if (cwd_kind(c->kind) || launch_file_kind(c->kind))
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
@@ -150,11 +152,16 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   bool first_operand = r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   bool second_operand = r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
+  if (r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET)
+    return first_operand && !r->first.path && !r->join &&
+           r->second.kind == SG_EFFECT_NONE && !r->second.path &&
+           !r->second.path_length && !r->second.owner_policy &&
+           !r->second.peer_policy && !r->second.operand_model;
   if (first_operand || second_operand ||
       r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
     return r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT && first_operand &&
            second_operand && r->join == SG_EFFECT_JOIN_FILE &&
-           valid_clause(&r->second) &&
+           valid_clause(&r->second) && r->first.path && r->second.path &&
            r->first.path_length == r->second.path_length &&
            !memcmp(r->first.path, r->second.path, r->first.path_length);
   switch (r->action) {
@@ -947,12 +954,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   return SG_OK;
 }
 
-/* An unresolved in-scope command cannot prove a cleanup cut. Keep it
- * unknown for creation, including opaque wrappers whose argv is not modeled. */
-static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
-    cleanup_operand(const shell_dep_graph_t *graph, uint8_t owner,
-                    const sg_effect_clause_t *clause,
-                    operand_storage_t *storage, sg_error_t *error) {
+/* An unresolved in-scope command cannot prove an operand. Opaque wrappers
+ * are unknown even if their literal outer argv does not match the subject. */
+static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
+    selected_file_operand(const shell_dep_graph_t *graph, uint8_t owner,
+                          const sg_effect_clause_t *clause,
+                          operand_storage_t *storage,
+                          const shell_dep_doc_t **document, sg_error_t *error) {
   effect_fact_t fact;
   if (!project_operand(graph, owner, clause->operand_model, true, &fact,
                        storage, error))
@@ -963,7 +971,9 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
   if (!node->cmd.effective_command_known || node->cmd.effective_command_token ||
       node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
     return FACT_UNKNOWN;
-  fact_truth_t path = path_test(graph, fact.document, clause);
+  *document = fact.document;
+  fact_truth_t path =
+      clause->path ? path_test(graph, fact.document, clause) : fact.certainty;
   if (path == FACT_NO)
     return FACT_NO;
   if (fact.document &&
@@ -998,8 +1008,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
                  !shell_flow_point_contains(reached, i)))
       continue;
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
+    const shell_dep_doc_t *unused;
     fact_truth_t creation =
-        cleanup_operand(graph, owner, create, &storage, &error);
+        selected_file_operand(graph, owner, create, &storage, &unused, &error);
     if (error != SG_OK)
       return error;
     if (creation == FACT_UNKNOWN || (creation == FACT_YES && !flow)) {
@@ -1022,8 +1033,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
       if (point->kind != SHELL_FLOW_INVOKE ||
           !shell_flow_point_contains(reached, i))
         continue;
-      fact_truth_t cleanup =
-          cleanup_operand(graph, point->owner, clean, &storage, &error);
+      const shell_dep_doc_t *unused;
+      fact_truth_t cleanup = selected_file_operand(graph, point->owner, clean,
+                                                   &storage, &unused, &error);
       if (error != SG_OK)
         return error;
       if (cleanup == FACT_YES)
@@ -1048,6 +1060,103 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
         break;
       }
     }
+  }
+  if (witness != SHELL_FLOW_NO_OWNER)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+             UINT32_MAX);
+  return SG_OK;
+}
+
+/* At most one label per command and at least one free slot. Identity is
+ * checked against the exact normalized bytes; the hash only chooses a slot. */
+#define FILE_TARGET_SLOTS 256u
+#define FILE_TARGET_BYTES 8192u
+_Static_assert(SHELL_DEP_MAX_NODES <= FILE_TARGET_SLOTS / 2u &&
+                   SHELL_DEP_MAX_NODES <= 253u &&
+                   FILE_TARGET_BYTES <= UINT16_MAX,
+               "file target label and arena bounds");
+
+typedef struct {
+  uint16_t offset, length;
+  uint8_t label;
+} file_target_slot_t;
+
+typedef struct {
+  file_target_slot_t slots[FILE_TARGET_SLOTS];
+  char bytes[FILE_TARGET_BYTES];
+  uint16_t used;
+  uint8_t count;
+} file_target_keys_t;
+
+static SHELL_NONNULL(1, 2) uint8_t
+    file_target_label(file_target_keys_t *keys, const char *path,
+                      uint16_t len) {
+  size_t slot = XXH3_64bits(path, len) & (FILE_TARGET_SLOTS - 1u);
+  while (keys->slots[slot].label) {
+    file_target_slot_t *e = &keys->slots[slot];
+    if (e->length == len && !memcmp(keys->bytes + e->offset, path, len))
+      return e->label;
+    slot = (slot + 1u) & (FILE_TARGET_SLOTS - 1u);
+  }
+  if (len > FILE_TARGET_BYTES - keys->used)
+    return 0;
+  memcpy(keys->bytes + keys->used, path, len);
+  uint8_t label = ++keys->count;
+  keys->slots[slot] = (file_target_slot_t){keys->used, len, label};
+  keys->used += len;
+  return label;
+}
+
+/* A NULL flow uses retained occurrences, which can disprove presence of
+ * any subject but cannot discharge a budget with a possible subject. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
+    eval_file_budget(const sg_effect_step_t *step,
+                     const shell_dep_graph_t *graph,
+                     const shell_flow_graph_t *flow,
+                     const shell_flow_point_set_t *reached, uint32_t *visits,
+                     sg_effect_result_t *best, int *rank) {
+  unsigned size = flow ? flow->point_count : graph->node_count;
+  if (size > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += size;
+  sg_error_t error = SG_OK;
+  operand_storage_t storage;
+  char path[SG_EFFECT_MAX_PATH + 1u];
+  file_target_keys_t keys;
+  memset(keys.slots, 0, sizeof(keys.slots));
+  keys.used = 0;
+  keys.count = 0;
+  uint8_t labels[SHELL_FLOW_MAX_POINTS];
+  memset(labels, 0, size);
+  uint8_t witness = SHELL_FLOW_NO_OWNER;
+  for (uint16_t i = 0; i < size; ++i) {
+    if (flow && (flow->points[i].kind != SHELL_FLOW_INVOKE ||
+                 !shell_flow_point_contains(reached, i)))
+      continue;
+    uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
+    const shell_dep_doc_t *doc;
+    fact_truth_t match = selected_file_operand(graph, owner, &step->rule.first,
+                                               &storage, &doc, &error);
+    if (error != SG_OK)
+      return error;
+    if (match == FACT_NO)
+      continue;
+    shell_dep_file_identity_t identity;
+    if (match == FACT_UNKNOWN || !flow ||
+        !shell_dep_doc_file_identity_write(graph, doc, path, sizeof(path),
+                                           &identity) ||
+        !identity.absolute ||
+        !(labels[i] =
+              file_target_label(&keys, path, (uint16_t)identity.length))) {
+      witness = owner;
+      break;
+    }
+  }
+  if (witness == SHELL_FLOW_NO_OWNER && keys.count > 1) {
+    uint16_t conflict =
+        shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, labels);
+    if (conflict != SHELL_FLOW_NO_POINT)
+      witness = flow->points[conflict].owner;
   }
   if (witness != SHELL_FLOW_NO_OWNER)
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
@@ -1094,7 +1203,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     bool destination = destination_kind(step->rule.first.kind);
     bool prior = step->rule.action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
     bool cleanup = step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
-    if ((destination || prior || cleanup) && !model_checked) {
+    bool budget = step->rule.action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
+    if ((destination || prior || cleanup || budget) && !model_checked) {
       modeled = shell_flow_graph_build(graph, &flow);
       model_checked = true;
     }
@@ -1105,7 +1215,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         return error;
       continue;
     }
-    if ((destination || cleanup) && modeled && !invocation_indexed) {
+    if ((destination || cleanup || budget) && modeled && !invocation_indexed) {
       memset(&reach, 0, sizeof(reach));
       shell_flow_walk(&flow, SHELL_FLOW_ENTRY_ID, collect_invocations, &reach);
       invocation_indexed = true;
@@ -1113,6 +1223,13 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (cleanup) {
       error = eval_cleanup(step, graph, modeled ? &flow : NULL, &reach.points,
                            &reverse, &reversed, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (budget) {
+      error = eval_file_budget(step, graph, modeled ? &flow : NULL,
+                               &reach.points, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

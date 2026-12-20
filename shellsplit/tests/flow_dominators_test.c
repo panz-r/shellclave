@@ -130,6 +130,49 @@ static void check_four_point_cuts(const shell_flow_graph_t *g,
   }
 }
 
+/* Product-graph oracle retaining each possible prior label separately.
+ * Stop extending a path once it has observed two distinct labels. */
+static void check_four_point_labels(const shell_flow_graph_t *g,
+                                    uint16_t start) {
+  for (unsigned sample = 0; sample < 81; ++sample) {
+    unsigned code = sample;
+    uint8_t label[4];
+    for (unsigned i = 0; i < 4; ++i) {
+      label[i] = (uint8_t)(code % 3u);
+      code /= 3u;
+    }
+    bool history[4][3] = {0}, conflict[4] = {0};
+    history[start][0] = true;
+    bool changed;
+    do {
+      changed = false;
+      for (uint16_t v = 0; v < 4; ++v) {
+        for (unsigned old = 0; old < 3; ++old) {
+          if (!history[v][old])
+            continue;
+          if (old && label[v] && old != label[v]) {
+            conflict[v] = true;
+            continue;
+          }
+          unsigned next = label[v] ? label[v] : old;
+          for (uint8_t e = 0; e < g->points[v].successor_count; ++e) {
+            uint16_t to = g->points[v].successor[e];
+            if (!history[to][next]) {
+              history[to][next] = true;
+              changed = true;
+            }
+          }
+        }
+      }
+    } while (changed);
+    uint16_t got = shell_flow_label_conflict(g, start, label);
+    if (got == SHELL_FLOW_NO_POINT)
+      CHECK(!conflict[0] && !conflict[1] && !conflict[2] && !conflict[3]);
+    else
+      CHECK(got < 4 && conflict[got]);
+  }
+}
+
 static void all_four_point_graphs(void) {
   /* Each point can have no successors, one of four, or one of six pairs.
    * Covers disconnected, cyclic, irreducible and reflexive-edge graphs. */
@@ -148,6 +191,7 @@ static void all_four_point_graphs(void) {
     for (uint16_t start = 0; start < g.point_count; ++start)
       check_index(&g, start);
     check_four_point_cuts(&g, 1u + sample % 15u);
+    check_four_point_labels(&g, (uint16_t)(sample % 4u));
   }
 }
 
@@ -194,6 +238,12 @@ static void larger_graphs(void) {
   CHECK(probe.count == 1 && probe.visited[0]);
   shell_flow_point_set_t cuts = {0}, reached;
   uint16_t last = g.point_count - 1u;
+  uint8_t labels[SHELL_FLOW_MAX_POINTS] = {0};
+  labels[0] = 253;
+  labels[last] = 253;
+  CHECK(shell_flow_label_conflict(&g, 0, labels) == SHELL_FLOW_NO_POINT);
+  labels[last] = 252;
+  CHECK(shell_flow_label_conflict(&g, 0, labels) == last);
   shell_flow_point_insert(&cuts, last);
   shell_flow_reverse_cut_index(&g, &reverse, duplicate_roots, 2, &cuts,
                                &reached);

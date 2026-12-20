@@ -659,3 +659,44 @@ void shell_flow_reverse_cut_index(const shell_flow_graph_t *graph,
     }
   }
 }
+
+uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
+                                   uint16_t start, const uint8_t *labels) {
+  enum { UNREACHED = 0, EMPTY = 1, MIXED = UINT8_MAX };
+  uint8_t in[SHELL_FLOW_MAX_POINTS];
+  bool queued[SHELL_FLOW_MAX_POINTS];
+  uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
+  memset(in, 0, graph->point_count * sizeof(*in));
+  memset(queued, 0, graph->point_count * sizeof(*queued));
+  in[start] = EMPTY;
+  queued[start] = true;
+  pending[count++] = start;
+  while (count) {
+    uint16_t id = pending[--count];
+    queued[id] = false;
+    uint8_t history = in[id];
+    if (labels[id]) {
+      uint8_t label = (uint8_t)(labels[id] + 1u);
+      if (history != EMPTY && history != label)
+        return id;
+      history = label;
+    }
+    const shell_flow_point_t *point = &graph->points[id];
+    for (uint8_t e = 0; e < point->successor_count; ++e) {
+      uint16_t to = point->successor[e];
+      uint8_t old = in[to];
+      if (old == history || old == MIXED ||
+          (history == EMPTY && old != UNREACHED))
+        continue;
+      /* Mixed means different alternatives, not necessarily two labels
+       * on one path. Only a subsequent labeled point makes it a conflict.
+       * Each entry rises at most three times: empty, one label, mixed. */
+      in[to] = old <= EMPTY ? history : MIXED;
+      if (!queued[to]) {
+        queued[to] = true;
+        pending[count++] = to;
+      }
+    }
+  }
+  return SHELL_FLOW_NO_POINT;
+}

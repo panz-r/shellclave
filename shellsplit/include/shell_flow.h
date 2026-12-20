@@ -158,6 +158,16 @@ void shell_flow_reverse_cut_index(const shell_flow_graph_t *graph,
                                   shell_flow_point_set_t *out)
     SHELL_NONNULL(1, 2, 3, 5, 6);
 
+/* Find a point that can be the second distinct nonzero label on a route
+ * from start, or NO_POINT if no such route exists. labels has one value
+ * per point, in 0..253; zero means this point consumes no label. IDs and
+ * topology follow the same preconditions as the dominator index. This is
+ * exact for the supplied graph, including cycles, not a feasibility claim
+ * about an overapproximated graph. O(points + edges), no heap allocation. */
+uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
+                                   uint16_t start, const uint8_t *labels)
+    SHELL_NONNULL(1, 3);
+
 typedef struct {
   uint16_t immediate[SHELL_FLOW_MAX_POINTS];
   uint16_t preorder[SHELL_FLOW_MAX_POINTS];

@@ -188,9 +188,10 @@ typedef enum {
    * Shellsplit's certified flow prunes unreachable invocations when
    * available; otherwise retained command occurrences are considered. */
   SG_EFFECT_COMMAND_DESTINATION_IS,
-  /* REQUIRE_CLEANUP_ATTEMPT only. A declared lexical file operand, not an
-   * observed file effect. Both clauses must name the same absolute lexical
-   * path, with an owner policy and operand model each. */
+  /* A declared lexical file operand, not an observed file effect. Both
+   * cleanup clauses name the same absolute lexical path. The single-file
+   * budget omits the path to count all selected, modeled file operands.
+   * Each clause requires an owner policy and operand model. */
   SG_EFFECT_COMMAND_FILE_OPERAND,
 } sg_effect_kind_t;
 
@@ -303,6 +304,15 @@ typedef enum {
    * for an exact lexical path, not deletion success, filesystem identity,
    * cleanup after a failed creator, or unmodeled runtime termination. */
   SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
+  /* One COMMAND_FILE_OPERAND clause, no path, second clause, or join.
+   * On each modeled route, selected invocations may name at most one
+   * distinct absolute lexical file identity. Repeated attempts for the
+   * same identity count once; alternatives in separate branches are not
+   * combined into one route. An abstract conflict, unresolved operand or
+   * unsupported flow with a possible subject yields UNKNOWN and the
+   * configured outcome. This neither proves deletion nor resolves aliases.
+   * A bounded lexical identity workspace can also leave the result unknown. */
+  SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET,
 } sg_effect_action_t;
 
 typedef struct {
