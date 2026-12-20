@@ -37209,7 +37209,7 @@ TEST(case_complement_exact_negated_ascii_affixes) {
 
 /* The parser should publish the only reachable read, not the matching
  * machinery that proved it. */
-static SHELL_NONNULL(1) void case25_expect_chosen(const char *source) {
+static SHELL_NONNULL(1) void expect_case_chosen_read(const char *source) {
   shell_dep_graph_t graph;
   ASSERT(parse(source, &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -37226,30 +37226,30 @@ static SHELL_NONNULL(1) void case25_expect_chosen(const char *source) {
 }
 
 TEST(case_extglob_protected_control_set) {
-  case25_expect_chosen("case $'\\001z' in @([$'\\001']z)) cat <chosen ;; "
-                       "*) cat <unreachable ;; esac");
-  case25_expect_chosen("case $'z\\177' in @(z[$'\\177'])) cat <chosen ;; "
-                       "*) cat <unreachable ;; esac");
+  expect_case_chosen_read("case $'\\001z' in @([$'\\001']z)) cat <chosen ;; "
+                          "*) cat <unreachable ;; esac");
+  expect_case_chosen_read("case $'z\\177' in @(z[$'\\177'])) cat <chosen ;; "
+                          "*) cat <unreachable ;; esac");
   pass_count++;
 }
 
 TEST(case_complement_negated_class_affix) {
-  case25_expect_chosen("case 5z in [![:alpha:]]!(x)) cat <chosen ;; "
-                       "*) cat <unreachable ;; esac");
-  case25_expect_chosen("case az in [![:alpha:]]!(x)) cat <unreachable ;; "
-                       "*) cat <chosen ;; esac");
-  case25_expect_chosen("case 5z in [![:alnum:]]!(x)) cat <unreachable ;; "
-                       "*) cat <chosen ;; esac");
+  expect_case_chosen_read("case 5z in [![:alpha:]]!(x)) cat <chosen ;; "
+                          "*) cat <unreachable ;; esac");
+  expect_case_chosen_read("case az in [![:alpha:]]!(x)) cat <unreachable ;; "
+                          "*) cat <chosen ;; esac");
+  expect_case_chosen_read("case 5z in [![:alnum:]]!(x)) cat <unreachable ;; "
+                          "*) cat <chosen ;; esac");
   pass_count++;
 }
 
 TEST(case_complement_mixed_brackets_ascii_atom) {
-  case25_expect_chosen("case az in [aé]!(x)) cat <chosen ;; "
-                       "*) cat <unreachable ;; esac");
-  case25_expect_chosen("case zb in !(x)[aé]) cat <unreachable ;; "
-                       "*) cat <chosen ;; esac");
-  case25_expect_chosen("case zb in !(x)[!aé]) cat <chosen ;; "
-                       "*) cat <unreachable ;; esac");
+  expect_case_chosen_read("case az in [aé]!(x)) cat <chosen ;; "
+                          "*) cat <unreachable ;; esac");
+  expect_case_chosen_read("case zb in !(x)[aé]) cat <unreachable ;; "
+                          "*) cat <chosen ;; esac");
+  expect_case_chosen_read("case zb in !(x)[!aé]) cat <chosen ;; "
+                          "*) cat <unreachable ;; esac");
   shell_dep_graph_t graph;
   ASSERT(parse("case éz in [aé]!(x)) cat <one ;; *) cat <two ;; esac",
                &graph) == SHELL_DEP_EPARSE);
@@ -37258,12 +37258,20 @@ TEST(case_complement_mixed_brackets_ascii_atom) {
 }
 
 TEST(case_complement_unknown_wide_affix_disproof) {
-  case25_expect_chosen("case éxé in é!(x*)[!ab]) cat <unreachable ;; "
-                       "*) cat <chosen ;; esac");
+  expect_case_chosen_read("case éxé in é!(x*)[!ab]) cat <unreachable ;; "
+                          "*) cat <chosen ;; esac");
   shell_dep_graph_t graph;
   ASSERT(parse("case éxé in é!(z)[!ab]) cat <one ;; *) cat <two ;; esac",
                &graph) == SHELL_DEP_EPARSE);
   ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
+TEST(case_extglob_literal_hash_caret) {
+  expect_case_chosen_read("case '^z' in @(^z|x)) cat <chosen ;; "
+                          "*) cat <unreachable ;; esac");
+  expect_case_chosen_read("case 'a#z' in @(a#z|x)) cat <chosen ;; "
+                          "*) cat <unreachable ;; esac");
   pass_count++;
 }
 
@@ -39484,6 +39492,7 @@ int main(int argc, char **argv) {
   RUN(case_complement_negated_class_affix);
   RUN(case_complement_mixed_brackets_ascii_atom);
   RUN(case_complement_unknown_wide_affix_disproof);
+  RUN(case_extglob_literal_hash_caret);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);
