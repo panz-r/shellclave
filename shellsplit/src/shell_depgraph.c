@@ -12098,11 +12098,18 @@ static SHELL_NONNULL(1) bool dep_kill_no_target(const dep_token_list_t *tokens,
       return false;
     for (++i; i < tokens->count; ++i)
       if (!dep_skip_nonargument(tokens, &i))
-        return dep_word_is_single_argument(&tokens->tokens[i]) &&
-               shell_builtin_word_guarantees_argument(tokens->tokens[i].start,
-                                                      tokens->tokens[i].len) &&
+        break;
+    if (i == tokens->count)
+      return true; /* The selector itself is missing. */
+    const dep_token_t *selector = &tokens->tokens[i];
+    if (!dep_word_is_single_argument(selector) ||
+        !shell_builtin_word_guarantees_argument(selector->start, selector->len))
+      return false;
+    for (++i; i < tokens->count; ++i)
+      if (!dep_skip_nonargument(tokens, &i))
+        return dep_token_static_equals(&tokens->tokens[i], "--") &&
                dep_builtin_no_operands(tokens, i);
-    return true; /* The selector itself is missing. */
+    return true;
   }
   return true;
 }
