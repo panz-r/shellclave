@@ -21817,14 +21817,20 @@ TEST(lowered_loop_printf_ascii_unicode_escapes) {
             &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);
-  ASSERT(parse("for i in x; do printf '\\u001' \"$i\"; done", &graph) ==
-         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do printf '\\u001' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in x; do printf '\\u0000' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do printf '\\u0080' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do printf '\\u0041%n' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in sample; do printf '\\u9%s\\U7f' \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   pass_count++;
 }
 

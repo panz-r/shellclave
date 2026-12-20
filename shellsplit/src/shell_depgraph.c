@@ -28194,9 +28194,10 @@ static const char *dep_printf_length_conversions(unsigned char modifier,
                                                                : "diouxX";
 }
 
-/* Short Unicode escapes enter only when their value is printable ASCII. */
+/* Short and complete Unicode escapes emit nonzero ASCII directly.
+ * Escaped control bytes are output data, not format characters. */
 static bool dep_printf_short_unicode_value(unsigned value) {
-  return value >= 32u && value <= 126u;
+  return value && value <= 0x7fu;
 }
 
 static dep_printf_state_t dep_printf_integer_length(unsigned char byte) {
