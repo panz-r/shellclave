@@ -298,7 +298,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     /* OR cannot clear a set bit, but both inputs must be defined. */
     if (op == OP_BITOR && truth_known(left) && truth_known(right) &&
         (truth_nonzero(left) || truth_nonzero(right)))
-      return (arithmetic_value_t){.nonzero = true};
+      return (arithmetic_value_t){.nonzero = true,
+                                  .parity = parity(left) == PARITY_ODD ||
+                                                    parity(right) == PARITY_ODD
+                                                ? PARITY_ODD
+                                            : parity(left) == PARITY_EVEN &&
+                                                    parity(right) == PARITY_EVEN
+                                                ? PARITY_EVEN
+                                                : PARITY_UNKNOWN};
     /* A proved nonzero divisor makes zero division and remainder exact. */
     if ((op == OP_DIV || op == OP_MOD) && left.known && left.value == 0 &&
         truth_nonzero(right))
