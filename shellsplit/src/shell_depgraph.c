@@ -3744,8 +3744,10 @@ static SHELL_NONNULL(1) bool cwd_root_dot_path(const char *path,
  * chdir fails. When a source component is cancelled by a parent component,
  * that retry can traverse a symlink and reach a different directory. A leading
  * relative parent followed by a name may also traverse the physical parent
- * of the incoming CWD rather than its logical parent. */
-static SHELL_NONNULL(1) bool cwd_operand_may_fallback(const char *destination) {
+ * of the incoming CWD rather than its logical parent. At the known root,
+ * leading parent components cannot leave that root on either path. */
+static SHELL_NONNULL(1) bool cwd_operand_may_fallback(const char *destination,
+                                                      bool entry_is_root) {
   bool component = false;
   bool relative_parent = false;
   for (const char *p = destination; *p;) {
@@ -3758,7 +3760,7 @@ static SHELL_NONNULL(1) bool cwd_operand_may_fallback(const char *destination) {
     if (length == 2 && start[0] == '.' && start[1] == '.') {
       if (component)
         return true;
-      relative_parent |= destination[0] != '/';
+      relative_parent |= destination[0] != '/' && !entry_is_root;
     } else if (length != 0 && !(length == 1 && start[0] == '.')) {
       if (relative_parent)
         return true;
@@ -31341,14 +31343,14 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
          * Rooted dot components cannot leave the root. Preserve the
          * existing conservative failure effects for physical cd. */
         bool entry_is_root =
-            cd_physical && cd_next_cwd_known && cd_next_cwd_absolute &&
+            cd_next_cwd_known && cd_next_cwd_absolute &&
             strcmp(out->cwd_buf.data + cd_next_cwd_offset, "/") == 0;
         if (!arg_buf ||
             (cd_physical && !cwd_root_dot_path(arg_buf, entry_is_root))) {
           cd_next_cwd_known = false;
           range_cd_failure_writes[si] = true;
         } else if (cwd_operand_uses_cdpath(arg_buf) ||
-                   cwd_operand_may_fallback(arg_buf)) {
+                   cwd_operand_may_fallback(arg_buf, entry_is_root)) {
           cd_next_cwd_known = false;
           range_cd_failure_writes[si] = true;
         } else if (arg_buf[0] == '/' || cd_next_cwd_known) {
@@ -49961,7 +49963,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                         &length) == SHELL_PROCESS_OK &&
                     length && path[0] == '/') {
                   path[length] = '\0';
-                  if (!cwd_operand_may_fallback(path)) {
+                  if (!cwd_operand_may_fallback(path, false)) {
                     dep_normalize_path(path, (uint32_t)length, true);
                     if (!b->cwd_known || !b->cwd_absolute ||
                         strcmp(path, g->cwd_buf.data + b->cwd_offset))
