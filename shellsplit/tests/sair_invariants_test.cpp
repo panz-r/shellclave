@@ -110,6 +110,7 @@ bool dynamic_terminal_option_guards(arena &workspace) {
        2},
       {R"(\{${x}\} == '{one two}')", "one two", true, true},
       {R"(\!\#${x}\~ == '!#one two~')", "one two", true, true},
+      {R"(\a${x}\2 == 'aone two2')", "one two", true, true},
       {R"sc('pre"'${x} == 'pre"one two')sc", "one two", true, true},
       {R"(pre\$${x} == 'pre$one two')", "one two", true, true},
       {R"sc(pre\"${x} == 'pre"one two')sc", "one two", true, true},
