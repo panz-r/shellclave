@@ -30,7 +30,8 @@ static SHELL_NONNULL(1) bool case_extglob_literal(
 static SHELL_NONNULL(1) bool case_extglob_candidate(const char *text,
                                                     size_t length) {
   return length >= 3 && length <= CASE_EXTGLOB_BYTES &&
-         (text[0] == '@' || text[0] == '?') && memchr(text, '(', length);
+         (text[0] == '@' || text[0] == '?' || text[0] == '!') &&
+         memchr(text, '(', length);
 }
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -44,8 +45,8 @@ static SHELL_NONNULL(1) shell_case_match_t
                                              &word, true) ||
       word.count < 4 || word.quoted[0] || word.quoted[1] ||
       word.quoted[word.count - 1] ||
-      (word.bytes[0] != '@' && word.bytes[0] != '?') || word.bytes[1] != '(' ||
-      word.bytes[word.count - 1] != ')')
+      (word.bytes[0] != '@' && word.bytes[0] != '?' && word.bytes[0] != '!') ||
+      word.bytes[1] != '(' || word.bytes[word.count - 1] != ')')
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t start = 2;
   bool matched = subject && word.bytes[0] == '?' && !subject_length;
@@ -67,6 +68,9 @@ static SHELL_NONNULL(1) shell_case_match_t
     }
     start = i + 1;
   }
+  /* With no suffix, the negated group must consume the entire subject. */
+  if (word.bytes[0] == '!')
+    matched = !matched;
   return !subject  ? SHELL_CASE_MAY_MATCH
          : matched ? SHELL_CASE_MATCH
                    : SHELL_CASE_NO_MATCH;
