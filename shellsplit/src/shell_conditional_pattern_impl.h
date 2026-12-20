@@ -1106,23 +1106,37 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     /* A fixed sequence of singleton UTF-8 lists consumes one unit per
      * atom. C/POSIX tests individual bytes of each singleton spelling;
      * UTF-8 tests its complete scalar. */
-    if (pattern.count >= 2u && pattern.atoms[0].kind == '[' &&
+    size_t before = 0, after = pattern.count;
+    while (before < after && !pattern.atoms[before].kind)
+      ++before;
+    while (after > before && !pattern.atoms[after - 1u].kind)
+      --after;
+    if (after - before >= 2u && pattern.atoms[before].kind == '[' &&
         subject_length >= pattern.count) {
-      size_t cursor = 0, matched = 0, selectors = 0;
+      size_t suffix = pattern.count - after;
+      const char *value = subject + before;
+      size_t length = subject_length - before - suffix;
+      size_t stop = pattern.length - suffix;
+      if (!shell_source_work_charge(before + suffix))
+        return SHELL_CASE_MATCH_LIMIT;
+      if (memcmp(pattern.bytes, subject, before) ||
+          memcmp(pattern.bytes + stop, value + length, suffix))
+        return SHELL_CASE_NO_MATCH;
+      size_t cursor = before, matched = 0, selectors = 0;
       bool hit = true, byte_hit = subject_length == pattern.count;
-      for (size_t atom = 0; atom < pattern.count; ++atom) {
-        if (pattern.atoms[atom].kind != '[' || cursor >= pattern.length ||
+      for (size_t atom = before; atom < after; ++atom) {
+        if (pattern.atoms[atom].kind != '[' || cursor >= stop ||
             pattern.bytes[cursor] != '[')
           return SHELL_CASE_UNSUPPORTED_PATTERN;
         bool negate = pattern.atoms[atom].negate;
         size_t first = cursor + 1u + negate;
-        if (first >= pattern.length)
+        if (first >= stop)
           return SHELL_CASE_UNSUPPORTED_PATTERN;
         size_t width = pattern.bytes[first] < 128u
                            ? 1u
                            : conditional_utf8_literal_width(&pattern, first);
         size_t end = first + width;
-        if (!width || end >= pattern.length || pattern.bytes[end] != ']' ||
+        if (!width || end >= stop || pattern.bytes[end] != ']' ||
             pattern.quoted[end])
           return SHELL_CASE_UNSUPPORTED_PATTERN;
         if (!shell_source_work_charge(width))
@@ -1136,20 +1150,19 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           byte_hit = byte_member != negate;
         }
         cursor = end + 1u;
-        size_t next = matched < subject_length
-                          ? shell_scalar_utf8_width(subject + matched,
-                                                    subject_length - matched)
-                          : 0u;
+        size_t next =
+            matched < length
+                ? shell_scalar_utf8_width(value + matched, length - matched)
+                : 0u;
         bool member = next == width &&
-                      !memcmp(pattern.bytes + first, subject + matched, width);
+                      !memcmp(pattern.bytes + first, value + matched, width);
         hit &= member != negate;
         matched += next;
         selectors += next != 0;
       }
-      if (cursor != pattern.length)
+      if (cursor != stop)
         return SHELL_CASE_UNSUPPORTED_PATTERN;
-      bool utf8_hit =
-          hit && selectors == pattern.count && matched == subject_length;
+      bool utf8_hit = hit && selectors == after - before && matched == length;
       *modes |= (byte_hit ? CASE_MATCH_BYTE_MODE : 0u) |
                 (utf8_hit ? CASE_MATCH_UTF8_MODE : 0u);
       return byte_hit == utf8_hit
