@@ -1295,6 +1295,7 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
       {"pwd -LZ && cd /tmp; printf x", "/home/user", "/home/user"},
       {"umask -SZ && cd /tmp; printf x", "/home/user", "/home/user"},
+      {"help -dZ cd && cd /tmp; printf x", "/home/user", "/home/user"},
       {"dirs -c || cd /tmp; printf x", "/home/user", "/home/user"},
       {"cd -PL /tmp && pwd", "/home/user", "/tmp"},
       {"cd -P / && pwd", "/home/user", "/"},
@@ -1325,6 +1326,7 @@ TEST(cwd_decoded_operand_matrix) {
   static const char *const dynamic_cases[] = {
       "pwd -- -Z && cd \"$destination\"; printf x",
       "umask -S && cd \"$destination\"; printf x",
+      "help -d cd && cd \"$destination\"; printf x",
       "dirs -c -Z || cd \"$destination\"; printf x",
       "cd ~ && pwd",
       "cd ~/project && pwd",

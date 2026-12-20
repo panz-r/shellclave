@@ -32872,7 +32872,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           ((dep_token_static_equals(effective_builtin, "pwd") &&
             dep_bad_short_options(tokens, effective_command, "LP")) ||
            (dep_token_static_equals(effective_builtin, "umask") &&
-            dep_bad_short_options(tokens, effective_command, "Sp"))))
+            dep_bad_short_options(tokens, effective_command, "Sp")) ||
+           (dep_token_static_equals(effective_builtin, "help") &&
+            dep_bad_short_options(tokens, effective_command, "dms"))))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "dirs") &&
