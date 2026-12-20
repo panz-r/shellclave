@@ -36761,6 +36761,31 @@ TEST(case_extglob_accepts_bare_operator_literals) {
   pass_count++;
 }
 
+TEST(case_extglob_accepts_protected_spacing) {
+  static const char *const scripts[] = {
+      "case \"log\tend\" in @(log\"\t\"end|other)) cat <chosen ;; *) cat "
+      "<unreachable ;; esac",
+      "case \"log\nend\" in @(log\"\t\"end|other)) cat <unreachable ;; *) cat "
+      "<chosen ;; esac",
+  };
+  for (size_t j = 0; j < sizeof scripts / sizeof *scripts; ++j) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(scripts[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int chosen = find_file_doc(&graph, "chosen");
+    int unreachable = find_file_doc(&graph, "unreachable");
+    bool reads_chosen = false;
+    for (uint32_t i = 0; i < graph.edge_count; ++i) {
+      if (graph.edges[i].type != SHELL_EDGE_READ)
+        continue;
+      ASSERT(unreachable < 0 || graph.edges[i].from != (uint32_t)unreachable);
+      reads_chosen |= chosen >= 0 && graph.edges[i].from == (uint32_t)chosen;
+    }
+    ASSERT(reads_chosen);
+  }
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -38967,6 +38992,7 @@ int main(int argc, char **argv) {
   RUN(case_length_nonempty_complement);
   RUN(case_complement_accepts_protected_wide_affix);
   RUN(case_extglob_accepts_bare_operator_literals);
+  RUN(case_extglob_accepts_protected_spacing);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);
