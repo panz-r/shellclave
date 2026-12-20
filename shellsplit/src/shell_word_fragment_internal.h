@@ -365,6 +365,32 @@ static inline SHELL_NONNULL(3) bool shell_source_decode_ansi_c_quote_policy(
     goto done;
   *position = quote + 1;
   while (*position < length) {
+    /* With no visitor, ordinary bytes only establish the first effective
+     * byte. Keep the bytewise path if a refusal could expose partial facts. */
+    if (!visitor && length - *position >= 32u &&
+        shell_source_resource_error() == SHELL_OK &&
+        !(reject_locale_dependent && local.locale_dependent)) {
+      size_t probe = shell_source_work_probe_limit(length - *position);
+      if (probe > 64u)
+        probe = 64u;
+      size_t run = 0;
+      while (run < probe) {
+        unsigned char byte = (unsigned char)text[*position + run];
+        if (!byte || byte == '\'' || byte == '\\')
+          break;
+        ++run;
+      }
+      if (run >= 2u && shell_source_work_probe_limit(run + 1u) > run) {
+        SHELL_SOURCE_WORD_SCAN(run);
+        if (!local.has_value &&
+            (mode == SHELL_SOURCE_ANSI_BYTES || !local.has_nul)) {
+          local.first_byte = (unsigned char)text[*position];
+          local.has_value = true;
+        }
+        *position += run;
+        continue;
+      }
+    }
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted())
       break;
