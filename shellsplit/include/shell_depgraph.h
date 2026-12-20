@@ -37,6 +37,11 @@ extern "C" {
 
 /* --- CONSTANTS AND LIMITS --- */
 
+#define SHELL_DEP_LAUNCH_FD_FIRST 3u
+#define SHELL_DEP_LAUNCH_FD_COUNT 7u
+#define SHELL_DEP_LAUNCH_FILE_UNKNOWN UINT16_C(0)
+#define SHELL_DEP_LAUNCH_FILE_NONE UINT16_MAX
+
 #define SHELL_DEP_MAX_NODES 128
 #define SHELL_DEP_MAX_EDGES 256
 /* Fixed per-command token capacity, including preparation of assignment
@@ -370,6 +375,8 @@ typedef struct {
   uint32_t cwd_buf_size;       /* 0 = use default SHELL_DEP_CWD_BUF_SIZE */
   void *workspace;
   size_t workspace_size;
+  /* Retain bounded per-command launch bindings; ordinary graphs omit them. */
+  bool capture_launch_fds;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -378,7 +385,8 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     SHELL_DEP_MAX_TOKENS,
     0, /* cwd_buf_size: use default 16384 */
     NULL,
-    0};
+    0,
+    false};
 
 /**
  * Get human-readable error string for depgraph error code.
@@ -694,6 +702,14 @@ typedef struct {
    * offset is not an authoritative path unless cwd_known is true. */
   bool cwd_known;
   bool cwd_absolute; /* False when CWD is rooted at a relative initial path */
+  /* For opt-in, modeled top-level foreground direct external launches:
+   * after successful setup and at successful exec, one-based FILE document
+   * index in each numeric auxiliary slot. NONE proves no script-established
+   * FILE binding for that slot; UNKNOWN indicates uncollected or ambiguous
+   * state. An open in either direction can qualify, but is not a byte use.
+   * Entries do not include close-on-exec saves or describe process startup
+   * outside the executor contract. The first implementation covers fd 3–9. */
+  uint16_t launch_files[SHELL_DEP_LAUNCH_FD_COUNT];
   /* Effective fd-0 and fd-1 pipeline endpoint pairs after redirects and
    * descriptor copies. Both fields in a pair are UINT32_MAX when that stream
    * does not carry a pipe. Group endpoints remain intact rather than

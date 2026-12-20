@@ -13,6 +13,7 @@ typedef struct {
 
 struct sg_effect_plan {
   size_t count;
+  bool launch_fds;
   sg_effect_step_t steps[];
 };
 
@@ -25,8 +26,18 @@ static bool cwd_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_CWD_IS || kind == SG_EFFECT_CWD_IS_NOT;
 }
 
+static bool launch_file_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_AUX_FD_HAS_FILE ||
+         kind == SG_EFFECT_AUX_FD_LACKS_FILE;
+}
+
+bool sg_effect_needs_launch_fds(const sg_effect_plan_t *plan) {
+  return plan && plan->launch_fds;
+}
+
 static bool total_property(sg_effect_kind_t kind) {
-  return cwd_kind(kind) || kind == SG_EFFECT_ASYNC_COMMAND;
+  return cwd_kind(kind) || launch_file_kind(kind) ||
+         kind == SG_EFFECT_ASYNC_COMMAND;
 }
 
 static bool node_kind(sg_effect_kind_t kind) {
@@ -80,7 +91,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return !c->path && !c->path_length;
   if (c->peer_policy)
     return false;
-  if (cwd_kind(c->kind))
+  if (cwd_kind(c->kind) || launch_file_kind(c->kind))
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
     return !c->path && !c->path_length;
@@ -194,12 +205,15 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   if (!plan)
     return SG_ERR_MEMORY;
   plan->count = count;
+  plan->launch_fds = false;
   sg_effect_operand_model_t *model =
       (sg_effect_operand_model_t *)(plan->steps + count);
   char *paths = (char *)(model + models);
   for (size_t i = 0; i < count; ++i) {
     sg_effect_step_t *step = &plan->steps[i];
     step->rule = rules[i];
+    plan->launch_fds |= launch_file_kind(step->rule.first.kind) ||
+                        launch_file_kind(step->rule.second.kind);
     step->rank = sg_verdict_rank(step->rule.outcome);
     sg_effect_clause_t *clauses[] = {&step->rule.first, &step->rule.second};
     for (size_t k = 0; k < 2; ++k) {
@@ -475,11 +489,34 @@ static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
   return true;
 }
 
+static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
+                                     const shell_dep_cmd_t *cmd,
+                                     const sg_effect_clause_t *c) {
+  bool unknown = false;
+  bool lacks = c->kind == SG_EFFECT_AUX_FD_LACKS_FILE;
+  for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
+    uint16_t file = cmd->launch_files[slot];
+    if (file == SHELL_DEP_LAUNCH_FILE_NONE)
+      continue;
+    if (file == SHELL_DEP_LAUNCH_FILE_UNKNOWN) {
+      unknown = true;
+      continue;
+    }
+    fact_truth_t matches = path_test(g, &g->nodes[file - 1].doc, c);
+    if (matches == FACT_YES)
+      return lacks ? FACT_NO : FACT_YES;
+    unknown |= matches == FACT_UNKNOWN;
+  }
+  return unknown ? FACT_UNKNOWN : lacks ? FACT_YES : FACT_NO;
+}
+
 static fact_truth_t property_test(const shell_dep_graph_t *g,
                                   const sg_effect_clause_t *c, uint32_t owner) {
   const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
   if (c->kind == SG_EFFECT_ASYNC_COMMAND)
     return cmd->backgrounded ? FACT_YES : FACT_NO;
+  if (launch_file_kind(c->kind))
+    return launch_file_test(g, cmd, c);
   if (!cmd->cwd_known || !cmd->cwd_absolute)
     return FACT_UNKNOWN;
   const char *path = g->cwd_buf.data + cmd->cwd_offset;

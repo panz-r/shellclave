@@ -4846,6 +4846,7 @@ typedef struct {
   uint32_t *owner_setup_stop;
   const uint32_t *owner_assignment_stop;
   bool effects_active;
+  bool capture_launch_fds;
   /* Earliest source position beyond an unresolved arithmetic interpretation.
    * Later owners retain syntax but cannot publish execution-state proofs. */
   uint32_t *semantic_barrier;
@@ -16384,6 +16385,12 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
     }
     shell_dep_node_t *current = &graph->nodes[destination];
     if (current->type == SHELL_NODE_CMD) {
+      for (uint32_t i = 0; i < SHELL_DEP_LAUNCH_FD_COUNT; ++i) {
+        uint16_t file = current->cmd.launch_files[i];
+        if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN &&
+            file != SHELL_DEP_LAUNCH_FILE_NONE)
+          current->cmd.launch_files[i] = (uint16_t)(remap[file - 1] + 1);
+      }
       if (current->cmd.pipeline_time_id != 0)
         current->cmd.pipeline_time_id =
             remap[current->cmd.pipeline_time_id - 1] + 1;
@@ -18520,6 +18527,114 @@ static SHELL_NONNULL(1) uint32_t
   return word * 64 + (uint32_t)shell_ctz64(pending);
 }
 
+/* Site-local route IDs refer to the provisional edge array. Publish stable
+ * document node IDs instead. A pipe or anonymous document has no FILE role. */
+static uint16_t
+dep_launch_file_for_route(const shell_dep_graph_t *graph,
+                          const shell_dep_edge_t *original_edges,
+                          uint32_t original_count, dep_fd_route_t route) {
+  switch (route.kind) {
+  case DEP_ROUTE_DOC: {
+    uint32_t edge = dep_resource_index(route.value);
+    if (dep_resource_depth(route.value) != 0 || edge >= original_count)
+      return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+    const shell_dep_edge_t *original = &original_edges[edge];
+    uint32_t doc = graph->nodes[original->from].type == SHELL_NODE_DOC
+                       ? original->from
+                       : original->to;
+    const shell_dep_node_t *node = &graph->nodes[doc];
+    if (node->type != SHELL_NODE_DOC ||
+        (node->doc.flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED))
+      return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+    return node->doc.kind == SHELL_DOC_FILE ? (uint16_t)(doc + 1)
+                                            : SHELL_DEP_LAUNCH_FILE_NONE;
+  }
+  case DEP_ROUTE_INHERITED:
+    return route.value <= 2 ? SHELL_DEP_LAUNCH_FILE_NONE
+                            : SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+  case DEP_ROUTE_ABSENT:
+  case DEP_ROUTE_CLOSED:
+  case DEP_ROUTE_UNAVAILABLE:
+  case DEP_ROUTE_CAPTURE:
+  case DEP_ROUTE_PIPE_INPUT:
+  case DEP_ROUTE_PIPE_OUTPUT:
+  case DEP_ROUTE_NULL_INPUT:
+    return SHELL_DEP_LAUNCH_FILE_NONE;
+  default:
+    return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+  }
+}
+
+static uint16_t dep_launch_file_direction(const shell_dep_graph_t *graph,
+                                          const shell_dep_edge_t *edges,
+                                          uint32_t edge_count,
+                                          const dep_route_set_t *routes) {
+  if (routes->truncated || !routes->count)
+    return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+  uint16_t value =
+      dep_launch_file_for_route(graph, edges, edge_count, routes->routes[0]);
+  for (uint32_t i = 1; i < routes->count; ++i)
+    if (dep_launch_file_for_route(graph, edges, edge_count,
+                                  routes->routes[i]) != value)
+      return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+  return value;
+}
+
+static uint16_t dep_launch_file_at_root(const shell_dep_graph_t *graph,
+                                        const shell_dep_edge_t *edges,
+                                        uint32_t edge_count,
+                                        const dep_route_journal_t *journal,
+                                        uint32_t root, dep_fd_ref_t fd) {
+  dep_route_set_t scratch =
+      dep_fd_raw_root_fact(root, journal, fd, DEP_FD_ACCESS_SCRATCH);
+  if (dep_scratch_definite(&scratch))
+    return SHELL_DEP_LAUNCH_FILE_NONE;
+  if (dep_scratch_possible(&scratch))
+    return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+  dep_route_set_t input =
+      dep_fd_raw_root_fact(root, journal, fd, DEP_FD_ACCESS_READ);
+  dep_route_set_t output =
+      dep_fd_raw_root_fact(root, journal, fd, DEP_FD_ACCESS_WRITE);
+  uint16_t read = dep_launch_file_direction(graph, edges, edge_count, &input);
+  uint16_t write = dep_launch_file_direction(graph, edges, edge_count, &output);
+  if (read == SHELL_DEP_LAUNCH_FILE_NONE)
+    return write;
+  if (write == SHELL_DEP_LAUNCH_FILE_NONE || read == write)
+    return read;
+  return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+}
+
+static void dep_publish_launch_files(shell_dep_graph_t *graph, uint32_t owner,
+                                     const shell_dep_edge_t *edges,
+                                     uint32_t edge_count,
+                                     const dep_route_journal_t *journal,
+                                     const dep_route_state_t *state) {
+  shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+  if (state->truncated || cmd->kind != SHELL_COMMAND_SIMPLE ||
+      cmd->group_depth || cmd->backgrounded || !cmd->token_count ||
+      !cmd->effective_command_known ||
+      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+      shell_source_word_is_builtin(cmd->tokens[0], cmd->token_lens[0]))
+    return;
+  dep_route_iterator_t it = dep_route_iterator(state);
+  uint32_t root = dep_route_take(&it, journal);
+  for (uint32_t i = 0; i < SHELL_DEP_LAUNCH_FD_COUNT; ++i)
+    cmd->launch_files[i] =
+        dep_launch_file_at_root(graph, edges, edge_count, journal, root,
+                                dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i));
+
+  /* Keep a single result only when every represented table agrees. Check
+   * the resource and save marker together before joining tables. */
+  while (dep_route_next(&it, journal, &root))
+    for (uint32_t i = 0; i < SHELL_DEP_LAUNCH_FD_COUNT; ++i)
+      if (cmd->launch_files[i] != SHELL_DEP_LAUNCH_FILE_UNKNOWN &&
+          cmd->launch_files[i] !=
+              dep_launch_file_at_root(
+                  graph, edges, edge_count, journal, root,
+                  dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i)))
+        cmd->launch_files[i] = SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+}
+
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                      17) shell_dep_error_t
     dep_resolve_effective_routes(
@@ -18790,6 +18905,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
            ops[reached_op_count].pos < context->owner_setup_stop[owner])
       reached_op_count++;
     dep_route_state_t local_route_state = frame->event_executed[source_event];
+    if (context->capture_launch_fds &&
+        graph->nodes[owner].type == SHELL_NODE_CMD &&
+        context->owner_setup_stop[owner] == UINT32_MAX)
+      dep_publish_launch_files(graph, owner, original_edges,
+                               original_edge_count, &workspace->journal,
+                               &local_route_state);
     dep_mark_dynamic_process_edges(
         process_routes, owner, stdin_source, context->owner_setup_stop[owner],
         (graph->nodes[owner].type == SHELL_NODE_CMD &&
@@ -20239,6 +20360,9 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
     uint32_t *cwd_offset = NULL;
     if (node->type == SHELL_NODE_CMD) {
       cwd_offset = &node->cmd.cwd_offset;
+      /* Imported or lowered commands do not expose launch proofs from their
+       * private analysis units through the enclosing graph. */
+      memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
       if (node_offset) {
         if (node->cmd.pipeline_time_id != 0)
           node->cmd.pipeline_time_id += node_offset;
@@ -32999,6 +33123,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       .owner_assignment_stop = owner_assignment_stop,
       .owner_setup_stop = owner_setup_stop,
       .effects_active = effects_active,
+      .capture_launch_fds = depth == 0 && limits->capture_launch_fds,
       .semantic_barrier = &locals->semantic_barrier,
       .input_unit_recovery = depth == 0,
       .process_routes = process_routes,
@@ -33992,6 +34117,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->type = SHELL_NODE_CMD;
     node->execution_ordinal = 0;
     node->cmd.kind = range->kind;
+    memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
     node->cmd.arithmetic_expression = NULL;
     node->cmd.arithmetic_expression_length = 0;
     node->cmd.arithmetic_truth = SHELL_ARITHMETIC_UNKNOWN;
@@ -51338,6 +51464,16 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         if (match != i + 1)
           dep_validation_error(&r, "CMD node %u: duplicate source occurrence",
                                i);
+      }
+      for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
+        uint16_t file = n->cmd.launch_files[slot];
+        if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN &&
+            file != SHELL_DEP_LAUNCH_FILE_NONE &&
+            (file > g->node_count ||
+             g->nodes[file - 1].type != SHELL_NODE_DOC ||
+             g->nodes[file - 1].doc.kind != SHELL_DOC_FILE))
+          dep_validation_error(&r, "CMD node %u: invalid launch file %u", i,
+                               file);
       }
       /* Retained argv words are borrowed occurrences, in source order. */
       for (uint32_t j = 1; j < n->cmd.token_count; j++) {

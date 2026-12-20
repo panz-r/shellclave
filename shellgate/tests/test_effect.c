@@ -18,11 +18,12 @@
 static shell_dep_graph_t graph;
 static sg_result_t result;
 
-static sg_effect_result_t check(sg_gate_t *gate, const char *source,
-                                sg_effect_status_t expected,
-                                sg_verdict_t verdict, uint64_t id) {
+static sg_effect_result_t check_with_limits(sg_gate_t *gate, const char *source,
+                                            const shell_dep_limits_t *limits,
+                                            sg_effect_status_t expected,
+                                            sg_verdict_t verdict, uint64_t id) {
   size_t n = strlen(source);
-  CHECK(shell_dep_graph_parse(source, n, "/project", NULL, &graph) ==
+  CHECK(shell_dep_graph_parse(source, n, "/project", limits, &graph) ==
         SHELL_DEP_OK);
   sg_effect_result_t borrowed;
   size_t parses =
@@ -66,6 +67,12 @@ static sg_effect_result_t check(sg_gate_t *gate, const char *source,
   }
   free(buffer);
   return borrowed;
+}
+
+static sg_effect_result_t check(sg_gate_t *gate, const char *source,
+                                sg_effect_status_t expected,
+                                sg_verdict_t verdict, uint64_t id) {
+  return check_with_limits(gate, source, NULL, expected, verdict, id);
 }
 
 static void add_command_pattern(st_policy_t *policy, const char *cpl) {
@@ -470,6 +477,98 @@ static void test_context_opcodes(void) {
   st_policy_free(clean);
 }
 
+static void test_aux_fd_handoff(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("exec");
+  add_command_pattern(commands, "inspect");
+  add_command_pattern(commands, "other");
+  add_command_pattern(commands, "cd /other");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *recipient = command_policy("inspect");
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_fds = true;
+
+  const char live[] = "exec 3<fixture && inspect";
+  sg_effect_rule_t rule = {
+      .id = 127,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_AUX_FD_HAS_FILE,
+                .path = "/project/fixture",
+                .path_length = sizeof("/project/fixture") - 1,
+                .owner_policy = recipient},
+      .action = SG_EFFECT_DENY_IF,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t handoff = check_with_limits(
+      gate, live, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 127);
+  CHECK(handoff.first_edge == UINT32_MAX);
+  CHECK(graph.nodes[handoff.first_owner].type == SHELL_NODE_CMD);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  /* The inherited capability is visible without inventing a read on fd 3. */
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    CHECK(!(edge->type == SHELL_EDGE_READ && edge->to == handoff.first_owner &&
+            edge->target_fd == 3));
+  }
+  check_with_limits(gate, "exec 3<fixture && exec 3<&- && inspect", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "exec 3<other && inspect", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "exec 9>fixture && inspect", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 127);
+  check_with_limits(gate, "exec 3<fixture && inspect 3<other", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "exec 3<fixture && other", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "exec 3<fixture && { inspect; }", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char changed_cwd[] = "exec 3<fixture && cd /other && inspect";
+  const char reopened[] =
+      "exec 3<fixture && cd /other && exec 3<&- && exec 3<fixture && inspect";
+  check_with_limits(gate, changed_cwd, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 127);
+  rule.first.path = "/other/fixture";
+  rule.first.path_length = sizeof("/other/fixture") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, changed_cwd, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, reopened, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    127);
+  rule.first.path = "/project/fixture";
+  rule.first.path_length = sizeof("/project/fixture") - 1;
+
+  rule.first.kind = SG_EFFECT_AUX_FD_LACKS_FILE;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, live, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 127);
+  check_with_limits(gate, "exec 3<fixture && exec 3<&- && inspect", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "exec 3<other && inspect", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "inspect", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "exec 3<fixture && { inspect; }", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 127);
+
+  /* The ordinary borrowed graph has no requested launch evidence. */
+  CHECK(shell_dep_graph_parse("inspect", sizeof("inspect") - 1, "/project",
+                              NULL, &graph) == SHELL_DEP_OK);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &handoff) ==
+        SG_OK);
+  CHECK(handoff.status == SG_EFFECT_UNKNOWN && handoff.rule_id == 127 &&
+        handoff.verdict == SG_VERDICT_DENY);
+
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, live, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 127);
+  sg_gate_free(gate);
+  st_policy_free(recipient);
+  st_policy_free(commands);
+}
+
 static void test_scope_join(sg_gate_t *gate) {
   st_policy_t *extension = command_policy("extension");
   sg_effect_rule_t rule = {
@@ -801,6 +900,7 @@ int main(void) {
   test_five_policies(gate);
   test_policy_defined_utility();
   test_context_opcodes();
+  test_aux_fd_handoff();
   test_prior_success();
   test_prior_success_status_table(gate);
   test_scope_join(gate);

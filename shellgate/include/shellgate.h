@@ -164,6 +164,15 @@ typedef enum {
    * An unknown or relative initial CWD is unknown, not a mismatch. */
   SG_EFFECT_CWD_IS,
   SG_EFFECT_CWD_IS_NOT,
+  /* A numeric auxiliary slot in the modeled launch carries the exact
+   * lexical FILE path, for either access direction. LACKS is its negation
+   * within fd 3–9, not a claim about all runtime descriptors. Use REQUIRE
+   * with LACKS to restrict on both a proven handoff and unavailable proof.
+   * For retained graphs, enable shell_dep_limits_t.capture_launch_fds.
+   * Without coverage the test is unknown; no syscall or byte use is inferred.
+   */
+  SG_EFFECT_AUX_FD_HAS_FILE,
+  SG_EFFECT_AUX_FD_LACKS_FILE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -207,12 +216,12 @@ typedef struct {
 typedef struct {
   sg_effect_kind_t kind;
   /* Absolute lexical identity without terminating NUL. Optional for file
-   * effects, required for the CWD predicates and prohibited otherwise.
+   * effects, required for the CWD and FD predicates, prohibited otherwise.
    * Neither comparison nor normalization consults the filesystem. */
   const char *path;
   size_t path_length;
-  /* Optional borrowed Shelltype policies. Owner is the file effect owner
-   * or pipe producer; peer is the pipe consumer and only valid for PIPE.
+  /* Optional borrowed Shelltype policies. Owner is the selected command,
+   * file effect owner, or pipe producer; peer is only valid for PIPE.
    * v1 matches statically determined literal argv (not wrapper-stripped);
    * non-command endpoints or unresolved argv make the predicate undecidable. */
   const st_policy_t *owner_policy;
@@ -233,7 +242,7 @@ typedef enum {
 typedef enum {
   SG_EFFECT_RESTRICT_ON_MATCH = 0, /* Legacy: unknown contributes REVIEW. */
   SG_EFFECT_DENY_IF,               /* Apply outcome only on proven match. */
-  /* For one total command property (CWD or async) selected by owner_policy:
+  /* For one command property selected by owner_policy:
    * require a proven predicate for each represented applicable command.
    * An unresolved selection can violate it unless the predicate is proven.
    * Unknown carries the configured outcome, not the legacy REVIEW fallback.
