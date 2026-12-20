@@ -758,8 +758,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if ((op == OP_DIV || op == OP_MOD) && left.known && left.value == 0 &&
         truth_nonzero(right))
       return known(0);
-    if (op == OP_MOD && left.lower_two && right.known &&
-        (right.value == 2 || right.value == -2)) {
+    /* Remainder modulo two depends on the dividend's low bit and
+     * sign, not on the sign of a divisor with fixed magnitude two. */
+    bool modulo_two =
+        op == OP_MOD && magnitude_known(right) && defined_magnitude(right) == 2;
+    if (modulo_two && left.lower_two) {
       if (parity(left) == PARITY_EVEN)
         return known(0);
       if (parity(left) == PARITY_ODD)
@@ -768,8 +771,7 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     }
     /* An even dividend has remainder zero modulo two. For odd
      * dividends only the remainder's sign depends on the dividend. */
-    if (op == OP_MOD && right.known &&
-        (right.value == 2 || right.value == -2)) {
+    if (modulo_two) {
       if (parity(left) == PARITY_EVEN)
         return known(0);
       if (left.upper_two) {
