@@ -22525,6 +22525,10 @@ TEST(lowered_loop_printf_alternate_before_alignment) {
   ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in 1; do printf '%#--8x' \"$i\" \"$i\" >out; done",
                &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 12; do printf '%#0-8x' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   pass_count++;
 }
 

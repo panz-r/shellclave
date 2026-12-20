@@ -28426,6 +28426,11 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     *state = DEP_PRINTF_ALT_FORM;
     return true;
   }
+  if ((*state == DEP_PRINTF_ALT_FORM || *state == DEP_PRINTF_ALT_LEFT) &&
+      byte == '0') {
+    /* Zero is part of the flag prefix until a width digit is consumed. */
+    return true;
+  }
   if (*state == DEP_PRINTF_ALT_FORM && !*modifier && byte == '-') {
     /* Keep alternate form active across the alignment flag. */
     *modifier = '#';
