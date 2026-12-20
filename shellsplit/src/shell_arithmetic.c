@@ -251,6 +251,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_MOD && truth_known(left) && right.known &&
         (right.value == 1 || right.value == -1))
       return known(0);
+    /* Bash evaluates the base first, then returns one for exponent
+     * zero without multiplying. An unresolved base may still fail. */
+    if (op == OP_POWER && truth_known(left) && right.known && right.value == 0)
+      return known(1);
     /* One executor width fixes both quotient values. */
     if (left.boundary_quotient && right.boundary_quotient) {
       switch (op) {
