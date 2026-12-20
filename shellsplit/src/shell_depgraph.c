@@ -38130,11 +38130,13 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
            (path_literals && dep_loop_path_transform(&choice)) ||
            (value_transforms && dep_loop_string_subject_transform(&choice)) ||
            ((choice.op == '-' || choice.op == 'D') &&
-            (path_literals ? dep_loop_literal_path_operand(&choice)
-                           : dep_loop_literal_default(&choice))) ||
+            ((path_literals || value_transforms)
+                 ? dep_loop_literal_path_operand(&choice)
+                 : dep_loop_literal_default(&choice))) ||
            ((choice.op == '+' || choice.op == 'A') &&
-            (path_literals ? dep_loop_literal_path_operand(&choice)
-                           : dep_loop_literal_default(&choice))))) {
+            ((path_literals || value_transforms)
+                 ? dep_loop_literal_path_operand(&choice)
+                 : dep_loop_literal_default(&choice))))) {
         transform = true;
         literal = true;
       }
