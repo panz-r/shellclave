@@ -27864,6 +27864,7 @@ typedef enum {
   DEP_PRINTF_PERCENT,
   DEP_PRINTF_ALT_FORM,
   DEP_PRINTF_SIGNED_SIGN,
+  DEP_PRINTF_GROUPING,
   DEP_PRINTF_WIDE_LENGTH,
   DEP_PRINTF_INTMAX_LENGTH,
   DEP_PRINTF_LONG_DOUBLE_LENGTH,
@@ -27888,6 +27889,21 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     *state = DEP_PRINTF_SIGNED_SIGN;
     *modifier = byte;
     return true;
+  }
+  if (*state == DEP_PRINTF_PERCENT && byte == '\'') {
+    /* The grouping flag affects presentation, not argument consumption. */
+    *state = DEP_PRINTF_GROUPING;
+    *modifier = byte;
+    return true;
+  }
+  if (*state == DEP_PRINTF_GROUPING) {
+    if (digit || byte == '.') {
+      *state = DEP_PRINTF_WIDTH;
+    } else {
+      *state =
+          shell_ascii_in("diufFgG", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      return *state == DEP_PRINTF_TEXT;
+    }
   }
   if (*state == DEP_PRINTF_SIGNED_SIGN) {
     if (digit || byte == '.') {
@@ -27973,8 +27989,9 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       return true;
     } else if (*state == DEP_PRINTF_WIDTH) {
       if (*modifier) {
-        const char *conversions =
-            *modifier != '#' ? "difFeEgGaA" : "oxXfFeEgGaA";
+        const char *conversions = *modifier == '#'    ? "oxXfFeEgGaA"
+                                  : *modifier == '\'' ? "diufFgG"
+                                                      : "difFeEgGaA";
         *state = shell_ascii_in(conversions, byte) ? DEP_PRINTF_TEXT
                                                    : DEP_PRINTF_BAD;
         return *state == DEP_PRINTF_TEXT;
@@ -28005,8 +28022,9 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
   if (*state == DEP_PRINTF_WIDTH || *state == DEP_PRINTF_PRECISION) {
     if (!digit) {
       if (*modifier) {
-        const char *conversions =
-            *modifier != '#' ? "difFeEgGaA" : "oxXfFeEgGaA";
+        const char *conversions = *modifier == '#'    ? "oxXfFeEgGaA"
+                                  : *modifier == '\'' ? "diufFgG"
+                                                      : "difFeEgGaA";
         *state = shell_ascii_in(conversions, byte) ? DEP_PRINTF_TEXT
                                                    : DEP_PRINTF_BAD;
         return *state == DEP_PRINTF_TEXT;
