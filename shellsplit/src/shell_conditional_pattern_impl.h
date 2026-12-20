@@ -2103,21 +2103,22 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_missed_word(
   return false;
 }
 
-static SHELL_NONNULL(1, 2, 3) bool case_proof_finite_covered(
+static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_finite_covered(
     const char *source, const shell_parse_result_t *parsed,
-    const uint16_t *misses, uint16_t count, size_t start, size_t end) {
+    const uint16_t *misses, uint16_t count, const char *pattern,
+    size_t start_byte, size_t end_byte) {
   enum { MAX_WORDS = 32 };
   static const char members[] =
       "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
-  if (end - start > SHELL_CASE_LOCAL_BYTES)
+  if (end_byte - start_byte > SHELL_CASE_LOCAL_BYTES)
     return false;
   uint64_t domains[SHELL_CASE_LOCAL_BYTES];
   size_t width = 0;
   unsigned combinations = 1;
-  for (size_t cursor = start; cursor < end;) {
+  for (size_t cursor = start_byte; cursor < end_byte;) {
     bool complement;
     uint64_t atom =
-        case_proof_fixed_atom(source, end, &cursor, true, &complement);
+        case_proof_fixed_atom(pattern, end_byte, &cursor, true, &complement);
     if (!atom || complement || atom == UINT64_MAX)
       return false;
     unsigned choices = (unsigned)shell_popcount64(atom);
@@ -2170,9 +2171,19 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_clause_covered(
       if (shell_source_resource_error() != SHELL_OK)
         return false;
     }
-    if (!covered &&
-        !case_proof_finite_covered(source, parsed, misses, count, start, end))
-      return false;
+    if (!covered && !case_proof_finite_covered(source, parsed, misses, count,
+                                               source, start, end)) {
+      if (end - start > SHELL_CASE_LOCAL_BYTES)
+        return false;
+      char text[SHELL_CASE_LOCAL_BYTES];
+      case_proof_fixed_projection_t projected = {text, 0, sizeof(text)};
+      if (!shell_source_visit_quoted_word_policy(source + start, end - start,
+                                                 case_proof_fixed_project_byte,
+                                                 &projected, true) ||
+          !case_proof_finite_covered(source, parsed, misses, count, text, 0,
+                                     projected.length))
+        return false;
+    }
   }
   return true;
 }
