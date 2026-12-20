@@ -1166,6 +1166,52 @@ static void test_required_explicit_environment(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_environment_literal(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("sort_rows");
+  add_command_pattern(commands, "join_rows");
+  add_command_pattern(commands, "inspect");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *sort = command_policy("sort_rows");
+  st_policy_t *join = command_policy("join_rows");
+  sg_effect_rule_t rule = {
+      .id = 153,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_LITERAL,
+                .environment_assignment = "SORT_LOCALE=C",
+                .environment_assignment_length = sizeof("SORT_LOCALE=C") - 1,
+                .owner_policy = sort},
+      .second = {.kind = SG_EFFECT_COMMAND_ENV_LITERAL,
+                 .environment_assignment = "SORT_LOCALE=C",
+                 .environment_assignment_length = sizeof("SORT_LOCALE=C") - 1,
+                 .owner_policy = join},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "SORT_LOCALE=C sort_rows | SORT_LOCALE='C' join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "SORT_LOCALE=C sort_rows | join_rows", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 153);
+  sg_effect_result_t got =
+      check(gate, "SORT_LOCALE=C sort_rows | SORT_LOCALE=POSIX join_rows",
+            SG_EFFECT_MATCH, SG_VERDICT_DENY, 153);
+  CHECK(graph.edges[got.first_edge].type == SHELL_EDGE_PIPE &&
+        graph.edges[got.first_edge].source_fd == 1 &&
+        graph.edges[got.first_edge].target_fd == 0);
+  CHECK(got.first_owner != got.second_owner);
+  check(gate, "sort_rows | inspect; join_rows", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "sort_rows | join_rows <fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.environment_assignment = "SORT_LOCALE=X";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(join);
+  st_policy_free(sort);
+  st_policy_free(commands);
+}
+
 static void test_aux_fd_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -2611,6 +2657,7 @@ int main(void) {
   test_fresh_file_policy();
   test_requested_staging_path();
   test_required_explicit_environment();
+  test_pipe_environment_literal();
   test_child_environment_prefix();
   test_prior_success();
   test_prior_success_pair_reuse();

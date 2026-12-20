@@ -175,10 +175,20 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   }
   if (!valid_clause(&r->first) || destination_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_COMMAND_FILE_IS ||
-      r->second.kind == SG_EFFECT_COMMAND_ENV_LITERAL ||
       ((destination_kind(r->first.kind) ||
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
+    return false;
+  if (r->action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL)
+    return r->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL &&
+           r->second.kind == SG_EFFECT_COMMAND_ENV_LITERAL && !r->join &&
+           valid_clause(&r->second) &&
+           r->first.environment_assignment_length ==
+               r->second.environment_assignment_length &&
+           !memcmp(r->first.environment_assignment,
+                   r->second.environment_assignment,
+                   r->first.environment_assignment_length);
+  if (r->second.kind == SG_EFFECT_COMMAND_ENV_LITERAL)
     return false;
   if (r->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL)
     return r->action == SG_EFFECT_REQUIRE && !r->join &&
@@ -957,6 +967,81 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
   return SG_OK;
 }
 
+/* Positive pipe edges already encode the descriptor endpoints. Cache
+ * each endpoint test by owner and role; redirects can create fan-out. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
+    eval_pipe_env(const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+                  uint32_t *visits, sg_effect_result_t *best, int *rank,
+                  bool *decided) {
+  enum { UNTESTED = 3 };
+  const char *name = step->rule.first.environment_assignment;
+  const char *equals =
+      memchr(name, '=', step->rule.first.environment_assignment_length);
+  size_t name_length = (size_t)(equals - name);
+  size_t value_length =
+      step->rule.first.environment_assignment_length - name_length - 1u;
+  const shell_dep_doc_t *latest[SHELL_DEP_MAX_NODES];
+  sg_error_t error =
+      index_env_prefixes(graph, name, name_length, latest, visits);
+  if (error != SG_OK)
+    return error;
+
+  uint8_t subject[2][SHELL_DEP_MAX_NODES], literal[SHELL_DEP_MAX_NODES];
+  memset(subject, UNTESTED, sizeof(subject));
+  memset(literal, UNTESTED, sizeof(literal));
+  const st_policy_t *policies[2] = {step->rule.first.owner_policy,
+                                    step->rule.second.owner_policy};
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    if (edge->type != SHELL_EDGE_PIPE || edge->source_fd != 1 ||
+        edge->target_fd != 0)
+      continue;
+    /* A disconnected pipe may end at a retained terminal endpoint.
+     * That endpoint is not an undecidable consumer invocation. */
+    const shell_dep_node_t *from = &graph->nodes[edge->from];
+    const shell_dep_node_t *to = &graph->nodes[edge->to];
+    if (from->type != SHELL_NODE_CMD || to->type != SHELL_NODE_CMD ||
+        from->cmd.kind != SHELL_COMMAND_SIMPLE ||
+        to->cmd.kind != SHELL_COMMAND_SIMPLE || !from->cmd.token_count ||
+        !to->cmd.token_count)
+      continue;
+    uint32_t owner[2] = {edge->from, edge->to};
+    fact_truth_t scope = FACT_YES, proof = FACT_YES;
+    for (unsigned j = 0; j < 2; ++j) {
+      if (subject[j][owner[j]] == UNTESTED)
+        subject[j][owner[j]] =
+            (uint8_t)command_test(&graph->nodes[owner[j]], policies[j], &error);
+      if (error != SG_OK)
+        return error;
+      if (subject[j][owner[j]] < scope)
+        scope = subject[j][owner[j]];
+      if (scope == FACT_NO)
+        break;
+    }
+    if (scope == FACT_NO)
+      continue;
+    for (unsigned j = 0; j < 2; ++j) {
+      if (literal[owner[j]] == UNTESTED)
+        literal[owner[j]] = (uint8_t)literal_prefix_test(
+            latest[owner[j]], equals + 1, value_length);
+      if (literal[owner[j]] < proof)
+        proof = literal[owner[j]];
+    }
+    if (proof == FACT_YES)
+      continue;
+    fact_truth_t violation =
+        scope == FACT_YES && proof == FACT_NO ? FACT_YES : FACT_UNKNOWN;
+    consider(best, rank, step, violation, i, UINT32_MAX, owner[0], owner[1]);
+    if (violation == FACT_YES) {
+      *decided = true;
+      return SG_OK;
+    }
+  }
+  return SG_OK;
+}
+
 /* Both operand projections are owned by the current invocation. Check
  * the actual decoded slots, not the declaration's direction or address. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
@@ -1548,6 +1633,15 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                               &visits, &best, &rank);
       if (error != SG_OK)
         return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL) {
+      bool decided = false;
+      error = eval_pipe_env(step, graph, &visits, &best, &rank, &decided);
+      if (error != SG_OK)
+        return error;
+      if (decided)
+        break;
       continue;
     }
     if (step->rule.first.kind == SG_EFFECT_COMMAND_ENV_LITERAL) {
