@@ -353,6 +353,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return right;
       if (right.boolean && parity(left) == PARITY_ODD)
         return left;
+      /* Every possible set bit of [0,2] is already set in this mask. */
+      if (left.upper_two && right.known && ((uint64_t)right.value & 3u) == 3u)
+        return right;
+      if (right.upper_two && left.known && ((uint64_t)left.value & 3u) == 3u)
+        return left;
     }
     /* OR cannot clear a set bit, but both inputs must be defined. */
     if (op == OP_BITOR && evaluation_defined(left) &&
