@@ -3299,6 +3299,26 @@ static SHELL_NONNULL(1, 2, 6) bool case_proof_repetition_word_mode(
           }
           if (reached[size])
             return true;
+        } else {
+          /* Finite enumeration declines nonfinite generators. At this
+           * particular concrete span, use the admitted matcher instead.
+           * Prefixes end on ASCII boundaries, or on scalar boundaries in
+           * the strictly decoded UTF-8 words from the nested visitor. */
+          for (size_t j = i + 1; j <= size; ++j) {
+            if (!shell_source_work_charge(1))
+              return false;
+            if (j != size && ((unsigned char)target[start + j] & 0xc0) == 0x80)
+              continue;
+            unsigned modes = 0;
+            if (case_extended_match(source + word, next - word,
+                                    target + start + i, j - i, &modes) &&
+                modes == CASE_MATCH_BOTH_MODES)
+              reached[j] = true;
+            if (shell_source_resource_error() != SHELL_OK)
+              return false;
+          }
+          if (reached[size])
+            return true;
         }
       }
       if (shell_source_resource_error() != SHELL_OK)
