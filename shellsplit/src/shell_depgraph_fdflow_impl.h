@@ -3470,10 +3470,9 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply(
                               DEP_FD_ACCESS_SCRATCH);
           effective.undo_observable = dep_scratch_possible(&scratch);
         }
-        DEP_TRACE(SHELLSPLIT_TRACE_OPERATION,
-                  dep_fd_operation_outcomes(&effective, &one, changes) & 31u);
-        if (!(dep_fd_operation_outcomes(&effective, &one, changes) &
-              DEP_STATUS_MAY_SUCCEED))
+        uint8_t outcomes = dep_fd_operation_outcomes(&effective, &one, changes);
+        DEP_TRACE(SHELLSPLIT_TRACE_OPERATION, outcomes & 31u);
+        if (!(outcomes & DEP_STATUS_MAY_SUCCEED))
           continue;
         /* A reached successful duplication proves its numeric source is
          * live. In particular a move cannot save an absent source; retaining
