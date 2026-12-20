@@ -1316,6 +1316,21 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
         return SHELL_CASE_MAY_MATCH;
       }
     }
+    if (subject_length < pattern.count) {
+      bool fixed = true;
+      for (size_t j = 0; j < pattern.count; ++j) {
+        if (!shell_source_work_charge(1u))
+          return SHELL_CASE_MATCH_LIMIT;
+        if (pattern.atoms[j].kind == '*') {
+          fixed = false;
+          break;
+        }
+      }
+      /* Literal bytes retain their width; every set or question atom
+       * consumes at least one byte in either character mode. */
+      if (fixed)
+        return SHELL_CASE_NO_MATCH;
+    }
     /* A fixed sequence of explicit UTF-8 lists consumes one unit per
      * atom. C/POSIX tests individual bytes of each explicit spelling;
      * UTF-8 tests its complete scalar. */
