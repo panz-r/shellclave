@@ -3535,7 +3535,6 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply(
           return false;
         }
       }
-      dep_fd_op_t source_close = dep_fd_move_close(op);
       if (!dep_fd_factor_choices(chosen, have_choice, changes))
         return false;
       if (!have_choice[1])
@@ -3543,18 +3542,22 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply(
       for (unsigned origin = 0; origin < 2; origin++) {
         if (!have_choice[origin])
           continue;
-        if (origin_views[origin] > 1 &&
-            (!dep_fd_undo_indirect(
-                 &chosen[origin], changes, &entry,
-                 dep_undo_slot(changes, op, DEP_ALLOCATION_TARGET_UNDO, false),
-                 op->kind != DEP_FD_OP_MOVE && op->fd != SHELL_DEP_FD_NAMED) ||
-             (op->kind == DEP_FD_OP_MOVE && !dep_fd_op_numeric_self_dup(op) &&
-              !dep_fd_undo_indirect(&chosen[origin], changes, &entry,
-                                    dep_undo_slot(changes, &source_close,
-                                                  DEP_ALLOCATION_MOVE_UNDO,
-                                                  false),
-                                    false))))
-          return false;
+        if (origin_views[origin] > 1) {
+          if (!dep_fd_undo_indirect(
+                  &chosen[origin], changes, &entry,
+                  dep_undo_slot(changes, op, DEP_ALLOCATION_TARGET_UNDO, false),
+                  op->kind != DEP_FD_OP_MOVE && op->fd != SHELL_DEP_FD_NAMED))
+            return false;
+          if (op->kind == DEP_FD_OP_MOVE && !dep_fd_op_numeric_self_dup(op)) {
+            dep_fd_op_t source_close = dep_fd_move_close(op);
+            if (!dep_fd_undo_indirect(&chosen[origin], changes, &entry,
+                                      dep_undo_slot(changes, &source_close,
+                                                    DEP_ALLOCATION_MOVE_UNDO,
+                                                    false),
+                                      false))
+              return false;
+          }
+        }
         if (!dep_route_state_join_version(&next, &have_next, &chosen[origin],
                                           changes))
           return false;
