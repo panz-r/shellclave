@@ -12428,7 +12428,7 @@ static SHELL_NONNULL(1) bool dep_caller_bad_frame(
 typedef struct {
   dep_caller_frame_t frame;
   bool first_seen;
-  bool positive;
+  bool signed_index;
 } dep_dirs_index_t;
 
 static SHELL_NONNULL(2) bool dep_dirs_index_byte(unsigned char byte,
@@ -12436,15 +12436,15 @@ static SHELL_NONNULL(2) bool dep_dirs_index_byte(unsigned char byte,
   dep_dirs_index_t *index = context;
   if (!index->first_seen) {
     index->first_seen = true;
-    index->positive = byte == '+';
+    index->signed_index = byte == '+' || byte == '-';
     return true;
   }
   return dep_caller_frame_byte(byte, &index->frame);
 }
 
 /* Presentation and clear flags do not consume operands. A malformed
- * +index after such flags is rejected before the stack can be cleared. */
-static SHELL_NONNULL(1) bool dep_dirs_bad_positive_index(
+ * signed index after such flags is rejected before the stack can be cleared. */
+static SHELL_NONNULL(1) bool dep_dirs_bad_signed_index(
     const dep_token_list_t *tokens, uint32_t command) {
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
@@ -12455,10 +12455,13 @@ static SHELL_NONNULL(1) bool dep_dirs_bad_positive_index(
         dep_token_static_equals(word, "-p") ||
         dep_token_static_equals(word, "-v"))
       continue;
+    if (dep_token_static_equals(word, "--") ||
+        dep_token_static_equals(word, "--help"))
+      return false;
     dep_dirs_index_t index = {0};
     return shell_source_visit_static_argument(word->start, word->len,
                                               dep_dirs_index_byte, &index) &&
-           index.positive &&
+           index.signed_index &&
            (index.frame.invalid_prefix ||
             (!index.frame.outside_ascii &&
              (index.frame.invalid || !index.frame.digits)));
@@ -33811,7 +33814,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "dirs")) {
         if (dep_dirs_invalid_first(tokens, effective_command) ||
-            dep_dirs_bad_positive_index(tokens, effective_command))
+            dep_dirs_bad_signed_index(tokens, effective_command))
           outcomes = DEP_STATUS_MAY_FAIL;
         else if (dep_dirs_clear_only(tokens, effective_command))
           outcomes = DEP_STATUS_MAY_SUCCEED;
