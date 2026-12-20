@@ -37127,6 +37127,12 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
            (kind == SHELL_DEP_SCALAR_EXACT && variable->value &&
             variable->value->word.first);
   }
+  if (wildcard_trim && variable && variable->kind == SHELL_DEP_SCALAR_EXACT &&
+      variable->value && variable->value->word.first) {
+    const char *path = variable->value->word.first;
+    size_t size = variable->value->word.first_length;
+    return dep_for_pattern_trim(&choice, &path, &size, NULL, NULL) && !size;
+  }
   if (variable && variable->kind == SHELL_DEP_SCALAR_EXACT && variable->value &&
       !variable->value->word.first && (choice.op == 'D' || choice.op == '-') &&
       !choice.operand_length)
