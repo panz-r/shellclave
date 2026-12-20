@@ -12704,7 +12704,7 @@ static SHELL_NONNULL(2) bool dep_ulimit_alpha_byte(unsigned char byte,
 }
 
 /* Apart from the three reserved words, a plain alphabetic value cannot
- * set a limit for the default resource. */
+ * set a limit. Recognize the default and selected single-resource forms. */
 static SHELL_NONNULL(1) bool dep_ulimit_bad_default_value(
     const dep_token_list_t *tokens, uint32_t command) {
   bool resource = false, seen = false, bad = false;
@@ -12717,8 +12717,12 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_default_value(
          dep_token_static_equals(word, "-H")))
       continue;
     if (!resource && !seen &&
-        (dep_token_static_equals(word, "-f") ||
-         dep_token_static_equals(word, "-n"))) {
+        (dep_token_static_equals(word, "-c") ||
+         dep_token_static_equals(word, "-d") ||
+         dep_token_static_equals(word, "-f") ||
+         dep_token_static_equals(word, "-n") ||
+         dep_token_static_equals(word, "-s") ||
+         dep_token_static_equals(word, "-t"))) {
       resource = true;
       continue;
     }
