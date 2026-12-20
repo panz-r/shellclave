@@ -931,6 +931,20 @@ static void test_prior_success(void) {
                                           ~SHELL_FEAT_CASE) == SG_OK);
   check(gate, "case build in build) verify a && deploy;; esac",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "case build in build) verify a;; esac <config >log && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "case build in build) verify a;; esac <config || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "! case build in build) verify a;; esac <config || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(
+      gate,
+      "case \"$mode\" in build) verify a;; *) verify b;; esac 2>>log && deploy",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "case \"$mode\" in build) verify a;; release) verify b;; esac >log && "
+        "deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   check(gate, "case build in other) ;; bu*) verify a;; esac && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "case build in build) verify a; inspect;; esac && deploy",

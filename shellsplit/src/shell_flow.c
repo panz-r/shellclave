@@ -343,6 +343,14 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       if (node->group.kind == SHELL_GROUP_CASE) {
         unsigned remaining = node->group.status_case_body_count;
         unsigned outcomes = remaining + node->group.status_case_empty;
+        bool setup = node->group.status_file_redirections;
+        /* An ordinary open failure precedes selection and is not inverted.
+         * A singleton can share the setup point's successful edge directly. */
+        if (setup && outcomes > 1) {
+          control_link(out, stage, stage + 1u);
+          control_link(out, stage, setup_failure);
+          ++stage;
+        }
         unsigned internal = outcomes - 1u, leaf = internal;
         /* Binary heap numbering gives a balanced choice using exactly k-1
          * routers for k outcomes (one entry for the singleton). Only the
@@ -363,6 +371,8 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         }
         if (remaining)
           return false;
+        if (setup && outcomes == 1)
+          control_link(out, stage, setup_failure);
         for (unsigned child = 1; child < internal; ++child)
           control_link(out, stage + (child - 1u) / 2u, stage + child);
         continue;
@@ -438,6 +448,8 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
        * Bodies belong to only one group, so this stays within the point bound.
        */
       for (unsigned routed = 2; routed < outcomes; ++routed)
+        out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
+      if (outcomes > 1 && node->group.status_file_redirections)
         out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
     } else if (node->cmd.status_file_redirections) {
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};

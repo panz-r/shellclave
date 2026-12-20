@@ -767,7 +767,7 @@ typedef struct {
   /* Effective odd-count inversion for this compound pipeline member. */
   bool pipeline_negated;
   /* Number of alternative nonempty lists in a certified ordinary case.
-   * Empty success is independent; compound file setup is not certified. */
+   * Empty success and pre-dispatch file setup are independent. */
   uint8_t status_case_body_count;
   /* Effective timing mode for this compound's local syntactic pipeline. A
    * later compound member inherits the mode without becoming a direct timing

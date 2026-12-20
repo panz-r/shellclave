@@ -14655,8 +14655,7 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
     const shell_group_t *group = &fast->groups[i];
     bool supported_case = group->kind == SHELL_GROUP_CASE &&
                           context->cases->status_selector[i] &&
-                          !context->cases->group[i].sequential &&
-                          !context->group_exec[i].status_file_setup;
+                          !context->cases->group[i].sequential;
     eligible[i] = context->group_node[i] != UINT32_MAX &&
                   (dep_status_group_supported(group->kind) || supported_case) &&
                   group->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
@@ -33745,7 +33744,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     /* Use the existing setup journal rather than tokenizing the tail again.
      * A non-file event invalidates the whole list, even if its byte edges
      * would otherwise look like ordinary file routing. */
-    if (!depth && dep_status_group_supported(fast->groups[group].kind) &&
+    uint8_t kind = fast->groups[group].kind;
+    if (!depth &&
+        (dep_status_group_supported(kind) || kind == SHELL_GROUP_CASE) &&
         !unsupported_status_setup[group]) {
       bool supported =
           redirect->kind == DEP_GROUP_EVENT_REDIRECT &&

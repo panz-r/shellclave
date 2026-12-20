@@ -220,6 +220,11 @@ static void compact_routes(void) {
       {"if verify; then deploy; fi", 10, 10},
       {"if verify; then deploy; fi >log", 10, 11},
       {"case build in build) verify;; esac && deploy", 11, 11},
+      {"case build in build) verify;; esac >log && deploy", 11, 12},
+      {"case release in build) ;; esac >log", 4, 3},
+      {"case \"$mode\" in build) verify;; release) inspect;; esac >log && "
+       "deploy",
+       16, 20},
       {"case release in build) ;; esac", 4, 2},
       {"case build in build) ;; esac", 4, 2},
       {"case build in other) other; inspect;; build) verify;; esac && deploy",
@@ -263,6 +268,8 @@ static void resumed_compound_setup(void) {
   static const char *scripts[] = {
       "if verify; then inspect; fi >log; inspect \"$(probe)\"",
       "if verify; then inspect; fi; inspect \"$(probe)\"",
+      "case build in build) verify;; esac >log; inspect \"$(probe)\"",
+      "case build in build) verify;; esac; inspect \"$(probe)\"",
   };
   static shell_dep_graph_t dep;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
@@ -273,10 +280,11 @@ static void resumed_compound_setup(void) {
     unsigned found = 0;
     for (uint32_t i = 0; i < dep.node_count; ++i) {
       const shell_dep_node_t *node = &dep.nodes[i];
-      if (node->type != SHELL_NODE_GROUP || node->group.kind != SHELL_GROUP_IF)
+      if (node->type != SHELL_NODE_GROUP)
         continue;
-      CHECK(node->group.status_stage_count == 2);
-      CHECK(node->group.status_file_redirections == (t == 0));
+      CHECK(node->group.kind == (t < 2 ? SHELL_GROUP_IF : SHELL_GROUP_CASE));
+      CHECK(node->group.status_stage_count == (t < 2 ? 2 : 1));
+      CHECK(node->group.status_file_redirections == (t % 2 == 0));
       ++found;
     }
     CHECK(found == 1);
@@ -312,8 +320,11 @@ static void negated_file_setup(void) {
   static const char *scripts[] = {
       "! { verify; } >log <config",
       "! if probe; then verify; else inspect; fi <config >log",
+      "! case build in build) verify;; esac >log <config",
+      "! case \"$mode\" in build) verify;; *) inspect;; esac <config",
       "! ! { verify; } >log",
       "! ! if probe; then verify; else inspect; fi <config",
+      "! ! case build in build) verify;; esac <config",
   };
   static shell_dep_graph_t dep;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
@@ -336,7 +347,7 @@ static void negated_file_setup(void) {
       CHECK(shell_flow_walk(&flow, setup->successor[0], probe_normal_compound,
                             &normal));
       CHECK(normal.invoked);
-      CHECK(normal.exit_success == ((raw != 0) != (t < 2)));
+      CHECK(normal.exit_success == ((raw != 0) != (t < 4)));
       CHECK(normal.exit_failure != normal.exit_success);
     }
   }
@@ -434,7 +445,9 @@ static void uncertified_compounds(void) {
       "if verify; then inspect; fi 2>&1 && deploy",
       "case \"${mode:-build}\" in build) verify;; esac && deploy",
       "case build in build) verify;; other) (inspect);; esac && deploy",
-      "case build in build) verify;; esac >log && deploy",
+      "case build in build) verify;; esac >log 2>&1 && deploy",
+      "case build in build) verify;; esac <\"$INPUT\" && deploy",
+      "case build in build) verify;; esac 3<config && deploy",
   };
   static shell_dep_graph_t dep;
   shell_flow_graph_t flow;
