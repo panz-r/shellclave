@@ -30217,7 +30217,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       continue;
 
     dep_token_list_t *tokens = &locals->tokens;
-    memset(tokens, 0, sizeof(*tokens));
     bool overflow =
         scan_tokens(cmd, range->start, range->len, range->kind, tokens);
     if (tokens->malformed)
