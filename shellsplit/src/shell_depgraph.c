@@ -11927,27 +11927,44 @@ static SHELL_NONNULL(1) bool dep_umask_bad_number(
 static SHELL_NONNULL(1, 2) uint32_t
     dep_static_short_flags(const dep_token_t *word, const char *allowed);
 
-/* Certain lookup failures do not depend on the incoming hash table. */
+static SHELL_NONNULL(2) bool dep_hash_simple_name_byte(unsigned char byte,
+                                                       void *context) {
+  bool *seen = context;
+  *seen = true;
+  return shell_ascii_alnum(byte) || byte == '_';
+}
+
+static SHELL_NONNULL(1) bool dep_hash_simple_name(const dep_token_t *word) {
+  bool seen = false;
+  return shell_source_visit_static_argument(word->start, word->len,
+                                            dep_hash_simple_name_byte, &seen) &&
+         seen;
+}
+
+/* Certain lookup and removal failures do not depend on the incoming table. */
 static SHELL_NONNULL(1) bool dep_hash_lookup_failure(
     const dep_token_list_t *tokens, uint32_t command) {
   bool required = false, end_options = false;
   uint32_t options_seen = 0;
   const uint32_t clear_and_query =
       (UINT32_C(1) << ('r' - 'a')) | (UINT32_C(1) << ('t' - 'a'));
+  const uint32_t clear_and_delete =
+      (UINT32_C(1) << ('r' - 'a')) | (UINT32_C(1) << ('d' - 'a'));
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
-    if (end_options)
-      return false;
-    if (dep_token_static_equals(word, "--")) {
+    if (!end_options && dep_token_static_equals(word, "--")) {
       end_options = true;
       continue;
     }
-    /* -p owns a pathname, so it is not part of this option-only proof. */
-    uint32_t options = dep_static_short_flags(word, "dlrt");
+    /* -p may install a name instead of deleting it. Only a proved simple
+     * first operand stops option parsing and reaches removal, not a path
+     * that the hash builtin would silently skip. */
+    uint32_t options = end_options ? 0 : dep_static_short_flags(word, "dlrt");
     if (!options)
-      return false;
+      return (options_seen & clear_and_delete) == clear_and_delete &&
+             dep_hash_simple_name(word);
     options_seen |= options;
     /* With both flags set, the table is flushed before any name lookup.
      * With no names Bash also fails, before getting as far as the flush. */
