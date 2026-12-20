@@ -36097,13 +36097,16 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
     return !variable->value->word.first_length;
   dep_loop_parameter_t choice;
   if (!dep_for_parse_parameter_expansion(word, length, &choice) ||
-      choice.operand_length || (choice.op != '-' && choice.op != 'D'))
+      choice.operand_length ||
+      (choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
+       choice.op != 'A'))
     return false;
   variable = dep_for_find_bound_parameter(vars, choice.name, choice.name_length,
                                           choice.name_logical_length);
   return variable && variable->kind == SHELL_DEP_SCALAR_EXACT &&
          variable->value && variable->value->word.first &&
-         !variable->value->word.first_length;
+         (choice.op == '+' || choice.op == 'A' ||
+          !variable->value->word.first_length);
 }
 
 /* Empty quotes contribute no bytes and leave adjacent expansion syntax inert.
