@@ -101,7 +101,8 @@ static SHELL_NONNULL(1) bool shell_expand_validate(
   shell_netstring_status_t status;
   while ((status = shell_netstring_iter_next(&iter, &view)) ==
          SHELL_NETSTRING_OK) {
-    if (path && memchr(view.payload, 0, view.payload_length))
+    if (path && !measure_display &&
+        memchr(view.payload, 0, view.payload_length))
       return false;
     if (!value->count) {
       value->first = (const char *)view.payload;
@@ -110,6 +111,8 @@ static SHELL_NONNULL(1) bool shell_expand_validate(
     size_t width = measure_display && value->count != 0;
     for (size_t i = 0; measure_display && i < view.payload_length; i++) {
       unsigned char byte = view.payload[i];
+      if (path && !byte)
+        return false;
       size_t n = shell_expand_display_byte_plain(byte) ? 1 : 4;
       if (width > SIZE_MAX - n)
         return false;
