@@ -33400,9 +33400,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     /* The existing post-setup journal already accounts for branch selection,
      * temporary bindings and restoration. Only retain launch evidence for
      * known in-shell containment; never walk ancestors for each leaf. */
+    uint8_t kind = fast->groups[group].kind;
     group_exec[group].launch_files_supported =
         parse_context.capture_launch_fds &&
-        dep_status_group_supported(fast->groups[group].kind) &&
+        (dep_status_group_supported(kind) || kind == SHELL_GROUP_CASE) &&
         !group_exec[group].isolated &&
         !group_exec[group].inherited_background &&
         fast->groups[group].pipeline_time_mode == SHELL_PIPE_TIME_NONE &&

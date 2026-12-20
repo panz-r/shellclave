@@ -527,12 +527,19 @@ static void test_aux_fd_handoff(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "exec 3<fixture && other", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CASE) == SG_OK);
   static const char *compound_handoffs[] = {
       "exec 3<fixture && { inspect; }",
       "{ inspect; } 3<fixture",
       "if exec 3<fixture; then { inspect; }; fi",
       "if other; then other; elif exec 3<fixture; then inspect; fi",
       "{ { cd /other && inspect; }; } 3<fixture",
+      "exec 3<fixture && case build in build) inspect;; esac",
+      "case build in build) inspect;; esac 3<fixture",
+      "case build in build) { cd /other && inspect; };; esac 3<fixture",
+      "case \"$mode\" in a) exec 3<fixture && inspect;; *) other;; esac",
+      "case \"$mode\" in a) other;; *) inspect;; esac 9>fixture",
   };
   for (size_t i = 0; i < sizeof compound_handoffs / sizeof *compound_handoffs;
        ++i) {
@@ -583,8 +590,22 @@ static void test_aux_fd_handoff(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "{ inspect 3<&-; } 3<fixture", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  static const char *isolated_cases[] = {
+      "case build in build) other;; esac 3<fixture; inspect",
+      "case build in build) inspect 3<&-;; esac 3<fixture",
+      "case build in build) inspect 3<other;; esac 3<fixture",
+      "case build in other) exec 3<fixture;; build) inspect;; esac",
+      "case \"$mode\" in a) exec 3<fixture;; *) inspect;; esac",
+  };
+  for (size_t i = 0; i < sizeof isolated_cases / sizeof *isolated_cases; ++i)
+    check_with_limits(gate, isolated_cases[i], &limits, SG_EFFECT_NO_MATCH, 0,
+                      0);
   static const char *uncertain[] = {
       "if other; then exec 3<fixture; else exec 3<other; fi; inspect",
+      "case \"$mode\" in a) exec 3<fixture;; *) exec 3<other;; esac; inspect",
+      "exec 3<fixture && (case a in a) inspect;; esac)",
+      "exec 3<fixture && case a in a) inspect;; esac | other",
+      "exec 3<fixture && case a in a) inspect;; esac &",
       "exec 3<fixture && ( { inspect; }; )",
       "exec 3<fixture && { inspect; } | other",
       "exec 3<fixture && { inspect | other; }",
