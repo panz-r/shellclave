@@ -29705,6 +29705,15 @@ static SHELL_NONNULL(2) unsigned dep_loop_duplicate_file(
              : 0u;
 }
 
+/* Ignore non-argv tokens here; the route walk owns redirect admission. */
+static SHELL_NONNULL(1) uint32_t
+    dep_loop_printf_next_operand(const dep_token_list_t *tokens,
+                                 uint32_t word) {
+  while (word < tokens->count && dep_skip_nonargument(tokens, &word))
+    ++word;
+  return word;
+}
+
 static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
     dep_loop_resolve_segment_arguments(
         const char *source, const shell_dep_for_plan_t *plan,
@@ -29816,15 +29825,19 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
           goto failed;
       } else {
         /* A literal data-only printf format cannot change shell state. */
-        if (!dep_token_static_equals(&tokens.tokens[command_word], "printf") ||
-            first >= tokens.count ||
-            classify_redirect(&tokens.tokens[first]) != DEP_REDIRECT_NONE)
+        if (!dep_token_static_equals(&tokens.tokens[command_word], "printf"))
+          goto failed;
+        first = dep_loop_printf_next_operand(&tokens, first);
+        if (first == tokens.count)
           goto failed;
         dep_printf_format_kind_t format =
             dep_loop_printf_format(&tokens.tokens[first], false);
-        if (format == DEP_PRINTF_END_OPTIONS && first + 1 < tokens.count &&
-            classify_redirect(&tokens.tokens[first + 1]) == DEP_REDIRECT_NONE)
-          format = dep_loop_printf_format(&tokens.tokens[first + 1], true);
+        if (format == DEP_PRINTF_END_OPTIONS) {
+          first = dep_loop_printf_next_operand(&tokens, first + 1);
+          if (first == tokens.count)
+            goto failed;
+          format = dep_loop_printf_format(&tokens.tokens[first], true);
+        }
         if (format != DEP_PRINTF_DATA_FORMAT)
           goto failed;
       }

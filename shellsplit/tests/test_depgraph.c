@@ -20218,6 +20218,20 @@ TEST(lowered_loop_printf_end_options) {
   pass_count++;
 }
 
+TEST(lowered_loop_printf_redirect_before_format) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in x; do printf >out '%s' \"$i\"; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x; do printf -- >out '-%s' \"$i\"; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for i in x; do printf >a >b '%s' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_umask_query_format) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do >out umask -S; done", &graph) == SHELL_DEP_OK);
@@ -33792,6 +33806,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_printf_data_only_format);
   RUN(lowered_loop_quoted_and_character_printf);
   RUN(lowered_loop_printf_end_options);
+  RUN(lowered_loop_printf_redirect_before_format);
   RUN(lowered_loop_umask_query_format);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
