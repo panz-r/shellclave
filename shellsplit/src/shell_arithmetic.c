@@ -303,6 +303,15 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if ((op == OP_DIV || op == OP_MOD) && left.known && left.value == 0 &&
         truth_nonzero(right))
       return known(0);
+    /* An even dividend has remainder zero modulo two. For odd
+     * dividends only the remainder's sign depends on the dividend. */
+    if (op == OP_MOD && right.known &&
+        (right.value == 2 || right.value == -2)) {
+      if (parity(left) == PARITY_EVEN)
+        return known(0);
+      if (parity(left) == PARITY_ODD)
+        return nonzero_magnitude(1);
+    }
     /* Bash defines the signed-minimum remainder modulo -1. Thus
      * both unit divisors give zero for any defined dividend. */
     if (op == OP_MOD && truth_known(left) && right.known &&
