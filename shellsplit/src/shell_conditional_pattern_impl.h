@@ -1714,6 +1714,17 @@ static SHELL_NONNULL(1, 3, 5) uint64_t
       *at += digit_bytes;
       continue;
     }
+    if (c == '[' && end - *at >= 4 && shell_source_work_charge(4) &&
+        source[*at] == '.' && source[*at + 2] == '.' &&
+        source[*at + 3] == ']') {
+      uint64_t symbol = case_proof_ascii_member((unsigned char)source[*at + 1]);
+      if (!symbol)
+        return 0;
+      /* Only the admitted one-byte literal collating symbol. */
+      members |= symbol;
+      *at += 4;
+      continue;
+    }
     uint64_t bit = case_proof_ascii_member(c);
     if (!bit)
       return 0;
