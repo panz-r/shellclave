@@ -1406,6 +1406,8 @@ shell_error_t shell_case_select_arms(const char *source,
        * at the next body if its pattern covers all selectors. Nothing in
        * this empty arm changes cwd, descriptors or completion status. */
       require_universal = !skip_empty_retest;
+      if (skip_empty_retest && ordinary_test)
+        previous_break = prior_break;
       if (empty_retest && result.sequential && ran_body && remaining) {
         /* A possibly selected empty retest changes only returning status.
          * A later certain arm overwrites it; a stopping path is unaffected. */
