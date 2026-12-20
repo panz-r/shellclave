@@ -187,7 +187,7 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
           !shell_source_work_charge(width - 1))
         return false;
       for (size_t j = 0; j < width; ++j) {
-        if (n->word->quoted[i + j])
+        if (n->word->quoted[i + j] != n->word->quoted[i])
           return false;
         unsigned char high = n->word->bytes[i + j] - 128u;
         set.high_bytes[high / 64u] |= UINT64_C(1) << (high % 64u);
