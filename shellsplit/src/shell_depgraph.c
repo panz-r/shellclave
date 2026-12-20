@@ -35472,6 +35472,11 @@ static SHELL_NONNULL(1) bool dep_loop_literal_default(
   return true;
 }
 
+/* A quoted literal run has no expansion, newline or escape spelling. */
+static bool dep_loop_subject_quoted_byte(unsigned char byte) {
+  return shell_ascii_alnum(byte) || shell_ascii_in(" _.-+/@:,?*[]", byte);
+}
+
 static SHELL_NONNULL(1) bool dep_loop_plain_subject(
     const char *text, size_t length, bool allow_literals,
     const dep_loop_variable_view_t *empty_variables) {
@@ -35480,10 +35485,19 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
   size_t cursor = 0, count = 0;
   bool literal = false, double_quote = false;
   while (shell_source_next_word_fragment(text, length, &scan, &fragment)) {
+    size_t quoted_start = fragment.start;
+    if (allow_literals && fragment.quote == '"' && !double_quote) {
+      while (quoted_start > cursor &&
+             dep_loop_subject_quoted_byte(text[quoted_start - 1])) {
+        SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted())
+          return false;
+        --quoted_start;
+      }
+    }
     bool opens_quote = fragment.quote == '"' && !double_quote &&
-                       fragment.start > cursor &&
-                       text[fragment.start - 1] == '"';
-    size_t start = fragment.start - (size_t)opens_quote;
+                       quoted_start > cursor && text[quoted_start - 1] == '"';
+    size_t start = opens_quote ? quoted_start - 1 : fragment.start;
     if (double_quote && (fragment.quote != '"' || start != cursor))
       return false;
     while (cursor < start) {
