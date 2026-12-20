@@ -2756,7 +2756,8 @@ typedef struct {
 
 static SHELL_NONNULL(1) bool case_proof_choice_opener(const char *pattern,
                                                       size_t i, size_t end) {
-  return end - i >= 2 && pattern[i] == '@' && pattern[i + 1] == '(';
+  return end - i >= 2 && (pattern[i] == '@' || pattern[i] == '?') &&
+         pattern[i + 1] == '(';
 }
 
 /* Return the next alternative delimiter at this group's depth. */
@@ -2811,6 +2812,9 @@ static SHELL_NONNULL(1) bool case_proof_nested_walk(
           return false;
       } while (pattern[close++] == '|');
       case_proof_tail_t resume = {close, end, tail};
+      if (pattern[start] == '?' &&
+          !case_proof_nested_walk(proof, close, end, tail, length, depth + 1))
+        return false;
       for (size_t arm = first; arm < close;) {
         size_t stop;
         if (!case_proof_choice_delimiter(pattern, arm, close, &stop) ||
