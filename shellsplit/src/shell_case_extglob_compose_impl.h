@@ -198,10 +198,28 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       unsigned char member;
       size_t after = conditional_symbol_span_end(
           n->word->bytes, n->word->quoted, n->word->count, i, '.', &member);
-      if (!after ||
-          (case_nfa_active(n, after, '-') &&
-           !case_nfa_active(n, after + 1, ']')) ||
-          !shell_source_work_charge(after - i - 1))
+      if (!after)
+        return false;
+      if (case_nfa_active(n, after, '-') &&
+          !case_nfa_active(n, after + 1u, ']')) {
+        if (!case_nfa_active(n, after + 1u, '[') ||
+            !case_nfa_active(n, after + 2u, '.'))
+          return false;
+        unsigned char endpoint;
+        size_t end = conditional_symbol_span_end(
+            n->word->bytes, n->word->quoted, n->word->count, after + 1u, '.',
+            &endpoint);
+        if (!end || endpoint != member)
+          return false;
+        after = end;
+        /* Named endpoints can use locale collation ties in wide mode.
+         * Use the shared representative as a witness, not an upper bound. */
+        if (n->utf8) {
+          set.excluded = 0;
+          set.uncertain = n->uncertain_set = true;
+        }
+      }
+      if (!shell_source_work_charge(after - i - 1u))
         return false;
       set.bits[member / 64u] |= UINT64_C(1) << (member % 64u);
       i = after - 1;
