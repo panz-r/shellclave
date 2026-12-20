@@ -2171,14 +2171,18 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_finite_covered(
   return true;
 }
 
-/* A whole flat @() has exactly these ASCII literal alternatives.
+/* A whole flat @() has exactly these ASCII literal alternatives;
+ * a flat ?() also permits the empty word.
  * Don't flatten nesting, concatenation, empty alternatives, or operators. */
 static SHELL_NONNULL(1, 2, 3) bool case_proof_flat_extglob_covered(
     const char *source, const shell_parse_result_t *parsed,
     const uint16_t *misses, uint16_t count, size_t start, size_t end) {
   if (end - start < 4 || end - start > SHELL_CASE_LOCAL_BYTES ||
-      source[start] != '@' || source[start + 1] != '(' ||
-      source[end - 1] != ')')
+      (source[start] != '@' && source[start] != '?') ||
+      source[start + 1] != '(' || source[end - 1] != ')')
+    return false;
+  if (source[start] == '?' &&
+      !case_proof_missed_word(source, parsed, misses, count, "", 0))
     return false;
   size_t word = start + 2;
   for (size_t i = word; i < end; ++i) {
