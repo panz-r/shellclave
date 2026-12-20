@@ -1010,8 +1010,27 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
         size_t tail = scalar + width;
         if (!width || tail > end || end - tail < 2u || p->bytes[tail] != '.' ||
             p->bytes[tail + 1u] != ']' || p->quoted[tail] ||
-            p->quoted[tail + 1u] || conditional_range_follows(p, tail + 2u))
+            p->quoted[tail + 1u])
           return SHELL_CASE_UNSUPPORTED_PATTERN;
+        size_t stop = tail + 2u;
+        bool range = conditional_range_follows(p, stop);
+        if (range) {
+          size_t rhs = stop + 3u;
+          if (rhs >= end || p->quoted[rhs - 2u] || p->quoted[rhs - 1u] ||
+              p->bytes[rhs - 2u] != '[' || p->bytes[rhs - 1u] != '.' ||
+              width > end - rhs || end - rhs - width < 2u ||
+              conditional_utf8_literal_width(p, rhs) != width ||
+              memcmp(p->bytes + scalar, p->bytes + rhs, width) ||
+              p->quoted[rhs] || p->bytes[rhs + width] != '.' ||
+              p->bytes[rhs + width + 1u] != ']' || p->quoted[rhs + width] ||
+              p->quoted[rhs + width + 1u])
+            return SHELL_CASE_UNSUPPORTED_PATTERN;
+          if (!shell_source_work_charge(width + 5u))
+            return SHELL_CASE_MATCH_LIMIT;
+          stop = rhs + width + 2u;
+          inexact_member = true;
+          excluded = false;
+        }
         if (!shell_source_work_charge(width))
           return SHELL_CASE_MATCH_LIMIT;
         size_t affix = left + p->length - right;
@@ -1020,7 +1039,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
                         !memcmp(subject + left, p->bytes + scalar, width);
         has_class = true;
         has_wide_symbol = true;
-        at = tail + 2u;
+        at = stop;
         continue;
       }
       if (after > end)
