@@ -36162,6 +36162,9 @@ static SHELL_NONNULL(1, 3) const dep_loop_variable_t *dep_loop_exact_scalar(
              : NULL;
 }
 
+static SHELL_NONNULL(1) bool dep_loop_literal_default(
+    const dep_loop_parameter_t *choice);
+
 static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
     const char *word, size_t length, const dep_loop_variable_view_t *vars) {
   const dep_loop_variable_t *variable =
@@ -36170,16 +36173,19 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
     return !variable->value->word.first_length;
   dep_loop_parameter_t choice;
   if (!dep_for_parse_parameter_expansion(word, length, &choice) ||
-      choice.operand_length ||
       (choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
        choice.op != 'A'))
     return false;
   variable = dep_for_find_bound_parameter(vars, choice.name, choice.name_length,
                                           choice.name_logical_length);
-  return variable && variable->kind == SHELL_DEP_SCALAR_EXACT &&
-         variable->value && variable->value->word.first &&
-         (choice.op == '+' || choice.op == 'A' ||
-          !variable->value->word.first_length);
+  if (!variable || variable->kind != SHELL_DEP_SCALAR_EXACT ||
+      !variable->value || !variable->value->word.first)
+    return false;
+  bool empty = !variable->value->word.first_length;
+  if (!choice.operand_length)
+    return choice.op == '+' || choice.op == 'A' || empty;
+  /* A set, empty scalar does not select a non-colon default. */
+  return empty && choice.op == '-' && dep_loop_literal_default(&choice);
 }
 
 /* Empty quotes contribute no bytes and leave adjacent expansion syntax inert.
