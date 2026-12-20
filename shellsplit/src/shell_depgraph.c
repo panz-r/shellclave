@@ -12081,6 +12081,34 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
   return phase == 3 && slash;
 }
 
+typedef struct {
+  bool percent, other;
+} dep_printf_bare_percent_t;
+
+static SHELL_NONNULL(2) bool dep_printf_bare_percent_byte(unsigned char byte,
+                                                          void *context) {
+  dep_printf_bare_percent_t *format = context;
+  format->other |= format->percent || byte == '\\' || byte < ' ' || byte > '~';
+  format->percent |= byte == '%';
+  return true;
+}
+
+/* A literal prefix followed by an incomplete conversion has no earlier
+ * conversion or escape that can stop formatting. */
+static SHELL_NONNULL(1) bool dep_printf_incomplete_conversion(
+    const dep_token_list_t *tokens, uint32_t command) {
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    dep_printf_bare_percent_t format = {0};
+    return shell_source_visit_static_argument(
+               word->start, word->len, dep_printf_bare_percent_byte, &format) &&
+           format.percent && !format.other;
+  }
+  return false;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -33578,6 +33606,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "shopt") &&
           dep_shopt_bad_query_name(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_FAIL;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "printf") &&
+          dep_printf_incomplete_conversion(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
