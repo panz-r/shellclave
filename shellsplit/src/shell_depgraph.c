@@ -12388,6 +12388,45 @@ static SHELL_NONNULL(1) bool dep_dirs_small_valid_index(
          index.valid && index.position == 2;
 }
 
+typedef struct {
+  dep_caller_frame_t left, right;
+  bool separator;
+} dep_history_range_t;
+
+static SHELL_NONNULL(2) bool dep_history_range_byte(unsigned char byte,
+                                                    void *context) {
+  dep_history_range_t *range = context;
+  if (!range->separator && range->left.seen && byte == '-') {
+    range->separator = true;
+    return true;
+  }
+  return dep_caller_frame_byte(byte,
+                               range->separator ? &range->right : &range->left);
+}
+
+/* Find malformed ASCII endpoints without assuming an index or history size. */
+static SHELL_NONNULL(1) bool dep_history_bad_range(
+    const dep_token_list_t *tokens, uint32_t command) {
+  unsigned phase = 0;
+  dep_history_range_t range = {0};
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (phase == 0 ? !dep_token_static_equals(word, "-d")
+                   : phase != 1 || !shell_source_visit_static_argument(
+                                       word->start, word->len,
+                                       dep_history_range_byte, &range))
+      return false;
+    ++phase;
+  }
+  return phase == 2 && range.separator &&
+         ((!range.left.outside_ascii &&
+           (range.left.invalid || !range.left.digits)) ||
+          (!range.right.outside_ascii &&
+           (range.right.invalid || !range.right.digits)));
+}
+
 /* The clear option returns before printing the stack even with presentation
  * options. The option terminator prevents any later word reaching the scan. */
 static SHELL_NONNULL(1) bool dep_dirs_clear_only(const dep_token_list_t *tokens,
@@ -33713,7 +33752,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "history") &&
-          dep_history_nonnumeric_position(tokens, effective_command))
+          (dep_history_nonnumeric_position(tokens, effective_command) ||
+           dep_history_bad_range(tokens, effective_command)))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "hash") &&
