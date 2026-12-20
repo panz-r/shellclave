@@ -1195,6 +1195,16 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if ((op == OP_EQ || op == OP_NE) && truth_known(left) &&
         truth_known(right) && truth_nonzero(left) != truth_nonzero(right))
       return known(op == OP_NE);
+    /* XOR by three exchanges the two members of [1,2]. */
+    if (op == OP_XOR && ((left.upper_two && truth_nonzero(left) &&
+                          right.known && right.value == 3) ||
+                         (right.upper_two && truth_nonzero(right) &&
+                          left.known && left.value == 3))) {
+      int bit = parity(left.upper_two ? left : right);
+      if (bit != PARITY_UNKNOWN)
+        return known(bit == PARITY_EVEN ? 1 : 2);
+      return (arithmetic_value_t){.nonzero = true, .upper_two = true};
+    }
     /* XOR can be zero only when both inputs are equal. */
     if (op == OP_XOR &&
         ((left.upper_two && right.known &&
