@@ -429,6 +429,15 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return nonzero_magnitude(a ^ b);
       }
     }
+    /* The largest possible result is 2 << 61, still representable. */
+    if (op == OP_LEFT && left.upper_two && right.known && right.value >= 0 &&
+        right.value <= 61) {
+      if (right.value == 0)
+        return left;
+      bool nonzero = truth_nonzero(left);
+      return (arithmetic_value_t){
+          .defined = !nonzero, .nonzero = nonzero, .parity = PARITY_EVEN};
+    }
     if (op == OP_RIGHT && left.upper_two) {
       if (right.boolean)
         return (arithmetic_value_t){.defined = true, .upper_two = true};
