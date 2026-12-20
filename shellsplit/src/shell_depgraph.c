@@ -12571,7 +12571,8 @@ static SHELL_NONNULL(2) bool dep_wait_name_byte(unsigned char byte,
     name->seen = true;
     name->numeric = shell_ascii_digit(byte) != 0;
     name->invalid = shell_ascii_alpha(byte) != 0;
-  } else if (name->numeric && shell_ascii_alpha(byte)) {
+  } else if (name->numeric &&
+             (shell_ascii_alpha(byte) || shell_ascii_in("/+-", byte))) {
     name->invalid = true;
   }
   return true;
