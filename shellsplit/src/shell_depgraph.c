@@ -37437,11 +37437,18 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
          dep_loop_literal_path_operand(&choice);
 }
 
+/* An unquoted escape can preserve an ordinary pathname affix byte.
+ * Quoted backslash handling remains with the existing decoder. */
+static bool dep_loop_path_escaped_byte(unsigned char byte) {
+  return shell_ascii_in("._/-+@,:=", byte);
+}
+
 /* Empty quotes contribute no bytes and leave adjacent expansion syntax inert.
  * The quote pair must fit wholly in the gap between parameter fragments. */
 static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
                                                          size_t limit,
-                                                         size_t *cursor) {
+                                                         size_t *cursor,
+                                                         bool path_literals) {
   unsigned char byte = text[*cursor];
   if (byte >= 0x80 || shell_ascii_alnum(byte) ||
       shell_ascii_in("_.-+/@:,=", byte)) {
@@ -37476,7 +37483,8 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
     return true;
   }
   if (byte == '\\' && limit - *cursor >= 2 &&
-      shell_ascii_in("*?[] \t", text[*cursor + 1])) {
+      (shell_ascii_in("*?[] \t", text[*cursor + 1]) ||
+       (path_literals && dep_loop_path_escaped_byte(text[*cursor + 1])))) {
     *cursor += 2;
     return true;
   }
@@ -37489,9 +37497,10 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
 static SHELL_NONNULL(1, 3) bool dep_loop_subject_gap(const char *text,
                                                      size_t limit,
                                                      size_t *cursor,
-                                                     bool allow_literals) {
+                                                     bool allow_literals,
+                                                     bool path_literals) {
   if (allow_literals)
-    return dep_loop_subject_literal(text, limit, cursor);
+    return dep_loop_subject_literal(text, limit, cursor, path_literals);
   char quote = text[*cursor];
   if ((quote != '\'' && quote != '"') || limit - *cursor < 2 ||
       text[*cursor + 1] != quote)
@@ -37597,7 +37606,8 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
       }
     }
     while (cursor < start) {
-      if (!dep_loop_subject_gap(text, start, &cursor, allow_literals))
+      if (!dep_loop_subject_gap(text, start, &cursor, allow_literals,
+                                path_literals))
         return false;
       literal = true;
     }
@@ -37672,7 +37682,8 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
   if (double_quote)
     return false;
   while (cursor < length) {
-    if (!dep_loop_subject_gap(text, length, &cursor, allow_literals))
+    if (!dep_loop_subject_gap(text, length, &cursor, allow_literals,
+                              path_literals))
       return false;
     literal = true;
   }
@@ -37828,7 +37839,8 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_path_spelling(const char *word,
       j += width;
       continue;
     }
-    if (word[j] != ' ' && word[j] != '\n' && !shell_ascii_in("*?[]", word[j]))
+    if (word[j] != ' ' && word[j] != '\n' && !shell_ascii_in("*?[]", word[j]) &&
+        !dep_loop_path_escaped_byte(word[j]))
       return false;
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted())
