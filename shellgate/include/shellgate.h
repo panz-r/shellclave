@@ -199,6 +199,11 @@ typedef enum {
    * byte emission. Like PIPE, these admit an optional peer policy. */
   SG_EFFECT_PIPE_STDOUT_TO_STDIN,
   SG_EFFECT_PIPE_STDERR_TO_STDIN,
+  /* A retained route from any inherited descriptor to the selected
+   * command's fd 0. This can rule out capability in unattended jobs, but
+   * does not claim that the descriptor is a terminal or that bytes are
+   * read. Missing evidence is not proof of an explicit input source. */
+  SG_EFFECT_INHERITED_STDIN,
 } sg_effect_kind_t;
 
 typedef struct {

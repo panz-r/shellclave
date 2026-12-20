@@ -957,6 +957,40 @@ static void test_pipe_descriptor_routes(void) {
   st_policy_free(commands);
 }
 
+static void test_inherited_stdin(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("scan_input");
+  add_command_pattern(commands, "feed_input");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *scan = command_policy("scan_input");
+  sg_effect_rule_t rule = {
+      .id = 149,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_INHERITED_STDIN, .owner_policy = scan},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t got =
+      check(gate, "scan_input", SG_EFFECT_MATCH, SG_VERDICT_DENY, 149);
+  const shell_dep_edge_t *edge = &graph.edges[got.first_edge];
+  CHECK(edge->type == SHELL_EDGE_READ && edge->target_fd == 0);
+  CHECK(graph.nodes[edge->from].type == SHELL_NODE_FD);
+  check(gate, "scan_input <fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "scan_input </dev/null", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "feed_input | scan_input", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "feed_input; scan_input <fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "feed_input <fixture; scan_input", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 149);
+  rule.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(scan);
+  st_policy_free(commands);
+}
+
 static void test_aux_fd_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -2398,6 +2432,7 @@ int main(void) {
   test_protected_declared_operand();
   test_same_command_operand_pair();
   test_pipe_descriptor_routes();
+  test_inherited_stdin();
   test_child_environment_prefix();
   test_prior_success();
   test_prior_success_pair_reuse();

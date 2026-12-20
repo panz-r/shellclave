@@ -138,6 +138,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
     return !c->path && !c->path_length;
+  if (c->kind == SG_EFFECT_INHERITED_STDIN)
+    return c->owner_policy && !c->path && !c->path_length;
   return file_kind(c->kind) &&
          (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
 }
@@ -332,6 +334,14 @@ static bool project(const shell_dep_graph_t *g, uint32_t i,
       return false;
     *out =
         (effect_fact_t){.owner = e->from, .peer = e->to, .certainty = FACT_YES};
+    return true;
+  }
+  if (kind == SG_EFFECT_INHERITED_STDIN) {
+    if (e->type != SHELL_EDGE_READ || e->target_fd != 0 ||
+        g->nodes[e->from].type != SHELL_NODE_FD ||
+        g->nodes[e->to].type != SHELL_NODE_CMD)
+      return false;
+    *out = (effect_fact_t){.owner = e->to, .certainty = FACT_YES};
     return true;
   }
   bool read = kind == SG_EFFECT_FILE_READ;
