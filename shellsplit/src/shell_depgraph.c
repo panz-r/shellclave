@@ -36558,7 +36558,19 @@ static SHELL_NONNULL(1, 3) const dep_loop_variable_t
     return NULL;
   const dep_loop_variable_t *variable =
       dep_loop_exact_scalar(word, length, variables);
-  if (!variable || !variable->value->word.first_length)
+  if (!variable && !quoted) {
+    dep_loop_parameter_t choice;
+    if (!dep_for_parse_parameter_expansion(word, length, &choice) ||
+        (choice.op != '-' && choice.op != 'D') ||
+        !dep_loop_literal_default(&choice))
+      return NULL;
+    /* A nonempty bound scalar wins over either form of literal default. */
+    variable = dep_for_find_bound_parameter(
+        variables, choice.name, choice.name_length, choice.name_logical_length);
+  }
+  if (!variable || variable->kind != SHELL_DEP_SCALAR_EXACT ||
+      !variable->value || !variable->value->word.first ||
+      !variable->value->word.first_length)
     return NULL;
   for (size_t j = 0; j < variable->value->word.first_length; ++j) {
     unsigned char byte = variable->value->word.first[j];
