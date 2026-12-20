@@ -29555,13 +29555,13 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
     for (uint32_t word = 1; word < tokens.count; ++word) {
       const dep_token_t *arg = &tokens.tokens[word];
       if (classify_redirect(arg) != DEP_REDIRECT_NONE) {
-        if (!redirects || document || word < 2 || word + 1 >= tokens.count ||
+        if (!redirects || document || word + 1 >= tokens.count ||
             range->type == SHELL_TYPE_PIPELINE ||
             (i + 1 < plan->body.count &&
              plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE) ||
             dep_loop_is_test_command(&tokens.tokens[0]))
           goto failed;
-        if (word >= 4 && redirected &&
+        if (word >= 3 && redirected &&
             dep_loop_duplicate_file(&tokens.tokens[word - 2])) {
           unsigned mask = arg->start[0] == '2' ? 1u << 2 : 1u << 1;
           if (redirected & mask)
@@ -45239,10 +45239,10 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     }
     unsigned redirected = 0;
     for (unsigned k = list->count; k > 0; --k) {
-      if (guard || tokens.count < 4)
+      if (guard || tokens.count < 3)
         return false;
       bool duplicate =
-          tokens.count >= 6 &&
+          tokens.count >= 5 &&
           dep_loop_duplicate_file(&tokens.tokens[tokens.count - 4]);
       if (duplicate)
         tokens.count -= 2;
