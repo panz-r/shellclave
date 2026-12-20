@@ -17,6 +17,7 @@ typedef struct {
 
 typedef struct {
   uint64_t bits[2];
+  bool negate;
 } case_nfa_set_t;
 
 typedef struct {
@@ -63,11 +64,13 @@ static SHELL_NONNULL(1) bool case_nfa_active(const case_nfa_t *n, size_t i,
 /* Only explicit ASCII members. Unprotected hyphens and subbracket
  * forms are not interpreted as literal members of this subset. */
 static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
-  size_t i = n->cursor + 1, start = i;
-  if (case_nfa_active(n, i, '!') || case_nfa_active(n, i, '^') ||
-      n->set_count >= CASE_EXTGLOB_BYTES / 2)
+  if (n->set_count >= CASE_EXTGLOB_BYTES / 2)
     return false;
-  case_nfa_set_t set = {0};
+  size_t i = n->cursor + 1;
+  case_nfa_set_t set = {.negate = case_nfa_active(n, i, '!') ||
+                                  case_nfa_active(n, i, '^')};
+  i += set.negate;
+  size_t start = i;
   for (; i < n->word->count && !case_nfa_active(n, i, ']'); ++i) {
     if (!shell_source_work_charge(1))
       return false;
@@ -245,7 +248,9 @@ static SHELL_NONNULL(1, 3) shell_case_match_t
         if (width) {
           unsigned char c = (unsigned char)subject[pos];
           const case_nfa_set_t *set = &n->sets[state->at];
-          if (c < 128 && (set->bits[c / 64u] & (UINT64_C(1) << (c % 64u))))
+          bool member =
+              c < 128 && (set->bits[c / 64u] & (UINT64_C(1) << (c % 64u)));
+          if (member != set->negate)
             case_nfa_add(next, state->next);
         }
         break;
