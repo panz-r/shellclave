@@ -36749,6 +36749,9 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
   if (variable && variable->kind == SHELL_DEP_SCALAR_NULLISH &&
       choice.op == 'D' && !choice.operand_length)
     return true; /* Both absent and empty bindings select the empty default. */
+  if (variable && variable->kind == SHELL_DEP_SCALAR_PRESENT &&
+      choice.op == '+' && !choice.operand_length)
+    return true; /* A set binding selects the empty non-colon alternate. */
   if (!variable || variable->kind != SHELL_DEP_SCALAR_EXACT ||
       !variable->value || !variable->value->word.first)
     return false;
