@@ -286,6 +286,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if ((op == OP_EQ || op == OP_NE) && truth_known(left) &&
         truth_known(right) && truth_nonzero(left) != truth_nonzero(right))
       return known(op == OP_NE);
+    /* XOR is zero only when its input bit patterns coincide. */
+    if (op == OP_XOR &&
+        ((left.boundary_quotient && right.known && right.value != INT64_MIN) ||
+         (right.boundary_quotient && left.known && left.value != INT64_MIN)))
+      return (arithmetic_value_t){.nonzero = true};
     /* The boundary quotient is either INT64_MIN or +2^63.
      * Only the former equals an exactly represented signed integer. */
     if ((op == OP_EQ || op == OP_NE) &&
@@ -498,6 +503,8 @@ static SHELL_NONNULL(1) arithmetic_value_t
     if (!value.known) {
       if (c == '!')
         value = known(0);
+      else if (c == '~' && value.boundary_quotient)
+        value = (arithmetic_value_t){.nonzero = true};
       else if (c == '-' || c == '~')
         value = (arithmetic_value_t){0};
       continue;
