@@ -12449,6 +12449,25 @@ static SHELL_NONNULL(1) bool dep_command_without_subject(
   return true;
 }
 
+/* A direct builtin wrapper invoking command performs the same no-subject
+ * return as command alone. Stop if the target is unproved. */
+static SHELL_NONNULL(1) bool dep_builtin_command_without_subject(
+    const dep_token_list_t *tokens, uint32_t command) {
+  bool end_options = false;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (!end_options && dep_token_static_equals(word, "--")) {
+      end_options = true;
+      continue;
+    }
+    return dep_token_static_equals(word, "command") &&
+           dep_command_without_subject(tokens, i);
+  }
+  return false;
+}
+
 static SHELL_NONNULL(3) bool dep_dirs_sign_byte(unsigned char byte,
                                                 size_t position,
                                                 void *context) {
@@ -34083,6 +34102,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_token_static_equals(effective_builtin, "umask") &&
           dep_umask_bad_symbolic_mode(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
+      if (command < tokens->count &&
+          dep_token_static_equals(&tokens->tokens[command], "builtin") &&
+          dep_builtin_command_without_subject(tokens, command))
+        outcomes = DEP_STATUS_MAY_SUCCEED;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED

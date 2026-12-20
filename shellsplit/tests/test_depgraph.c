@@ -1293,6 +1293,8 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd /tmp{part} && pwd", "/home/user", "/tmp{part}"},
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
+      {"builtin command -v -- || cd /tmp; printf x", "/home/user",
+       "/home/user"},
       {"builtin -- builtin -- || cd /tmp; printf x", "/home/user",
        "/home/user"},
       {"umask u=r/w && cd /tmp; printf x", "/home/user", "/home/user"},
@@ -1396,6 +1398,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "builtin command -v \"$name\" || cd \"$destination\"; printf x",
       "builtin printf \"$format\" && cd \"$destination\"; printf x",
       "umask u=rw && cd \"$destination\"; printf x",
       "ulimit soft && cd \"$destination\"; printf x",
