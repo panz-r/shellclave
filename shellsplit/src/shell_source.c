@@ -331,8 +331,9 @@ static SHELL_NONNULL(1, 2, 3) source_expansion_step_t
       walk->child_end = kind == SHELL_SOURCE_SUBST_BACKTICK
                             ? SHELL_SOURCE_END_BACKTICK
                             : SHELL_SOURCE_END_PARENTHESIZED;
-      source_expansion_snapshot(walk, collector);
       walk->raw_process_only = walk->scan.raw_process_only;
+      if (walk->raw_process_only)
+        source_expansion_snapshot(walk, collector);
       walk->phase = SOURCE_EXPANSION_WALK_CLOSED_CHILD;
       *request = (source_collect_child_t){&walk->child, walk->child_length,
                                           walk->depth + 1, walk->child_end};
