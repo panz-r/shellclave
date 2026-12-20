@@ -5532,14 +5532,20 @@ static SHELL_NONNULL(1, 4) bool case_affix_fixed_pattern_excluded(
     if (width < minimum)
       return true;
     size_t at = 0;
-    for (size_t i = 0; i < affixes->prefix_length; ++i) {
+    size_t suffix_begin = width - affixes->suffix_length;
+    for (size_t i = 0; i < width; ++i) {
       bool complement;
       uint64_t atom =
           case_proof_fixed_atom(word, length, &at, true, &complement);
       if (!atom)
         return false;
-      if (!case_affix_accepts_byte(atom, complement,
-                                   (unsigned char)affixes->prefix[i]))
+      if ((i < affixes->prefix_length &&
+           !case_affix_accepts_byte(atom, complement,
+                                    (unsigned char)affixes->prefix[i])) ||
+          (i >= suffix_begin &&
+           !case_affix_accepts_byte(
+               atom, complement,
+               (unsigned char)affixes->suffix[i - suffix_begin])))
         return true;
     }
     return false;
