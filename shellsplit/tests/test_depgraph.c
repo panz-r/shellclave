@@ -1468,6 +1468,11 @@ TEST(cwd_decoded_operand_matrix) {
        "/home/user"},
       {"builtin shopt >report -po bad/name && cd \"$destination\"; printf x",
        "/home/user", "/home/user"},
+      {"kill -- && cd \"$destination\"; printf x", "/home/user", "/home/user"},
+      {"command kill -s TERM && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin kill -n >report 0 && cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
       {"cd -PL /tmp && pwd", "/home/user", "/tmp"},
       {"cd -P / && pwd", "/home/user", "/"},
       {"cd -P /./../. && pwd", "/home/user", "/"},
@@ -1497,6 +1502,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "kill -l && cd \"$destination\"; printf x",
       "shopt -p -o errexit && cd \"$destination\"; printf x",
       "history -c -- 3 || cd \"$destination\"; printf x",
       "shift 001 || cd \"$destination\"; printf x",
