@@ -27784,6 +27784,10 @@ static SHELL_NONNULL(2, 3,
       *field = 0;
       return true;
     } else if (*state == DEP_PRINTF_WIDTH) {
+      if (byte == 'l') {
+        *state = DEP_PRINTF_WIDE_LENGTH;
+        return true;
+      }
       *state = byte == 's' || byte == 'c' || byte == 'b' || byte == 'd' ||
                        byte == 'i' || byte == 'q' || byte == 'f' ||
                        byte == 'F' || byte == 'e' || byte == 'E' ||
