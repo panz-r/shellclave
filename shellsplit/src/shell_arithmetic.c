@@ -385,6 +385,16 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                     ? PARITY_EVEN
                     : PARITY_UNKNOWN};
     }
+    if (op == OP_MUL && left.upper_two && right.upper_two) {
+      bool nonzero = truth_nonzero(left) && truth_nonzero(right);
+      int a = parity(left), b = parity(right);
+      return (arithmetic_value_t){
+          .defined = !nonzero,
+          .nonzero = nonzero,
+          .parity = a == PARITY_EVEN || b == PARITY_EVEN ? PARITY_EVEN
+                    : a == PARITY_ODD && b == PARITY_ODD ? PARITY_ODD
+                                                         : PARITY_UNKNOWN};
+    }
     /* Both signs of a bounded product fit every supported width. */
     if (op == OP_MUL && magnitude_known(left) && magnitude_known(right)) {
       uint64_t a = defined_magnitude(left), b = defined_magnitude(right);
