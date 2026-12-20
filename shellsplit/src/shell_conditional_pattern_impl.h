@@ -5163,9 +5163,11 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
                                            &group_tail))
           return shell_source_resource_error() == SHELL_OK;
         /* Exact products retain the earliest tail and all lengths below
-         * it. Beyond the bitset a finite product cannot be truncated. */
-        if (end - after >= 3u && source[after + 1u] == '(' &&
-            (source[after] == '@' || source[after] == '?')) {
+         * it. Beyond the bitset a finite product cannot be truncated.
+         * Bound the number of flat factors independently of proof depth. */
+        for (unsigned factor = 1;
+             factor < 3u && case_proof_choice_opener(source, after, end);
+             ++factor) {
           uint32_t second;
           unsigned second_tail;
           if (!case_proof_exact_length_group(source, after, end, &after,
