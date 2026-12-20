@@ -370,6 +370,16 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return nonzero_magnitude(a ^ b);
       }
     }
+    /* Both Boolean shift counts are valid. Keep left shifts within
+     * the signed range even for the larger possible count. */
+    if (left.known && left.value >= 0 && right.boolean &&
+        (op == OP_RIGHT || (op == OP_LEFT && left.value <= INT64_MAX / 2))) {
+      if (left.value == 0)
+        return known(0);
+      if (op == OP_RIGHT && left.value == 1)
+        return (arithmetic_value_t){.defined = true, .boolean = true};
+      return (arithmetic_value_t){.nonzero = true};
+    }
     /* Bounded dividend magnitudes avoid the native minimum/-1 case.
      * Signs can change a nonzero result, but not its magnitude. */
     if ((op == OP_DIV || op == OP_MOD) && magnitude_known(left) &&
