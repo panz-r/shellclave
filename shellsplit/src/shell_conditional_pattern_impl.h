@@ -5079,18 +5079,30 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
   }
   if (end - start >= 3 && source[start] == '!' && source[start + 1] == '(' &&
       source[end - 1] == ')') {
-    /* A whole complement of one or more empty alternatives contains
-     * precisely the nonempty subjects. Reject every other exclusion. */
+    /* Raw question-only alternatives exclude precisely their lengths.
+     * This is an exact characterization, unlike the usual lower-bound
+     * witnesses, so it is safe to complement the union. */
     if (!shell_source_work_charge(3))
       return false;
+    uint32_t excluded = 0;
+    unsigned width = 0, highest = 0;
     for (size_t i = start + 2; i < end - 1; ++i) {
       if (!shell_source_work_charge(1))
         return false;
-      if (source[i] != '|')
+      if (source[i] == '|') {
+        excluded |= UINT32_C(1) << width;
+        if (highest < width)
+          highest = width;
+        width = 0;
+      } else if (source[i] != '?' || ++width >= 32u)
         return true;
     }
-    if (*threshold > 1)
-      *threshold = 1;
+    excluded |= UINT32_C(1) << width;
+    if (highest < width)
+      highest = width;
+    *exact |= ~excluded;
+    if (*threshold > highest + 1u)
+      *threshold = highest + 1u;
     return true;
   }
   unsigned length = 0;
