@@ -1260,6 +1260,65 @@ static void test_prior_success(void) {
   st_policy_free(commands);
 }
 
+static void test_prior_success_pair_reuse(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("verify");
+  add_command_pattern(commands, "inspect");
+  add_command_pattern(commands, "deploy");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *verify = command_policy("verify");
+  st_policy_t *deploy = command_policy("deploy");
+  st_policy_t *inspect = command_policy("inspect");
+  sg_effect_rule_t rules[4] = {{
+      .id = 210,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = deploy},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = verify},
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+  }};
+  rules[1] = rules[0];
+  rules[1].id = 211;
+  rules[2] = rules[0];
+  rules[2].id = 212;
+  rules[3] = rules[0];
+  rules[3].id = 213;
+
+  CHECK(sg_gate_set_effect_rules(gate, rules, 4) == SG_OK);
+  check(gate, "verify && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t hit =
+      check(gate, "verify; deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 210);
+  CHECK(graph.nodes[hit.first_owner].cmd.token_lens[0] == 6);
+  CHECK(!memcmp(graph.nodes[hit.first_owner].cmd.tokens[0], "deploy", 6));
+  check(gate, "verify | inspect; deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        210); /* Reuses the bounded fallback result, not a proof. */
+  check(gate, "verify && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+
+  /* Same verifier, different target must consult the reusable trace. */
+  rules[2].first.owner_policy = inspect;
+  rules[3].first.owner_policy = inspect;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 4) == SG_OK);
+  hit = check(gate, "inspect; verify && deploy", SG_EFFECT_UNKNOWN,
+              SG_VERDICT_DENY, 212);
+  CHECK(graph.nodes[hit.first_owner].cmd.token_lens[0] == 7);
+  CHECK(!memcmp(graph.nodes[hit.first_owner].cmd.tokens[0], "inspect", 7));
+
+  /* Same target, different verifier must replace the cut set. */
+  rules[2].first.owner_policy = deploy;
+  rules[2].second.owner_policy = inspect;
+  rules[3].first.owner_policy = deploy;
+  rules[3].second.owner_policy = inspect;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 4) == SG_OK);
+  check(gate, "verify && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 212);
+  sg_gate_free(gate);
+  st_policy_free(inspect);
+  st_policy_free(deploy);
+  st_policy_free(verify);
+  st_policy_free(commands);
+}
+
 /* A concrete status table for the bounded abstract model, independent of
  * the compiled evaluator's propagation of unguarded list statuses. */
 static bool oracle_unguarded(const unsigned connector[3], unsigned guards,
@@ -1955,6 +2014,7 @@ int main(void) {
   test_aux_fd_handoff();
   test_child_environment_prefix();
   test_prior_success();
+  test_prior_success_pair_reuse();
   test_prior_success_status_table(gate);
   test_prior_success_if_list_table(gate);
   test_prior_success_elif_table(gate);

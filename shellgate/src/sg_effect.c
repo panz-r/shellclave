@@ -732,6 +732,14 @@ typedef struct {
   uint16_t count, total;
 } prior_success_trace_t;
 
+/* A repeated pair has the same first witness (or none) and logical visit
+ * cost. Its verdict and rule identity still belong to the current step. */
+typedef struct {
+  const st_policy_t *target, *verifier; /* target NULL until populated. */
+  uint16_t spent;
+  uint8_t owner; /* SHELL_FLOW_NO_OWNER when there is no witness. */
+} prior_success_result_t;
+
 _Static_assert(SHELL_FLOW_MAX_POINTS <= UINT16_MAX, "trace visit offset");
 _Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX, "trace owner index");
 
@@ -739,21 +747,19 @@ typedef struct {
   const sg_effect_step_t *step;
   const shell_dep_graph_t *graph;
   uint32_t *visits;
-  sg_effect_result_t *best;
-  int *rank;
   sg_error_t error;
   prior_success_trace_t *trace;
   uint32_t visit_base;
+  uint8_t witness;
 } prior_success_query_t;
 
 static SHELL_NONNULL(1) bool prior_success_target(prior_success_query_t *q,
-                                                  uint32_t owner) {
+                                                  uint8_t owner) {
   fact_truth_t target = command_test(
       &q->graph->nodes[owner], q->step->rule.first.owner_policy, &q->error);
   if (q->error != SG_OK || target == FACT_NO)
     return false;
-  consider(q->best, q->rank, q->step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
-           owner, UINT32_MAX);
+  q->witness = owner;
   return true;
 }
 
@@ -805,45 +811,67 @@ static SHELL_NONNULL(1, 2) sg_error_t
 }
 
 /* flow is NULL when Shellsplit could not certify the graph shape. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     eval_prior_success(const sg_effect_step_t *step, const shell_dep_graph_t *g,
                        const shell_flow_graph_t *flow, uint32_t *visits,
                        sg_effect_result_t *best, int *rank,
-                       prior_success_trace_t *trace) {
-  prior_success_query_t q = {.step = step,
-                             .graph = g,
-                             .visits = visits,
-                             .best = best,
-                             .rank = rank,
-                             .error = SG_OK,
-                             .trace = trace,
-                             .visit_base = *visits};
-  if (flow) {
-    const st_policy_t *verifier = step->rule.second.owner_policy;
-    if (trace->verifier && trace->verifier == verifier)
-      return prior_success_replay(&q, trace);
-
-    trace->verifier = NULL;
-    trace->count = 0;
-    /* An early target match or error stops traversal. Its partial trace
-     * cannot stand in for the reachable invocations of a different target. */
-    if (shell_flow_walk(flow, SHELL_FLOW_ENTRY_ID, prior_success_visit, &q)) {
-      trace->total = (uint16_t)(*visits - q.visit_base);
-      trace->verifier = verifier;
-    }
-    return q.error;
-  }
-  for (uint32_t i = 0; i < g->node_count; ++i) {
-    const shell_dep_node_t *node = &g->nodes[i];
-    if (node->type != SHELL_NODE_CMD ||
-        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
-      continue;
-    if (++*visits > SG_EFFECT_MAX_VISITS)
+                       prior_success_trace_t *trace,
+                       prior_success_result_t *memo) {
+  const st_policy_t *target = step->rule.first.owner_policy;
+  const st_policy_t *verifier = step->rule.second.owner_policy;
+  uint8_t witness;
+  if (memo->target == target && memo->verifier == verifier) {
+    if (memo->spent > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
-    if (prior_success_target(&q, i) || q.error != SG_OK)
-      break;
+    *visits += memo->spent;
+    witness = memo->owner;
+  } else {
+    prior_success_query_t q = {.step = step,
+                               .graph = g,
+                               .visits = visits,
+                               .error = SG_OK,
+                               .trace = trace,
+                               .visit_base = *visits,
+                               .witness = SHELL_FLOW_NO_OWNER};
+    if (flow) {
+      if (trace->verifier && trace->verifier == verifier) {
+        sg_error_t error = prior_success_replay(&q, trace);
+        if (error != SG_OK)
+          return error;
+      } else {
+        trace->verifier = NULL;
+        trace->count = 0;
+        /* An early target match or error stops traversal. Its partial trace
+         * cannot stand in for the reachable invocations of a different target.
+         */
+        if (shell_flow_walk(flow, SHELL_FLOW_ENTRY_ID, prior_success_visit,
+                            &q)) {
+          trace->total = (uint16_t)(*visits - q.visit_base);
+          trace->verifier = verifier;
+        }
+      }
+    } else {
+      for (uint32_t i = 0; i < g->node_count; ++i) {
+        const shell_dep_node_t *node = &g->nodes[i];
+        if (node->type != SHELL_NODE_CMD ||
+            node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+          continue;
+        if (++*visits > SG_EFFECT_MAX_VISITS)
+          return SG_ERR_TRUNC;
+        if (prior_success_target(&q, (uint8_t)i) || q.error != SG_OK)
+          break;
+      }
+    }
+    if (q.error != SG_OK)
+      return q.error;
+    witness = q.witness;
+    *memo = (prior_success_result_t){
+        target, verifier, (uint16_t)(*visits - q.visit_base), witness};
   }
-  return q.error;
+  if (witness != SHELL_FLOW_NO_OWNER)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+             UINT32_MAX);
+  return SG_OK;
 }
 
 sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
@@ -856,6 +884,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   shell_flow_graph_t flow;
   prior_success_trace_t trace;
   trace.verifier = NULL;
+  prior_success_result_t memo = {.target = NULL};
   bool model_checked = false, modeled = false;
   for (size_t p = 0; p < plan->count; ++p) {
     const sg_effect_step_t *step = &plan->steps[p];
@@ -868,7 +897,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         model_checked = true;
       }
       error = eval_prior_success(step, graph, modeled ? &flow : NULL, &visits,
-                                 &best, &rank, &trace);
+                                 &best, &rank, &trace, &memo);
       if (error != SG_OK)
         return error;
       continue;
