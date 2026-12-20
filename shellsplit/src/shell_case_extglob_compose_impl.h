@@ -101,7 +101,7 @@ static SHELL_NONNULL(1) case_nfa_fragment_t
       break;
     if (!n->word->quoted[i] && case_nfa_positive_operator(byte) &&
         case_nfa_active(n, i + 1, '(')) {
-      if (depth >= 1u) {
+      if (depth >= 4u) {
         n->valid = false;
         break;
       }

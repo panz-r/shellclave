@@ -2551,6 +2551,14 @@ static void case_graph_dispatch(void) {
   CHECK(case_input_deliveries("composed") == 0 &&
         case_input_deliveries("fallback") == 1);
 
+  source_parse("case debug-arm in @(release|debug-@(arm|x86))) cat <yes ;; *) "
+               "cat <no ;; esac");
+  CHECK(case_input_deliveries("yes") == 1 && case_input_deliveries("no") == 0);
+
+  source_parse("case debug-riscv in @(release|debug-@(arm|x86))) cat <yes ;; "
+               "*) cat <no ;; esac");
+  CHECK(case_input_deliveries("no") == 1 && case_input_deliveries("yes") == 0);
+
   source_parse("case v1 in v?) cat <selected ;; *) cat <fallback ;; esac");
   CHECK(case_input_deliveries("selected") == 1 &&
         case_input_deliveries("fallback") == 0);
