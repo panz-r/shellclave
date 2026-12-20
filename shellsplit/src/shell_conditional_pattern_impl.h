@@ -4996,7 +4996,7 @@ static SHELL_NONNULL(5, 6) bool case_proof_length_product(
 static SHELL_NONNULL(1, 4, 5, 6) bool case_proof_exact_length_group(
     const char *source, size_t start, size_t end, size_t *after,
     uint32_t *exact, unsigned *threshold) {
-  uint32_t lengths = 0;
+  uint32_t lengths = source[start] == '?' ? UINT32_C(1) : 0;
   unsigned tail = 33, width = 0;
   bool star = false;
   for (size_t i = start + 2; i < end; ++i) {
@@ -5145,8 +5145,8 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
     for (size_t i = start + 2; i < end; ++i) {
       if (!shell_source_work_charge(1))
         return false;
-      if (!width && !star && !grouped && end - i >= 3u && source[i] == '@' &&
-          source[i + 1u] == '(') {
+      if (!width && !star && !grouped && end - i >= 3u &&
+          (source[i] == '@' || source[i] == '?') && source[i + 1u] == '(') {
         size_t after;
         uint32_t group;
         unsigned group_tail;

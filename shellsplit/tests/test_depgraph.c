@@ -38002,6 +38002,12 @@ TEST(case_complement_exact_choice) {
   pass_count++;
 }
 
+TEST(case_complement_optional_group) {
+  expect_case_chosen_read("case \"$mode\" in ''|??|!(?(?"
+                          "?))) cat <chosen ;; *) cat <unreachable ;; esac");
+  pass_count++;
+}
+
 TEST(case_length_complemented_star_tails) {
   expect_case_chosen_read("case \"$mode\" in ??*|!(??*)) cat <chosen ;; "
                           "*) cat <unreachable ;; esac");
@@ -40325,6 +40331,7 @@ int main(int argc, char **argv) {
   RUN(case_length_empty_quotes_between_atoms);
   RUN(case_length_complemented_question_lengths);
   RUN(case_complement_exact_choice);
+  RUN(case_complement_optional_group);
   RUN(case_length_complemented_star_tails);
   RUN(case_length_wildcards_between_groups);
   RUN(case_length_leading_wildcards_before_complement);
