@@ -27518,7 +27518,8 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
       *state = byte == 's' || byte == 'c' || byte == 'b' || byte == 'd' ||
                        byte == 'i' || byte == 'q' || byte == 'f' ||
                        byte == 'F' || byte == 'e' || byte == 'E' ||
-                       byte == 'g' || byte == 'G'
+                       byte == 'g' || byte == 'G' || byte == 'o' ||
+                       byte == 'u' || byte == 'x' || byte == 'X'
                    ? DEP_PRINTF_TEXT
                    : DEP_PRINTF_BAD;
       return *state == DEP_PRINTF_TEXT;
@@ -27531,7 +27532,8 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
       *state = byte == 's' || byte == 'b' || byte == 'd' || byte == 'i' ||
                        byte == 'q' || byte == 'Q' || byte == 'f' ||
                        byte == 'F' || byte == 'e' || byte == 'E' ||
-                       byte == 'g' || byte == 'G'
+                       byte == 'g' || byte == 'G' || byte == 'o' ||
+                       byte == 'u' || byte == 'x' || byte == 'X'
                    ? DEP_PRINTF_TEXT
                    : DEP_PRINTF_BAD;
       return *state == DEP_PRINTF_TEXT;
