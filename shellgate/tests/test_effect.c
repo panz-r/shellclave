@@ -1131,6 +1131,7 @@ static void test_required_explicit_environment(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("sort_rows");
   add_command_pattern(commands, "inspect");
+  add_command_pattern(commands, "exit 0");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *sort = command_policy("sort_rows");
   char assignment[] = "SORT_LOCALE=C";
@@ -1158,6 +1159,9 @@ static void test_required_explicit_environment(void) {
   check(gate, "SORT_LOCALE=C inspect; sort_rows", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 152);
   check(gate, "inspect", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "exit 0; sort_rows", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "inspect && sort_rows", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 152);
+  check(gate, "sort_rows | inspect", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 152);
   rule.first.environment_assignment = "SORT_LOCALE";
   rule.first.environment_assignment_length = sizeof("SORT_LOCALE") - 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

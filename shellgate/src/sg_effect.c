@@ -933,10 +933,12 @@ static SHELL_NONNULL(2) fact_truth_t
                                                              : FACT_NO;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
+/* A NULL owner index retains every represented command candidate. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
-                      const shell_dep_graph_t *graph, uint32_t *visits,
-                      sg_effect_result_t *best, int *rank, bool *decided) {
+                      const shell_dep_graph_t *graph, const bool *reachable,
+                      uint32_t *visits, sg_effect_result_t *best, int *rank,
+                      bool *decided) {
   const sg_effect_clause_t *c = &step->rule.first;
   const char *name = c->environment_assignment;
   const char *equals = memchr(name, '=', c->environment_assignment_length);
@@ -950,6 +952,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
   for (uint32_t i = 0; i < graph->node_count; ++i) {
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
+    if (reachable && !reachable[i])
+      continue;
     const shell_dep_node_t *node = &graph->nodes[i];
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
@@ -1617,11 +1621,14 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       break;
     bool destination = destination_kind(step->rule.first.kind) ||
                        step->rule.first.kind == SG_EFFECT_COMMAND_FILE_IS;
+    bool unary_env = step->rule.action == SG_EFFECT_REQUIRE &&
+                     step->rule.first.kind == SG_EFFECT_COMMAND_ENV_LITERAL;
+    bool owners_needed = destination || unary_env;
     bool prior = step->rule.action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
     bool cleanup = step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
     bool budget = step->rule.action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
     bool fresh = step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE;
-    if ((destination || prior || cleanup || budget || fresh) &&
+    if ((owners_needed || prior || cleanup || budget || fresh) &&
         !model_checked) {
       modeled = shell_flow_graph_build(graph, &flow);
       model_checked = true;
@@ -1633,12 +1640,12 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         return error;
       continue;
     }
-    if ((destination || cleanup || budget || fresh) && modeled &&
+    if ((owners_needed || cleanup || budget || fresh) && modeled &&
         !point_indexed) {
       shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       point_indexed = true;
     }
-    if (destination && modeled && !invocation_indexed) {
+    if (owners_needed && modeled && !invocation_indexed) {
       index_reached_invocations(&flow, &reached, reachable_owner,
                                 graph->node_count);
       invocation_indexed = true;
@@ -1674,9 +1681,10 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         break;
       continue;
     }
-    if (step->rule.first.kind == SG_EFFECT_COMMAND_ENV_LITERAL) {
+    if (unary_env) {
       bool decided = false;
-      error = eval_required_env(step, graph, &visits, &best, &rank, &decided);
+      error = eval_required_env(step, graph, modeled ? reachable_owner : NULL,
+                                &visits, &best, &rank, &decided);
       if (error != SG_OK)
         return error;
       if (decided)

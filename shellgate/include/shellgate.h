@@ -210,7 +210,8 @@ typedef enum {
   SG_EFFECT_COMMAND_FILE_IS,
   /* Require an exact literal NAME=value in the selected command's
    * rightmost certified explicit prefix. Absence, append, and opaque
-   * RHS values stay unknown; inherited values are not interpreted. */
+   * RHS values stay unknown; inherited values are not interpreted.
+   * For unary REQUIRE, a certified CFG can exclude unreachable owners. */
   SG_EFFECT_COMMAND_ENV_LITERAL,
 } sg_effect_kind_t;
 
