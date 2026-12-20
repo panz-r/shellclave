@@ -1,5 +1,6 @@
 #include "shell_tokenizer.h"
 #include "shell_ascii.h"
+#include "shell_bits_internal.h"
 #include "shell_conditional_internal.h"
 #include "shell_fast_range_internal.h"
 #include "shell_keywords_internal.h"
@@ -1672,7 +1673,7 @@ static SHELL_NONNULL(1) uint32_t
 static SHELL_NONNULL(1, 3, 4, 6) void normalize_result_metadata(
     const char *cmd, size_t cmd_len, shell_parse_result_t *result,
     const shell_heredoc_body_span_t *bodies, uint32_t body_count,
-    const bool *compound_background) {
+    const uint64_t *compound_background) {
   shell_execution_map_t execution;
   shell_execution_map_build(cmd, cmd_len, result, &execution);
   merge_heredoc_features(result, bodies, body_count);
@@ -1812,9 +1813,16 @@ static SHELL_NONNULL(1, 3, 4, 6) void normalize_result_metadata(
    * the projection only after merging command-local document fragments;
    * otherwise an outer connector leaks backward to earlier body fragments
    * and the same retained range changes when the capacity is increased. */
-  for (uint32_t i = 0; i < result->count; ++i)
-    if (compound_background[i])
+  for (uint32_t word = 0; word * 64 < result->count; word++) {
+    uint64_t pending = compound_background[word];
+    while (pending) {
+      uint32_t i = word * 64 + (uint32_t)shell_ctz64(pending);
+      if (i >= result->count)
+        break;
       result->cmds[i].features |= SHELL_FEAT_BACKGROUND;
+      pending &= pending - 1;
+    }
+  }
 }
 
 /* A flattened range that begins a compound can represent that compound as an
@@ -2347,7 +2355,7 @@ static SHELL_NONNULL(1, 4) shell_error_t
   char quote_char = 0;
   uint32_t last_closed_group_end = UINT32_MAX;
   uint32_t last_closed_group_first_command = 0;
-  bool compound_background[SHELL_MAX_SUBCOMMANDS] = {false};
+  uint64_t compound_background[(SHELL_MAX_SUBCOMMANDS + 63) / 64] = {0};
   uint32_t function_paren_close = UINT32_MAX;
   uint32_t heredoc_prefix_start = UINT32_MAX;
   int paren_depth = 0;              // Track all non-arithmetic parentheses
@@ -3574,8 +3582,11 @@ static SHELL_NONNULL(1, 4) shell_error_t
         if (subcmd_idx > 0) {
           if (last_closed_group_end == UINT32_MAX)
             result->cmds[subcmd_idx - 1].features |= SHELL_FEAT_BACKGROUND;
-          else if (subcmd_idx > last_closed_group_first_command)
-            compound_background[subcmd_idx - 1] = true;
+          else if (subcmd_idx > last_closed_group_first_command) {
+            uint32_t final_range = subcmd_idx - 1;
+            compound_background[final_range / 64] |= UINT64_C(1)
+                                                     << (final_range % 64);
+          }
         }
         pos++;
         subcmd_start = pos;
