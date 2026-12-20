@@ -1734,11 +1734,25 @@ static SHELL_NONNULL(1) bool case_proof_projected_covers_fixed(
     return false;
   unsigned char literal[SHELL_CASE_LOCAL_BYTES];
   case_pattern_builder_t projected = {.bytes = literal, .capacity = bytes};
+  if (!case_pattern_project(source + other, bytes, &projected))
+    return false;
+  size_t left = projected.has_star ? projected.prefix_length : projected.length;
   size_t after;
-  return case_pattern_project(source + other, bytes, &projected) &&
-         !projected.has_star &&
-         case_proof_literal_matches_fixed_prefix(source, start, end, literal,
-                                                 projected.length, &after) &&
+  if (!case_proof_literal_matches_fixed_prefix(source, start, end, literal,
+                                               left, &after))
+    return false;
+  if (!projected.has_star)
+    return after == end;
+  size_t right = projected.length - left, width;
+  if (!case_proof_fixed_width(source, after, end, &width) || width < right)
+    return false;
+  for (size_t skip = width - right; skip; --skip) {
+    bool complement;
+    if (!case_proof_fixed_atom(source, end, &after, true, &complement))
+      return false;
+  }
+  return case_proof_literal_matches_fixed_prefix(
+             source, after, end, literal + left, right, &after) &&
          after == end;
 }
 
