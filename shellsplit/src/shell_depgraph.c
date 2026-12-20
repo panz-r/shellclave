@@ -12228,6 +12228,29 @@ static SHELL_NONNULL(1) bool dep_history_empty_append(
   return phase != 0;
 }
 
+/* No topic means summary output, not topic-match status. */
+static SHELL_NONNULL(1) bool dep_help_summary(const dep_token_list_t *tokens,
+                                              uint32_t command) {
+  bool end_options = false;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (end_options)
+      return false;
+    if (dep_token_static_equals(word, "--")) {
+      end_options = true;
+      continue;
+    }
+    dep_short_options_t option = {.allowed = "dms"};
+    if (!shell_source_visit_static_argument(word->start, word->len,
+                                            dep_short_option_byte, &option) ||
+        option.phase != 2 || option.bad)
+      return false;
+  }
+  return true;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -33822,6 +33845,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "history") &&
           dep_history_empty_append(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_SUCCEED;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "help") &&
+          dep_help_summary(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_SUCCEED;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
