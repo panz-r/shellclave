@@ -12942,7 +12942,7 @@ static bool round7_conditional_bracket_pattern(void) {
         SHELL_SOURCE_INCOMPLETE);
   source = "case x in [[.a.]]) :;; esac";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
-        SHELL_SOURCE_UNSUPPORTED);
+        SHELL_SOURCE_COMPLETE);
   CHECK(check_case_lexical_features("echo $([[ a == [[.a.]-[.z.]] ]])",
                                     SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS |
                                         SHELL_FEAT_SUBSHELL,
