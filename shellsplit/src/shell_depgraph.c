@@ -30840,6 +30840,10 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
               goto failed;
         }
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
+                                         "caller")) {
+        if (dep_loop_next_operand(&tokens, first) != tokens.count)
+          goto failed;
+      } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "times")) {
         uint32_t option = dep_loop_next_operand(&tokens, first);
         if (option != tokens.count &&
@@ -46366,6 +46370,8 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     return false;
   if (dep_for_stable_command(&target) || dep_loop_is_test_command(&target))
     return true;
+  if (dep_token_static_equals(&target, "caller"))
+    return cmd->token_count == 1;
   if (dep_token_static_equals(&target, "times")) {
     if (cmd->token_count == 1)
       return true;
@@ -49437,6 +49443,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             admitted = dep_for_stable_command(&word) ||
                        dep_token_static_equals(&word, "printf") ||
                        dep_token_static_equals(&word, "times") ||
+                       dep_token_static_equals(&word, "caller") ||
                        dep_token_static_equals(&word, "help") ||
                        dep_token_static_equals(&word, "umask");
           }
