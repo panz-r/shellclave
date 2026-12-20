@@ -30034,7 +30034,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   }
 
   dep_group_exec_t *group_exec = locals->group_exec;
-  memset(group_exec, 0, sizeof(locals->group_exec));
+  memset(group_exec, 0, fast->group_count * sizeof(*group_exec));
   dep_prepare_group_execution(cmd, (uint32_t)cmd_len, fast,
                               &execution->pipeline, group_exec);
   if (shell_source_resource_error() != SHELL_OK)
