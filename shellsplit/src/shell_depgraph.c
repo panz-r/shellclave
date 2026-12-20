@@ -37845,6 +37845,10 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
         ++end;
         continue;
       }
+      /* In double quotes a backslash before an ordinary byte is data.
+       * Leave the following byte to the normal validation step. */
+      if (byte == '"' && interior == '\\')
+        continue;
       if (interior < 0x80 && interior != '\t' && interior != '\n' &&
           !shell_ascii_alnum(interior) &&
           !shell_ascii_in(" _.-+/@:,?*[]=;#&|<>(){}!~^%", interior))
