@@ -406,6 +406,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return (arithmetic_value_t){.defined = true, .boolean = true};
       return (arithmetic_value_t){.nonzero = true};
     }
+    /* Even the larger possible dividend is smaller than the divisor. */
+    if ((op == OP_DIV || op == OP_MOD) && left.boolean &&
+        magnitude_known(right) && defined_magnitude(right) > 1)
+      return op == OP_DIV ? known(0) : left;
     /* Bounded dividend magnitudes avoid the native minimum/-1 case.
      * Signs can change a nonzero result, but not its magnitude. */
     if ((op == OP_DIV || op == OP_MOD) && magnitude_known(left) &&
