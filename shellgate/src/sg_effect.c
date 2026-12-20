@@ -685,7 +685,7 @@ static bool success_direct(const shell_dep_node_t *node) {
          node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count &&
          node->cmd.effective_command_known &&
          node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-         !node->cmd.backgrounded && !node->cmd.pipeline_negation_count &&
+         !node->cmd.backgrounded &&
          node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
          !node->cmd.has_redirections && !node->execution_ordinal;
 }
@@ -877,7 +877,10 @@ static sg_error_t success_step(const sg_effect_step_t *step,
   if (modeled) {
     fact_truth_t guard =
         command_test(&g->nodes[i], step->rule.second.owner_policy, &error);
-    *status = guard == FACT_YES ? FAILURE : EITHER;
+    /* Discard raw command success before applying shell status inversion. */
+    *status = guard != FACT_YES                  ? EITHER
+              : g->nodes[i].cmd.pipeline_negated ? SUCCESS
+                                                 : FAILURE;
   }
   return error;
 }
@@ -940,7 +943,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 9) sg_error_t
           break;
         }
       }
-      status = completed;
+      /* Invert the compound result, not the status used to select an arm. */
+      status = g->nodes[i].group.pipeline_negated
+                   ? ((completed & SUCCESS) << 1) | ((completed & FAILURE) >> 1)
+                   : completed;
     }
     status |= skipped;
   }

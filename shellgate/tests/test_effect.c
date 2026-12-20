@@ -713,6 +713,26 @@ static void test_prior_success(void) {
   check(gate, "verify a | inspect && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 121);
   check(gate, "! verify a && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "! verify a || deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  check(gate, "! ! verify a && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if ! verify a; then inspect; else deploy; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if ! verify a; then deploy; fi", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate,
+        "if probe; then inspect; elif ! verify a; then inspect; "
+        "else deploy; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! if verify a; then inspect; fi && deploy", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "! if verify a; then inspect; fi || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate, "if probe; then ! verify a; else ! verify b; fi || deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! if probe; then ! verify a; else ! verify b; fi && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
   check(gate, "verify a >log && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         121);
   const char both_arms[] =
@@ -818,10 +838,12 @@ static void test_prior_success(void) {
 
 /* A concrete status table for the bounded abstract model, independent of
  * the compiled evaluator's propagation of unguarded list statuses. */
-static bool oracle_unguarded(const unsigned connector[3], unsigned guards) {
+static bool oracle_unguarded(const unsigned connector[3], unsigned guards,
+                             unsigned inverted) {
   for (unsigned outcomes = 0; outcomes < 8; ++outcomes) {
     bool verified = false, succeeded = (outcomes & 1u) != 0;
     verified |= succeeded && (guards & 1u);
+    succeeded ^= (inverted & 1u) != 0;
     for (unsigned i = 0; i < 3; ++i) {
       bool runs = connector[i] == 0 || (connector[i] == 1) == succeeded;
       if (i == 2) {
@@ -831,6 +853,7 @@ static bool oracle_unguarded(const unsigned connector[3], unsigned guards) {
         unsigned bit = 2u << i;
         succeeded = (outcomes & bit) != 0;
         verified |= succeeded && (guards & bit);
+        succeeded ^= (inverted & bit) != 0;
       }
     }
   }
@@ -856,50 +879,70 @@ static void test_prior_success_status_table(sg_gate_t *gate) {
     CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
     for (unsigned op = 0; op < 27; ++op) {
       unsigned c[3] = {op % 3, (op / 3) % 3, op / 9};
-      char source[80];
-      int len = snprintf(source, sizeof source, "%s %s %s %s %s %s deploy",
-                         names[0], operators[c[0]], names[1], operators[c[1]],
-                         names[2], operators[c[2]]);
-      CHECK(len > 0 && (size_t)len < sizeof source);
-      CHECK(shell_dep_graph_parse(source, (size_t)len, "/project", NULL,
-                                  &graph) == SHELL_DEP_OK);
-      sg_effect_result_t effect;
-      CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
-            SG_OK);
-      bool unguarded = oracle_unguarded(c, guards);
-      CHECK(effect.status ==
-            (unguarded ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH));
-      if (unguarded)
-        CHECK(effect.verdict == SG_VERDICT_DENY && effect.rule_id == 122);
-    }
-    for (unsigned has_else = 0; has_else < 2; ++has_else)
-      for (unsigned op = 0; op < 3; ++op) {
-        char source[100];
-        const char *shape =
-            has_else ? "if stage_a; then stage_b; else stage_c; fi %s deploy"
-                     : "if stage_a; then stage_b; fi %s deploy";
-        int len = snprintf(source, sizeof source, shape, operators[op]);
+      for (unsigned invert = 0; invert < 8; ++invert) {
+        char source[80];
+        int len =
+            snprintf(source, sizeof source, "%s%s %s %s%s %s %s%s %s deploy",
+                     invert & 1u ? "! " : "", names[0], operators[c[0]],
+                     invert & 2u ? "! " : "", names[1], operators[c[1]],
+                     invert & 4u ? "! " : "", names[2], operators[c[2]]);
         CHECK(len > 0 && (size_t)len < sizeof source);
         CHECK(shell_dep_graph_parse(source, (size_t)len, "/project", NULL,
                                     &graph) == SHELL_DEP_OK);
-        bool unguarded = false;
-        for (unsigned outputs = 0; outputs < 8; ++outputs) {
-          bool condition = (outputs & 1u) != 0;
-          unsigned chosen = condition ? 2u : has_else ? 4u : 0u;
-          bool success = !chosen || (outputs & chosen) != 0;
-          bool checked =
-              (condition && (guards & 1u)) || (success && (guards & chosen));
-          bool runs = op == 0 || (op == 1) == success;
-          unguarded |= runs && !checked;
-        }
         sg_effect_result_t effect;
         CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
               SG_OK);
+        bool unguarded = oracle_unguarded(c, guards, invert);
         CHECK(effect.status ==
               (unguarded ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH));
         if (unguarded)
           CHECK(effect.verdict == SG_VERDICT_DENY && effect.rule_id == 122);
       }
+    }
+    for (unsigned has_else = 0; has_else < 2; ++has_else)
+      for (unsigned op = 0; op < 3; ++op)
+        for (unsigned mask = 0; mask < (has_else ? 16u : 8u); ++mask) {
+          char source[120];
+          unsigned invert = has_else ? mask : (mask & 3u) | ((mask & 4u) << 1);
+          const char *prefix = invert & 8u ? "! " : "";
+          const char *condition_prefix = invert & 1u ? "! " : "";
+          const char *then_prefix = invert & 2u ? "! " : "";
+          int len =
+              has_else
+                  ? snprintf(source, sizeof source,
+                             "%sif %sstage_a; then %sstage_b; else "
+                             "%sstage_c; fi %s deploy",
+                             prefix, condition_prefix, then_prefix,
+                             invert & 4u ? "! " : "", operators[op])
+                  : snprintf(source, sizeof source,
+                             "%sif %sstage_a; then %sstage_b; fi %s deploy",
+                             prefix, condition_prefix, then_prefix,
+                             operators[op]);
+          CHECK(len > 0 && (size_t)len < sizeof source);
+          CHECK(shell_dep_graph_parse(source, (size_t)len, "/project", NULL,
+                                      &graph) == SHELL_DEP_OK);
+          bool unguarded = false;
+          for (unsigned outputs = 0; outputs < 8; ++outputs) {
+            bool condition = (outputs & 1u) != 0;
+            unsigned chosen = (condition ^ ((invert & 1u) != 0)) ? 2u
+                              : has_else                         ? 4u
+                                                                 : 0u;
+            bool success = (outputs & chosen) != 0;
+            bool checked =
+                (condition && (guards & 1u)) || (success && (guards & chosen));
+            bool returned = (!chosen || (success ^ ((invert & chosen) != 0))) ^
+                            ((invert & 8u) != 0);
+            bool runs = op == 0 || (op == 1) == returned;
+            unguarded |= runs && !checked;
+          }
+          sg_effect_result_t effect;
+          CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
+                SG_OK);
+          CHECK(effect.status ==
+                (unguarded ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH));
+          if (unguarded)
+            CHECK(effect.verdict == SG_VERDICT_DENY && effect.rule_id == 122);
+        }
     CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
     st_policy_free(verify);
   }

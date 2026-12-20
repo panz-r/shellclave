@@ -255,7 +255,8 @@ typedef enum {
    * implementation proves this for foreground lists joined by sequence,
    * &&, or ||. Stages are direct simple commands or top-level if commands
    * with if/elif condition and then lists and an optional else list of
-   * such commands. Pipes, wrappers, redirects, timing, inversion, and
+   * such commands. Status inversion affects the route, not whether the
+   * verifier itself succeeded. Pipes, wrappers, redirects, timing, and
    * nested compounds are outside this proof. A missing proof contributes
    * the configured outcome with UNKNOWN status. No applicable target
    * contributes nothing. This is a static condition on reaching the target,

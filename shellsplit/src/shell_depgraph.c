@@ -14606,7 +14606,7 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
 }
 
 /* Certify the shape before graph compaction can erase an execution stage.
- * Consumers may then combine the two arm statuses using the retained edges,
+ * Consumers may then combine the arm statuses using the retained edges,
  * without recovering source syntax or equating connectors with execution. */
 static SHELL_NONNULL(1, 2) void dep_if_status_lists(
     shell_dep_graph_t *graph, const dep_parse_context_t *context, uint32_t i) {
@@ -14614,7 +14614,7 @@ static SHELL_NONNULL(1, 2) void dep_if_status_lists(
   const shell_group_t *group = &fast->groups[i];
   const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
   if (group->kind != SHELL_GROUP_IF || group->command_count < 2 ||
-      group->parent != UINT16_MAX || group_pipeline_negation_count(group) ||
+      group->parent != UINT16_MAX ||
       group->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
       pipeline->group_tail[i].redirect_end > group->end ||
       pipeline->group_connector[i] == SHELL_TYPE_PIPELINE ||
