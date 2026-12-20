@@ -29768,20 +29768,26 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
         goto failed;
       }
     } else if (!dep_for_stable_command(&tokens.tokens[command_word])) {
-      /* A literal data-only printf format cannot change shell state.
-       * Other formats and option forms remain outside this subset. */
       uint32_t first = command_word + 1;
-      if (!dep_token_static_equals(&tokens.tokens[command_word], "printf") ||
-          first >= tokens.count ||
-          classify_redirect(&tokens.tokens[first]) != DEP_REDIRECT_NONE)
-        goto failed;
-      dep_printf_format_kind_t format =
-          dep_loop_printf_format(&tokens.tokens[first], false);
-      if (format == DEP_PRINTF_END_OPTIONS && first + 1 < tokens.count &&
-          classify_redirect(&tokens.tokens[first + 1]) == DEP_REDIRECT_NONE)
-        format = dep_loop_printf_format(&tokens.tokens[first + 1], true);
-      if (format != DEP_PRINTF_DATA_FORMAT)
-        goto failed;
+      if (dep_token_static_equals(&tokens.tokens[command_word], "umask")) {
+        /* Only the read-only symbolic inquiry, with no mask operand. */
+        if (tokens.count != first + 1 ||
+            !dep_token_static_equals(&tokens.tokens[first], "-S"))
+          goto failed;
+      } else {
+        /* A literal data-only printf format cannot change shell state. */
+        if (!dep_token_static_equals(&tokens.tokens[command_word], "printf") ||
+            first >= tokens.count ||
+            classify_redirect(&tokens.tokens[first]) != DEP_REDIRECT_NONE)
+          goto failed;
+        dep_printf_format_kind_t format =
+            dep_loop_printf_format(&tokens.tokens[first], false);
+        if (format == DEP_PRINTF_END_OPTIONS && first + 1 < tokens.count &&
+            classify_redirect(&tokens.tokens[first + 1]) == DEP_REDIRECT_NONE)
+          format = dep_loop_printf_format(&tokens.tokens[first + 1], true);
+        if (format != DEP_PRINTF_DATA_FORMAT)
+          goto failed;
+      }
     }
     bool document = i + 1 < plan->body.count &&
                     plan->body.cmds[i + 1].type == SHELL_TYPE_HEREDOC;
@@ -44903,6 +44909,12 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     return false;
   if (dep_for_stable_command(&target) || dep_loop_is_test_command(&target))
     return true;
+  if (dep_token_static_equals(&target, "umask")) {
+    if (cmd->token_count != 2)
+      return false;
+    dep_token_t option = {cmd->tokens[1], cmd->token_lens[1]};
+    return option.start && option.len && dep_token_static_equals(&option, "-S");
+  }
   if (dep_token_static_equals(&target, "printf")) {
     if (cmd->token_count < 2)
       return false;
@@ -47919,9 +47931,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                 dep_validation_test_program(argv.tokens, argv.count, true, true,
                                             NULL, NULL);
           } else {
-            /* The metadata pass checked printf's literal format. */
+            /* The metadata pass checked these builtins' argv shapes. */
             admitted = dep_for_stable_command(&word) ||
-                       dep_token_static_equals(&word, "printf");
+                       dep_token_static_equals(&word, "printf") ||
+                       dep_token_static_equals(&word, "umask");
           }
         }
         if (!admitted || !cmd->effective_command_known ||
