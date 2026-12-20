@@ -1155,8 +1155,21 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           }
           if (current == '[' && !pattern.quoted[end] && end + 1u < stop &&
               !pattern.quoted[end + 1u] &&
-              shell_ascii_in(":.=", pattern.bytes[end + 1u]))
-            return SHELL_CASE_UNSUPPORTED_PATTERN;
+              shell_ascii_in(":.=", pattern.bytes[end + 1u])) {
+            unsigned char symbol;
+            size_t next_member =
+                pattern.bytes[end + 1u] == '.'
+                    ? conditional_symbol_end(&pattern, end, '.', &symbol)
+                    : 0;
+            if (!next_member || next_member > stop)
+              return SHELL_CASE_UNSUPPORTED_PATTERN;
+            if (!shell_source_work_charge(next_member - end))
+              return SHELL_CASE_MATCH_LIMIT;
+            member |= next == 1u && (unsigned char)value[matched] == symbol;
+            byte_member |= byte_hit && (unsigned char)subject[atom] == symbol;
+            end = next_member;
+            continue;
+          }
           size_t width = current < 128u
                              ? 1u
                              : conditional_utf8_literal_width(&pattern, end);
