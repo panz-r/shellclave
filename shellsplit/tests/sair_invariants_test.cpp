@@ -4104,7 +4104,7 @@ bool case_operations(arena &workspace) {
   const char *rejected[] = {
       "case \"$MODE\" in build) cat p/a ;;& $PATTERN) cat p/b ;; esac",
       "case \"$MODE\" in [a-z]) cat p/a ;; *) cat p/b ;; esac",
-      "case \"$MODE\" in [[:alpha:]]) cat p/a ;; *) cat p/b ;; esac",
+      "case \"$MODE\" in [[:punct:]]) cat p/a ;; *) cat p/b ;; esac",
       "case \"$MODE\" in $PATTERN) cat p/a ;; *) cat p/b ;; esac",
       "case \"$MODE\" in build) : ;; *) if true; then : ;; esac",
       "case \"$MODE\" in build) : ;; esac > p/out",
@@ -5592,7 +5592,7 @@ bool inert_fields_and_skipped_case_patterns(arena &workspace) {
       // A matched arm suppresses expansion/matching of subsequent patterns,
       // including a later alternative of that same arm.
       {"case ${x-} in *) cat p/yes;; [a-z]) cat p/no;; esac", nullptr, "p/yes"},
-      {"case ${x-} in *) cat p/yes;; [[:alpha:]]) cat p/no;; esac", nullptr,
+      {"case ${x-} in *) cat p/yes;; [[:punct:]]) cat p/no;; esac", nullptr,
        "p/yes"},
       {"case ${x-} in *) cat p/yes;; \"$y\"?*) cat p/no;; esac", nullptr,
        "p/yes"},
