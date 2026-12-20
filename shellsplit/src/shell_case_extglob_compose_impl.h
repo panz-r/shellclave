@@ -1,0 +1,238 @@
+/* Compile a bounded positive case pattern privately. The parser's public
+ * products retain only the selected ordinary graph effects. */
+enum { CASE_NFA_STATES = 4 * CASE_EXTGLOB_BYTES + 4 };
+enum case_nfa_kind {
+  CASE_NFA_EPSILON,
+  CASE_NFA_LITERAL,
+  CASE_NFA_SPLIT,
+  CASE_NFA_END
+};
+
+typedef struct {
+  uint16_t next, alt;
+  uint8_t kind, at, width;
+} case_nfa_state_t;
+
+typedef struct {
+  const case_extglob_word_t *word;
+  case_nfa_state_t states[CASE_NFA_STATES];
+  uint16_t count;
+  size_t cursor;
+  bool utf8, valid, saw_group;
+} case_nfa_t;
+
+typedef struct {
+  uint16_t first, last;
+} case_nfa_fragment_t;
+
+static SHELL_NONNULL(1) uint16_t case_nfa_state(case_nfa_t *n) {
+  if (n->count >= CASE_NFA_STATES || !shell_source_work_charge(1)) {
+    n->valid = false;
+    return 0;
+  }
+  uint16_t state = n->count++;
+  n->states[state] = (case_nfa_state_t){.kind = CASE_NFA_END};
+  return state;
+}
+
+static SHELL_NONNULL(1) void case_nfa_link(case_nfa_t *n, uint16_t from,
+                                           uint16_t to) {
+  if (n->valid)
+    n->states[from] = (case_nfa_state_t){.next = to, .kind = CASE_NFA_EPSILON};
+}
+
+static SHELL_NONNULL(1) void case_nfa_split(case_nfa_t *n, uint16_t from,
+                                            uint16_t a, uint16_t b) {
+  if (n->valid)
+    n->states[from] =
+        (case_nfa_state_t){.next = a, .alt = b, .kind = CASE_NFA_SPLIT};
+}
+
+static SHELL_NONNULL(1) bool case_nfa_active(const case_nfa_t *n, size_t i,
+                                             unsigned char ch) {
+  return i < n->word->count && !n->word->quoted[i] && n->word->bytes[i] == ch;
+}
+
+static bool case_nfa_positive_operator(unsigned char op) {
+  return op == '@' || op == '?' || op == '*' || op == '+';
+}
+
+static SHELL_NONNULL(1) case_nfa_fragment_t
+    case_nfa_sequence(case_nfa_t *n, unsigned depth);
+
+static SHELL_NONNULL(1) case_nfa_fragment_t
+    case_nfa_group(case_nfa_t *n, unsigned depth, unsigned char op) {
+  case_nfa_fragment_t body = case_nfa_sequence(n, depth);
+  while (n->valid && case_nfa_active(n, n->cursor, '|')) {
+    n->cursor++;
+    case_nfa_fragment_t arm = case_nfa_sequence(n, depth);
+    uint16_t first = case_nfa_state(n), last = case_nfa_state(n);
+    case_nfa_split(n, first, body.first, arm.first);
+    case_nfa_link(n, body.last, last);
+    case_nfa_link(n, arm.last, last);
+    body = (case_nfa_fragment_t){first, last};
+  }
+  if (!n->valid || !case_nfa_active(n, n->cursor, ')')) {
+    n->valid = false;
+    return body;
+  }
+  n->cursor++;
+  if (op == '@')
+    return body;
+  uint16_t first = case_nfa_state(n), last = case_nfa_state(n);
+  if (op == '+' || op == '*')
+    case_nfa_split(n, body.last, body.first, last);
+  else
+    case_nfa_link(n, body.last, last);
+  if (op == '+')
+    case_nfa_link(n, first, body.first);
+  else
+    case_nfa_split(n, first, body.first, last);
+  return (case_nfa_fragment_t){first, last};
+}
+
+static SHELL_NONNULL(1) case_nfa_fragment_t
+    case_nfa_sequence(case_nfa_t *n, unsigned depth) {
+  uint16_t start = case_nfa_state(n), last = start;
+  while (n->valid && n->cursor < n->word->count) {
+    size_t i = n->cursor;
+    unsigned char byte = n->word->bytes[i];
+    if (depth && (case_nfa_active(n, i, ')') || case_nfa_active(n, i, '|')))
+      break;
+    if (!n->word->quoted[i] && case_nfa_positive_operator(byte) &&
+        case_nfa_active(n, i + 1, '(')) {
+      if (depth >= 1u) {
+        n->valid = false;
+        break;
+      }
+      n->saw_group = true;
+      n->cursor += 2;
+      case_nfa_fragment_t group = case_nfa_group(n, depth + 1, byte);
+      case_nfa_link(n, last, group.first);
+      last = group.last;
+      continue;
+    }
+    size_t width = 1;
+    if (byte >= 128 && !n->word->quoted[i]) {
+      if (n->utf8)
+        width = shell_scalar_utf8_width((const char *)n->word->bytes + i,
+                                        n->word->count - i);
+      for (size_t j = 0; j < width; ++j)
+        if (n->word->quoted[i + j])
+          width = 0;
+    } else if (!case_extglob_literal(n->word, i))
+      width = 0;
+    if (!width || !shell_source_work_charge(width)) {
+      n->valid = false;
+      break;
+    }
+    uint16_t end = case_nfa_state(n);
+    if (!n->valid)
+      break;
+    n->states[last] = (case_nfa_state_t){.kind = CASE_NFA_LITERAL,
+                                         .next = end,
+                                         .at = (uint8_t)i,
+                                         .width = (uint8_t)width};
+    n->cursor += width;
+    last = end;
+  }
+  return (case_nfa_fragment_t){start, last};
+}
+
+typedef struct {
+  uint16_t queue[CASE_NFA_STATES], count;
+  bool seen[CASE_NFA_STATES];
+} case_nfa_frontier_t;
+
+static SHELL_NONNULL(1) void case_nfa_add(case_nfa_frontier_t *f, uint16_t id) {
+  if (f->seen[id])
+    return;
+  f->seen[id] = true;
+  f->queue[f->count++] = id;
+}
+
+static SHELL_NONNULL(1, 3) shell_case_match_t
+    case_nfa_execute(const case_nfa_t *n, case_nfa_fragment_t program,
+                     const char *subject, size_t length) {
+  case_nfa_frontier_t frames[2] = {0};
+  case_nfa_frontier_t *current = &frames[0], *next = &frames[1];
+  case_nfa_add(current, program.first);
+  for (size_t pos = 0;;) {
+    size_t width = pos == length ? 0
+                   : n->utf8
+                       ? shell_scalar_utf8_width(subject + pos, length - pos)
+                       : 1;
+    for (uint16_t i = 0; i < current->count; ++i) {
+      if (!shell_source_work_charge(1))
+        return SHELL_CASE_MATCH_LIMIT;
+      const case_nfa_state_t *state = &n->states[current->queue[i]];
+      switch (state->kind) {
+      case CASE_NFA_EPSILON:
+        case_nfa_add(current, state->next);
+        break;
+      case CASE_NFA_SPLIT:
+        case_nfa_add(current, state->next);
+        case_nfa_add(current, state->alt);
+        break;
+      case CASE_NFA_LITERAL:
+        if (width == state->width &&
+            !memcmp(subject + pos, n->word->bytes + state->at, width))
+          case_nfa_add(next, state->next);
+        break;
+      default:
+        break;
+      }
+    }
+    if (pos == length)
+      return current->seen[program.last] ? SHELL_CASE_MATCH
+                                         : SHELL_CASE_NO_MATCH;
+    if (!next->count)
+      return SHELL_CASE_NO_MATCH;
+    for (uint16_t i = 0; i < current->count; ++i)
+      current->seen[current->queue[i]] = false;
+    current->count = 0;
+    case_nfa_frontier_t *old = current;
+    current = next;
+    next = old;
+    pos += width;
+  }
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static SHELL_NONNULL(1, 5) shell_case_match_t
+    case_extglob_compose(const char *text, size_t length, const char *subject,
+                         size_t subject_length, unsigned *modes) {
+  case_extglob_word_t word = {0};
+  if (!shell_scalar_valid_literal_utf8(text, length) ||
+      !shell_source_visit_quoted_word_policy(text, length, case_extglob_collect,
+                                             &word, true) ||
+      (subject && !shell_scalar_valid_literal_utf8(subject, subject_length)))
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  case_nfa_t machine;
+  unsigned evidence = 0;
+  for (unsigned mode = 0; mode < (subject ? 2u : 1u); ++mode) {
+    machine.word = &word;
+    machine.count = 0;
+    machine.cursor = 0;
+    machine.utf8 = !subject || mode == 1;
+    machine.valid = true;
+    machine.saw_group = false;
+    case_nfa_fragment_t program = case_nfa_sequence(&machine, 0);
+    if (!machine.valid || !machine.saw_group || machine.cursor != word.count)
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+    if (!subject)
+      return SHELL_CASE_MAY_MATCH;
+    shell_case_match_t matched =
+        case_nfa_execute(&machine, program, subject, subject_length);
+    if (matched == SHELL_CASE_MATCH_LIMIT)
+      return matched;
+    if (matched == SHELL_CASE_MATCH)
+      evidence |= mode ? CASE_MATCH_UTF8_MODE : CASE_MATCH_BYTE_MODE;
+  }
+  *modes |= evidence;
+  return evidence == CASE_MATCH_BOTH_MODES ? SHELL_CASE_MATCH
+         : evidence                        ? SHELL_CASE_MAY_MATCH
+                                           : SHELL_CASE_NO_MATCH;
+}

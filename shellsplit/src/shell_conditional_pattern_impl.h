@@ -851,6 +851,8 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
 
 #include "shell_case_extglob_impl.h"
 
+#include "shell_case_extglob_compose_impl.h"
+
 /* Keep the larger matching frame off the ordinary single-star path. Only an
  * evaluated alternative can add mode-specific evidence. */
 #if defined(__GNUC__) || defined(__clang__)
@@ -871,6 +873,12 @@ static SHELL_NONNULL(1, 5) bool case_extended_match(const char *word,
       *modes = CASE_MATCH_BOTH_MODES;
     if (group != SHELL_CASE_UNSUPPORTED_PATTERN)
       return group != SHELL_CASE_MATCH_LIMIT;
+    if (shell_source_resource_error() == SHELL_OK) {
+      group =
+          case_extglob_compose(word, length, subject, subject_length, modes);
+      if (group != SHELL_CASE_UNSUPPORTED_PATTERN)
+        return group != SHELL_CASE_MATCH_LIMIT;
+    }
   }
   if (length <= SHELL_CASE_LOCAL_BYTES && memchr(word, '[', length)) {
     shell_case_match_t sets =
