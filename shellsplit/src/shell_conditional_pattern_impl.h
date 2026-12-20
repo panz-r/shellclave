@@ -1305,14 +1305,65 @@ static SHELL_NONNULL(1, 2, 3) bool case_same_pattern_spelling(
                 bytes) == 0;
 }
 
+/* Walk the same framed alternative boundaries as clause admission. */
+static SHELL_NONNULL(1, 3, 4) bool case_proof_alternative(const char *source,
+                                                          size_t limit,
+                                                          size_t *cursor,
+                                                          size_t *end) {
+  size_t word_end = *cursor, separator;
+  if (!shell_source_skip_shell_word(source, limit, *cursor, &word_end) ||
+      !shell_source_scan_inline_continuations(source, limit, word_end,
+                                              &separator))
+    return false;
+  *end = word_end;
+  if (source[separator] == ')') {
+    *cursor = limit;
+    return true;
+  }
+  return shell_source_scan_inline_continuations(source, limit, separator + 1,
+                                                cursor);
+}
+
+static SHELL_NONNULL(1, 2) bool case_alternative_covered(
+    const char *source, const shell_case_clause_t *prior, size_t start,
+    size_t end) {
+  size_t cursor = prior->patterns_start;
+  while (cursor < prior->body_start) {
+    size_t other = cursor, other_end;
+    if (!case_proof_alternative(source, prior->body_start, &cursor, &other_end))
+      return false;
+    size_t length = end - start;
+    if (length == other_end - other && shell_source_work_charge(length) &&
+        memcmp(source + start, source + other, length) == 0)
+      return true;
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+  }
+  return false;
+}
+
+static SHELL_NONNULL(1, 2, 3) bool case_clause_covered(
+    const char *source, const shell_case_clause_t *prior,
+    const shell_case_clause_t *clause) {
+  size_t cursor = clause->patterns_start;
+  while (cursor < clause->body_start) {
+    size_t start = cursor, end;
+    if (!case_proof_alternative(source, clause->body_start, &cursor, &end) ||
+        !case_alternative_covered(source, prior, start, end))
+      return false;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 5) bool case_pattern_previously_missed(
     const char *source, const shell_parse_result_t *parsed,
     const uint16_t *misses, uint16_t count, const shell_case_clause_t *clause) {
   while (count) {
     if (!shell_source_work_charge(1))
       return false;
-    if (case_same_pattern_spelling(
-            source, &parsed->case_clauses[misses[--count]], clause))
+    const shell_case_clause_t *prior = &parsed->case_clauses[misses[--count]];
+    if (case_same_pattern_spelling(source, prior, clause) ||
+        case_clause_covered(source, prior, clause))
       return true;
     if (shell_source_resource_error() != SHELL_OK)
       return false;
