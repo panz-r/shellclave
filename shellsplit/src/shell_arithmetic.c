@@ -920,9 +920,14 @@ static SHELL_NONNULL(1) arithmetic_value_t
     if (!value.known) {
       if (c == '!' && truth_nonzero(value))
         value = known(0);
-      else if (c == '~' && value.boolean)
-        value = (arithmetic_value_t){.nonzero = true};
-      else if (value.defined && c == '-')
+      else if (c == '~' && (value.boolean || value.upper_two)) {
+        int low = parity(value);
+        value = (arithmetic_value_t){.nonzero = true,
+                                     .parity = low == PARITY_EVEN ? PARITY_ODD
+                                               : low == PARITY_ODD
+                                                   ? PARITY_EVEN
+                                                   : PARITY_UNKNOWN};
+      } else if (value.defined && c == '-')
         value = (arithmetic_value_t){.defined = value.boolean};
       else if (c == '~' && value.defined && parity(value) == PARITY_EVEN)
         value = nonzero_magnitude(1);
