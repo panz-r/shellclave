@@ -652,6 +652,18 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                     : a == b                                   ? PARITY_EVEN
                                                                : PARITY_ODD};
     }
+    /* A strictly negative small value plus one stays nonpositive
+     * and cannot be less than -1. When its low bit is known the
+     * input is precisely -2 or -1, so the sum is exact. */
+    if (op == OP_ADD && ((left.lower_two && truth_nonzero(left) &&
+                          right.known && right.value == 1) ||
+                         (right.lower_two && truth_nonzero(right) &&
+                          left.known && left.value == 1))) {
+      int bit = parity(left.lower_two ? left : right);
+      if (bit != PARITY_UNKNOWN)
+        return known(bit == PARITY_EVEN ? -1 : 0);
+      return (arithmetic_value_t){.defined = true, .lower_two = true};
+    }
     /* With either sign, two small operands combine within [-4,4]. */
     if ((op == OP_ADD || op == OP_SUB) && (left.lower_two || right.lower_two) &&
         (left.boolean || left.upper_two || left.lower_two) &&
