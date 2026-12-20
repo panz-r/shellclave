@@ -115,15 +115,13 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
         char spelling[11];
         unsigned char members;
       } classes[] = {
-          {"[:alpha:]", 3u},
-          {"[:alnum:]", 7u},
-          {"[:upper:]", 1u},
-          {"[:lower:]", 2u},
+          {"[:alpha:]", 3u},   {"[:alnum:]", 7u}, {"[:upper:]", 1u},
+          {"[:lower:]", 2u},   {"[:blank:]", 8u}, {"[:space:]", 24u},
+          {"[:xdigit:]", 36u},
       };
-      enum { CLASS_NAME_BYTES = 9 };
       bool recognized = false;
       for (size_t k = 0; k < sizeof classes / sizeof *classes; ++k) {
-        size_t bytes = CLASS_NAME_BYTES;
+        size_t bytes = strlen(classes[k].spelling);
         if (bytes > n->word->count - i ||
             memcmp(n->word->bytes + i, classes[k].spelling, bytes))
           continue;
@@ -132,11 +130,20 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
         for (size_t j = 1; j < bytes; ++j)
           if (n->word->quoted[i + j])
             return false;
-        for (unsigned char ch = '0'; ch <= 'z'; ++ch) {
-          unsigned witness = ch >= 'A' && ch <= 'Z'   ? 1u
-                             : ch >= 'a' && ch <= 'z' ? 2u
-                             : ch <= '9'              ? 4u
-                                                      : 0u;
+        for (unsigned char ch = 1; ch <= 'z'; ++ch) {
+          unsigned witness = 0;
+          if (ch >= 'A' && ch <= 'Z')
+            witness |= 1u;
+          if (ch >= 'a' && ch <= 'z')
+            witness |= 2u;
+          if (ch >= '0' && ch <= '9')
+            witness |= 4u;
+          if (ch == ' ' || ch == '\t')
+            witness |= 8u;
+          if (ch >= '\n' && ch <= '\r')
+            witness |= 16u;
+          if ((ch >= 'A' && ch <= 'F') || (ch >= 'a' && ch <= 'f'))
+            witness |= 32u;
           if (witness & classes[k].members)
             set.bits[ch / 64u] |= UINT64_C(1) << (ch % 64u);
         }
