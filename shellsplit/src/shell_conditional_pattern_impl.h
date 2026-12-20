@@ -1459,7 +1459,7 @@ static SHELL_NONNULL(1) bool case_proof_fixed_covers(const char *source,
   while (other < other_end && start < end) {
     uint64_t outer =
         case_proof_fixed_atom(source, other_end, &other, true, true);
-    uint64_t inner = case_proof_fixed_atom(source, end, &start, false, true);
+    uint64_t inner = case_proof_fixed_atom(source, end, &start, true, true);
     if (!outer || !inner || (inner & ~outer))
       return false;
   }
