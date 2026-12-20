@@ -2002,6 +2002,11 @@ static void conditional_check_numeric_interval_comparison(void) {
       {SIGNED_SEVEN " -eq " SIGNED_UNIT, SHELL_CONDITIONAL_FALSE},
       {SIGNED_SEVEN " -eq -7", SHELL_CONDITIONAL_UNKNOWN},
       {SIGNED_SEVEN " -gt 0", SHELL_CONDITIONAL_UNKNOWN},
+      {SIGNED_UNIT " -eq " SIGNED_UNIT, SHELL_CONDITIONAL_TRUE},
+      {SIGNED_UNIT " -lt " SIGNED_UNIT, SHELL_CONDITIONAL_FALSE},
+      {SIGNED_SEVEN " -ge " SIGNED_SEVEN, SHELL_CONDITIONAL_TRUE},
+      {"! " SIGNED_UNIT " -ne " SIGNED_UNIT, SHELL_CONDITIONAL_TRUE},
+      {"'1 / 0' -eq '1 / 0'", SHELL_CONDITIONAL_UNKNOWN},
       {"'1 / 0' -lt 1", SHELL_CONDITIONAL_UNKNOWN},
   };
 #undef SIGNED_SEVEN
@@ -2020,6 +2025,11 @@ static void conditional_check_numeric_interval_comparison(void) {
     CHECK(reads_file("right") == (cases[i].truth != SHELL_CONDITIONAL_TRUE));
     CHECK(shell_dep_graph_validate(graph).valid);
   }
+  conditional_parse("[[ 'count' -eq 'count' ]]");
+  const shell_dep_cmd_t *condition =
+      &graph->nodes[conditional_condition_node()].cmd;
+  CHECK(condition->conditional_truth == SHELL_CONDITIONAL_UNKNOWN);
+  CHECK(shell_dep_graph_validate(graph).valid);
 }
 
 static void conditional_check_numeric_conditional_contract(void) {

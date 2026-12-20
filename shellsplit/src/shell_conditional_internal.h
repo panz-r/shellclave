@@ -8,6 +8,7 @@
 #include "shell_tokenizer.h"
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 
 typedef enum {
   SHELL_CONDITIONAL_NONE,
@@ -192,17 +193,39 @@ static inline SHELL_NONNULL(1) bool shell_conditional_distinct_magnitudes(
   return false;
 }
 
+/* Both operand spans were framed by the conditional boundary. Keep this
+ * optional correlation check constant-bounded on long input. */
+static inline SHELL_NONNULL(1, 3) bool shell_conditional_same_numeric_spelling(
+    const char *left, size_t left_length, const char *right,
+    size_t right_length) {
+  return left_length == right_length && left_length <= 256u &&
+         !memcmp(left, right, left_length);
+}
+
 /* Used only for static operands reproducible from source. For ordering,
  * the two opposite corners bound the comparison over both intervals.
- * Equality needs disjoint intervals or a separate proof excluding equality. */
-static inline SHELL_NONNULL(2, 4) bool shell_conditional_partial_comparison(
+ * Equality uses correlation, disjoint intervals, or an exact exclusion. */
+static inline SHELL_NONNULL(2, 5) bool shell_conditional_partial_comparison(
     shell_conditional_predicate_t predicate,
-    const shell_arithmetic_scalar_result_t operands[2], bool negated,
-    bool *truth) {
+    const shell_arithmetic_scalar_result_t operands[2], bool same_spelling,
+    bool negated, bool *truth) {
   for (unsigned side = 0; side < 2; ++side)
     if (operands[side].references || operands[side].unresolved ||
         !operands[side].result.supported)
       return false;
+  const shell_numeric_comparison_t comparison =
+      (shell_numeric_comparison_t)(SHELL_NUMERIC_EQUAL + predicate -
+                                   SHELL_CONDITIONAL_NUMERIC_EQUAL);
+  /* Identical pure, defined evaluations yield the same result even
+   * when its value is unknown. A potential error is not such a value. */
+  if (same_spelling &&
+      (operands[0].result.known || operands[0].result.nonzero_without_value ||
+       operands[0].small_interval != SHELL_ARITHMETIC_NO_INTERVAL) &&
+      (operands[1].result.known || operands[1].result.nonzero_without_value ||
+       operands[1].small_interval != SHELL_ARITHMETIC_NO_INTERVAL)) {
+    *truth = shell_numeric_compare(comparison, 0, 0) != negated;
+    return true;
+  }
   const bool equality = predicate == SHELL_CONDITIONAL_NUMERIC_EQUAL ||
                         predicate == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL;
   if (equality) {
@@ -229,9 +252,6 @@ static inline SHELL_NONNULL(2, 4) bool shell_conditional_partial_comparison(
     return true;
   }
 
-  const shell_numeric_comparison_t comparison =
-      (shell_numeric_comparison_t)(SHELL_NUMERIC_EQUAL + predicate -
-                                   SHELL_CONDITIONAL_NUMERIC_EQUAL);
   const bool a = shell_numeric_compare(comparison, lo[0], hi[1]);
   const bool b = shell_numeric_compare(comparison, hi[0], lo[1]);
   if (a != b)
