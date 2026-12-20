@@ -3487,6 +3487,10 @@ static SHELL_NONNULL(1) bool cd_definite_excess_paths(
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    /* An explicit empty field is either an invalid null directory or
+     * an excess pathname operand; no cd option consumes it. */
+    if (dep_token_static_equals(word, ""))
+      return true;
     if (!end_options && dep_token_static_equals(word, "--")) {
       /* Whether -- ends the options or is already an operand, subsequent
        * guaranteed fields cannot be consumed as options. */
