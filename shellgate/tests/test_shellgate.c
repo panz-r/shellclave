@@ -2791,7 +2791,10 @@ TEST(conditional_question_pattern_contract) {
          !result.has_dynamic_substitution_io &&
          !result.unresolved_expansion_flags &&
          !(result.requirements & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
-  ASSERT(eval_cmd(gate, "[[ x == ?(x) ]]", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "[[ x == ?(x) ]]", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         !result.unresolved_expansion_flags);
+  ASSERT(eval_cmd(gate, "[[ x == !(x)!(y) ]]", &result) == SG_ERR_PARSE);
   ASSERT_SG_OK(eval_cmd(gate, "[[ x == [z-a?] ]]", &result));
   ASSERT(result.verdict == SG_VERDICT_ALLOW &&
          !result.unresolved_expansion_flags);
@@ -6759,7 +6762,9 @@ TEST(case_dispatch_policy) {
   ASSERT(!(result.unresolved_expansion_flags &
            (SG_EXPANSION_UNRESOLVED_CASE |
             SG_EXPANSION_CASE_SELECTION_APPROXIMATE)));
-  ASSERT(eval_cmd(gate, "case x in x) : ;& esac", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(eval_cmd(gate, "case x in x) : ;& esac", &result));
+  ASSERT(eval_cmd(gate, "case x in !(x)!(y)) : ;; esac", &result) ==
+         SG_ERR_PARSE);
   ASSERT_SG_OK(sg_gate_set_expand_word_netargv(gate, NULL, NULL));
   ASSERT_SG_OK(sg_gate_enable_anomaly(gate, 1e300, NULL));
   ASSERT_SG_OK(eval_cmd(gate, "case x in esac", &result));
