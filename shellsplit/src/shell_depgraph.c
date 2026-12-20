@@ -35847,7 +35847,8 @@ static SHELL_NONNULL(1) size_t
   if (text[position] == '\\' && limit - position >= 2 &&
       (text[position + 1] == '"' || text[position + 1] == '$' ||
        text[position + 1] == '\\' || text[position + 1] == '`' ||
-       text[position + 1] == '\n'))
+       text[position + 1] == '\n' ||
+       dep_loop_subject_quoted_byte(text[position + 1])))
     return 2;
   return 0;
 }
