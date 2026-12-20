@@ -11937,8 +11937,12 @@ static SHELL_NONNULL(1, 2) uint32_t
 static SHELL_NONNULL(2) bool dep_hash_simple_name_byte(unsigned char byte,
                                                        void *context) {
   bool *seen = context;
+  /* A leading dash could still select another option; an embedded
+   * dash or dot cannot turn a name into a pathname. */
+  bool valid = shell_ascii_alnum(byte) || shell_ascii_in("_.", byte) ||
+               (*seen && byte == '-');
   *seen = true;
-  return shell_ascii_alnum(byte) || byte == '_';
+  return valid;
 }
 
 static SHELL_NONNULL(1) bool dep_hash_simple_name(const dep_token_t *word) {
