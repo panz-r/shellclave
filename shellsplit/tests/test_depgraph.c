@@ -1285,6 +1285,8 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"printf -v first -v second && cd /tmp; printf x", "/home/user",
+       "/home/user"},
       {"caller -1 && cd /tmp; printf x", "/home/user", "/home/user"},
       {"getopts -- a bad/name -a && cd /tmp; printf x", "/home/user",
        "/home/user"},
@@ -1476,6 +1478,7 @@ TEST(cwd_decoded_operand_matrix) {
       "getopts -- a opt -a && cd \"$destination\"; printf x",
       "printf -- \"$format\" && cd \"$destination\"; printf x",
       "caller -- 1 && cd \"$destination\"; printf x",
+      "printf -v first -v second \"$format\" && cd \"$destination\"; printf x",
       "umask -S -- ug=rw && cd \"$destination\"; printf x",
       "wait -- unknown 123 && cd \"$destination\"; printf x",
       "ulimit -S -n soft && cd \"$destination\"; printf x",
