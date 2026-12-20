@@ -12878,8 +12878,17 @@ static SHELL_NONNULL(1) bool dep_history_bad_attached_position(
     dep_history_attached_t value = {0};
     if (!shell_source_visit_static_argument(
             word->start, word->len, dep_history_attached_byte, &value) ||
-        !value.range.left.seen || !dep_builtin_no_operands(tokens, i))
+        !value.range.left.seen)
       return false;
+    /* The delete branch ignores trailing operands. Require a terminator
+     * before them so that no later word changes the option mode. */
+    for (uint32_t j = i + 1; j < tokens->count; ++j) {
+      if (dep_skip_nonargument(tokens, &j))
+        continue;
+      if (!dep_token_static_equals(&tokens->tokens[j], "--"))
+        return false;
+      break;
+    }
     const dep_history_range_t *range = &value.range;
     return (!range->left.outside_ascii &&
             (range->left.invalid || !range->left.digits)) ||
