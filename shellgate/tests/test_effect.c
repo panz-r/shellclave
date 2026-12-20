@@ -744,7 +744,7 @@ static void test_cleanup_attempt(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.second.path = rule.first.path;
   rule.second.path_length = rule.first.path_length;
-  rule.action = SG_EFFECT_DENY_IF;
+  rule.action = SG_EFFECT_REQUIRE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   check(gate, unproved[0], SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
   sg_gate_free(gate);
@@ -808,6 +808,50 @@ static void test_single_file_budget(void) {
   rule.join = SG_EFFECT_JOIN_FILE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
 
+  sg_gate_free(gate);
+  st_policy_free(discard);
+  st_policy_free(commands);
+}
+
+static void test_protected_declared_operand(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("logtool discard *");
+  add_command_pattern(commands, "logtool inspect *");
+  add_command_pattern(commands, "record");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *discard = command_policy("logtool discard *");
+  sg_effect_operand_model_t model = {
+      .shape_policy = discard,
+      .command = OPERAND_TEXT("logtool"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rules[] = {
+      {.id = 145,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_DENY_IF,
+       .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .path = "/project/audit",
+                 .path_length = sizeof("/project/audit") - 1,
+                 .owner_policy = discard,
+                 .operand_model = &model}},
+      {.id = 146,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_DENY_IF,
+       .first = {.kind = SG_EFFECT_FILE_OUTPUT_NONAPPEND,
+                 .path = "/project/audit",
+                 .path_length = sizeof("/project/audit") - 1}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  sg_effect_result_t got = check(gate, "logtool discard ./audit",
+                                 SG_EFFECT_MATCH, SG_VERDICT_DENY, 145);
+  CHECK(got.first_edge == UINT32_MAX);
+  check(gate, "logtool inspect audit", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "logtool discard other", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "record >>audit", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "record >audit", SG_EFFECT_MATCH, SG_VERDICT_DENY, 146);
   sg_gate_free(gate);
   st_policy_free(discard);
   st_policy_free(commands);
@@ -2251,6 +2295,7 @@ int main(void) {
   test_explicit_destination();
   test_cleanup_attempt();
   test_single_file_budget();
+  test_protected_declared_operand();
   test_child_environment_prefix();
   test_prior_success();
   test_prior_success_pair_reuse();

@@ -188,10 +188,11 @@ typedef enum {
    * Shellsplit's certified flow prunes unreachable invocations when
    * available; otherwise retained command occurrences are considered. */
   SG_EFFECT_COMMAND_DESTINATION_IS,
-  /* A declared lexical file operand, not an observed file effect. Both
-   * cleanup clauses name the same absolute lexical path. The single-file
-   * budget omits the path to count all selected, modeled file operands.
-   * Each clause requires an owner policy and operand model. */
+  /* A declared lexical file operand, not an observed file effect. A
+   * restriction may match a selected command naming a protected path.
+   * Both cleanup clauses name the same absolute lexical path; the single-
+   * file budget omits the path. Each clause requires an owner policy
+   * and operand model. */
   SG_EFFECT_COMMAND_FILE_OPERAND,
 } sg_effect_kind_t;
 

@@ -157,10 +157,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->second.kind == SG_EFFECT_NONE && !r->second.path &&
            !r->second.path_length && !r->second.owner_policy &&
            !r->second.peer_policy && !r->second.operand_model;
-  if (first_operand || second_operand ||
-      r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
-    return r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT && first_operand &&
-           second_operand && r->join == SG_EFFECT_JOIN_FILE &&
+  if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
+    return first_operand && second_operand && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second) && r->first.path && r->second.path &&
            r->first.path_length == r->second.path_length &&
            !memcmp(r->first.path, r->second.path, r->first.path_length);
@@ -575,8 +573,9 @@ static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
     return true;
   }
   if (file_operand_kind(clause->kind))
-    return project_operand(g, i, clause->operand_model, false, out, storage,
-                           error);
+    return project_operand(g, i, clause->operand_model,
+                           clause->kind == SG_EFFECT_COMMAND_FILE_OPERAND, out,
+                           storage, error);
   if (!node_kind(clause->kind))
     return project(g, i, clause->kind, out);
   const shell_dep_node_t *node = &g->nodes[i];
