@@ -2177,7 +2177,8 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   }
   bool question = question_count != 0u && question_count == bridge;
   bool mixed = question_count != 0u && !question;
-  if (!(leading && trailing) && (!(leading || trailing) || !mixed))
+  if (!(leading && trailing) &&
+      (!(leading || trailing) || !(mixed || (question && bridge > 1u))))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t open = close + 1u + bridge,
          last = case_star_pair_end(p, open, second->negate);
