@@ -1895,6 +1895,44 @@ static SHELL_NONNULL(1, 4, 6) bool case_proof_find_island(
   return false;
 }
 
+typedef struct {
+  unsigned char text[SHELL_CASE_LOCAL_BYTES];
+  uint16_t splits[3];
+  size_t length, count;
+} case_proof_runs_t;
+
+static SHELL_NONNULL(1,
+                     4) bool case_proof_target_runs(const char *source,
+                                                    size_t start, size_t end,
+                                                    case_proof_runs_t *runs) {
+  size_t length = end - start;
+  case_pattern_builder_t target = {.bytes = runs->text, .capacity = length};
+  if (case_pattern_project(source + start, length, &target)) {
+    runs->length = target.length;
+    runs->count = target.has_star;
+    if (target.has_star)
+      runs->splits[0] = (uint16_t)target.prefix_length;
+    return case_proof_ascii_span(runs->text, runs->length);
+  }
+  /* The ordinary single-star projector declines a separated second star.
+   * For raw ASCII, retain explicit projected run boundaries instead. */
+  runs->length = runs->count = 0;
+  for (size_t i = start; i < end; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    unsigned char c = (unsigned char)source[i];
+    if (c == '*') {
+      if (runs->count == sizeof(runs->splits) / sizeof(*runs->splits))
+        return false;
+      runs->splits[runs->count++] = (uint16_t)runs->length;
+    } else if (case_proof_ascii_member(c))
+      runs->text[runs->length++] = c;
+    else
+      return false;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
                                                       size_t other,
                                                       size_t other_end,
@@ -1917,37 +1955,37 @@ static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
       (count == 3 && stars[2] == stars[1] + 1) ||
       length > SHELL_CASE_LOCAL_BYTES)
     return false;
-  unsigned char text[SHELL_CASE_LOCAL_BYTES];
-  case_pattern_builder_t target = {.bytes = text, .capacity = length};
-  if (!case_pattern_project(source + start, length, &target) ||
-      !case_proof_ascii_span(text, target.length))
+  case_proof_runs_t target;
+  if (!case_proof_target_runs(source, start, end, &target))
     return false;
+  const unsigned char *text = target.text;
   size_t last_star = stars[count - 1];
   size_t left = stars[0] - other, right = other_end - last_star - 1;
-  size_t split = target.has_star ? target.prefix_length : target.length;
-  if ((target.has_star ? left > split || right > target.length - split
-                       : left + right > target.length) ||
+  size_t first_end = target.count ? target.splits[0] : target.length;
+  size_t last_start = target.count ? target.splits[target.count - 1] : 0;
+  if ((target.count ? left > first_end || right > target.length - last_start
+                    : left + right > target.length) ||
       !shell_source_work_charge(left + right) ||
       memcmp(source + other, text, left) ||
       memcmp(source + last_star + 1, text + target.length - right, right))
     return false;
   size_t stop = target.length - right;
-  if (!target.has_star)
-    split = stop;
-  size_t cursor = left;
+  size_t cursor = left, run = 0;
   /* Greedy earliest complete runs leave the most room for later islands.
    * Never match through the target star or reuse a byte of an earlier run. */
   for (size_t i = 1; i < count; ++i) {
     const char *island = source + stars[i - 1] + 1;
     size_t island_length = stars[i] - stars[i - 1] - 1;
-    if (cursor < split && case_proof_find_island(text, cursor, split, island,
-                                                 island_length, &cursor))
-      continue;
-    if (cursor < split)
-      cursor = split;
-    if (!case_proof_find_island(text, cursor, stop, island, island_length,
-                                &cursor))
-      return false;
+    for (;;) {
+      size_t limit = run < target.count ? target.splits[run] : stop;
+      if (case_proof_find_island(text, cursor, limit, island, island_length,
+                                 &cursor))
+        break;
+      if (run == target.count || shell_source_resource_error() != SHELL_OK)
+        return false;
+      cursor = limit;
+      ++run;
+    }
   }
   return true;
 }
