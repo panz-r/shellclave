@@ -33053,7 +33053,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             dep_bad_short_options(tokens, effective_command, "", false, 0)) ||
            (dep_token_static_equals(effective_builtin, "hash") &&
             dep_bad_short_options(tokens, effective_command, "dlprt", false,
-                                  'p'))))
+                                  'p')) ||
+           (dep_token_static_equals(effective_builtin, "history") &&
+            dep_bad_short_options(tokens, effective_command, "acdnpsrw", false,
+                                  'd'))))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "dirs")) {

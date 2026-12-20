@@ -1293,6 +1293,7 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd /tmp{part} && pwd", "/home/user", "/tmp{part}"},
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
+      {"history -Z && cd /tmp; printf x", "/home/user", "/home/user"},
       {"hash -tZ printf && cd /tmp; printf x", "/home/user", "/home/user"},
       {"times -Z && cd /tmp; printf x", "/home/user", "/home/user"},
       {"jobs -pZ && cd /tmp; printf x", "/home/user", "/home/user"},
@@ -1334,6 +1335,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "history -dZ && cd \"$destination\"; printf x",
       "hash -pZ printf && cd \"$destination\"; printf x",
       "times -- -Z && cd \"$destination\"; printf x",
       "jobs -p && cd \"$destination\"; printf x",
