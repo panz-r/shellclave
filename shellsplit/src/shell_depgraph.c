@@ -37239,9 +37239,7 @@ static SHELL_NONNULL(1, 2) bool dep_loop_wildcard_erases_exact(
  * an exact binding and common result across the modeled character modes. */
 static SHELL_NONNULL(1) bool dep_loop_path_transform(
     const dep_loop_parameter_t *choice) {
-  return choice->op == '#' || choice->op == '%' ||
-         (choice->op == 'R' && (!choice->replacement.wildcard ||
-                                !choice->replacement.replacement_length));
+  return choice->op == '#' || choice->op == '%' || choice->op == 'R';
 }
 
 static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
