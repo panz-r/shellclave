@@ -1343,8 +1343,8 @@ semantic_command_step(semantic_command_task_t *command,
     }
     case_body = case_count && case_depth[case_count - 1] == compound_depth;
     if (shell_token_type_is_case_terminator(token.type)) {
-      if (!case_body || token.type == SHELL_TOKEN_CASE_TEST_NEXT ||
-          integer_assignment || semantic_finish_test(&builtin, input))
+      if (!case_body || integer_assignment ||
+          semantic_finish_test(&builtin, input))
         SEMANTIC_COMMAND_DONE(true);
       /* An empty timed stage in this arm cannot be terminal in the enclosing
        * substitution once the arm's explicit terminator has been read. */

@@ -993,8 +993,8 @@ static SHELL_NONNULL(1, 2,
     }
     if (structural && inside_case &&
         shell_token_type_is_case_terminator(token.type)) {
-      if (token.type != SHELL_TOKEN_CASE_TERMINATE)
-        return false;
+      /* All three terminators close the current lexical arm. Dispatch is
+       * resolved separately by the execution-graph constructor. */
       FLUSH_EMPTY_TIME();
       header_finish(collector, current, base + start);
       current = UINT32_MAX;

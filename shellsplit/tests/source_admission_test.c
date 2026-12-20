@@ -1033,7 +1033,9 @@ static void case_draft_projection(void) {
   } cases[] = {
       {"case x in x|) : ;; esac", SHELL_SOURCE_INVALID},
       {"case x in x) : && ;; esac", SHELL_SOURCE_INVALID},
-      {"case x in x) : ;& esac", SHELL_SOURCE_UNSUPPORTED},
+      {"case x in x) : ;& esac", SHELL_SOURCE_COMPLETE},
+      {"case x in x) : ;;& y) : ;; esac", SHELL_SOURCE_COMPLETE},
+      {"case x in x) : | ;& y) : ;; esac", SHELL_SOURCE_INVALID},
       {"[[ file1.txt == file?.txt ]]", SHELL_SOURCE_COMPLETE},
       {"[[ file1.txt == file?*.txt ]]", SHELL_SOURCE_COMPLETE},
       {"[[ file1.txt == *file?*.txt ]]", SHELL_SOURCE_COMPLETE},

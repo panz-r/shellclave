@@ -12677,7 +12677,16 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
         }
       }
       if (context->fast->groups[group].kind == SHELL_GROUP_CASE) {
-        body = stream->if_exit[group] | (last == UINT32_MAX ? 0 : body);
+        if (context->cases->group[group].sequential) {
+          uint32_t selected = stream->if_condition[group];
+          body = selected
+                     ? dep_control_completed_status(context, stream,
+                                                    events[selected - 1].owner,
+                                                    selected - 1)
+                     : 0;
+        } else {
+          body = stream->if_exit[group] | (last == UINT32_MAX ? 0 : body);
+        }
         if (context->cases->group[group].empty_success)
           body |= DEP_STATUS_MAY_SUCCEED;
       }
@@ -12734,15 +12743,18 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
       if (role == SHELL_RANGE_ROLE_CASE) {
         uint16_t base = context->cases->arm_base[scope];
         bool selected = context->cases->possible[base + arm];
-        if (section[0] == SHELL_RANGE_ROLE_CASE && arm != section[1]) {
+        if (context->cases->group[scope].sequential) {
+          uint32_t prior = stream->if_condition[scope];
+          if (selected) {
+            if (prior && arm != section[1])
+              incoming = dep_control_completed_status(
+                  context, stream, events[prior - 1].owner, prior - 1);
+            stream->if_condition[scope] = index + 1;
+          }
+        } else if (section[0] == SHELL_RANGE_ROLE_CASE && arm != section[1]) {
           uint32_t exit = stream->last[scope + 1];
-          uint8_t prior = dep_control_completed_status(
+          stream->if_exit[scope] |= dep_control_completed_status(
               context, stream, events[exit].owner, exit);
-          if (context->cases->group[scope].sequential && selected &&
-              context->cases->possible[base + section[1]])
-            incoming = prior;
-          else
-            stream->if_exit[scope] |= prior;
         }
         if (!selected)
           incoming = 0;
@@ -13050,10 +13062,18 @@ static SHELL_NONNULL(1) void dep_cwd_branch_enter(
                        flow->state[outcome],
                        &context->cases->join_imprecise[group]);
     }
-    *flow = frame->cwd_if_failure[group];
-    bool possible =
-        context->cases->possible[context->cases->arm_base[group] + arm];
-    flow->mask = possible ? flow->mask & DEP_STATUS_EITHER : 0;
+    bool possible = context->cases->possible[base + arm];
+    if (possible && context->cases->group[group].sequential &&
+        arm != context->cases->group[group].first_body) {
+      /* Restore the selected arm's completion across skipped pattern lists.
+       * The original selector and not any assignments in the body controls
+       * dispatch. The stop outcomes remain nonexecuting. */
+      *flow = frame->cwd_if_exit[group];
+      frame->cwd_if_exit[group] = (dep_cwd_flow_t){0};
+    } else {
+      *flow = frame->cwd_if_failure[group];
+      flow->mask = possible ? flow->mask & DEP_STATUS_EITHER : 0;
+    }
     section[0] = role;
     section[1] = arm;
     return;

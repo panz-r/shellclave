@@ -6394,10 +6394,18 @@ static SHELL_NONNULL(1, 2, 4) bool dep_fd_branch_enter(
                            flow->state[outcome], journal,
                            &context->cases->join_imprecise[group]))
         return false;
-    *flow = stream->if_failure[group];
-    bool possible =
-        context->cases->possible[context->cases->arm_base[group] + arm];
-    flow->mask = possible ? flow->mask & DEP_STATUS_EITHER : 0;
+    bool possible = context->cases->possible[base + arm];
+    if (possible && context->cases->group[group].sequential &&
+        arm != context->cases->group[group].first_body) {
+      /* Restore the selected arm's completion across skipped pattern lists.
+       * The original selector and not any assignments in the body controls
+       * dispatch. The stop outcomes remain nonexecuting. */
+      *flow = stream->if_exit[group];
+      stream->if_exit[group] = (dep_fd_flow_t){0};
+    } else {
+      *flow = stream->if_failure[group];
+      flow->mask = possible ? flow->mask & DEP_STATUS_EITHER : 0;
+    }
     section[0] = role;
     section[1] = arm;
     return true;
