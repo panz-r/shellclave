@@ -1346,7 +1346,7 @@ static void case_draft_projection(void) {
       {"case x in [[]) : ;; esac", SHELL_SOURCE_UNSUPPORTED},
       {"case x in []]) : ;; esac", SHELL_SOURCE_COMPLETE},
       {"[[ '!' == [!a-^] ]]", SHELL_SOURCE_COMPLETE},
-      {"case x in [!ab]) : ;; esac", SHELL_SOURCE_UNSUPPORTED},
+      {"case x in [!ab]) : ;; esac", SHELL_SOURCE_COMPLETE},
       {"case x in ['!']) : ;; esac", SHELL_SOURCE_COMPLETE},
       {"[[ x == ? || ( x ) ]]", SHELL_SOURCE_COMPLETE},
       {"case x in ?) : ;; esac", SHELL_SOURCE_COMPLETE},

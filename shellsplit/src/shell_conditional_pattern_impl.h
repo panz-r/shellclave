@@ -712,9 +712,12 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
         atom.kind = byte;
       else if (byte == '[') {
         size_t first = members;
-        if (++i == p->length ||
-            (!p->quoted[i] && (p->bytes[i] == '!' || p->bytes[i] == '^')))
-          return false;
+        ++i;
+        if (i < p->length && !p->quoted[i] &&
+            (p->bytes[i] == '!' || p->bytes[i] == '^')) {
+          atom.negate = true;
+          ++i;
+        }
         for (; i < p->length; ++i) {
           byte = p->bytes[i];
           if (!p->quoted[i] && byte == ']' && members != first)
