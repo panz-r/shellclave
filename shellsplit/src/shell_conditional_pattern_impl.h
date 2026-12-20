@@ -761,11 +761,12 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
           }
           if (byte == '[' && !p->quoted[i] && i + 1u < p->length &&
               !p->quoted[i + 1u] && p->bytes[i + 1u] == '.') {
-            size_t after = conditional_single_symbol_end(p, i, '.');
+            unsigned char member;
+            size_t after = conditional_symbol_end(p, i, '.', &member);
             if (!after || conditional_range_follows(p, after) ||
                 members == sizeof(p->members))
               return false;
-            p->members[members++] = p->bytes[i + 2u];
+            p->members[members++] = member;
             i = after - 1u;
             continue;
           }

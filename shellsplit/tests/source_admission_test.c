@@ -1285,7 +1285,7 @@ static void case_draft_projection(void) {
       {"[[ x == \"$value\"[[=space=]] ]]", SHELL_SOURCE_UNSUPPORTED},
       {"case x in [[=space=]]) :;; esac", SHELL_SOURCE_UNSUPPORTED},
       {"[[ x == \"$value\"[[.space.]] ]]", SHELL_SOURCE_UNSUPPORTED},
-      {"case x in [[.space.]]) :;; esac", SHELL_SOURCE_UNSUPPORTED},
+      {"case x in [[.space.]]) :;; esac", SHELL_SOURCE_COMPLETE},
       {"[[ x == [[..]] ]]", SHELL_SOURCE_UNSUPPORTED},
       {"[[ x == [[.a.] ]]", SHELL_SOURCE_UNSUPPORTED},
       {"[[ x == [[.'a'.]] ]]", SHELL_SOURCE_UNSUPPORTED},
