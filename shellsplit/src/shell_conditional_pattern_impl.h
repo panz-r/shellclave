@@ -5514,6 +5514,9 @@ static SHELL_NONNULL(3) bool case_affix_count_fixed_ascii(unsigned char byte,
 static SHELL_NONNULL(1) bool case_affix_fixed_pattern_too_short(
     const char *word, size_t length, size_t minimum) {
   size_t width = 0;
+  if (case_proof_fixed_width(word, 0, length, &width))
+    return width < minimum;
+  width = 0;
   return !shell_source_word_has_dynamic_syntax_in_context(
              word, length, SHELL_SOURCE_WORD_CASE) &&
          shell_source_visit_quoted_word_policy(
