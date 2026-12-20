@@ -1130,8 +1130,12 @@ shell_error_t shell_case_select_arms(const char *source,
       return SHELL_ETRUNC;
     /* A resolved selector must have an exact dispatch. The ordinary graph
      * only carries approximate selection for unresolved selectors. */
+    bool empty_fallthrough = group->end && !forced && remaining &&
+                             fallthrough && !clause->command_count &&
+                             !clause->group_count;
     if (match == SHELL_CASE_UNSUPPORTED_PATTERN ||
-        (value && match == SHELL_CASE_MAY_MATCH && !empty_retest))
+        (value && match == SHELL_CASE_MAY_MATCH && !empty_retest &&
+         !empty_fallthrough))
       return SHELL_EPARSE;
     if (require_universal && match != SHELL_CASE_MATCH) {
       bool empty = !clause->command_count && !clause->group_count;
@@ -1158,9 +1162,8 @@ shell_error_t shell_case_select_arms(const char *source,
     require_universal = false;
     bool skip_empty_retest =
         empty_retest && (!subject || match == SHELL_CASE_MAY_MATCH);
-    if (skip_empty_retest || (group->end && !subject && !forced && remaining &&
-                              fallthrough && match == SHELL_CASE_MAY_MATCH &&
-                              !clause->command_count && !clause->group_count)) {
+    if (skip_empty_retest ||
+        (empty_fallthrough && match == SHELL_CASE_MAY_MATCH)) {
       /* A matching empty fallthrough and an unmatched pattern both arrive
        * at the next body if its pattern covers all selectors. Nothing in
        * this empty arm changes cwd, descriptors or completion status. */
