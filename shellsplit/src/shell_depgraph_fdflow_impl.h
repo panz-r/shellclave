@@ -2664,6 +2664,11 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo(
     if (!dep_prepare_numeric_undo_one(&one, journal, &effective, key_op, rank,
                                       role, optional))
       return false;
+    if (!before.alternative_count && !one.alternative_count) {
+      dep_route_state_inherit(&one, &before);
+      *state = one;
+      return true;
+    }
     dep_route_iterator_t branches = dep_route_iterator(&one);
     uint32_t root;
     while (dep_route_next(&branches, journal, &root)) {
