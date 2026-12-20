@@ -488,6 +488,8 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if ((op == OP_DIV || op == OP_MOD) && left.upper_two &&
         magnitude_known(right) && defined_magnitude(right) > 2)
       return op == OP_DIV ? known(0) : left;
+    if (op == OP_DIV && left.upper_two && right.known && right.value == 2)
+      return (arithmetic_value_t){.defined = true, .boolean = true};
     /* Bounded dividend magnitudes avoid the native minimum/-1 case.
      * Signs can change a nonzero result, but not its magnitude. */
     if ((op == OP_DIV || op == OP_MOD) && magnitude_known(left) &&
