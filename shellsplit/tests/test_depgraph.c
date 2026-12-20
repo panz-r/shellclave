@@ -20103,6 +20103,47 @@ TEST(lowered_loop_prefix_and_combined_file_routes) {
   pass_count++;
 }
 
+TEST(lowered_loop_adjacent_duplication_and_logical_fd) {
+  static const struct {
+    const char *source, *file;
+    unsigned routes;
+  } cases[] = {
+      {"for i in x; do >out 2>&1 echo text; done", "out", 6},
+      {"for i in x; do 2>log 1>&2 echo text; done", "log", 6},
+      {"for i in x; do 2>log >&2 echo text; done", "log", 6},
+      {"for i in x; do echo text 001>out; done", "out", 2},
+      {"for i in x; do cat text 00<in; done", "in", 1},
+      {"for i in x; do echo text 02>\\\n>log; done", "log", 16},
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int target = find_file_doc(&graph, cases[i].file);
+    ASSERT(target >= 0);
+    unsigned routes = 0;
+    for (uint32_t j = 0; j < graph.edge_count; ++j) {
+      const shell_dep_edge_t *e = &graph.edges[j];
+      if (e->type == SHELL_EDGE_READ && e->from == (uint32_t)target &&
+          e->target_fd == 0)
+        routes |= 1;
+      if (e->to == (uint32_t)target &&
+          (e->source_fd == 1 || e->source_fd == 2)) {
+        if (e->type == SHELL_EDGE_WRITE)
+          routes |= 1u << e->source_fd;
+        else if (e->type == SHELL_EDGE_APPEND)
+          routes |= 4u << e->source_fd;
+      }
+    }
+    ASSERT(routes == cases[i].routes);
+  }
+  ASSERT(parse("for i in x; do >out 2>&1 echo text | cat; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do echo text 00>out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_file_routes) {
   static const struct {
     const char *source, *path;
@@ -32742,6 +32783,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_truncated_lowered_guard);
   RUN(validation_rejects_missing_lowered_bridge);
   RUN(lowered_loop_prefix_and_combined_file_routes);
+  RUN(lowered_loop_adjacent_duplication_and_logical_fd);
   RUN(lowered_loop_file_routes);
   RUN(validation_rejects_backgrounded_lowered_stage);
   RUN(validation_rejects_plain_cwd_absolute_disagreement);

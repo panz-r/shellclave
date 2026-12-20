@@ -29443,26 +29443,17 @@ static SHELL_NONNULL(1,
       (kind == DEP_REDIRECT_DUP &&
        dep_redirect_is_legacy_combined_output(op, target)))
     return (1u << 1) | (1u << 2);
-  /* The operator alone selects the descriptor: `<` reads stdin, the `2`
-   * prefix writes stderr and the remaining spellings write stdout. */
-  if (op->len == 1 && (*op->start == '<' || *op->start == '>'))
-    return 1u << (*op->start == '<' ? 0 : 1);
-  /* A clobber override uses the existing file-write dependency. */
-  if (op->len == 2 && !memcmp(op->start, ">|", 2))
-    return 1u << 1;
-  if (op->len == 3 && (op->start[0] == '1' || op->start[0] == '2') &&
-      !memcmp(op->start + 1, ">|", 2))
-    return 1u << (op->start[0] == '2' ? 2 : 1);
-  if (op->len == 2 && !memcmp(op->start, "0<", 2))
-    return 1u << 0;
-  if ((op->len == 2 && !memcmp(op->start, "1>", 2)) ||
-      (op->len == 3 && !memcmp(op->start, "1>>", 3)))
-    return 1u << 1;
-  if ((op->len == 2 &&
-       (!memcmp(op->start, ">>", 2) || !memcmp(op->start, "2>", 2))) ||
-      (op->len == 3 && !memcmp(op->start, "2>>", 3)))
-    return 1u << (op->start[0] == '2' ? 2 : 1);
-  return 0;
+  /* Reuse the normal redirect classifier and descriptor decoder. Logical
+   * continuations or a padded IO number do not change a standard file side. */
+  if (kind != DEP_REDIRECT_IN && kind != DEP_REDIRECT_OUT &&
+      kind != DEP_REDIRECT_APPEND)
+    return 0;
+  uint32_t fd = redirect_fd(op, kind);
+  if (shell_source_resource_error() != SHELL_OK)
+    return 0;
+  if (kind == DEP_REDIRECT_IN)
+    return fd == 0 ? 1u : 0u;
+  return fd == 1 || fd == 2 ? 1u << fd : 0u;
 }
 
 /* The four tokens are a file operator and target followed by a
