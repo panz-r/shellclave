@@ -19789,13 +19789,14 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   uint32_t slot = context->snapshot->prepared_source[owner];
   dep_snapshot_source_t *source = &workspace->snapshot_sources[slot];
   dep_observation_program_t *program = &workspace->observations;
-  const dep_process_guard_t *previous_guard =
-      source->observation_last[phase]
-          ? program->events[source->observation_last[phase] - 1].guard
-          : NULL;
+  uint32_t previous = source->observation_last[phase];
   bool identity = status == DEP_EXPANSION_INCOMING;
-  if (identity && (!previous_guard || previous_guard == guard))
-    return SHELL_DEP_OK;
+  if (identity) {
+    const dep_process_guard_t *previous_guard =
+        previous ? program->events[previous - 1].guard : NULL;
+    if (!previous_guard || previous_guard == guard)
+      return SHELL_DEP_OK;
+  }
   uint8_t *prior =
       &context->expansion_status[dep_owner_event(context, owner)].phase[phase];
   uint8_t incoming = *prior;
@@ -19849,16 +19850,16 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       .key = slot * DEP_SNAPSHOT_SETUP + phase,
       .incoming_status = incoming,
       .guard = guard,
-      .previous_guard = previous_guard,
+      .previous_guard = previous ? program->events[previous - 1].guard : NULL,
       .conditional = conditional};
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
-  if (phase == DEP_SNAPSHOT_BODY_WORD && source->observation_last[phase])
+  if (phase == DEP_SNAPSHOT_BODY_WORD && previous)
     shellsplit_test_observation_order_record(
-        program->events[source->observation_last[phase] - 1].position,
+        program->events[previous - 1].position,
         program->events[event - 1].position);
 #endif
-  if (source->observation_last[phase])
-    program->events[source->observation_last[phase] - 1].next = event;
+  if (previous)
+    program->events[previous - 1].next = event;
   else
     source->observation_first[phase] = event;
   source->observation_last[phase] = event;
