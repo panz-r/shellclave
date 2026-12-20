@@ -5079,29 +5079,38 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
   }
   if (end - start >= 3 && source[start] == '!' && source[start + 1] == '(' &&
       source[end - 1] == ')') {
-    /* Raw question-only alternatives exclude precisely their lengths.
-     * This is an exact characterization, unlike the usual lower-bound
-     * witnesses, so it is safe to complement the union. */
+    /* Raw question/star alternatives exclude precisely a union of
+     * singleton lengths and tails. A tail cannot provide a finite
+     * complement threshold, but lengths below it can remain exact. */
     if (!shell_source_work_charge(3))
       return false;
     uint32_t excluded = 0;
-    unsigned width = 0, highest = 0;
-    for (size_t i = start + 2; i < end - 1; ++i) {
-      if (!shell_source_work_charge(1))
+    unsigned width = 0, highest = 0, tail = 33;
+    bool star = false;
+    for (size_t i = start + 2; i <= end - 1; ++i) {
+      if (i != end - 1 && !shell_source_work_charge(1))
         return false;
-      if (source[i] == '|') {
-        excluded |= UINT32_C(1) << width;
-        if (highest < width)
-          highest = width;
+      if (i == end - 1 || source[i] == '|') {
+        if (star) {
+          if (tail > width)
+            tail = width;
+        } else {
+          if (width >= 32u)
+            return true;
+          excluded |= UINT32_C(1) << width;
+          if (highest < width)
+            highest = width;
+        }
         width = 0;
-      } else if (source[i] != '?' || ++width >= 32u)
+        star = false;
+      } else if (source[i] == '*')
+        star = true;
+      else if (source[i] != '?' || ++width > 32u)
         return true;
     }
-    excluded |= UINT32_C(1) << width;
-    if (highest < width)
-      highest = width;
-    *exact |= ~excluded;
-    if (*threshold > highest + 1u)
+    uint32_t below = tail >= 32u ? UINT32_MAX : (UINT32_C(1) << tail) - 1u;
+    *exact |= ~excluded & below;
+    if (tail == 33u && *threshold > highest + 1u)
       *threshold = highest + 1u;
     return true;
   }

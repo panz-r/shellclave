@@ -37757,6 +37757,33 @@ TEST(case_length_complemented_question_lengths) {
   pass_count++;
 }
 
+TEST(case_length_complemented_star_tails) {
+  expect_case_chosen_read("case \"$mode\" in ??*|!(??*)) cat <chosen ;; "
+                          "*) cat <unreachable ;; esac");
+  expect_case_chosen_read("case \"$mode\" in ???*|!(???*)) cat <chosen ;; "
+                          "*) cat <unreachable ;; esac");
+  static const char *const uncertain[] = {
+      "case \"$mode\" in ?|!(?|x*)) cat <one ;; *) cat <two ;; esac",
+      "case \"$mode\" in @('x'|?*)) cat <one ;; *) cat <two ;; esac",
+  };
+  for (size_t j = 0; j < sizeof uncertain / sizeof *uncertain; ++j) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(uncertain[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int one = find_file_doc(&graph, "one");
+    int two = find_file_doc(&graph, "two");
+    bool reads_one = false, reads_two = false;
+    for (uint32_t i = 0; i < graph.edge_count; ++i) {
+      if (graph.edges[i].type != SHELL_EDGE_READ)
+        continue;
+      reads_one |= one >= 0 && graph.edges[i].from == (uint32_t)one;
+      reads_two |= two >= 0 && graph.edges[i].from == (uint32_t)two;
+    }
+    ASSERT(reads_one && reads_two);
+  }
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -39989,6 +40016,7 @@ int main(int argc, char **argv) {
   RUN(case_length_exact_empty_quote_arms);
   RUN(case_length_empty_quotes_between_atoms);
   RUN(case_length_complemented_question_lengths);
+  RUN(case_length_complemented_star_tails);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);
