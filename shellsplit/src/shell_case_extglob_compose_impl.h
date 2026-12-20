@@ -137,6 +137,18 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       i = after - 1;
       continue;
     }
+    /* Treat a complete ASCII alphanumeric range as a possible match,
+     * not as a byte interval. The executor controls collation and range
+     * ordering. Interior and chained hyphens still cannot be literals. */
+    if (!n->word->quoted[i] && shell_ascii_alnum(c) &&
+        case_nfa_active(n, i + 1, '-') && i + 2 < n->word->count &&
+        !n->word->quoted[i + 2] && shell_ascii_alnum(n->word->bytes[i + 2])) {
+      if (!shell_source_work_charge(2))
+        return false;
+      set.uncertain = n->uncertain_set = true;
+      i += 2;
+      continue;
+    }
     if (c >= 128) {
       size_t width = shell_scalar_utf8_width((const char *)n->word->bytes + i,
                                              n->word->count - i);
