@@ -13,6 +13,11 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {R"(-t "$x")", "not-a-fd", false, true},
       {R"(-o "$x")", "shellclave_no_such_option", false, true},
       {R"(! -t "$x")", "not-a-fd", true, true},
+      {"-z $x", "", true, true},
+      {"-n $x", "", false, true},
+      {"! -n $x", "", true, true},
+      {"-t $x", "", false, true},
+      {"-o $x", "", false, true},
       {R"(-t "$x")", "0", false, false},
       {R"(-o "$x")", "nounset", false, false},
   };
