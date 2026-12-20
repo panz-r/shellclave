@@ -352,6 +352,19 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                     : a == PARITY_ODD && b == PARITY_ODD ? PARITY_ODD
                                                          : PARITY_UNKNOWN};
     }
+    /* A negative mask retains the sign bit of a strictly negative
+     * small operand. Its low bit survives only if both low bits are set. */
+    if (op == OP_BITAND && ((left.lower_two && truth_nonzero(left) &&
+                             right.known && right.value < -2) ||
+                            (right.lower_two && truth_nonzero(right) &&
+                             left.known && left.value < -2))) {
+      int a = parity(left), b = parity(right);
+      return (arithmetic_value_t){
+          .nonzero = true,
+          .parity = a == PARITY_EVEN || b == PARITY_EVEN ? PARITY_EVEN
+                    : a == PARITY_ODD && b == PARITY_ODD ? PARITY_ODD
+                                                         : PARITY_UNKNOWN};
+    }
     /* Odd operands share a set low bit. Keep this after exact masks
      * and identities so stronger facts are not replaced. */
     if (op == OP_BITAND && parity(left) == PARITY_ODD &&
