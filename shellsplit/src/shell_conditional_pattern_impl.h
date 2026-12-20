@@ -1685,6 +1685,73 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
                                        : SHELL_CASE_NO_MATCH;
 }
 
+/* Match both end units and find the required literal wholly between them. */
+static SHELL_NONNULL(1, 2, 4) shell_case_match_t
+    case_anchored_lists_middle(const conditional_set_pattern_t *p,
+                               const char *subject, size_t length,
+                               unsigned *modes) {
+  if (p->count < 5u || length > 64u || p->atoms[0].kind != '[' ||
+      p->atoms[1].kind != '*')
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  size_t slot = 2u;
+  while (slot < p->count && !p->atoms[slot].kind)
+    ++slot;
+  size_t literal = slot - 2u;
+  if (!literal || literal > 8u || slot + 2u != p->count ||
+      p->atoms[slot].kind != '*' || p->atoms[slot + 1u].kind != '[')
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  const shell_scalar_pattern_atom_t *first = &p->atoms[0],
+                                    *last = &p->atoms[slot + 1u];
+  size_t close = case_star_pair_end(p, 0, first->negate);
+  size_t second_star = close + 2u + literal, open = second_star + 1u;
+  if (!close || open >= p->length || p->quoted[close + 1u] ||
+      p->bytes[close + 1u] != '*' || p->quoted[second_star] ||
+      p->bytes[second_star] != '*')
+    return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
+                                         : SHELL_CASE_UNSUPPORTED_PATTERN;
+  size_t final = case_star_pair_end(p, open, last->negate);
+  if (!final || final + 1u != p->length)
+    return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
+                                         : SHELL_CASE_UNSUPPORTED_PATTERN;
+  if (length < 2u + literal)
+    return SHELL_CASE_NO_MATCH;
+  unsigned left = 0, right = 0;
+  shell_case_match_t a =
+      case_star_list_match(p, 1u + first->negate, close, first, subject, length,
+                           &left, 0, 0, 0, 0, 0, false, true);
+  if (a == SHELL_CASE_UNSUPPORTED_PATTERN || a == SHELL_CASE_MATCH_LIMIT ||
+      a == SHELL_CASE_NO_MATCH)
+    return a;
+  shell_case_match_t b =
+      case_star_list_match(p, open + 1u + last->negate, final, last, subject,
+                           length, &right, 0, 0, 0, 0, 0, true, false);
+  if (b == SHELL_CASE_UNSUPPORTED_PATTERN || b == SHELL_CASE_MATCH_LIMIT)
+    return b;
+  unsigned ends = left & right, both = 0;
+  if (ends) {
+    size_t head = shell_scalar_utf8_width(subject, length), tail = length - 1u;
+    while (((unsigned char)subject[tail] & 0xc0u) == 0x80u)
+      --tail;
+    if (!shell_source_work_charge(head + length - tail))
+      return SHELL_CASE_MATCH_LIMIT;
+    for (size_t i = 1u; i + literal < length && both != ends; ++i) {
+      if (!shell_source_work_charge(1u + literal))
+        return SHELL_CASE_MATCH_LIMIT;
+      if (memcmp(subject + i, p->bytes + close + 2u, literal))
+        continue;
+      both |= ends & CASE_MATCH_BYTE_MODE;
+      if (i >= head && i + literal <= tail &&
+          ((unsigned char)subject[i] & 0xc0u) != 0x80u &&
+          ((unsigned char)subject[i + literal] & 0xc0u) != 0x80u)
+        both |= ends & CASE_MATCH_UTF8_MODE;
+    }
+  }
+  *modes |= both;
+  return both == CASE_MATCH_BOTH_MODES ? SHELL_CASE_MATCH
+         : both                        ? SHELL_CASE_MAY_MATCH
+                                       : SHELL_CASE_NO_MATCH;
+}
+
 /* An anchored pair with a literal bridge must match the second
  * list immediately after the first mode-specific unit and the bridge. */
 static SHELL_NONNULL(1, 2, 4) shell_case_match_t
@@ -1994,6 +2061,10 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       return extended;
     extended =
         case_three_floating_lists(&pattern, subject, subject_length, modes);
+    if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
+      return extended;
+    extended =
+        case_anchored_lists_middle(&pattern, subject, subject_length, modes);
     if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
       return extended;
     extended =
