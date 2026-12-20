@@ -12082,12 +12082,14 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
 }
 
 typedef struct {
-  bool percent, other;
+  bool percent, other, invalid_conversion;
 } dep_printf_bare_percent_t;
 
 static SHELL_NONNULL(2) bool dep_printf_bare_percent_byte(unsigned char byte,
                                                           void *context) {
   dep_printf_bare_percent_t *format = context;
+  if (format->percent && !format->other && byte == 'Z')
+    format->invalid_conversion = true;
   format->other |= format->percent || byte == '\\' || byte < ' ' || byte > '~';
   format->percent |= byte == '%';
   return true;
@@ -12104,7 +12106,7 @@ static SHELL_NONNULL(1) bool dep_printf_incomplete_conversion(
     dep_printf_bare_percent_t format = {0};
     return shell_source_visit_static_argument(
                word->start, word->len, dep_printf_bare_percent_byte, &format) &&
-           format.percent && !format.other;
+           ((format.percent && !format.other) || format.invalid_conversion);
   }
   return false;
 }
