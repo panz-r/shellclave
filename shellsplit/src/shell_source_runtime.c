@@ -53,15 +53,23 @@ static size_t source_block_capacity(size_t size) {
                                                                    : 0;
 }
 
+/* Release only a detached chain of dead traversal blocks. The allocator
+ * need not see the operation's TLS pointer updated for every block. */
+static void source_blocks_release(shell_source_stack_block_t *block) {
+  while (block) {
+    shell_source_stack_block_t *next = block->next;
+    free(block);
+    block = next;
+  }
+}
+
 static void source_stack_release_empty(void) {
   if (source_operation.depth || source_operation.stack_top.block ||
       source_operation.stack_top.used)
     return;
-  while (source_operation.stack_blocks) {
-    shell_source_stack_block_t *block = source_operation.stack_blocks;
-    source_operation.stack_blocks = block->next;
-    free(block);
-  }
+  shell_source_stack_block_t *blocks = source_operation.stack_blocks;
+  source_operation.stack_blocks = NULL;
+  source_blocks_release(blocks);
 }
 
 /* Shared source arena bound. Printer pieces, live nested delimiter values,
@@ -356,12 +364,10 @@ void shell_source_operation_end(void) {
     source_operation.inline_live = 0;
     /* The frame buffer ends with the operation, and so do its records. */
     source_operation.record_end = 0;
-    while (source_operation.record_blocks) {
-      shell_source_stack_block_t *block = source_operation.record_blocks;
-      source_operation.record_blocks = block->next;
-      free(block);
-    }
+    shell_source_stack_block_t *blocks = source_operation.record_blocks;
+    source_operation.record_blocks = NULL;
     source_operation.record_block = NULL;
+    source_blocks_release(blocks);
     source_operation.record_used = 0;
     source_operation.record_walks = 0;
     source_operation.free_metadata_tasks = NULL;
@@ -715,11 +721,9 @@ void shell_source_record_release(shell_source_record_mark_t mark) {
     return;
   shell_source_stack_block_t **link =
       mark.block ? &mark.block->next : &source_operation.record_blocks;
-  while (*link) {
-    shell_source_stack_block_t *next = (*link)->next;
-    free(*link);
-    *link = next;
-  }
+  shell_source_stack_block_t *blocks = *link;
+  *link = NULL;
+  source_blocks_release(blocks);
 }
 
 void shell_source_structural_fail(void) {
