@@ -12407,6 +12407,47 @@ static SHELL_NONNULL(1) bool dep_umask_bad_symbolic_mode(
   return false;
 }
 
+typedef struct {
+  bool seen;
+  bool numeric;
+  bool invalid;
+} dep_ulimit_numeric_t;
+
+static SHELL_NONNULL(2) bool dep_ulimit_numeric_byte(unsigned char byte,
+                                                     void *context) {
+  dep_ulimit_numeric_t *value = context;
+  if (!value->seen) {
+    value->seen = true;
+    value->numeric = shell_ascii_digit(byte) != 0;
+  }
+  value->invalid |= !shell_ascii_digit(byte);
+  return true;
+}
+
+/* A single resource's digit-leading amount must be entirely decimal.
+ * Check default -f and explicit -f/-n without assuming resource limits. */
+static SHELL_NONNULL(1) bool dep_ulimit_bad_numeric_amount(
+    const dep_token_list_t *tokens, uint32_t command) {
+  unsigned phase = 0;
+  dep_ulimit_numeric_t value = {0};
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (phase == 0 && (dep_token_static_equals(word, "-f") ||
+                       dep_token_static_equals(word, "-n"))) {
+      phase = 1;
+      continue;
+    }
+    if (phase == 2 ||
+        !shell_source_visit_static_argument(word->start, word->len,
+                                            dep_ulimit_numeric_byte, &value))
+      return false;
+    phase = 2;
+  }
+  return phase == 2 && value.numeric && value.invalid;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -34114,6 +34155,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_token_static_equals(&tokens->tokens[command], "builtin") &&
           dep_builtin_command_without_subject(tokens, command))
         outcomes = DEP_STATUS_MAY_SUCCEED;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "ulimit") &&
+          dep_ulimit_bad_numeric_amount(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED
