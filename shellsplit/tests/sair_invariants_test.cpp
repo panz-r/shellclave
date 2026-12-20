@@ -19,6 +19,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {"! -n $x", "", true, true},
       {"-t $x", "", false, true},
       {"-o $x", "", false, true},
+      {"${x}\"${x}\\\npost\" == \"one twoone twopost\"", "one two", true, true,
+       2},
       {"\"pre\\\n${x}\"${x} == \"preone twoone two\"", "one two", true, true,
        2},
       {R"("tag=;#${x}"${x} == "tag=;#one twoone two")", "one two", true, true,

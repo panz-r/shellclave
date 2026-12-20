@@ -35722,7 +35722,8 @@ static SHELL_NONNULL(1) size_t
     return 1;
   if (text[position] == '\\' && limit - position >= 2 &&
       (text[position + 1] == '"' || text[position + 1] == '$' ||
-       text[position + 1] == '\\' || text[position + 1] == '`'))
+       text[position + 1] == '\\' || text[position + 1] == '`' ||
+       text[position + 1] == '\n'))
     return 2;
   return 0;
 }
