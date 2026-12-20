@@ -27819,8 +27819,9 @@ static SHELL_NONNULL(2, 3,
     return false;
   }
   if (*state == DEP_PRINTF_PRECISION_START) {
-    *state = DEP_PRINTF_BAD;
-    return false;
+    /* For %s, an omitted precision value is literal zero. */
+    *state = byte == 's' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+    return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT) {
     /* %b decodes escapes in data and writes bytes, without assigning a
