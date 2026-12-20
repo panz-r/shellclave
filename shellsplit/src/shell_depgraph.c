@@ -12028,12 +12028,14 @@ typedef struct {
   bool sign;
   bool digit;
   bool trailing;
-} dep_zero_decimal_t;
+  bool negative;
+  bool nonzero;
+} dep_shift_decimal_t;
 
-/* A single signed decimal with ASCII spacing, all of whose digits are zero. */
-static SHELL_NONNULL(2) bool dep_zero_decimal_byte(unsigned char byte,
-                                                   void *context) {
-  dep_zero_decimal_t *number = context;
+/* A signed decimal with ASCII spacing. Magnitude is not needed. */
+static SHELL_NONNULL(2) bool dep_shift_decimal_byte(unsigned char byte,
+                                                    void *context) {
+  dep_shift_decimal_t *number = context;
   if (byte == ' ' || (byte >= '\t' && byte <= '\r')) {
     if (number->sign && !number->digit)
       return false;
@@ -12042,18 +12044,21 @@ static SHELL_NONNULL(2) bool dep_zero_decimal_byte(unsigned char byte,
   }
   if ((byte == '+' || byte == '-') && !number->sign && !number->digit) {
     number->sign = true;
+    number->negative = byte == '-';
     return true;
   }
-  if (byte != '0' || number->trailing)
+  if (byte < '0' || byte > '9' || number->trailing)
     return false;
   number->digit = true;
+  number->nonzero |= byte != '0';
   return true;
 }
 
-/* Bash returns success for a zero count before inspecting or mutating
- * positional parameters. Keep all other values and arities unresolved. */
-static SHELL_NONNULL(1) bool dep_shift_literal_zero(
-    const dep_token_list_t *tokens, uint32_t command) {
+/* Bash returns before inspecting or mutating positional parameters for
+ * zero and negative counts. Overflowing negative counts also fail.
+ * Positive counts depend on the number of positional parameters. */
+static SHELL_NONNULL(1) uint8_t
+    dep_shift_decimal_status(const dep_token_list_t *tokens, uint32_t command) {
   bool options_ended = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
@@ -12063,12 +12068,16 @@ static SHELL_NONNULL(1) bool dep_shift_literal_zero(
       options_ended = true;
       continue;
     }
-    dep_zero_decimal_t number = {0};
-    return shell_source_visit_static_argument(word->start, word->len,
-                                              dep_zero_decimal_byte, &number) &&
-           number.digit && dep_builtin_no_operands(tokens, i);
+    dep_shift_decimal_t number = {0};
+    if (!shell_source_visit_static_argument(word->start, word->len,
+                                            dep_shift_decimal_byte, &number) ||
+        !number.digit || !dep_builtin_no_operands(tokens, i))
+      return DEP_STATUS_EITHER;
+    if (!number.nonzero)
+      return DEP_STATUS_MAY_SUCCEED;
+    return number.negative ? DEP_STATUS_MAY_FAIL : DEP_STATUS_EITHER;
   }
-  return false;
+  return DEP_STATUS_EITHER;
 }
 
 /* Only the omitted-target forms of kill: a standalone terminator or
@@ -34879,9 +34888,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_bad_short_options(tokens, effective_command, "f", false, NULL))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "shift") &&
-          dep_shift_literal_zero(tokens, effective_command))
-        outcomes = DEP_STATUS_MAY_SUCCEED;
+          dep_token_static_equals(effective_builtin, "shift"))
+        outcomes = dep_shift_decimal_status(tokens, effective_command);
       /* Without job operands, the listing builtin returns success. -x
        * enters a different execution path and is not a listing flag. */
       if (effective_builtin &&
