@@ -36885,8 +36885,7 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
     return true; /* Either the selected default or the retained value is empty.
                   */
   if (variable && variable->kind == SHELL_DEP_SCALAR_NULLISH &&
-      choice.op == 'A' && choice.operand_length &&
-      dep_loop_literal_default(&choice))
+      choice.op == 'A' && dep_loop_literal_default(&choice))
     return true; /* Neither absent nor empty selects the literal alternate. */
   if (variable && variable->kind == SHELL_DEP_SCALAR_PRESENT &&
       (choice.op == '+' || choice.op == 'A') && !choice.operand_length)
