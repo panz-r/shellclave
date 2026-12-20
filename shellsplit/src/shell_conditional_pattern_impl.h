@@ -1877,20 +1877,23 @@ static SHELL_NONNULL(1) bool case_proof_protected_fixed_covers(
 static SHELL_NONNULL(1, 4, 6) bool case_proof_find_island(
     const unsigned char *text, size_t start, size_t end, const char *island,
     size_t length, size_t *after) {
-  while (length <= end - start) {
-    size_t i = 0;
-    while (i < length) {
-      if (!shell_source_work_charge(1))
+  for (; start < end; ++start) {
+    size_t atom_index = 0, target_index = start;
+    while (atom_index < length && target_index < end) {
+      bool complement;
+      uint64_t atom =
+          case_proof_fixed_atom(island, length, &atom_index, true, &complement);
+      if (!atom || complement)
         return false;
-      if (island[i] != '?' && text[start + i] != (unsigned char)island[i])
+      uint64_t member = case_proof_ascii_member(text[target_index]);
+      if (atom != UINT64_MAX && !(atom & member))
         break;
-      ++i;
+      ++target_index;
+      if (atom_index == length) {
+        *after = target_index;
+        return true;
+      }
     }
-    if (i == length) {
-      *after = start + length;
-      return true;
-    }
-    ++start;
   }
   return false;
 }
@@ -1955,6 +1958,14 @@ static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
       if (count == 3)
         return false;
       stars[count++] = i;
+    } else if (c == '[') {
+      size_t after = i;
+      bool complement;
+      if (!case_proof_fixed_atom(source, other_end, &after, true,
+                                 &complement) ||
+          complement)
+        return false;
+      i = after - 1;
     } else if (c != '?' && !case_proof_ascii_member(c))
       return false;
   }
