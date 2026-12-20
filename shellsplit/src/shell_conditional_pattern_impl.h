@@ -3485,8 +3485,31 @@ static SHELL_NONNULL(1, 4) bool case_proof_repetition_generators_cover(
     return false;
   }
   case_proof_repetition_t inner;
-  if (!case_proof_repetition_parts(source, word, stop, true, &inner))
-    return false;
+  if (!case_proof_repetition_parts(source, word, stop, true, &inner)) {
+    /* With an empty witness in the earlier closure, any number of
+     * independently covered adjacent groups can be concatenated. */
+    if (!outer->nullable)
+      return false;
+    bool split = false;
+    for (size_t at = word; at < stop;) {
+      if (stop - at < 3 || (source[at] != '*' && source[at] != '+') ||
+          source[at + 1] != '(' || !shell_source_work_charge(2))
+        return false;
+      size_t after = at + 2;
+      do {
+        if (!case_proof_choice_delimiter(source, after, stop, &after))
+          return false;
+      } while (source[after++] == '|');
+      if (after == stop && !split)
+        return false;
+      if (!case_proof_repetition_generators_cover(source, at, after, outer,
+                                                  depth + 1))
+        return false;
+      split = true;
+      at = after;
+    }
+    return split;
+  }
   bool leading = inner.list != word + 2;
   bool trailing = inner.close + 1 != stop;
   if ((leading && !case_proof_repetition_word(source, source, word,
