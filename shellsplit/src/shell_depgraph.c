@@ -28405,7 +28405,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     return true;
   }
   if (*state == DEP_PRINTF_ALT_FORM && !*modifier && byte == '-') {
-    /* Alternate form with left alignment is only numeric. */
+    /* Keep alternate form active across the alignment flag. */
     *modifier = '#';
     *state = DEP_PRINTF_ALT_LEFT;
     return true;
@@ -28425,7 +28425,8 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       *modifier = '#';
       *state = DEP_PRINTF_WIDTH;
     } else {
-      const char *conversions = *modifier ? "oxXfFeEgGaA" : "oxXqQfFeEgGaA";
+      /* Alignment is consumed by Bash's quote-output formatter too. */
+      const char *conversions = "oxXqQfFeEgGaA";
       *state =
           shell_ascii_in(conversions, byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
       return *state == DEP_PRINTF_TEXT;

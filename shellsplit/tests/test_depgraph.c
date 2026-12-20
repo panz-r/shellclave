@@ -20898,7 +20898,8 @@ TEST(lowered_loop_printf_omitted_precision_long_double) {
 
 TEST(lowered_loop_printf_widthless_left_quoted_output) {
   shell_dep_graph_t graph;
-  ASSERT(parse("for i in 1; do printf '%-q|%-Q' \"$i\" \"$i\" >out; done",
+  ASSERT(parse("for i in 1; do printf '%-q|%-Q|%-#q' \"$i\" \"$i\" \"$i\" "
+               ">out; done",
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   int file = find_file_doc(&graph, "out");
@@ -20912,7 +20913,7 @@ TEST(lowered_loop_printf_widthless_left_quoted_output) {
   ASSERT(writes == 1);
   ASSERT(parse("for i in 1; do printf '%-*q' \"$i\" \"$i\" >out; done",
                &graph) == SHELL_DEP_EUNMODELED);
-  ASSERT(parse("for i in 1; do printf '%-#q' \"$i\" \"$i\" >out; done",
+  ASSERT(parse("for i in 1; do printf '%-#*q' \"$i\" \"$i\" >out; done",
                &graph) == SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in 1; do printf '%-1025Q' \"$i\" \"$i\" >out; done",
                &graph) == SHELL_DEP_EUNMODELED);
@@ -21967,6 +21968,10 @@ TEST(lowered_loop_printf_alternate_floating) {
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in 1; do printf '%#8.2q' \"$i\" >out; done", &graph) ==
          SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in sample; do printf '%#-Q' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   pass_count++;
 }
 
@@ -22184,7 +22189,9 @@ TEST(lowered_loop_printf_left_alternate_numeric) {
   ASSERT(parse("for i in 1; do printf '%-#1025x' \"$i\" \"$i\" >out; done",
                &graph) == SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in 1; do printf '%-#q' \"$i\" \"$i\" >out; done",
-               &graph) == SHELL_DEP_EUNMODELED);
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in 1; do printf '%-#s' \"$i\" \"$i\" >out; done",
                &graph) == SHELL_DEP_EUNMODELED);
   pass_count++;
@@ -22435,7 +22442,9 @@ TEST(lowered_loop_printf_alternate_before_alignment) {
   ASSERT(parse("for i in 1; do printf '%#-1025x' \"$i\" \"$i\" >out; done",
                &graph) == SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in 1; do printf '%#-q' \"$i\" \"$i\" >out; done",
-               &graph) == SHELL_DEP_EUNMODELED);
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in 1; do printf '%#--8x' \"$i\" \"$i\" >out; done",
                &graph) == SHELL_DEP_EUNMODELED);
   pass_count++;
