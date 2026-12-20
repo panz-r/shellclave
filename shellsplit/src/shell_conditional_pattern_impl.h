@@ -1271,13 +1271,15 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   if (!bounds.utf8_valid)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (pattern.has_nonascii_set && bounds.prefix != subject_length) {
-    /* A single wide collating symbol has no byte-mode member. An
-     * adjacent star leaves a fixed first or last scalar in UTF-8. */
-    if (pattern.count == 2u &&
-        ((pattern.atoms[0].kind == '*' && pattern.atoms[1].kind == '[') ||
-         (pattern.atoms[0].kind == '[' && pattern.atoms[1].kind == '*'))) {
+    /* A single wide collating symbol has no byte-mode member. In
+     * UTF-8, adjoining stars leave an edge or containment test. */
+    if ((pattern.count == 2u &&
+         ((pattern.atoms[0].kind == '*' && pattern.atoms[1].kind == '[') ||
+          (pattern.atoms[0].kind == '[' && pattern.atoms[1].kind == '*'))) ||
+        (pattern.count == 3u && pattern.atoms[0].kind == '*' &&
+         pattern.atoms[1].kind == '[' && pattern.atoms[2].kind == '*')) {
       bool leading_star = pattern.atoms[0].kind == '*';
-      bool trailing_star = !leading_star;
+      bool trailing_star = pattern.atoms[pattern.count - 1u].kind == '*';
       size_t open = leading_star, stop = pattern.length - trailing_star;
       size_t width;
       if (stop > open + 4u && !pattern.quoted[open] &&
@@ -1288,6 +1290,23 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           !pattern.quoted[stop - 1u] && pattern.bytes[stop - 1u] == ']') {
         if (subject_length < width)
           return SHELL_CASE_NO_MATCH;
+        if (leading_star && trailing_star) {
+          for (size_t at = 0; at < subject_length;) {
+            size_t unit =
+                shell_scalar_utf8_width(subject + at, subject_length - at);
+            if (!unit)
+              return SHELL_CASE_UNSUPPORTED_PATTERN;
+            if (!shell_source_work_charge(unit))
+              return SHELL_CASE_MATCH_LIMIT;
+            if (unit == width &&
+                !memcmp(subject + at, pattern.bytes + open + 3u, width)) {
+              *modes |= CASE_MATCH_UTF8_MODE;
+              return SHELL_CASE_MAY_MATCH;
+            }
+            at += unit;
+          }
+          return SHELL_CASE_NO_MATCH;
+        }
         if (!shell_source_work_charge(width))
           return SHELL_CASE_MATCH_LIMIT;
         size_t at = leading_star ? subject_length - width : 0u;
