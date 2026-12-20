@@ -5524,6 +5524,46 @@ static SHELL_NONNULL(1) bool case_affix_fixed_pattern_too_short(
          width < minimum;
 }
 
+/* Two ordinary stars align with the two unknown spans. The literal
+ * island must fit wholly inside the selector's guaranteed middle run. */
+static SHELL_NONNULL(1, 3) bool case_affix_middle_cover(
+    const char *word, size_t length, const case_selector_affixes_t *affixes) {
+  if (!affixes->middle_length || !shell_source_work_charge(length))
+    return false;
+  size_t first = length, second = length;
+  for (size_t i = 0; i < length; ++i) {
+    unsigned char byte = (unsigned char)word[i];
+    if (byte == '*') {
+      if (first == length)
+        first = i;
+      else if (second == length)
+        second = i;
+      else
+        return false;
+    } else if (!shell_ascii_alnum(byte) && !shell_ascii_in("-./:_=", byte)) {
+      return false;
+    }
+  }
+  if (second == length || second - first <= 1 ||
+      first > affixes->prefix_length ||
+      length - second - 1 > affixes->suffix_length ||
+      !shell_source_work_charge(first + length - second - 1))
+    return false;
+  if (memcmp(word, affixes->prefix, first) ||
+      memcmp(word + second + 1,
+             affixes->suffix + affixes->suffix_length - (length - second - 1),
+             length - second - 1))
+    return false;
+  size_t island = second - first - 1;
+  for (size_t i = 0; i + island <= affixes->middle_length; ++i) {
+    if (!shell_source_work_charge(island))
+      return false;
+    if (!memcmp(word + first + 1, affixes->middle + i, island))
+      return true;
+  }
+  return false;
+}
+
 /* Return a refinement only after ordinary admission has accepted all of
  * the alternatives. An alternative outside the bounded proof stays possible. */
 static SHELL_NONNULL(1, 2, 3) shell_case_match_t
@@ -5546,6 +5586,8 @@ static SHELL_NONNULL(1, 2, 3) shell_case_match_t
     }
     if (!shell_case_pattern_compile(source + start, end - start, storage,
                                     &pattern)) {
+      if (case_affix_middle_cover(source + start, end - start, affixes))
+        return SHELL_CASE_MATCH;
       if (!case_affix_fixed_pattern_too_short(source + start, end - start,
                                               minimum))
         maybe = true;
