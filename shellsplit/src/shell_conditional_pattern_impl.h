@@ -1600,19 +1600,24 @@ static SHELL_NONNULL(1) bool case_proof_aligned_star(const char *source,
   if (outer == other_end)
     return false;
   size_t inner = case_proof_first_star(source, start, end);
-  if (inner == end)
-    return false;
-  /* Atom parsing on both sides rejects escaped or additional stars. */
+  /* Atom parsing on both sides rejects escaped or additional stars.
+   * For a star-free target, the suffix is restricted to what the prefix
+   * left over: otherwise the same atom could satisfy both anchors. */
   size_t after;
   if (!case_proof_fixed_prefix(source, other, outer, start, inner, true,
                                &after))
     return false;
-  while (after < inner) {
-    bool complement;
-    if (!case_proof_fixed_atom(source, inner, &after, true, &complement))
-      return false;
+  size_t suffix_start = after;
+  if (inner != end) {
+    while (after < inner) {
+      bool complement;
+      if (!case_proof_fixed_atom(source, inner, &after, true, &complement))
+        return false;
+    }
+    suffix_start = inner + 1;
   }
-  return case_proof_fixed_suffix(source, outer + 1, other_end, inner + 1, end);
+  return case_proof_fixed_suffix(source, outer + 1, other_end, suffix_start,
+                                 end);
 }
 
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
