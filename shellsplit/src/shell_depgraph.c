@@ -12424,6 +12424,7 @@ typedef struct {
   bool seen;
   bool symbolic_start;
   bool invalid;
+  bool only_who;
 } dep_umask_symbolic_t;
 
 static SHELL_NONNULL(2) bool dep_umask_symbolic_byte(unsigned char byte,
@@ -12435,6 +12436,7 @@ static SHELL_NONNULL(2) bool dep_umask_symbolic_byte(unsigned char byte,
     /* A letter that is not a class is not a valid leading operator. */
     mode->invalid = mode->symbolic_start && !shell_ascii_in("ugoa", byte);
   }
+  mode->only_who &= shell_ascii_in("ugoa", byte);
   mode->invalid |=
       byte >= ' ' && byte <= '~' && !shell_ascii_in("ugoa+-=rwxXst,", byte);
   return true;
@@ -12456,10 +12458,10 @@ static SHELL_NONNULL(1) bool dep_umask_bad_symbolic_mode(
     if (!end_options && (dep_token_static_equals(word, "-S") ||
                          dep_token_static_equals(word, "-p")))
       continue;
-    dep_umask_symbolic_t mode = {0};
+    dep_umask_symbolic_t mode = {.only_who = true};
     return shell_source_visit_static_argument(word->start, word->len,
                                               dep_umask_symbolic_byte, &mode) &&
-           mode.symbolic_start && mode.invalid;
+           mode.symbolic_start && (mode.invalid || mode.only_who);
   }
   return false;
 }
