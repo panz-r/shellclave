@@ -3274,11 +3274,10 @@ static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
 static SHELL_NONNULL(1, 4, 5) bool case_proof_negative_parts(
     const char *source, size_t start, size_t end, size_t *list, size_t *close) {
   size_t opener = start;
-  while (opener < end &&
-         case_proof_ascii_member((unsigned char)source[opener])) {
-    if (!shell_source_work_charge(1))
+  while (opener < end && source[opener] != '!') {
+    bool complement;
+    if (!case_proof_fixed_atom(source, end, &opener, false, &complement))
       return false;
-    ++opener;
   }
   if (end - opener < 4 || source[opener] != '!' || source[opener + 1] != '(' ||
       !shell_source_work_charge(2))
@@ -3294,10 +3293,11 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_negative_parts(
         return false;
       if (byte == ')') {
         *close = i;
-        for (++i; i < end; ++i)
-          if (!shell_source_work_charge(1) ||
-              !case_proof_ascii_member((unsigned char)source[i]))
+        for (++i; i < end;) {
+          bool complement;
+          if (!case_proof_fixed_atom(source, end, &i, false, &complement))
             return false;
+        }
         return true;
       }
       word = i + 1;
@@ -3328,11 +3328,11 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
   if (!case_proof_negative_parts(source, other, other_end, &a, &a_end) ||
       !case_proof_negative_parts(source, start, end, &b, &b_end))
     return false;
-  size_t prefix = a - other - 2, suffix = other_end - a_end - 1;
-  if (prefix != b - start - 2 || suffix != end - b_end - 1 ||
-      !shell_source_work_charge(prefix + suffix) ||
-      memcmp(source + other, source + start, prefix) ||
-      memcmp(source + a_end + 1, source + b_end + 1, suffix))
+  /* Fixed anchors consume the same number of positions on each side.
+   * Their ordinary containment is independent of the reversed exclusion. */
+  if (!case_proof_fixed_covers(source, other, a - 2, start, b - 2, true) ||
+      !case_proof_fixed_covers(source, a_end + 1, other_end, b_end + 1, end,
+                               true))
     return false;
   while (a < a_end) {
     size_t stop = a;
