@@ -270,7 +270,10 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
         } else if (rhs < n->word->count &&
                    (shell_ascii_alnum(n->word->bytes[rhs]) ||
                     shell_ascii_in("_.:/", n->word->bytes[rhs]) ||
-                    (n->word->quoted[rhs] && n->word->bytes[rhs] == member))) {
+                    ((n->word->quoted[rhs] ||
+                      case_nfa_plain_punctuation_endpoint(
+                          n->word->bytes[rhs])) &&
+                     n->word->bytes[rhs] == member))) {
           endpoint = n->word->bytes[rhs];
           end = rhs + 1u;
         }
@@ -299,7 +302,8 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       continue;
     }
     if ((shell_ascii_alnum(c) || shell_ascii_in("_.:/", c) ||
-         (n->word->quoted[i] && c < 128)) &&
+         (n->word->quoted[i] && c < 128) ||
+         case_nfa_plain_punctuation_endpoint(c)) &&
         case_nfa_active(n, i + 1u, '-') && case_nfa_active(n, i + 2u, '[') &&
         case_nfa_active(n, i + 3u, '.')) {
       unsigned char endpoint;
