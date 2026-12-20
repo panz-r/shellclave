@@ -22953,6 +22953,12 @@ static SHELL_NONNULL(1, 2) size_t
                 cache->anchors[j].suffix,
             cache->anchors[j].suffix, value, length, prefix, &extended);
       }
+      if (extended == length) {
+        size_t trailing = DEP_SCALAR_BOUNDS_CACHE_SIZE - j - 1u;
+        if (trailing && !shell_source_work_charge(trailing))
+          return proved;
+        return extended;
+      }
     }
     if (extended == proved || extended == length)
       return extended;
