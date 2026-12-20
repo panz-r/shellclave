@@ -19,6 +19,8 @@ typedef struct {
    * on intmax_t width. This is narrower than a general nonzero fact. */
   bool boundary_quotient;
   bool nonzero;
+  /* Optional low-bit proof for a defined, inexact result. Zero means absent. */
+  enum { PARITY_UNKNOWN, PARITY_EVEN, PARITY_ODD } parity;
   int64_t value;
 } arithmetic_value_t;
 
@@ -179,6 +181,18 @@ static bool truth_nonzero(arithmetic_value_t value) {
          (value.known && value.value != 0);
 }
 
+/* The sign of a fixed magnitude does not change parity. */
+static arithmetic_value_t nonzero_magnitude(uint64_t magnitude) {
+  return (arithmetic_value_t){
+      .nonzero = true, .parity = (magnitude & 1) ? PARITY_ODD : PARITY_EVEN};
+}
+
+static int parity(arithmetic_value_t value) {
+  if (value.known)
+    return ((uint64_t)value.value & 1) ? PARITY_ODD : PARITY_EVEN;
+  return value.boundary_quotient ? PARITY_EVEN : value.parity;
+}
+
 static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                        arithmetic_value_t left,
                                        arithmetic_value_t right) {
@@ -211,8 +225,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return known(INT64_MIN);
     /* Every other signed 64-bit nonzero divisor has magnitude at
      * most that of the dividend, so truncation cannot give zero. */
-    if (right.value)
-      return (arithmetic_value_t){.nonzero = true};
+    if (right.value) {
+      uint64_t magnitude = (uint64_t)right.value;
+      if (right.value < 0)
+        magnitude = UINT64_C(0) - magnitude;
+      return nonzero_magnitude((UINT64_C(1) << 63) / magnitude);
+    }
   }
   if (op == OP_MOD && left.boundary_quotient && right.known) {
     /* Either sign of 2^63 is divisible by every representable power
@@ -242,6 +260,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                              : truth_nonzero(left) && truth_nonzero(right));
   }
   if (!left.known || !right.known) {
+    if (op == OP_BITAND) {
+      if (left.known && left.value == 1 && parity(right) != PARITY_UNKNOWN)
+        return known(parity(right) == PARITY_ODD);
+      if (right.known && right.value == 1 && parity(left) != PARITY_UNKNOWN)
+        return known(parity(left) == PARITY_ODD);
+    }
     /* Both operands must evaluate successfully even if zero
      * annihilates the result of the operation. */
     if ((op == OP_MUL || op == OP_BITAND) &&
