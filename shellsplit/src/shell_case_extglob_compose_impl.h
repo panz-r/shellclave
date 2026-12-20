@@ -755,9 +755,9 @@ static SHELL_NONNULL(1,
       if (!case_nfa_set(n) || n->cursor > end)
         return false;
       const case_nfa_set_t *set = &n->sets[n->set_count - 1u];
-      /* Keep the complement split independent of uncertain collation and
-       * non-ASCII bracket interpretations. */
-      if (set->negate || set->uncertain || set->wide_count)
+      /* A set consumes one character even when its membership depends on
+       * the locale. The affix matcher accepts only definite outcomes. */
+      if (set->negate || set->wide_count)
         return false;
       atom.set = (uint8_t)(n->set_count - 1u);
     } else if (c >= 128) {
