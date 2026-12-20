@@ -2171,29 +2171,93 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_finite_covered(
   return true;
 }
 
-/* A whole flat @() has exactly these ASCII literal alternatives;
- * a flat ?() also permits the empty word.
- * Don't flatten nesting, concatenation, empty alternatives, or operators. */
+typedef struct {
+  uint16_t offset, length;
+} case_proof_word_piece_t;
+
+typedef struct {
+  uint16_t first, count;
+} case_proof_word_axis_t;
+
+/* A flat @() has exactly its ASCII literal alternatives; ?() adds the
+ * empty fragment. A sequence of these fragments and fixed ASCII literals
+ * admits a bounded exact enumeration, never a guess at a nested glob. */
 static SHELL_NONNULL(1, 2, 3) bool case_proof_flat_extglob_covered(
     const char *source, const shell_parse_result_t *parsed,
     const uint16_t *misses, uint16_t count, size_t start, size_t end) {
-  if (end - start < 4 || end - start > SHELL_CASE_LOCAL_BYTES ||
-      (source[start] != '@' && source[start] != '?') ||
-      source[start + 1] != '(' || source[end - 1] != ')')
+  enum { MAX_WORDS = 32 };
+  if (end - start > SHELL_CASE_LOCAL_BYTES)
     return false;
-  if (source[start] == '?' &&
-      !case_proof_missed_word(source, parsed, misses, count, "", 0))
-    return false;
-  size_t word = start + 2;
-  for (size_t i = word; i < end; ++i) {
+  case_proof_word_piece_t pieces[SHELL_CASE_LOCAL_BYTES];
+  case_proof_word_axis_t axes[SHELL_CASE_LOCAL_BYTES];
+  uint16_t piece_count = 0, axis_count = 0;
+  unsigned combinations = 1, groups = 0;
+  for (size_t i = start; i < end;) {
     if (!shell_source_work_charge(1))
       return false;
-    if (i == end - 1 || source[i] == '|') {
-      if (i == word || !case_proof_missed_word(source, parsed, misses, count,
-                                               source + word, i - word))
+    size_t begin = i;
+    uint16_t first = piece_count;
+    if (case_proof_ascii_member((unsigned char)source[i])) {
+      do {
+        ++i;
+        if (i == end)
+          break;
+        if (!shell_source_work_charge(1))
+          return false;
+      } while (case_proof_ascii_member((unsigned char)source[i]));
+      pieces[piece_count++] = (case_proof_word_piece_t){
+          (uint16_t)(begin - start), (uint16_t)(i - begin)};
+    } else {
+      char op = source[i];
+      if ((op != '@' && op != '?') || end - i < 4 || source[i + 1] != '(' ||
+          ++groups != 1)
         return false;
-      word = i + 1;
-    } else if (!case_proof_ascii_member((unsigned char)source[i]))
+      if (!shell_source_work_charge(1))
+        return false;
+      if (op == '?')
+        pieces[piece_count++] = (case_proof_word_piece_t){0, 0};
+      i += 2;
+      size_t word = i;
+      for (;; ++i) {
+        if (i == end || !shell_source_work_charge(1))
+          return false;
+        if (source[i] == '|' || source[i] == ')') {
+          if (i == word)
+            return false;
+          pieces[piece_count++] = (case_proof_word_piece_t){
+              (uint16_t)(word - start), (uint16_t)(i - word)};
+          if (source[i++] == ')')
+            break;
+          word = i;
+          --i;
+        } else if (!case_proof_ascii_member((unsigned char)source[i]))
+          return false;
+      }
+    }
+    /* Every piece consumes one or more distinct source bytes, including
+     * the operator byte for the optional zero-length piece. */
+    unsigned choices = piece_count - first;
+    if (choices > MAX_WORDS / combinations)
+      return false;
+    combinations *= choices;
+    axes[axis_count++] = (case_proof_word_axis_t){first, (uint16_t)choices};
+  }
+  if (!groups)
+    return false;
+  char word[SHELL_CASE_LOCAL_BYTES];
+  for (unsigned rank = 0; rank < combinations; ++rank) {
+    unsigned code = rank;
+    size_t length = 0;
+    for (uint16_t i = 0; i < axis_count; ++i) {
+      case_proof_word_axis_t axis = axes[i];
+      case_proof_word_piece_t piece = pieces[axis.first + code % axis.count];
+      code /= axis.count;
+      if (!shell_source_work_charge(1 + piece.length))
+        return false;
+      memcpy(word + length, source + start + piece.offset, piece.length);
+      length += piece.length;
+    }
+    if (!case_proof_missed_word(source, parsed, misses, count, word, length))
       return false;
   }
   return true;
