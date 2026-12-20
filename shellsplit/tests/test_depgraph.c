@@ -38672,6 +38672,20 @@ TEST(case_affix_prefix_exclusion) {
   pass_count++;
 }
 
+TEST(case_affix_prefix_cover) {
+  expect_case_affix_reads(
+      "case \"--theme=${mode}\" in --layout=*|--theme=*) cat <first ;; "
+      "*) cat <second ;; esac",
+      1);
+  expect_case_affix_reads("case \"--theme${mode}\" in --theme=*) cat <first ;; "
+                          "--*) cat <second ;; *) cat <third ;; esac",
+                          3);
+  expect_case_affix_reads("case \"--theme${mode}\" in --theme) cat <first ;; "
+                          "*) cat <second ;; esac",
+                          3);
+  pass_count++;
+}
+
 TEST(case_length_wildcards_between_groups) {
   expect_case_chosen_read("case \"$mode\" in ''|?|?"
                           "?|@(?)?@(?*)) "
@@ -40985,6 +40999,7 @@ int main(int argc, char **argv) {
   RUN(case_complement_four_exact_groups);
   RUN(case_length_complemented_star_tails);
   RUN(case_affix_prefix_exclusion);
+  RUN(case_affix_prefix_cover);
   RUN(case_length_wildcards_between_groups);
   RUN(case_length_leading_wildcards_before_complement);
   RUN(case_length_empty_quotes_in_exclusion);

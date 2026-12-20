@@ -5464,24 +5464,34 @@ static SHELL_NONNULL(1, 2, 3) shell_case_match_t
                               const shell_case_clause_t *clause,
                               const case_selector_affixes_t *affixes) {
   size_t cursor = clause->patterns_start;
+  bool maybe = false;
   while (cursor < clause->body_start) {
     size_t start = cursor, end;
     unsigned char storage[SHELL_CASE_LOCAL_BYTES];
     shell_case_pattern_t pattern;
-    if (!case_proof_alternative(source, clause->body_start, &cursor, &end) ||
-        end - start > sizeof(storage) ||
-        !shell_case_pattern_compile(source + start, end - start, storage,
-                                    &pattern))
+    if (!case_proof_alternative(source, clause->body_start, &cursor, &end))
       return SHELL_CASE_MAY_MATCH;
+    if (end - start > sizeof(storage) ||
+        !shell_case_pattern_compile(source + start, end - start, storage,
+                                    &pattern)) {
+      maybe = true;
+      continue;
+    }
     size_t overlap = pattern.prefix_length < affixes->prefix_length
                          ? pattern.prefix_length
                          : affixes->prefix_length;
     if (!shell_source_work_charge(overlap))
       return SHELL_CASE_MAY_MATCH;
-    if (memcmp(pattern.bytes, affixes->prefix, overlap) == 0)
-      return SHELL_CASE_MAY_MATCH;
+    if (memcmp(pattern.bytes, affixes->prefix, overlap) != 0)
+      continue;
+    /* A trailing star accepts every value after a fully known prefix.
+     * An anchored suffix or a starless literal still constrains the hole. */
+    if (pattern.has_star && !pattern.suffix_length &&
+        pattern.prefix_length <= affixes->prefix_length)
+      return SHELL_CASE_MATCH;
+    maybe = true;
   }
-  return SHELL_CASE_NO_MATCH;
+  return maybe ? SHELL_CASE_MAY_MATCH : SHELL_CASE_NO_MATCH;
 }
 
 shell_error_t shell_case_select_arms(const char *source,
