@@ -37183,6 +37183,18 @@ static SHELL_NONNULL(1, 2) bool dep_loop_wildcard_erases_exact(
   return !size;
 }
 
+static SHELL_NONNULL(1) bool dep_loop_literal_path_operand(
+    const dep_loop_parameter_t *choice);
+
+/* Only inert transformations can contribute the nondecisive peer path.
+ * Admission does not prove a value: the composition planner still needs
+ * an exact binding and common result across the modeled character modes. */
+static SHELL_NONNULL(1) bool dep_loop_path_transform(
+    const dep_loop_parameter_t *choice) {
+  return (choice->op == '#' || choice->op == '%') &&
+         (choice->literal_trim || dep_loop_literal_path_operand(choice));
+}
+
 static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
     const char *word, size_t length, const dep_loop_variable_view_t *vars) {
   const dep_loop_variable_t *variable =
@@ -37500,6 +37512,7 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
                                             fragment.after - fragment.start,
                                             &choice) &&
           (choice.op == 'L' ||
+           (path_literals && dep_loop_path_transform(&choice)) ||
            ((choice.op == '-' || choice.op == 'D') &&
             (path_literals ? dep_loop_literal_path_operand(&choice)
                            : dep_loop_literal_default(&choice))) ||
@@ -37651,8 +37664,8 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_plain_fragments(
     dep_loop_parameter_t choice;
     if (!dep_for_parse_parameter_expansion(part, width, &choice))
       return false;
-    if (choice.op == 'L')
-      continue; /* The planner requires a length shared by both modes. */
+    if (choice.op == 'L' || dep_loop_path_transform(&choice))
+      continue; /* The planner requires a result shared by both modes. */
     if ((choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
          choice.op != 'A') ||
         !dep_loop_literal_path_operand(&choice))
