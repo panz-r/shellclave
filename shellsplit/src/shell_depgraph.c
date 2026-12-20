@@ -12403,9 +12403,9 @@ static SHELL_NONNULL(1) bool dep_history_append_status(
   return phase != 0;
 }
 
-/* No topic means summary output, not topic-match status. */
-static SHELL_NONNULL(1) bool dep_help_summary(const dep_token_list_t *tokens,
-                                              uint32_t command) {
+/* A static option-only argument list cannot name a lookup subject. */
+static SHELL_NONNULL(1, 3) bool dep_builtin_flags_without_operands(
+    const dep_token_list_t *tokens, uint32_t command, const char *allowed) {
   bool end_options = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
@@ -12417,7 +12417,7 @@ static SHELL_NONNULL(1) bool dep_help_summary(const dep_token_list_t *tokens,
       end_options = true;
       continue;
     }
-    dep_short_options_t option = {.allowed = "dms"};
+    dep_short_options_t option = {.allowed = allowed};
     if (!shell_source_visit_static_argument(word->start, word->len,
                                             dep_short_option_byte, &option) ||
         option.phase != 2 || option.bad)
@@ -34654,7 +34654,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = DEP_STATUS_MAY_SUCCEED;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "help") &&
-          dep_help_summary(tokens, effective_command))
+          dep_builtin_flags_without_operands(tokens, effective_command, "dms"))
         outcomes = DEP_STATUS_MAY_SUCCEED;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "printf") &&
@@ -34719,6 +34719,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "shift") &&
           dep_shift_literal_zero(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_SUCCEED;
+      /* Without job operands, the listing builtin returns success. -x
+       * enters a different execution path and is not a listing flag. */
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "jobs") &&
+          dep_builtin_flags_without_operands(tokens, effective_command,
+                                             "lpnrs"))
         outcomes = DEP_STATUS_MAY_SUCCEED;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
