@@ -553,6 +553,27 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
         size_t end = *length;
         bool hit = false;
         while (farthest ? scan > at : scan < end) {
+          size_t remaining = farthest ? scan - at : end - scan;
+          if (!state && remaining >= 32u) {
+            size_t probe = shell_source_work_probe_limit(remaining);
+            if (probe > 64u)
+              probe = 64u;
+            size_t skipped = 0;
+            while (skipped < probe) {
+              size_t i = farthest ? scan - skipped - 1 : scan + skipped;
+              unsigned char c =
+                  (unsigned char)(*value)[prefix ? i : *length - i - 1u];
+              if (c < 128u && (members[c] & UINT64_C(1)))
+                break;
+              ++skipped;
+            }
+            if (skipped) {
+              if (!shell_source_work_charge(skipped))
+                return false;
+              scan = farthest ? scan - skipped : scan + skipped;
+              continue;
+            }
+          }
           if (!shell_source_work_charge(1))
             return false;
           size_t i = farthest ? --scan : scan++;
