@@ -1462,13 +1462,14 @@ static SHELL_NONNULL(1, 3, 5) uint64_t
 static SHELL_NONNULL(1) bool case_proof_fixed_covers(const char *source,
                                                      size_t other,
                                                      size_t other_end,
-                                                     size_t start, size_t end) {
+                                                     size_t start, size_t end,
+                                                     bool lists) {
   while (other < other_end && start < end) {
     bool outer_complement, inner_complement;
-    uint64_t outer = case_proof_fixed_atom(source, other_end, &other, true,
+    uint64_t outer = case_proof_fixed_atom(source, other_end, &other, lists,
                                            &outer_complement);
     uint64_t inner =
-        case_proof_fixed_atom(source, end, &start, true, &inner_complement);
+        case_proof_fixed_atom(source, end, &start, lists, &inner_complement);
     /* Reverse inclusion of excluded spellings is sufficient when both
      * sets are complemented. Don't infer inclusion across polarities. */
     if (!outer || !inner || outer_complement != inner_complement ||
@@ -1476,6 +1477,33 @@ static SHELL_NONNULL(1) bool case_proof_fixed_covers(const char *source,
       return false;
   }
   return other == other_end && start == end;
+}
+
+static SHELL_NONNULL(1) size_t
+    case_proof_first_star(const char *source, size_t start, size_t end) {
+  for (size_t i = start; i < end; i++) {
+    if (!shell_source_work_charge(1))
+      return end;
+    if (source[i] == '*')
+      return i;
+  }
+  return end;
+}
+
+static SHELL_NONNULL(1) bool case_proof_aligned_star(const char *source,
+                                                     size_t other,
+                                                     size_t other_end,
+                                                     size_t start, size_t end) {
+  size_t outer = case_proof_first_star(source, other, other_end);
+  if (outer == other_end)
+    return false;
+  size_t inner = case_proof_first_star(source, start, end);
+  if (inner == end)
+    return false;
+  /* Atom parsing on both sides rejects escaped or additional stars. */
+  return case_proof_fixed_covers(source, other, outer, start, inner, false) &&
+         case_proof_fixed_covers(source, outer + 1, other_end, inner + 1, end,
+                                 false);
 }
 
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
@@ -1492,7 +1520,8 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
       return true;
     if (case_proof_star_covers(source, other, other_end, start, end) ||
         case_proof_literal_equal(source, other, other_end, start, end) ||
-        case_proof_fixed_covers(source, other, other_end, start, end))
+        case_proof_fixed_covers(source, other, other_end, start, end, true) ||
+        case_proof_aligned_star(source, other, other_end, start, end))
       return true;
     if (shell_source_resource_error() != SHELL_OK)
       return false;
