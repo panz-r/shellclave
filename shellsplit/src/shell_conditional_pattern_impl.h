@@ -2083,6 +2083,68 @@ static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
   return true;
 }
 
+static SHELL_NONNULL(1, 4, 5) bool case_proof_negative_parts(
+    const char *source, size_t start, size_t end, size_t *list, size_t *close) {
+  if (end - start < 4 || source[start] != '!' || source[start + 1] != '(')
+    return false;
+  *list = start + 2;
+  size_t word = *list;
+  for (size_t i = word; i < end; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    unsigned char byte = (unsigned char)source[i];
+    if (byte == ')' || byte == '|') {
+      if (i == word)
+        return false;
+      if (byte == ')') {
+        *close = i;
+        return i + 1 == end;
+      }
+      word = i + 1;
+    } else if (!case_proof_ascii_member(byte))
+      return false;
+  }
+  return false;
+}
+
+/* On identical placement, excluding more literal alternatives can only
+ * narrow a negative group. No nested patterns or empty alternatives. */
+static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
+                                                        size_t other,
+                                                        size_t other_end,
+                                                        size_t start,
+                                                        size_t end) {
+  size_t a, a_end, b, b_end;
+  if (!case_proof_negative_parts(source, other, other_end, &a, &a_end) ||
+      !case_proof_negative_parts(source, start, end, &b, &b_end))
+    return false;
+  while (a < a_end) {
+    size_t stop = a;
+    while (stop < a_end && source[stop] != '|') {
+      if (!shell_source_work_charge(1))
+        return false;
+      ++stop;
+    }
+    bool present = false;
+    for (size_t word = b; word < b_end && !present;) {
+      size_t next = word;
+      while (next < b_end && source[next] != '|') {
+        if (!shell_source_work_charge(1))
+          return false;
+        ++next;
+      }
+      size_t length = stop - a;
+      present = length == next - word && shell_source_work_charge(length) &&
+                !memcmp(source + a, source + word, length);
+      word = next + 1;
+    }
+    if (!present)
+      return false;
+    a = stop + 1;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
     const char *source, const shell_case_clause_t *prior, size_t start,
     size_t end) {
@@ -2106,7 +2168,8 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
                                           end) ||
         case_proof_protected_fixed_covers(source, other, other_end, start,
                                           end) ||
-        case_proof_islands_cover(source, other, other_end, start, end))
+        case_proof_islands_cover(source, other, other_end, start, end) ||
+        case_proof_negative_covers(source, other, other_end, start, end))
       return true;
     if (shell_source_resource_error() != SHELL_OK)
       return false;
