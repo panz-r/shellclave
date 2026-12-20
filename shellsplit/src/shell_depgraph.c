@@ -27029,10 +27029,10 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
   if (*state == DEP_PRINTF_PERCENT) {
     /* %b decodes escapes in data and writes bytes, without assigning a
      * variable or interpreting the argument as a shell word again. */
-    *state =
-        byte == 's' || byte == 'q' || byte == 'c' || byte == 'b' || byte == '%'
-            ? DEP_PRINTF_TEXT
-            : DEP_PRINTF_BAD;
+    *state = byte == 's' || byte == 'q' || byte == 'c' || byte == 'b' ||
+                     byte == 'd' || byte == 'i' || byte == '%'
+                 ? DEP_PRINTF_TEXT
+                 : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_OCTAL_SECOND || *state == DEP_PRINTF_OCTAL_THIRD) {
