@@ -35887,9 +35887,12 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
     while (end < limit && text[end] != (char)byte) {
       unsigned char interior = text[end++];
       SHELL_SOURCE_WORD_SCAN(1);
-      if (shell_source_work_exhausted() ||
-          (interior < 0x80 && !shell_ascii_alnum(interior) &&
-           !shell_ascii_in(" _.-+/@:,?*[]", interior)))
+      if (shell_source_work_exhausted())
+        return false;
+      if (byte == '\'' && (interior == '$' || interior == '\\'))
+        continue;
+      if (interior < 0x80 && !shell_ascii_alnum(interior) &&
+          !shell_ascii_in(" _.-+/@:,?*[]", interior))
         return false;
     }
     if (end == limit)
