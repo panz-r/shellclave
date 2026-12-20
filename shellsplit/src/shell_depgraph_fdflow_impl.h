@@ -3598,18 +3598,19 @@ static SHELL_NONNULL(1, 2) bool dep_fd_remove_save_mark(
   dep_fd_ref_t fd = dep_fd_numeric(place);
   dep_route_set_t marks =
       dep_fd_raw_fact(state, journal, fd, DEP_FD_ACCESS_SCRATCH);
-  dep_route_set_t kept = {.ready = true, .truncated = marks.truncated};
-  bool marked = false;
   for (uint32_t i = 0; i < marks.count; i++) {
-    if (marks.routes[i].kind == DEP_ROUTE_ALIAS &&
-        marks.routes[i].value == undo_key) {
-      marked = true;
+    if (marks.routes[i].kind != DEP_ROUTE_ALIAS ||
+        marks.routes[i].value != undo_key)
       continue;
-    }
-    (void)dep_route_set_add(&kept, marks.routes[i]);
+    /* The scratch fact is already a deduplicated route set. */
+    --marks.count;
+    memmove(marks.routes + i, marks.routes + i + 1,
+            (marks.count - i) * sizeof(marks.routes[0]));
+    marks.ready = true;
+    return dep_route_state_store_access(state, journal, fd,
+                                        DEP_FD_ACCESS_SCRATCH, marks);
   }
-  return !marked || dep_route_state_store_access(state, journal, fd,
-                                                 DEP_FD_ACCESS_SCRATCH, kept);
+  return true;
 }
 
 /* source selects one ownership version. Undo saves are singleton aliases,
