@@ -386,6 +386,18 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
           ((uint64_t)left.value & 2u))
         return left;
     }
+    if (op == OP_BITOR && left.lower_two && right.lower_two) {
+      /* OR combines any two members of [-2,0] within the same interval. */
+      bool nonzero = truth_nonzero(left) || truth_nonzero(right);
+      int a = parity(left), b = parity(right);
+      return (arithmetic_value_t){
+          .defined = !nonzero,
+          .nonzero = nonzero,
+          .lower_two = true,
+          .parity = a == PARITY_ODD || b == PARITY_ODD     ? PARITY_ODD
+                    : a == PARITY_EVEN && b == PARITY_EVEN ? PARITY_EVEN
+                                                           : PARITY_UNKNOWN};
+    }
     /* OR cannot clear a set bit, but both inputs must be defined. */
     if (op == OP_BITOR && evaluation_defined(left) &&
         evaluation_defined(right) &&
