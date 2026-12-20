@@ -3077,6 +3077,34 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
   return true;
 }
 
+/* Factor one fixed-position target between the earlier repetition's two
+ * affixes. A fixed sequence has no alternative split positions. */
+static SHELL_NONNULL(1) bool case_proof_repetition_covers_fixed(
+    const char *source, size_t other, size_t other_end, size_t start,
+    size_t end) {
+  case_proof_repetition_t outer;
+  size_t middle, target_width, suffix_width;
+  if (!case_proof_repetition_parts(source, other, other_end, false, &outer) ||
+      !case_proof_fixed_prefix(source, other, outer.list - 2, start, end, true,
+                               &middle) ||
+      !case_proof_fixed_width(source, middle, end, &target_width) ||
+      !case_proof_fixed_width(source, outer.close + 1, other_end,
+                              &suffix_width) ||
+      suffix_width > target_width)
+    return false;
+  size_t suffix = middle;
+  for (size_t skip = target_width - suffix_width; skip; --skip) {
+    bool complement;
+    if (!case_proof_fixed_atom(source, end, &suffix, true, &complement))
+      return false;
+  }
+  return case_proof_fixed_covers(source, outer.close + 1, other_end, suffix,
+                                 end, true) &&
+         (middle == suffix ? outer.nullable
+                           : case_proof_repetition_word(source, source, middle,
+                                                        suffix, &outer));
+}
+
 static SHELL_NONNULL(1) bool case_proof_projected_repetition_covers(
     const char *source, size_t other, size_t other_end, size_t start,
     size_t end) {
@@ -3128,6 +3156,8 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
         case_proof_projected_negative_covers(source, other, other_end, start,
                                              end) ||
         case_proof_repetition_covers(source, other, other_end, start, end) ||
+        case_proof_repetition_covers_fixed(source, other, other_end, start,
+                                           end) ||
         case_proof_projected_repetition_covers(source, other, other_end, start,
                                                end))
       return true;
