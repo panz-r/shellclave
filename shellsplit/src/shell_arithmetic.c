@@ -207,6 +207,21 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                              : truth_nonzero(left) && truth_nonzero(right));
   }
   if (!left.known || !right.known) {
+    /* One executor width fixes both quotient values. */
+    if (left.boundary_quotient && right.boundary_quotient) {
+      switch (op) {
+      case OP_EQ:
+      case OP_LE:
+      case OP_GE:
+        return known(1);
+      case OP_NE:
+      case OP_LT:
+      case OP_GT:
+        return known(0);
+      default:
+        break;
+      }
+    }
     /* A status-only nonzero value is unequal to zero, regardless of
      * integer width. No comparison follows from an error-valued unknown. */
     if ((op == OP_EQ || op == OP_NE) && truth_known(left) &&
