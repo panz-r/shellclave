@@ -283,8 +283,15 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return left.value < 0 ? right : known(0);
   }
   if (op == OP_OR || op == OP_AND) {
-    if (!truth_known(left) || !truth_known(right))
+    if (!evaluation_defined(left) || !evaluation_defined(right))
       return (arithmetic_value_t){0};
+    /* An absorbing Boolean on either side fixes a defined result. */
+    bool is_or = op == OP_OR;
+    if ((truth_known(left) && truth_nonzero(left) == is_or) ||
+        (truth_known(right) && truth_nonzero(right) == is_or))
+      return known(is_or);
+    if (!truth_known(left) || !truth_known(right))
+      return (arithmetic_value_t){.defined = true};
     return known(op == OP_OR ? truth_nonzero(left) || truth_nonzero(right)
                              : truth_nonzero(left) && truth_nonzero(right));
   }
