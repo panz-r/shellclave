@@ -1525,7 +1525,12 @@ static SHELL_NONNULL(1) size_t
 static SHELL_NONNULL(1, 2, 5) shell_case_match_t
     case_two_star_lists(const conditional_set_pattern_t *p, const char *subject,
                         size_t length, size_t scalar_count, unsigned *modes) {
-  if (p->count != 3u)
+  if (p->count != 3u && p->count != 4u)
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  bool contains = p->count == 4u && p->atoms[0].kind == '[' &&
+                  p->atoms[1].kind == '*' && p->atoms[2].kind == '[' &&
+                  p->atoms[3].kind == '*';
+  if (p->count == 4u && !contains)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   bool prefix = p->atoms[0].kind == '[' && p->atoms[1].kind == '[' &&
                 p->atoms[2].kind == '*';
@@ -1545,8 +1550,9 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
                                          : SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t open = close + (prefix || suffix ? 1u : 2u);
   size_t last = case_star_pair_end(p, open, second->negate);
-  if (!last || last + 1u + prefix != p->length ||
-      (prefix && (p->quoted[last + 1u] || p->bytes[last + 1u] != '*')))
+  bool trailing = prefix || contains;
+  if (!last || last + 1u + trailing != p->length ||
+      (trailing && (p->quoted[last + 1u] || p->bytes[last + 1u] != '*')))
     return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
                                          : SHELL_CASE_UNSUPPORTED_PATTERN;
   unsigned first_modes = 0, second_modes = 0;
@@ -1564,12 +1570,13 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
       &first_modes, 0, 0, suffix, wide_trim, 0, suffix, !suffix);
   if (a == SHELL_CASE_MATCH_LIMIT || a == SHELL_CASE_UNSUPPORTED_PATTERN)
     return a;
-  size_t wide_skip = prefix ? shell_scalar_utf8_width(subject, length) : 0u;
-  if (prefix && !shell_source_work_charge(wide_skip))
+  bool skip_first = prefix || contains;
+  size_t wide_skip = skip_first ? shell_scalar_utf8_width(subject, length) : 0u;
+  if (skip_first && !shell_source_work_charge(wide_skip))
     return SHELL_CASE_MATCH_LIMIT;
   shell_case_match_t b = case_star_list_match(
       p, open + 1u + second->negate, last, second, subject, length,
-      &second_modes, prefix, wide_skip, 0, 0, 0, !prefix, prefix);
+      &second_modes, skip_first, wide_skip, 0, 0, 0, !prefix, trailing);
   if (b == SHELL_CASE_MATCH_LIMIT || b == SHELL_CASE_UNSUPPORTED_PATTERN)
     return b;
   unsigned both = first_modes & second_modes;
