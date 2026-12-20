@@ -1427,16 +1427,23 @@ static uint64_t case_proof_ascii_member(unsigned char c) {
 
 /* Model one raw fixed-position atom. Question includes symbols outside
  * the ASCII member domain, so a finite set cannot be mistaken for it. */
-static SHELL_NONNULL(1, 3) uint64_t
-    case_proof_fixed_atom(const char *source, size_t end, size_t *at,
-                          bool question, bool list) {
+static SHELL_NONNULL(1, 3, 5) uint64_t
+    case_proof_fixed_atom(const char *source, size_t end, size_t *at, bool list,
+                          bool *complement) {
+  *complement = false;
   if (*at == end || !shell_source_work_charge(1))
     return 0;
   unsigned char c = (unsigned char)source[(*at)++];
-  if (question && c == '?')
+  if (c == '?')
     return UINT64_MAX;
   if (!list || c != '[')
     return case_proof_ascii_member(c);
+  if (*at < end && source[*at] == '!') {
+    if (!shell_source_work_charge(1))
+      return 0;
+    *complement = true;
+    ++*at;
+  }
   uint64_t members = 0;
   while (*at < end) {
     if (!shell_source_work_charge(1))
@@ -1457,10 +1464,15 @@ static SHELL_NONNULL(1) bool case_proof_fixed_covers(const char *source,
                                                      size_t other_end,
                                                      size_t start, size_t end) {
   while (other < other_end && start < end) {
-    uint64_t outer =
-        case_proof_fixed_atom(source, other_end, &other, true, true);
-    uint64_t inner = case_proof_fixed_atom(source, end, &start, true, true);
-    if (!outer || !inner || (inner & ~outer))
+    bool outer_complement, inner_complement;
+    uint64_t outer = case_proof_fixed_atom(source, other_end, &other, true,
+                                           &outer_complement);
+    uint64_t inner =
+        case_proof_fixed_atom(source, end, &start, true, &inner_complement);
+    /* Reverse inclusion of excluded spellings is sufficient when both
+     * sets are complemented. Don't infer inclusion across polarities. */
+    if (!outer || !inner || outer_complement != inner_complement ||
+        (outer_complement ? (outer & ~inner) : (inner & ~outer)))
       return false;
   }
   return other == other_end && start == end;
