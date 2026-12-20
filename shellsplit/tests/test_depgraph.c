@@ -14027,6 +14027,16 @@ TEST(validation_rejects_inconsistent_conditional_coverage) {
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   ASSERT(parse("x=1; [[ -v x ]]; [[ -v x || $y ]]", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  /* Bash initializes the readonly version array, including element zero. */
+  ASSERT(parse("[[ -v BASH_VERSINFO ]]; [[ ! -v BASH_VERSINFO ]]", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int positive = find_nth_cmd(&graph, 0), negative = find_nth_cmd(&graph, 1);
+  ASSERT(positive >= 0 && negative >= 0);
+  ASSERT(graph.nodes[positive].cmd.conditional_truth == SHELL_CONDITIONAL_TRUE);
+  ASSERT(graph.nodes[negative].cmd.conditional_truth ==
+         SHELL_CONDITIONAL_FALSE);
   pass_count++;
 }
 

@@ -26,7 +26,8 @@ static SHELL_NONNULL(2) unsigned dep_presence_root(
     const char *spelling = shell_builtin_variable_index_name(variable);
     if (!strcmp(spelling, "LC_ALL") || !strcmp(spelling, "UID") ||
         !strcmp(spelling, "EUID") || !strcmp(spelling, "PPID") ||
-        !strcmp(spelling, "SHELLOPTS") || !strcmp(spelling, "BASHOPTS"))
+        !strcmp(spelling, "SHELLOPTS") || !strcmp(spelling, "BASHOPTS") ||
+        !strcmp(spelling, "BASH_VERSINFO"))
       return SHELL_TEST_TRUE;
     if (shell_builtin_variable_index_properties(variable) &
         SHELL_VARIABLE_FROZEN)
