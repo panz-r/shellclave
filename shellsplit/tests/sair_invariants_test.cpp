@@ -101,6 +101,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {R"(${x/?/X} == 'X note')", "é note", false, false},
       {R"(! -t ${x#fd=})", "fd=not a number", true, true},
       {R"('backtick `'${x} == 'backtick `one two')", "one two", true, true},
+      {R"(pre\;${x}\& == 'pre;one two&')", "one two", true, true},
+      {R"(pre\(${x}\) == 'pre(one two)')", "one two", true, true},
       {R"(${x#prefix} -eq 5)", "prefix2 + 3", true, true},
       {R"(5 -ne ${x/%x/})", "2 + 3x", false, true},
       {R"(${x#prefix} -eq 0)", "prefix1 / 0", false, false},
