@@ -2496,6 +2496,14 @@ static void case_graph_dispatch(void) {
   CHECK(case_input_deliveries("negated") == 0 &&
         case_input_deliveries("fallback") == 1);
 
+  source_parse("case abc in +(a|ab|c)) cat <repeated ;; "
+               "*) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("repeated") == 1 &&
+        case_input_deliveries("fallback") == 0);
+  source_parse("case '' in +(a|b)) cat <plus ;; *(a|b)) cat <star ;; esac");
+  CHECK(case_input_deliveries("plus") == 0 &&
+        case_input_deliveries("star") == 1);
+
   source_parse("case v1 in v?) cat <selected ;; *) cat <fallback ;; esac");
   CHECK(case_input_deliveries("selected") == 1 &&
         case_input_deliveries("fallback") == 0);
