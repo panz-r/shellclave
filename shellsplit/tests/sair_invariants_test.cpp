@@ -19,6 +19,7 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {"! -n $x", "", true, true},
       {"-t $x", "", false, true},
       {"-o $x", "", false, true},
+      {R"(pre${#x}${x} == "pre7one two")", "one two", true, true, 2},
       {R"("${x}${x}"${x} == "one twoone twoone two")", "one two", true, true,
        3},
       {R"(pre${x:+selected}${x} == "preselectedone two")", "one two", true,
