@@ -3025,19 +3025,33 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
   if (!case_proof_repetition_parts(source, other, other_end, false, &outer) ||
       !case_proof_repetition_parts(source, start, end, true, &inner))
     return false;
-  size_t after_prefix;
+  size_t after_prefix, before_suffix = end;
   if (!case_proof_fixed_prefix(source, other, outer.list - 2, start,
-                               inner.list - 2, true, &after_prefix) ||
-      !case_proof_fixed_covers(source, outer.close + 1, other_end,
-                               inner.close + 1, end, true))
+                               inner.list - 2, true, &after_prefix))
     return false;
-  /* A proven nonempty prefix factor also witnesses a positive outer
-   * repetition when the target's repetition can choose the empty word. */
-  if (after_prefix != inner.list - 2) {
-    if (!case_proof_repetition_word(source, source, after_prefix,
-                                    inner.list - 2, &outer))
+  size_t suffix_width, inner_width;
+  if (!case_proof_fixed_width(source, outer.close + 1, other_end,
+                              &suffix_width) ||
+      !case_proof_fixed_width(source, inner.close + 1, end, &inner_width) ||
+      suffix_width > inner_width)
+    return false;
+  before_suffix = inner.close + 1;
+  for (size_t skip = inner_width - suffix_width; skip; --skip) {
+    bool complement;
+    if (!case_proof_fixed_atom(source, end, &before_suffix, true, &complement))
       return false;
-  } else if (inner.nullable && !outer.nullable)
+  }
+  if (!case_proof_fixed_covers(source, outer.close + 1, other_end,
+                               before_suffix, end, true))
+    return false;
+  /* Either proven nonempty affix factor witnesses a positive repetition. */
+  bool leading = after_prefix != inner.list - 2;
+  bool trailing = before_suffix != inner.close + 1;
+  if ((leading && !case_proof_repetition_word(source, source, after_prefix,
+                                              inner.list - 2, &outer)) ||
+      (trailing && !case_proof_repetition_word(source, source, inner.close + 1,
+                                               before_suffix, &outer)) ||
+      (!leading && !trailing && inner.nullable && !outer.nullable))
     return false;
   for (size_t word = inner.list; word < inner.close;) {
     size_t stop = case_proof_generator_end(source, word, inner.close);
