@@ -197,6 +197,8 @@ typedef enum {
   SHELL_CONDITIONAL_NUMERIC_UNRELATED,
   SHELL_CONDITIONAL_NUMERIC_SAME_SPELLING,
   SHELL_CONDITIONAL_NUMERIC_SIGN_NEGATED_SPELLING,
+  SHELL_CONDITIONAL_NUMERIC_LEFT_SUCCESSOR,
+  SHELL_CONDITIONAL_NUMERIC_RIGHT_SUCCESSOR,
 } shell_conditional_numeric_relation_t;
 
 /* A single-quoted operand can be wrapped in literal arithmetic negation
@@ -214,6 +216,19 @@ static inline SHELL_NONNULL(1, 3) bool shell_conditional_wrapped_negation(
          !memcmp(plain + 1u, negated + 3u, plain_length - 2u);
 }
 
+/* The increment must wrap the entire same single-quoted expression.
+ * The spelling says nothing about whether the increment itself can overflow. */
+static inline SHELL_NONNULL(1, 3) bool shell_conditional_successor_spelling(
+    const char *plain, size_t plain_length, const char *increment,
+    size_t increment_length) {
+  return plain_length >= 3u && increment_length == plain_length + 4u &&
+         plain[0] == '\'' && plain[plain_length - 1u] == '\'' &&
+         increment[0] == '\'' && increment[1] == '(' &&
+         !memcmp(increment + increment_length - 4u, ")+1'", 4u) &&
+         !memchr(plain + 1u, '\'', plain_length - 2u) &&
+         !memcmp(plain + 1u, increment + 2u, plain_length - 2u);
+}
+
 /* Both operand spans were framed by the conditional boundary. Keep this
  * optional correlation check constant-bounded on long input. */
 static inline SHELL_NONNULL(1, 3) shell_conditional_numeric_relation_t
@@ -228,6 +243,12 @@ static inline SHELL_NONNULL(1, 3) shell_conditional_numeric_relation_t
       shell_conditional_wrapped_negation(right, right_length, left,
                                          left_length))
     return SHELL_CONDITIONAL_NUMERIC_SIGN_NEGATED_SPELLING;
+  if (shell_conditional_successor_spelling(right, right_length, left,
+                                           left_length))
+    return SHELL_CONDITIONAL_NUMERIC_LEFT_SUCCESSOR;
+  if (shell_conditional_successor_spelling(left, left_length, right,
+                                           right_length))
+    return SHELL_CONDITIONAL_NUMERIC_RIGHT_SUCCESSOR;
   return SHELL_CONDITIONAL_NUMERIC_UNRELATED;
 }
 
@@ -254,6 +275,20 @@ static inline SHELL_NONNULL(2, 5) bool shell_conditional_partial_comparison(
        operands[1].small_interval != SHELL_ARITHMETIC_NO_INTERVAL)) {
     *truth = shell_numeric_compare(comparison, 0, 0) != negated;
     return true;
+  }
+  if (relation == SHELL_CONDITIONAL_NUMERIC_LEFT_SUCCESSOR ||
+      relation == SHELL_CONDITIONAL_NUMERIC_RIGHT_SUCCESSOR) {
+    const bool left = relation == SHELL_CONDITIONAL_NUMERIC_LEFT_SUCCESSOR;
+    int64_t lower, upper;
+    /* A unit increment preserves strict ordering if every possible
+     * source value is below the positive limit of the proof domain. */
+    if (shell_conditional_arithmetic_bounds(&operands[left ? 1 : 0], &lower,
+                                            &upper) &&
+        upper < INT64_MAX) {
+      *truth = shell_numeric_compare(comparison, left ? 1 : 0, left ? 0 : 1) !=
+               negated;
+      return true;
+    }
   }
   const bool equality = predicate == SHELL_CONDITIONAL_NUMERIC_EQUAL ||
                         predicate == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL;

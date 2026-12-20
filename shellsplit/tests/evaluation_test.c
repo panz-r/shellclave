@@ -1948,6 +1948,10 @@ static void conditional_check_numeric_interval_comparison(void) {
 #define SIGNED_UNIT "'" SIGNED_UNIT_BODY "'"
 #define SIGNED_SEVEN "'7 * (" SIGNED_UNIT_BODY ")'"
 #define NEGATED_UNIT "'-(" SIGNED_UNIT_BODY ")'"
+#define SUCCESSOR "'(" SIGNED_UNIT_BODY ")+1'"
+#define MAX_BODY "9223372036854775807 * (" SIGNED_UNIT_BODY ")"
+#define MAX_UNIT "'" MAX_BODY "'"
+#define MAX_SUCCESSOR "'(" MAX_BODY ")+1'"
   static const struct {
     const char *expression;
     shell_conditional_truth_t truth;
@@ -2014,15 +2018,25 @@ static void conditional_check_numeric_interval_comparison(void) {
       {"'((-9223372036854775807 - 1) / -1) < 0' -eq "
        "'-(((-9223372036854775807 - 1) / -1) < 0)'",
        SHELL_CONDITIONAL_UNKNOWN},
+      {SIGNED_UNIT " -lt " SUCCESSOR, SHELL_CONDITIONAL_TRUE},
+      {SUCCESSOR " -le " SIGNED_UNIT, SHELL_CONDITIONAL_FALSE},
+      {SUCCESSOR " -ne " SIGNED_UNIT, SHELL_CONDITIONAL_TRUE},
+      {"! " SIGNED_UNIT " -eq " SUCCESSOR, SHELL_CONDITIONAL_TRUE},
+      {MAX_UNIT " -lt " MAX_SUCCESSOR, SHELL_CONDITIONAL_UNKNOWN},
+      {"'1 / 0' -lt '(1 / 0)+1'", SHELL_CONDITIONAL_UNKNOWN},
       {"'1 / 0' -eq '1 / 0'", SHELL_CONDITIONAL_UNKNOWN},
       {"'1 / 0' -lt 1", SHELL_CONDITIONAL_UNKNOWN},
   };
+#undef MAX_SUCCESSOR
+#undef MAX_UNIT
+#undef MAX_BODY
+#undef SUCCESSOR
 #undef NEGATED_UNIT
 #undef SIGNED_SEVEN
 #undef SIGNED_UNIT
 #undef SIGNED_UNIT_BODY
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
-    char text[256];
+    char text[384];
     snprintf(text, sizeof(text),
              "if [[ %s ]]; then cat <left; else cat <right; fi",
              cases[i].expression);
