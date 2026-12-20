@@ -362,6 +362,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
           parity(left) == PARITY_EVEN)
         return left;
     }
+    /* Both -1 and -2 have all bits above bit zero set. A positive
+     * mask greater than one retains at least one of those bits. */
+    if (op == OP_BITAND && ((left.lower_two && truth_nonzero(left) &&
+                             right.known && right.value > 1) ||
+                            (right.lower_two && truth_nonzero(right) &&
+                             left.known && left.value > 1)))
+      return (arithmetic_value_t){.nonzero = true};
     /* A negative mask retains the sign bit of a strictly negative
      * small operand. Its low bit survives only if both low bits are set. */
     if (op == OP_BITAND && ((left.lower_two && truth_nonzero(left) &&
