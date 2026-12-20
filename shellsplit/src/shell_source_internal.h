@@ -8004,6 +8004,15 @@ static SHELL_NONNULL(1) inline void shell_source_brace_scan_literal(
   }
 }
 
+static SHELL_NONNULL(1) inline void shell_source_brace_seed_part(
+    shell_source_brace_scan_t *scan, unsigned part) {
+  scan->lengths[part] = 0;
+  scan->magnitude[part] = 0;
+  scan->numeric[part] = scan->letters[part] = true;
+  scan->digits[part] = false;
+  scan->negative[part] = scan->overflow[part] = false;
+}
+
 static SHELL_NONNULL(1) inline bool shell_source_brace_scan_step(
     shell_source_brace_scan_t *scan, unsigned char byte, bool boundary) {
   SHELL_SOURCE_WORD_SCAN(1);
@@ -8037,13 +8046,7 @@ static SHELL_NONNULL(1) inline bool shell_source_brace_scan_step(
     scan->part = 0;
     scan->pending_dot = false;
     scan->sequence_valid = true;
-    for (unsigned i = 0; i < 3; i++) {
-      scan->lengths[i] = 0;
-      scan->magnitude[i] = 0;
-      scan->numeric[i] = scan->letters[i] = true;
-      scan->digits[i] = false;
-      scan->negative[i] = scan->overflow[i] = false;
-    }
+    shell_source_brace_seed_part(scan, 0);
     return false;
   }
   if (!scan->depth)
@@ -8079,6 +8082,8 @@ static SHELL_NONNULL(1) inline bool shell_source_brace_scan_step(
       scan->pending_dot = false;
       if (++scan->part > 2)
         scan->sequence_valid = false;
+      else
+        shell_source_brace_seed_part(scan, scan->part);
     } else
       scan->pending_dot = true;
     return false;
