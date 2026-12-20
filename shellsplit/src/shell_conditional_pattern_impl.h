@@ -2207,6 +2207,19 @@ static SHELL_NONNULL(1, 2, 3) bool case_proof_flat_extglob_covered(
       } while (case_proof_ascii_member((unsigned char)source[i]));
       pieces[piece_count++] = (case_proof_word_piece_t){
           (uint16_t)(begin - start), (uint16_t)(i - begin)};
+    } else if (source[i] == '[') {
+      ++i;
+      while (i < end && source[i] != ']') {
+        if (!shell_source_work_charge(1) ||
+            !case_proof_ascii_member((unsigned char)source[i]))
+          return false;
+        pieces[piece_count++] =
+            (case_proof_word_piece_t){(uint16_t)(i - start), 1};
+        ++i;
+      }
+      if (i == end || piece_count == first || !shell_source_work_charge(1))
+        return false;
+      ++i;
     } else {
       char op = source[i];
       if ((op != '@' && op != '?') || end - i < 4 || source[i + 1] != '(' ||
