@@ -210,9 +210,12 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
     /* Treat a complete ASCII alphanumeric range as a possible match,
      * not as a byte interval. The executor controls collation and range
      * ordering. Interior and chained hyphens still cannot be literals. */
-    if (!n->word->quoted[i] && shell_ascii_alnum(c) &&
-        case_nfa_active(n, i + 1, '-') && i + 2 < n->word->count &&
-        !n->word->quoted[i + 2] && shell_ascii_alnum(n->word->bytes[i + 2])) {
+    if (case_nfa_active(n, i + 1, '-') && i + 2 < n->word->count &&
+        (shell_ascii_alnum(c) ||
+         (n->word->quoted[i] && shell_ascii_in("_.+/:@?*", c))) &&
+        (shell_ascii_alnum(n->word->bytes[i + 2]) ||
+         (n->word->quoted[i + 2] &&
+          shell_ascii_in("_.+/:@?*", n->word->bytes[i + 2])))) {
       if (!shell_source_work_charge(2))
         return false;
       /* Bash's raw rangecmp breaks collation ties by code point.
