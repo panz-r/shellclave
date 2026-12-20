@@ -1970,6 +1970,20 @@ static void conditional_check_numeric_interval_comparison(void) {
       {"'((-9223372036854775807 - 1) / -1) < 0' -eq "
        "'2 - (((-9223372036854775807 - 1) / -1) < 0)'",
        SHELL_CONDITIONAL_UNKNOWN},
+      {"'2 - (((-9223372036854775807 - 1) / -1) < 0)' -gt 0",
+       SHELL_CONDITIONAL_TRUE},
+      {"1 -le '2 - (((-9223372036854775807 - 1) / -1) < 0)'",
+       SHELL_CONDITIONAL_TRUE},
+      {"'-(2 - (((-9223372036854775807 - 1) / -1) < 0))' -ge 0",
+       SHELL_CONDITIONAL_FALSE},
+      {"'-(2 - (((-9223372036854775807 - 1) / -1) < 0))' -lt "
+       "'((-9223372036854775807 - 1) / -1) < 0'",
+       SHELL_CONDITIONAL_TRUE},
+      {"'2 - (((-9223372036854775807 - 1) / -1) < 0)' -gt 1",
+       SHELL_CONDITIONAL_UNKNOWN},
+      {"'((-9223372036854775807 - 1) / -1) < 0' -lt "
+       "'2 - (((-9223372036854775807 - 1) / -1) < 0)'",
+       SHELL_CONDITIONAL_UNKNOWN},
       {"'1 / 0' -lt 1", SHELL_CONDITIONAL_UNKNOWN},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {

@@ -145,7 +145,7 @@ shell_conditional_numeric(shell_conditional_predicate_t predicate) {
 }
 
 /* Static arithmetic facts only. Exact operands are singleton intervals;
- * these coarse intervals contain every result without imposing a word width. */
+ * nonzero proofs remove the zero endpoint from one-sided intervals. */
 static inline SHELL_NONNULL(1, 2, 3) bool shell_conditional_arithmetic_bounds(
     const shell_arithmetic_scalar_result_t *operand, int64_t *lower,
     int64_t *upper) {
@@ -153,18 +153,19 @@ static inline SHELL_NONNULL(1, 2, 3) bool shell_conditional_arithmetic_bounds(
     *lower = *upper = operand->result.value;
     return true;
   }
+  const bool nonzero = operand->result.nonzero_without_value;
   switch (operand->small_interval) {
   case SHELL_ARITHMETIC_BOOLEAN_INTERVAL:
-    *lower = 0;
+    *lower = nonzero ? 1 : 0;
     *upper = 1;
     return true;
   case SHELL_ARITHMETIC_NONNEGATIVE_INTERVAL:
-    *lower = 0;
+    *lower = nonzero ? 1 : 0;
     *upper = 2;
     return true;
   case SHELL_ARITHMETIC_NONPOSITIVE_INTERVAL:
     *lower = -2;
-    *upper = 0;
+    *upper = nonzero ? -1 : 0;
     return true;
   default:
     return false;
