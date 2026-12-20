@@ -813,6 +813,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return (arithmetic_value_t){.defined = true,
                                   .boolean = left.boolean,
                                   .upper_two = left.upper_two};
+    /* A sign-ambiguous unit divisor preserves both zero/nonzero
+     * and parity for small inputs, none of which is a signed minimum. */
+    if (op == OP_DIV && right.magnitude_known && right.value == 1 &&
+        (left.boolean || left.upper_two || left.lower_two)) {
+      bool nonzero = truth_nonzero(left);
+      return (arithmetic_value_t){
+          .defined = !nonzero, .nonzero = nonzero, .parity = parity(left)};
+    }
     /* Either sign of a unit divisor gives zero, including Bash's
      * defined native signed-minimum remainder modulo -1. */
     if (op == OP_MOD && right.magnitude_known && right.value == 1 &&
