@@ -1,4 +1,5 @@
 #include "depgraph_test_workspace.h"
+#include "shell_flow.h"
 #include "shellgate.h"
 #include "test_sg_failures.h"
 #include "test_source_scans.h"
@@ -834,6 +835,17 @@ static void test_prior_success(void) {
         "elif probe; then verify a; else verify b; fi && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  check(gate,
+        "if probe; then if verify a <config; then deploy; fi; else inspect; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  check(gate,
+        "if probe; then if verify a <config; then inspect; else deploy; fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate,
+        "if probe; then if verify a; then deploy; fi >log; else inspect; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+
   st_policy_t *only_a = command_policy("verify a");
   rule.second.owner_policy = only_a;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -1113,6 +1125,101 @@ static void test_prior_success_elif_table(sg_gate_t *gate) {
   st_policy_free(target);
 }
 
+/* Interpret a fixed family of nested scripts for each assignment of raw
+ * return statuses, independently of the CFG and its connector routing. */
+static bool oracle_nested_if(unsigned shape, unsigned op, unsigned guards,
+                             unsigned invert, bool has_else) {
+  enum { A = 1u, B = 2u, C = 4u, D = 8u, E = 16u, F = 32u };
+  for (unsigned raw = 0; raw < 64; ++raw) {
+    unsigned used = shape == 2 ? 0u : A;
+    unsigned outer = 0, inner = 0;
+    bool a_ok = (raw & A) != 0;
+    bool use_inner = shape == 2 || (shape == 0 ? a_ok : !a_ok);
+    bool inner_ok = false;
+    if (use_inner) {
+      inner = raw & B ? C : has_else ? D : 0u;
+      used |= B | inner;
+      inner_ok = (!inner || (raw & inner) != 0) ^ ((invert & 1u) != 0);
+    }
+    bool status;
+    if (shape == 2)
+      outer = inner_ok ? A : E;
+    else if (shape == 3)
+      outer = a_ok ? E : inner_ok ? F : 0;
+    else if (!use_inner)
+      outer = E;
+    used |= outer;
+    status = shape <= 1 && use_inner ? inner_ok : !outer || (raw & outer) != 0;
+    status ^= (invert & 2u) != 0;
+    if (oracle_runs(op, status) && !(raw & used & guards))
+      return true;
+  }
+  return false;
+}
+
+static void test_prior_success_nested_if(sg_gate_t *gate) {
+  static const char *names[] = {"stage_a", "stage_b", "stage_c",
+                                "stage_d", "stage_e", "stage_f"};
+  static const char *ops[] = {";", "&&", "||"};
+  static const char *shapes[] = {
+      "%sif stage_a; then %s; else stage_e; fi %s deploy",
+      "%sif stage_a; then stage_e; else %s; fi %s deploy",
+      "%sif %s; then stage_a; else stage_e; fi %s deploy",
+      "%sif stage_a; then stage_e; elif %s; then stage_f; fi %s deploy",
+  };
+  static const unsigned masks[] = {0, 1, 2, 4, 8, 24, 55, 63};
+  st_policy_t *target = command_policy("deploy");
+  for (size_t g = 0; g < sizeof masks / sizeof masks[0]; ++g) {
+    st_policy_t *verify = command_policy("irrelevant");
+    for (unsigned i = 0; i < 6; ++i)
+      if (masks[g] & (1u << i))
+        add_command_pattern(verify, names[i]);
+    sg_effect_rule_t rule = {
+        .id = 125,
+        .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = target},
+        .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = verify},
+        .outcome = SG_VERDICT_DENY,
+        .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+    };
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    for (unsigned shape = 0; shape < 4; ++shape)
+      for (unsigned has_else = 0; has_else < 2; ++has_else)
+        for (unsigned op = 0; op < 3; ++op)
+          for (unsigned invert = 0; invert < 4; ++invert) {
+            char inner[96], source[192];
+            int len = snprintf(
+                inner, sizeof inner, "%sif stage_b; then stage_c; %sfi",
+                invert & 1u ? "! " : "", has_else ? "else stage_d; " : "");
+            CHECK(len > 0 && (size_t)len < sizeof inner);
+            len = snprintf(source, sizeof source, shapes[shape],
+                           invert & 2u ? "! " : "", inner, ops[op]);
+            CHECK(len > 0 && (size_t)len < sizeof source);
+            CHECK(shell_dep_graph_parse(source, (size_t)len, "/project", NULL,
+                                        &graph) == SHELL_DEP_OK);
+            if (g == 0) {
+              shell_flow_graph_t flow;
+              CHECK(shell_dep_graph_validate(&graph).valid);
+              if (!shell_flow_graph_build(&graph, &flow)) {
+                fprintf(stderr, "Expected nested CFG: %s\n", source);
+                exit(EXIT_FAILURE);
+              }
+            }
+            sg_effect_result_t effect;
+            CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK,
+                                           &effect) == SG_OK);
+            bool unguarded =
+                oracle_nested_if(shape, op, masks[g], invert, has_else != 0);
+            CHECK(effect.status ==
+                  (unguarded ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH));
+            if (unguarded)
+              CHECK(effect.verdict == SG_VERDICT_DENY && effect.rule_id == 125);
+          }
+    CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
+    st_policy_free(verify);
+  }
+  st_policy_free(target);
+}
+
 static void test_many_rules(sg_gate_t *gate) {
   static sg_effect_rule_t rules[5000];
   for (size_t i = 0; i < sizeof(rules) / sizeof(*rules); ++i)
@@ -1296,6 +1403,7 @@ int main(void) {
   test_prior_success_status_table(gate);
   test_prior_success_if_list_table(gate);
   test_prior_success_elif_table(gate);
+  test_prior_success_nested_if(gate);
   test_scope_join(gate);
   test_reduction(gate);
   test_many_rules(gate);

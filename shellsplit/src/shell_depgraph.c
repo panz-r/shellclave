@@ -14621,37 +14621,63 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
   }
 }
 
-/* Certify the shape before graph compaction can erase an execution stage.
- * Consumers may then combine the arm statuses using the retained edges,
- * without recovering source syntax or equating connectors with execution. */
+/* Certify status lists over immediate execution stages, not descendant
+ * command ranges. The shared stage stream already orders compound and
+ * simple stages together. A nested if is one stage of its parent's list. */
 static SHELL_NONNULL(1, 2) void dep_if_status_lists(
-    shell_dep_graph_t *graph, const dep_parse_context_t *context, uint32_t i) {
+    shell_dep_graph_t *graph, const dep_parse_context_t *context) {
   const shell_parse_result_t *fast = context->fast;
-  const shell_group_t *group = &fast->groups[i];
   const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
-  if (group->kind != SHELL_GROUP_IF || group->command_count < 2 ||
-      group->parent != UINT16_MAX ||
-      group->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
-      pipeline->group_tail[i].redirect_end > group->end ||
-      pipeline->group_connector[i] == SHELL_TYPE_PIPELINE ||
-      pipeline->group_successor[i] == SHELL_TYPE_PIPELINE ||
-      context->async->unit[i] ||
-      pipeline->group_successor[i] == SHELL_TYPE_BACKGROUND)
+  const dep_snapshot_frame_t *frame = context->snapshot;
+  bool eligible[SHELL_MAX_GROUPS];
+  uint8_t section[SHELL_MAX_GROUPS] = {0}, arm[SHELL_MAX_GROUPS] = {0};
+  uint8_t count[SHELL_MAX_GROUPS] = {0};
+  uint8_t entry[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t scope[SHELL_DEP_MAX_NODES];
+
+  _Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX, "status stage count");
+  _Static_assert(SHELL_MAX_GROUPS <= UINT8_MAX, "status scope index");
+  bool any = false;
+  for (uint32_t i = 0; i < fast->group_count; ++i) {
+    const shell_group_t *group = &fast->groups[i];
+    eligible[i] = group->kind == SHELL_GROUP_IF &&
+                  group->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+                  pipeline->group_tail[i].redirect_end <= group->end &&
+                  pipeline->group_connector[i] != SHELL_TYPE_PIPELINE &&
+                  pipeline->group_successor[i] != SHELL_TYPE_PIPELINE &&
+                  pipeline->group_successor[i] != SHELL_TYPE_BACKGROUND &&
+                  !context->async->unit[i];
+    any |= eligible[i];
+  }
+  if (!any)
     return;
 
-  uint8_t entries[SHELL_MAX_SUBCOMMANDS] = {0};
-  uint8_t section = SHELL_DEP_IF_LIST_NONE, arm = 0;
-  for (uint32_t j = 0; j < group->command_count; ++j) {
-    uint32_t range = group->first_command + j;
-    const shell_range_t *command = &fast->cmds[range];
-    if (command->group_depth != 1 || command->kind != SHELL_COMMAND_SIMPLE ||
-        context->execution->owner[range] != range ||
-        !context->execution->stage[range] ||
-        context->range_node[range] == UINT32_MAX ||
-        pipeline->range_connector[range] == SHELL_TYPE_PIPELINE)
-      return;
+  /* Even an unretained/nonstage direct range must prevent certification.
+   * In particular, do not connect across unknown work that has no owner. */
+  for (uint32_t r = 0; r < fast->count; ++r) {
+    int32_t g = dep_range_group(pipeline, r);
+    if (g >= 0 && eligible[g] &&
+        (fast->cmds[r].kind != SHELL_COMMAND_SIMPLE ||
+         context->execution->owner[r] != r || !context->execution->stage[r] ||
+         context->range_node[r] == UINT32_MAX ||
+         pipeline->range_connector[r] == SHELL_TYPE_PIPELINE))
+      eligible[g] = false;
+  }
+
+  for (uint32_t j = 0; j < frame->owner_count; ++j) {
+    uint32_t event = frame->owners[j].owner;
+    int32_t g = dep_snapshot_event_group(context, event);
+    if (g < 0 || !eligible[g])
+      continue;
+    uint8_t role, a;
+    if ((event < SHELL_MAX_GROUPS &&
+         fast->groups[event].kind != SHELL_GROUP_IF) ||
+        !dep_lexical_event_section(fast, event, g, &role, &a)) {
+      eligible[g] = false;
+      continue;
+    }
     uint8_t next;
-    switch (command->role) {
+    switch (role) {
     case SHELL_RANGE_ROLE_CONDITION:
       next = SHELL_DEP_IF_LIST_CONDITION;
       break;
@@ -14662,34 +14688,52 @@ static SHELL_NONNULL(1, 2) void dep_if_status_lists(
       next = SHELL_DEP_IF_LIST_ELSE;
       break;
     default:
-      return;
-    }
-    if (next == section && command->arm == arm)
+      eligible[g] = false;
       continue;
-    if (section == SHELL_DEP_IF_LIST_NONE) {
-      if (next != SHELL_DEP_IF_LIST_CONDITION || command->arm)
-        return;
-    } else if (section == SHELL_DEP_IF_LIST_CONDITION) {
-      if (next != SHELL_DEP_IF_LIST_THEN || command->arm != arm)
-        return;
-    } else if (section == SHELL_DEP_IF_LIST_THEN) {
-      if ((next != SHELL_DEP_IF_LIST_CONDITION &&
-           next != SHELL_DEP_IF_LIST_ELSE) ||
-          command->arm != (unsigned)arm + 1u)
-        return;
-    } else
-      return;
-    entries[j] = section = next;
-    arm = command->arm;
+    }
+    ++count[g];
+    if (next == section[g] && a == arm[g])
+      continue;
+    bool valid = false;
+    switch (section[g]) {
+    case SHELL_DEP_IF_LIST_NONE:
+      valid = next == SHELL_DEP_IF_LIST_CONDITION && a == 0;
+      break;
+    case SHELL_DEP_IF_LIST_CONDITION:
+      valid = next == SHELL_DEP_IF_LIST_THEN && a == arm[g];
+      break;
+    case SHELL_DEP_IF_LIST_THEN:
+      valid = (next == SHELL_DEP_IF_LIST_CONDITION ||
+               next == SHELL_DEP_IF_LIST_ELSE) &&
+              a == (unsigned)arm[g] + 1u;
+      break;
+    }
+    if (!valid) {
+      eligible[g] = false;
+      continue;
+    }
+    uint32_t owner = dep_snapshot_event_owner(context, event);
+    entry[owner] = section[g] = next;
+    scope[owner] = (uint8_t)g;
+    arm[g] = a;
   }
-  if (section != SHELL_DEP_IF_LIST_THEN && section != SHELL_DEP_IF_LIST_ELSE)
-    return;
 
-  for (uint32_t j = 0; j < group->command_count; ++j)
-    if (entries[j])
-      graph->nodes[context->range_node[group->first_command + j]]
-          .cmd.if_status_entry = entries[j];
-  graph->nodes[context->group_node[i]].group.if_status_lists = true;
+  for (uint32_t i = 0; i < fast->group_count; ++i) {
+    eligible[i] = eligible[i] && (section[i] == SHELL_DEP_IF_LIST_THEN ||
+                                  section[i] == SHELL_DEP_IF_LIST_ELSE);
+    if (eligible[i])
+      graph->nodes[context->group_node[i]].group.if_status_stage_count =
+          count[i];
+  }
+  for (uint32_t n = 0; n < graph->node_count; ++n) {
+    if (!entry[n] || !eligible[scope[n]])
+      continue;
+    shell_dep_node_t *node = &graph->nodes[n];
+    if (node->type == SHELL_NODE_GROUP)
+      node->group.if_status_entry = entry[n];
+    else
+      node->cmd.if_status_entry = entry[n];
+  }
 }
 
 static SHELL_NONNULL(1, 2) void dep_execution_control_edges(
@@ -20469,7 +20513,8 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       cwd_offset = &node->doc.cwd_offset;
     } else if (node->type == SHELL_NODE_GROUP) {
       /* Imported or lowered units do not certify outer status routing. */
-      node->group.if_status_lists = false;
+      node->group.if_status_stage_count = 0;
+      node->group.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       if (node_offset && node->group.pipeline_time_id != 0)
         node->group.pipeline_time_id += node_offset;
       if (node_offset && node->group.parent != UINT32_MAX)
@@ -35874,9 +35919,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   }
 
   dep_execution_control_edges(out, &parse_context, max_edges);
-  if (!depth)
-    for (uint32_t group = 0; group < fast->group_count; ++group)
-      dep_if_status_lists(out, &parse_context, group);
+  if (!depth && fast->group_count)
+    dep_if_status_lists(out, &parse_context);
 
   streams->status = parse_context.snapshot->cwd_initialized
                         ? parse_context.snapshot->cwd_scope[0].mask

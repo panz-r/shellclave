@@ -4,11 +4,12 @@
  * stage; its status lists are not successive commands in that list. */
 _Static_assert(SHELL_DEP_MAX_NODES < UINT8_MAX, "control shape node IDs");
 typedef struct {
-  uint8_t head;
+  uint8_t head, stage_count;
   uint8_t next[SHELL_DEP_MAX_NODES];
   uint8_t connector[SHELL_DEP_MAX_NODES];
   uint8_t condition[SHELL_DEP_MAX_NODES];
   uint8_t yes[SHELL_DEP_MAX_NODES], no[SHELL_DEP_MAX_NODES];
+  uint8_t tail[SHELL_DEP_MAX_NODES];
 } control_shape_t;
 
 static SHELL_NONNULL(1) bool control_direct(const shell_dep_node_t *node) {
@@ -56,157 +57,143 @@ static SHELL_NONNULL(1, 2, 3) bool control_file_io(const shell_dep_edge_t *edge,
          (edge->source_fd == 1 || edge->source_fd == 2);
 }
 
+static SHELL_NONNULL(1) uint8_t control_entry(const shell_dep_node_t *node) {
+  return node->type == SHELL_NODE_GROUP ? node->group.if_status_entry
+                                        : node->cmd.if_status_entry;
+}
+
 static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
                                                     control_shape_t *model) {
   if (g->sair_source || g->status != SHELL_DEP_STATUS_OK)
     return false;
+  uint8_t stage[SHELL_DEP_MAX_NODES] = {0}, parent[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t members[SHELL_DEP_MAX_NODES] = {0},
+          incoming[SHELL_DEP_MAX_NODES] = {0};
+  bool has_groups = false;
   for (uint32_t i = 0; i < g->node_count; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
     if ((node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE) ||
-        (node->type == SHELL_NODE_FD && node->fd.number <= 2u) ||
-        (node->type == SHELL_NODE_GROUP && node->group.if_status_lists &&
-         !node->execution_ordinal) ||
-        control_direct(node))
+        (node->type == SHELL_NODE_FD && node->fd.number <= 2u))
       continue;
-    return false;
+    if (!((node->type == SHELL_NODE_GROUP &&
+           node->group.if_status_stage_count && !node->execution_ordinal) ||
+          control_direct(node)))
+      return false;
+    stage[i] = 1;
+    has_groups |= node->type == SHELL_NODE_GROUP;
+    ++model->stage_count;
   }
 
-  uint8_t parent[SHELL_DEP_MAX_NODES] = {0};
-  for (uint32_t i = 0; i < g->edge_count; ++i) {
+  for (uint32_t i = 0; has_groups && i < g->edge_count; ++i) {
     const shell_dep_edge_t *e = &g->edges[i];
     if (e->type != SHELL_EDGE_GROUP)
       continue;
-    if (g->nodes[e->from].type != SHELL_NODE_GROUP ||
-        g->nodes[e->to].type != SHELL_NODE_CMD || parent[e->to])
+    if (g->nodes[e->from].type != SHELL_NODE_GROUP || !stage[e->to] ||
+        parent[e->to])
       return false;
-    parent[e->to] = (uint8_t)(e->from + 1);
+    parent[e->to] = (uint8_t)(e->from + 1u);
+    ++members[e->from];
   }
 
-  /* Boundary tags identify where ordinary short-circuit lists end and
-   * the conditional selects another list. All IDs here are one-based. */
-  uint8_t prior[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t bridge_from[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t bridge_kind[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t bridge_seen[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t last[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t current_condition[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t condition_tail[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t current_section[SHELL_DEP_MAX_NODES] = {0};
-  for (uint32_t i = 0; i < g->node_count; ++i) {
-    const shell_dep_node_t *node = &g->nodes[i];
-    if (node->type != SHELL_NODE_CMD)
-      continue;
-    uint8_t entry = node->cmd.if_status_entry;
-    if (node->cmd.group_depth != (parent[i] != 0))
-      return false;
-    if (!parent[i]) {
-      if (entry)
-        return false;
-      continue;
-    }
-    uint32_t group = parent[i] - 1u;
-    uint8_t id = (uint8_t)(i + 1);
-    uint8_t current = current_section[group];
-    uint8_t condition = current_condition[group];
-    switch (entry) {
-    case SHELL_DEP_IF_LIST_NONE:
-      if (!current)
-        return false;
-      prior[i] = last[group];
-      break;
-    case SHELL_DEP_IF_LIST_CONDITION:
-      if (!condition)
-        model->condition[group] = id;
-      else {
-        if (current != SHELL_DEP_IF_LIST_THEN)
-          return false;
-        model->no[condition - 1u] = id;
-        bridge_from[i] = condition_tail[group];
-        bridge_kind[i] = SHELL_EDGE_OR;
-      }
-      current_condition[group] = id;
-      break;
-    case SHELL_DEP_IF_LIST_THEN:
-      if (current != SHELL_DEP_IF_LIST_CONDITION)
-        return false;
-      model->yes[condition - 1u] = id;
-      condition_tail[group] = last[group];
-      bridge_from[i] = last[group];
-      bridge_kind[i] = SHELL_EDGE_AND;
-      break;
-    case SHELL_DEP_IF_LIST_ELSE:
-      if (current != SHELL_DEP_IF_LIST_THEN)
-        return false;
-      model->no[condition - 1u] = id;
-      bridge_from[i] = condition_tail[group];
-      bridge_kind[i] = SHELL_EDGE_OR;
-      break;
-    default:
-      return false;
-    }
-    if (entry)
-      current_section[group] = entry;
-    last[group] = id;
-  }
-
+  uint16_t bridges = 0, used_bridges = 0;
   for (uint32_t i = 0; i < g->edge_count; ++i) {
     const shell_dep_edge_t *e = &g->edges[i];
     const shell_dep_node_t *from = &g->nodes[e->from];
     const shell_dep_node_t *to = &g->nodes[e->to];
-    if (e->type == SHELL_EDGE_ARG || e->type == SHELL_EDGE_GROUP ||
-        control_inherited_io(e, from, to) || control_file_io(e, from, to))
+    if (e->type == SHELL_EDGE_GROUP) {
+      if (!has_groups)
+        return false;
+      continue;
+    }
+    if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
+        control_file_io(e, from, to))
       continue;
     if ((e->type != SHELL_EDGE_SEQ && e->type != SHELL_EDGE_AND &&
          e->type != SHELL_EDGE_OR) ||
-        (from->type != SHELL_NODE_CMD && from->type != SHELL_NODE_GROUP) ||
-        (to->type != SHELL_NODE_CMD && to->type != SHELL_NODE_GROUP) ||
-        parent[e->from] != parent[e->to])
+        !stage[e->from] || !stage[e->to] || parent[e->from] != parent[e->to] ||
+        incoming[e->to])
       return false;
-    if (parent[e->from]) {
-      if (bridge_kind[e->to]) {
-        if (bridge_from[e->to] != e->from + 1u ||
-            bridge_kind[e->to] != e->type || bridge_seen[e->to])
-          return false;
-        bridge_seen[e->to] = true;
-        continue;
-      }
-      if (prior[e->to] != e->from + 1u)
+    incoming[e->to] = 1;
+    uint8_t id = (uint8_t)(e->to + 1u);
+    switch (control_entry(to)) {
+    case SHELL_DEP_IF_LIST_NONE:
+      if (model->next[e->from])
         return false;
-    }
-    if (model->connector[e->to] || model->next[e->from])
+      model->connector[e->to] = (uint8_t)e->type;
+      model->next[e->from] = id;
+      break;
+    case SHELL_DEP_IF_LIST_THEN:
+      if (e->type != SHELL_EDGE_AND || model->yes[e->from])
+        return false;
+      model->yes[e->from] = id;
+      ++bridges;
+      break;
+    case SHELL_DEP_IF_LIST_CONDITION:
+    case SHELL_DEP_IF_LIST_ELSE:
+      if (e->type != SHELL_EDGE_OR || model->no[e->from])
+        return false;
+      model->no[e->from] = id;
+      ++bridges;
+      break;
+    default:
       return false;
-    model->connector[e->to] = (uint8_t)e->type;
-    model->next[e->from] = (uint8_t)(e->to + 1);
+    }
   }
 
-  uint32_t roots = 0;
+  /* Internal links never enter a tagged head. Check the disjoint lists once
+   * and attach branch bridges to condition tails. This does not depend on
+   * publication order (compound nodes are emitted before command nodes). */
+  unsigned visited = 0;
   for (uint32_t i = 0; i < g->node_count; ++i) {
+    if (!stage[i])
+      continue;
     const shell_dep_node_t *node = &g->nodes[i];
-    if (node->type == SHELL_NODE_GROUP) {
-      if (!model->condition[i] ||
-          (current_section[i] != SHELL_DEP_IF_LIST_THEN &&
-           current_section[i] != SHELL_DEP_IF_LIST_ELSE))
+    uint8_t entry = control_entry(node), id = (uint8_t)(i + 1u);
+    if (node->type == SHELL_NODE_GROUP &&
+        members[i] != node->group.if_status_stage_count)
+      return false;
+    if (node->type == SHELL_NODE_CMD &&
+        (node->cmd.group_depth != 0) != (parent[i] != 0))
+      return false;
+    if (!parent[i]) {
+      if (entry)
         return false;
-    } else if (node->type != SHELL_NODE_CMD)
-      continue;
-    if (parent[i]) {
-      if ((prior[i] && !model->connector[i]) ||
-          (bridge_kind[i] && !bridge_seen[i]))
-        return false;
-      continue;
-    }
-    ++roots;
-    if (!model->connector[i]) {
+      if (incoming[i])
+        continue;
       if (model->head)
         return false;
-      model->head = (uint8_t)(i + 1);
+      model->head = id;
+      if (!has_groups)
+        continue; /* The emitter checks the size of the single root list. */
+    } else {
+      if (!entry) {
+        if (!incoming[i])
+          return false;
+        continue;
+      }
+      if (!incoming[i]) {
+        uint8_t gidx = parent[i] - 1u;
+        if (entry != SHELL_DEP_IF_LIST_CONDITION || model->condition[gidx])
+          return false;
+        model->condition[gidx] = id;
+      }
+    }
+    uint8_t tail;
+    do {
+      tail = id;
+      if (++visited > model->stage_count)
+        return false;
+      id = model->next[id - 1u];
+    } while (id);
+    if (entry == SHELL_DEP_IF_LIST_CONDITION) {
+      if (!model->yes[tail - 1u])
+        return false;
+      used_bridges += model->no[tail - 1u] ? 2 : 1;
+      model->tail[i] = tail;
     }
   }
-  uint32_t seen = 0;
-  for (uint8_t id = model->head; id; id = model->next[id - 1u])
-    if (++seen > roots)
-      return false;
-  return seen == roots;
+  return used_bridges == bridges &&
+         (!has_groups || visited == model->stage_count);
 }
 
 enum {
@@ -234,64 +221,86 @@ static SHELL_NONNULL(1) void control_link(shell_flow_graph_t *g, uint16_t from,
   point->successor[point->successor_count++] = to;
 }
 
-/* A list's two incoming status lanes preserve the status when a stage is
- * skipped. The continuation of a selected branch is the compound's caller,
- * never the next alternative. Shape certification bounds recursion at one
- * nested level (the contents of a top-level conditional). */
-static SHELL_NONNULL(1) void control_list(const control_builder_t *b,
-                                          uint8_t head, uint16_t on_success,
-                                          uint16_t on_failure) {
+typedef struct {
+  uint16_t on_success, on_failure;
+  uint8_t head;
+} control_list_job_t;
+
+/* A status-list head is scheduled once; all its stages then share the two
+ * enclosing continuations. The explicit worklist bounds stack use even for
+ * deeply nested conditionals. */
+static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
+                                           uint16_t exit_success,
+                                           uint16_t exit_failure) {
   shell_flow_graph_t *out = b->out;
   const control_shape_t *shape = b->shape;
-  for (uint8_t id = head; id; id = shape->next[id - 1u]) {
-    uint32_t i = id - 1u;
-    uint16_t base = b->base[i];
-    uint16_t stage = base + FLOW_STAGE;
-    uint8_t next = shape->next[i];
-    uint16_t success = next ? b->base[next - 1u] + FLOW_IN_SUCCESS : on_success;
-    uint16_t failure = next ? b->base[next - 1u] + FLOW_IN_FAILURE : on_failure;
-    control_link(out, base + FLOW_IN_SUCCESS,
-                 shape->connector[i] == SHELL_EDGE_OR ? success : stage);
-    control_link(out, base + FLOW_IN_FAILURE,
-                 shape->connector[i] == SHELL_EDGE_AND ? failure : stage);
+  if (!shape->head)
+    return !shape->stage_count;
+  control_list_job_t work[SHELL_DEP_MAX_NODES];
+  work[0] = (control_list_job_t){exit_success, exit_failure, shape->head};
+  unsigned count = 1, scheduled = 1, emitted = 0;
+  while (count) {
+    control_list_job_t job = work[--count];
+    for (uint8_t id = job.head; id; id = shape->next[id - 1u]) {
+      uint32_t i = id - 1u;
+      uint16_t base = b->base[i], stage = base + FLOW_STAGE;
+      uint8_t next = shape->next[i];
+      uint16_t success =
+          next ? b->base[next - 1u] + FLOW_IN_SUCCESS : job.on_success;
+      uint16_t failure =
+          next ? b->base[next - 1u] + FLOW_IN_FAILURE : job.on_failure;
+      if (++emitted > shape->stage_count)
+        return false;
+      control_link(out, base + FLOW_IN_SUCCESS,
+                   shape->connector[i] == SHELL_EDGE_OR ? success : stage);
+      control_link(out, base + FLOW_IN_FAILURE,
+                   shape->connector[i] == SHELL_EDGE_AND ? failure : stage);
 
-    const shell_dep_node_t *node = &b->dep->nodes[i];
-    uint8_t condition = shape->condition[i];
-    /* Invert the stage's outgoing status, never a conditional's internal
-     * arm selection. The matching verifier point remains raw success. */
-    if (condition ? node->group.pipeline_negated : node->cmd.pipeline_negated) {
-      uint16_t swap = success;
-      success = failure;
-      failure = swap;
-    }
-    if (!condition) {
-      control_link(out, stage, base + FLOW_INVOKE);
-      if (node->cmd.status_file_redirections)
-        control_link(out, stage, failure);
-      control_link(out, base + FLOW_INVOKE, base + FLOW_RAW_SUCCESS);
-      control_link(out, base + FLOW_INVOKE, base + FLOW_RAW_FAILURE);
-      control_link(out, base + FLOW_RAW_SUCCESS, success);
-      control_link(out, base + FLOW_RAW_FAILURE, failure);
-      continue;
-    }
-
-    control_link(out, stage, b->base[condition - 1u] + FLOW_STAGE);
-    for (;;) {
-      uint8_t yes = shape->yes[condition - 1u];
-      uint8_t no = shape->no[condition - 1u];
-      /* No selected arm and no else returns compound success. */
-      uint16_t otherwise = no ? b->base[no - 1u] + FLOW_STAGE : success;
-      control_list(b, condition, b->base[yes - 1u] + FLOW_STAGE, otherwise);
-      control_list(b, yes, success, failure);
-      if (!no)
-        break;
-      if (!shape->yes[no - 1u]) {
-        control_list(b, no, success, failure);
-        break;
+      const shell_dep_node_t *node = &b->dep->nodes[i];
+      uint8_t condition = shape->condition[i];
+      /* Invert the compound's result, not selection within it. */
+      if (condition ? node->group.pipeline_negated
+                    : node->cmd.pipeline_negated) {
+        uint16_t swap = success;
+        success = failure;
+        failure = swap;
       }
-      condition = no;
+      if (node->type == SHELL_NODE_CMD) {
+        control_link(out, stage, base + FLOW_INVOKE);
+        if (node->cmd.status_file_redirections)
+          control_link(out, stage, failure);
+        control_link(out, base + FLOW_INVOKE, base + FLOW_RAW_SUCCESS);
+        control_link(out, base + FLOW_INVOKE, base + FLOW_RAW_FAILURE);
+        control_link(out, base + FLOW_RAW_SUCCESS, success);
+        control_link(out, base + FLOW_RAW_FAILURE, failure);
+        continue;
+      }
+      if (!condition)
+        return false;
+      control_link(out, stage, b->base[condition - 1u] + FLOW_STAGE);
+      for (;;) {
+        uint8_t tail = shape->tail[condition - 1u];
+        uint8_t yes = shape->yes[tail - 1u], no = shape->no[tail - 1u];
+        /* A false final condition without else completes successfully. */
+        uint16_t otherwise = no ? b->base[no - 1u] + FLOW_STAGE : success;
+        if ((scheduled += 2) > shape->stage_count)
+          return false;
+        work[count++] = (control_list_job_t){b->base[yes - 1u] + FLOW_STAGE,
+                                             otherwise, condition};
+        work[count++] = (control_list_job_t){success, failure, yes};
+        if (!no)
+          break;
+        if (!shape->tail[no - 1u]) {
+          if (++scheduled > shape->stage_count)
+            return false;
+          work[count++] = (control_list_job_t){success, failure, no};
+          break;
+        }
+        condition = no;
+      }
     }
   }
+  return emitted == shape->stage_count;
 }
 
 bool shell_flow_graph_build(const shell_dep_graph_t *graph,
@@ -328,7 +337,8 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
   control_link(out, SHELL_FLOW_ENTRY_ID,
                shape.head ? build.base[shape.head - 1u] + FLOW_STAGE
                           : EXIT_SUCCESS);
-  control_list(&build, shape.head, EXIT_SUCCESS, EXIT_FAILURE);
+  if (!control_lists(&build, EXIT_SUCCESS, EXIT_FAILURE))
+    return false;
   out->point_count = used;
   return true;
 }

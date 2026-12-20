@@ -134,12 +134,26 @@ static void script_flows(void) {
       {"if probe; then verify; else check; fi && deploy", false},
       {"if verify <input; then deploy; fi", true},
       {"if probe; then inspect; elif verify; then deploy; fi", true},
+      {"if probe; then if verify; then deploy; fi; else inspect; fi", true},
+      {"if if verify; then inspect; fi; then deploy; fi", false},
+      {"if probe; then inspect; elif if verify; then inspect; else check; fi; "
+       "then deploy; fi",
+       false},
   };
   static shell_dep_graph_t dep;
   shell_flow_graph_t g;
   shell_flow_dominators_t index;
-  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
-    const char *src = cases[t].script;
+  enum { DEPTH = 12 };
+  char deep[DEPTH * (sizeof "if probe; then " + sizeof " fi;") +
+            sizeof "verify && deploy;"] = "";
+  for (unsigned i = 0; i < DEPTH; ++i)
+    strcat(deep, "if probe; then ");
+  strcat(deep, "verify && deploy;");
+  for (unsigned i = 0; i < DEPTH; ++i)
+    strcat(deep, " fi;");
+  size_t fixed_count = sizeof cases / sizeof *cases;
+  for (size_t t = 0; t <= fixed_count; ++t) {
+    const char *src = t < fixed_count ? cases[t].script : deep;
     CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
                                           &dep) == SHELL_DEP_OK);
     CHECK(shell_dep_graph_validate(&dep).valid);
@@ -165,7 +179,7 @@ static void script_flows(void) {
     CHECK(guard != SHELL_FLOW_NO_POINT && target != SHELL_FLOW_NO_POINT);
     CHECK(shell_flow_reachable(&index, target));
     CHECK(shell_flow_dominates(&index, guard, target) ==
-          cases[t].single_guard_dominates);
+          (t == fixed_count || cases[t].single_guard_dominates));
   }
 }
 
@@ -174,6 +188,6 @@ int main(void) {
   larger_graphs();
   script_flows();
   puts("58,564 exhaustive rooted graphs, 2,000 larger graphs, a capacity "
-       "graph, and 6 script flows passed");
+       "graph, and 10 script flows passed");
   return EXIT_SUCCESS;
 }

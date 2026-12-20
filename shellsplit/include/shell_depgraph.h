@@ -723,7 +723,7 @@ typedef struct {
    * Entries do not include close-on-exec saves or describe process startup
    * outside the executor contract. The first implementation covers fd 3–9. */
   uint16_t launch_files[SHELL_DEP_LAUNCH_FD_COUNT];
-  /* In an if_status_lists group, a SHELL_DEP_IF_LIST_* entry marker for
+  /* In a certified if group, a SHELL_DEP_IF_LIST_* entry marker for
    * the first command of a status list; zero for other commands. */
   uint8_t if_status_entry;
   /* Effective fd-0 and fd-1 pipeline endpoint pairs after redirects and
@@ -748,6 +748,10 @@ typedef struct {
   uint32_t length;   /* Complete group span, including delimiters */
   uint32_t parent;   /* Parent group node, or UINT32_MAX */
   uint8_t kind;      /* shell_group_kind_t */
+  /* Number of immediate stages in a certified foreground if/elif chain.
+   * Zero means not certified. A certified chain may contain nested ifs;
+   * member entry markers and control edges describe status composition. */
+  uint8_t if_status_stage_count;
   uint32_t pipeline_negation_count;
   /* Effective odd-count inversion for this compound pipeline member. */
   bool pipeline_negated;
@@ -770,10 +774,8 @@ typedef struct {
   /* Joining completions discarded a known directory or exceeded the route
    * correlation bound. The graph retains conservative effects. */
   bool case_join_imprecise;
-  /* A foreground if/elif chain of direct simple-command lists with an
-   * optional else. The member list-entry markers and control edges describe
-   * status composition. False means this shape is not certified. */
-  bool if_status_lists;
+  /* List-entry marker in the immediately enclosing certified conditional. */
+  uint8_t if_status_entry;
 } shell_dep_group_t;
 
 /**
