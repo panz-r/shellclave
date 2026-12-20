@@ -2504,6 +2504,15 @@ static void case_graph_dispatch(void) {
   CHECK(case_input_deliveries("plus") == 0 &&
         case_input_deliveries("star") == 1);
 
+  source_parse("case feature-debug.tar in feature-@(debug|release).tar) "
+               "cat <package ;; *) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("package") == 1 &&
+        case_input_deliveries("fallback") == 0);
+  source_parse("case feature-debug.zip in feature-@(debug|release).tar) "
+               "cat <package ;; *) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("package") == 0 &&
+        case_input_deliveries("fallback") == 1);
+
   source_parse("case v1 in v?) cat <selected ;; *) cat <fallback ;; esac");
   CHECK(case_input_deliveries("selected") == 1 &&
         case_input_deliveries("fallback") == 0);
