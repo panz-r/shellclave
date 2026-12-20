@@ -2271,7 +2271,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo_one(
     dep_route_state_t *state, dep_route_journal_t *journal,
     const dep_fd_op_t *op, const dep_fd_op_t *key_op, uint32_t rank,
     dep_allocation_role_t role, bool optional) {
-  bool symbolic_target = op->fd > SHELL_DEP_FD_MAX &&
+  bool symbolic_target = op->undo_observable && op->fd > SHELL_DEP_FD_MAX &&
                          op->fd < SHELL_DEP_FD_NAMED &&
                          dep_fd_raw_fact(state, journal, dep_fd_numeric(op->fd),
                                          DEP_FD_ACCESS_SELECTOR)
