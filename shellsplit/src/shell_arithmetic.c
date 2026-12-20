@@ -935,6 +935,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         ((parity(left) == PARITY_ODD && parity(right) == PARITY_EVEN) ||
          (parity(left) == PARITY_EVEN && parity(right) == PARITY_ODD)))
       return nonzero_magnitude(1);
+    if (op == OP_XOR && ((left.lower_two && right.known &&
+                          (right.value < -2 || right.value > 0)) ||
+                         (right.lower_two && left.known &&
+                          (left.value < -2 || left.value > 0))))
+      return (arithmetic_value_t){.nonzero = true};
     /* XOR is zero only when its input bit patterns coincide. */
     if (op == OP_XOR &&
         ((left.boundary_quotient && right.known && right.value != INT64_MIN) ||
