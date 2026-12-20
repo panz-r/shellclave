@@ -65,6 +65,65 @@ static void check_index(const shell_flow_graph_t *g, uint16_t start) {
   }
 }
 
+typedef struct {
+  bool cuts[SHELL_FLOW_MAX_POINTS], visited[SHELL_FLOW_MAX_POINTS];
+  bool stop;
+  unsigned count;
+} backward_probe_t;
+
+static SHELL_NONNULL(2, 3) shell_flow_visit_t
+    record_backward(uint16_t id, const shell_flow_point_t *point, void *data) {
+  (void)point;
+  backward_probe_t *probe = data;
+  CHECK(!probe->visited[id]);
+  probe->visited[id] = true;
+  ++probe->count;
+  if (probe->stop)
+    return SHELL_FLOW_STOP;
+  return probe->cuts[id] ? SHELL_FLOW_CUT : SHELL_FLOW_FOLLOW;
+}
+
+/* Compare backward cuts with forward transitive closure on a physically
+ * pruned copy: neither the oracle nor its graph uses the reverse index. */
+static void check_four_point_cuts(const shell_flow_graph_t *g,
+                                  unsigned root_bits) {
+  shell_flow_reverse_t index;
+  shell_flow_reverse_build(g, &index);
+  uint16_t roots[4], count = 0;
+  for (uint16_t id = 0; id < 4; ++id)
+    if (root_bits & (1u << id))
+      roots[count++] = id;
+  backward_probe_t probe = {0};
+  for (unsigned cut_bits = 0; cut_bits < 16; ++cut_bits) {
+    shell_flow_graph_t pruned = {.point_count = 4};
+    memset(probe.visited, 0, 4 * sizeof(*probe.visited));
+    probe.count = 0;
+    for (uint16_t id = 0; id < 4; ++id)
+      probe.cuts[id] = (cut_bits & (1u << id)) != 0;
+    for (uint16_t id = 0; id < 4; ++id) {
+      if (probe.cuts[id])
+        continue;
+      const shell_flow_point_t *in = &g->points[id];
+      shell_flow_point_t *out = &pruned.points[id];
+      for (uint8_t e = 0; e < in->successor_count; ++e) {
+        uint16_t to = in->successor[e];
+        if (!probe.cuts[to])
+          out->successor[out->successor_count++] = to;
+      }
+    }
+    CHECK(shell_flow_walk_reverse(g, &index, roots, count, record_backward,
+                                  &probe));
+    for (uint16_t start = 0; start < 4; ++start) {
+      bool reached[4], can_exit = false;
+      closure(&pruned, start, SHELL_FLOW_NO_POINT, reached);
+      for (uint16_t i = 0; i < count; ++i)
+        if (!probe.cuts[start] && !probe.cuts[roots[i]])
+          can_exit |= reached[roots[i]];
+      CHECK((probe.visited[start] && !probe.cuts[start]) == can_exit);
+    }
+  }
+}
+
 static void all_four_point_graphs(void) {
   /* Each point can have no successors, one of four, or one of six pairs.
    * Covers disconnected, cyclic, irreducible and reflexive-edge graphs. */
@@ -82,6 +141,7 @@ static void all_four_point_graphs(void) {
     }
     for (uint16_t start = 0; start < g.point_count; ++start)
       check_index(&g, start);
+    check_four_point_cuts(&g, 1u + sample % 15u);
   }
 }
 
@@ -112,6 +172,20 @@ static void larger_graphs(void) {
     g.points[v].successor[0] = (uint16_t)((v + 1u) % g.point_count);
     g.points[v].successor[1] = 0;
   }
+  shell_flow_reverse_t reverse;
+  shell_flow_reverse_build(&g, &reverse);
+  CHECK(reverse.offsets[g.point_count] == 2u * g.point_count);
+  CHECK(reverse.offsets[1] == g.point_count + 1u);
+  uint16_t duplicate_roots[] = {0, 0};
+  backward_probe_t probe = {0};
+  CHECK(shell_flow_walk_reverse(&g, &reverse, duplicate_roots, 2,
+                                record_backward, &probe));
+  CHECK(probe.count == g.point_count);
+  memset(&probe, 0, sizeof(probe));
+  probe.stop = true;
+  CHECK(!shell_flow_walk_reverse(&g, &reverse, duplicate_roots, 2,
+                                 record_backward, &probe));
+  CHECK(probe.count == 1 && probe.visited[0]);
   shell_flow_dominators_t index;
   shell_flow_dominators_build(&g, 0, &index);
   for (uint16_t v = 0; v < g.point_count; ++v) {
@@ -120,6 +194,62 @@ static void larger_graphs(void) {
           (v ? v - 1u : SHELL_FLOW_NO_POINT));
     for (uint16_t a = 0; a < g.point_count; ++a)
       CHECK(shell_flow_dominates(&index, a, v) == (a <= v));
+  }
+}
+
+/* Example 14's graph primitive: cut every matching cleanup invocation,
+ * then ask if successful creation can still reach either normal exit. The
+ * two arms need not share one cleanup point, and setup is not invocation. */
+static void cleanup_normal_exit_paths(void) {
+  static const struct {
+    const char *source;
+    bool misses_cleanup;
+  } cases[] = {
+      {"create scratch && { if probe; then clean scratch; "
+       "else clean scratch; fi; }",
+       false},
+      {"create scratch && { if probe; then clean scratch; "
+       "else clean other; fi; }",
+       true},
+      {"create scratch && { probe && clean scratch; }", true},
+      {"clean scratch; create scratch", true},
+      {"create scratch && clean scratch <config", true},
+      {"create scratch && ! clean scratch", false},
+      {"create scratch && { probe || clean scratch; }", true},
+  };
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  shell_flow_reverse_t reverse;
+  const uint16_t exits[] = {SHELL_FLOW_EXIT_SUCCESS_ID,
+                            SHELL_FLOW_EXIT_FAILURE_ID};
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    shell_flow_reverse_build(&flow, &reverse);
+    backward_probe_t probe = {0};
+    uint16_t created = SHELL_FLOW_NO_POINT;
+    for (uint16_t id = 0; id < flow.point_count; ++id) {
+      const shell_flow_point_t *p = &flow.points[id];
+      if (p->kind != SHELL_FLOW_INVOKE && p->kind != SHELL_FLOW_RETURN_SUCCESS)
+        continue;
+      const shell_dep_cmd_t *cmd = &graph.nodes[p->owner].cmd;
+      if (cmd->token_count != 2 || cmd->token_lens[1] != 7 ||
+          memcmp(cmd->tokens[1], "scratch", 7))
+        continue;
+      if (p->kind == SHELL_FLOW_INVOKE && cmd->token_lens[0] == 5 &&
+          !memcmp(cmd->tokens[0], "clean", 5))
+        probe.cuts[id] = true;
+      if (p->kind == SHELL_FLOW_RETURN_SUCCESS && cmd->token_lens[0] == 6 &&
+          !memcmp(cmd->tokens[0], "create", 6))
+        created = id;
+    }
+    CHECK(created != SHELL_FLOW_NO_POINT);
+    CHECK(shell_flow_walk_reverse(&flow, &reverse, exits, 2, record_backward,
+                                  &probe));
+    CHECK(probe.visited[created] == cases[t].misses_cleanup);
   }
 }
 
@@ -525,13 +655,14 @@ int main(void) {
   all_four_point_graphs();
   larger_graphs();
   script_flows();
+  cleanup_normal_exit_paths();
   compact_routes();
   resumed_compound_setup();
   negated_file_setup();
   excluded_case_commands();
   wide_case_routes();
   uncertified_compounds();
-  puts("58,564 exhaustive rooted graphs, 2,000 larger graphs, a capacity "
-       "graph, and parser-derived flow checks passed");
+  puts("58,564 exhaustive rooted graphs, 234,256 reverse cut sets, 2,000 "
+       "larger graphs, a capacity graph, and parser-derived checks passed");
   return EXIT_SUCCESS;
 }

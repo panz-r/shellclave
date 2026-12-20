@@ -1,5 +1,7 @@
 #include "shell_flow.h"
 
+#include <string.h>
+
 /* IDs are biased by one so zero means no stage. A group is one root-list
  * stage; its status lists are not successive commands in that list. */
 _Static_assert(SHELL_DEP_MAX_NODES < UINT8_MAX, "control shape node IDs");
@@ -473,14 +475,13 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
   if (!control_shape_build(graph, &shape))
     return false;
 
-  enum { EXIT_SUCCESS = 1, EXIT_FAILURE = 2 };
   control_builder_t build = {.out = out, .dep = graph, .shape = &shape};
   uint16_t used = 3;
   out->points[SHELL_FLOW_ENTRY_ID] = (shell_flow_point_t){
       .kind = SHELL_FLOW_ENTRY, .owner = SHELL_FLOW_NO_OWNER};
-  out->points[EXIT_SUCCESS] = (shell_flow_point_t){
+  out->points[SHELL_FLOW_EXIT_SUCCESS_ID] = (shell_flow_point_t){
       .kind = SHELL_FLOW_EXIT_SUCCESS, .owner = SHELL_FLOW_NO_OWNER};
-  out->points[EXIT_FAILURE] = (shell_flow_point_t){
+  out->points[SHELL_FLOW_EXIT_FAILURE_ID] = (shell_flow_point_t){
       .kind = SHELL_FLOW_EXIT_FAILURE, .owner = SHELL_FLOW_NO_OWNER};
   for (uint32_t i = 0; i < graph->node_count; ++i) {
     const shell_dep_node_t *node = &graph->nodes[i];
@@ -516,8 +517,10 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
     }
   }
   control_link(out, SHELL_FLOW_ENTRY_ID,
-               shape.head ? build.base[shape.head - 1u] : EXIT_SUCCESS);
-  if (!control_lists(&build, EXIT_SUCCESS, EXIT_FAILURE))
+               shape.head ? build.base[shape.head - 1u]
+                          : SHELL_FLOW_EXIT_SUCCESS_ID);
+  if (!control_lists(&build, SHELL_FLOW_EXIT_SUCCESS_ID,
+                     SHELL_FLOW_EXIT_FAILURE_ID))
     return false;
   out->point_count = used;
   return true;
@@ -546,6 +549,66 @@ bool shell_flow_walk(const shell_flow_graph_t *graph, uint16_t start,
         pending[count++] = next;
       }
     }
+  }
+  return true;
+}
+
+_Static_assert(2u * SHELL_FLOW_MAX_POINTS <= UINT16_MAX,
+               "reverse edge offsets must fit uint16_t");
+
+void shell_flow_reverse_build(const shell_flow_graph_t *graph,
+                              shell_flow_reverse_t *out) {
+  uint16_t n = graph->point_count;
+  uint16_t *offset = out->offsets;
+  memset(offset, 0, (n + 1u) * sizeof(*offset));
+  for (uint16_t from = 0; from < n; ++from) {
+    const shell_flow_point_t *point = &graph->points[from];
+    for (uint8_t i = 0; i < point->successor_count; ++i)
+      ++offset[point->successor[i] + 1u];
+  }
+  for (uint16_t v = 1; v <= n; ++v)
+    offset[v] += offset[v - 1u];
+  for (uint16_t from = 0; from < n; ++from) {
+    const shell_flow_point_t *point = &graph->points[from];
+    for (uint8_t i = 0; i < point->successor_count; ++i)
+      out->predecessors[offset[point->successor[i]]++] = from;
+  }
+  /* Each cursor now equals the end of its segment. Shift the ends back to
+   * their boundary slots, avoiding a separate per-point cursor array. */
+  memmove(offset + 1, offset, n * sizeof(*offset));
+  offset[0] = 0;
+}
+
+static inline SHELL_NONNULL(1, 2, 3) void flow_push_unseen(uint8_t *seen,
+                                                           uint16_t *pending,
+                                                           uint16_t *count,
+                                                           uint16_t id) {
+  uint8_t bit = (uint8_t)(1u << (id % 8u));
+  if (!(seen[id / 8u] & bit)) {
+    seen[id / 8u] |= bit;
+    pending[(*count)++] = id;
+  }
+}
+
+bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,
+                             const shell_flow_reverse_t *index,
+                             const uint16_t *roots, uint16_t root_count,
+                             shell_flow_visit_fn visit, void *context) {
+  uint8_t seen[(SHELL_FLOW_MAX_POINTS + 7u) / 8u];
+  memset(seen, 0, (graph->point_count + 7u) / 8u);
+  uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
+  while (root_count)
+    flow_push_unseen(seen, pending, &count, roots[--root_count]);
+  while (count) {
+    uint16_t id = pending[--count];
+    shell_flow_visit_t action = visit(id, &graph->points[id], context);
+    if (action == SHELL_FLOW_STOP)
+      return false;
+    if (action == SHELL_FLOW_CUT)
+      continue;
+    uint16_t start = index->offsets[id];
+    for (uint16_t edge = index->offsets[id + 1u]; edge > start;)
+      flow_push_unseen(seen, pending, &count, index->predecessors[--edge]);
   }
   return true;
 }

@@ -9,6 +9,8 @@ extern "C" {
 
 #define SHELL_FLOW_MAX_POINTS (3u + 6u * SHELL_DEP_MAX_NODES)
 #define SHELL_FLOW_ENTRY_ID UINT16_C(0)
+#define SHELL_FLOW_EXIT_SUCCESS_ID UINT16_C(1)
+#define SHELL_FLOW_EXIT_FAILURE_ID UINT16_C(2)
 #define SHELL_FLOW_NO_OWNER UINT8_MAX
 
 typedef enum {
@@ -36,8 +38,8 @@ typedef struct {
 
 /* Build a policy-independent, conservative flow graph from an unchanged
  * Shellsplit dependency graph. This tier owns no source data; owner IDs
- * refer to that graph's node indices. Other than ENTRY_ID, point IDs and
- * routing points belong to this particular build, not the source contract.
+ * refer to that graph's node indices. Only the entry and normal-exit IDs
+ * are fixed; other point IDs belong to this build, not the source contract.
  * Storage must not overlap graph.
  *
  * The domain is foreground direct simple commands and certified nested
@@ -47,9 +49,10 @@ typedef struct {
  * missed patterns and selected empty actions.
  * A selected trailing empty action resets the last body's normal status. Owners
  * in unselected arms can remain in the depgraph without points in this
- * projection. Both command results are possible; termination is not needed to
- * overapproximate paths to later points. An ordinary file-open failure can skip
- * invocation or skip a compound before its condition, selector or body.
+ * projection. Both command results are possible. The exit points summarize
+ * normal script completion, not all early termination; this projection alone
+ * cannot prove a runtime cleanup obligation. An ordinary file-open failure can
+ * skip invocation or skip a compound before its condition, selector or body.
  * Foreground compound setup failure is not inverted by !; a normal compound
  * result is. The CFG does not determine which opens occurred before a later one
  * failed. Effect facts remain in the dependency graph. A path in the flow graph
@@ -75,6 +78,34 @@ typedef shell_flow_visit_t (*shell_flow_visit_fn)(
 bool shell_flow_walk(const shell_flow_graph_t *graph, uint16_t start,
                      shell_flow_visit_fn visit, void *context)
     SHELL_NONNULL(1, 3);
+
+/* Compact incoming adjacency for repeated backward queries on one graph.
+ * Point i's predecessors are predecessors[offsets[i] .. offsets[i+1]).
+ * The bound follows from the graph's two successors per point. */
+typedef struct {
+  uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
+  uint16_t predecessors[2u * SHELL_FLOW_MAX_POINTS];
+} shell_flow_reverse_t;
+
+/* Build in O(points + edges) time without allocating. The graph must have
+ * 1..SHELL_FLOW_MAX_POINTS points and valid successor IDs. out and graph
+ * must not overlap. Keep the topology unchanged for the life of the index. */
+void shell_flow_reverse_build(const shell_flow_graph_t *graph,
+                              shell_flow_reverse_t *out) SHELL_NONNULL(1, 2);
+
+/* Backward walk from one or more points of this exact indexed graph. roots
+ * contains root_count valid IDs (1..graph->point_count); duplicates are OK.
+ * CUT visits a point but does not follow its predecessors. Otherwise the
+ * callback contract matches shell_flow_walk, including STOP. No allocations;
+ * each reached point is visited once, in O(root_count + reached edges + points)
+ * time. Use both normal-exit IDs to find paths that can complete without
+ * passing a chosen set of cut points. A reached non-cut point establishes a
+ * path in the model only, not a feasible or inevitable runtime path. */
+bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,
+                             const shell_flow_reverse_t *index,
+                             const uint16_t *roots, uint16_t root_count,
+                             shell_flow_visit_fn visit, void *context)
+    SHELL_NONNULL(1, 2, 3, 5);
 
 #define SHELL_FLOW_NO_POINT UINT16_MAX
 
