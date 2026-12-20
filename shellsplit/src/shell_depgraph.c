@@ -27976,6 +27976,7 @@ typedef enum {
   DEP_PRINTF_SIGNED_SIGN,
   DEP_PRINTF_SIGNED_LEFT,
   DEP_PRINTF_GROUPING,
+  DEP_PRINTF_GROUPING_LEFT,
   DEP_PRINTF_LONG_LENGTH,
   DEP_PRINTF_INTEGER_LENGTH,
   DEP_PRINTF_SHORT_LENGTH,
@@ -28008,7 +28009,12 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     *modifier = byte;
     return true;
   }
-  if (*state == DEP_PRINTF_GROUPING) {
+  if (*state == DEP_PRINTF_GROUPING && byte == '-') {
+    /* Use the same grouped conversion set in either flag order. */
+    *state = DEP_PRINTF_GROUPING_LEFT;
+    return true;
+  }
+  if (*state == DEP_PRINTF_GROUPING || *state == DEP_PRINTF_GROUPING_LEFT) {
     if (digit || byte == '.') {
       *state = DEP_PRINTF_WIDTH;
     } else {
@@ -28113,7 +28119,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
   if (*state == DEP_PRINTF_LEFT_WIDTH_START) {
     if (byte == '\'') {
       *modifier = byte;
-      *state = DEP_PRINTF_GROUPING;
+      *state = DEP_PRINTF_GROUPING_LEFT;
       return true;
     }
     if (byte == '#') {
