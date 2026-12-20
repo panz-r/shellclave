@@ -383,6 +383,17 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
               : parity(left) == PARITY_EVEN && parity(right) == PARITY_EVEN
                   ? PARITY_EVEN
                   : PARITY_UNKNOWN};
+    /* The nonpositive small interval excludes the signed minimum. */
+    if (((op == OP_DIV || op == OP_MUL) && left.lower_two && right.known &&
+         right.value == -1) ||
+        (op == OP_MUL && right.lower_two && left.known && left.value == -1)) {
+      arithmetic_value_t bound = left.lower_two ? left : right;
+      bool nonzero = truth_nonzero(bound);
+      return (arithmetic_value_t){.defined = !nonzero,
+                                  .nonzero = nonzero,
+                                  .upper_two = true,
+                                  .parity = parity(bound)};
+    }
     /* Multiplication by either zero or one cannot overflow. */
     if (op == OP_MUL) {
       if (left.boolean && right.boolean)
