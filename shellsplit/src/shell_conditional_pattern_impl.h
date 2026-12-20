@@ -2095,10 +2095,11 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   size_t preceding = 0;
   while (preceding < p->count && p->atoms[preceding].kind == '?')
     ++preceding;
-  size_t anchor = 1u + preceding;
-  if (length > 64u || preceding > 8u || p->count < 4u + preceding ||
-      p->atoms[preceding].kind != '*' || p->quoted[preceding] ||
-      p->bytes[preceding] != '*' || p->atoms[anchor].kind != '[')
+  bool leading = preceding < p->count && p->atoms[preceding].kind == '*';
+  size_t anchor = preceding + leading;
+  if (length > 64u || preceding > 8u || anchor >= p->count ||
+      (leading && (p->quoted[preceding] || p->bytes[preceding] != '*')) ||
+      p->atoms[anchor].kind != '[')
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (!shell_source_work_charge(preceding))
     return SHELL_CASE_MATCH_LIMIT;
@@ -2118,9 +2119,10 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
     ++following;
   if (following > 8u)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
-  if (slot < anchor + 1u || slot + 2u + following != p->count ||
-      p->atoms[slot].kind != '[' ||
-      p->atoms[slot + 1u + following].kind != '*' || slot - anchor - 1u > 8u)
+  bool trailing = slot + 1u + following < p->count &&
+                  p->atoms[slot + 1u + following].kind == '*';
+  if (slot < anchor + 1u || slot + 1u + following + trailing != p->count ||
+      p->atoms[slot].kind != '[' || slot - anchor - 1u > 8u)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   const shell_scalar_pattern_atom_t *first = &p->atoms[anchor],
                                     *second = &p->atoms[slot];
@@ -2139,11 +2141,13 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   }
   bool question = question_count != 0u && question_count == bridge;
   bool mixed = question_count != 0u && !question;
+  if (!(leading && trailing) && (!(leading || trailing) || !mixed))
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t open = close + 1u + bridge,
          last = case_star_pair_end(p, open, second->negate);
-  if (!last || last + 2u + following != p->length ||
-      p->quoted[last + 1u + following] ||
-      p->bytes[last + 1u + following] != '*')
+  if (!last || last + 1u + following + trailing != p->length ||
+      (trailing && (p->quoted[last + 1u + following] ||
+                    p->bytes[last + 1u + following] != '*')))
     return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
                                          : SHELL_CASE_UNSUPPORTED_PATTERN;
   if (!shell_source_work_charge(following))
@@ -2227,10 +2231,13 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
         if (!shell_source_work_charge(j - prev + unit))
           return SHELL_CASE_MATCH_LIMIT;
       }
-      if (mode
-              ? (!wide_possible || prev < first_wide || next + unit > last_wide)
-              : (prev < preceding || length - next - unit < following))
-        continue; /* Preserve disjoint required units at both subject edges. */
+      if (mode ? !wide_possible : following > length)
+        continue;
+      size_t head = mode ? first_wide : preceding;
+      size_t tail = mode ? last_wide : length - following;
+      if (prev < head || next + unit > tail || (!leading && prev != head) ||
+          (!trailing && next + unit != tail))
+        continue; /* A missing star leaves no surplus beyond required units. */
       unsigned left_masks = 0, right_masks = 0;
       shell_case_match_t a = case_star_list_match(
           p, anchor + 1u + first->negate, close, first, subject, length,
