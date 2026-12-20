@@ -12154,7 +12154,7 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
 }
 
 typedef struct {
-  bool percent, other, invalid_conversion, precision;
+  bool percent, other, invalid_conversion, precision, length_modifier;
 } dep_printf_bare_percent_t;
 
 static SHELL_NONNULL(2) bool dep_printf_bare_percent_byte(unsigned char byte,
@@ -12162,9 +12162,14 @@ static SHELL_NONNULL(2) bool dep_printf_bare_percent_byte(unsigned char byte,
   dep_printf_bare_percent_t *format = context;
   /* Literal width and precision do not own argv words. Dynamic * fields
    * and repeated precision markers are outside the proof. */
-  if (format->percent && !format->other &&
+  if (format->percent && !format->other && !format->length_modifier &&
       (shell_ascii_digit(byte) || (byte == '.' && !format->precision))) {
     format->precision |= byte == '.';
+    return true;
+  }
+  /* Length modifiers still precede the conversion and consume no argv. */
+  if (format->percent && !format->other && shell_ascii_in("hjlLtz", byte)) {
+    format->length_modifier = true;
     return true;
   }
   if (format->percent && !format->other && byte == 'Z')
