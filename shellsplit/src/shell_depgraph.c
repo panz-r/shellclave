@@ -41431,20 +41431,16 @@ dep_visit_conditional_name_query(const char *word, size_t length,
 
 /* Visit the parameter reads of potentially reached primary operands. */
 static bool dep_visit_compound_reads(const shell_dep_cmd_t *cmd,
+                                     const shell_conditional_t *condition,
                                      shell_test_presence_observer_t observer,
                                      void *context) {
-  shell_conditional_t condition;
-  if (!dep_reparse_retained_conditional(cmd, &condition) ||
-      condition.frame != SHELL_CONDITIONAL_COMPLETE ||
-      condition.after != cmd->conditional_expression_length + 6)
-    return false;
   bool reachable[SHELL_CONDITIONAL_MAX_NODES];
-  dep_mark_potentially_reached_condition_nodes(cmd, &condition, reachable);
+  dep_mark_potentially_reached_condition_nodes(cmd, condition, reachable);
   bool proved = true;
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
-  for (unsigned i = 0; i < condition.count; ++i) {
-    const shell_condition_node_t *node = &condition.nodes[i];
+  for (unsigned i = 0; i < condition->count; ++i) {
+    const shell_condition_node_t *node = &condition->nodes[i];
     if (!reachable[i] || node->operation != SHELL_CONDITION_PRIMARY)
       continue;
     const shell_conditional_primary_t *primary = &node->primary;
@@ -43792,18 +43788,14 @@ static int dep_compare_presence_names(const void *left, const void *right) {
  * presence queries have the same possible-reach inventory independently of
  * entry facts or a word resolver. Do not require source-only may-reads in a
  * dynamically resolved expression or across a coverage barrier. */
-static bool dep_compound_reads_complete(const shell_dep_cmd_t *cmd) {
+static bool dep_compound_reads_complete(const shell_dep_cmd_t *cmd,
+                                        const shell_conditional_t *condition) {
   if (cmd->conditional_unresolved || cmd->conditional_arithmetic_unresolved)
-    return false;
-  shell_conditional_t condition;
-  if (!dep_reparse_retained_conditional(cmd, &condition) ||
-      condition.frame != SHELL_CONDITIONAL_COMPLETE ||
-      condition.after != cmd->conditional_expression_length + 6)
     return false;
   dep_token_t names[SHELL_CONDITIONAL_MAX_NODES];
   size_t count = 0;
-  for (unsigned i = 0; i < condition.count; ++i) {
-    const shell_condition_node_t *node = &condition.nodes[i];
+  for (unsigned i = 0; i < condition->count; ++i) {
+    const shell_condition_node_t *node = &condition->nodes[i];
     if (node->operation != SHELL_CONDITION_PRIMARY)
       continue;
     const shell_conditional_primary_t *p = &node->primary;
@@ -43879,16 +43871,12 @@ static bool dep_test_argument_reads_complete(const char *word, size_t length) {
  * Do not turn the entire conservative reachability walk into a completeness
  * requirement. Limit this proof to side-effect-free, single-field words. */
 static bool dep_compound_first_reads(const shell_dep_cmd_t *cmd,
+                                     const shell_conditional_t *condition,
                                      dep_parameter_read_replay_t *replay) {
-  shell_conditional_t condition;
-  if (!dep_reparse_retained_conditional(cmd, &condition) ||
-      condition.frame != SHELL_CONDITIONAL_COMPLETE ||
-      condition.after != cmd->conditional_expression_length + 6)
-    return false;
-  unsigned n = condition.root;
-  while (condition.nodes[n].operation != SHELL_CONDITION_PRIMARY)
-    n = condition.nodes[n].left;
-  const shell_conditional_primary_t *p = &condition.nodes[n].primary;
+  unsigned n = condition->root;
+  while (condition->nodes[n].operation != SHELL_CONDITION_PRIMARY)
+    n = condition->nodes[n].left;
+  const shell_conditional_primary_t *p = &condition->nodes[n].primary;
   bool numeric = shell_conditional_numeric(p->predicate);
   bool name_query = shell_conditional_name_query(p->predicate);
   for (unsigned side = 0; side < p->operand_count; ++side) {
@@ -44027,21 +44015,28 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
         dep_validation_error(result,
                              "CMD node %u: missing arithmetic operand read", i);
     }
+    shell_conditional_t condition;
     if (compound) {
       DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_COMPOUND_READ_CHECK);
-      if (i == entry_command && !cmd->has_redirections && !cmd->group_depth &&
-          !index->command_assignment[i] && !index->unowned_assignment) {
+      bool prepared = dep_reparse_retained_conditional(cmd, &condition) &&
+                      condition.frame == SHELL_CONDITIONAL_COMPLETE &&
+                      condition.after == cmd->conditional_expression_length + 6;
+      if (prepared && i == entry_command && !cmd->has_redirections &&
+          !cmd->group_depth && !index->command_assignment[i] &&
+          !index->unowned_assignment) {
         uint16_t first_remaining[SHELL_DEP_MAX_NODES];
         memcpy(first_remaining, remaining,
                graph->node_count * sizeof(remaining[0]));
         dep_parameter_read_replay_t first = replay;
         first.remaining = first_remaining;
-        if (dep_compound_first_reads(cmd, &first) &&
+        if (dep_compound_first_reads(cmd, &condition, &first) &&
             first.matched != first.expected)
           dep_validation_error(
               result, "CMD node %u: missing first compound parameter read", i);
       }
-      proved = dep_visit_compound_reads(cmd, dep_match_parameter_read, &replay);
+      proved = prepared &&
+               dep_visit_compound_reads(cmd, &condition,
+                                        dep_match_parameter_read, &replay);
       count = 0;
     }
     for (uint32_t w = first; w < count && proved; ++w) {
@@ -44125,9 +44120,10 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
           group ? "GROUP" : "CMD", i);
     if (!group && proved && !cmd->has_redirections && !cmd->group_depth &&
         replay.expected != index->parameter_env_reads[i] &&
-        (lowered_test || (i == entry_command &&
-                          (primary || presence_known ||
-                           (compound && dep_compound_reads_complete(cmd))))))
+        (lowered_test ||
+         (i == entry_command &&
+          (primary || presence_known ||
+           (compound && dep_compound_reads_complete(cmd, &condition))))))
       dep_validation_error(result, "CMD node %u: missing parameter read", i);
   }
 }
