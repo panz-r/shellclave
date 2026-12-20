@@ -17655,20 +17655,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                                  index, root))
         graph->status |= SHELL_DEP_STATUS_TRUNCATED;
     }
-    uint32_t start = workspace->time_pipe_target_count;
-    uint32_t room = SHELL_DEP_MAX_EDGES - start;
-    uint32_t retained = target_count < room ? target_count : room;
-    bool overflow = retained < target_count;
-    for (uint32_t in = 0; in < retained; ++in)
-      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TIME_PIPE_TARGETS);
-    if (retained)
-      memcpy(workspace->time_pipe_targets + start, targets,
-             retained * sizeof(*targets));
-    workspace->time_pipe_start[pipe] = start;
-    workspace->time_pipe_count[pipe] = retained;
-    workspace->time_pipe_target_count = start + retained;
-    if (overflow)
-      graph->status |= SHELL_DEP_STATUS_TRUNCATED;
+    /* Only a directly timed owner can materialize a timing pipe target. */
+    if (collect_time_reports) {
+      uint32_t start = workspace->time_pipe_target_count;
+      uint32_t room = SHELL_DEP_MAX_EDGES - start;
+      uint32_t retained = target_count < room ? target_count : room;
+      bool overflow = retained < target_count;
+      for (uint32_t in = 0; in < retained; ++in)
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TIME_PIPE_TARGETS);
+      if (retained)
+        memcpy(workspace->time_pipe_targets + start, targets,
+               retained * sizeof(*targets));
+      workspace->time_pipe_start[pipe] = start;
+      workspace->time_pipe_count[pipe] = retained;
+      workspace->time_pipe_target_count = start + retained;
+      if (overflow)
+        graph->status |= SHELL_DEP_STATUS_TRUNCATED;
+    }
     uint32_t terminal = UINT32_MAX;
     for (uint32_t out = 0; out < source_count; out++) {
       bool complete = true;
@@ -17693,13 +17696,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
               graph, max_edges, sources[out].owner, terminal, SHELL_EDGE_PIPE,
               dep_stream_fd(&sources[out]), dep_fd_numeric(0),
               SHELL_DEP_EDGE_FLAG_NONE);
-          if (workspace->time_pipe_target_count < SHELL_DEP_MAX_EDGES) {
-            workspace->time_pipe_targets[workspace->time_pipe_target_count++] =
-                (dep_stream_use_t){terminal, 0,    pipe, DEP_FD_ACCESS_READ,
-                                   false,    NULL, 0};
-            workspace->time_pipe_count[pipe]++;
-          } else {
-            graph->status |= SHELL_DEP_STATUS_TRUNCATED;
+          if (collect_time_reports) {
+            if (workspace->time_pipe_target_count < SHELL_DEP_MAX_EDGES) {
+              workspace
+                  ->time_pipe_targets[workspace->time_pipe_target_count++] =
+                  (dep_stream_use_t){terminal, 0,    pipe, DEP_FD_ACCESS_READ,
+                                     false,    NULL, 0};
+              workspace->time_pipe_count[pipe]++;
+            } else {
+              graph->status |= SHELL_DEP_STATUS_TRUNCATED;
+            }
           }
         } else
           complete = dep_add_resolved_edge_refs(
