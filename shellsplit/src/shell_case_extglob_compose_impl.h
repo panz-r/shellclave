@@ -144,6 +144,9 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
           /* POSIX excludes portable letters, digits and space but does
            * not require particular punctuation in arbitrary locales. */
           {"[:punct:]", 0, CASE_NFA_EXCLUDED_ALL},
+          /* Letters and digits are graphical and space is printable.
+           * LC_CTYPE cannot assign them to cntrl. Other bytes are unknown. */
+          {"[:cntrl:]", 0, CASE_NFA_EXCLUDED_ALL},
       };
       bool recognized = false;
       for (size_t k = 0; k < sizeof classes / sizeof *classes; ++k) {

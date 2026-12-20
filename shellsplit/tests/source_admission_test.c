@@ -6165,6 +6165,9 @@ static void source_composed_pattern_members(void) {
       {"[[ a == @([[:punct:]]|z) ]]", true, false},
       {"[[ ' ' == @([![:punct:]]|z) ]]", true, true},
       {"[[ '!' == @([[:punct:]]|z) ]]", false, false},
+      {"[[ 4 == @([[:cntrl:]]|z) ]]", true, false},
+      {"[[ a == @([![:cntrl:][:punct:]]|z) ]]", true, true},
+      {"[[ '\t' == @([[:cntrl:]]|z) ]]", false, false},
       /* end of extended bracket and affix cases */
   };
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
