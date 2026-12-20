@@ -3423,8 +3423,14 @@ static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
   return true;
 }
 
-static SHELL_NONNULL(1, 4, 5) bool case_proof_negative_parts(
-    const char *source, size_t start, size_t end, size_t *list, size_t *close) {
+static SHELL_NONNULL(1, 4) bool case_proof_choice_delimiter(const char *pattern,
+                                                            size_t i,
+                                                            size_t end,
+                                                            size_t *at);
+
+static SHELL_NONNULL(1, 5, 6) bool case_proof_negative_parts(
+    const char *source, size_t start, size_t end, bool nested, size_t *list,
+    size_t *close) {
   size_t opener = start;
   while (opener < end && source[opener] != '!') {
     bool complement;
@@ -3453,6 +3459,17 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_negative_parts(
         return true;
       }
       word = i + 1;
+    } else if (nested &&
+               (byte == '@' || byte == '?' || byte == '*' || byte == '+') &&
+               end - i > 1 && source[i + 1] == '(') {
+      size_t delimiter = i + 2;
+      if (!shell_source_work_charge(1))
+        return false;
+      do {
+        if (!case_proof_choice_delimiter(source, delimiter, end, &delimiter))
+          return false;
+      } while (source[delimiter++] == '|');
+      i = delimiter - 1;
     } else if (byte == '[') {
       size_t after = i;
       bool complement;
@@ -3477,8 +3494,8 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
                                                         size_t start,
                                                         size_t end) {
   size_t a, a_end, b, b_end;
-  if (!case_proof_negative_parts(source, other, other_end, &a, &a_end) ||
-      !case_proof_negative_parts(source, start, end, &b, &b_end))
+  if (!case_proof_negative_parts(source, other, other_end, false, &a, &a_end) ||
+      !case_proof_negative_parts(source, start, end, true, &b, &b_end))
     return false;
   /* Fixed anchors consume the same number of positions on each side.
    * Their ordinary containment is independent of the reversed exclusion. */
@@ -3495,12 +3512,9 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
     }
     bool present = false;
     for (size_t word = b; word < b_end && !present;) {
-      size_t next = word;
-      while (next < b_end && source[next] != '|') {
-        if (!shell_source_work_charge(1))
-          return false;
-        ++next;
-      }
+      size_t next;
+      if (!case_proof_choice_delimiter(source, word, b_end + 1, &next))
+        return false;
       size_t length = stop - a;
       present = length == next - word && shell_source_work_charge(length) &&
                 !memcmp(source + a, source + word, length);
@@ -4510,8 +4524,9 @@ static SHELL_NONNULL(1, 4) bool case_proof_choice_delimiter(const char *pattern,
       ++i;
     } else if (c == '[') {
       bool complement;
-      if (!case_proof_fixed_atom(pattern, end, &i, true, &complement) ||
-          complement)
+      /* A complete bracket atom is not a delimiter; its polarity is
+       * checked later by whichever inclusion or finite checker uses it. */
+      if (!case_proof_fixed_atom(pattern, end, &i, true, &complement))
         return false;
     } else if (c == '*' || c == '?') {
       /* A wildcard is not a separator. The finite-word visitor still
