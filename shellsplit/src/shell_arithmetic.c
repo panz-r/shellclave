@@ -209,8 +209,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     break;
   case OP_DIV:
   case OP_MOD:
-    if (!b || (a == INT64_MIN && b == -1))
+    if (!b)
       break;
+    /* Bash defines INTMAX_MIN % -1 as zero. A wider intmax_t also
+     * yields zero here. Division is width-sensitive; leave it unknown. */
+    if (a == INT64_MIN && b == -1)
+      return op == OP_MOD ? known(0) : (arithmetic_value_t){0};
     return known(op == OP_DIV ? a / b : a % b);
   case OP_LEFT:
   case OP_RIGHT:
