@@ -35263,7 +35263,8 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
       dep_loop_parameter_t choice;
       if (dep_for_parse_parameter_expansion(text + start,
                                             fragment.after - start, &choice) &&
-          (choice.op == '-' || choice.op == 'D') &&
+          (choice.op == '-' || choice.op == 'D' || choice.op == '+' ||
+           choice.op == 'A') &&
           dep_loop_literal_default(&choice)) {
         cursor = fragment.after;
         ++count;
