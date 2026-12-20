@@ -30629,14 +30629,15 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
       uint32_t first = command_word + 1;
       if (dep_token_static_equals(&tokens.tokens[command_word], "help")) {
         uint32_t option = dep_loop_next_operand(&tokens, first);
-        if (option == tokens.count ||
-            !dep_token_static_equals(&tokens.tokens[option], "-s"))
-          goto failed;
-        uint32_t topic = dep_loop_next_operand(&tokens, option + 1);
-        if (topic == tokens.count ||
-            !dep_loop_help_topic(&tokens.tokens[topic]) ||
-            dep_loop_next_operand(&tokens, topic + 1) != tokens.count)
-          goto failed;
+        if (option != tokens.count) {
+          if (!dep_token_static_equals(&tokens.tokens[option], "-s"))
+            goto failed;
+          uint32_t topic = dep_loop_next_operand(&tokens, option + 1);
+          if (topic == tokens.count ||
+              !dep_loop_help_topic(&tokens.tokens[topic]) ||
+              dep_loop_next_operand(&tokens, topic + 1) != tokens.count)
+            goto failed;
+        }
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "times")) {
         if (dep_loop_next_operand(&tokens, first) != tokens.count)
@@ -46074,6 +46075,9 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
   if (dep_token_static_equals(&target, "times"))
     return cmd->token_count == 1;
   if (dep_token_static_equals(&target, "help")) {
+    /* With no topic Bash prints a compiled-in builtin summary. */
+    if (cmd->token_count == 1)
+      return true;
     if (cmd->token_count != 3)
       return false;
     dep_token_t option = {cmd->tokens[1], cmd->token_lens[1]};
