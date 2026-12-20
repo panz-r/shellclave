@@ -38134,6 +38134,25 @@ static SHELL_NONNULL(1) bool dep_loop_string_subject_transform(
   return choice->op == '#' || choice->op == '%' || choice->op == 'R';
 }
 
+/* A quoted alternate may contain literal glob bytes and spaces. Admit
+ * only the unchanged source operand here: internal quotes and escapes
+ * have quote-context rules that this recognizer does not establish. */
+static SHELL_NONNULL(1, 3) bool dep_loop_quoted_literal_alternate(
+    const char *word, size_t length, const dep_loop_parameter_t *choice) {
+  if ((choice->op != '+' && choice->op != 'A') ||
+      choice->operand_length >= length ||
+      !shell_source_work_charge(choice->operand_length) ||
+      memcmp(word + length - 1u - choice->operand_length, choice->operand,
+             choice->operand_length))
+    return false;
+  for (size_t j = 0; j < choice->operand_length; ++j) {
+    unsigned char byte = choice->operand[j];
+    if (!shell_ascii_alnum(byte) && !shell_ascii_in(" ._/-+@,:=*?[]", byte))
+      return false;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
     const char *text, size_t length, bool allow_literals, bool path_literals,
     bool value_transforms, const dep_loop_variable_view_t *empty_variables) {
@@ -38207,7 +38226,11 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
            (value_transforms && dep_loop_string_subject_transform(&choice)) ||
            ((choice.op == '-' || choice.op == 'D' || choice.op == '+' ||
              choice.op == 'A') &&
-            ((value_transforms && !fragment.quote) ||
+            ((value_transforms &&
+              (!fragment.quote ||
+               dep_loop_quoted_literal_alternate(
+                   text + fragment.start, fragment.after - fragment.start,
+                   &choice))) ||
              ((path_literals || value_transforms)
                   ? dep_loop_literal_path_operand(&choice)
                   : dep_loop_literal_default(&choice)))))) {
