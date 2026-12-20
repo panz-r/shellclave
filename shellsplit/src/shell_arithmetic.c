@@ -911,6 +911,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return (arithmetic_value_t){.defined = true,
                                   .boolean = left.boolean,
                                   .upper_two = left.upper_two};
+    /* This small dividend cannot hit the native minimum boundary. */
+    if (op == OP_DIV && left.upper_two && right.known && right.value == -1) {
+      bool nonzero = truth_nonzero(left);
+      return (arithmetic_value_t){.defined = !nonzero,
+                                  .nonzero = nonzero,
+                                  .lower_two = true,
+                                  .parity = parity(left)};
+    }
     /* Either admissible divisor magnitude (one or two) truncates an
      * exact unit dividend to zero or one in magnitude. */
     if (op == OP_DIV && left.known && (left.value == 1 || left.value == -1) &&
