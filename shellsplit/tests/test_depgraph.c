@@ -20051,6 +20051,50 @@ TEST(validation_rejects_missing_lowered_bridge) {
   pass_count++;
 }
 
+TEST(lowered_loop_file_routes) {
+  static const struct {
+    const char *source, *path;
+    shell_dep_edge_type_t mode;
+    unsigned fd;
+    bool pipe;
+  } cases[] = {
+      {"for i in x; do echo a >|out; done", "out", SHELL_EDGE_WRITE, 1, false},
+      {"for i in x; do cat a 2>|log; done", "log", SHELL_EDGE_WRITE, 2, false},
+      {"for i in x; do cat a <in | cat; done", "in", SHELL_EDGE_READ, 0, true},
+      {"for i in x; do cat a | cat >out; done", "out", SHELL_EDGE_WRITE, 1,
+       true},
+      {"for i in x; do >out echo text; done", "out", SHELL_EDGE_WRITE, 1,
+       false},
+      {"for i in x; do <in cat; done", "in", SHELL_EDGE_READ, 0, false},
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int file = find_file_doc(&graph, cases[i].path);
+    ASSERT(file >= 0);
+    bool route = false, pipe = false;
+    for (uint32_t j = 0; j < graph.edge_count; ++j) {
+      const shell_dep_edge_t *edge = &graph.edges[j];
+      if (edge->type == cases[i].mode)
+        route |=
+            edge->type == SHELL_EDGE_READ
+                ? edge->from == (uint32_t)file && edge->target_fd == cases[i].fd
+                : edge->to == (uint32_t)file && edge->source_fd == cases[i].fd;
+      pipe |= edge->type == SHELL_EDGE_PIPE && edge->source_fd == 1 &&
+              edge->target_fd == 0;
+    }
+    ASSERT(route && pipe == cases[i].pipe);
+  }
+  ASSERT(parse("for i in x; do cat a >out | cat; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do cat a | cat <in; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do >out cat | cat; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(validation_rejects_backgrounded_lowered_stage) {
   shell_dep_graph_t graph;
   ASSERT(parse("for x in a b; do cat; done", &graph) == SHELL_DEP_OK);
@@ -32396,6 +32440,7 @@ int main(int argc, char **argv) {
 #endif
   RUN(validation_rejects_truncated_lowered_guard);
   RUN(validation_rejects_missing_lowered_bridge);
+  RUN(lowered_loop_file_routes);
   RUN(validation_rejects_backgrounded_lowered_stage);
   RUN(validation_rejects_plain_cwd_absolute_disagreement);
   RUN(validation_rejects_missing_static_file_observation);

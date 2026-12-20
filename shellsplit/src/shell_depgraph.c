@@ -29537,6 +29537,19 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
       error = SHELL_DEP_ETRUNC;
       goto failed;
     }
+    uint32_t command_word = 0;
+    if (classify_redirect(&tokens.tokens[0]) != DEP_REDIRECT_NONE) {
+      if (!redirects || partial || transfer != DEP_LOOP_TRANSFER_NONE ||
+          tokens.count < 3 ||
+          !dep_loop_redirect(tokens.tokens, tokens.tokens + 1) ||
+          classify_redirect(&tokens.tokens[1]) != DEP_REDIRECT_NONE ||
+          dep_loop_is_test_command(&tokens.tokens[2]) ||
+          range->type == SHELL_TYPE_PIPELINE ||
+          (i + 1 < plan->body.count &&
+           plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE))
+        goto failed;
+      command_word = 2;
+    }
     bool require_data = false;
     if (transfer != DEP_LOOP_TRANSFER_NONE && i + 1 == plan->body.count) {
       if (range->type == SHELL_TYPE_PIPELINE ||
@@ -29550,20 +29563,20 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
               transfer == DEP_LOOP_TRANSFER_BREAK ? "break" : "continue")) {
         goto failed;
       }
-    } else if (dep_loop_is_test_command(&tokens.tokens[0])) {
+    } else if (dep_loop_is_test_command(&tokens.tokens[command_word])) {
       if (range->type == SHELL_TYPE_PIPELINE ||
           (i + 1 < plan->body.count &&
            plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE) ||
           !dep_loop_test_admitted(tokens.tokens, tokens.count, &require_data)) {
         goto failed;
       }
-    } else if (!dep_for_stable_command(&tokens.tokens[0])) {
+    } else if (!dep_for_stable_command(&tokens.tokens[command_word])) {
       goto failed;
     }
     bool document = i + 1 < plan->body.count &&
                     plan->body.cmds[i + 1].type == SHELL_TYPE_HEREDOC;
-    if (document &&
-        (dep_loop_is_test_command(&tokens.tokens[0]) || range->modifiers))
+    if (document && (dep_loop_is_test_command(&tokens.tokens[command_word]) ||
+                     range->modifiers))
       goto failed;
     bool pipe_in = range->type == SHELL_TYPE_PIPELINE;
     bool pipe_out = i + 1 < plan->body.count &&
@@ -29571,11 +29584,13 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
     bool pipe_stderr = pipe_out && plan->body.cmds[i + 1].pipe_input_mode ==
                                        SHELL_PIPE_MODE_STDOUT_AND_STDERR;
     unsigned redirected = 0;
-    for (uint32_t word = 1; word < tokens.count; ++word) {
+    for (uint32_t word = 0; word < tokens.count; ++word) {
+      if (word == command_word)
+        continue;
       const dep_token_t *arg = &tokens.tokens[word];
       if (classify_redirect(arg) != DEP_REDIRECT_NONE) {
         if (!redirects || document || word + 1 >= tokens.count ||
-            dep_loop_is_test_command(&tokens.tokens[0]))
+            dep_loop_is_test_command(&tokens.tokens[command_word]))
           goto failed;
         if (word >= 3 && redirected &&
             dep_loop_duplicate_file(&tokens.tokens[word - 2])) {
@@ -37841,6 +37856,25 @@ static SHELL_NONNULL(1) bool dep_lowered_edge_allowed(
           e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
 }
 
+/* A standard file prefix belongs to the range but not to command argv.
+ * Its first argument still lies within that exact lexical owner range. */
+static SHELL_NONNULL(1, 2, 4) bool dep_loop_event_contains_command(
+    const shell_dep_for_plan_t *plan, const char *segment_source,
+    uint32_t event, const char *command) {
+  const dep_ordered_owner_t *source_event = &plan->events[event];
+  const char *start = segment_source + source_event->start;
+  if (command == start)
+    return true;
+  if (source_event->owner < SHELL_MAX_GROUPS ||
+      (start[0] != '<' && start[0] != '>' &&
+       !(start[0] >= '0' && start[0] <= '2') && start[0] != '&'))
+    return false;
+  const shell_range_t *range =
+      &plan->body.cmds[source_event->owner - SHELL_MAX_GROUPS];
+  return command > start &&
+         command < segment_source + range->start + range->len;
+}
+
 static SHELL_NONNULL(1, 2) shell_dep_error_t
     dep_loop_analyze_and_append_segment(dep_loop_segment_analysis_t *build,
                                         const dep_loop_segment_span_t *span) {
@@ -37934,9 +37968,6 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   uint32_t segment_ordinal = build->segment_ordinal + 1;
   uint32_t command_count = 0;
   uint32_t first_command_node = UINT32_MAX, last_command_node = UINT32_MAX;
-  const char *first_command_start = segment_source + plan->events[0].start;
-  const char *last_command_start =
-      segment_source + plan->events[plan->event_count - 1].start;
   for (uint32_t n = 0; n < segment_result->graph.node_count; ++n) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
     shell_dep_node_t *node = &segment_result->graph.nodes[n];
@@ -37958,9 +37989,13 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
           return SHELL_DEP_EUNMODELED;
         first_command_node = last_command_node = n;
       }
-      if (node->cmd.token_count && node->cmd.tokens[0] == first_command_start)
+      if (node->cmd.token_count &&
+          dep_loop_event_contains_command(plan, segment_source, 0,
+                                          node->cmd.tokens[0]))
         first_command_node = n;
-      if (node->cmd.token_count && node->cmd.tokens[0] == last_command_start)
+      if (node->cmd.token_count &&
+          dep_loop_event_contains_command(
+              plan, segment_source, plan->event_count - 1, node->cmd.tokens[0]))
         last_command_node = n;
       command_count++;
     } else if (node->type == SHELL_NODE_TIME ||
@@ -45341,8 +45376,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         return false;
     }
     unsigned redirected = 0, redirect_index = 0;
-    uint32_t argv_count = 1;
-    for (uint32_t t = 1; t < tokens.count;) {
+    uint32_t argv_count = 0;
+    for (uint32_t t = 0; t < tokens.count;) {
       const dep_token_t *op = &tokens.tokens[t];
       dep_redirect_t kind = classify_redirect(op);
       if (kind == DEP_REDIRECT_NONE) {
@@ -45370,7 +45405,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         return false;
       t += duplicate ? 4 : 2;
     }
-    if (redirect_index != list->count)
+    if (!argv_count || redirect_index != list->count)
       return false;
     tokens.count = argv_count;
     if (cmd->token_count != tokens.count ||
