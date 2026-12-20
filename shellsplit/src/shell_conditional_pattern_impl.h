@@ -1874,6 +1874,58 @@ static SHELL_NONNULL(1) bool case_proof_protected_fixed_covers(
                                  SHELL_CASE_LOCAL_BYTES + b.length, true);
 }
 
+static SHELL_NONNULL(1, 4, 6) bool case_proof_find_island(
+    const unsigned char *text, size_t start, size_t end, const char *island,
+    size_t length, size_t *after) {
+  while (length <= end - start) {
+    size_t i = 0;
+    while (i < length) {
+      if (!shell_source_work_charge(1))
+        return false;
+      if (text[start + i] != (unsigned char)island[i])
+        break;
+      ++i;
+    }
+    if (i == length) {
+      *after = start + length;
+      return true;
+    }
+    ++start;
+  }
+  return false;
+}
+
+static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
+                                                      size_t other,
+                                                      size_t other_end,
+                                                      size_t start,
+                                                      size_t end) {
+  size_t stars[2], count = 0;
+  for (size_t i = other; i < other_end; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    unsigned char c = (unsigned char)source[i];
+    if (c == '*') {
+      if (count == 2)
+        return false;
+      stars[count++] = i;
+    } else if (!case_proof_ascii_member(c))
+      return false;
+  }
+  size_t length = end - start;
+  if (count != 2 || stars[0] != other || stars[1] + 1 != other_end ||
+      stars[1] == stars[0] + 1 || length > SHELL_CASE_LOCAL_BYTES)
+    return false;
+  unsigned char text[SHELL_CASE_LOCAL_BYTES];
+  case_pattern_builder_t target = {.bytes = text, .capacity = length};
+  if (!case_pattern_project(source + start, length, &target) ||
+      target.has_star || !case_proof_ascii_span(text, target.length))
+    return false;
+  size_t after;
+  return case_proof_find_island(text, 0, target.length, source + stars[0] + 1,
+                                stars[1] - stars[0] - 1, &after);
+}
+
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
     const char *source, const shell_case_clause_t *prior, size_t start,
     size_t end) {
@@ -1895,7 +1947,9 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
                                                   start, end) ||
         case_proof_projected_covers_fixed(source, other, other_end, start,
                                           end) ||
-        case_proof_protected_fixed_covers(source, other, other_end, start, end))
+        case_proof_protected_fixed_covers(source, other, other_end, start,
+                                          end) ||
+        case_proof_islands_cover(source, other, other_end, start, end))
       return true;
     if (shell_source_resource_error() != SHELL_OK)
       return false;
