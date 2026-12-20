@@ -925,6 +925,16 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       ++at;
       continue;
     }
+    if (item == '[' && !p->quoted[at] && at + 1u < end &&
+        p->bytes[at + 1u] == '.' && !p->quoted[at + 1u]) {
+      unsigned char member;
+      size_t after = conditional_symbol_end(p, at, '.', &member);
+      if (!after || after > end || conditional_range_follows(p, after))
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
+      witness |= byte == member;
+      at = after;
+      continue;
+    }
     bool known_class = false;
     for (size_t i = 0; i < sizeof(classes) / sizeof(*classes); ++i) {
       size_t width = strlen(classes[i].term);
