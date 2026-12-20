@@ -3854,6 +3854,8 @@ typedef struct {
   bool setup_can_fail;
   /* A foreground if/brace chain supported for auxiliary launch evidence. */
   bool launch_files_supported;
+  /* Retained across parser yields until the status-list census. */
+  bool status_file_setup;
   /* Parent-before-child preparation makes both lookups constant-time. */
   int32_t isolated_scope;
   int32_t parent_scope;
@@ -14631,9 +14633,8 @@ static bool dep_status_group_supported(uint8_t kind) {
   return kind == SHELL_GROUP_IF || kind == SHELL_GROUP_BRACE;
 }
 
-static SHELL_NONNULL(1, 2, 3) void dep_group_status_lists(
-    shell_dep_graph_t *graph, const dep_parse_context_t *context,
-    const bool *file_setup) {
+static SHELL_NONNULL(1, 2) void dep_group_status_lists(
+    shell_dep_graph_t *graph, const dep_parse_context_t *context) {
   const shell_parse_result_t *fast = context->fast;
   const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
   const dep_snapshot_frame_t *frame = context->snapshot;
@@ -14648,15 +14649,15 @@ static SHELL_NONNULL(1, 2, 3) void dep_group_status_lists(
   bool any = false;
   for (uint32_t i = 0; i < fast->group_count; ++i) {
     const shell_group_t *group = &fast->groups[i];
-    eligible[i] =
-        context->group_node[i] != UINT32_MAX &&
-        dep_status_group_supported(group->kind) &&
-        group->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-        (pipeline->group_tail[i].redirect_end <= group->end || file_setup[i]) &&
-        pipeline->group_connector[i] != SHELL_TYPE_PIPELINE &&
-        pipeline->group_successor[i] != SHELL_TYPE_PIPELINE &&
-        pipeline->group_successor[i] != SHELL_TYPE_BACKGROUND &&
-        !context->async->unit[i];
+    eligible[i] = context->group_node[i] != UINT32_MAX &&
+                  dep_status_group_supported(group->kind) &&
+                  group->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+                  (pipeline->group_tail[i].redirect_end <= group->end ||
+                   context->group_exec[i].status_file_setup) &&
+                  pipeline->group_connector[i] != SHELL_TYPE_PIPELINE &&
+                  pipeline->group_successor[i] != SHELL_TYPE_PIPELINE &&
+                  pipeline->group_successor[i] != SHELL_TYPE_BACKGROUND &&
+                  !context->async->unit[i];
     any |= eligible[i];
   }
   if (!any)
@@ -14668,7 +14669,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_group_status_lists(
     uint16_t trailing = pipeline->trailing_group[r];
     /* A certified trailing redirect range belongs to its compound's setup,
      * not to the immediately enclosing compound's stage list. */
-    if (trailing != UINT16_MAX && file_setup[trailing] &&
+    if (trailing != UINT16_MAX &&
+        context->group_exec[trailing].status_file_setup &&
         !context->execution->stage[r])
       continue;
     int32_t g = dep_range_group(pipeline, r);
@@ -14747,7 +14749,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_group_status_lists(
     if (eligible[i]) {
       shell_dep_group_t *group = &graph->nodes[context->group_node[i]].group;
       group->status_stage_count = count[i];
-      group->status_file_redirections = file_setup[i];
+      group->status_file_redirections =
+          context->group_exec[i].status_file_setup;
     }
   }
   for (uint32_t n = 0; n < graph->node_count; ++n) {
@@ -33332,7 +33335,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
    * entering the group. */
   bool *prebuilt_group_tail = locals->prebuilt_group_tail;
   bool unsupported_status_setup[SHELL_MAX_GROUPS] = {0};
-  bool status_file_setup[SHELL_MAX_GROUPS] = {0};
   dep_group_redirects_t *group_redirects = NULL;
   if (fast->group_count) {
     memset(prebuilt_group_tail, 0, fast->count * sizeof(*prebuilt_group_tail));
@@ -33660,7 +33662,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     /* Use the existing setup journal rather than tokenizing the tail again.
      * A non-file event invalidates the whole list, even if its byte edges
      * would otherwise look like ordinary file routing. */
-    if (!depth && fast->groups[group].kind == SHELL_GROUP_BRACE &&
+    if (!depth && dep_status_group_supported(fast->groups[group].kind) &&
         !out->nodes[redirect->owner].group.pipeline_negated &&
         !unsupported_status_setup[group]) {
       bool supported =
@@ -33668,7 +33670,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           redirect->document != UINT32_MAX &&
           dep_status_file_redirection(&redirect->redirect_token,
                                       redirect->redirect, &redirect->target);
-      status_file_setup[group] = supported;
+      group_exec[group].status_file_setup = supported;
       unsupported_status_setup[group] = !supported;
     }
     group_redirects->event_next[event] = group_event_head[group];
@@ -35986,7 +35988,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
 
   dep_execution_control_edges(out, &parse_context, max_edges);
   if (!depth && fast->group_count)
-    dep_group_status_lists(out, &parse_context, status_file_setup);
+    dep_group_status_lists(out, &parse_context);
 
   streams->status = parse_context.snapshot->cwd_initialized
                         ? parse_context.snapshot->cwd_scope[0].mask

@@ -149,6 +149,9 @@ static void script_flows(void) {
       {"{ verify; } <config >log && deploy", true},
       {"{ { verify; } <config; } 2>>log && deploy", true},
       {"if { verify; } <config 2>>log; then deploy; fi", true},
+      {"if verify; then deploy; fi >log", true},
+      {"if probe; then ! verify; fi <config || deploy", false},
+      {"if probe; then ! verify; fi || deploy", true},
   };
   static shell_dep_graph_t dep;
   shell_flow_graph_t g;
@@ -206,6 +209,8 @@ static void compact_routes(void) {
       {"! verify <config || deploy", 11, 12},
       {"{ verify; } && deploy", 11, 11},
       {"{ verify; } >log && deploy", 11, 12},
+      {"if verify; then deploy; fi", 10, 10},
+      {"if verify; then deploy; fi >log", 10, 11},
   };
   static shell_dep_graph_t dep;
   shell_flow_graph_t flow;
@@ -222,6 +227,32 @@ static void compact_routes(void) {
   }
 }
 
+/* A later substitution suspends the outer parse between setup admission
+ * and publication of its compound census. The evidence must survive it. */
+static void resumed_compound_setup(void) {
+  static const char *scripts[] = {
+      "if verify; then inspect; fi >log; inspect \"$(probe)\"",
+      "if verify; then inspect; fi; inspect \"$(probe)\"",
+  };
+  static shell_dep_graph_t dep;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    CHECK(shellsplit_test_dep_graph_parse(scripts[t], strlen(scripts[t]),
+                                          "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    unsigned found = 0;
+    for (uint32_t i = 0; i < dep.node_count; ++i) {
+      const shell_dep_node_t *node = &dep.nodes[i];
+      if (node->type != SHELL_NODE_GROUP || node->group.kind != SHELL_GROUP_IF)
+        continue;
+      CHECK(node->group.status_stage_count == 2);
+      CHECK(node->group.status_file_redirections == (t == 0));
+      ++found;
+    }
+    CHECK(found == 1);
+  }
+}
+
 static void uncertified_compounds(void) {
   static const char *scripts[] = {
       "! { verify; } >log && deploy",
@@ -234,7 +265,8 @@ static void uncertified_compounds(void) {
       "{ verify; } >log 2>&1 && deploy",
       "{ verify; } 3>log && deploy",
       "{ verify; } <<<data && deploy",
-      "if verify; then inspect; fi >log && deploy",
+      "! if verify; then inspect; fi >log && deploy",
+      "if verify; then inspect; fi 2>&1 && deploy",
   };
   static shell_dep_graph_t dep;
   shell_flow_graph_t flow;
@@ -253,6 +285,7 @@ int main(void) {
   larger_graphs();
   script_flows();
   compact_routes();
+  resumed_compound_setup();
   uncertified_compounds();
   puts("58,564 exhaustive rooted graphs, 2,000 larger graphs, a capacity "
        "graph, 14 script flows, and 5 unsupported shapes passed");

@@ -44,8 +44,9 @@ typedef struct {
  * if/elif and brace lists over sequence, && and ||. Both command
  * results are possible; termination is not needed to overapproximate paths
  * to later points. An ordinary file-open failure can skip invocation or
- * skip an unnegated brace body. This models status, not which opens occurred
- * before a later one failed; effect facts remain in the dependency graph.
+ * skip an unnegated compound before its condition or body. This models
+ * status, not which opens occurred before a later one failed; effect facts
+ * remain in the dependency graph.
  * A path in the flow graph need not be feasible. Unsupported input returns
  * false with point_count zero, never a partial graph for proof. */
 bool shell_flow_graph_build(const shell_dep_graph_t *graph,

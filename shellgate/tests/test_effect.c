@@ -827,7 +827,20 @@ static void test_prior_success(void) {
   check(gate, "probe || if probe; then verify a; else verify b; fi && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   check(gate, "if probe; then verify a; else verify b; fi >log && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if verify a; then deploy; fi <config", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then ! verify a; else ! verify b; fi || deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then ! verify a; else ! verify b; fi <config || deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate,
+        "! if probe; then ! verify a; else ! verify b; fi <config || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate,
+        "if probe; then verify a; elif verify b; then verify a; "
+        "else verify b; fi >log <config && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate,
         "if probe; then verify a && inspect; else verify b && inspect; fi && "
         "deploy",
@@ -884,7 +897,7 @@ static void test_prior_success(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   check(gate,
         "if probe; then if verify a; then deploy; fi >log; else inspect; fi",
-        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+        SG_EFFECT_NO_MATCH, 0, 0);
 
   check(gate, "{ verify a && inspect; } && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(result.verdict == SG_VERDICT_ALLOW);
@@ -1127,7 +1140,11 @@ static void test_prior_success_if_list_table(sg_gate_t *gate) {
   st_policy_free(target);
 }
 
-static bool oracle_elif(unsigned connector, unsigned guards, bool has_else) {
+static bool oracle_elif(unsigned connector, unsigned guards, bool has_else,
+                        bool redirected) {
+  /* No verifier can have run on the compound setup failure route. */
+  if (redirected && oracle_runs(connector, false))
+    return true;
   for (unsigned outcomes = 0; outcomes < 32; ++outcomes) {
     unsigned reached = 1u;
     unsigned selected = 0;
@@ -1168,25 +1185,37 @@ static void test_prior_success_elif_table(sg_gate_t *gate) {
     };
     CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
     for (unsigned has_else = 0; has_else < 2; ++has_else)
-      for (unsigned op = 0; op < 3; ++op) {
-        char source[128];
-        int len =
-            snprintf(source, sizeof source,
-                     "if stage_a; then stage_b; elif stage_c; then stage_d; "
-                     "%sfi %s deploy",
-                     has_else ? "else stage_e; " : "", operators[op]);
-        CHECK(len > 0 && (size_t)len < sizeof source);
-        CHECK(shell_dep_graph_parse(source, (size_t)len, "/project", NULL,
-                                    &graph) == SHELL_DEP_OK);
-        sg_effect_result_t effect;
-        CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
-              SG_OK);
-        bool unguarded = oracle_elif(op, masks[g], has_else != 0);
-        CHECK(effect.status ==
-              (unguarded ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH));
-        if (unguarded)
-          CHECK(effect.verdict == SG_VERDICT_DENY && effect.rule_id == 124);
-      }
+      for (unsigned op = 0; op < 3; ++op)
+        for (unsigned redir = 0; redir < 3; ++redir) {
+          static const char *redirects[] = {"", " >log <config",
+                                            " <config >log"};
+          char source[128];
+          int len =
+              snprintf(source, sizeof source,
+                       "if stage_a; then stage_b; elif stage_c; then stage_d; "
+                       "%sfi%s %s deploy",
+                       has_else ? "else stage_e; " : "", redirects[redir],
+                       operators[op]);
+          CHECK(len > 0 && (size_t)len < sizeof source);
+          CHECK(shell_dep_graph_parse(source, (size_t)len, "/project", NULL,
+                                      &graph) == SHELL_DEP_OK);
+          if (!g) {
+            shell_flow_graph_t flow;
+            CHECK(shell_dep_graph_validate(&graph).valid);
+            if (!shell_flow_graph_build(&graph, &flow)) {
+              fprintf(stderr, "Expected conditional CFG: %s\n", source);
+              exit(EXIT_FAILURE);
+            }
+          }
+          sg_effect_result_t effect;
+          CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
+                SG_OK);
+          bool unguarded = oracle_elif(op, masks[g], has_else != 0, redir != 0);
+          CHECK(effect.status ==
+                (unguarded ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH));
+          if (unguarded)
+            CHECK(effect.verdict == SG_VERDICT_DENY && effect.rule_id == 124);
+        }
     CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
     st_policy_free(verify);
   }
@@ -1373,7 +1402,7 @@ static void test_prior_success_brace(sg_gate_t *gate) {
   st_policy_free(target);
 }
 
-static void test_brace_setup_effects(sg_gate_t *gate) {
+static void test_compound_setup_effects(sg_gate_t *gate) {
   sg_effect_rule_t out = {
       .id = 127,
       .outcome = SG_VERDICT_DENY,
@@ -1386,6 +1415,10 @@ static void test_brace_setup_effects(sg_gate_t *gate) {
         SG_VERDICT_DENY, 127);
   check(gate, "{ inspect; } <config >log || recover", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 127);
+  check(gate, "if probe; then inspect; fi >log <config || recover",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 127);
+  check(gate, "if probe; then inspect; fi <config >log || recover",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 127);
   CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
 }
 
@@ -1614,7 +1647,7 @@ int main(void) {
   test_prior_success_elif_table(gate);
   test_prior_success_nested_if(gate);
   test_prior_success_brace(gate);
-  test_brace_setup_effects(gate);
+  test_compound_setup_effects(gate);
   test_scope_join(gate);
   test_reduction(gate);
   test_repeated_verifier(gate);

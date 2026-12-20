@@ -292,9 +292,11 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       if (!body)
         return false;
       control_link(out, stage, b->base[body - 1u]);
+      /* Setup precedes both branch selection and brace body execution.
+       * Failure is not the successful no-arm result of a conditional. */
+      if (node->group.status_file_redirections)
+        control_link(out, stage, failure);
       if (node->group.kind == SHELL_GROUP_BRACE) {
-        if (node->group.status_file_redirections)
-          control_link(out, stage, failure);
         if (++scheduled > shape->stage_count)
           return false;
         work[count++] = (control_list_job_t){success, failure, body};
