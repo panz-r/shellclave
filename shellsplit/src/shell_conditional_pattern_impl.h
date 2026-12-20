@@ -1913,23 +1913,32 @@ static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
       return false;
   }
   size_t length = end - start;
-  if (count != 2 || stars[0] != other || stars[1] + 1 != other_end ||
-      stars[1] == stars[0] + 1 || length > SHELL_CASE_LOCAL_BYTES)
+  if (count != 2 || stars[1] == stars[0] + 1 || length > SHELL_CASE_LOCAL_BYTES)
     return false;
   unsigned char text[SHELL_CASE_LOCAL_BYTES];
   case_pattern_builder_t target = {.bytes = text, .capacity = length};
   if (!case_pattern_project(source + start, length, &target) ||
       !case_proof_ascii_span(text, target.length))
     return false;
+  size_t left = stars[0] - other, right = other_end - stars[1] - 1;
   size_t split = target.has_star ? target.prefix_length : target.length;
+  if ((target.has_star ? left > split || right > target.length - split
+                       : left + right > target.length) ||
+      !shell_source_work_charge(left + right) ||
+      memcmp(source + other, text, left) ||
+      memcmp(source + stars[1] + 1, text + target.length - right, right))
+    return false;
+  size_t stop = target.length - right;
+  if (!target.has_star)
+    split = stop;
   const char *island = source + stars[0] + 1;
   size_t island_length = stars[1] - stars[0] - 1, after;
   /* A match across the target star is not mandatory: the star can insert
    * an arbitrary sequence between the two anchored runs. */
-  return case_proof_find_island(text, 0, split, island, island_length,
+  return case_proof_find_island(text, left, split, island, island_length,
                                 &after) ||
-         case_proof_find_island(text, split, target.length, island,
-                                island_length, &after);
+         case_proof_find_island(text, split, stop, island, island_length,
+                                &after);
 }
 
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
