@@ -2502,12 +2502,16 @@ typedef struct {
   uint16_t first, count;
 } case_proof_word_axis_t;
 
-static bool case_proof_word_literal_byte(unsigned char byte) {
-  return case_proof_ascii_member(byte) || shell_ascii_in(".-/:", byte);
+static SHELL_NONNULL(1) size_t
+    case_proof_word_literal_width(const char *pattern, size_t i, size_t end) {
+  unsigned char byte = (unsigned char)pattern[i];
+  if (byte < 128)
+    return case_proof_ascii_member(byte) || shell_ascii_in(".-/:", byte);
+  return shell_scalar_utf8_width(pattern + i, end - i);
 }
 
-/* A flat @() has exactly its ASCII literal alternatives; ?() adds the
- * empty fragment. A sequence of these fragments and fixed ASCII literals
+/* A flat @() has exactly its supported literal alternatives; ?() adds the
+ * empty fragment. A sequence of these fragments and fixed literals
  * admits a bounded exact enumeration, never a guess at a nested glob. */
 static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
     const char *source, const shell_parse_result_t *parsed,
@@ -2529,14 +2533,18 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
     uint16_t first = piece_count;
     if (sizeof(pieces) / sizeof(*pieces) - piece_count < MAX_WORDS)
       return false;
-    if (case_proof_word_literal_byte((unsigned char)pattern[i])) {
+    size_t width = case_proof_word_literal_width(pattern, i, end);
+    if (width) {
       do {
-        ++i;
+        if (!shell_source_work_charge(width - 1))
+          return false;
+        i += width;
         if (i == end)
           break;
         if (!shell_source_work_charge(1))
           return false;
-      } while (case_proof_word_literal_byte((unsigned char)pattern[i]));
+        width = case_proof_word_literal_width(pattern, i, end);
+      } while (width);
       pieces[piece_count++] = (case_proof_word_piece_t){
           .offset = (uint16_t)(begin - start), .length = (uint16_t)(i - begin)};
     } else if (pattern[i] == '[') {
@@ -2617,8 +2625,12 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
             list_members = members;
           }
           i = after - 1;
-        } else if (!case_proof_word_literal_byte((unsigned char)pattern[i]))
-          return false;
+        } else {
+          size_t atom = case_proof_word_literal_width(pattern, i, end);
+          if (!atom || !shell_source_work_charge(atom - 1))
+            return false;
+          i += atom - 1;
+        }
       }
     }
     /* Every piece consumes one or more distinct source bytes, including
