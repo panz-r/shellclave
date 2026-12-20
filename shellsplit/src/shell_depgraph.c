@@ -38154,12 +38154,13 @@ static SHELL_NONNULL(1) bool dep_loop_string_subject_transform(
   return choice->op == '#' || choice->op == '%' || choice->op == 'R';
 }
 
-/* A quoted alternate may contain literal glob bytes and spaces. Admit
- * only the unchanged source operand here: internal quotes and escapes
+/* A quoted alternate or default may contain literal glob bytes and spaces.
+ * Admit only the unchanged source operand here: internal quotes and escapes
  * have quote-context rules that this recognizer does not establish. */
-static SHELL_NONNULL(1, 3) bool dep_loop_quoted_literal_alternate(
+static SHELL_NONNULL(1, 3) bool dep_loop_quoted_literal_selection(
     const char *word, size_t length, const dep_loop_parameter_t *choice) {
-  if ((choice->op != '+' && choice->op != 'A') ||
+  if ((choice->op != '+' && choice->op != 'A' && choice->op != '-' &&
+       choice->op != 'D') ||
       choice->operand_length >= length ||
       !shell_source_work_charge(choice->operand_length) ||
       memcmp(word + length - 1u - choice->operand_length, choice->operand,
@@ -38248,7 +38249,7 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
              choice.op == 'A') &&
             ((value_transforms &&
               (!fragment.quote ||
-               dep_loop_quoted_literal_alternate(
+               dep_loop_quoted_literal_selection(
                    text + fragment.start, fragment.after - fragment.start,
                    &choice))) ||
              ((path_literals || value_transforms)
