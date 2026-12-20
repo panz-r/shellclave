@@ -27871,8 +27871,9 @@ static SHELL_NONNULL(2, 3,
       *state = DEP_PRINTF_OCTAL_SECOND;
       return true;
     }
-    *state =
-        shell_ascii_in("abefnrtvE\\", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+    *state = shell_ascii_in("abefnrtvE\\", byte) || shell_ascii_in("'\"?", byte)
+                 ? DEP_PRINTF_TEXT
+                 : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
   if (byte == '%') {
