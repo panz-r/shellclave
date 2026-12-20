@@ -26601,6 +26601,15 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
                                             : DEP_PRINTF_INVALID_FORMAT;
 }
 
+/* These option words print the current mask without setting it. */
+static SHELL_NONNULL(1) bool dep_loop_umask_query_option(
+    const dep_token_t *option) {
+  return dep_token_static_equals(option, "-S") ||
+         dep_token_static_equals(option, "-p") ||
+         dep_token_static_equals(option, "-Sp") ||
+         dep_token_static_equals(option, "-pS");
+}
+
 /* Pure string forms of test/[. Resolve data operands only; a runtime
  * expansion must never be allowed to select a different test grammar. */
 typedef enum {
@@ -29819,9 +29828,9 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
     } else if (!dep_for_stable_command(&tokens.tokens[command_word])) {
       uint32_t first = command_word + 1;
       if (dep_token_static_equals(&tokens.tokens[command_word], "umask")) {
-        /* Only the read-only symbolic inquiry, with no mask operand. */
-        if (tokens.count != first + 1 ||
-            !dep_token_static_equals(&tokens.tokens[first], "-S"))
+        if (first != tokens.count &&
+            (tokens.count != first + 1 ||
+             !dep_loop_umask_query_option(&tokens.tokens[first])))
           goto failed;
       } else {
         /* A literal data-only printf format cannot change shell state. */
@@ -45007,10 +45016,12 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
   if (dep_for_stable_command(&target) || dep_loop_is_test_command(&target))
     return true;
   if (dep_token_static_equals(&target, "umask")) {
+    if (cmd->token_count == 1)
+      return true;
     if (cmd->token_count != 2)
       return false;
     dep_token_t option = {cmd->tokens[1], cmd->token_lens[1]};
-    return option.start && option.len && dep_token_static_equals(&option, "-S");
+    return option.start && option.len && dep_loop_umask_query_option(&option);
   }
   if (dep_token_static_equals(&target, "printf")) {
     if (cmd->token_count < 2)
