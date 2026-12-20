@@ -44775,6 +44775,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_sair_loop_complete(
     return true;
   if (!owner->literal)
     return state->snapshot_next == state->snapshot_end;
+  if (state->word_cursor == owner->words_end)
+    return true;
   size_t start, end;
   return shell_tokenizer_for_list_word(source, owner->words_end,
                                        state->word_cursor, &start, &end) &&
