@@ -1293,6 +1293,7 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd /tmp{part} && pwd", "/home/user", "/tmp{part}"},
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
+      {"umask 'u=rw!' && cd /tmp; printf x", "/home/user", "/home/user"},
       {"ulimit -n 12x && cd /tmp; printf x", "/home/user", "/home/user"},
       {"builtin command -v -- || cd /tmp; printf x", "/home/user",
        "/home/user"},

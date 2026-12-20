@@ -12377,7 +12377,7 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_default_value(
 typedef struct {
   bool seen;
   bool symbolic_start;
-  bool slash;
+  bool invalid;
 } dep_umask_symbolic_t;
 
 static SHELL_NONNULL(2) bool dep_umask_symbolic_byte(unsigned char byte,
@@ -12387,12 +12387,13 @@ static SHELL_NONNULL(2) bool dep_umask_symbolic_byte(unsigned char byte,
     mode->seen = true;
     mode->symbolic_start = shell_ascii_in("ugoa", byte);
   }
-  mode->slash |= byte == '/';
+  mode->invalid |=
+      byte >= ' ' && byte <= '~' && !shell_ascii_in("ugoa+-=rwxXst,", byte);
   return true;
 }
 
-/* Slash is not a class, operator, permission, copy operand or separator
- * in symbolic umask syntax. No mode is installed after this error. */
+/* A symbolic mode admits only classes, operators, permissions,
+ * copy operands and separators. No mode is installed after an error. */
 static SHELL_NONNULL(1) bool dep_umask_bad_symbolic_mode(
     const dep_token_list_t *tokens, uint32_t command) {
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
@@ -12402,7 +12403,7 @@ static SHELL_NONNULL(1) bool dep_umask_bad_symbolic_mode(
     dep_umask_symbolic_t mode = {0};
     return shell_source_visit_static_argument(word->start, word->len,
                                               dep_umask_symbolic_byte, &mode) &&
-           mode.symbolic_start && mode.slash;
+           mode.symbolic_start && mode.invalid;
   }
   return false;
 }
