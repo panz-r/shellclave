@@ -1249,9 +1249,18 @@ bool entry_extensions(arena &workspace) {
   const struct {
     const char *expression;
     bool enters;
-  } guards[] = {{"-n literal", true},      {"2 -gt 1", true},
-                {R"("$x" == 1*)", true},   {R"("$x" -gt 10)", true},
-                {R"("$x" -lt 10)", false}, {"-z x && count -gt 0", false}};
+  } guards[] = {{"-n literal", true},
+                {"2 -gt 1", true},
+                {R"("$x" == 1*)", true},
+                {R"("$x" -gt 10)", true},
+                {R"("$x" -lt 10)", false},
+                {"-z x && count -gt 0", false},
+                {"-t not-a-fd", false},
+                {"-o shellclave_no_such_option", false},
+                {"-v 0", true},
+                {"-e ''", false},
+                {R"(-f "")", false},
+                {"! -d ''", true}};
   for (const auto &guard : guards) {
     const std::string script =
         std::string("while [[ ") + guard.expression + " ]]; do break; done";
@@ -1278,6 +1287,16 @@ bool entry_extensions(arena &workspace) {
         enters ? SHELL_CONDITIONAL_FALSE : SHELL_CONDITIONAL_TRUE;
     if (shell_dep_graph_validate(&graph).valid)
       return fail("inverted conditional guard", script);
+    for (uint32_t edge = 0; edge < graph.edge_count; ++edge)
+      if (graph.edges[edge].type == SHELL_EDGE_FILE_TEST)
+        return fail("unexpected filesystem observation in guard", script);
+  }
+  for (const char *expression :
+       {"-t 0", "-o nounset", "-v 1", "-e /fixture", R"(-f "$unknown")"}) {
+    const std::string script =
+        std::string("while [[ ") + expression + " ]]; do break; done";
+    if (!expect_status(script, limits, SHELL_DEP_EUNMODELED))
+      return false;
   }
   const struct {
     const char *initial;
