@@ -41821,7 +41821,7 @@ _Static_assert(SHELL_DEP_TIME_MAX_EXTERNAL_FDS <= 16,
                "timing descriptor coverage width");
 
 typedef struct {
-  bool edge_in_bounds[SHELL_DEP_MAX_EDGES];
+  uint64_t edge_in_bounds[(SHELL_DEP_MAX_EDGES + 63u) / 64u];
   uint64_t sair_redirects[(SHELL_DEP_MAX_EDGES + 63) / 64];
   uint16_t group_parent_edges[SHELL_DEP_MAX_NODES];
   uint32_t time_target[SHELL_DEP_MAX_NODES];
@@ -42260,7 +42260,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
         edge->type == SHELL_EDGE_FD_OPEN || edge->type == SHELL_EDGE_FD_CLOSE;
     if (edge->from >= graph->node_count || edge->to >= graph->node_count)
       continue;
-    index->edge_in_bounds[edge_index] = true;
+    index->edge_in_bounds[edge_index >> 6] |= UINT64_C(1) << (edge_index & 63u);
     index->has_env_read_edge |= edge->type == SHELL_EDGE_ENV &&
                                 edge->flags == SHELL_DEP_EDGE_FLAG_ENV_READ;
     bool expansion_substitution =
@@ -48225,7 +48225,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
     const shell_dep_edge_t *e = &g->edges[i];
 
-    if (!index.edge_in_bounds[i]) {
+    if (!(index.edge_in_bounds[i >> 6] & (UINT64_C(1) << (i & 63u)))) {
       dep_validation_edge_error(&r, i, "OOB: from=%u to=%u nodes=%u", e->from,
                                 e->to, g->node_count);
       continue;
