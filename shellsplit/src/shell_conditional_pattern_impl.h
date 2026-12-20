@@ -2379,6 +2379,7 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_finite_covered(
 
 typedef struct {
   uint16_t offset, length;
+  uint16_t list, list_end, member;
 } case_proof_word_piece_t;
 
 typedef struct {
@@ -2413,15 +2414,15 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
           return false;
       } while (case_proof_ascii_member((unsigned char)pattern[i]));
       pieces[piece_count++] = (case_proof_word_piece_t){
-          (uint16_t)(begin - start), (uint16_t)(i - begin)};
+          .offset = (uint16_t)(begin - start), .length = (uint16_t)(i - begin)};
     } else if (pattern[i] == '[') {
       ++i;
       while (i < end && pattern[i] != ']') {
         if (!shell_source_work_charge(1) ||
             !case_proof_ascii_member((unsigned char)pattern[i]))
           return false;
-        pieces[piece_count++] =
-            (case_proof_word_piece_t){(uint16_t)(i - start), 1};
+        pieces[piece_count++] = (case_proof_word_piece_t){
+            .offset = (uint16_t)(i - start), .length = 1};
         ++i;
       }
       if (i == end || piece_count == first || !shell_source_work_charge(1))
@@ -2434,21 +2435,46 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
         return false;
       ++groups;
       if (op == '?')
-        pieces[piece_count++] = (case_proof_word_piece_t){0, 0};
+        pieces[piece_count++] = (case_proof_word_piece_t){0};
       i += 2;
-      size_t word = i;
+      size_t word = i, list = 0, list_end = 0;
       for (;; ++i) {
         if (i == end || !shell_source_work_charge(1))
           return false;
         if (pattern[i] == '|' || pattern[i] == ')') {
           if (i == word)
             return false;
-          pieces[piece_count++] = (case_proof_word_piece_t){
-              (uint16_t)(word - start), (uint16_t)(i - word)};
+          case_proof_word_piece_t piece = {.offset = (uint16_t)(word - start),
+                                           .length = (uint16_t)(i - word)};
+          if (list_end) {
+            piece.list = (uint16_t)(list - start);
+            piece.list_end = (uint16_t)(list_end - start);
+            for (size_t member = list + 1; member + 1 < list_end; ++member) {
+              if (!shell_source_work_charge(1))
+                return false;
+              piece.member = (uint16_t)(member - start);
+              pieces[piece_count++] = piece;
+            }
+          } else
+            pieces[piece_count++] = piece;
           if (pattern[i++] == ')')
             break;
           word = i;
+          list_end = 0;
           --i;
+        } else if (pattern[i] == '[' && !list_end) {
+          list = i;
+          do {
+            if (++i == end || !shell_source_work_charge(1))
+              return false;
+            if (pattern[i] == ']')
+              break;
+            if (!case_proof_ascii_member((unsigned char)pattern[i]))
+              return false;
+          } while (true);
+          if (i == list + 1)
+            return false;
+          list_end = i + 1;
         } else if (!case_proof_ascii_member((unsigned char)pattern[i]))
           return false;
       }
@@ -2471,10 +2497,22 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
       case_proof_word_axis_t axis = axes[i];
       case_proof_word_piece_t piece = pieces[axis.first + code % axis.count];
       code /= axis.count;
-      if (!shell_source_work_charge(1 + piece.length))
-        return false;
-      memcpy(word + length, pattern + start + piece.offset, piece.length);
-      length += piece.length;
+      if (piece.list_end) {
+        size_t left = piece.list - piece.offset;
+        size_t right = piece.offset + piece.length - piece.list_end;
+        if (!shell_source_work_charge(2 + left + right))
+          return false;
+        memcpy(word + length, pattern + start + piece.offset, left);
+        word[length + left] = pattern[start + piece.member];
+        memcpy(word + length + left + 1, pattern + start + piece.list_end,
+               right);
+        length += left + 1 + right;
+      } else {
+        if (!shell_source_work_charge(1 + piece.length))
+          return false;
+        memcpy(word + length, pattern + start + piece.offset, piece.length);
+        length += piece.length;
+      }
     }
     if (!case_proof_missed_word(source, parsed, misses, count, word, length))
       return false;
