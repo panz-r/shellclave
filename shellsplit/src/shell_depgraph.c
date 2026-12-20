@@ -12754,7 +12754,8 @@ static SHELL_NONNULL(2) bool dep_ulimit_numeric_byte(unsigned char byte,
 }
 
 /* A single resource's digit-leading amount must be entirely decimal.
- * Check default -f and explicit -f/-n without assuming resource limits. */
+ * Check default -f and selected explicit resources without assuming
+ * that the platform exposes their resource limits. */
 static SHELL_NONNULL(1) bool dep_ulimit_bad_numeric_amount(
     const dep_token_list_t *tokens, uint32_t command) {
   unsigned phase = 0;
@@ -12774,7 +12775,9 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_numeric_amount(
       continue;
     if (phase == 0 && !end_options &&
         (dep_token_static_equals(word, "-f") ||
-         dep_token_static_equals(word, "-n"))) {
+         dep_token_static_equals(word, "-n") ||
+         dep_token_static_equals(word, "-s") ||
+         dep_token_static_equals(word, "-t"))) {
       phase = 1;
       continue;
     }
@@ -12804,7 +12807,7 @@ static SHELL_NONNULL(2) bool dep_ulimit_attached_byte(unsigned char byte,
   }
   if (arg->prefix == 1) {
     arg->prefix = 2;
-    return byte == 'f' || byte == 'n';
+    return shell_ascii_in("fnst", byte);
   }
   return dep_ulimit_numeric_byte(byte, &arg->value);
 }

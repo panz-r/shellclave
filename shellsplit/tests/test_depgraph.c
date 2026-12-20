@@ -1285,6 +1285,10 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"ulimit -t 12x && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin ulimit >report -s9x && cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
       {"wait -- '!worker' && cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
       {"builtin wait >report -- '@worker' && cd \"$destination\"; printf x",
