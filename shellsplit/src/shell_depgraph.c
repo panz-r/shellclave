@@ -13425,12 +13425,18 @@ static SHELL_NONNULL(1) bool dep_history_bad_attached_position(
             word->start, word->len, dep_history_attached_byte, &value) ||
         !value.range.left.seen)
       return false;
-    /* The delete branch ignores trailing operands. Require a terminator
-     * before them so that no later word changes the option mode. */
+    /* The delete branch ignores trailing operands after getopt stops.
+     * A proved non-option stops the scan just like --. */
     for (uint32_t j = i + 1; j < tokens->count; ++j) {
       if (dep_skip_nonargument(tokens, &j))
         continue;
-      if (!dep_token_static_equals(&tokens->tokens[j], "--"))
+      const dep_token_t *tail_word = &tokens->tokens[j];
+      dep_shopt_query_name_t tail = {0};
+      if (!dep_token_static_equals(tail_word, "--") &&
+          (!shell_source_visit_static_argument(tail_word->start, tail_word->len,
+                                               dep_shopt_query_name_byte,
+                                               &tail) ||
+           tail.dash))
         return false;
       break;
     }
