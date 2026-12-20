@@ -4990,6 +4990,51 @@ static SHELL_NONNULL(5, 6) bool case_proof_length_product(
   return true;
 }
 
+/* Unlike a positive length witness, an exclusion must describe the
+ * entire language. This collector admits only a flat group of raw
+ * question/star runs and exact empty quotes. */
+static SHELL_NONNULL(1, 4, 5, 6) bool case_proof_exact_length_group(
+    const char *source, size_t start, size_t end, size_t *after,
+    uint32_t *exact, unsigned *threshold) {
+  uint32_t lengths = 0;
+  unsigned tail = 33, width = 0;
+  bool star = false;
+  for (size_t i = start + 2; i < end; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    char c = source[i];
+    if (c == ')' || c == '|') {
+      if (star) {
+        if (tail > width)
+          tail = width;
+      } else {
+        if (width >= 32u)
+          return false;
+        lengths |= UINT32_C(1) << width;
+      }
+      if (c == ')') {
+        *after = i + 1u;
+        *exact = lengths;
+        *threshold = tail;
+        return true;
+      }
+      width = 0;
+      star = false;
+    } else {
+      size_t empty = case_proof_empty_quote_width(source + i, end - i);
+      if (empty) {
+        if (!shell_source_work_charge(empty - 1u))
+          return false;
+        i += empty - 1u;
+      } else if (c == '*')
+        star = true;
+      else if (c != '?' || ++width > 32u)
+        return false;
+    }
+  }
+  return false;
+}
+
 /* Pure question runs exclude every word of one length. If a contiguous
  * run also has a star, it excludes every word at or above that length.
  * Length is interpreted independently in each admitted executor mode. */
@@ -5095,16 +5140,32 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
       return false;
     uint32_t excluded = 0;
     unsigned width = 0, highest = 0, tail = 33;
-    bool star = false;
+    bool star = false, grouped = false;
     size_t close = end;
     for (size_t i = start + 2; i < end; ++i) {
       if (!shell_source_work_charge(1))
         return false;
-      if (source[i] == ')' || source[i] == '|') {
-        if (star) {
+      if (!width && !star && !grouped && end - i >= 3u && source[i] == '@' &&
+          source[i + 1u] == '(') {
+        size_t after;
+        uint32_t group;
+        unsigned group_tail;
+        if (!case_proof_exact_length_group(source, i, end, &after, &group,
+                                           &group_tail) ||
+            after == end || (source[after] != '|' && source[after] != ')'))
+          return shell_source_resource_error() == SHELL_OK;
+        excluded |= group;
+        if (group && highest < 63u - shell_clz64((uint64_t)group))
+          highest = 63u - shell_clz64((uint64_t)group);
+        if (tail > group_tail)
+          tail = group_tail;
+        grouped = true;
+        i = after - 1u;
+      } else if (source[i] == ')' || source[i] == '|') {
+        if (!grouped && star) {
           if (tail > width)
             tail = width;
-        } else {
+        } else if (!grouped) {
           if (width >= 32u)
             return true;
           excluded |= UINT32_C(1) << width;
@@ -5117,6 +5178,7 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
         }
         width = 0;
         star = false;
+        grouped = false;
       } else {
         /* Only exact empty quotes survive this proof. A literal byte
          * would make the exclusion depend on content, not just length. */
