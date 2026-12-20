@@ -1283,14 +1283,22 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       size_t open = leading_star, stop = pattern.length - trailing_star;
       bool negate = pattern.atoms[open].negate;
       size_t inner = open + 1u + negate;
-      size_t width;
-      if (stop > inner + 3u && !pattern.quoted[open] &&
-          !pattern.quoted[inner] && !pattern.quoted[inner + 1u] &&
-          pattern.bytes[open] == '[' && pattern.bytes[inner] == '[' &&
+      size_t width = 0;
+      bool bracket = inner < stop - 1u && !pattern.quoted[open] &&
+                     pattern.bytes[open] == '[' && !pattern.quoted[stop - 1u] &&
+                     pattern.bytes[stop - 1u] == ']';
+      bool named =
+          bracket && stop - inner > 3u && !pattern.quoted[inner] &&
+          !pattern.quoted[inner + 1u] && pattern.bytes[inner] == '[' &&
           pattern.bytes[inner + 1u] == '.' &&
-          case_wide_collating_end(&pattern, inner, &width) == stop - 1u &&
-          !pattern.quoted[stop - 1u] && pattern.bytes[stop - 1u] == ']') {
-        size_t member_at = inner + 2u;
+          case_wide_collating_end(&pattern, inner, &width) == stop - 1u;
+      bool raw =
+          !named && bracket && leading_star != trailing_star &&
+          pattern.bytes[inner] >= 128u &&
+          (width = conditional_utf8_literal_width(&pattern, inner)) != 0 &&
+          width == stop - 1u - inner;
+      if (named || raw) {
+        size_t member_at = inner + (named ? 2u : 0u);
         bool wide_hit = false;
         size_t at = 0;
         if (leading_star && !trailing_star) {
@@ -1316,6 +1324,14 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
         /* The invalid byte-mode collating name cannot match any byte of
          * a strict UTF-8 selector. A complement matches every such byte. */
         bool byte_hit = negate;
+        if (raw) {
+          if (!shell_source_work_charge(width))
+            return SHELL_CASE_MATCH_LIMIT;
+          size_t edge = leading_star ? subject_length - 1u : 0u;
+          byte_hit =
+              (memchr(pattern.bytes + member_at, (unsigned char)subject[edge],
+                      width) != NULL) != negate;
+        }
         *modes |= (wide_hit ? CASE_MATCH_UTF8_MODE : 0u) |
                   (byte_hit ? CASE_MATCH_BYTE_MODE : 0u);
         return wide_hit == byte_hit
