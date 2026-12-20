@@ -5473,6 +5473,29 @@ static SHELL_NONNULL(1, 2) bool case_selector_ordinary_arms(
   return true;
 }
 
+static SHELL_NONNULL(3) bool case_affix_count_fixed_ascii(unsigned char byte,
+                                                          bool quoted,
+                                                          void *context) {
+  size_t *width = context;
+  if (!byte || byte >= 128 || (!quoted && shell_ascii_in("*[]()", byte)) ||
+      !shell_source_work_charge(1))
+    return false;
+  ++*width;
+  return true;
+}
+
+/* ASCII selector anchors require one character per byte in both admitted
+ * locales. A question mark adds only one to a pattern's finite width. */
+static SHELL_NONNULL(1) bool case_affix_fixed_pattern_too_short(
+    const char *word, size_t length, size_t minimum) {
+  size_t width = 0;
+  return !shell_source_word_has_dynamic_syntax_in_context(
+             word, length, SHELL_SOURCE_WORD_CASE) &&
+         shell_source_visit_quoted_word_policy(
+             word, length, case_affix_count_fixed_ascii, &width, true) &&
+         width < minimum;
+}
+
 /* Return a refinement only after ordinary admission has accepted all of
  * the alternatives. An alternative outside the bounded proof stays possible. */
 static SHELL_NONNULL(1, 2, 3) shell_case_match_t
@@ -5487,10 +5510,16 @@ static SHELL_NONNULL(1, 2, 3) shell_case_match_t
     shell_case_pattern_t pattern;
     if (!case_proof_alternative(source, clause->body_start, &cursor, &end))
       return SHELL_CASE_MAY_MATCH;
-    if (end - start > sizeof(storage) ||
-        !shell_case_pattern_compile(source + start, end - start, storage,
-                                    &pattern)) {
+    if (end - start > sizeof(storage)) {
       maybe = true;
+      continue;
+    }
+    if (!shell_case_pattern_compile(source + start, end - start, storage,
+                                    &pattern)) {
+      size_t minimum = affixes->prefix_length + affixes->suffix_length;
+      if (!case_affix_fixed_pattern_too_short(source + start, end - start,
+                                              minimum))
+        maybe = true;
       continue;
     }
     /* The selector anchors are disjoint, even for an empty expansion.
