@@ -935,6 +935,18 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       at = after;
       continue;
     }
+    /* A strict UTF-8 literal member can never equal an ASCII unit.
+     * Non-ASCII selectors still need the separate dual-mode proof. */
+    if (item >= 128u) {
+      size_t width = conditional_utf8_literal_width(p, at);
+      if (!width || width > end - at ||
+          conditional_range_follows(p, at + width))
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
+      if (!shell_source_work_charge(width))
+        return SHELL_CASE_MATCH_LIMIT;
+      at += width;
+      continue;
+    }
     bool known_class = false;
     for (size_t i = 0; i < sizeof(classes) / sizeof(*classes); ++i) {
       size_t width = strlen(classes[i].term);
