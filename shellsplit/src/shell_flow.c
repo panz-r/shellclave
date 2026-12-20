@@ -367,7 +367,9 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           control_link(out, stage + (leaf ? (leaf - 1u) / 2u : 0u),
                        b->base[body - 1u]);
           ++leaf;
-          work[count++] = (control_list_job_t){success, failure, body};
+          uint16_t body_failure =
+              node->group.status_case_trailing_empty ? success : failure;
+          work[count++] = (control_list_job_t){success, body_failure, body};
         }
         if (remaining)
           return false;

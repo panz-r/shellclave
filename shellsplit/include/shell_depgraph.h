@@ -769,6 +769,9 @@ typedef struct {
   /* Number of alternative nonempty lists in a certified ordinary case.
    * Empty success and pre-dispatch file setup are independent. */
   uint8_t status_case_body_count;
+  /* A literal continuation executes an empty action after its only
+   * nonempty body. Neither body return bypasses that normal success. */
+  bool status_case_trailing_empty;
   /* Effective timing mode for this compound's local syntactic pipeline. A
    * later compound member inherits the mode without becoming a direct timing
    * target; only an incoming TIME edge identifies the CMD/GROUP carrying the

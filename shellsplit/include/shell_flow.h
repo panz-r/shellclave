@@ -43,8 +43,9 @@ typedef struct {
  * The domain is foreground direct simple commands and certified nested
  * if/elif and brace lists over sequence, && and ||. A certified ordinary
  * case permits alternative bodies and an independent empty-success outcome.
- * Owners in unselected arms can remain
- * in the depgraph without points in this projection. Both command
+ * A literal continuation can have at most one nonempty body; a selected
+ * trailing empty action resets its normal status. Owners in unselected arms can
+ * remain in the depgraph without points in this projection. Both command
  * results are possible; termination is not needed to overapproximate paths
  * to later points. An ordinary file-open failure can skip invocation or
  * skip a compound before its condition, selector or body. Foreground compound

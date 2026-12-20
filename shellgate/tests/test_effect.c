@@ -490,6 +490,7 @@ static void test_aux_fd_handoff(void) {
   add_command_pattern(commands, "inspect");
   add_command_pattern(commands, "other");
   add_command_pattern(commands, "cd /other");
+  add_command_pattern(commands, "false");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *recipient = command_policy("inspect");
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
@@ -596,6 +597,8 @@ static void test_aux_fd_handoff(void) {
       "case build in build) inspect 3<other;; esac 3<fixture",
       "case build in other) exec 3<fixture;; build) inspect;; esac",
       "case \"$mode\" in a) exec 3<fixture;; *) inspect;; esac",
+      ("exec 3<fixture && case a in a) exec 3<&- "
+       "&& false;& b) ;; esac && inspect"),
   };
   for (size_t i = 0; i < sizeof isolated_cases / sizeof *isolated_cases; ++i)
     check_with_limits(gate, isolated_cases[i], &limits, SG_EFFECT_NO_MATCH, 0,
@@ -984,6 +987,18 @@ static void test_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "case \"${mode}\" in skip) ;; *) verify a;; esac && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "case a in a) verify a;& b) ;; esac && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate, "case a in a) verify a;;& b) ;; esac && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "case a in a) verify a;;& a) ;; esac && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "! case a in a) verify a;& b) ;; esac || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "! case a in a) verify a;;& b) ;; esac || deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "case a in a) verify a && deploy;& b) ;; esac",
+        SG_EFFECT_NO_MATCH, 0, 0);
   const char both_case_arms[] =
       "case \"$mode\" in build) verify a;; *) verify b;; esac && deploy";
   check(gate, both_case_arms, SG_EFFECT_NO_MATCH, 0, 0);
