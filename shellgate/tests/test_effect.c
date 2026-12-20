@@ -949,8 +949,29 @@ static void test_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "case \"${mode}\" in skip) ;; *) verify a;; esac && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  const char both_case_arms[] =
+      "case \"$mode\" in build) verify a;; *) verify b;; esac && deploy";
+  check(gate, both_case_arms, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
   check(gate,
-        "case \"$mode\" in build) verify a;; *) verify b;; esac && deploy",
+        "case \"$mode\" in build) { verify a; };; *) verify b && inspect;; "
+        "esac && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "case \"$mode\" in build) verify a;; *) inspect;; esac && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate,
+        "! case \"$mode\" in build) verify a;; *) verify b;; esac && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(
+      gate,
+      "! case \"$mode\" in build) ! verify a;; *) ! verify b;; esac && deploy",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "case \"$mode\" in skip) ;; build) verify a;; *) verify b;; esac && "
+        "deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate,
+        "case \"$mode\" in build) verify a;; \"*\") verify b;; esac && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   check(gate, "! case \"$mode\" in build) ! verify a;; esac && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);
@@ -980,6 +1001,10 @@ static void test_prior_success(void) {
   check(gate, "verify a || verify b && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 121);
   check(gate, both_arms, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CASE) == SG_OK);
+  check(gate, both_case_arms, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT) == SG_OK);
   check(gate, guarded_elif, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   rule.second.owner_policy = target;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

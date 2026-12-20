@@ -751,7 +751,7 @@ typedef struct {
   uint32_t parent;   /* Parent group node, or UINT32_MAX */
   uint8_t kind;      /* shell_group_kind_t */
   /* Number of immediate stages in a certified foreground if, brace or
-   * selected case list (excluding unselected direct case members).
+   * case body lists (excluding unselected direct case members).
    * Zero is uncertified unless status_case_empty.
    * Member entry markers and control
    * edges describe status composition for the separate control-flow tier. */
@@ -766,6 +766,9 @@ typedef struct {
   uint32_t pipeline_negation_count;
   /* Effective odd-count inversion for this compound pipeline member. */
   bool pipeline_negated;
+  /* A certified case has two alternative nonempty body lists and no
+   * empty-success or compound file-setup outcome. */
+  bool status_case_two_bodies;
   /* Effective timing mode for this compound's local syntactic pipeline. A
    * later compound member inherits the mode without becoming a direct timing
    * target; only an incoming TIME edge identifies the CMD/GROUP carrying the

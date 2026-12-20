@@ -7,7 +7,7 @@ typedef struct {
   uint8_t head, stage_count;
   uint8_t next[SHELL_DEP_MAX_NODES];
   uint8_t connector[SHELL_DEP_MAX_NODES];
-  uint8_t body[SHELL_DEP_MAX_NODES];
+  uint8_t body[SHELL_DEP_MAX_NODES], second_body[SHELL_DEP_MAX_NODES];
   uint8_t yes[SHELL_DEP_MAX_NODES], no[SHELL_DEP_MAX_NODES];
   uint8_t tail[SHELL_DEP_MAX_NODES];
 } control_shape_t;
@@ -213,9 +213,15 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
         continue;
       uint8_t gidx = parent[i] - 1u;
       if (g->nodes[gidx].group.kind != SHELL_GROUP_IF) {
-        if (entry || model->body[gidx])
+        if (entry)
           return false;
-        model->body[gidx] = id;
+        if (!model->body[gidx])
+          model->body[gidx] = id;
+        else if (g->nodes[gidx].group.status_case_two_bodies &&
+                 !model->second_body[gidx])
+          model->second_body[gidx] = id;
+        else
+          return false;
       } else {
         if (!entry)
           return false;
@@ -344,6 +350,15 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       if (node->group.kind != SHELL_GROUP_IF) {
         if (++scheduled > shape->stage_count)
           return false;
+        /* Ordinary case arms are alternatives, not successive lists. A
+         * certified two-body dispatch uses the existing second successor. */
+        if (node->group.status_case_two_bodies) {
+          uint8_t second = shape->second_body[i];
+          if (!second || ++scheduled > shape->stage_count)
+            return false;
+          control_link(out, stage, b->base[second - 1u]);
+          work[count++] = (control_list_job_t){success, failure, second};
+        }
         work[count++] = (control_list_job_t){success, failure, body};
         continue;
       }
