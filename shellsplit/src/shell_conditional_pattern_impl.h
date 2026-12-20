@@ -5020,6 +5020,22 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
     }
     return true;
   }
+  if (end - start >= 3 && source[start] == '!' && source[start + 1] == '(' &&
+      source[end - 1] == ')') {
+    /* A whole complement of one or more empty alternatives contains
+     * precisely the nonempty subjects. Reject every other exclusion. */
+    if (!shell_source_work_charge(3))
+      return false;
+    for (size_t i = start + 2; i < end - 1; ++i) {
+      if (!shell_source_work_charge(1))
+        return false;
+      if (source[i] != '|')
+        return true;
+    }
+    if (*threshold > 1)
+      *threshold = 1;
+    return true;
+  }
   unsigned length = 0;
   bool tail = false;
   for (size_t i = start; i < end; ++i) {
