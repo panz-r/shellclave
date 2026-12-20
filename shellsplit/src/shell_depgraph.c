@@ -12212,6 +12212,22 @@ static SHELL_NONNULL(1) bool dep_empty_builtin_chain(
   return true;
 }
 
+/* -s with no list returns before history insertion. */
+static SHELL_NONNULL(1) bool dep_history_empty_append(
+    const dep_token_list_t *tokens, uint32_t command) {
+  unsigned phase = 0;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    if (phase == 0
+            ? !dep_token_static_equals(&tokens->tokens[i], "-s")
+            : phase != 1 || !dep_token_static_equals(&tokens->tokens[i], "--"))
+      return false;
+    ++phase;
+  }
+  return phase != 0;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -33803,6 +33819,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_token_static_equals(effective_builtin, "hash") &&
           dep_hash_missing_path(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "history") &&
+          dep_history_empty_append(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_SUCCEED;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED
