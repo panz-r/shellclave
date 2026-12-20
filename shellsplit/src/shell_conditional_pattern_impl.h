@@ -3356,7 +3356,7 @@ static SHELL_NONNULL(1) bool case_proof_projected_negative_covers(
 
 typedef struct {
   size_t list, close;
-  bool nullable, structured, universal;
+  bool nullable, structured, universal, plain_star;
 } case_proof_repetition_t;
 
 typedef bool (*case_proof_word_visitor_t)(const char *word, size_t length,
@@ -3385,7 +3385,7 @@ static SHELL_NONNULL(1, 5) bool case_proof_repetition_parts(
     return false;
   size_t word = opener + 2;
   bool nullable = source[opener] == '*';
-  bool structured = false, universal = false;
+  bool structured = false, universal = false, plain_star = false;
   for (size_t i = word; i < end; ++i) {
     if (!shell_source_work_charge(1))
       return false;
@@ -3393,8 +3393,8 @@ static SHELL_NONNULL(1, 5) bool case_proof_repetition_parts(
     if (c == ')' || c == '|') {
       nullable |= i == word;
       if (c == ')') {
-        *parts = (case_proof_repetition_t){opener + 2, i, nullable, structured,
-                                           universal};
+        *parts = (case_proof_repetition_t){opener + 2, i,         nullable,
+                                           structured, universal, plain_star};
         for (++i; i < end;) {
           bool complement;
           if (!case_proof_fixed_atom(source, end, &i, true, &complement))
@@ -3423,8 +3423,10 @@ static SHELL_NONNULL(1, 5) bool case_proof_repetition_parts(
     } else if (c == '*' && i == word && end - i > 1 &&
                (source[i + 1] == ')' || source[i + 1] == '|')) {
       /* A complete star generator is all strings, including empty. */
-      universal = nullable = true;
-    } else if (c != '*' && c != '?' && !case_proof_ascii_member(c) &&
+      universal = nullable = plain_star = true;
+    } else if (c == '*') {
+      plain_star = true;
+    } else if (c != '?' && !case_proof_ascii_member(c) &&
                !shell_ascii_in(".-/:", c))
       return false;
   }
@@ -3489,6 +3491,18 @@ static SHELL_NONNULL(1, 3) bool case_proof_repetition_prefix_visit(
   return true;
 }
 
+static SHELL_NONNULL(1, 4) bool case_proof_repetition_simple_star(
+    const char *source, size_t word, size_t end, const char *target,
+    size_t length) {
+  size_t star;
+  if (!case_proof_simple_pattern(source, word, end, &star) || star == end)
+    return false;
+  size_t head = star - word, tail = end - star - 1;
+  return head + tail <= length && shell_source_work_charge(head + tail) &&
+         !memcmp(source + word, target, head) &&
+         !memcmp(source + star + 1, target + length - tail, tail);
+}
+
 static SHELL_NONNULL(1, 2, 6) bool case_proof_repetition_word_mode(
     const char *source, const char *target, size_t start, size_t stop,
     bool concrete, const case_proof_repetition_t *outer) {
@@ -3521,7 +3535,8 @@ static SHELL_NONNULL(1, 2, 6) bool case_proof_repetition_word_mode(
         if (after_literal == size)
           return true;
         reached[after_literal] = true;
-      } else if (concrete && outer->structured && next != word) {
+      } else if (concrete && (outer->structured || outer->plain_star) &&
+                 next != word) {
         bool witnessed[SHELL_CASE_LOCAL_BYTES + 1];
         if (!shell_source_work_charge(size + 1))
           return false;
@@ -3549,9 +3564,12 @@ static SHELL_NONNULL(1, 2, 6) bool case_proof_repetition_word_mode(
             if (j != size && ((unsigned char)target[start + j] & 0xc0) == 0x80)
               continue;
             unsigned modes = 0;
-            if (case_extended_match(source + word, next - word,
-                                    target + start + i, j - i, &modes) &&
-                modes == CASE_MATCH_BOTH_MODES)
+            if ((outer->plain_star &&
+                 case_proof_repetition_simple_star(
+                     source, word, next, target + start + i, j - i)) ||
+                (case_extended_match(source + word, next - word,
+                                     target + start + i, j - i, &modes) &&
+                 modes == CASE_MATCH_BOTH_MODES))
               reached[j] = true;
             if (shell_source_resource_error() != SHELL_OK)
               return false;
