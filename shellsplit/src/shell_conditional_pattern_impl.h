@@ -746,6 +746,24 @@ static SHELL_NONNULL(1) bool case_explicit_digit_class(
 
 /* Sets use ASCII members or the portable digit class; literal runs outside
  * sets can include UTF-8. Do not inherit locale approximations from [[ ]]. */
+/* An active [. may name one unquoted strict UTF-8 scalar. In byte
+ * mode its multibyte name is not a portable collating symbol. */
+static SHELL_NONNULL(1, 3) size_t
+    case_wide_collating_end(const conditional_set_pattern_t *p, size_t start,
+                            size_t *width_out) {
+  size_t scalar = start + 2u;
+  if (scalar >= p->length || p->quoted[scalar] || p->bytes[scalar] < 128u)
+    return 0;
+  size_t width = conditional_utf8_literal_width(p, scalar);
+  size_t tail = scalar + width;
+  if (!width || p->length - tail < 2u || p->bytes[tail] != '.' ||
+      p->bytes[tail + 1u] != ']' || p->quoted[tail] || p->quoted[tail + 1u] ||
+      conditional_range_follows(p, tail + 2u))
+    return 0;
+  *width_out = width;
+  return tail + 2u;
+}
+
 static SHELL_NONNULL(1) bool case_compile_explicit_sets(
     conditional_set_pattern_t *p) {
   size_t members = 0;
@@ -823,7 +841,16 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
               !p->quoted[i + 1u] && p->bytes[i + 1u] == '.') {
             unsigned char member;
             size_t after = conditional_symbol_end(p, i, '.', &member);
-            if (!after || conditional_range_follows(p, after) ||
+            if (!after) {
+              size_t width;
+              after = case_wide_collating_end(p, i, &width);
+              if (!after || !shell_source_work_charge(after - i))
+                return false;
+              p->has_nonascii_set = true;
+              i = after - 1u;
+              continue;
+            }
+            if (conditional_range_follows(p, after) ||
                 members == sizeof(p->members))
               return false;
             p->members[members++] = member;
@@ -1328,6 +1355,18 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
                 pattern.bytes[end + 1u] == '.'
                     ? conditional_symbol_end(&pattern, end, '.', &symbol)
                     : 0;
+            if (!next_member && pattern.bytes[end + 1u] == '.') {
+              size_t width;
+              next_member = case_wide_collating_end(&pattern, end, &width);
+              if (!next_member || next_member > stop)
+                return SHELL_CASE_UNSUPPORTED_PATTERN;
+              if (!shell_source_work_charge(next_member - end))
+                return SHELL_CASE_MATCH_LIMIT;
+              member |= next == width && !memcmp(pattern.bytes + end + 2u,
+                                                 value + matched, width);
+              end = next_member;
+              continue;
+            }
             if (!next_member || next_member > stop)
               return SHELL_CASE_UNSUPPORTED_PATTERN;
             if (!shell_source_work_charge(next_member - end))
