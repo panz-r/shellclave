@@ -24900,18 +24900,20 @@ static SHELL_NONNULL(1, 2, 3) bool dep_loop_ansi_fragment(
 static SHELL_NONNULL(1, 2) bool dep_for_replacement_field_is_inert(
     const dep_loop_composition_t *plan, const char *value, size_t length) {
   const dep_loop_replacement_plan_t *r = &plan->replacements[plan->count];
-  if (r->count &&
+  if (r->count && r->replacement_length &&
       !dep_for_field_bytes_are_inert(r->replacement, r->replacement_length))
     return false;
   size_t consumed = 0;
   for (size_t j = 0; j < r->count; ++j) {
     size_t at = plan->match_offsets[r->first_match + j];
-    if (!dep_for_field_bytes_are_inert(value + consumed, at - consumed))
+    if (at != consumed &&
+        !dep_for_field_bytes_are_inert(value + consumed, at - consumed))
       return false;
     consumed = at + (r->wildcard ? plan->match_lengths[r->first_match + j]
                                  : r->pattern_length);
   }
-  return dep_for_field_bytes_are_inert(value + consumed, length - consumed);
+  return consumed == length ||
+         dep_for_field_bytes_are_inert(value + consumed, length - consumed);
 }
 
 /* A plan uses only bounded scratch storage (for decoded continuations), and
