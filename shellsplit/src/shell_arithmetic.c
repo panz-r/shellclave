@@ -370,7 +370,7 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_XOR &&
         ((left.boundary_quotient && right.known && right.value != INT64_MIN) ||
          (right.boundary_quotient && left.known && left.value != INT64_MIN)))
-      return (arithmetic_value_t){.nonzero = true};
+      return (arithmetic_value_t){.nonzero = true, .parity = PARITY_EVEN};
     /* The boundary quotient is either INT64_MIN or +2^63.
      * Only the former equals an exactly represented signed integer. */
     if ((op == OP_EQ || op == OP_NE) &&
