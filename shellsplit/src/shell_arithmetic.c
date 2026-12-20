@@ -832,6 +832,8 @@ static SHELL_NONNULL(1) arithmetic_value_t
     if (!value.known) {
       if (c == '!' && truth_nonzero(value))
         value = known(0);
+      else if (c == '~' && value.boolean)
+        value = (arithmetic_value_t){.nonzero = true};
       else if (value.defined && c == '-')
         value = (arithmetic_value_t){.defined = value.boolean};
       else if (value.defined) {
