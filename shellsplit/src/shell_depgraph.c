@@ -44813,7 +44813,7 @@ typedef struct {
   const dep_loop_documents_t *documents;
   uint32_t last_heredoc; /* marked span index plus one */
   const dep_loop_redirects_t *redirects;
-  const shell_conditional_truth_t *truth;
+  const uint8_t *truth;
   uint32_t guard_visits[SHELL_MAX_GROUPS];
   const dep_sair_case_record_t *case_paths;
   uint32_t case_path_count;
@@ -45619,7 +45619,11 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
   dep_case_dispatch_cache_t case_cache = {0};
   dep_sair_value_proof_t value_cache[DEP_SAIR_VALIDATION_CACHE_SIZE] = {0};
   uint32_t commands = 0, assignment = 0, node = 0, last = UINT32_MAX;
-  shell_conditional_truth_t guard_truth[SHELL_DEP_MAX_NODES] = {0};
+  _Static_assert(SHELL_CONDITIONAL_UNKNOWN == 0 &&
+                     SHELL_CONDITIONAL_TRUE <= UINT8_MAX &&
+                     SHELL_CONDITIONAL_FALSE <= UINT8_MAX,
+                 "journal guard truth fits a byte");
+  uint8_t guard_truth[SHELL_DEP_MAX_NODES] = {0};
   uint32_t last_command_op = UINT32_MAX;
   uint64_t last_dynamic_tokens = 0;
   bool seen_case = false, seen_abstract_case = false;
