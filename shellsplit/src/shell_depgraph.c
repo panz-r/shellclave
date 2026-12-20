@@ -12341,6 +12341,31 @@ static SHELL_NONNULL(1) bool dep_printf_bad_count_name(
   return false;
 }
 
+static SHELL_NONNULL(2) bool dep_ulimit_alpha_byte(unsigned char byte,
+                                                   void *context) {
+  bool *letters = context;
+  *letters &= shell_ascii_alpha(byte) != 0;
+  return true;
+}
+
+/* Apart from the three reserved words, a plain alphabetic value cannot
+ * set a limit for the default resource. */
+static SHELL_NONNULL(1) bool dep_ulimit_bad_default_value(
+    const dep_token_list_t *tokens, uint32_t command) {
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    bool letters = true;
+    return shell_source_visit_static_argument(
+               word->start, word->len, dep_ulimit_alpha_byte, &letters) &&
+           letters && !dep_token_static_equals(word, "hard") &&
+           !dep_token_static_equals(word, "soft") &&
+           !dep_token_static_equals(word, "unlimited");
+  }
+  return false;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -34008,6 +34033,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "printf") &&
           dep_printf_bad_count_name(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_FAIL;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "ulimit") &&
+          dep_ulimit_bad_default_value(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
