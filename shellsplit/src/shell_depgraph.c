@@ -27172,8 +27172,10 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
       *field = 0;
       return true;
     } else if (*state == DEP_PRINTF_WIDTH) {
-      *state = byte == 's' || byte == 'c' || byte == 'b' ? DEP_PRINTF_TEXT
-                                                         : DEP_PRINTF_BAD;
+      *state = byte == 's' || byte == 'c' || byte == 'b' || byte == 'd' ||
+                       byte == 'i'
+                   ? DEP_PRINTF_TEXT
+                   : DEP_PRINTF_BAD;
       return *state == DEP_PRINTF_TEXT;
     }
   }
