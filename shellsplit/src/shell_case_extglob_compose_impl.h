@@ -315,6 +315,18 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       i = end - 1u;
       continue;
     }
+    /* Quote removal leaves protected endpoint bytes literal. Equal
+     * ASCII endpoints are a singleton even outside the ordinary range
+     * alphabet, since Bash breaks collation ties by code point. */
+    if (c < 128 && n->word->quoted[i] && case_nfa_active(n, i + 1u, '-') &&
+        i + 2u < n->word->count && n->word->quoted[i + 2u] &&
+        c == n->word->bytes[i + 2u]) {
+      if (!shell_source_work_charge(2))
+        return false;
+      set.bits[c / 64u] |= UINT64_C(1) << (c % 64u);
+      i += 2;
+      continue;
+    }
     /* Treat a complete ASCII alphanumeric range as a possible match,
      * not as a byte interval. The executor controls collation and range
      * ordering. Interior and chained hyphens still cannot be literals. */
