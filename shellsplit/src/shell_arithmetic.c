@@ -1058,7 +1058,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
      * fourth power fits even when Bash does not use that square. */
     if (op == OP_POWER && left.known && right.upper_two) {
       if (left.value == 0)
-        return (arithmetic_value_t){.defined = true, .boolean = true};
+        /* A possible zero exponent still contributes one. */
+        return truth_nonzero(right)
+                   ? known(0)
+                   : (arithmetic_value_t){.defined = true, .boolean = true};
       if (left.value == 1)
         return known(1);
       /* Only exponent parity can change the sign. */
