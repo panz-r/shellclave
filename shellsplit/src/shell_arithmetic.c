@@ -919,6 +919,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                   .lower_two = true,
                                   .parity = parity(left)};
     }
+    /* A nonzero even integer has magnitude at least two. */
+    if (op == OP_DIV && left.known && (left.value == 1 || left.value == -1) &&
+        truth_nonzero(right) && parity(right) == PARITY_EVEN)
+      return known(0);
     /* Either admissible divisor magnitude (one or two) truncates an
      * exact unit dividend to zero or one in magnitude. */
     if (op == OP_DIV && left.known && (left.value == 1 || left.value == -1) &&
