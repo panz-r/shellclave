@@ -211,9 +211,10 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
      * not as a byte interval. The executor controls collation and range
      * ordering. Interior and chained hyphens still cannot be literals. */
     if (case_nfa_active(n, i + 1, '-') && i + 2 < n->word->count &&
-        (shell_ascii_alnum(c) ||
+        (shell_ascii_alnum(c) || shell_ascii_in("_.:/", c) ||
          (n->word->quoted[i] && shell_ascii_in("_.+/:@?*", c))) &&
         (shell_ascii_alnum(n->word->bytes[i + 2]) ||
+         shell_ascii_in("_.:/", n->word->bytes[i + 2]) ||
          (n->word->quoted[i + 2] &&
           shell_ascii_in("_.+/:@?*", n->word->bytes[i + 2])))) {
       if (!shell_source_work_charge(2))
