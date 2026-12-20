@@ -186,6 +186,11 @@ static bool evaluation_defined(arithmetic_value_t value) {
   return truth_known(value) || value.defined;
 }
 
+static bool boolean_range(arithmetic_value_t value) {
+  return value.boolean ||
+         (value.known && (value.value == 0 || value.value == 1));
+}
+
 static bool truth_nonzero(arithmetic_value_t value) {
   return value.boundary_quotient || value.nonzero ||
          (value.known && value.value != 0);
@@ -571,8 +576,15 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         truth_nonzero(right))
       return (arithmetic_value_t){.defined = true};
     if ((op == OP_BITAND || op == OP_XOR || op == OP_BITOR) &&
-        evaluation_defined(left) && evaluation_defined(right))
-      return (arithmetic_value_t){.defined = true};
+        evaluation_defined(left) && evaluation_defined(right)) {
+      if (op == OP_BITAND && left.boolean && right.known)
+        return ((uint64_t)right.value & 1) ? left : known(0);
+      if (op == OP_BITAND && right.boolean && left.known)
+        return ((uint64_t)left.value & 1) ? right : known(0);
+      return (arithmetic_value_t){.defined = true,
+                                  .boolean = boolean_range(left) &&
+                                             boolean_range(right)};
+    }
     return (arithmetic_value_t){0};
   }
   int64_t a = left.value, b = right.value, result;
