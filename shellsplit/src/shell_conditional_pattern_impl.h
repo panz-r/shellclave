@@ -2085,9 +2085,17 @@ static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
 
 static SHELL_NONNULL(1, 4, 5) bool case_proof_negative_parts(
     const char *source, size_t start, size_t end, size_t *list, size_t *close) {
-  if (end - start < 4 || source[start] != '!' || source[start + 1] != '(')
+  size_t opener = start;
+  while (opener < end &&
+         case_proof_ascii_member((unsigned char)source[opener])) {
+    if (!shell_source_work_charge(1))
+      return false;
+    ++opener;
+  }
+  if (end - opener < 4 || source[opener] != '!' || source[opener + 1] != '(' ||
+      !shell_source_work_charge(2))
     return false;
-  *list = start + 2;
+  *list = opener + 2;
   size_t word = *list;
   for (size_t i = word; i < end; ++i) {
     if (!shell_source_work_charge(1))
@@ -2098,7 +2106,11 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_negative_parts(
         return false;
       if (byte == ')') {
         *close = i;
-        return i + 1 == end;
+        for (++i; i < end; ++i)
+          if (!shell_source_work_charge(1) ||
+              !case_proof_ascii_member((unsigned char)source[i]))
+            return false;
+        return true;
       }
       word = i + 1;
     } else if (!case_proof_ascii_member(byte))
@@ -2117,6 +2129,12 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
   size_t a, a_end, b, b_end;
   if (!case_proof_negative_parts(source, other, other_end, &a, &a_end) ||
       !case_proof_negative_parts(source, start, end, &b, &b_end))
+    return false;
+  size_t prefix = a - other - 2, suffix = other_end - a_end - 1;
+  if (prefix != b - start - 2 || suffix != end - b_end - 1 ||
+      !shell_source_work_charge(prefix + suffix) ||
+      memcmp(source + other, source + start, prefix) ||
+      memcmp(source + a_end + 1, source + b_end + 1, suffix))
     return false;
   while (a < a_end) {
     size_t stop = a;
