@@ -801,13 +801,13 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_case_match_t
       return SHELL_CASE_MATCH_LIMIT;
     if (atom->set != UINT8_MAX) {
       const case_nfa_set_t *set = &n->sets[atom->set];
-      /* Bound a negated set only on ASCII atoms.
-       * Keep its non-ASCII interpretation out of the affix proof. */
-      if ((set->negate || set->wide_count) &&
-          (unsigned char)subject[pos] >= 128)
-        return SHELL_CASE_UNSUPPORTED_PATTERN;
+      /* Leave non-ASCII membership unresolved when the fixed-width
+       * bracket proof is ASCII-only. Another atom or the complement body
+       * can still reject the whole pattern in each character mode. */
       shell_case_match_t matched =
-          case_nfa_set_atom(n, set, subject + pos, width);
+          (set->negate || set->wide_count) && (unsigned char)subject[pos] >= 128
+              ? SHELL_CASE_MAY_MATCH
+              : case_nfa_set_atom(n, set, subject + pos, width);
       if (matched == SHELL_CASE_MATCH_LIMIT || matched == SHELL_CASE_NO_MATCH)
         return matched;
       uncertain |= matched == SHELL_CASE_MAY_MATCH;

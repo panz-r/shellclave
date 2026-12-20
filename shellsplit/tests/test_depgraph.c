@@ -37234,6 +37234,16 @@ TEST(case_complement_mixed_brackets_ascii_atom) {
   pass_count++;
 }
 
+TEST(case_complement_unknown_wide_affix_disproof) {
+  case25_expect_chosen("case éxé in é!(x*)[!ab]) cat <unreachable ;; "
+                       "*) cat <chosen ;; esac");
+  shell_dep_graph_t graph;
+  ASSERT(parse("case éxé in é!(z)[!ab]) cat <one ;; *) cat <two ;; esac",
+               &graph) == SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -39450,6 +39460,7 @@ int main(int argc, char **argv) {
   RUN(case_extglob_protected_control_set);
   RUN(case_complement_negated_class_affix);
   RUN(case_complement_mixed_brackets_ascii_atom);
+  RUN(case_complement_unknown_wide_affix_disproof);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);
