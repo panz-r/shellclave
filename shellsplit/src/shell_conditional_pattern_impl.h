@@ -1694,16 +1694,17 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
                                        : SHELL_CASE_NO_MATCH;
 }
 
-/* Match both end units and find the required literal wholly between them. */
-static SHELL_NONNULL(1, 2, 4) shell_case_match_t
+/* Match both end units and keep the required interior disjoint from them. */
+static SHELL_NONNULL(1, 2, 5) shell_case_match_t
     case_anchored_lists_middle(const conditional_set_pattern_t *p,
                                const char *subject, size_t length,
-                               unsigned *modes) {
+                               size_t scalar_count, unsigned *modes) {
   if (p->count < 5u || length > 64u || p->atoms[0].kind != '[' ||
       p->atoms[1].kind != '*')
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t slot = 2u;
-  while (slot < p->count && !p->atoms[slot].kind)
+  bool questions = p->atoms[slot].kind == '?';
+  while (slot < p->count && p->atoms[slot].kind == (questions ? '?' : 0))
     ++slot;
   size_t literal = slot - 2u;
   if (!literal || literal > 8u || slot + 2u != p->count ||
@@ -1722,6 +1723,13 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   if (!final || final + 1u != p->length)
     return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
                                          : SHELL_CASE_UNSUPPORTED_PATTERN;
+  if (questions) {
+    if (!shell_source_work_charge(literal))
+      return SHELL_CASE_MATCH_LIMIT;
+    for (size_t j = close + 2u; j < second_star; ++j)
+      if (p->quoted[j] || p->bytes[j] != '?')
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
+  }
   if (length < 2u + literal)
     return SHELL_CASE_NO_MATCH;
   unsigned left = 0, right = 0;
@@ -1737,7 +1745,11 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   if (b == SHELL_CASE_UNSUPPORTED_PATTERN || b == SHELL_CASE_MATCH_LIMIT)
     return b;
   unsigned ends = left & right, both = 0;
-  if (ends) {
+  if (questions) {
+    both = ends;
+    if (scalar_count < 2u + literal)
+      both &= ~(unsigned)CASE_MATCH_UTF8_MODE;
+  } else if (ends) {
     size_t head = shell_scalar_utf8_width(subject, length), tail = length - 1u;
     while (((unsigned char)subject[tail] & 0xc0u) == 0x80u)
       --tail;
@@ -2093,8 +2105,8 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
         case_three_separated_lists(&pattern, subject, subject_length, modes);
     if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
       return extended;
-    extended =
-        case_anchored_lists_middle(&pattern, subject, subject_length, modes);
+    extended = case_anchored_lists_middle(&pattern, subject, subject_length,
+                                          bounds.lower, modes);
     if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
       return extended;
     extended =
