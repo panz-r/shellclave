@@ -553,6 +553,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                          (right.upper_two && parity(right) == PARITY_EVEN &&
                           left.known && left.value == 1)))
       return signed_magnitude(1);
+    /* An even member of [-2,0] is -2 or zero. Its difference
+     * from -1 has magnitude one in either operand order. */
+    if (op == OP_SUB && ((left.lower_two && parity(left) == PARITY_EVEN &&
+                          right.known && right.value == -1) ||
+                         (right.lower_two && parity(right) == PARITY_EVEN &&
+                          left.known && left.value == -1)))
+      return signed_magnitude(1);
     /* Reflect the interval around 1 without widening it. */
     if (op == OP_SUB && left.known && left.value == 2 &&
         (right.upper_two || right.boolean))
