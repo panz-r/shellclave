@@ -11812,6 +11812,16 @@ static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
   return false;
 }
 
+/* A proved empty argument list has no names for type to query; Bash returns
+ * success before performing name lookup or printing a result. */
+static SHELL_NONNULL(1) bool dep_builtin_no_operands(
+    const dep_token_list_t *tokens, uint32_t command) {
+  for (uint32_t i = command + 1; i < tokens->count; ++i)
+    if (!dep_skip_nonargument(tokens, &i))
+      return false;
+  return true;
+}
+
 /* Clearing with the sole -c option returns before querying or printing the
  * stack. Redirect and word-expansion failures are composed by the caller. */
 static SHELL_NONNULL(1) bool dep_dirs_clear_only(const dep_token_list_t *tokens,
@@ -32879,6 +32889,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "dirs") &&
           dep_dirs_clear_only(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_SUCCEED;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "type") &&
+          dep_builtin_no_operands(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_SUCCEED;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
