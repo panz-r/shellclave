@@ -36797,6 +36797,13 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
         return false;
       literal = true;
     }
+    if (empty_variables && fragment.kind == SHELL_WORD_FRAGMENT_ANSI_C &&
+        !fragment.quote && start == cursor && fragment.after - start == 3u &&
+        !memcmp(text + start, "$''", 3u)) {
+      cursor = fragment.after;
+      literal = true;
+      continue;
+    }
     if (allow_literals && fragment.kind == SHELL_WORD_FRAGMENT_ANSI_C &&
         !fragment.quote && start == cursor) {
       /* The bounded scalar planner decodes and validates the entire quote;
