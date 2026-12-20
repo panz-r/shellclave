@@ -1821,8 +1821,7 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
   }
   size_t literal = slot - first_slot;
   bool right_star = slot < p->count && p->atoms[slot].kind == '*';
-  if (!(left_star || right_star) ||
-      (islands > 1u && !(left_star && right_star)) ||
+  if (!(left_star || right_star || islands > 1u) ||
       slot + 1u + right_star != p->count ||
       p->atoms[slot + right_star].kind != '[')
     return SHELL_CASE_UNSUPPORTED_PATTERN;
@@ -1849,7 +1848,7 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
         return SHELL_CASE_UNSUPPORTED_PATTERN;
   }
   for (size_t k = 1u; k < islands; ++k) {
-    size_t raw = interior + start[k] - 3u;
+    size_t raw = interior + start[k] - first_slot - 1u;
     if (p->quoted[raw] || p->bytes[raw] != '*')
       return SHELL_CASE_UNSUPPORTED_PATTERN;
   }
@@ -1891,7 +1890,7 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
           size_t end = mode ? tail : length - 1u;
           size_t k = current[mode], after;
           if (!(ends & ~both & bit) || i < next[mode] || i >= end ||
-              (!left_star && i != next[mode]) ||
+              (!left_star && k == 0u && i != next[mode]) ||
               (mode && ((unsigned char)subject[i] & 0xc0u) == 0x80u))
             continue;
           if (!case_bounded_core_at(p, start[k],
@@ -1903,7 +1902,7 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
           }
           /* Every island has fixed consumption in its mode. Its earliest
            * witness therefore leaves maximal room for the rest. */
-          if (!right_star && after != end)
+          if (!right_star && k + 1u == islands && after != end)
             continue;
           next[mode] = after;
           if (++current[mode] == islands)
