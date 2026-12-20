@@ -26698,6 +26698,10 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
     return true;
   }
   if (*state == DEP_PRINTF_LEFT_WIDTH_START) {
+    if (byte == '.') {
+      *state = DEP_PRINTF_PRECISION_START;
+      return true;
+    }
     if (!digit) {
       *state = DEP_PRINTF_BAD;
       return false;

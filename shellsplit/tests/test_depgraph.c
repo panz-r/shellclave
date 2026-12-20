@@ -20361,6 +20361,20 @@ TEST(lowered_loop_printf_left_aligned_literal_fields) {
   pass_count++;
 }
 
+TEST(lowered_loop_printf_left_aligned_precision_only) {
+  shell_dep_graph_t graph;
+  ASSERT(
+      parse("for i in text; do printf '%-.2s|%-.0s' \"$i\" \"$i\" >out; done",
+            &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in text; do printf '%-.*s' 2 \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in text; do printf '%-.1025s' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_umask_query_format) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do >out umask -S; done", &graph) == SHELL_DEP_OK);
@@ -34684,6 +34698,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_printf_octal_format_byte);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
+  RUN(lowered_loop_printf_left_aligned_precision_only);
   RUN(lowered_loop_umask_query_format);
   RUN(lowered_loop_umask_read_only_print_forms);
   RUN(lowered_loop_umask_separate_print_options);
