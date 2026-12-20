@@ -2154,6 +2154,30 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_finite_covered(
   return true;
 }
 
+/* A whole flat @() has exactly these ASCII literal alternatives.
+ * Don't flatten nesting, concatenation, empty alternatives, or operators. */
+static SHELL_NONNULL(1, 2, 3) bool case_proof_flat_extglob_covered(
+    const char *source, const shell_parse_result_t *parsed,
+    const uint16_t *misses, uint16_t count, size_t start, size_t end) {
+  if (end - start < 4 || end - start > SHELL_CASE_LOCAL_BYTES ||
+      source[start] != '@' || source[start + 1] != '(' ||
+      source[end - 1] != ')')
+    return false;
+  size_t word = start + 2;
+  for (size_t i = word; i < end; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if (i == end - 1 || source[i] == '|') {
+      if (i == word || !case_proof_missed_word(source, parsed, misses, count,
+                                               source + word, i - word))
+        return false;
+      word = i + 1;
+    } else if (!case_proof_ascii_member((unsigned char)source[i]))
+      return false;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 5) bool case_clause_covered(
     const char *source, const shell_parse_result_t *parsed,
     const uint16_t *misses, uint16_t count, const shell_case_clause_t *clause) {
@@ -2171,8 +2195,11 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_clause_covered(
       if (shell_source_resource_error() != SHELL_OK)
         return false;
     }
-    if (!covered && !case_proof_finite_covered(source, parsed, misses, count,
-                                               source, start, end)) {
+    if (!covered &&
+        !case_proof_finite_covered(source, parsed, misses, count, source, start,
+                                   end) &&
+        !case_proof_flat_extglob_covered(source, parsed, misses, count, start,
+                                         end)) {
       if (end - start > SHELL_CASE_LOCAL_BYTES)
         return false;
       char text[SHELL_CASE_LOCAL_BYTES];
