@@ -30657,10 +30657,12 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
           if (!dep_token_static_equals(&tokens.tokens[option], "-s"))
             goto failed;
           uint32_t topic = dep_loop_next_operand(&tokens, option + 1);
-          if (topic == tokens.count ||
-              !dep_loop_help_topic(&tokens.tokens[topic]) ||
-              dep_loop_next_operand(&tokens, topic + 1) != tokens.count)
+          if (topic == tokens.count)
             goto failed;
+          for (; topic < tokens.count;
+               topic = dep_loop_next_operand(&tokens, topic + 1))
+            if (!dep_loop_help_topic(&tokens.tokens[topic]))
+              goto failed;
         }
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "times")) {
@@ -46137,13 +46139,17 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     /* With no topic Bash prints a compiled-in builtin summary. */
     if (cmd->token_count == 1)
       return true;
-    if (cmd->token_count != 3)
+    if (cmd->token_count < 3)
       return false;
     dep_token_t option = {cmd->tokens[1], cmd->token_lens[1]};
-    dep_token_t topic = {cmd->tokens[2], cmd->token_lens[2]};
-    return option.start && option.len && topic.start && topic.len &&
-           dep_token_static_equals(&option, "-s") &&
-           dep_loop_help_topic(&topic);
+    if (!option.start || !option.len || !dep_token_static_equals(&option, "-s"))
+      return false;
+    for (uint32_t j = 2; j < cmd->token_count; ++j) {
+      dep_token_t topic = {cmd->tokens[j], cmd->token_lens[j]};
+      if (!topic.start || !topic.len || !dep_loop_help_topic(&topic))
+        return false;
+    }
+    return true;
   }
   if (dep_token_static_equals(&target, "umask")) {
     for (uint32_t i = 1; i < cmd->token_count; ++i) {
