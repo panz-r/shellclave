@@ -12471,18 +12471,20 @@ static SHELL_NONNULL(1) bool dep_caller_bad_frame(
 
 typedef struct {
   dep_caller_frame_t frame;
-  bool first_seen;
+  size_t count;
   bool signed_index;
+  bool digits_only;
 } dep_dirs_index_t;
 
 static SHELL_NONNULL(2) bool dep_dirs_index_byte(unsigned char byte,
                                                  void *context) {
   dep_dirs_index_t *index = context;
-  if (!index->first_seen) {
-    index->first_seen = true;
+  if (index->count++ == 0) {
     index->signed_index = byte == '+' || byte == '-';
+    index->digits_only = true;
     return true;
   }
+  index->digits_only &= byte >= '0' && byte <= '9';
   return dep_caller_frame_byte(byte, &index->frame);
 }
 
@@ -12503,12 +12505,17 @@ static SHELL_NONNULL(1) bool dep_dirs_bad_signed_index(
         dep_token_static_equals(word, "--help"))
       return false;
     dep_dirs_index_t index = {0};
-    return shell_source_visit_static_argument(word->start, word->len,
-                                              dep_dirs_index_byte, &index) &&
-           index.signed_index &&
-           (index.frame.invalid_prefix ||
-            (!index.frame.outside_ascii &&
-             (index.frame.invalid || !index.frame.digits)));
+    if (!shell_source_visit_static_argument(word->start, word->len,
+                                            dep_dirs_index_byte, &index) ||
+        !index.signed_index)
+      return false;
+    if (index.frame.invalid_prefix ||
+        (!index.frame.outside_ascii &&
+         (index.frame.invalid || !index.frame.digits)))
+      return true;
+    if (!index.digits_only || index.count > 10)
+      return false; /* Do not assume an unproved index reaches later arguments.
+                     */
   }
   return false;
 }
