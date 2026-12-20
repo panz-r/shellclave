@@ -1182,7 +1182,8 @@ shell_error_t shell_case_select_arms(const char *source,
     /* A final empty arm is transparent if no body has run or an earlier
      * selected empty arm already reset returning status to success. */
     bool empty_completion_is_neutral = !ran_body || last_empty;
-    if (value && match == SHELL_CASE_MAY_MATCH && group->end && !fallthrough &&
+    if ((value || (!subject && remaining && !forced && result.sequential)) &&
+        match == SHELL_CASE_MAY_MATCH && group->end && !fallthrough &&
         !retest && empty_completion_is_neutral && !clause->command_count &&
         !clause->group_count && case_arm_suffix_empty(parsed, next)) {
       neutral_suffix = true;
