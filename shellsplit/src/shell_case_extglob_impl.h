@@ -31,6 +31,31 @@ static SHELL_NONNULL(1) bool case_extglob_literal(
          byte == '/';
 }
 
+/* A valid UTF-8 literal matches as the same byte sequence in either mode.
+ * Keep raw multibyte code points intact and outside quoted fragments. */
+static SHELL_NONNULL(1) bool case_extglob_run(const case_extglob_word_t *word,
+                                              size_t start, size_t end) {
+  for (size_t i = start; i < end;) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if (word->bytes[i] < 128) {
+      if (!case_extglob_literal(word, i))
+        return false;
+      ++i;
+      continue;
+    }
+    size_t width =
+        shell_scalar_utf8_width((const char *)word->bytes + i, end - i);
+    if (!width || !shell_source_work_charge(width - 1))
+      return false;
+    for (size_t j = 0; j < width; ++j)
+      if (word->quoted[i + j])
+        return false;
+    i += width;
+  }
+  return true;
+}
+
 static bool case_extglob_operator(unsigned char byte) {
   return byte == '@' || byte == '?' || byte == '!' || byte == '*' ||
          byte == '+';
@@ -96,7 +121,8 @@ static SHELL_NONNULL(1) shell_case_match_t
     case_extglob_match(const char *text, size_t length, const char *subject,
                        size_t subject_length) {
   case_extglob_word_t word = {0};
-  if (!shell_source_visit_quoted_word_policy(text, length, case_extglob_collect,
+  if (!shell_scalar_valid_literal_utf8(text, length) ||
+      !shell_source_visit_quoted_word_policy(text, length, case_extglob_collect,
                                              &word, true))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t open = 0;
@@ -113,12 +139,9 @@ static SHELL_NONNULL(1) shell_case_match_t
       (op == '!' && (open != 1 || close + 1 != word.count)))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t prefix = open - 1, suffix = word.count - close - 1;
-  for (size_t i = 0; i < prefix; ++i)
-    if (!case_extglob_literal(&word, i))
-      return SHELL_CASE_UNSUPPORTED_PATTERN;
-  for (size_t i = close + 1; i < word.count; ++i)
-    if (!case_extglob_literal(&word, i))
-      return SHELL_CASE_UNSUPPORTED_PATTERN;
+  if (!case_extglob_run(&word, 0, prefix) ||
+      !case_extglob_run(&word, close + 1, word.count))
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
 
   /* Literal affixes force a unique inner span. Still admit every arm
    * when the subject fails an anchor or is unknown. */
@@ -142,11 +165,10 @@ static SHELL_NONNULL(1) shell_case_match_t
   for (size_t i = start; i <= close; ++i) {
     if (!shell_source_work_charge(1))
       return SHELL_CASE_MATCH_LIMIT;
-    if (i != close && (word.quoted[i] || word.bytes[i] != '|')) {
-      if (!case_extglob_literal(&word, i))
-        return SHELL_CASE_UNSUPPORTED_PATTERN;
+    if (i != close && (word.quoted[i] || word.bytes[i] != '|'))
       continue;
-    }
+    if (!case_extglob_run(&word, start, i))
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
     size_t width = i - start;
     empty_arm |= width == 0;
     if (repeat) {

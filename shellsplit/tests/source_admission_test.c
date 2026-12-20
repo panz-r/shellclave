@@ -2531,6 +2531,17 @@ static void case_graph_dispatch(void) {
   CHECK(case_input_deliveries("empty") == 1 &&
         case_input_deliveries("fallback") == 0);
 
+  source_parse(
+      "case 版-日本.txt in 版-@(日本|スウェーデン).txt) cat <locale ;; "
+      "*) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("locale") == 1 &&
+        case_input_deliveries("fallback") == 0);
+  source_parse(
+      "case 版-日本.zip in 版-@(日本|スウェーデン).txt) cat <locale ;; "
+      "*) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("locale") == 0 &&
+        case_input_deliveries("fallback") == 1);
+
   source_parse("case v1 in v?) cat <selected ;; *) cat <fallback ;; esac");
   CHECK(case_input_deliveries("selected") == 1 &&
         case_input_deliveries("fallback") == 0);
