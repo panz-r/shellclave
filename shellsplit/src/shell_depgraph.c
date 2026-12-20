@@ -36862,8 +36862,11 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_plain_fragments(
     if (dep_for_plain_parameter_name(part, width, &name, &raw, &logical))
       continue;
     dep_loop_parameter_t choice;
-    if (!dep_for_parse_parameter_expansion(part, width, &choice) ||
-        (choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
+    if (!dep_for_parse_parameter_expansion(part, width, &choice))
+      return false;
+    if (choice.op == 'L')
+      continue; /* The planner requires a length shared by both modes. */
+    if ((choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
          choice.op != 'A') ||
         !dep_loop_literal_default(&choice))
       return false;
