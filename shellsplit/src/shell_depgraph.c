@@ -34948,7 +34948,21 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
          (shell_conditional_static_empty(source + primary->operands[0],
                                          primary->operand_lengths[0], &empty) &&
           empty));
-    if (!unary && !empty_file &&
+    bool left_empty = false, right_empty = false;
+    bool empty_file_pair =
+        condition.operand_count == 2 && primary->operand_count == 2 &&
+        condition.predicate == primary->predicate &&
+        primary->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
+        primary->predicate <= SHELL_CONDITIONAL_FILE_SAME &&
+        shell_conditional_static_empty(source + primary->operands[0],
+                                       primary->operand_lengths[0],
+                                       &left_empty) &&
+        left_empty &&
+        shell_conditional_static_empty(source + primary->operands[1],
+                                       primary->operand_lengths[1],
+                                       &right_empty) &&
+        right_empty;
+    if (!unary && !empty_file && !empty_file_pair &&
         !shell_conditional_numeric(primary->predicate) &&
         !shell_conditional_order(primary->predicate) &&
         !(primary->predicate >= SHELL_CONDITIONAL_STRING_NONEMPTY &&
@@ -37697,6 +37711,8 @@ static SHELL_NONNULL(1, 2,
 static SHELL_NONNULL(1) bool dep_lowered_edge_allowed(
     const shell_dep_edge_t *e) {
   return e->type == SHELL_EDGE_APPEND || e->type == SHELL_EDGE_TIME ||
+         e->type == SHELL_EDGE_FILE_COMPARE ||
+         e->type == SHELL_EDGE_FILE_LEFT || e->type == SHELL_EDGE_FILE_RIGHT ||
          e->type == SHELL_EDGE_SEQ || e->type == SHELL_EDGE_PIPE ||
          e->type == SHELL_EDGE_ARG || e->type == SHELL_EDGE_READ ||
          e->type == SHELL_EDGE_WRITE ||
@@ -37826,7 +37842,9 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
       if (node->cmd.token_count && node->cmd.tokens[0] == last_command_start)
         last_command_node = n;
       command_count++;
-    } else if (node->type == SHELL_NODE_TIME) {
+    } else if (node->type == SHELL_NODE_TIME ||
+               (conditional && node->type == SHELL_NODE_FILE_COMPARISON &&
+                node->file_comparison.empty_operands == 3)) {
       continue;
     } else if (node->type != SHELL_NODE_DOC ||
                (node->doc.kind != SHELL_DOC_FILE &&
@@ -46882,11 +46900,14 @@ dep_validate_graph(const shell_dep_graph_t *g) {
      * belong to the segment that opens or observes them. */
     if (n->execution_ordinal && n->type != SHELL_NODE_CMD &&
         n->type != SHELL_NODE_TIME &&
+        !(n->type == SHELL_NODE_FILE_COMPARISON &&
+          n->file_comparison.empty_operands == 3) &&
         !(n->type == SHELL_NODE_DOC &&
           ((n->doc.kind == SHELL_DOC_HEREDOC && index.doc_opened[i] &&
             n->doc.flags == SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL) ||
            (n->doc.kind == SHELL_DOC_FILE &&
-            (index.argument_owner_count[i] == 1 || index.doc_opened[i])) ||
+            (index.argument_owner_count[i] == 1 || index.doc_opened[i] ||
+             index.comparison_operand_count[i] == 1)) ||
            (dep_doc_env_read_valid(&n->doc) && index.env_read_count[i] == 1))))
       dep_validation_error(
           &r, "node %u: ordinal on resource outside a lowered segment", i);
@@ -46970,6 +46991,13 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       previous_command_ordinal = ordinal;
       previous_command_node = i;
       command_seen = true;
+      if (ordinal && n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+          n->cmd.conditional_operand_count == 2 &&
+          n->cmd.conditional_predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
+          n->cmd.conditional_predicate <= SHELL_CONDITIONAL_FILE_SAME &&
+          index.conditional_observations[i] != 1)
+        dep_validation_error(
+            &r, "CMD node %u: lowered comparison lacks its operands", i);
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           n->cmd.conditional_operand_count &&
           index.conditional_observations[i] > 1)
@@ -48248,6 +48276,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       const shell_dep_node_t *node = &g->nodes[i];
       if (node->type != SHELL_NODE_CMD &&
           !(node->type == SHELL_NODE_TIME && node->execution_ordinal) &&
+          !(node->type == SHELL_NODE_FILE_COMPARISON &&
+            node->execution_ordinal &&
+            node->file_comparison.empty_operands == 3) &&
           !(node->type == SHELL_NODE_FD && !node->execution_ordinal &&
             node->fd.number <= 2) &&
           !(node->type == SHELL_NODE_DOC && node->execution_ordinal &&
@@ -48957,6 +48988,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       break;
     case SHELL_EDGE_FILE_COMPARE:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_FILE_COMPARISON &&
+           g->nodes[e->from].execution_ordinal ==
+               g->nodes[e->to].execution_ordinal &&
+           (!lowered_command_count ||
+            (g->nodes[e->from].cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+             g->nodes[e->from].cmd.conditional_operand_count == 2 &&
+             g->nodes[e->to].file_comparison.empty_operands == 3)) &&
            dep_file_observer_cached(g, observer_cache, e->from) &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
             (g->nodes[e->to].file_comparison.predicates &
@@ -49023,6 +49060,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     case SHELL_EDGE_FILE_LEFT:
     case SHELL_EDGE_FILE_RIGHT:
       ok = ft == SHELL_NODE_FILE_COMPARISON && tt == SHELL_NODE_DOC &&
+           g->nodes[e->from].execution_ordinal ==
+               g->nodes[e->to].execution_ordinal &&
+           (!lowered_command_count ||
+            (g->nodes[e->to].doc.flags == SHELL_DEP_DOC_FLAG_NONE &&
+             index.comparison_operand_count[e->to] == 1 &&
+             !index.argument_owner_count[e->to] && !index.doc_opened[e->to])) &&
            g->nodes[e->to].doc.kind == SHELL_DOC_FILE && e->flags == 0 &&
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE;

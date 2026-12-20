@@ -74,6 +74,76 @@ bool dynamic_terminal_option_guards(arena &workspace) {
   return true;
 }
 
+bool lowered_empty_binary_file_guards(arena &workspace) {
+  const struct {
+    const char *expression;
+    unsigned kind;
+    bool negated;
+  } fixtures[] = {
+      {"'' -nt ''", SHELL_FILE_COMPARE_NEWER, false},
+      {R"('' -ot "")", SHELL_FILE_COMPARE_OLDER, false},
+      {"'' -ef ''", SHELL_FILE_COMPARE_SAME, false},
+      {"'' -nt /fixture", 0, false},
+      {"/fixture -ot ''", 0, false},
+      {"! '' -ef ''", SHELL_FILE_COMPARE_SAME, true},
+      {"'' -ef '' || x", 0, false},
+  };
+  for (const auto &fixture : fixtures) {
+    const std::string source = std::string("if [[ ") + fixture.expression +
+                               " ]]; then echo selected; else echo other; fi";
+    shell_dep_limits_t limits;
+    if (!workspace.limits(source.size(), limits))
+      return fail("empty binary file workspace", source);
+    shell_dep_graph_t graph;
+    auto status = shell_dep_graph_parse_with_entry_scalars(
+        source.data(), source.size(), "/workspace", &limits, nullptr, 0,
+        &graph);
+    if (!fixture.kind) {
+      if (status != SHELL_DEP_EUNMODELED || graph.sair_operation_count)
+        return fail("out-of-subset binary file guard was lowered", source);
+      continue;
+    }
+    if (status != SHELL_DEP_OK || graph.sair_operation_count != 4 ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("empty binary file graph must validate", source);
+    unsigned comparisons = 0, guards = 0, arms = 0;
+    const char *arm = fixture.negated ? "selected" : "other";
+    for (uint32_t i = 0; i < graph.node_count; ++i) {
+      const auto &node = graph.nodes[i];
+      if (node.type == SHELL_NODE_FILE_COMPARISON) {
+        if (node.execution_ordinal != 1 ||
+            node.file_comparison.predicates != fixture.kind ||
+            node.file_comparison.empty_operands != 3)
+          return fail("wrong binary file operand facts", source);
+        ++comparisons;
+      } else if (node.type == SHELL_NODE_CMD) {
+        if (node.cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+            node.cmd.conditional_truth == (fixture.negated
+                                               ? SHELL_CONDITIONAL_TRUE
+                                               : SHELL_CONDITIONAL_FALSE))
+          ++guards;
+        else if (node.cmd.token_count == 2 &&
+                 node.cmd.token_lens[1] == strlen(arm) &&
+                 !memcmp(node.cmd.tokens[1], arm, node.cmd.token_lens[1]))
+          ++arms;
+        else
+          return fail("wrong binary file guard branch", source);
+      }
+    }
+    unsigned file_edges = 0;
+    for (uint32_t i = 0; i < graph.edge_count; ++i) {
+      const auto &edge = graph.edges[i];
+      if (edge.type == SHELL_EDGE_FILE_COMPARE ||
+          edge.type == SHELL_EDGE_FILE_LEFT ||
+          edge.type == SHELL_EDGE_FILE_RIGHT)
+        ++file_edges;
+    }
+    if (comparisons != 1 || guards != 1 || arms != 1 || file_edges != 3)
+      return fail("lost binary file comparison topology", source);
+  }
+  return true;
+}
+
 bool expect_status(const std::string &source, const shell_dep_limits_t &limits,
                    shell_dep_error_t expected, size_t stages = 0,
                    bool exhaust_work = false) {
@@ -16487,6 +16557,7 @@ int main() {
       !entry_extensions(workspace) || !abstract_boundaries(workspace) ||
       !entry_partitions() || !signed_and_numeric(workspace) ||
       !dynamic_terminal_option_guards(workspace) ||
+      !lowered_empty_binary_file_guards(workspace) ||
       !fallback_presence(workspace) ||
       !static_predicate_rejections(workspace) || !entry_partition_pairs() ||
       !transformed_entry_guards(workspace) ||

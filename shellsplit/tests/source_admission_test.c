@@ -2616,6 +2616,17 @@ static void case_graph_dispatch(void) {
                "cat <no ;; esac");
   CHECK(case_input_deliveries("yes") == 1 && case_input_deliveries("no") == 0);
 
+  const char glob_disagreement[] =
+      "case é in @(?)) cat <character ;; *) cat <other ;; esac";
+  CHECK(shell_dep_graph_parse(glob_disagreement, sizeof(glob_disagreement) - 1,
+                              "/workspace", &limits,
+                              &source_graph) == SHELL_DEP_EPARSE &&
+        source_graph.node_count == 0 && source_graph.edge_count == 0);
+  source_parse("case é in @(?)|@(?\?)) cat <both ;; "
+               "*) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("both") == 1 &&
+        case_input_deliveries("fallback") == 0);
+
   source_parse("case v1 in v?) cat <selected ;; *) cat <fallback ;; esac");
   CHECK(case_input_deliveries("selected") == 1 &&
         case_input_deliveries("fallback") == 0);
