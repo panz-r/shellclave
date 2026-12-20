@@ -859,6 +859,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     const char *term, *members;
   } classes[] = {
       {"[:blank:]", " \t"},
+      {"[:cntrl:]", ""},
       {"[:digit:]", "0123456789"},
       {"[:space:]", " \t\n\v\f\r"},
       {"[:lower:]", "abcdefghijklmnopqrstuvwxyz"},
@@ -973,7 +974,9 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           (!strcmp(classes[i].term, "[:graph:]") && byte == ' ') ||
           (!strcmp(classes[i].term, "[:alpha:]") &&
            (shell_ascii_digit(byte) || byte == ' ')) ||
-          (!strcmp(classes[i].term, "[:alnum:]") && byte == ' ');
+          (!strcmp(classes[i].term, "[:alnum:]") && byte == ' ') ||
+          (!strcmp(classes[i].term, "[:cntrl:]") &&
+           (shell_ascii_alnum(byte) || byte == ' '));
       at += width;
       break;
     }
