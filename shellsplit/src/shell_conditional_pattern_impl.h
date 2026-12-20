@@ -892,8 +892,16 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
      * character mode, including when its membership test is negated. */
     if (!subject_length)
       return SHELL_CASE_NO_MATCH;
-    if (subject_length != 1 || !subject[0] ||
-        !strchr(classes[i].members, (unsigned char)subject[0]))
+    if (subject_length > 1u) {
+      shell_scalar_character_bounds_t bounds;
+      if (!shell_scalar_character_bounds(subject, subject_length, &bounds))
+        return SHELL_CASE_MATCH_LIMIT;
+      /* A complete match must consume one unit in that executor mode. */
+      return bounds.utf8_valid && bounds.lower > 1u
+                 ? SHELL_CASE_NO_MATCH
+                 : SHELL_CASE_UNSUPPORTED_PATTERN;
+    }
+    if (!subject[0] || !strchr(classes[i].members, (unsigned char)subject[0]))
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     if (negate)
       return SHELL_CASE_NO_MATCH;
