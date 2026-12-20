@@ -3486,8 +3486,14 @@ static SHELL_NONNULL(1) bool case_proof_negative_finite_union(
     const char *source, size_t start, size_t end, size_t target,
     size_t target_end);
 
-/* On identical placement, excluding more literal alternatives can only
- * narrow a negative group. No nested patterns or empty alternatives. */
+static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
+                                                          size_t other,
+                                                          size_t other_end,
+                                                          size_t start,
+                                                          size_t end);
+
+/* On identical placement, wider exclusions narrow a negative group.
+ * Admit nesting only through an independently supported containment proof. */
 static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
                                                         size_t other,
                                                         size_t other_end,
@@ -3521,7 +3527,8 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
                  (case_proof_star_covers(source, word, next, a, stop) ||
                   case_proof_fixed_covers(source, word, next, a, stop, true) ||
                   case_proof_aligned_star(source, word, next, a, stop) ||
-                  case_proof_islands_cover(source, word, next, a, stop));
+                  case_proof_islands_cover(source, word, next, a, stop) ||
+                  case_proof_repetition_covers(source, word, next, a, stop));
       word = next + 1;
     }
     if (!present &&
