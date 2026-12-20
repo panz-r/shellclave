@@ -1389,6 +1389,46 @@ static void test_brace_setup_effects(sg_gate_t *gate) {
   CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
 }
 
+static void test_repeated_verifier(sg_gate_t *gate) {
+  st_policy_t *verify = command_policy("verify");
+  st_policy_t *unrelated = command_policy("unrelated");
+  st_policy_t *deploy = command_policy("deploy");
+  st_policy_t *inspect = command_policy("inspect");
+  st_policy_t *missing = command_policy("missing");
+  sg_effect_rule_t rules[3] = {
+      {.id = 210,
+       .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = deploy},
+       .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = verify},
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS},
+  };
+  rules[1] = rules[2] = rules[0];
+  rules[1].id = 211;
+  rules[2].id = 212;
+  rules[1].first.owner_policy = inspect;
+  rules[2].first.owner_policy = inspect;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "if probe; then verify; else verify; fi && deploy; inspect",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 211);
+  check(gate, "{ verify && inspect; } && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "deploy; inspect", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 210);
+
+  /* A different verifier must cut a different set, even for the same
+   * target. Run again with the same gate to catch state escaping a call. */
+  rules[1].first.owner_policy = deploy;
+  rules[1].second.owner_policy = unrelated;
+  rules[2].first.owner_policy = missing;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "verify && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 211);
+  check(gate, "verify && inspect", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
+  st_policy_free(missing);
+  st_policy_free(inspect);
+  st_policy_free(deploy);
+  st_policy_free(unrelated);
+  st_policy_free(verify);
+}
+
 static void test_many_rules(sg_gate_t *gate) {
   static sg_effect_rule_t rules[5000];
   for (size_t i = 0; i < sizeof(rules) / sizeof(*rules); ++i)
@@ -1577,6 +1617,7 @@ int main(void) {
   test_brace_setup_effects(gate);
   test_scope_join(gate);
   test_reduction(gate);
+  test_repeated_verifier(gate);
   test_many_rules(gate);
   test_effect_outside_argv_stop(gate);
   test_work_limit(gate);
