@@ -26656,6 +26656,7 @@ static SHELL_NONNULL(1) bool dep_for_stable_command(const dep_token_t *word) {
 typedef enum {
   DEP_PRINTF_TEXT,
   DEP_PRINTF_PERCENT,
+  DEP_PRINTF_LEFT_WIDTH_START,
   DEP_PRINTF_WIDTH,
   DEP_PRINTF_PRECISION_START,
   DEP_PRINTF_PRECISION,
@@ -26667,6 +26668,17 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
                                                      dep_printf_state_t *state,
                                                      unsigned *field) {
   bool digit = byte >= '0' && byte <= '9';
+  if (*state == DEP_PRINTF_PERCENT && byte == '-') {
+    *state = DEP_PRINTF_LEFT_WIDTH_START;
+    return true;
+  }
+  if (*state == DEP_PRINTF_LEFT_WIDTH_START) {
+    if (!digit) {
+      *state = DEP_PRINTF_BAD;
+      return false;
+    }
+    *state = DEP_PRINTF_WIDTH;
+  }
   if (*state == DEP_PRINTF_PERCENT || *state == DEP_PRINTF_WIDTH) {
     if (digit) {
       *state = DEP_PRINTF_WIDTH;
