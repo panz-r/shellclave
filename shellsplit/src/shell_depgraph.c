@@ -44080,12 +44080,11 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
       dep_validation_error(
           result, "%s node %u: parameter reads exceed matching references",
           group ? "GROUP" : "CMD", i);
-    if (proved &&
+    if (!group && proved && !cmd->has_redirections && !cmd->group_depth &&
+        replay.expected != index->parameter_env_reads[i] &&
         (lowered_test || (i == entry_command &&
                           (primary || presence_known ||
-                           (compound && dep_compound_reads_complete(cmd))))) &&
-        !cmd->has_redirections && !cmd->group_depth &&
-        replay.expected != index->parameter_env_reads[i])
+                           (compound && dep_compound_reads_complete(cmd))))))
       dep_validation_error(result, "CMD node %u: missing parameter read", i);
   }
 }
