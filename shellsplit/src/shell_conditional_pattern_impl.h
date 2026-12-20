@@ -5892,6 +5892,8 @@ shell_error_t shell_case_select_arms(const char *source,
       uncertain |= !subject && !forced && match == SHELL_CASE_MAY_MATCH;
       result.sequential |= fallthrough || retest;
       bool has_body = clause->command_count != 0 || clause->group_count != 0;
+      if (has_body && result.body_choices < UINT8_MAX)
+        ++result.body_choices;
       if (has_body && !ran_body)
         result.first_body = arm;
       last_empty = !has_body;

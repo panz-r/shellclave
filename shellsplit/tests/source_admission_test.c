@@ -6329,24 +6329,35 @@ static void source_case_proof_transactions(void) {
     shell_source_operation_begin(source, sizeof source - 1);
     shell_source_work_limit(budget);
     bool possible[2] = {false, true};
-    shell_case_dispatch_t dispatch = {.choices = 77, .empty_success = true};
+    shell_case_dispatch_t dispatch = {
+        .choices = 77, .empty_success = true, .body_choices = 3};
     shell_error_t error =
         shell_case_select_arms(source, &parsed, &parsed.groups[0], "x", 1, NULL,
                                0, possible, &dispatch);
     if (error == SHELL_OK) {
       CHECK(possible[0] && !possible[1]);
-      CHECK(dispatch.choices == 1 && !dispatch.empty_success);
+      CHECK(dispatch.choices == 1 && !dispatch.empty_success &&
+            dispatch.body_choices == 1);
       finished = true;
     } else {
       CHECK(error == SHELL_ETRUNC && shell_source_resource_error() != SHELL_OK);
       CHECK(!possible[0] && possible[1]);
-      CHECK(dispatch.choices == 77 && dispatch.empty_success);
+      CHECK(dispatch.choices == 77 && dispatch.empty_success &&
+            dispatch.body_choices == 3);
     }
     shell_source_operation_end();
     if (finished)
       break;
   }
   CHECK(finished);
+  shell_source_operation_begin(source, sizeof source - 1);
+  bool possible[2];
+  shell_case_dispatch_t dispatch;
+  CHECK(shell_case_select_arms(source, &parsed, &parsed.groups[0], NULL, 0,
+                               NULL, 0, possible, &dispatch) == SHELL_OK);
+  CHECK(possible[0] && possible[1] && dispatch.empty_success &&
+        dispatch.choices == 3 && dispatch.body_choices == 2);
+  shell_source_operation_end();
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   char clause[4100];
   for (unsigned alternative = 0; alternative < 2; ++alternative) {
@@ -6405,7 +6416,8 @@ static void source_case_resource_boundaries(void) {
   shell_source_limits_restore(limits);
   CHECK(shell_case_select_arms(source, &parsed, &parsed.groups[0], "x", 1, NULL,
                                0, &possible, &dispatch) == SHELL_OK);
-  CHECK(dispatch.choices == 1 && dispatch.empty_success);
+  CHECK(dispatch.choices == 1 && dispatch.empty_success &&
+        !dispatch.body_choices);
   shell_source_operation_end();
 }
 

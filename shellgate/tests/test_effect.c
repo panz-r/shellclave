@@ -942,7 +942,18 @@ static void test_prior_success(void) {
   check(gate, "! case release in build) ;; esac || deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 121);
   check(gate, "case \"$mode\" in build) verify a && deploy;; esac",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "case \"$mode\" in build) verify a;; esac && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "case \"$mode\" in *) verify a;; esac && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "case \"${mode}\" in skip) ;; *) verify a;; esac && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate,
+        "case \"$mode\" in build) verify a;; *) verify b;; esac && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "! case \"$mode\" in build) ! verify a;; esac && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "case build in other) deploy;; build) verify a;; esac && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "case build in other) verify a;; build) inspect;; esac && deploy",

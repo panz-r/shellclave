@@ -87,7 +87,9 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
   bool has_groups = false;
   for (uint32_t i = 0; i < g->node_count; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
-    if ((node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE) ||
+    if ((node->type == SHELL_NODE_DOC &&
+         (node->doc.kind == SHELL_DOC_FILE ||
+          node->doc.kind == SHELL_DOC_ENVVAR)) ||
         (node->type == SHELL_NODE_FD && node->fd.number <= 2u))
       continue;
     if (control_case_excluded(node)) {
@@ -132,6 +134,13 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
         return false;
       continue;
     }
+    /* The only new non-routing observation is a certified case's scalar
+     * selector read. Drain no other ENV role through this exception. */
+    if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_GROUP && to->group.kind == SHELL_GROUP_CASE &&
+        to->group.case_selector_unresolved && stage[e->to] == CONTROL_STAGE)
+      continue;
     if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
         control_file_io(e, from, to))
       continue;
@@ -319,13 +328,14 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         control_link(out, invoke + 2u, failure);
         continue;
       }
-      if (node->group.status_case_empty) {
+      uint8_t body = shape->body[i];
+      if (node->group.status_case_empty)
         control_link(out, stage, success);
+      if (!body) {
+        if (!node->group.status_case_empty)
+          return false;
         continue;
       }
-      uint8_t body = shape->body[i];
-      if (!body)
-        return false;
       control_link(out, stage, b->base[body - 1u]);
       /* Setup precedes both branch selection and brace body execution.
        * Failure is not the successful no-arm result of a conditional. */

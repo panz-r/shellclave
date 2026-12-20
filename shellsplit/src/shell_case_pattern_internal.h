@@ -59,6 +59,7 @@ shell_case_match_t shell_case_clause_match(const char *source, size_t start,
 
 typedef struct {
   uint16_t choices; /* Reachable arms plus a possible no-match continuation. */
+  uint8_t body_choices; /* Selected nonempty arms, saturated at UINT8_MAX. */
   uint16_t
       first_body;  /* First selected arm with a retained body, or UINT16_MAX. */
   bool sequential; /* One resolved path through nonbreaking terminators. */

@@ -4835,7 +4835,7 @@ typedef struct {
   uint16_t arm_base[SHELL_MAX_GROUPS];
   bool possible[SHELL_MAX_CASE_CLAUSES];
   bool join_imprecise[SHELL_MAX_GROUPS];
-  bool literal_dispatch[SHELL_MAX_GROUPS];
+  bool status_selector[SHELL_MAX_GROUPS];
 } dep_case_plan_t;
 
 /* Structural parsing discovers a recursive shell before the enclosing graph
@@ -14654,9 +14654,9 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
   for (uint32_t i = 0; i < fast->group_count; ++i) {
     const shell_group_t *group = &fast->groups[i];
     bool single_case = group->kind == SHELL_GROUP_CASE &&
-                       context->cases->literal_dispatch[i] &&
+                       context->cases->status_selector[i] &&
                        !context->cases->group[i].sequential &&
-                       context->cases->group[i].choices == 1;
+                       context->cases->group[i].body_choices <= 1;
     eligible[i] = context->group_node[i] != UINT32_MAX &&
                   (dep_status_group_supported(group->kind) || single_case) &&
                   group->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
@@ -14798,12 +14798,14 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
     uint8_t kind = fast->groups[i].kind;
     bool empty_case =
         kind == SHELL_GROUP_CASE && context->cases->group[i].empty_success;
-    eligible[i] = eligible[i] &&
-                  (kind == SHELL_GROUP_CASE
-                       ? ((count[i] == 0) == empty_case)
-                       : count[i] && (kind == SHELL_GROUP_BRACE ||
-                                      section[i] == SHELL_DEP_IF_LIST_THEN ||
-                                      section[i] == SHELL_DEP_IF_LIST_ELSE));
+    eligible[i] =
+        eligible[i] &&
+        (kind == SHELL_GROUP_CASE
+             ? (count[i] ? context->cases->group[i].body_choices == 1
+                         : empty_case && !context->cases->group[i].body_choices)
+             : count[i] && (kind == SHELL_GROUP_BRACE ||
+                            section[i] == SHELL_DEP_IF_LIST_THEN ||
+                            section[i] == SHELL_DEP_IF_LIST_ELSE));
     if (eligible[i]) {
       shell_dep_group_t *group = &graph->nodes[context->group_node[i]].group;
       group->status_stage_count = count[i];
@@ -22564,6 +22566,19 @@ static SHELL_NONNULL(1, 3) void dep_parameter_read(const char *name,
   edge->flags = SHELL_DEP_EDGE_FLAG_ENV_READ;
 }
 
+/* A quoted bare name reads a scalar; it cannot run a substitution,
+ * use an expansion operator, or resolve an indexed reference. Require
+ * the ordinary identifier form even though the helper also admits digits. */
+static SHELL_NONNULL(1) bool dep_case_status_scalar(const dep_token_t *word) {
+  const char *name;
+  size_t length;
+  return word->len >= 4 && word->start[0] == '"' &&
+         word->start[word->len - 1] == '"' &&
+         shell_source_word_parameter_name(word->start + 1, word->len - 2, &name,
+                                          &length) &&
+         !shell_ascii_digit((unsigned char)name[0]);
+}
+
 static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
     dep_select_case(shell_dep_graph_t *graph,
                     const dep_parse_context_t *context, uint32_t group,
@@ -22609,7 +22624,9 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
       eligible && !subject ? word->len : 0,
       plan->possible + plan->arm_base[group], &plan->group[group]);
   if (parsed == SHELL_OK) {
-    plan->literal_dispatch[group] = eligible && literal_selector;
+    plan->status_selector[group] =
+        eligible &&
+        (literal_selector || (!subject && dep_case_status_scalar(word)));
     graph->nodes[owner].group.case_selector_unresolved = eligible && !subject;
     graph->nodes[owner].group.case_selection_approximate =
         eligible && plan->group[group].choices > 1;

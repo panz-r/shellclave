@@ -760,7 +760,8 @@ typedef struct {
    * in its trailing setup. Failure can skip the condition and body without
    * undoing earlier opens. */
   bool status_file_redirections;
-  /* A certified case has no executed body and returns success (before !). */
+  /* A certified case can return success without executing any body
+   * (before !). A nonzero stage count also permits entering its list. */
   bool status_case_empty;
   uint32_t pipeline_negation_count;
   /* Effective odd-count inversion for this compound pipeline member. */

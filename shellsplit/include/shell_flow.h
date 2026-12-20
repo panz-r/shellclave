@@ -41,7 +41,8 @@ typedef struct {
  * Storage must not overlap graph.
  *
  * The domain is foreground direct simple commands and certified nested
- * if/elif, brace lists and single-outcome literal case lists over sequence,
+ * if/elif, brace lists and certified case dispatch with at most one body over
+ * sequence,
  * && and ||. In a certified case, owners in unselected arms can remain in
  * the depgraph without points in this projection. Both command
  * results are possible; termination is not needed to overapproximate paths
