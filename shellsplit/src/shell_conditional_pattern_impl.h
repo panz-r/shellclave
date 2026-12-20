@@ -1960,7 +1960,7 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t slot = anchor + 1u;
   bool question = p->atoms[slot].kind == '?';
-  if (question)
+  while (question && slot < p->count && p->atoms[slot].kind == '?')
     ++slot;
   while (!question && slot < p->count && !p->atoms[slot].kind)
     ++slot;
@@ -1976,8 +1976,13 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   if (!close || close + 1u + bridge >= p->length)
     return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
                                          : SHELL_CASE_UNSUPPORTED_PATTERN;
-  if (question && (p->quoted[close + 1u] || p->bytes[close + 1u] != '?'))
-    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  if (question) {
+    if (!shell_source_work_charge(bridge))
+      return SHELL_CASE_MATCH_LIMIT;
+    for (size_t j = close + 1u; j < close + 1u + bridge; ++j)
+      if (p->quoted[j] || p->bytes[j] != '?')
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
+  }
   size_t open = close + 1u + bridge,
          last = case_star_pair_end(p, open, second->negate);
   if (!last || last + 2u + following != p->length ||
@@ -2003,12 +2008,15 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
         if (((unsigned char)subject[j] & 0xc0u) == 0x80u)
           continue;
         if (question) {
-          size_t gap = shell_scalar_utf8_width(subject + j, length - j);
-          if (!gap)
-            return SHELL_CASE_UNSUPPORTED_PATTERN;
-          if (!shell_source_work_charge(gap))
-            return SHELL_CASE_MATCH_LIMIT;
-          next = j + gap;
+          next = j;
+          for (size_t k = 0; k < bridge && next < length; ++k) {
+            size_t gap = shell_scalar_utf8_width(subject + next, length - next);
+            if (!gap)
+              return SHELL_CASE_UNSUPPORTED_PATTERN;
+            if (!shell_source_work_charge(gap))
+              return SHELL_CASE_MATCH_LIMIT;
+            next += gap;
+          }
           if (next >= length)
             continue;
         }
