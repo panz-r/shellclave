@@ -1140,18 +1140,18 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       if (left.magnitude_known && right.known) {
         if (right.value > left.value || right.value < -left.value)
           return known((right.value > 0) == (op == OP_LT || op == OP_LE));
-        if (right.value == left.value && op == OP_LE)
-          return known(1);
-        if (right.value == -left.value && op == OP_GE)
-          return known(1);
+        if (right.value == left.value && (op == OP_LE || op == OP_GT))
+          return known(op == OP_LE);
+        if (right.value == -left.value && (op == OP_GE || op == OP_LT))
+          return known(op == OP_GE);
       }
       if (right.magnitude_known && left.known) {
         if (left.value > right.value || left.value < -right.value)
           return known((left.value < 0) == (op == OP_LT || op == OP_LE));
-        if (left.value == right.value && op == OP_GE)
-          return known(1);
-        if (left.value == -right.value && op == OP_LE)
-          return known(1);
+        if (left.value == right.value && (op == OP_GE || op == OP_LT))
+          return known(op == OP_GE);
+        if (left.value == -right.value && (op == OP_LE || op == OP_GT))
+          return known(op == OP_LE);
       }
     }
     /* Intervals of opposite sign can coincide only at zero. */
