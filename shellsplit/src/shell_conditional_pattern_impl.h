@@ -976,6 +976,9 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           (!strcmp(classes[i].term, "[:alpha:]") &&
            (shell_ascii_digit(byte) || byte == ' ')) ||
           (!strcmp(classes[i].term, "[:alnum:]") && byte == ' ') ||
+          ((!strcmp(classes[i].term, "[:lower:]") ||
+            !strcmp(classes[i].term, "[:upper:]")) &&
+           (shell_ascii_digit(byte) || byte == ' ')) ||
           (!strcmp(classes[i].term, "[:cntrl:]") &&
            (shell_ascii_alnum(byte) || byte == ' '));
       at += width;
