@@ -37084,10 +37084,11 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
                        !choice.literal_trim && choice.operand_length;
   bool literal_replace = choice.op == 'R' && !choice.replacement.wildcard &&
                          choice.replacement.pattern_length;
-  bool literal_delete =
-      literal_replace && !choice.replacement.replacement_length;
-  if (!literal_replace && !literal_trim && !wildcard_trim && choice.op != '-' &&
-      choice.op != 'D' && choice.op != '+' && choice.op != 'A')
+  bool deletion = choice.op == 'R' && choice.replacement.pattern_length &&
+                  !choice.replacement.replacement_length;
+  if (!literal_replace && !deletion && !literal_trim && !wildcard_trim &&
+      choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
+      choice.op != 'A')
     return false;
   variable = dep_for_find_bound_parameter(vars, choice.name, choice.name_length,
                                           choice.name_logical_length);
@@ -37098,13 +37099,13 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
             (variable->value->word.first_length == choice.operand_length &&
              shell_test_span_equal(variable->value->word.first, choice.operand,
                                    choice.operand_length)));
-  /* A nonempty literal cannot match a set but empty scalar, even when
-   * replacement text would be emitted for a match. */
-  if (literal_replace && variable && variable->kind == SHELL_DEP_SCALAR_EXACT &&
-      variable->value && variable->value->word.first &&
-      !variable->value->word.first_length)
+  /* A nonempty literal cannot match a set but empty scalar, and a
+   * replacement that emits no bytes cannot make it nonempty. */
+  if ((literal_replace || deletion) && variable &&
+      variable->kind == SHELL_DEP_SCALAR_EXACT && variable->value &&
+      variable->value->word.first && !variable->value->word.first_length)
     return true;
-  if (literal_delete)
+  if (literal_replace && deletion)
     return variable && variable->kind == SHELL_DEP_SCALAR_EXACT &&
            variable->value && variable->value->word.first &&
            variable->value->word.first_length ==
