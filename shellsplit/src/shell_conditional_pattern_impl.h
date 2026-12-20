@@ -5423,7 +5423,7 @@ static bool case_selector_literal_byte(unsigned char byte) {
 static case_selector_affixes_t case_selector_affixes(const char *word,
                                                      size_t length) {
   case_selector_affixes_t none = {0};
-  if (length < sizeof("\"${v}\"") - 1 || length > SHELL_CASE_LOCAL_BYTES ||
+  if (length < sizeof("\"$v\"") - 1 || length > SHELL_CASE_LOCAL_BYTES ||
       word[0] != '"' || word[length - 1] != '"' ||
       !shell_source_work_charge(length))
     return none;
@@ -5431,16 +5431,20 @@ static case_selector_affixes_t case_selector_affixes(const char *word,
   while (hole < length - 1 &&
          case_selector_literal_byte((unsigned char)word[hole]))
     ++hole;
-  if (length - hole < 5 || word[hole] != '$' || word[hole + 1] != '{' ||
-      !(shell_ascii_alpha((unsigned char)word[hole + 2]) ||
-        word[hole + 2] == '_'))
+  if (length - hole < 3 || word[hole] != '$')
     return none;
-  size_t suffix = hole + 3;
+  bool braced = word[hole + 1] == '{';
+  size_t name = hole + (braced ? 2 : 1);
+  if (!(shell_ascii_alpha((unsigned char)word[name]) || word[name] == '_'))
+    return none;
+  size_t suffix = name + 1;
   while (
       suffix < length - 1 &&
       (shell_ascii_alnum((unsigned char)word[suffix]) || word[suffix] == '_'))
     ++suffix;
-  if (word[suffix++] != '}')
+  /* Unbraced names consume the entire identifier; a following eligible
+   * non-identifier byte starts the literal right anchor. */
+  if (braced && word[suffix++] != '}')
     return none;
   for (size_t i = suffix; i < length - 1; ++i)
     if (!case_selector_literal_byte((unsigned char)word[i]))
