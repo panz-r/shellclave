@@ -1713,13 +1713,13 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
 }
 
 /* Project the same bounded mixed core in bytes or in UTF-8 units. */
-static SHELL_NONNULL(1, 4) bool case_mixed_interior_at(
-    const conditional_set_pattern_t *p, size_t raw, size_t atoms,
-    const char *subject, size_t at, size_t end, bool wide) {
+static SHELL_NONNULL(1, 5, 9) bool case_bounded_core_at(
+    const conditional_set_pattern_t *p, size_t slot, size_t raw, size_t atoms,
+    const char *subject, size_t at, size_t end, bool wide, size_t *after) {
   for (size_t j = 0; j < atoms;) {
     if (at >= end)
       return false;
-    if (p->atoms[2u + j].kind == '?') {
+    if (p->atoms[slot + j].kind == '?') {
       size_t width =
           wide ? shell_scalar_utf8_width(subject + at, end - at) : 1u;
       if (!width || !shell_source_work_charge(width))
@@ -1728,7 +1728,7 @@ static SHELL_NONNULL(1, 4) bool case_mixed_interior_at(
       ++j;
     } else {
       size_t next = j + 1u;
-      while (next < atoms && !p->atoms[2u + next].kind)
+      while (next < atoms && !p->atoms[slot + next].kind)
         ++next;
       size_t run = next - j;
       if (run > end - at || !shell_source_work_charge(run) ||
@@ -1740,6 +1740,7 @@ static SHELL_NONNULL(1, 4) bool case_mixed_interior_at(
       j = next;
     }
   }
+  *after = at;
   return true;
 }
 
@@ -1857,14 +1858,15 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
       if (!shell_source_work_charge(1u + (question_count ? 0u : literal)))
         return SHELL_CASE_MATCH_LIMIT;
       if (question_count) {
+        size_t after;
         if ((ends & ~both & CASE_MATCH_BYTE_MODE) &&
-            case_mixed_interior_at(p, close + 2u, literal, subject, i,
-                                   length - 1u, false))
+            case_bounded_core_at(p, 2u, close + 2u, literal, subject, i,
+                                 length - 1u, false, &after))
           both |= CASE_MATCH_BYTE_MODE;
         if ((ends & ~both & CASE_MATCH_UTF8_MODE) && i >= head && i < tail &&
             ((unsigned char)subject[i] & 0xc0u) != 0x80u &&
-            case_mixed_interior_at(p, close + 2u, literal, subject, i, tail,
-                                   true))
+            case_bounded_core_at(p, 2u, close + 2u, literal, subject, i, tail,
+                                 true, &after))
           both |= CASE_MATCH_UTF8_MODE;
         if (shell_source_work_exhausted())
           return SHELL_CASE_MATCH_LIMIT;
@@ -2089,11 +2091,12 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
     if (p->quoted[q] || p->bytes[q] != '?')
       return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t slot = anchor + 1u;
-  bool question = p->atoms[slot].kind == '?';
-  while (question && slot < p->count && p->atoms[slot].kind == '?')
+  size_t question_count = 0;
+  while (slot < p->count &&
+         (!p->atoms[slot].kind || p->atoms[slot].kind == '?')) {
+    question_count += p->atoms[slot].kind == '?';
     ++slot;
-  while (!question && slot < p->count && !p->atoms[slot].kind)
-    ++slot;
+  }
   size_t following = 0;
   while (slot + 1u + following < p->count &&
          p->atoms[slot + 1u + following].kind == '?')
@@ -2111,13 +2114,16 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   if (!close || close + 1u + bridge >= p->length)
     return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
                                          : SHELL_CASE_UNSUPPORTED_PATTERN;
-  if (question) {
+  if (question_count) {
     if (!shell_source_work_charge(bridge))
       return SHELL_CASE_MATCH_LIMIT;
-    for (size_t j = close + 1u; j < close + 1u + bridge; ++j)
-      if (p->quoted[j] || p->bytes[j] != '?')
+    for (size_t j = 0; j < bridge; ++j)
+      if (p->atoms[anchor + 1u + j].kind == '?' &&
+          (p->quoted[close + 1u + j] || p->bytes[close + 1u + j] != '?'))
         return SHELL_CASE_UNSUPPORTED_PATTERN;
   }
+  bool question = question_count != 0u && question_count == bridge;
+  bool mixed = question_count != 0u && !question;
   size_t open = close + 1u + bridge,
          last = case_star_pair_end(p, open, second->negate);
   if (!last || last + 2u + following != p->length ||
@@ -2158,9 +2164,9 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   unsigned both = 0;
   for (size_t j = 1; j + bridge < length && both != CASE_MATCH_BOTH_MODES;
        ++j) {
-    if (!shell_source_work_charge(question ? 1u : bridge + 1u))
+    if (!shell_source_work_charge(question_count ? 1u : bridge + 1u))
       return SHELL_CASE_MATCH_LIMIT;
-    if (!question && bridge &&
+    if (!question_count && bridge &&
         memcmp(subject + j, p->bytes + close + 1u, bridge))
       continue;
     for (unsigned mode = 0; mode < 2u; ++mode) {
@@ -2168,6 +2174,18 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
       if (both & bit)
         continue;
       size_t prev = j - 1u, next = j + bridge, unit = 1u;
+      if (mixed) {
+        if (mode && ((unsigned char)subject[j] & 0xc0u) == 0x80u)
+          continue;
+        if (!case_bounded_core_at(p, anchor + 1u, close + 1u, bridge, subject,
+                                  j, length, mode != 0u, &next)) {
+          if (shell_source_work_exhausted())
+            return SHELL_CASE_MATCH_LIMIT;
+          continue;
+        }
+        if (next == length)
+          continue;
+      }
       if (mode) {
         if (((unsigned char)subject[j] & 0xc0u) == 0x80u)
           continue;
