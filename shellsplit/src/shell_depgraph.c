@@ -26503,14 +26503,9 @@ typedef enum {
   DEP_PRINTF_BAD,
 } dep_printf_state_t;
 
-static SHELL_NONNULL(3) bool dep_loop_printf_byte(unsigned char byte,
-                                                  size_t position,
+static SHELL_NONNULL(2) bool dep_loop_printf_byte(unsigned char byte,
                                                   void *context) {
   dep_printf_state_t *state = context;
-  if (!position && byte == '-') {
-    *state = DEP_PRINTF_BAD;
-    return false;
-  }
   if (*state == DEP_PRINTF_PERCENT) {
     *state = byte == 's' || byte == '%' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
@@ -26530,13 +26525,40 @@ static SHELL_NONNULL(3) bool dep_loop_printf_byte(unsigned char byte,
 
 /* Static literals and these conversions only consume data. In particular
  * there are no variable assignments or option operands in this subset. */
-static SHELL_NONNULL(1) bool dep_loop_printf_data_format(
-    const dep_token_t *word) {
-  dep_printf_state_t state = DEP_PRINTF_TEXT;
+typedef struct {
+  dep_printf_state_t state;
+  bool leading_dash, only_dashes;
+} dep_printf_format_t;
+
+static SHELL_NONNULL(3) bool dep_loop_printf_format_byte(unsigned char byte,
+                                                         size_t position,
+                                                         void *context) {
+  dep_printf_format_t *format = context;
+  if (!position)
+    format->leading_dash = byte == '-';
+  format->only_dashes &= byte == '-';
+  return dep_loop_printf_byte(byte, &format->state);
+}
+
+typedef enum {
+  DEP_PRINTF_INVALID_FORMAT,
+  DEP_PRINTF_DATA_FORMAT,
+  DEP_PRINTF_END_OPTIONS,
+} dep_printf_format_kind_t;
+
+static SHELL_NONNULL(1) dep_printf_format_kind_t
+    dep_loop_printf_format(const dep_token_t *word, bool after_options) {
+  dep_printf_format_t format = {.only_dashes = true};
   size_t decoded;
-  return shell_word_visit_static_value(
-             word->start, word->len, dep_loop_printf_byte, &state, &decoded) &&
-         state == DEP_PRINTF_TEXT;
+  if (!shell_word_visit_static_value(word->start, word->len,
+                                     dep_loop_printf_format_byte, &format,
+                                     &decoded) ||
+      format.state != DEP_PRINTF_TEXT)
+    return DEP_PRINTF_INVALID_FORMAT;
+  if (after_options || !format.leading_dash)
+    return DEP_PRINTF_DATA_FORMAT;
+  return decoded == 2 && format.only_dashes ? DEP_PRINTF_END_OPTIONS
+                                            : DEP_PRINTF_INVALID_FORMAT;
 }
 
 /* Pure string forms of test/[. Resolve data operands only; a runtime
@@ -29748,11 +29770,17 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
     } else if (!dep_for_stable_command(&tokens.tokens[command_word])) {
       /* A literal data-only printf format cannot change shell state.
        * Other formats and option forms remain outside this subset. */
+      uint32_t first = command_word + 1;
       if (!dep_token_static_equals(&tokens.tokens[command_word], "printf") ||
-          command_word + 1 >= tokens.count ||
-          classify_redirect(&tokens.tokens[command_word + 1]) !=
-              DEP_REDIRECT_NONE ||
-          !dep_loop_printf_data_format(&tokens.tokens[command_word + 1]))
+          first >= tokens.count ||
+          classify_redirect(&tokens.tokens[first]) != DEP_REDIRECT_NONE)
+        goto failed;
+      dep_printf_format_kind_t format =
+          dep_loop_printf_format(&tokens.tokens[first], false);
+      if (format == DEP_PRINTF_END_OPTIONS && first + 1 < tokens.count &&
+          classify_redirect(&tokens.tokens[first + 1]) == DEP_REDIRECT_NONE)
+        format = dep_loop_printf_format(&tokens.tokens[first + 1], true);
+      if (format != DEP_PRINTF_DATA_FORMAT)
         goto failed;
     }
     bool document = i + 1 < plan->body.count &&
@@ -44879,7 +44907,14 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     if (cmd->token_count < 2)
       return false;
     dep_token_t format = {cmd->tokens[1], cmd->token_lens[1]};
-    return format.start && format.len && dep_loop_printf_data_format(&format);
+    if (!format.start || !format.len)
+      return false;
+    dep_printf_format_kind_t kind = dep_loop_printf_format(&format, false);
+    if (kind != DEP_PRINTF_END_OPTIONS || cmd->token_count < 3)
+      return kind == DEP_PRINTF_DATA_FORMAT;
+    dep_token_t value = {cmd->tokens[2], cmd->token_lens[2]};
+    return value.start && value.len &&
+           dep_loop_printf_format(&value, true) == DEP_PRINTF_DATA_FORMAT;
   }
   if (cmd->pipeline_negation_count ||
       (!dep_token_static_equals(&target, "break") &&
