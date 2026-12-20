@@ -1272,6 +1272,21 @@ static SHELL_NONNULL(1, 2, 3) bool case_same_pattern_spelling(
                 bytes) == 0;
 }
 
+static SHELL_NONNULL(1, 2, 3, 5) bool case_pattern_previously_missed(
+    const char *source, const shell_parse_result_t *parsed,
+    const uint16_t *misses, uint16_t count, const shell_case_clause_t *clause) {
+  while (count) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if (case_same_pattern_spelling(
+            source, &parsed->case_clauses[misses[--count]], clause))
+      return true;
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+  }
+  return false;
+}
+
 shell_error_t shell_case_select_arms(const char *source,
                                      const shell_parse_result_t *parsed,
                                      const shell_group_t *group,
@@ -1290,15 +1305,14 @@ shell_error_t shell_case_select_arms(const char *source,
   bool selected[SHELL_MAX_CASE_CLAUSES];
   shell_case_dispatch_t result = {.first_body = UINT16_MAX};
   uint16_t next = group->case_first_clause;
-  const shell_case_clause_t *previous_break = NULL, *older_break = NULL;
+  uint16_t misses[SHELL_MAX_CASE_CLAUSES], miss_count = 0;
   for (uint16_t arm = 0; arm < group->case_clause_count; ++arm) {
     if (shell_source_resource_error() != SHELL_OK)
       return SHELL_ETRUNC;
     const shell_case_clause_t *clause = &parsed->case_clauses[next];
     next = clause->next;
-    const shell_case_clause_t *prior_break = previous_break;
-    const shell_case_clause_t *prior_older = older_break;
-    previous_break = older_break = NULL;
+    uint16_t prior_count = miss_count;
+    miss_count = 0;
     /* Only a closed case proves that a missing link ends the case. */
     bool has_successor = next != UINT16_MAX || !group->end;
     bool fallthrough =
@@ -1409,11 +1423,8 @@ shell_error_t shell_case_select_arms(const char *source,
     }
     bool ordinary_test = !subject && remaining && !forced &&
                          !result.sequential && !require_universal && group->end;
-    if (ordinary_test &&
-        ((prior_break &&
-          case_same_pattern_spelling(source, prior_break, clause)) ||
-         (prior_older &&
-          case_same_pattern_spelling(source, prior_older, clause))))
+    if (ordinary_test && case_pattern_previously_missed(source, parsed, misses,
+                                                        prior_count, clause))
       match = SHELL_CASE_NO_MATCH;
     if (shell_source_resource_error() != SHELL_OK)
       return SHELL_ETRUNC;
@@ -1426,10 +1437,8 @@ shell_error_t shell_case_select_arms(const char *source,
        * at the next body if its pattern covers all selectors. Nothing in
        * this empty arm changes cwd, descriptors or completion status. */
       require_universal = !skip_empty_retest;
-      if (skip_empty_retest && ordinary_test) {
-        previous_break = prior_break;
-        older_break = prior_older;
-      }
+      if (skip_empty_retest && ordinary_test)
+        miss_count = prior_count;
       if (empty_retest && result.sequential && ran_body && remaining) {
         /* A possibly selected empty retest changes only returning status.
          * A later certain arm overwrites it; a stopping path is unaffected. */
@@ -1447,11 +1456,10 @@ shell_error_t shell_case_select_arms(const char *source,
      * With static identical patterns, repeating it cannot match either. */
     if (ordinary_test && !fallthrough && !retest &&
         match != SHELL_CASE_NO_MATCH) {
-      previous_break = clause;
-      older_break = prior_break;
+      misses[prior_count] = (uint16_t)(clause - parsed->case_clauses);
+      miss_count = prior_count + 1;
     } else if (ordinary_test && match == SHELL_CASE_NO_MATCH) {
-      previous_break = prior_break;
-      older_break = prior_older;
+      miss_count = prior_count;
     }
     selected[arm] = forced || (remaining && match != SHELL_CASE_NO_MATCH);
     if (selected[arm]) {
