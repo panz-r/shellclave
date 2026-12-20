@@ -1190,6 +1190,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                               (right.upper_two && left.known))) {
         arithmetic_value_t bound = left.upper_two ? left : right;
         uint64_t mask = (uint64_t)(left.upper_two ? right.value : left.value);
+        /* The low bit is the only bit such a mask could keep. An
+         * even bounded input has no such bit, including for large masks. */
+        if ((mask & 3u) == 1u && parity(bound) == PARITY_EVEN)
+          return known(0);
         /* No input in [0,2] carries a bit above bit one. */
         switch (mask & 3u) {
         case 0:
