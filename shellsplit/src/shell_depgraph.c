@@ -26496,6 +26496,49 @@ static SHELL_NONNULL(1) bool dep_for_stable_command(const dep_token_t *word) {
          !shell_source_word_is_builtin(word->start, word->len);
 }
 
+typedef enum {
+  DEP_PRINTF_TEXT,
+  DEP_PRINTF_PERCENT,
+  DEP_PRINTF_ESCAPE,
+  DEP_PRINTF_BAD,
+} dep_printf_state_t;
+
+static SHELL_NONNULL(3) bool dep_loop_printf_byte(unsigned char byte,
+                                                  size_t position,
+                                                  void *context) {
+  dep_printf_state_t *state = context;
+  if (!position && byte == '-') {
+    *state = DEP_PRINTF_BAD;
+    return false;
+  }
+  if (*state == DEP_PRINTF_PERCENT) {
+    *state = byte == 's' || byte == '%' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+    return *state == DEP_PRINTF_TEXT;
+  }
+  if (*state == DEP_PRINTF_ESCAPE) {
+    *state = byte == 'n' || byte == 't' || byte == 'r' || byte == '\\'
+                 ? DEP_PRINTF_TEXT
+                 : DEP_PRINTF_BAD;
+    return *state == DEP_PRINTF_TEXT;
+  }
+  if (byte == '%')
+    *state = DEP_PRINTF_PERCENT;
+  else if (byte == '\\')
+    *state = DEP_PRINTF_ESCAPE;
+  return true;
+}
+
+/* Static literals and these conversions only consume data. In particular
+ * there are no variable assignments or option operands in this subset. */
+static SHELL_NONNULL(1) bool dep_loop_printf_data_format(
+    const dep_token_t *word) {
+  dep_printf_state_t state = DEP_PRINTF_TEXT;
+  size_t decoded;
+  return shell_word_visit_static_value(
+             word->start, word->len, dep_loop_printf_byte, &state, &decoded) &&
+         state == DEP_PRINTF_TEXT;
+}
+
 /* Pure string forms of test/[. Resolve data operands only; a runtime
  * expansion must never be allowed to select a different test grammar. */
 typedef enum {
@@ -29707,7 +29750,9 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
        * Other formats and option forms remain outside this subset. */
       if (!dep_token_static_equals(&tokens.tokens[command_word], "printf") ||
           command_word + 1 >= tokens.count ||
-          !dep_token_static_equals(&tokens.tokens[command_word + 1], "%s"))
+          classify_redirect(&tokens.tokens[command_word + 1]) !=
+              DEP_REDIRECT_NONE ||
+          !dep_loop_printf_data_format(&tokens.tokens[command_word + 1]))
         goto failed;
     }
     bool document = i + 1 < plan->body.count &&
@@ -44834,7 +44879,7 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     if (cmd->token_count < 2)
       return false;
     dep_token_t format = {cmd->tokens[1], cmd->token_lens[1]};
-    return format.start && format.len && dep_token_static_equals(&format, "%s");
+    return format.start && format.len && dep_loop_printf_data_format(&format);
   }
   if (cmd->pipeline_negation_count ||
       (!dep_token_static_equals(&target, "break") &&
