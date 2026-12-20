@@ -37030,7 +37030,8 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_path_spelling(const char *word,
       return false;
     if (word[j++] != '\\')
       continue;
-    if (j == length || (word[j] != ' ' && word[j] != '\n'))
+    if (j == length ||
+        (word[j] != ' ' && word[j] != '\n' && !shell_ascii_in("*?[]", word[j])))
       return false;
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted())
