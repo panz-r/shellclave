@@ -336,6 +336,16 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                                     parity(right) == PARITY_EVEN
                                                 ? PARITY_EVEN
                                                 : PARITY_UNKNOWN};
+    /* Bounded dividend magnitudes avoid the native minimum/-1 case.
+     * Signs can change a nonzero result, but not its magnitude. */
+    if ((op == OP_DIV || op == OP_MOD) && magnitude_known(left) &&
+        magnitude_known(right)) {
+      uint64_t a = defined_magnitude(left), b = defined_magnitude(right);
+      if (a <= INT64_MAX && b != 0) {
+        uint64_t result = op == OP_DIV ? a / b : a % b;
+        return result ? signed_magnitude(result) : known(0);
+      }
+    }
     /* A proved nonzero divisor makes zero division and remainder exact. */
     if ((op == OP_DIV || op == OP_MOD) && left.known && left.value == 0 &&
         truth_nonzero(right))
