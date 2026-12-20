@@ -12431,7 +12431,9 @@ static SHELL_NONNULL(2) bool dep_umask_symbolic_byte(unsigned char byte,
   dep_umask_symbolic_t *mode = context;
   if (!mode->seen) {
     mode->seen = true;
-    mode->symbolic_start = shell_ascii_in("ugoa", byte);
+    mode->symbolic_start = shell_ascii_alpha(byte) != 0;
+    /* A letter that is not a class is not a valid leading operator. */
+    mode->invalid = mode->symbolic_start && !shell_ascii_in("ugoa", byte);
   }
   mode->invalid |=
       byte >= ' ' && byte <= '~' && !shell_ascii_in("ugoa+-=rwxXst,", byte);

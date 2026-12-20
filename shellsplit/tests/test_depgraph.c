@@ -1293,6 +1293,7 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd /tmp{part} && pwd", "/home/user", "/tmp{part}"},
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
+      {"umask rwx && cd /tmp; printf x", "/home/user", "/home/user"},
       {"ulimit -S -n indefinite && cd /tmp; printf x", "/home/user",
        "/home/user"},
       {"shopt -q -- extglob bad/name && cd /tmp; printf x", "/home/user",
