@@ -12972,9 +12972,9 @@ static SHELL_NONNULL(2) bool dep_getopts_plain_name_byte(unsigned char byte,
                                                          void *context) {
   dep_getopts_plain_name_t *name = context;
   name->invalid |= (!name->nonempty && byte >= '0' && byte <= '9') ||
-                   shell_ascii_in("/.-", byte);
+                   shell_ascii_in("/.-=+ :", byte);
   name->nonempty = true;
-  return shell_ascii_alnum(byte) || shell_ascii_in("_/.-", byte);
+  return shell_ascii_alnum(byte) || shell_ascii_in("_/.-=+ :", byte);
 }
 
 /* Empty, digit-leading or punctuation-bearing plain names fail Bash's

@@ -1285,6 +1285,11 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"getopts a \"bad=name\" -a && cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
+      {"builtin getopts >report -- a \"bad name\" -a && cd \"$destination\"; "
+       "printf x",
+       "/home/user", "/home/user"},
       {"cd \"$OPTIONS\" --help extra; pwd", "/home/user", "/home/user"},
       {"printf -v first -v second && cd /tmp; printf x", "/home/user",
        "/home/user"},
