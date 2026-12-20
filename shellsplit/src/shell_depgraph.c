@@ -36939,7 +36939,9 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
   if (variable && variable->kind == SHELL_DEP_SCALAR_NULLISH &&
       choice.op == 'A' && dep_loop_literal_default(&choice))
     return true; /* Neither absent nor empty selects the literal alternate. */
-  if (variable && variable->kind == SHELL_DEP_SCALAR_PRESENT &&
+  if (variable &&
+      (dep_fact_category(variable->kind) == SHELL_DEP_SCALAR_PRESENT ||
+       dep_fact_category(variable->kind) == SHELL_DEP_SCALAR_NONEMPTY) &&
       (choice.op == '+' || choice.op == 'A') && !choice.operand_length)
     return true; /* Selection or elision of an empty alternate gives no bytes.
                   */
