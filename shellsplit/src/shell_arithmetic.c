@@ -191,6 +191,15 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_SUB || op == OP_XOR || op == OP_MOD)
       return known(0);
   }
+  /* The divisor has magnitude 2^63 at every executor width.
+   * Truncation yields zero for a smaller numerator; the one
+   * equally large signed 64-bit numerator has exact remainder zero. */
+  if (right.boundary_quotient && left.known) {
+    if (op == OP_DIV && left.value != INT64_MIN)
+      return known(0);
+    if (op == OP_MOD)
+      return known(left.value == INT64_MIN ? 0 : left.value);
+  }
   if (op == OP_DIV && left.boundary_quotient && right.known) {
     if (right.value == 1)
       return left;
