@@ -1011,6 +1011,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                             left.known && left.value == -2)))
         return (arithmetic_value_t){
             .defined = true, .lower_two = true, .parity = PARITY_EVEN};
+      if (op == OP_XOR && left.lower_two && right.lower_two &&
+          parity(left) == PARITY_EVEN && parity(right) == PARITY_EVEN)
+        return (arithmetic_value_t){
+            .defined = true, .lower_two = true, .parity = PARITY_EVEN};
       if (OP_XOR == op &&
           (parity(left) == PARITY_EVEN && parity(right) == PARITY_EVEN)) {
         bool small_left = left.upper_two || (left.known && left.value == 2);
