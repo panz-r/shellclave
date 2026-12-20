@@ -168,6 +168,30 @@ static SHELL_NONNULL(1) bool conditional_range_follows(
          !(p->bytes[after + 1] == ']' && !p->quoted[after + 1]);
 }
 
+/* Parse either a raw wide scalar or an active collating-symbol spelling
+ * after a checked range separator. Equal endpoints are required by the caller.
+ */
+static SHELL_NONNULL(1, 5) size_t
+    case_wide_range_endpoint(const conditional_set_pattern_t *p, size_t start,
+                             size_t end, size_t width, bool *named) {
+  if (start >= end)
+    return 0;
+  *named = end - start >= 2u && p->bytes[start] == '[' &&
+           p->bytes[start + 1u] == '.' && !p->quoted[start] &&
+           !p->quoted[start + 1u];
+  size_t scalar = start + (*named ? 2u : 0u);
+  if (scalar >= end || width > end - scalar ||
+      conditional_utf8_literal_width(p, scalar) != width)
+    return 0;
+  if (*named) {
+    size_t tail = scalar + width;
+    if (end - tail < 2u || p->quoted[scalar] || p->bytes[tail] != '.' ||
+        p->bytes[tail + 1u] != ']' || p->quoted[tail] || p->quoted[tail + 1u])
+      return 0;
+  }
+  return scalar;
+}
+
 /* start is an active outer '['. There is no set terminator if the last
  * active closing bracket is before this opener or is its first member
  * (after optional negation). Quote removal has already recorded provenance,
@@ -1015,19 +1039,17 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
         size_t stop = tail + 2u;
         bool range = conditional_range_follows(p, stop);
         if (range) {
-          size_t rhs = stop + 3u;
-          if (rhs >= end || p->quoted[rhs - 2u] || p->quoted[rhs - 1u] ||
-              p->bytes[rhs - 2u] != '[' || p->bytes[rhs - 1u] != '.' ||
-              width > end - rhs || end - rhs - width < 2u ||
-              conditional_utf8_literal_width(p, rhs) != width ||
-              memcmp(p->bytes + scalar, p->bytes + rhs, width) ||
-              p->quoted[rhs] || p->bytes[rhs + width] != '.' ||
-              p->bytes[rhs + width + 1u] != ']' || p->quoted[rhs + width] ||
-              p->quoted[rhs + width + 1u])
+          bool named_rhs;
+          size_t rhs =
+              case_wide_range_endpoint(p, stop + 1u, end, width, &named_rhs);
+          if (!rhs || memcmp(p->bytes + scalar, p->bytes + rhs, width))
             return SHELL_CASE_UNSUPPORTED_PATTERN;
-          if (!shell_source_work_charge(width + 5u))
+          for (size_t j = 0; j < width; ++j)
+            if (p->quoted[scalar + j] || p->quoted[rhs + j])
+              return SHELL_CASE_UNSUPPORTED_PATTERN;
+          if (!shell_source_work_charge(width + (named_rhs ? 5u : 1u)))
             return SHELL_CASE_MATCH_LIMIT;
-          stop = rhs + width + 2u;
+          stop = rhs + width + (named_rhs ? 2u : 0u);
           inexact_member = true;
           excluded = false;
         }
