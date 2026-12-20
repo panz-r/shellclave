@@ -20190,7 +20190,18 @@ TEST(lowered_loop_printf_data_only_format) {
   ASSERT(writes == 1);
   ASSERT(parse("for i in x; do printf 'item=%' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
-  ASSERT(parse("for i in x; do printf '%q' \"$i\"; done", &graph) ==
+  ASSERT(parse("for i in x; do printf '%b' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
+TEST(lowered_loop_quoted_and_character_printf) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in x; do printf '%q/%c' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x; do printf '%n' x; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
 }
@@ -33779,6 +33790,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_pwd_standalone_and_pipeline);
   RUN(lowered_loop_literal_printf_format);
   RUN(lowered_loop_printf_data_only_format);
+  RUN(lowered_loop_quoted_and_character_printf);
   RUN(lowered_loop_printf_end_options);
   RUN(lowered_loop_umask_query_format);
   RUN(lowered_loop_redirect_before_transfer);
