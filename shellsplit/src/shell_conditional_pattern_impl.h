@@ -2891,13 +2891,21 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
                                                           size_t end) {
   case_proof_repetition_t outer, inner;
   if (!case_proof_repetition_parts(source, other, other_end, &outer) ||
-      !case_proof_repetition_parts(source, start, end, &inner) ||
-      (inner.nullable && !outer.nullable))
+      !case_proof_repetition_parts(source, start, end, &inner))
     return false;
-  if (!case_proof_fixed_covers(source, other, outer.list - 2, start,
-                               inner.list - 2, true) ||
+  size_t after_prefix;
+  if (!case_proof_fixed_prefix(source, other, outer.list - 2, start,
+                               inner.list - 2, true, &after_prefix) ||
       !case_proof_fixed_covers(source, outer.close + 1, other_end,
                                inner.close + 1, end, true))
+    return false;
+  /* A proven nonempty prefix factor also witnesses a positive outer
+   * repetition when the target's repetition can choose the empty word. */
+  if (after_prefix != inner.list - 2) {
+    if (!case_proof_repetition_word(source, source, after_prefix,
+                                    inner.list - 2, &outer))
+      return false;
+  } else if (inner.nullable && !outer.nullable)
     return false;
   for (size_t word = inner.list; word < inner.close;) {
     size_t stop = case_proof_generator_end(source, word, inner.close);
