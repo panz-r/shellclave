@@ -37088,8 +37088,8 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
     return true;
   if (variable && variable->kind == SHELL_DEP_SCALAR_EXACT && variable->value &&
       !variable->value->word.first && (choice.op == '+' || choice.op == 'A') &&
-      dep_loop_literal_default(&choice))
-    return true;
+      dep_loop_literal_path_operand(&choice))
+    return true; /* A known-unset scalar selects neither literal alternate. */
   if (variable && variable->kind == SHELL_DEP_SCALAR_NULLISH &&
       (choice.op == 'D' || choice.op == '-') && !choice.operand_length)
     return true; /* Either the selected default or the retained value is empty.
@@ -37111,7 +37111,7 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
     return choice.op == '+' || choice.op == 'A' || empty;
   /* A set, empty scalar selects neither of these literal operands. */
   return empty && (choice.op == '-' || choice.op == 'A') &&
-         dep_loop_literal_default(&choice);
+         dep_loop_literal_path_operand(&choice);
 }
 
 /* Empty quotes contribute no bytes and leave adjacent expansion syntax inert.
