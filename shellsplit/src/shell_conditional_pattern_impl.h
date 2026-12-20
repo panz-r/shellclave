@@ -910,7 +910,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   if (!bounds.utf8_valid)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (pattern.has_nonascii_set && bounds.prefix != subject_length) {
-    /* Singleton sets containing only strict UTF-8 members: a non-ASCII
+    /* Single sets with strict UTF-8 and simple ASCII members: a non-ASCII
      * selector uses at least two bytes in C/POSIX, so one atom cannot
      * match. UTF-8 mode compares one complete scalar, never a lead byte. */
     if (pattern.count != 1u || pattern.atoms[0].kind != '[')
@@ -920,6 +920,13 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     size_t i = 1u + negate;
     size_t end = pattern.length - 1u;
     for (; i < end;) {
+      if (shell_ascii_alnum(pattern.bytes[i])) {
+        if (!shell_source_work_charge(1))
+          return SHELL_CASE_MATCH_LIMIT;
+        /* An ASCII member cannot equal this non-ASCII selector. */
+        ++i;
+        continue;
+      }
       if (pattern.bytes[i] < 128u)
         return SHELL_CASE_UNSUPPORTED_PATTERN;
       size_t width = conditional_utf8_literal_width(&pattern, i);
