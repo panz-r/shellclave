@@ -37914,6 +37914,15 @@ TEST(case_length_wildcards_between_groups) {
   pass_count++;
 }
 
+TEST(case_length_leading_wildcards_before_complement) {
+  expect_case_chosen_read("case \"$mode\" in *!(?)) "
+                          "cat <chosen ;; *) cat <unreachable ;; esac");
+  expect_case_chosen_read("case \"$mode\" in ''|?"
+                          "?|?!(?)) "
+                          "cat <chosen ;; *) cat <unreachable ;; esac");
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -40148,6 +40157,7 @@ int main(int argc, char **argv) {
   RUN(case_length_complemented_question_lengths);
   RUN(case_length_complemented_star_tails);
   RUN(case_length_wildcards_between_groups);
+  RUN(case_length_leading_wildcards_before_complement);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);

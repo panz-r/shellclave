@@ -5129,7 +5129,7 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
   for (size_t i = start; i < end; ++i) {
     if (i != start && end - i >= 3 && source[i + 1] == '(' &&
         (source[i] == '@' || source[i] == '?' || source[i] == '*' ||
-         source[i] == '+')) {
+         source[i] == '+' || source[i] == '!')) {
       uint32_t suffix = 0;
       unsigned suffix_tail = 33;
       if (!case_proof_length_piece(source, i, end, &suffix, &suffix_tail,
