@@ -5013,12 +5013,13 @@ static SHELL_NONNULL(1, 4, 5, 6) bool case_proof_exact_length_group(
         lengths |= UINT32_C(1) << width;
       }
       if (c == ')') {
-        if (source[start] == '+') {
+        if (source[start] == '+' || source[start] == '*') {
           /* A universal unit generator covers every positive length.
            * Without it, a repetition may have holes beyond the bitset. */
           if (!(lengths & UINT32_C(2)) && tail > 1u)
             return false;
-          tail = (lengths & UINT32_C(1)) || !tail ? 0u : 1u;
+          tail = source[start] == '*' || (lengths & UINT32_C(1)) || !tail ? 0u
+                                                                          : 1u;
           lengths = 0;
         }
         *after = i + 1u;
@@ -5154,8 +5155,7 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
       if (!shell_source_work_charge(1))
         return false;
       if (width < 32u && !grouped && end - i >= 3u &&
-          (source[i] == '@' || source[i] == '?' || source[i] == '+') &&
-          source[i + 1u] == '(') {
+          case_proof_choice_opener(source, i, end)) {
         size_t after;
         uint32_t group;
         unsigned group_tail;
