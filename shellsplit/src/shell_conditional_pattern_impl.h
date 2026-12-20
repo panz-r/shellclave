@@ -1078,7 +1078,8 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
             memcmp(p->bytes + at, p->bytes + rhs, width))
           return SHELL_CASE_UNSUPPORTED_PATTERN;
         for (size_t j = 0; j < width; ++j)
-          if (p->quoted[at + j] || p->quoted[rhs + j])
+          if (p->quoted[at + j] != p->quoted[at] ||
+              p->quoted[rhs + j] != p->quoted[rhs])
             return SHELL_CASE_UNSUPPORTED_PATTERN;
         if (!shell_source_work_charge(width + 1u))
           return SHELL_CASE_MATCH_LIMIT;
