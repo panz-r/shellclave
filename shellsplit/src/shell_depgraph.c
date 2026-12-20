@@ -43790,11 +43790,19 @@ static bool dep_compound_reads_complete(const shell_dep_cmd_t *cmd) {
       return false;
     names[count++] = (dep_token_t){name, (uint32_t)length};
   }
-  shell_sort_inplace(names, count, sizeof(names[0]),
-                     dep_compare_presence_names);
-  for (size_t i = 1; i < count; ++i)
-    if (!dep_compare_presence_names(&names[i - 1], &names[i]))
+  for (size_t i = 1; i < count; ++i) {
+    int order = dep_compare_presence_names(&names[i - 1], &names[i]);
+    if (order == 0)
       return false;
+    if (order > 0) {
+      shell_sort_inplace(names, count, sizeof(names[0]),
+                         dep_compare_presence_names);
+      for (size_t j = 1; j < count; ++j)
+        if (!dep_compare_presence_names(&names[j - 1], &names[j]))
+          return false;
+      break;
+    }
+  }
   return true;
 }
 
