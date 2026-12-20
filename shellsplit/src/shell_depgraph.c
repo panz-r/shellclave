@@ -36462,7 +36462,8 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
 static SHELL_NONNULL(1, 3) const dep_loop_variable_t
     *dep_loop_exact_comparison_path(const char *word, size_t length,
                                     const dep_loop_variable_view_t *variables) {
-  if (!length || word[0] != '$')
+  bool quoted = length >= 2 && word[0] == '"' && word[length - 1] == '"';
+  if (!length || (!quoted && word[0] != '$'))
     return NULL;
   const dep_loop_variable_t *variable =
       dep_loop_exact_scalar(word, length, variables);
@@ -36472,7 +36473,8 @@ static SHELL_NONNULL(1, 3) const dep_loop_variable_t
     unsigned char byte = variable->value->word.first[j];
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted() ||
-        !(shell_ascii_alnum(byte) || shell_ascii_in("._/-", byte)))
+        !(shell_ascii_alnum(byte) || shell_ascii_in("._/-", byte) ||
+          (quoted && byte == ' ')))
       return NULL;
   }
   return variable;
