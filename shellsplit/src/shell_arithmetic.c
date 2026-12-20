@@ -417,7 +417,8 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                     ? PARITY_EVEN
                     : PARITY_UNKNOWN};
     }
-    if (op == OP_MUL && left.upper_two && right.upper_two) {
+    if (op == OP_MUL && (left.upper_two || left.lower_two) &&
+        (right.upper_two || right.lower_two)) {
       bool nonzero = truth_nonzero(left) && truth_nonzero(right);
       int a = parity(left), b = parity(right);
       return (arithmetic_value_t){
