@@ -2142,36 +2142,42 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
     case_floating_list_bridge(const conditional_set_pattern_t *p,
                               const char *subject, size_t length,
                               unsigned *modes) {
+  size_t prefix = 0, hi = p->count;
+  while (prefix < hi && !p->atoms[prefix].kind)
+    ++prefix;
+  while (hi > prefix && !p->atoms[hi - 1u].kind)
+    --hi;
+  const size_t suffix = p->count - hi;
   size_t preceding = 0;
-  while (preceding < p->count && p->atoms[preceding].kind == '?')
+  while (prefix + preceding < hi && p->atoms[prefix + preceding].kind == '?')
     ++preceding;
-  bool leading = preceding < p->count && p->atoms[preceding].kind == '*';
-  size_t anchor = preceding + leading;
-  if (length > 64u || preceding > 8u || anchor >= p->count ||
-      (leading && (p->quoted[preceding] || p->bytes[preceding] != '*')) ||
+  const size_t edge = prefix + preceding;
+  bool leading = edge < hi && p->atoms[edge].kind == '*';
+  size_t anchor = edge + leading;
+  if (length > 64u || preceding > 8u || anchor >= hi ||
+      (leading && (p->quoted[edge] || p->bytes[edge] != '*')) ||
       p->atoms[anchor].kind != '[')
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (!shell_source_work_charge(preceding))
     return SHELL_CASE_MATCH_LIMIT;
-  for (size_t q = 0; q < preceding; ++q)
+  for (size_t q = prefix; q < edge; ++q)
     if (p->quoted[q] || p->bytes[q] != '?')
       return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t slot = anchor + 1u;
   size_t question_count = 0;
-  while (slot < p->count &&
-         (!p->atoms[slot].kind || p->atoms[slot].kind == '?')) {
+  while (slot < hi && (!p->atoms[slot].kind || p->atoms[slot].kind == '?')) {
     question_count += p->atoms[slot].kind == '?';
     ++slot;
   }
   size_t following = 0;
-  while (slot + 1u + following < p->count &&
+  while (slot + 1u + following < hi &&
          p->atoms[slot + 1u + following].kind == '?')
     ++following;
   if (following > 8u)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
-  bool trailing = slot + 1u + following < p->count &&
-                  p->atoms[slot + 1u + following].kind == '*';
-  if (slot < anchor + 1u || slot + 1u + following + trailing != p->count ||
+  bool trailing =
+      slot + 1u + following < hi && p->atoms[slot + 1u + following].kind == '*';
+  if (slot < anchor + 1u || slot + 1u + following + trailing != hi ||
       p->atoms[slot].kind != '[' || slot - anchor - 1u > 8u)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   const shell_scalar_pattern_atom_t *first = &p->atoms[anchor],
@@ -2197,7 +2203,7 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t open = close + 1u + bridge,
          last = case_star_pair_end(p, open, second->negate);
-  if (!last || last + 1u + following + trailing != p->length ||
+  if (!last || last + 1u + following + trailing != p->length - suffix ||
       (trailing && (p->quoted[last + 1u + following] ||
                     p->bytes[last + 1u + following] != '*')))
     return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
@@ -2207,6 +2213,18 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   for (size_t q = 0; q < following; ++q)
     if (p->quoted[last + 1u + q] || p->bytes[last + 1u + q] != '?')
       return SHELL_CASE_UNSUPPORTED_PATTERN;
+  if (length < prefix + suffix + 2u)
+    return SHELL_CASE_NO_MATCH;
+  if (!shell_source_work_charge(prefix + suffix))
+    return SHELL_CASE_MATCH_LIMIT;
+  if (memcmp(p->bytes, subject, prefix) ||
+      memcmp(p->bytes + p->length - suffix, subject + length - suffix, suffix))
+    return SHELL_CASE_NO_MATCH;
+  if (((unsigned char)subject[prefix] & 0xc0u) == 0x80u ||
+      (suffix && ((unsigned char)subject[length - suffix] & 0xc0u) == 0x80u))
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  subject += prefix;
+  length -= prefix + suffix;
   size_t first_wide = 0, last_wide = length;
   bool wide_possible = true;
   for (size_t q = 0; q < preceding; ++q) {
