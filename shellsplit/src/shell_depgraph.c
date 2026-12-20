@@ -11858,13 +11858,24 @@ static SHELL_NONNULL(2) bool dep_umask_number_byte(unsigned char byte,
 
 /* Bash sends a digit-leading first operand to read_octal and rejects it
  * before changing the mask if any digit is invalid or the value exceeds
- * 07777. Do not infer the result of symbolic, option-first or dynamic forms. */
+ * 07777. The two presentation flags cannot consume the mask operand;
+ * stop treating words as options after the terminator. */
 static SHELL_NONNULL(1) bool dep_umask_bad_number(
     const dep_token_list_t *tokens, uint32_t command) {
+  bool end_options = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    if (!end_options) {
+      if (dep_token_static_equals(word, "--")) {
+        end_options = true;
+        continue;
+      }
+      if (dep_token_static_equals(word, "-S") ||
+          dep_token_static_equals(word, "-p"))
+        continue;
+    }
     dep_umask_number_t number = {0};
     return shell_source_visit_static_argument(word->start, word->len,
                                               dep_umask_number_byte, &number) &&
