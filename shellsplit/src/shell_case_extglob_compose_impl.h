@@ -215,6 +215,10 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
         !n->word->quoted[i + 2] && shell_ascii_alnum(n->word->bytes[i + 2])) {
       if (!shell_source_work_charge(2))
         return false;
+      /* Identical endpoints always include their own character;
+       * retain the existing possible-match bound for other bytes. */
+      if (c == n->word->bytes[i + 2u])
+        set.bits[c / 64u] |= UINT64_C(1) << (c % 64u);
       set.excluded = 0;
       set.uncertain = n->uncertain_set = true;
       i += 2;
