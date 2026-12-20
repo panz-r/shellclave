@@ -151,6 +151,11 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
       return false;
     if (stage[e->to] == CONTROL_CASE_EXCLUDED)
       continue;
+    /* The dependency graph links consecutive selected arms with SEQ.
+     * The case router joins their lists using the body-head markers. */
+    if (e->type == SHELL_EDGE_SEQ &&
+        control_entry(to) == SHELL_DEP_STATUS_CASE_CONTINUATION)
+      continue;
     if (incoming[e->to])
       return false;
     incoming[e->to] = 1;
@@ -214,7 +219,23 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
         continue;
       uint8_t gidx = parent[i] - 1u;
       uint8_t kind = g->nodes[gidx].group.kind;
-      if (kind == SHELL_GROUP_CASE) {
+      if (kind == SHELL_GROUP_CASE &&
+          g->nodes[gidx].group.status_case_ordered_pair) {
+        /* Publication can list a compound head before an earlier command.
+         * The producer marks the second lexical body in its owner stream. */
+        if (entry == SHELL_DEP_STATUS_CASE_CONTINUATION) {
+          if (case_tail[gidx])
+            return false;
+          case_tail[gidx] = id;
+          if (model->body[gidx])
+            model->case_next_body[model->body[gidx] - 1u] = id;
+        } else {
+          if (entry || model->body[gidx])
+            return false;
+          model->body[gidx] = id;
+          model->case_next_body[id - 1u] = case_tail[gidx];
+        }
+      } else if (kind == SHELL_GROUP_CASE) {
         if (entry)
           return false;
         uint8_t previous = case_tail[gidx];
@@ -340,6 +361,20 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         continue;
       }
       uint8_t body = shape->body[i];
+      if (node->group.status_case_ordered_pair) {
+        uint8_t second = body ? shape->case_next_body[body - 1u] : 0;
+        if (!second || (scheduled += 2) > shape->stage_count)
+          return false;
+        uint16_t second_entry = b->base[second - 1u];
+        control_link(out, stage, b->base[body - 1u]);
+        if (node->group.status_file_redirections)
+          control_link(out, stage, setup_failure);
+        work[count++] = (control_list_job_t){
+            success, node->group.status_case_trailing_empty ? success : failure,
+            second};
+        work[count++] = (control_list_job_t){second_entry, second_entry, body};
+        continue;
+      }
       if (node->group.kind == SHELL_GROUP_CASE) {
         unsigned remaining = node->group.status_case_body_count;
         unsigned outcomes = remaining + node->group.status_case_empty;
@@ -444,8 +479,10 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
     build.base[i] = used;
     if (node->type == SHELL_NODE_GROUP) {
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
-      unsigned outcomes =
-          node->group.status_case_body_count + node->group.status_case_empty;
+      unsigned outcomes = node->group.status_case_ordered_pair
+                              ? 1u
+                              : (unsigned)node->group.status_case_body_count +
+                                    node->group.status_case_empty;
       /* Each extra route is backed by a distinct nonempty direct body.
        * Bodies belong to only one group, so this stays within the point bound.
        */

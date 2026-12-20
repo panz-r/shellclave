@@ -491,6 +491,7 @@ static void test_aux_fd_handoff(void) {
   add_command_pattern(commands, "other");
   add_command_pattern(commands, "cd /other");
   add_command_pattern(commands, "false");
+  add_command_pattern(commands, "exit");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *recipient = command_policy("inspect");
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
@@ -541,6 +542,8 @@ static void test_aux_fd_handoff(void) {
       "case build in build) { cd /other && inspect; };; esac 3<fixture",
       "case \"$mode\" in a) exec 3<fixture && inspect;; *) other;; esac",
       "case \"$mode\" in a) other;; *) inspect;; esac 9>fixture",
+      "case a in a) exec 3<fixture || exit;& b) inspect;; esac",
+      "case a in a) exec 3<fixture || exit;;& a) inspect;; esac",
   };
   for (size_t i = 0; i < sizeof compound_handoffs / sizeof *compound_handoffs;
        ++i) {
@@ -595,6 +598,9 @@ static void test_aux_fd_handoff(void) {
       "case build in build) other;; esac 3<fixture; inspect",
       "case build in build) inspect 3<&-;; esac 3<fixture",
       "case build in build) inspect 3<other;; esac 3<fixture",
+      "exec 3<fixture && case a in a) exec 3<&-;& b) inspect;; esac",
+      "exec 3<fixture && case a in a) exec 3<other || exit;;& "
+      "a) inspect;; esac",
       "case build in other) exec 3<fixture;; build) inspect;; esac",
       "case \"$mode\" in a) exec 3<fixture;; *) inspect;; esac",
       ("exec 3<fixture && case a in a) exec 3<&- "
@@ -999,6 +1005,16 @@ static void test_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "case a in a) verify a && deploy;& b) ;; esac",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "case a in a) inspect;& b) ;& c) verify a;; esac && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "case a in a) inspect;& b) verify a;; esac && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "case a in a) inspect;;& a) { verify a; };; esac && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "case a in a) verify a;& b) inspect;; esac && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "case a in a) inspect;& b) verify a;& c) ;; esac && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   const char both_case_arms[] =
       "case \"$mode\" in build) verify a;; *) verify b;; esac && deploy";
   check(gate, both_case_arms, SG_EFFECT_NO_MATCH, 0, 0);

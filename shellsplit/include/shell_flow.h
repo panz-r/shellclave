@@ -43,17 +43,17 @@ typedef struct {
  * The domain is foreground direct simple commands and certified nested
  * if/elif and brace lists over sequence, && and ||. A certified ordinary
  * case permits alternative bodies and an independent empty-success outcome.
- * A literal continuation can have at most one nonempty body; a selected
- * trailing empty action resets its normal status. Owners in unselected arms can
- * remain in the depgraph without points in this projection. Both command
- * results are possible; termination is not needed to overapproximate paths
- * to later points. An ordinary file-open failure can skip invocation or
- * skip a compound before its condition, selector or body. Foreground compound
- * setup failure is not inverted by !; a normal compound result is. The CFG does
- * not determine which opens occurred before a later one failed. Effect facts
- * remain in the dependency graph.
- * A path in the flow graph need not be feasible. Unsupported input returns
- * false with point_count zero, never a partial graph for proof. */
+ * A literal continuation can have two adjacent nonempty bodies in order;
+ * a selected trailing empty action resets the last body's normal status. Owners
+ * in unselected arms can remain in the depgraph without points in this
+ * projection. Both command results are possible; termination is not needed to
+ * overapproximate paths to later points. An ordinary file-open failure can skip
+ * invocation or skip a compound before its condition, selector or body.
+ * Foreground compound setup failure is not inverted by !; a normal compound
+ * result is. The CFG does not determine which opens occurred before a later one
+ * failed. Effect facts remain in the dependency graph. A path in the flow graph
+ * need not be feasible. Unsupported input returns false with point_count zero,
+ * never a partial graph for proof. */
 bool shell_flow_graph_build(const shell_dep_graph_t *graph,
                             shell_flow_graph_t *out) SHELL_NONNULL(1, 2);
 

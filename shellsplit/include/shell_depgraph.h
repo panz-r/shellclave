@@ -539,7 +539,8 @@ typedef enum {
   SHELL_DEP_IF_LIST_CONDITION,
   SHELL_DEP_IF_LIST_THEN,
   SHELL_DEP_IF_LIST_ELSE,
-  SHELL_DEP_STATUS_CASE_EXCLUDED, /* Owner in an unselected literal arm. */
+  SHELL_DEP_STATUS_CASE_EXCLUDED,     /* Owner in an unselected literal arm. */
+  SHELL_DEP_STATUS_CASE_CONTINUATION, /* Second list of a literal sequence. */
 } shell_dep_if_list_entry_t;
 
 typedef struct {
@@ -725,8 +726,7 @@ typedef struct {
    * Entries do not include close-on-exec saves or describe process startup
    * outside the executor contract. The first implementation covers fd 3–9. */
   uint16_t launch_files[SHELL_DEP_LAUNCH_FD_COUNT];
-  /* A certified if-list entry marker, or SHELL_DEP_STATUS_CASE_EXCLUDED
-   * for an owner in an unselected case arm. Zero means neither. */
+  /* A certified if-list or case-flow marker. Zero means no marker. */
   uint8_t if_status_entry;
   /* Effective fd-0 and fd-1 pipeline endpoint pairs after redirects and
    * descriptor copies. Both fields in a pair are UINT32_MAX when that stream
@@ -766,12 +766,14 @@ typedef struct {
   uint32_t pipeline_negation_count;
   /* Effective odd-count inversion for this compound pipeline member. */
   bool pipeline_negated;
-  /* Number of alternative nonempty lists in a certified ordinary case.
-   * Empty success and pre-dispatch file setup are independent. */
+  /* Number of nonempty lists in a certified case. Empty success and
+   * pre-dispatch file setup are independent. */
   uint8_t status_case_body_count;
-  /* A literal continuation executes an empty action after its only
-   * nonempty body. Neither body return bypasses that normal success. */
+  /* A literal continuation executes an empty action after its final
+   * nonempty body. Neither normal return bypasses that success. */
   bool status_case_trailing_empty;
+  /* The two case lists execute in sequence, not as alternatives. */
+  bool status_case_ordered_pair;
   /* Effective timing mode for this compound's local syntactic pipeline. A
    * later compound member inherits the mode without becoming a direct timing
    * target; only an incoming TIME edge identifies the CMD/GROUP carrying the
@@ -791,7 +793,7 @@ typedef struct {
   /* Joining completions discarded a known directory or exceeded the route
    * correlation bound. The graph retains conservative effects. */
   bool case_join_imprecise;
-  /* A certified if-list entry marker or exclusion from a literal case. */
+  /* A certified if-list or case-flow marker. */
   uint8_t if_status_entry;
 } shell_dep_group_t;
 

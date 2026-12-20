@@ -14656,7 +14656,7 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
     bool supported_case = group->kind == SHELL_GROUP_CASE &&
                           context->cases->status_selector[i] &&
                           (!context->cases->group[i].sequential ||
-                           context->cases->group[i].body_choices <= 1);
+                           context->cases->group[i].body_choices <= 2);
     eligible[i] = context->group_node[i] != UINT32_MAX &&
                   (dep_status_group_supported(group->kind) || supported_case) &&
                   group->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
@@ -14733,6 +14733,19 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
       if (role != SHELL_RANGE_ROLE_CASE) {
         eligible[g] = false;
       } else if (context->cases->possible[context->cases->arm_base[g] + a]) {
+        if (context->cases->group[g].sequential) {
+          if (section[g] && arm[g] != a) {
+            uint32_t owner = dep_snapshot_event_owner(context, event);
+            if (owner == UINT32_MAX) {
+              eligible[g] = false;
+              continue;
+            }
+            entry[owner] = SHELL_DEP_STATUS_CASE_CONTINUATION;
+            scope[owner] = (uint8_t)g;
+          }
+          section[g] = role;
+          arm[g] = a;
+        }
         ++count[g];
       } else if (compound &&
                  !dep_status_group_supported(fast->groups[event].kind)) {
@@ -14812,6 +14825,9 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
       group->status_case_empty = empty_case;
       group->status_case_trailing_empty =
           kind == SHELL_GROUP_CASE && dispatch->trailing_empty;
+      group->status_case_ordered_pair = kind == SHELL_GROUP_CASE &&
+                                        dispatch->sequential &&
+                                        dispatch->body_choices == 2;
       group->status_case_body_count =
           kind == SHELL_GROUP_CASE ? dispatch->body_choices : 0;
       group->status_file_redirections =
@@ -20615,6 +20631,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->group.status_stage_count = 0;
       node->group.status_case_empty = false;
       node->group.status_case_trailing_empty = false;
+      node->group.status_case_ordered_pair = false;
       node->group.status_case_body_count = 0;
       node->group.status_file_redirections = false;
       node->group.if_status_entry = SHELL_DEP_IF_LIST_NONE;
