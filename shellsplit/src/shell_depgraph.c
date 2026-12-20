@@ -28058,7 +28058,8 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     *state = shell_ascii_in("diouxX", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
-  if (*state == DEP_PRINTF_PERCENT && (byte == 'j' || byte == 'z')) {
+  if (*state == DEP_PRINTF_PERCENT &&
+      (byte == 'j' || byte == 'z' || byte == 't')) {
     *state = DEP_PRINTF_INTEGER_LENGTH;
     return true;
   }
@@ -28170,7 +28171,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
         *state = DEP_PRINTF_SHORT_LENGTH;
         return true;
       }
-      if (byte == 'j' || byte == 'z') {
+      if (byte == 'j' || byte == 'z' || byte == 't') {
         *state = DEP_PRINTF_INTEGER_LENGTH;
         return true;
       }
@@ -28211,7 +28212,8 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
         *state = DEP_PRINTF_SHORT_LENGTH;
         return true;
       }
-      if (*state == DEP_PRINTF_PRECISION && (byte == 'j' || byte == 'z')) {
+      if (*state == DEP_PRINTF_PRECISION &&
+          (byte == 'j' || byte == 'z' || byte == 't')) {
         *state = DEP_PRINTF_INTEGER_LENGTH;
         return true;
       }
