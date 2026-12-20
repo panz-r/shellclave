@@ -12553,6 +12553,41 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_numeric_amount(
                          value.signed_digits));
 }
 
+typedef struct {
+  dep_ulimit_numeric_t value;
+  unsigned prefix;
+} dep_ulimit_attached_t;
+
+static SHELL_NONNULL(2) bool dep_ulimit_attached_byte(unsigned char byte,
+                                                      void *context) {
+  dep_ulimit_attached_t *arg = context;
+  if (arg->prefix == 0) {
+    arg->prefix = 1;
+    return byte == '-';
+  }
+  if (arg->prefix == 1) {
+    arg->prefix = 2;
+    return byte == 'f' || byte == 'n';
+  }
+  return dep_ulimit_numeric_byte(byte, &arg->value);
+}
+
+/* A sole resource option may own a numeric value in the same word. */
+static SHELL_NONNULL(1) bool dep_ulimit_bad_attached_amount(
+    const dep_token_list_t *tokens, uint32_t command) {
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    dep_ulimit_attached_t arg = {0};
+    return shell_source_visit_static_argument(word->start, word->len,
+                                              dep_ulimit_attached_byte, &arg) &&
+           arg.value.numeric && arg.value.invalid &&
+           dep_builtin_no_operands(tokens, i);
+  }
+  return false;
+}
+
 /* An explicit empty format, unlike a missing format, returns success
  * before output. Do not include -v, whose binding can fail. */
 static SHELL_NONNULL(1) bool dep_printf_empty_format(
@@ -34506,7 +34541,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = DEP_STATUS_MAY_SUCCEED;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "ulimit") &&
-          dep_ulimit_bad_numeric_amount(tokens, effective_command))
+          (dep_ulimit_bad_numeric_amount(tokens, effective_command) ||
+           dep_ulimit_bad_attached_amount(tokens, effective_command)))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "printf") &&
