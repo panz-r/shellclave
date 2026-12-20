@@ -2012,20 +2012,31 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
     case_floating_list_bridge(const conditional_set_pattern_t *p,
                               const char *subject, size_t length,
                               unsigned *modes) {
-  bool preceding = p->count && p->atoms[0].kind == '?';
+  size_t preceding = 0;
+  while (preceding < p->count && p->atoms[preceding].kind == '?')
+    ++preceding;
   size_t anchor = 1u + preceding;
-  if (length > 64u || p->count < 4u + preceding ||
+  if (length > 64u || preceding > 8u || p->count < 4u + preceding ||
       p->atoms[preceding].kind != '*' || p->quoted[preceding] ||
-      p->bytes[preceding] != '*' || p->atoms[anchor].kind != '[' ||
-      (preceding && (p->quoted[0] || p->bytes[0] != '?')))
+      p->bytes[preceding] != '*' || p->atoms[anchor].kind != '[')
     return SHELL_CASE_UNSUPPORTED_PATTERN;
+  if (!shell_source_work_charge(preceding))
+    return SHELL_CASE_MATCH_LIMIT;
+  for (size_t q = 0; q < preceding; ++q)
+    if (p->quoted[q] || p->bytes[q] != '?')
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t slot = anchor + 1u;
   bool question = p->atoms[slot].kind == '?';
   while (question && slot < p->count && p->atoms[slot].kind == '?')
     ++slot;
   while (!question && slot < p->count && !p->atoms[slot].kind)
     ++slot;
-  bool following = slot + 2u < p->count && p->atoms[slot + 1u].kind == '?';
+  size_t following = 0;
+  while (slot + 1u + following < p->count &&
+         p->atoms[slot + 1u + following].kind == '?')
+    ++following;
+  if (following > 8u)
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (slot < anchor + 1u || slot + 2u + following != p->count ||
       p->atoms[slot].kind != '[' ||
       p->atoms[slot + 1u + following].kind != '*' || slot - anchor - 1u > 8u)
@@ -2047,11 +2058,40 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   size_t open = close + 1u + bridge,
          last = case_star_pair_end(p, open, second->negate);
   if (!last || last + 2u + following != p->length ||
-      (following && (p->quoted[last + 1u] || p->bytes[last + 1u] != '?')) ||
       p->quoted[last + 1u + following] ||
       p->bytes[last + 1u + following] != '*')
     return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
                                          : SHELL_CASE_UNSUPPORTED_PATTERN;
+  if (!shell_source_work_charge(following))
+    return SHELL_CASE_MATCH_LIMIT;
+  for (size_t q = 0; q < following; ++q)
+    if (p->quoted[last + 1u + q] || p->bytes[last + 1u + q] != '?')
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+  size_t first_wide = 0, last_wide = length;
+  bool wide_possible = true;
+  for (size_t q = 0; q < preceding; ++q) {
+    size_t width =
+        shell_scalar_utf8_width(subject + first_wide, length - first_wide);
+    if (!width) {
+      wide_possible = false;
+      break;
+    }
+    if (!shell_source_work_charge(width))
+      return SHELL_CASE_MATCH_LIMIT;
+    first_wide += width;
+  }
+  for (size_t q = 0; wide_possible && q < following; ++q) {
+    if (!last_wide) {
+      wide_possible = false;
+      break;
+    }
+    size_t start = last_wide - 1u;
+    while (((unsigned char)subject[start] & 0xc0u) == 0x80u)
+      --start;
+    if (!shell_source_work_charge(last_wide - start))
+      return SHELL_CASE_MATCH_LIMIT;
+    last_wide = start;
+  }
   unsigned both = 0;
   for (size_t j = 1; j + bridge < length && both != CASE_MATCH_BOTH_MODES;
        ++j) {
@@ -2091,10 +2131,10 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
         if (!shell_source_work_charge(j - prev + unit))
           return SHELL_CASE_MATCH_LIMIT;
       }
-      if (preceding && !prev)
-        continue; /* Reserve a whole unit before the first list. */
-      if (following && next + unit >= length)
-        continue; /* The following question mark must consume another unit. */
+      if (mode
+              ? (!wide_possible || prev < first_wide || next + unit > last_wide)
+              : (prev < preceding || length - next - unit < following))
+        continue; /* Preserve disjoint required units at both subject edges. */
       unsigned left_masks = 0, right_masks = 0;
       shell_case_match_t a = case_star_list_match(
           p, anchor + 1u + first->negate, close, first, subject, length,
