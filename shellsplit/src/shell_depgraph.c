@@ -12109,6 +12109,40 @@ static SHELL_NONNULL(1) bool dep_printf_incomplete_conversion(
   return false;
 }
 
+typedef struct {
+  bool slash, pattern;
+} dep_help_plain_topic_t;
+
+static SHELL_NONNULL(2) bool dep_help_plain_topic_byte(unsigned char byte,
+                                                       void *context) {
+  dep_help_plain_topic_t *topic = context;
+  topic->slash |= byte == '/';
+  topic->pattern |= !(shell_ascii_alnum(byte) || shell_ascii_in("_/.-", byte));
+  return true;
+}
+
+/* No builtin name contains a slash, including names matched by prefix. */
+static SHELL_NONNULL(1) bool dep_help_impossible_topic(
+    const dep_token_list_t *tokens, uint32_t command) {
+  unsigned phase = 0;
+  dep_help_plain_topic_t topic = {0};
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (phase == 0 && dep_token_static_equals(word, "--")) {
+      phase = 1;
+      continue;
+    }
+    if (phase == 2 ||
+        !shell_source_visit_static_argument(word->start, word->len,
+                                            dep_help_plain_topic_byte, &topic))
+      return false;
+    phase = 2;
+  }
+  return phase == 2 && topic.slash && !topic.pattern;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -33610,6 +33644,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "printf") &&
           dep_printf_incomplete_conversion(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_FAIL;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "help") &&
+          dep_help_impossible_topic(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
