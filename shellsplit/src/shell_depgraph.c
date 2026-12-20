@@ -26684,6 +26684,8 @@ typedef enum {
   DEP_PRINTF_PRECISION_START,
   DEP_PRINTF_PRECISION,
   DEP_PRINTF_ESCAPE,
+  DEP_PRINTF_OCTAL_SECOND,
+  DEP_PRINTF_OCTAL_THIRD,
   DEP_PRINTF_BAD,
 } dep_printf_state_t;
 
@@ -26742,8 +26744,22 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
             : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
+  if (*state == DEP_PRINTF_OCTAL_SECOND || *state == DEP_PRINTF_OCTAL_THIRD) {
+    if (byte < '0' || byte > '7') {
+      *state = DEP_PRINTF_BAD;
+      return false;
+    }
+    *state = *state == DEP_PRINTF_OCTAL_SECOND ? DEP_PRINTF_OCTAL_THIRD
+                                               : DEP_PRINTF_TEXT;
+    return true;
+  }
   if (*state == DEP_PRINTF_ESCAPE) {
-    /* Single-byte tescape forms only; no numeric lookahead. */
+    /* Accept only full-width octal byte escapes. After three digits Bash
+     * resumes interpreting the format, not the emitted byte. */
+    if (byte >= '0' && byte <= '3') {
+      *state = DEP_PRINTF_OCTAL_SECOND;
+      return true;
+    }
     *state =
         shell_ascii_in("abefnrtvE\\", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;

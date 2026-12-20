@@ -20304,7 +20304,28 @@ TEST(lowered_loop_printf_single_byte_format_escapes) {
               e->source_fd == 1;
   }
   ASSERT(writes == 1);
-  ASSERT(parse("for i in text; do printf '\\123%s' \"$i\"; done", &graph) ==
+  ASSERT(parse("for i in text; do printf '\\12%s' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
+TEST(lowered_loop_printf_octal_format_byte) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in text; do printf '\\045%s\\1012' \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "out");
+  ASSERT(file >= 0);
+  unsigned writes = 0;
+  for (uint32_t j = 0; j < graph.edge_count; ++j) {
+    const shell_dep_edge_t *e = &graph.edges[j];
+    writes += e->type == SHELL_EDGE_WRITE && e->to == (uint32_t)file &&
+              e->source_fd == 1;
+  }
+  ASSERT(writes == 1);
+  ASSERT(parse("for i in text; do printf '\\018%s' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in text; do printf '\\400%s' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
 }
@@ -34660,6 +34681,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_printf_redirect_before_format);
   RUN(lowered_loop_printf_static_string_fields);
   RUN(lowered_loop_printf_single_byte_format_escapes);
+  RUN(lowered_loop_printf_octal_format_byte);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_umask_query_format);
