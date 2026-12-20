@@ -676,24 +676,26 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_LT || op == OP_LE || op == OP_GT || op == OP_GE) {
       if ((left.boolean || left.upper_two) && right.known) {
         int hi = left.boolean ? 1 : 2;
-        if (op == OP_LT && (right.value <= 0 || right.value > hi))
+        int lo = truth_nonzero(left) ? 1 : 0;
+        if (op == OP_LT && (right.value <= lo || right.value > hi))
           return known(right.value > hi);
-        if (op == OP_LE && (right.value < 0 || right.value >= hi))
+        if (op == OP_LE && (right.value < lo || right.value >= hi))
           return known(right.value >= hi);
-        if (op == OP_GT && (right.value < 0 || right.value >= hi))
-          return known(right.value < 0);
-        if (op == OP_GE && (right.value <= 0 || right.value > hi))
-          return known(right.value <= 0);
+        if (op == OP_GT && (right.value < lo || right.value >= hi))
+          return known(right.value < lo);
+        if (op == OP_GE && (right.value <= lo || right.value > hi))
+          return known(right.value <= lo);
       }
       if ((right.boolean || right.upper_two) && left.known) {
         int hi = right.boolean ? 1 : 2;
-        if (op == OP_LT && (left.value < 0 || left.value >= hi))
-          return known(left.value < 0);
-        if (op == OP_LE && (left.value <= 0 || left.value > hi))
-          return known(left.value <= 0);
-        if (op == OP_GT && (left.value <= 0 || left.value > hi))
+        int lo = truth_nonzero(right) ? 1 : 0;
+        if (op == OP_LT && (left.value < lo || left.value >= hi))
+          return known(left.value < lo);
+        if (op == OP_LE && (left.value <= lo || left.value > hi))
+          return known(left.value <= lo);
+        if (op == OP_GT && (left.value <= lo || left.value > hi))
           return known(left.value > hi);
-        if (op == OP_GE && (left.value < 0 || left.value >= hi))
+        if (op == OP_GE && (left.value < lo || left.value >= hi))
           return known(left.value >= hi);
       }
       if (left.magnitude_known && right.known) {
