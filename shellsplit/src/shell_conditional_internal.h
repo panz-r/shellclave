@@ -203,7 +203,7 @@ typedef enum {
 
 typedef struct {
   shell_conditional_numeric_relation_kind_t kind;
-  int delta;
+  int64_t delta;
 } shell_conditional_numeric_relation_t;
 
 /* A single-quoted operand can be wrapped in literal arithmetic negation
@@ -221,27 +221,49 @@ static inline SHELL_NONNULL(1, 3) bool shell_conditional_wrapped_negation(
          !memcmp(plain + 1u, negated + 3u, plain_length - 2u);
 }
 
+/* The caller bounds this field to at most 19 bytes. Reject leading zeros
+ * (Bash interprets them as octal) and magnitudes outside the proof domain. */
+static inline SHELL_NONNULL(1) int64_t
+    shell_conditional_offset_decimal(const char *text, size_t length) {
+  if (text[0] < '1' || text[0] > '9')
+    return 0;
+  int64_t value = text[0] - '0';
+  for (size_t i = 1u; i < length; ++i) {
+    const int digit = text[i] - '0';
+    if (digit < 0 || digit > 9 || value > (INT64_MAX - digit) / 10)
+      return 0;
+    value = value * 10 + digit;
+  }
+  return value;
+}
+
 /* A literal signed offset wraps the same single-quoted expression.
  * Its spelling does not establish that the offset fits. */
-static inline SHELL_NONNULL(1, 3) int shell_conditional_literal_offset(
-    const char *plain, size_t plain_length, const char *shifted,
-    size_t shifted_length) {
-  if (plain_length < 3u || shifted_length != plain_length + 4u ||
-      plain[0] != '\'' || plain[plain_length - 1u] != '\'' ||
-      shifted[0] != '\'' || shifted[shifted_length - 1u] != '\'' ||
+static inline SHELL_NONNULL(1, 3) int64_t
+    shell_conditional_literal_offset(const char *plain, size_t plain_length,
+                                     const char *shifted,
+                                     size_t shifted_length) {
+  if (plain_length < 3u || shifted_length < plain_length + 4u ||
+      shifted_length > plain_length + 22u || plain[0] != '\'' ||
+      plain[plain_length - 1u] != '\'' || shifted[0] != '\'' ||
+      shifted[shifted_length - 1u] != '\'' ||
       memchr(plain + 1u, '\'', plain_length - 2u))
     return 0;
-  if (shifted[1] == '(' && shifted[shifted_length - 4u] == ')') {
-    const char op = shifted[shifted_length - 3u];
-    const char digit = shifted[shifted_length - 2u];
-    if ((op == '+' || op == '-') && digit >= '1' && digit <= '9' &&
-        !memcmp(plain + 1u, shifted + 2u, plain_length - 2u))
-      return op == '+' ? digit - '0' : '0' - digit;
+  const size_t digits = shifted_length - plain_length - 3u;
+  const size_t tail = shifted_length - digits - 1u;
+  if (shifted[1] == '(' && shifted[tail - 2u] == ')') {
+    const char op = shifted[tail - 1u];
+    if ((op == '+' || op == '-') &&
+        !memcmp(plain + 1u, shifted + 2u, plain_length - 2u)) {
+      const int64_t amount =
+          shell_conditional_offset_decimal(shifted + tail, digits);
+      return op == '+' ? amount : -amount;
+    }
   }
-  if (shifted[1] >= '1' && shifted[1] <= '9' && shifted[2] == '+' &&
-      shifted[3] == '(' && shifted[shifted_length - 2u] == ')' &&
-      !memcmp(plain + 1u, shifted + 4u, plain_length - 2u))
-    return shifted[1] - '0';
+  if (shifted[digits + 1u] == '+' && shifted[digits + 2u] == '(' &&
+      shifted[shifted_length - 2u] == ')' &&
+      !memcmp(plain + 1u, shifted + digits + 3u, plain_length - 2u))
+    return shell_conditional_offset_decimal(shifted + 1u, digits);
   return 0;
 }
 
@@ -263,7 +285,7 @@ static inline SHELL_NONNULL(1, 3) shell_conditional_numeric_relation_t
                                          left_length))
     return (shell_conditional_numeric_relation_t){
         SHELL_CONDITIONAL_NUMERIC_SIGN_NEGATED_SPELLING, 0};
-  int delta =
+  int64_t delta =
       shell_conditional_literal_offset(right, right_length, left, left_length);
   if (delta)
     return (shell_conditional_numeric_relation_t){

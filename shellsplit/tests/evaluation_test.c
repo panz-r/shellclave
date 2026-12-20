@@ -2034,6 +2034,18 @@ static void conditional_check_numeric_interval_comparison(void) {
       {"'((-9223372036854775807 - 1) / -1)' -gt "
        "'(((-9223372036854775807 - 1) / -1))-2'",
        SHELL_CONDITIONAL_UNKNOWN},
+      {SIGNED_SEVEN " -lt '(" SIGNED_UNIT_BODY " * 7)+10'",
+       SHELL_CONDITIONAL_UNKNOWN}, /* Different source spelling. */
+      {SIGNED_SEVEN " -lt '(7 * (" SIGNED_UNIT_BODY "))+10'",
+       SHELL_CONDITIONAL_TRUE},
+      {"'11+(7 * (" SIGNED_UNIT_BODY "))' -le " SIGNED_SEVEN,
+       SHELL_CONDITIONAL_FALSE},
+      {SIGNED_SEVEN " -ne '(7 * (" SIGNED_UNIT_BODY "))-120'",
+       SHELL_CONDITIONAL_TRUE},
+      {MAX_UNIT " -lt '(" MAX_BODY ")+10'", SHELL_CONDITIONAL_UNKNOWN},
+      {SIGNED_SEVEN " -lt '(7 * (" SIGNED_UNIT_BODY "))+9223372036854775807'",
+       SHELL_CONDITIONAL_UNKNOWN},
+      {"'1 / 0' -lt '10+(1 / 0)'", SHELL_CONDITIONAL_UNKNOWN},
       {PREDECESSOR " -lt " SIGNED_UNIT, SHELL_CONDITIONAL_TRUE},
       {SIGNED_UNIT " -le " PREDECESSOR, SHELL_CONDITIONAL_FALSE},
       {PREDECESSOR " -ne " SIGNED_UNIT, SHELL_CONDITIONAL_TRUE},
