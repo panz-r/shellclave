@@ -727,6 +727,23 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return ((uint64_t)right.value & 1) ? left : known(0);
       if (op == OP_BITAND && right.boolean && left.known)
         return ((uint64_t)left.value & 1) ? right : known(0);
+      if (op == OP_BITAND && ((left.upper_two && right.known) ||
+                              (right.upper_two && left.known))) {
+        arithmetic_value_t bound = left.upper_two ? left : right;
+        uint64_t mask = (uint64_t)(left.upper_two ? right.value : left.value);
+        /* No input in [0,2] carries a bit above bit one. */
+        switch (mask & 3u) {
+        case 0:
+          return known(0);
+        case 1:
+          return (arithmetic_value_t){.defined = true, .boolean = true};
+        case 2:
+          return (arithmetic_value_t){
+              .defined = true, .upper_two = true, .parity = PARITY_EVEN};
+        default:
+          return bound;
+        }
+      }
       if (op == OP_BITAND && (left.upper_two || right.upper_two))
         return (arithmetic_value_t){.defined = true,
                                     .upper_two = true,
