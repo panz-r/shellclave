@@ -28715,9 +28715,10 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     *state = DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_ESCAPE) {
-    if (byte == '%') {
-      /* Bash emits the backslash for this unrecognized escape, then
-       * dispatches the percent as format syntax on the next scan. */
+    if (byte == '%' || shell_ascii_in(" /:=_-.,", byte)) {
+      /* Bash emits a backslash for these unrecognized escapes, then
+       * processes the following byte as ordinary format syntax. */
+      *state = DEP_PRINTF_TEXT;
       goto format_text;
     }
     if (byte == 'u' || byte == 'U') {
