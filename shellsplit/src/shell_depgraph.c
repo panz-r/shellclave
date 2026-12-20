@@ -12491,7 +12491,7 @@ static SHELL_NONNULL(1) bool dep_history_append_status(
 }
 
 /* Without a remaining argv operand, history -c returns immediately after
- * clearing the list. Stay out of other history option modes. */
+ * clearing the list, before the optional expansion mode. */
 static SHELL_NONNULL(1) bool dep_history_clear_status(
     const dep_token_list_t *tokens, uint32_t command) {
   bool clear = false;
@@ -12501,9 +12501,10 @@ static SHELL_NONNULL(1) bool dep_history_clear_status(
     const dep_token_t *word = &tokens->tokens[i];
     if (dep_token_static_equals(word, "--"))
       return clear && dep_builtin_no_operands(tokens, i);
-    if (!dep_static_short_flags(word, "c"))
+    uint32_t flags = dep_static_short_flags(word, "cp");
+    if (!flags)
       return false;
-    clear = true;
+    clear |= (flags & (UINT32_C(1) << ('c' - 'a'))) != 0;
   }
   return clear;
 }
