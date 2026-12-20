@@ -3452,16 +3452,21 @@ static SHELL_NONNULL(3) bool dep_cd_option_byte(unsigned char byte,
   return true;
 }
 
-/* A quoted leading slash survives splitting and makes the first field
- * an operand even when expansions supply its remaining bytes. */
-static SHELL_NONNULL(1) bool cd_quoted_absolute_prefix(
-    const dep_token_t *word) {
-  return word->len >= 2 && word->start[0] == '"' && word->start[1] == '/';
+/* A quoted slash or dot-directory prefix survives splitting and makes
+ * the first field an operand even when expansion supplies the suffix. */
+static SHELL_NONNULL(1) bool cd_quoted_path_prefix(const dep_token_t *word) {
+  if (word->len < 2 || word->start[0] != '"')
+    return false;
+  if (word->start[1] == '/')
+    return true;
+  return word->start[1] == '.' && word->len >= 3 &&
+         (word->start[2] == '/' ||
+          (word->start[2] == '.' && word->len >= 4 && word->start[3] == '/'));
 }
 
 /* No cd option consumes an argument. Thus two guaranteed pathname words
  * after an uncertain option or operand force failure regardless of how the
- * earlier word expands. Before --, require absolute operand evidence. */
+ * earlier word expands. Before --, require pathname operand evidence. */
 static SHELL_NONNULL(1) bool cd_definite_excess_paths(
     const dep_token_list_t *tokens, uint32_t first) {
   unsigned paths = 0;
@@ -3478,7 +3483,7 @@ static SHELL_NONNULL(1) bool cd_definite_excess_paths(
     }
     if ((end_options
              ? shell_builtin_word_guarantees_argument(word->start, word->len)
-             : cd_quoted_absolute_prefix(word) ||
+             : cd_quoted_path_prefix(word) ||
                    (!shell_source_argument_has_dynamic_syntax(word->start,
                                                               word->len) &&
                     dep_token_static_starts_with(word, '/'))) &&
@@ -3517,7 +3522,7 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
      * this proof: it either disappears or adds another excess argument. */
     if (dynamic || found) {
       if (!maybe_extra && ambiguous &&
-          !(found && (cd_quoted_absolute_prefix(found) ||
+          !(found && (cd_quoted_path_prefix(found) ||
                       (end_options && shell_builtin_word_guarantees_argument(
                                           found->start, found->len)))))
         return cd_definite_excess_paths(tokens, i) ? DEP_CD_INVALID
