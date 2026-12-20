@@ -5,6 +5,7 @@ enum case_nfa_kind {
   CASE_NFA_EPSILON,
   CASE_NFA_LITERAL,
   CASE_NFA_ANY,
+  CASE_NFA_SET,
   CASE_NFA_SPLIT,
   CASE_NFA_END
 };
@@ -15,9 +16,14 @@ typedef struct {
 } case_nfa_state_t;
 
 typedef struct {
+  uint64_t bits[2];
+} case_nfa_set_t;
+
+typedef struct {
   const case_extglob_word_t *word;
   case_nfa_state_t states[CASE_NFA_STATES];
-  uint16_t count;
+  case_nfa_set_t sets[CASE_EXTGLOB_BYTES / 2];
+  uint16_t count, set_count;
   size_t cursor;
   bool utf8, valid, saw_group;
 } case_nfa_t;
@@ -52,6 +58,29 @@ static SHELL_NONNULL(1) void case_nfa_split(case_nfa_t *n, uint16_t from,
 static SHELL_NONNULL(1) bool case_nfa_active(const case_nfa_t *n, size_t i,
                                              unsigned char ch) {
   return i < n->word->count && !n->word->quoted[i] && n->word->bytes[i] == ch;
+}
+
+/* Only explicit ASCII members. Unprotected hyphens and subbracket
+ * forms are not interpreted as literal members of this subset. */
+static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
+  size_t i = n->cursor + 1, start = i;
+  if (case_nfa_active(n, i, '!') || case_nfa_active(n, i, '^') ||
+      n->set_count >= CASE_EXTGLOB_BYTES / 2)
+    return false;
+  case_nfa_set_t set = {0};
+  for (; i < n->word->count && !case_nfa_active(n, i, ']'); ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    unsigned char c = n->word->bytes[i];
+    if (c < 32 || c >= 127 || (!n->word->quoted[i] && (c == '[' || c == '-')))
+      return false;
+    set.bits[c / 64u] |= UINT64_C(1) << (c % 64u);
+  }
+  if (i == start || i >= n->word->count)
+    return false;
+  n->sets[n->set_count++] = set;
+  n->cursor = i + 1;
+  return true;
 }
 
 static bool case_nfa_positive_operator(unsigned char op) {
@@ -133,6 +162,19 @@ static SHELL_NONNULL(1) case_nfa_fragment_t
       last = end;
       continue;
     }
+    if (case_nfa_active(n, i, '[')) {
+      if (!case_nfa_set(n)) {
+        n->valid = false;
+        break;
+      }
+      uint16_t end = case_nfa_state(n);
+      if (!n->valid)
+        break;
+      n->states[last] = (case_nfa_state_t){
+          .next = end, .kind = CASE_NFA_SET, .at = (uint8_t)(n->set_count - 1)};
+      last = end;
+      continue;
+    }
     size_t width = 1;
     if (byte >= 128 && !n->word->quoted[i]) {
       if (n->utf8)
@@ -199,6 +241,14 @@ static SHELL_NONNULL(1, 3) shell_case_match_t
         if (width)
           case_nfa_add(next, state->next);
         break;
+      case CASE_NFA_SET:
+        if (width) {
+          unsigned char c = (unsigned char)subject[pos];
+          const case_nfa_set_t *set = &n->sets[state->at];
+          if (c < 128 && (set->bits[c / 64u] & (UINT64_C(1) << (c % 64u))))
+            case_nfa_add(next, state->next);
+        }
+        break;
       case CASE_NFA_LITERAL:
         if (width == state->width &&
             !memcmp(subject + pos, n->word->bytes + state->at, width))
@@ -239,7 +289,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   unsigned evidence = 0;
   for (unsigned mode = 0; mode < (subject ? 2u : 1u); ++mode) {
     machine.word = &word;
-    machine.count = 0;
+    machine.count = machine.set_count = 0;
     machine.cursor = 0;
     machine.utf8 = !subject || mode == 1;
     machine.valid = true;

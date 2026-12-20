@@ -2576,6 +2576,16 @@ static void case_graph_dispatch(void) {
   source_parse("case é in @(?|?\?)) cat <yes ;; *) cat <no ;; esac");
   CHECK(case_input_deliveries("yes") == 1 && case_input_deliveries("no") == 0);
 
+  source_parse("case v2 in @(v[12]|latest)) cat <yes ;; *) cat <no ;; esac");
+  CHECK(case_input_deliveries("yes") == 1 && case_input_deliveries("no") == 0);
+
+  source_parse("case v3 in @(v[12]|latest)) cat <yes ;; *) cat <no ;; esac");
+  CHECK(case_input_deliveries("no") == 1 && case_input_deliveries("yes") == 0);
+
+  source_parse(
+      "case debug2 in @(debug|release)[12]) cat <yes ;; *) cat <no ;; esac");
+  CHECK(case_input_deliveries("yes") == 1 && case_input_deliveries("no") == 0);
+
   source_parse("case v1 in v?) cat <selected ;; *) cat <fallback ;; esac");
   CHECK(case_input_deliveries("selected") == 1 &&
         case_input_deliveries("fallback") == 0);
