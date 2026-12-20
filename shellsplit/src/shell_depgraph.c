@@ -12181,11 +12181,23 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
 
 typedef struct {
   bool percent, other, invalid_conversion, precision, length_modifier;
+  bool literal_escape;
 } dep_printf_bare_percent_t;
 
 static SHELL_NONNULL(2) bool dep_printf_bare_percent_byte(unsigned char byte,
                                                           void *context) {
   dep_printf_bare_percent_t *format = context;
+  /* In the format itself these escapes only emit a literal byte. */
+  if (format->literal_escape) {
+    format->literal_escape = false;
+    if (byte == 'n' || byte == '\\')
+      return true;
+    format->other = true;
+  }
+  if (!format->percent && !format->other && byte == '\\') {
+    format->literal_escape = true;
+    return true;
+  }
   /* Literal width and precision do not own argv words. Dynamic * fields
    * and repeated precision markers are outside the proof. */
   if (format->percent && !format->other && !format->length_modifier &&
