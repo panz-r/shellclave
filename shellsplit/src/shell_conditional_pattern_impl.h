@@ -925,8 +925,9 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           : 0;
   for (size_t at = first; at < end;) {
     unsigned char item = p->bytes[at];
+    bool plain_open = item == '[' && !shell_ascii_in(":.=", p->bytes[at + 1u]);
     if (shell_ascii_alnum(item) || shell_ascii_in("_.:/*?", item) ||
-        (!p->quoted[at] && item == ']' && at == first) ||
+        plain_open || (!p->quoted[at] && item == ']' && at == first) ||
         (item == '-' && (at == first || at + 1u == end)) ||
         (p->quoted[at] && shell_ascii_in("[]-!^ \t", item))) {
       witness |= byte == item;
