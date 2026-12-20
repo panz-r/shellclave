@@ -3464,6 +3464,17 @@ static SHELL_NONNULL(1) bool cd_quoted_path_prefix(const dep_token_t *word) {
           (word->start[2] == '.' && word->len >= 4 && word->start[3] == '/'));
 }
 
+/* Static nonempty words not starting with '-' cannot be options. */
+static SHELL_NONNULL(1) bool cd_static_nonoption(const dep_token_t *word) {
+  dep_static_prefix_word_t first = {.prefix = '-'};
+  size_t decoded_length = 0;
+  return !shell_source_argument_has_dynamic_syntax(word->start, word->len) &&
+         shell_word_visit_static_value(word->start, word->len,
+                                       dep_static_prefix_word_byte, &first,
+                                       &decoded_length) &&
+         decoded_length && !first.matches;
+}
+
 /* No cd option consumes an argument. Thus two guaranteed pathname words
  * after an uncertain option or operand force failure regardless of how the
  * earlier word expands. Before --, require pathname operand evidence. */
@@ -3483,10 +3494,7 @@ static SHELL_NONNULL(1) bool cd_definite_excess_paths(
     }
     if ((end_options
              ? shell_builtin_word_guarantees_argument(word->start, word->len)
-             : cd_quoted_path_prefix(word) ||
-                   (!shell_source_argument_has_dynamic_syntax(word->start,
-                                                              word->len) &&
-                    dep_token_static_starts_with(word, '/'))) &&
+             : cd_quoted_path_prefix(word) || cd_static_nonoption(word)) &&
         ++paths == 2)
       return true;
   }
