@@ -1404,6 +1404,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                   .lower_two = left.lower_two,
                                   .upper_two = left.upper_two};
     }
+    /* A divisor of magnitude at most two leaves a remainder of
+     * magnitude at most one. Nonnegative dividends fix its sign. */
+    if (op == OP_MOD && left.upper_two && truth_nonzero(right) &&
+        (right.upper_two || right.lower_two))
+      return (arithmetic_value_t){.defined = true, .boolean = true};
     if (op == OP_MOD && left.boolean && truth_nonzero(right))
       return (arithmetic_value_t){.defined = true, .boolean = true};
     /* A remainder has the dividend's sign and no greater magnitude. */
