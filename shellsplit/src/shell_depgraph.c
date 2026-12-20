@@ -12536,10 +12536,12 @@ static SHELL_NONNULL(1) bool dep_history_clear_status(
   return clear;
 }
 
-/* A static option-only argument list cannot name a lookup subject. */
+/* A static option-only argument list may also require a mode flag. */
 static SHELL_NONNULL(1, 3) bool dep_builtin_flags_without_operands(
-    const dep_token_list_t *tokens, uint32_t command, const char *allowed) {
+    const dep_token_list_t *tokens, uint32_t command, const char *allowed,
+    uint32_t any_required) {
   bool end_options = false;
+  uint32_t seen = 0;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -12550,13 +12552,12 @@ static SHELL_NONNULL(1, 3) bool dep_builtin_flags_without_operands(
       end_options = true;
       continue;
     }
-    dep_short_options_t option = {.allowed = allowed};
-    if (!shell_source_visit_static_argument(word->start, word->len,
-                                            dep_short_option_byte, &option) ||
-        option.phase != 2 || option.bad)
+    uint32_t flags = dep_static_short_flags(word, allowed);
+    if (!flags)
       return false;
+    seen |= flags;
   }
-  return true;
+  return !any_required || (seen & any_required) != 0;
 }
 
 /* Exact %n and a simple invalid identifier cannot bind an output. */
@@ -35010,7 +35011,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = DEP_STATUS_MAY_SUCCEED;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "help") &&
-          dep_builtin_flags_without_operands(tokens, effective_command, "dms"))
+          dep_builtin_flags_without_operands(tokens, effective_command, "dms",
+                                             0))
         outcomes = DEP_STATUS_MAY_SUCCEED;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "printf") &&
@@ -35067,6 +35069,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_token_static_equals(effective_builtin, "disown") &&
           dep_bad_short_options(tokens, effective_command, "ahr", false, NULL))
         outcomes = DEP_STATUS_MAY_FAIL;
+      /* No job operand plus a bulk selection succeeds even if no jobs match. */
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "disown") &&
+          dep_builtin_flags_without_operands(tokens, effective_command, "ahr",
+                                             (UINT32_C(1) << ('a' - 'a')) |
+                                                 (UINT32_C(1) << ('r' - 'a'))))
+        outcomes = DEP_STATUS_MAY_SUCCEED;
       /* suspend rejects unknown options before attempting a suspension. */
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "suspend") &&
@@ -35079,8 +35088,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
        * enters a different execution path and is not a listing flag. */
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "jobs") &&
-          dep_builtin_flags_without_operands(tokens, effective_command,
-                                             "lpnrs"))
+          dep_builtin_flags_without_operands(tokens, effective_command, "lpnrs",
+                                             0))
         outcomes = DEP_STATUS_MAY_SUCCEED;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "shift") &&
