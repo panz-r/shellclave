@@ -1351,12 +1351,15 @@ static SHELL_NONNULL(1) bool case_proof_star_covers(const char *source,
   size_t outer_star, inner_star;
   if (!case_proof_simple_pattern(source, other, other_end, &outer_star) ||
       outer_star == other_end ||
-      !case_proof_simple_pattern(source, start, end, &inner_star) ||
-      inner_star != end)
+      !case_proof_simple_pattern(source, start, end, &inner_star))
     return false;
   size_t prefix = outer_star - other, suffix = other_end - outer_star - 1;
-  return prefix + suffix <= end - start &&
-         shell_source_work_charge(prefix + suffix) &&
+  /* A narrower star must imply both complete outer anchors; a
+   * literal instead needs only enough room for both to be disjoint. */
+  bool anchors_fit = inner_star == end ? prefix + suffix <= end - start
+                                       : prefix <= inner_star - start &&
+                                             suffix <= end - inner_star - 1;
+  return anchors_fit && shell_source_work_charge(prefix + suffix) &&
          !memcmp(source + other, source + start, prefix) &&
          !memcmp(source + outer_star + 1, source + end - suffix, suffix);
 }
