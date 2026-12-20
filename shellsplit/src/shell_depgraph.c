@@ -45622,13 +45622,15 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
     if (spans[j].kind == SHELL_LOOP_FOR_LIST)
       for_spans |= UINT64_C(1) << j;
   _Static_assert(SHELL_MAX_GROUPS <= 64, "SAIR span bit mask width");
-  uint64_t stateful_spans = 0;
+  uint64_t stateful_spans = 0, transfer_spans = 0;
   for (size_t j = 0; j < span_count; ++j) {
     switch (spans[j].kind) {
     case SHELL_LOOP_FOR_LIST:
-    case SHELL_LOOP_IF:
     case SHELL_LOOP_WHILE:
     case SHELL_LOOP_UNTIL:
+      transfer_spans |= UINT64_C(1) << j;
+      /* fall through */
+    case SHELL_LOOP_IF:
     case SHELL_LOOP_CASE:
       stateful_spans |= UINT64_C(1) << j;
       break;
@@ -46209,17 +46211,16 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
         if (cached) {
           owner = transfer_owners[slot].owner;
         } else {
-          for (size_t j = span_count; j > 0 && level; --j) {
-            const shell_loop_span_t *span = &spans[j - 1];
-            if ((span->kind == SHELL_LOOP_FOR_LIST ||
-                 span->kind == SHELL_LOOP_WHILE ||
-                 span->kind == SHELL_LOOP_UNTIL) &&
-                span->body_start <= op->source_offset &&
+          for (uint64_t pending = transfer_spans; pending && level;) {
+            unsigned j = 63u - (unsigned)shell_clz64(pending);
+            pending &= ~(UINT64_C(1) << j);
+            const shell_loop_span_t *span = &spans[j];
+            if (span->body_start <= op->source_offset &&
                 op->source_offset < span->body_end) {
               if (!--level)
                 owner = span;
               else if (span->kind == SHELL_LOOP_FOR_LIST)
-                loop_state[j - 1].broken = true;
+                loop_state[j].broken = true;
             }
           }
           if (owner) {
