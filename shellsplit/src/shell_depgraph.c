@@ -38334,7 +38334,7 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_path_bytes(const char *path,
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted() ||
         !(byte >= 128u || byte == '\t' || shell_ascii_alnum(byte) ||
-          shell_ascii_in("._/- *?[]+@,:=", byte)))
+          shell_ascii_in("._/- *?[]+@,:=#%", byte)))
       return false;
   }
   return true;
