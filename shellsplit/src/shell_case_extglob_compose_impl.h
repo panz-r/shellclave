@@ -83,7 +83,8 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
                                   case_nfa_active(n, i, '^')};
   i += set.negate;
   size_t start = i;
-  for (; i < n->word->count && !case_nfa_active(n, i, ']'); ++i) {
+  for (; i < n->word->count && (i == start || !case_nfa_active(n, i, ']'));
+       ++i) {
     if (!shell_source_work_charge(1))
       return false;
     unsigned char c = n->word->bytes[i];

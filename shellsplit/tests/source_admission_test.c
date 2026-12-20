@@ -6050,6 +6050,35 @@ static void source_pattern_classification_cutoffs(void) {
   }
 }
 
+static void source_composed_pattern_members(void) {
+  static const struct {
+    const char *source;
+    bool known, truth;
+  } cases[] = {
+      {"[[ ']' == @([]a]|x) ]]", true, true},
+      {"[[ a != @([!]]|z) ]]", true, false},
+      {"[[ ']' == @([!]]|z) ]]", true, false},
+      /* end of extended bracket and affix cases */
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    CHECK(shell_source_operation_begin_owned(source, length));
+    shell_conditional_t condition = shell_conditional_parse(source, length, 0);
+    CHECK(condition.frame == SHELL_CONDITIONAL_COMPLETE &&
+          condition.count == 1);
+    shell_conditional_value_t operands[2] = {0};
+    bool truth = false;
+    bool known = shell_conditional_evaluate(
+        source, &condition.nodes[condition.root].primary, operands, &truth);
+    CHECK(known == cases[i].known);
+    if (known)
+      CHECK(truth == cases[i].truth);
+    CHECK(shell_source_resource_error() == SHELL_OK);
+    shell_source_operation_end();
+  }
+}
+
 /* Proof projection must not assume a UTF-8 executor for Unicode escapes.
  * Lexical admission remains independent of this semantic restriction. */
 static void source_conditional_locale_proofs(void) {
@@ -15014,6 +15043,7 @@ static int run_source(int argc, char **argv) {
   source_foreign_inline_fact_lifetimes();
   source_pattern_classification_cutoffs();
   source_case_resource_boundaries();
+  source_composed_pattern_members();
   source_conditional_locale_proofs();
   source_scalar_proof_transactions();
   source_case_proof_transactions();
