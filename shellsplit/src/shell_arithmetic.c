@@ -1027,8 +1027,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_POWER && right.upper_two &&
         (left.boolean || left.upper_two || left.lower_two)) {
       bool nonzero = truth_nonzero(left);
-      return (arithmetic_value_t){
-          .defined = !nonzero, .nonzero = nonzero, .boolean = left.boolean};
+      int bit = parity(left);
+      /* Exponent zero instead contributes the odd result one. */
+      if (!truth_nonzero(right) && bit == PARITY_EVEN)
+        bit = PARITY_UNKNOWN;
+      return (arithmetic_value_t){.defined = !nonzero,
+                                  .nonzero = nonzero,
+                                  .boolean = left.boolean,
+                                  .parity = bit};
     }
     /* Check both possible squarings of an inexact signed base.
      * With exponent zero its power is one; a nonzero base therefore
