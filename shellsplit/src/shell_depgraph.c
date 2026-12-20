@@ -29618,9 +29618,11 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
         /* Admit files on unoccupied standard descriptors only. The first
          * stage has no pipe input and the last stage has no pipe output.
          * A following |& rebinds stderr after explicit redirects. */
-        bool independent_pipe_file = (mask == (1u << 0) && !pipe_in) ||
-                                     (mask == (1u << 1) && !pipe_out) ||
-                                     (mask == (1u << 2) && !pipe_stderr);
+        bool independent_pipe_file =
+            (mask == (1u << 0) && !pipe_in) ||
+            (mask == (1u << 1) && !pipe_out) ||
+            (mask == (1u << 2) && !pipe_stderr) ||
+            (mask == ((1u << 1) | (1u << 2)) && !pipe_out);
         if (!mask || (redirected & mask) ||
             ((pipe_in || pipe_out) && !independent_pipe_file))
           goto failed;

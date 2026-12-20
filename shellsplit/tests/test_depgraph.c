@@ -20055,6 +20055,52 @@ TEST(validation_rejects_missing_lowered_bridge) {
   pass_count++;
 }
 
+TEST(lowered_loop_prefix_and_combined_file_routes) {
+  static const struct {
+    const char *source, *path;
+    unsigned routes;
+    bool pipe;
+  } cases[] = {
+      {"for i in x; do <in >out cat; done", "out", 2, false},
+      {"for i in x; do <in >out cat; done", "in", 1, false},
+      {"for i in x; do <in cat | cat; done", "in", 1, true},
+      {"for i in x; do cat a | >out cat; done", "out", 2, true},
+      {"for i in x; do cat a | cat &>out; done", "out", 6, true},
+      {"for i in x; do cat a | cat &>>out; done", "out", 24, true},
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int file = find_file_doc(&graph, cases[i].path);
+    ASSERT(file >= 0);
+    unsigned routes = 0;
+    bool pipe = false;
+    for (uint32_t j = 0; j < graph.edge_count; ++j) {
+      const shell_dep_edge_t *e = &graph.edges[j];
+      if (e->type == SHELL_EDGE_READ && e->from == (uint32_t)file &&
+          e->target_fd == 0)
+        routes |= 1;
+      if (e->to == (uint32_t)file && (e->source_fd == 1 || e->source_fd == 2)) {
+        if (e->type == SHELL_EDGE_WRITE)
+          routes |= 1u << e->source_fd;
+        else if (e->type == SHELL_EDGE_APPEND)
+          routes |= 4u << e->source_fd;
+      }
+      pipe |=
+          e->type == SHELL_EDGE_PIPE && e->source_fd == 1 && e->target_fd == 0;
+    }
+    ASSERT(routes == cases[i].routes && pipe == cases[i].pipe);
+  }
+  ASSERT(parse("for i in x; do >a >b echo x; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do >out cat | cat; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do cat &>out | cat; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_file_routes) {
   static const struct {
     const char *source, *path;
@@ -32574,6 +32620,7 @@ int main(int argc, char **argv) {
 #endif
   RUN(validation_rejects_truncated_lowered_guard);
   RUN(validation_rejects_missing_lowered_bridge);
+  RUN(lowered_loop_prefix_and_combined_file_routes);
   RUN(lowered_loop_file_routes);
   RUN(validation_rejects_backgrounded_lowered_stage);
   RUN(validation_rejects_plain_cwd_absolute_disagreement);
