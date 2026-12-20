@@ -1054,15 +1054,40 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   if (!bounds.utf8_valid)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (pattern.has_nonascii_set && bounds.prefix != subject_length) {
-    /* Single sets with strict UTF-8 and simple ASCII members: a non-ASCII
-     * selector uses at least two bytes in C/POSIX, so one atom cannot
-     * match. UTF-8 mode compares one complete scalar, never a lead byte. */
-    if (pattern.count != 1u || pattern.atoms[0].kind != '[')
+    /* A single bracket atom may have strict literal affixes. A
+     * complete literal UTF-8 affix reserves the same bytes in both modes. */
+    size_t set = 0;
+    while (set < pattern.count && !pattern.atoms[set].kind)
+      ++set;
+    if (set == pattern.count || pattern.atoms[set].kind != '[')
       return SHELL_CASE_UNSUPPORTED_PATTERN;
-    bool negate = pattern.atoms[0].negate;
+    for (size_t j = set + 1u; j < pattern.count; ++j)
+      if (pattern.atoms[j].kind)
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
+    size_t suffix = pattern.count - set - 1u;
+    if (subject_length < set + suffix)
+      return SHELL_CASE_NO_MATCH;
+    if (!shell_source_work_charge(set + suffix))
+      return SHELL_CASE_MATCH_LIMIT;
+    if (memcmp(pattern.bytes, subject, set) ||
+        memcmp(pattern.bytes + pattern.length - suffix,
+               subject + subject_length - suffix, suffix))
+      return SHELL_CASE_NO_MATCH;
+    subject += set;
+    subject_length -= set + suffix;
+    if (!subject_length)
+      return SHELL_CASE_NO_MATCH;
+    if (subject_length == 1u) {
+      if (!shell_scalar_pattern_atom_matches(&pattern.atoms[set],
+                                             (unsigned char)subject[0]))
+        return SHELL_CASE_NO_MATCH;
+      *modes |= CASE_MATCH_BOTH_MODES;
+      return SHELL_CASE_MATCH;
+    }
+    bool negate = pattern.atoms[set].negate;
     bool member = false;
-    size_t i = 1u + negate;
-    size_t end = pattern.length - 1u;
+    size_t i = set + 1u + negate;
+    size_t end = pattern.length - suffix - 1u;
     for (; i < end;) {
       if (shell_ascii_alnum(pattern.bytes[i]) ||
           shell_ascii_in("_.,:+/@%", pattern.bytes[i]) ||
@@ -1084,7 +1109,8 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           width == subject_length && !memcmp(pattern.bytes + i, subject, width);
       i += width;
     }
-    if (bounds.lower == 1u && member != negate) {
+    if (shell_scalar_utf8_width(subject, subject_length) == subject_length &&
+        member != negate) {
       *modes |= CASE_MATCH_UTF8_MODE;
       return SHELL_CASE_MAY_MATCH;
     }
