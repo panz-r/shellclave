@@ -12660,6 +12660,9 @@ static SHELL_NONNULL(1) bool dep_wait_all_bad_names(
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    /* -f changes the wait mode, but not PID validation. */
+    if (!end_options && !consumed && dep_token_static_equals(word, "-f"))
+      continue;
     if (!end_options && !consumed && dep_token_static_equals(word, "--")) {
       end_options = true;
       continue;
