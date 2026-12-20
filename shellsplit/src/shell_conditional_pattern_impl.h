@@ -3520,6 +3520,16 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
                                                           size_t start,
                                                           size_t end);
 
+static SHELL_NONNULL(1) bool case_proof_repetition_covers_fixed(
+    const char *source, size_t other, size_t other_end, size_t start,
+    size_t end);
+static SHELL_NONNULL(1) bool case_proof_repetition_covers_choice(
+    const char *source, size_t other, size_t other_end, size_t start,
+    size_t end);
+static SHELL_NONNULL(1) bool case_proof_repetition_covers_product(
+    const char *source, size_t other, size_t other_end, size_t start,
+    size_t end);
+
 /* On identical placement, wider exclusions narrow a negative group.
  * Admit nesting only through an independently supported containment proof. */
 static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
@@ -3552,12 +3562,16 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
                 !memcmp(source + a, source + word, length);
       /* Inclusion reverses at the negative group: a new exclusion may
        * cover the earlier literal or narrower star. */
-      present |= !present &&
-                 (case_proof_star_covers(source, word, next, a, stop) ||
-                  case_proof_fixed_covers(source, word, next, a, stop, true) ||
-                  case_proof_aligned_star(source, word, next, a, stop) ||
-                  case_proof_islands_cover(source, word, next, a, stop) ||
-                  case_proof_repetition_covers(source, word, next, a, stop));
+      present |=
+          !present &&
+          (case_proof_star_covers(source, word, next, a, stop) ||
+           case_proof_fixed_covers(source, word, next, a, stop, true) ||
+           case_proof_aligned_star(source, word, next, a, stop) ||
+           case_proof_islands_cover(source, word, next, a, stop) ||
+           case_proof_repetition_covers(source, word, next, a, stop) ||
+           case_proof_repetition_covers_fixed(source, word, next, a, stop) ||
+           case_proof_repetition_covers_choice(source, word, next, a, stop) ||
+           case_proof_repetition_covers_product(source, word, next, a, stop));
       word = next + 1;
     }
     if (!present &&
