@@ -1103,6 +1103,44 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   if (!bounds.utf8_valid)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (pattern.has_nonascii_set && bounds.prefix != subject_length) {
+    /* A pair of singleton UTF-8 lists consumes two units. In this
+     * branch a longer byte selector cannot match in C/POSIX. */
+    if (pattern.count == 2u && pattern.atoms[0].kind == '[' &&
+        pattern.atoms[1].kind == '[' && subject_length > 2u) {
+      size_t cursor = 0, matched = 0, selectors = 0;
+      bool hit = true;
+      for (size_t atom = 0; atom < 2u; ++atom) {
+        if (cursor >= pattern.length || pattern.bytes[cursor] != '[' ||
+            pattern.atoms[atom].negate)
+          return SHELL_CASE_UNSUPPORTED_PATTERN;
+        size_t first = cursor + 1u;
+        if (first >= pattern.length || pattern.bytes[first] < 128u)
+          return SHELL_CASE_UNSUPPORTED_PATTERN;
+        size_t width = conditional_utf8_literal_width(&pattern, first);
+        size_t end = first + width;
+        if (!width || end >= pattern.length || pattern.bytes[end] != ']' ||
+            pattern.quoted[end])
+          return SHELL_CASE_UNSUPPORTED_PATTERN;
+        if (!shell_source_work_charge(width))
+          return SHELL_CASE_MATCH_LIMIT;
+        cursor = end + 1u;
+        size_t next = matched < subject_length
+                          ? shell_scalar_utf8_width(subject + matched,
+                                                    subject_length - matched)
+                          : 0u;
+        hit &= next == width &&
+               !memcmp(pattern.bytes + first, subject + matched, width);
+        matched += next;
+        selectors += next != 0;
+      }
+      if (cursor != pattern.length)
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
+      if (hit && selectors == 2u && matched == subject_length) {
+        *modes |= CASE_MATCH_UTF8_MODE;
+        return SHELL_CASE_MAY_MATCH;
+      }
+      return SHELL_CASE_NO_MATCH;
+    }
     /* A single bracket atom may have strict literal affixes. A
      * complete literal UTF-8 affix reserves the same bytes in both modes. */
     size_t set = 0;
