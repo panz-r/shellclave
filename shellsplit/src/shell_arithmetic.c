@@ -189,6 +189,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_SUB || op == OP_XOR || op == OP_MOD)
       return known(0);
   }
+  if (op == OP_DIV && left.boundary_quotient && right.known) {
+    if (right.value == 1)
+      return left;
+    /* At width 64 Bash's guard keeps INT64_MIN; at larger widths
+     * the actual +2^63 divided by -1 is also INT64_MIN. */
+    if (right.value == -1)
+      return known(INT64_MIN);
+  }
   if (op == OP_MOD && left.boundary_quotient && right.known) {
     /* Either sign of 2^63 is divisible by every representable power
      * of two. Take the divisor's magnitude without negating INT64_MIN. */
