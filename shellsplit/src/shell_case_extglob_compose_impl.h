@@ -124,6 +124,15 @@ static SHELL_NONNULL(1) case_nfa_fragment_t
       last = end;
       continue;
     }
+    if (case_nfa_active(n, i, '?')) {
+      uint16_t end = case_nfa_state(n);
+      if (!n->valid)
+        break;
+      n->states[last] = (case_nfa_state_t){.next = end, .kind = CASE_NFA_ANY};
+      n->cursor++;
+      last = end;
+      continue;
+    }
     size_t width = 1;
     if (byte >= 128 && !n->word->quoted[i]) {
       if (n->utf8)
