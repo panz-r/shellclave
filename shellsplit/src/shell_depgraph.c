@@ -28085,6 +28085,7 @@ typedef enum {
   DEP_PRINTF_GROUPING,
   DEP_PRINTF_GROUPING_LEFT,
   DEP_PRINTF_LONG_LENGTH,
+  DEP_PRINTF_ZERO_PRECISION_LONG,
   DEP_PRINTF_INTEGER_LENGTH,
   DEP_PRINTF_SHORT_LENGTH,
   DEP_PRINTF_LONG_DOUBLE_LENGTH,
@@ -28224,6 +28225,18 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
   if (*state == DEP_PRINTF_PERCENT && byte == 'l') {
     *state = DEP_PRINTF_LONG_LENGTH;
     return true;
+  }
+  if (*state == DEP_PRINTF_ZERO_PRECISION_LONG) {
+    if (byte == 'l') {
+      *state = DEP_PRINTF_INTEGER_LENGTH;
+      return true;
+    }
+    const char *conversions =
+        !*modifier ? "sdiouxX"
+                   : dep_printf_length_conversions(*modifier, false);
+    *state =
+        shell_ascii_in(conversions, byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+    return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_LONG_LENGTH) {
     /* A second l allows only integer conversions, never wide text. */
@@ -28427,6 +28440,12 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     /* An explicit dot without digits means zero precision. */
     if (byte == 'L') {
       *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
+      return true;
+    }
+    if (byte == 'l') {
+      /* Precision is bounded for wide strings, but keep wide characters
+       * outside the precision subset. */
+      *state = DEP_PRINTF_ZERO_PRECISION_LONG;
       return true;
     }
     /* The short and integer-only lengths cannot admit wide text. */
