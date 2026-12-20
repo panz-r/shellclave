@@ -709,24 +709,58 @@ static bool success_model_build(const shell_dep_graph_t *g,
     const shell_dep_node_t *node = &g->nodes[i];
     if ((node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE) ||
         (node->type == SHELL_NODE_FD && node->fd.number <= 2u) ||
-        (node->type == SHELL_NODE_GROUP &&
-         node->group.single_command_status_arms && !node->execution_ordinal) ||
+        (node->type == SHELL_NODE_GROUP && node->group.if_status_counts[0] &&
+         !node->execution_ordinal) ||
         success_direct(node))
       continue;
     return false;
   }
 
   uint8_t parent[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t members[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t i = 0; i < g->edge_count; ++i) {
     const shell_dep_edge_t *e = &g->edges[i];
     if (e->type != SHELL_EDGE_GROUP)
       continue;
     if (g->nodes[e->from].type != SHELL_NODE_GROUP ||
-        g->nodes[e->to].type != SHELL_NODE_CMD || parent[e->to] ||
-        ++members[e->from] > 3)
+        g->nodes[e->to].type != SHELL_NODE_CMD || parent[e->to])
       return false;
     parent[e->to] = (uint8_t)(e->from + 1);
+  }
+
+  /* Only the producer-certified member order identifies section boundaries.
+   * A short-circuit OR inside the condition is not the edge into else. */
+  uint8_t members[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t section[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t prior[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t last[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t condition_tail[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t bridges[SHELL_DEP_MAX_NODES] = {0};
+  for (uint32_t i = 0; i < g->node_count; ++i) {
+    const shell_dep_node_t *node = &g->nodes[i];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    if (node->cmd.group_depth != (parent[i] != 0))
+      return false;
+    if (!parent[i])
+      continue;
+    uint32_t group = parent[i] - 1u;
+    const uint8_t *sizes = g->nodes[group].group.if_status_counts;
+    uint32_t ordinal = members[group]++;
+    uint32_t yes = sizes[0], no = yes + sizes[1];
+    if (ordinal >= no + sizes[2])
+      return false;
+    uint8_t id = (uint8_t)(i + 1);
+    section[i] = ordinal < yes ? 0 : ordinal < no ? 1 : 2;
+    if (ordinal == 0)
+      model->condition[group] = id;
+    else if (ordinal == yes) {
+      condition_tail[group] = last[group];
+      model->yes[group] = id;
+    } else if (ordinal == no)
+      model->no[group] = id;
+    else
+      prior[i] = last[group];
+    last[group] = id;
   }
 
   for (uint32_t i = 0; i < g->edge_count; ++i) {
@@ -744,39 +778,41 @@ static bool success_model_build(const shell_dep_graph_t *g,
       return false;
     if (parent[e->from]) {
       uint32_t group = parent[e->from] - 1u;
-      uint8_t condition = (uint8_t)(e->from + 1);
-      uint8_t *arm =
-          e->type == SHELL_EDGE_AND ? &model->yes[group] : &model->no[group];
-      if (e->type == SHELL_EDGE_SEQ || *arm ||
-          (model->condition[group] && model->condition[group] != condition))
+      if (section[e->from] != section[e->to]) {
+        unsigned bit =
+            e->type == SHELL_EDGE_AND && model->yes[group] == e->to + 1u ? 1u
+            : e->type == SHELL_EDGE_OR && model->no[group] == e->to + 1u ? 2u
+                                                                         : 0u;
+        if (condition_tail[group] != e->from + 1u || !bit ||
+            (bridges[group] & bit))
+          return false;
+        bridges[group] |= (uint8_t)bit;
+        continue;
+      }
+      if (prior[e->to] != e->from + 1u)
         return false;
-      model->condition[group] = condition;
-      *arm = (uint8_t)(e->to + 1);
-    } else {
-      if (model->connector[e->to] || model->next[e->from])
-        return false;
-      model->connector[e->to] = (uint8_t)e->type;
-      model->next[e->from] = (uint8_t)(e->to + 1);
     }
+    if (model->connector[e->to] || model->next[e->from])
+      return false;
+    model->connector[e->to] = (uint8_t)e->type;
+    model->next[e->from] = (uint8_t)(e->to + 1);
   }
 
   uint32_t roots = 0;
   for (uint32_t i = 0; i < g->node_count; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
     if (node->type == SHELL_NODE_GROUP) {
-      uint8_t arms = node->group.single_command_status_arms;
-      if (members[i] != arms + 1u || !model->yes[i] ||
-          (model->no[i] != 0) != (arms == 2) || model->yes[i] == model->no[i] ||
-          model->yes[i] == model->condition[i] ||
-          model->no[i] == model->condition[i])
+      const uint8_t *sizes = node->group.if_status_counts;
+      if (members[i] != (uint32_t)sizes[0] + sizes[1] + sizes[2] ||
+          bridges[i] != (sizes[2] ? 3u : 1u))
         return false;
-    } else if (node->type != SHELL_NODE_CMD) {
+    } else if (node->type != SHELL_NODE_CMD)
       continue;
-    } else if (node->cmd.group_depth != (parent[i] != 0)) {
-      return false;
+    if (parent[i]) {
+      if (prior[i] && !model->connector[i])
+        return false;
+      continue;
     }
-    if (parent[i])
-      continue;
     ++roots;
     if (!model->connector[i]) {
       if (model->head)
@@ -822,29 +858,15 @@ static sg_error_t success_step(const sg_effect_step_t *step,
 /* Track only paths with no definite successful verifier yet. Every command
  * may return either status, but a successful verifier leaves this path set.
  * Skipped list members keep the previous status. An if transfers each
- * remaining condition outcome to its arm and joins the returned statuses. */
-static sg_error_t eval_prior_success(const sg_effect_step_t *step,
-                                     const shell_dep_graph_t *g,
-                                     const success_model_t *model,
-                                     uint32_t *visits, sg_effect_result_t *best,
-                                     int *rank) {
-  bool undecided = false;
+ * remaining condition outcome to its arm and joins the returned statuses.
+ * Certified group members contain no groups, so this recurses one level. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 9) sg_error_t
+    success_list(const sg_effect_step_t *step, const shell_dep_graph_t *g,
+                 const success_model_t *model, uint8_t head, uint32_t *visits,
+                 sg_effect_result_t *best, int *rank, unsigned *returned,
+                 bool *undecided) {
   unsigned status = EITHER;
-  if (!model) {
-    for (uint32_t i = 0; i < g->node_count; ++i) {
-      const shell_dep_node_t *node = &g->nodes[i];
-      if (node->type != SHELL_NODE_CMD ||
-          node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
-        continue;
-      sg_error_t error = success_step(step, g, i, false, visits, best, rank,
-                                      &status, &undecided);
-      if (error != SG_OK || undecided)
-        return error;
-    }
-    return SG_OK;
-  }
-
-  for (uint8_t id = model->head; id; id = model->next[id - 1u]) {
+  for (uint8_t id = head; id; id = model->next[id - 1u]) {
     uint32_t i = id - 1u;
     unsigned required = model->connector[i] == SHELL_EDGE_AND  ? SUCCESS
                         : model->connector[i] == SHELL_EDGE_OR ? FAILURE
@@ -854,27 +876,27 @@ static sg_error_t eval_prior_success(const sg_effect_step_t *step,
     unsigned skipped = status & ~required;
     if (!model->condition[i]) {
       sg_error_t error = success_step(step, g, i, true, visits, best, rank,
-                                      &status, &undecided);
-      if (error != SG_OK || undecided)
+                                      &status, undecided);
+      if (error != SG_OK || *undecided)
         return error;
     } else {
       unsigned condition = 0, yes = 0, no = 0;
       sg_error_t error =
-          success_step(step, g, model->condition[i] - 1u, true, visits, best,
-                       rank, &condition, &undecided);
-      if (error != SG_OK || undecided)
+          success_list(step, g, model, model->condition[i], visits, best, rank,
+                       &condition, undecided);
+      if (error != SG_OK || *undecided)
         return error;
       if (condition & SUCCESS) {
-        error = success_step(step, g, model->yes[i] - 1u, true, visits, best,
-                             rank, &yes, &undecided);
-        if (error != SG_OK || undecided)
+        error = success_list(step, g, model, model->yes[i], visits, best, rank,
+                             &yes, undecided);
+        if (error != SG_OK || *undecided)
           return error;
       }
       if (condition & FAILURE) {
         if (model->no[i]) {
-          error = success_step(step, g, model->no[i] - 1u, true, visits, best,
-                               rank, &no, &undecided);
-          if (error != SG_OK || undecided)
+          error = success_list(step, g, model, model->no[i], visits, best, rank,
+                               &no, undecided);
+          if (error != SG_OK || *undecided)
             return error;
         } else {
           /* A false condition with no else returns success, not the
@@ -885,6 +907,30 @@ static sg_error_t eval_prior_success(const sg_effect_step_t *step,
       status = yes | no;
     }
     status |= skipped;
+  }
+  *returned = status;
+  return SG_OK;
+}
+
+static sg_error_t eval_prior_success(const sg_effect_step_t *step,
+                                     const shell_dep_graph_t *g,
+                                     const success_model_t *model,
+                                     uint32_t *visits, sg_effect_result_t *best,
+                                     int *rank) {
+  bool undecided = false;
+  unsigned status = EITHER;
+  if (model)
+    return success_list(step, g, model, model->head, visits, best, rank,
+                        &status, &undecided);
+  for (uint32_t i = 0; i < g->node_count; ++i) {
+    const shell_dep_node_t *node = &g->nodes[i];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    sg_error_t error = success_step(step, g, i, false, visits, best, rank,
+                                    &status, &undecided);
+    if (error != SG_OK || undecided)
+      return error;
   }
   return SG_OK;
 }

@@ -754,13 +754,15 @@ typedef struct {
   /* Joining completions discarded a known directory or exceeded the route
    * correlation bound. The graph retains conservative effects. */
   bool case_join_imprecise;
-  /* Number of arms (1 or 2) in a foreground if whose condition and each
-   * arm contain one retained simple-command stage, with no compound
-   * redirect, timing, or inversion. Its condition's AND edge leads to
-   * then; if there is an else, the OR edge leads to it. On return an
-   * executed arm supplies the status, or success if no arm was selected.
-   * Zero gives no such shape proof. This does not assert reachability. */
-  uint8_t single_command_status_arms;
+  /* Certified foreground if status composition. Counts of retained direct
+   * member stages in condition, then, and optional else, in source order.
+   * Each section is a list of simple commands. No nested compound, elif,
+   * group redirect, timing, inversion, or pipeline is certified. Zero
+   * condition count means no proof; zero else count in a certified group
+   * means a false condition with no selected arm returns success. On
+   * return from a selected arm its list supplies the group's status.
+   * This describes how statuses compose, not which commands will run. */
+  uint8_t if_status_counts[3];
 } shell_dep_group_t;
 
 /**
