@@ -12024,6 +12024,25 @@ static SHELL_NONNULL(1) bool dep_builtin_no_operands(
   return true;
 }
 
+/* Bash returns success for a zero count before inspecting or mutating
+ * positional parameters. Keep all other values and arities unresolved. */
+static SHELL_NONNULL(1) bool dep_shift_literal_zero(
+    const dep_token_list_t *tokens, uint32_t command) {
+  bool options_ended = false;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (!options_ended && dep_token_static_equals(word, "--")) {
+      options_ended = true;
+      continue;
+    }
+    return dep_token_static_equals(word, "0") &&
+           dep_builtin_no_operands(tokens, i);
+  }
+  return false;
+}
+
 /* A definite -v with at most a simple identifier and no format returns
  * usage status before printf can bind an output value. */
 static SHELL_NONNULL(1) bool dep_printf_target_without_format(
@@ -34666,6 +34685,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_token_static_equals(effective_builtin, "suspend") &&
           dep_bad_short_options(tokens, effective_command, "f", false, NULL))
         outcomes = DEP_STATUS_MAY_FAIL;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "shift") &&
+          dep_shift_literal_zero(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_SUCCEED;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED
