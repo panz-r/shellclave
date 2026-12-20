@@ -1683,6 +1683,22 @@ static SHELL_NONNULL(1) bool case_proof_projected_star(const char *source,
          !memcmp(outer + left, inner + b.length - right, right);
 }
 
+static SHELL_NONNULL(1, 4) bool case_proof_atoms_match_projected(
+    const char *source, size_t start, size_t end, const unsigned char *literal,
+    size_t length) {
+  for (size_t i = 0; i < length; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    bool complement;
+    uint64_t atom =
+        case_proof_fixed_atom(source, end, &start, true, &complement);
+    uint64_t member = case_proof_ascii_member(literal[i]);
+    if (complement || !(atom & member))
+      return false;
+  }
+  return start == end;
+}
+
 /* Apply admitted fixed atoms to the decoded form of a protected literal.
  * Keep cases with an active target metacharacter on the language proof. */
 static SHELL_NONNULL(1) bool case_proof_fixed_covers_projected_literal(
@@ -1696,17 +1712,20 @@ static SHELL_NONNULL(1) bool case_proof_fixed_covers_projected_literal(
   if (!case_pattern_project(source + start, bytes, &projected) ||
       projected.has_star)
     return false;
-  for (size_t i = 0; i < projected.length; ++i) {
-    if (!shell_source_work_charge(1))
-      return false;
-    bool complement;
-    uint64_t atom =
-        case_proof_fixed_atom(source, other_end, &other, true, &complement);
-    uint64_t member = case_proof_ascii_member(literal[i]);
-    if (complement || !(atom & member))
-      return false;
-  }
-  return other == other_end;
+  size_t star = case_proof_first_star(source, other, other_end);
+  if (star == other_end)
+    return case_proof_atoms_match_projected(source, other, other_end, literal,
+                                            projected.length);
+  size_t left, right;
+  if (!case_proof_ascii_span(literal, projected.length) ||
+      !case_proof_fixed_width(source, other, star, &left) ||
+      !case_proof_fixed_width(source, star + 1, other_end, &right) ||
+      left + right > projected.length)
+    return false;
+  return case_proof_atoms_match_projected(source, other, star, literal, left) &&
+         case_proof_atoms_match_projected(source, star + 1, other_end,
+                                          literal + projected.length - right,
+                                          right);
 }
 
 static SHELL_NONNULL(1, 4, 6) bool case_proof_literal_matches_fixed_prefix(
