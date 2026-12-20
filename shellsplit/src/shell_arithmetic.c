@@ -636,6 +636,9 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       if (OP_XOR == op &&
           (parity(left) == PARITY_EVEN && parity(right) == PARITY_EVEN))
         return (arithmetic_value_t){.defined = true, .parity = PARITY_EVEN};
+      if (OP_BITOR == op &&
+          (parity(left) == PARITY_EVEN && parity(right) == PARITY_EVEN))
+        return (arithmetic_value_t){.defined = true, .parity = PARITY_EVEN};
       return (arithmetic_value_t){.defined = true,
                                   .boolean = boolean_range(left) &&
                                              boolean_range(right)};
