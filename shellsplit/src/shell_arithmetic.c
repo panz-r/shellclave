@@ -489,6 +489,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return (arithmetic_value_t){.defined = true,
                                   .boolean = op == OP_RIGHT,
                                   .upper_two = op == OP_LEFT};
+    if (op == OP_LEFT && left.upper_two && right.boolean) {
+      bool nonzero = truth_nonzero(left);
+      return (arithmetic_value_t){
+          .defined = !nonzero,
+          .nonzero = nonzero,
+          .parity = parity(left) == PARITY_EVEN ? PARITY_EVEN : PARITY_UNKNOWN};
+    }
     if (left.boolean && right.known && right.value >= 0 && right.value < 64 &&
         (op == OP_LEFT || op == OP_RIGHT)) {
       if (right.value == 0)
