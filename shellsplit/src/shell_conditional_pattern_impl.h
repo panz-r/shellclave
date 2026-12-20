@@ -1271,6 +1271,32 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   if (!bounds.utf8_valid)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (pattern.has_nonascii_set && bounds.prefix != subject_length) {
+    /* A single wide collating symbol has no byte-mode member. An
+     * adjacent star leaves a fixed first or last scalar in UTF-8. */
+    if (pattern.count == 2u &&
+        ((pattern.atoms[0].kind == '*' && pattern.atoms[1].kind == '[') ||
+         (pattern.atoms[0].kind == '[' && pattern.atoms[1].kind == '*'))) {
+      bool leading_star = pattern.atoms[0].kind == '*';
+      bool trailing_star = !leading_star;
+      size_t open = leading_star, stop = pattern.length - trailing_star;
+      size_t width;
+      if (stop > open + 4u && !pattern.quoted[open] &&
+          !pattern.quoted[open + 1u] && !pattern.quoted[open + 2u] &&
+          pattern.bytes[open] == '[' && pattern.bytes[open + 1u] == '[' &&
+          pattern.bytes[open + 2u] == '.' &&
+          case_wide_collating_end(&pattern, open + 1u, &width) == stop - 1u &&
+          !pattern.quoted[stop - 1u] && pattern.bytes[stop - 1u] == ']') {
+        if (subject_length < width)
+          return SHELL_CASE_NO_MATCH;
+        if (!shell_source_work_charge(width))
+          return SHELL_CASE_MATCH_LIMIT;
+        size_t at = leading_star ? subject_length - width : 0u;
+        if (memcmp(subject + at, pattern.bytes + open + 3u, width))
+          return SHELL_CASE_NO_MATCH;
+        *modes |= CASE_MATCH_UTF8_MODE;
+        return SHELL_CASE_MAY_MATCH;
+      }
+    }
     /* A fixed sequence of explicit UTF-8 lists consumes one unit per
      * atom. C/POSIX tests individual bytes of each explicit spelling;
      * UTF-8 tests its complete scalar. */
