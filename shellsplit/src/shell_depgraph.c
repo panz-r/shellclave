@@ -27715,7 +27715,7 @@ static SHELL_NONNULL(1) bool dep_for_stable_command(const dep_token_t *word) {
 typedef enum {
   DEP_PRINTF_TEXT,
   DEP_PRINTF_PERCENT,
-  DEP_PRINTF_ALT_UNSIGNED,
+  DEP_PRINTF_ALT_FORM,
   DEP_PRINTF_SIGNED_SIGN,
   DEP_PRINTF_WIDE_LENGTH,
   DEP_PRINTF_LEFT_WIDTH_START,
@@ -27754,11 +27754,11 @@ static SHELL_NONNULL(2, 3,
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT && byte == '#') {
-    *state = DEP_PRINTF_ALT_UNSIGNED;
+    *state = DEP_PRINTF_ALT_FORM;
     return true;
   }
-  if (*state == DEP_PRINTF_ALT_UNSIGNED) {
-    *state = shell_ascii_in("oxX", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+  if (*state == DEP_PRINTF_ALT_FORM) {
+    *state = shell_ascii_in("oxXqQ", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT && byte == '-') {
