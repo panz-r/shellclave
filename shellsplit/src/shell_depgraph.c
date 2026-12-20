@@ -30211,8 +30211,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   if (fast->group_count) {
     memset(prebuilt_group_tail, 0, fast->count * sizeof(*prebuilt_group_tail));
     /* The event tables keep their representation bound. Only the file chain
-     * is sized by the granted edge bound: it is indexed by installed edges,
-     * and a zero grant leaves it empty because no edge is then installed. */
+     * and event links are reserved once their live counts are known. */
     group_redirects = shell_source_stack_push(sizeof(*group_redirects),
                                               _Alignof(dep_group_redirects_t));
     if (!group_redirects)
@@ -30220,13 +30219,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     group_redirects->events = dep_snapshot_array(
         SHELL_DEP_MAX_EDGES, sizeof(*group_redirects->events),
         _Alignof(dep_group_redirect_event_t));
-    group_redirects->event_next = dep_snapshot_array(
-        SHELL_DEP_MAX_EDGES, sizeof(*group_redirects->event_next),
-        _Alignof(uint32_t));
-    group_redirects->file_next = dep_snapshot_array(
-        max_edges, sizeof(*group_redirects->file_next), _Alignof(uint32_t));
-    if (!group_redirects->events || !group_redirects->event_next ||
-        (max_edges && !group_redirects->file_next))
+    group_redirects->event_next = NULL;
+    group_redirects->file_next = NULL;
+    if (!group_redirects->events)
       return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
   }
   locals->group_redirects = group_redirects;
@@ -30513,6 +30508,17 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   for (uint32_t group = 0; group < fast->group_count; group++) {
     group_event_head[group] = UINT32_MAX;
     group_file_head[group] = UINT32_MAX;
+  }
+  if (group_redirects) {
+    group_redirects->event_next = dep_snapshot_array(
+        group_event_count, sizeof(*group_redirects->event_next),
+        _Alignof(uint32_t));
+    group_redirects->file_next =
+        dep_snapshot_array(out->edge_count, sizeof(*group_redirects->file_next),
+                           _Alignof(uint32_t));
+    if ((group_event_count && !group_redirects->event_next) ||
+        (out->edge_count && !group_redirects->file_next))
+      return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
   }
   for (uint32_t event = group_event_count; event-- > 0;) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GROUP_EVENTS);
