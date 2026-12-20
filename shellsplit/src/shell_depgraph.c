@@ -10623,6 +10623,10 @@ static bool dep_observation_export_entry(void *context, dep_fd_ref_t fd,
   const dep_route_journal_t *journal = walk->journal;
   if (fd.value < 3 && (walk->capture_mask & (1u << fd.value)))
     return true;
+  if (access != DEP_FD_ACCESS_NAMED_BINDINGS &&
+      access != DEP_FD_ACCESS_PRESENCE_MAP &&
+      access != DEP_FD_ACCESS_VARIABLE_PRESENCE)
+    return true;
   const dep_route_set_t *fact = &journal->arena->snapshots[snapshot - 1];
   if (!fact->count)
     return true;
@@ -10632,8 +10636,7 @@ static bool dep_observation_export_entry(void *context, dep_fd_ref_t fd,
                               dep_observation_export_entry, walk);
   /* Only presence is returned to the parent. A child's read outcome does
    * not refine the parent's descriptor or argument facts. */
-  if (access != DEP_FD_ACCESS_VARIABLE_PRESENCE || fact->count != 1 ||
-      fact->routes[0].kind != DEP_ROUTE_INHERITED ||
+  if (fact->count != 1 || fact->routes[0].kind != DEP_ROUTE_INHERITED ||
       (fact->routes[0].value != SHELL_TEST_TRUE &&
        fact->routes[0].value != SHELL_TEST_FALSE))
     /* A widened observation is not a predicate and cannot refine the parent.
