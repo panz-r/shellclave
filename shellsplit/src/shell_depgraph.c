@@ -27036,7 +27036,8 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
                                      &decoded) ||
       (format.state != DEP_PRINTF_TEXT &&
        format.state != DEP_PRINTF_OCTAL_SECOND &&
-       format.state != DEP_PRINTF_OCTAL_THIRD))
+       format.state != DEP_PRINTF_OCTAL_THIRD &&
+       !(format.state == DEP_PRINTF_HEX_SECOND && format.field)))
     return DEP_PRINTF_INVALID_FORMAT;
   if (after_options || !format.leading_dash)
     return DEP_PRINTF_DATA_FORMAT;
