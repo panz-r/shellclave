@@ -37815,9 +37815,12 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_path_spelling(const char *word,
     size_t hex_width = 0;
     if (word[j] == 'x' && length - j >= 3u && shell_ascii_xdigit(word[j + 1u]))
       hex_width = 2u + (length - j >= 4u && shell_ascii_xdigit(word[j + 2u]));
-    bool octal = length - j >= 4u && word[j] >= '0' && word[j] <= '3' &&
-                 word[j + 1u] >= '0' && word[j + 1u] <= '7' &&
-                 word[j + 2u] >= '0' && word[j + 2u] <= '7';
+    size_t octal_width = 0;
+    while (octal_width < 3u && octal_width < length - j &&
+           word[j + octal_width] >= '0' && word[j + octal_width] <= '7')
+      ++octal_width;
+    if (octal_width == 3u && word[j] > '3')
+      return false; /* Do not project a truncated octal value. */
     bool ascii_ucn = word[j] == 'u' && length - j >= 6u &&
                      word[j + 1u] == '0' && word[j + 2u] == '0' &&
                      word[j + 3u] >= '0' && word[j + 3u] <= '7' &&
@@ -37828,7 +37831,7 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_path_spelling(const char *word,
                           shell_ascii_xdigit(word[j + 8u]);
     size_t width = ascii_long_ucn   ? 9u
                    : ascii_ucn      ? 5u
-                   : octal          ? 3u
+                   : octal_width    ? octal_width
                    : hex_width      ? hex_width
                    : word[j] == 't' ? 1u
                                     : 0u;
