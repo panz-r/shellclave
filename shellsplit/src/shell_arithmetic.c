@@ -472,6 +472,19 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_SUB && left.upper_two && right.known && right.value == 2)
       return (arithmetic_value_t){
           .defined = true, .lower_two = true, .parity = parity(left)};
+    /* With either sign, two small operands combine within [-4,4]. */
+    if ((op == OP_ADD || op == OP_SUB) && (left.lower_two || right.lower_two) &&
+        (left.boolean || left.upper_two || left.lower_two) &&
+        (right.boolean || right.upper_two || right.lower_two)) {
+      int a = parity(left), b = parity(right);
+      bool odd = a != PARITY_UNKNOWN && b != PARITY_UNKNOWN && a != b;
+      return (arithmetic_value_t){
+          .defined = !odd,
+          .nonzero = odd,
+          .parity = a == PARITY_UNKNOWN || b == PARITY_UNKNOWN ? PARITY_UNKNOWN
+                    : odd                                      ? PARITY_ODD
+                                                               : PARITY_EVEN};
+    }
     /* Both operations fit with small nonnegative operands. The
      * difference is in [-2,2] and the sum is in [0,4]. */
     if ((op == OP_ADD || op == OP_SUB) && (left.boolean || left.upper_two) &&
