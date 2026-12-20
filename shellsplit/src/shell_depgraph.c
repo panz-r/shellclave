@@ -28050,6 +28050,24 @@ typedef enum {
   DEP_PRINTF_BAD,
 } dep_printf_state_t;
 
+/* Presentation flags constrain the conversion even after a length byte. */
+static const char *dep_printf_length_conversions(unsigned char modifier,
+                                                 bool wide) {
+  return modifier == '+' || modifier == ' ' ? "di"
+         : wide                             ? "scdiouxX"
+                                            : "diouxX";
+}
+
+static dep_printf_state_t dep_printf_integer_length(unsigned char byte) {
+  if (byte == 'h')
+    return DEP_PRINTF_SHORT_LENGTH;
+  if (byte == 'l')
+    return DEP_PRINTF_LONG_LENGTH;
+  if (shell_ascii_in("jzt", byte))
+    return DEP_PRINTF_INTEGER_LENGTH;
+  return DEP_PRINTF_BAD;
+}
+
 static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     unsigned char byte, dep_printf_state_t *state, unsigned *field,
     unsigned *escape_left, unsigned char *modifier) {
@@ -28085,6 +28103,11 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     return true;
   }
   if (*state == DEP_PRINTF_SIGNED_SIGN || *state == DEP_PRINTF_SIGNED_LEFT) {
+    dep_printf_state_t length = dep_printf_integer_length(byte);
+    if (length != DEP_PRINTF_BAD) {
+      *state = length;
+      return true;
+    }
     if (byte == 'L') {
       *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
       return true;
@@ -28117,7 +28140,10 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       *state = DEP_PRINTF_INTEGER_LENGTH;
       return true;
     }
-    *state = shell_ascii_in("diouxX", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+    *state =
+        shell_ascii_in(dep_printf_length_conversions(*modifier, false), byte)
+            ? DEP_PRINTF_TEXT
+            : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT &&
@@ -28126,7 +28152,10 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     return true;
   }
   if (*state == DEP_PRINTF_INTEGER_LENGTH) {
-    *state = shell_ascii_in("diouxX", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+    *state =
+        shell_ascii_in(dep_printf_length_conversions(*modifier, false), byte)
+            ? DEP_PRINTF_TEXT
+            : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT && byte == 'l') {
@@ -28140,7 +28169,9 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       return true;
     }
     *state =
-        shell_ascii_in("scdiouxX", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+        shell_ascii_in(dep_printf_length_conversions(*modifier, true), byte)
+            ? DEP_PRINTF_TEXT
+            : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT && byte == '#') {
@@ -28226,6 +28257,13 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
         *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
         return true;
       }
+      if (*modifier == '+' || *modifier == ' ') {
+        dep_printf_state_t length = dep_printf_integer_length(byte);
+        if (length != DEP_PRINTF_BAD) {
+          *state = length;
+          return true;
+        }
+      }
       if (*modifier) {
         const char *conversions = *modifier == '#'    ? "oxXfFeEgGaA"
                                   : *modifier == '\'' ? "diufFgG"
@@ -28266,6 +28304,13 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       if (byte == 'L' && *modifier && *modifier != '\'') {
         *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
         return true;
+      }
+      if (*modifier == '+' || *modifier == ' ') {
+        dep_printf_state_t length = dep_printf_integer_length(byte);
+        if (length != DEP_PRINTF_BAD) {
+          *state = length;
+          return true;
+        }
       }
       if (*modifier) {
         const char *conversions = *modifier == '#'    ? "oxXfFeEgGaA"
