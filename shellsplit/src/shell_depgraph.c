@@ -38097,10 +38097,11 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                 primary->predicate == SHELL_CONDITIONAL_TERMINAL ||
                 primary->predicate == SHELL_CONDITIONAL_OPTION_SET ||
                 numeric) &&
-               dep_loop_plain_subject_mode(word.start, word.len, true, false,
-                                           unary_string || binary_string_left ||
-                                               ordered_string_right,
-                                           NULL)) {
+               dep_loop_plain_subject_mode(
+                   word.start, word.len, true, false,
+                   unary_string || binary_string_left || ordered_string_right ||
+                       primary->predicate == SHELL_CONDITIONAL_TERMINAL,
+                   NULL)) {
       /* This is one conditional operand, not cached ordinary argv. */
       shell_dep_error_t status = dep_for_resolve_composed_argument(
           &word, loop->variables, true, NULL, true,
