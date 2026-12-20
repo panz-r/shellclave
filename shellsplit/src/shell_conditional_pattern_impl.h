@@ -1831,7 +1831,7 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
     case_floating_list_bridge(const conditional_set_pattern_t *p,
                               const char *subject, size_t length,
                               unsigned *modes) {
-  if (length > 64u || p->count < 5u || p->atoms[0].kind != '*' ||
+  if (length > 64u || p->count < 4u || p->atoms[0].kind != '*' ||
       p->quoted[0] || p->bytes[0] != '*' || p->atoms[1].kind != '[')
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t slot = 2u;
@@ -1840,7 +1840,7 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
     ++slot;
   while (!question && slot < p->count && !p->atoms[slot].kind)
     ++slot;
-  if (slot < 3u || slot + 2u != p->count || p->atoms[slot].kind != '[' ||
+  if (slot < 2u || slot + 2u != p->count || p->atoms[slot].kind != '[' ||
       p->atoms[slot + 1u].kind != '*' || slot - 2u > 8u)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   const shell_scalar_pattern_atom_t *first = &p->atoms[1],
@@ -1862,7 +1862,8 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
        ++j) {
     if (!shell_source_work_charge(question ? 1u : bridge + 1u))
       return SHELL_CASE_MATCH_LIMIT;
-    if (!question && memcmp(subject + j, p->bytes + close + 1u, bridge))
+    if (!question && bridge &&
+        memcmp(subject + j, p->bytes + close + 1u, bridge))
       continue;
     for (unsigned mode = 0; mode < 2u; ++mode) {
       unsigned bit = mode ? CASE_MATCH_UTF8_MODE : CASE_MATCH_BYTE_MODE;
