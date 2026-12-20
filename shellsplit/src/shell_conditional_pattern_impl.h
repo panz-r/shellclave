@@ -1324,6 +1324,43 @@ static SHELL_NONNULL(1, 3, 4) bool case_proof_alternative(const char *source,
                                                 cursor);
 }
 
+/* Restrict inclusion proofs to raw ASCII literals and one active star.
+ * Other admitted spellings still use exact lexical alternative equality. */
+static SHELL_NONNULL(1, 4) bool case_proof_simple_pattern(const char *source,
+                                                          size_t start,
+                                                          size_t end,
+                                                          size_t *star) {
+  *star = end;
+  for (size_t i = start; i < end; i++) {
+    if (!shell_source_work_charge(1))
+      return false;
+    unsigned char c = (unsigned char)source[i];
+    if (c == '*' && *star == end)
+      *star = i;
+    else if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9') || c == '_' || c == '-'))
+      return false;
+  }
+  return true;
+}
+
+static SHELL_NONNULL(1) bool case_proof_star_covers(const char *source,
+                                                    size_t other,
+                                                    size_t other_end,
+                                                    size_t start, size_t end) {
+  size_t outer_star, inner_star;
+  if (!case_proof_simple_pattern(source, other, other_end, &outer_star) ||
+      outer_star == other_end ||
+      !case_proof_simple_pattern(source, start, end, &inner_star) ||
+      inner_star != end)
+    return false;
+  size_t prefix = outer_star - other, suffix = other_end - outer_star - 1;
+  return prefix + suffix <= end - start &&
+         shell_source_work_charge(prefix + suffix) &&
+         !memcmp(source + other, source + start, prefix) &&
+         !memcmp(source + outer_star + 1, source + end - suffix, suffix);
+}
+
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
     const char *source, const shell_case_clause_t *prior, size_t start,
     size_t end) {
@@ -1335,6 +1372,8 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
     size_t length = end - start;
     if (length == other_end - other && shell_source_work_charge(length) &&
         memcmp(source + start, source + other, length) == 0)
+      return true;
+    if (case_proof_star_covers(source, other, other_end, start, end))
       return true;
     if (shell_source_resource_error() != SHELL_OK)
       return false;
