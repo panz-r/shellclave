@@ -27795,6 +27795,7 @@ typedef enum {
   DEP_PRINTF_ALT_FORM,
   DEP_PRINTF_SIGNED_SIGN,
   DEP_PRINTF_WIDE_LENGTH,
+  DEP_PRINTF_INTMAX_LENGTH,
   DEP_PRINTF_LONG_DOUBLE_LENGTH,
   DEP_PRINTF_LEFT_WIDTH_START,
   DEP_PRINTF_WIDTH,
@@ -27835,6 +27836,14 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
   }
   if (*state == DEP_PRINTF_LONG_DOUBLE_LENGTH) {
     *state = shell_ascii_in("fFeEgG", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+    return *state == DEP_PRINTF_TEXT;
+  }
+  if (*state == DEP_PRINTF_PERCENT && byte == 'j') {
+    *state = DEP_PRINTF_INTMAX_LENGTH;
+    return true;
+  }
+  if (*state == DEP_PRINTF_INTMAX_LENGTH) {
+    *state = shell_ascii_in("diouxX", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT && byte == 'l') {
@@ -27892,6 +27901,10 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
                                                    : DEP_PRINTF_BAD;
         return *state == DEP_PRINTF_TEXT;
       }
+      if (byte == 'j') {
+        *state = DEP_PRINTF_INTMAX_LENGTH;
+        return true;
+      }
       if (byte == 'l' || byte == 'L') {
         *state = byte == 'l' ? DEP_PRINTF_WIDE_LENGTH
                              : DEP_PRINTF_LONG_DOUBLE_LENGTH;
@@ -27918,6 +27931,10 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
         *state = shell_ascii_in(conversions, byte) ? DEP_PRINTF_TEXT
                                                    : DEP_PRINTF_BAD;
         return *state == DEP_PRINTF_TEXT;
+      }
+      if (*state == DEP_PRINTF_PRECISION && byte == 'j') {
+        *state = DEP_PRINTF_INTMAX_LENGTH;
+        return true;
       }
       if (*state == DEP_PRINTF_PRECISION && (byte == 'l' || byte == 'L')) {
         *state = byte == 'l' ? DEP_PRINTF_WIDE_LENGTH
