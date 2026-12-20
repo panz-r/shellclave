@@ -124,9 +124,9 @@ static inline SHELL_NONNULL(1, 3) size_t shell_scalar_pattern_finite_literals(
 static inline SHELL_NONNULL(1) bool shell_scalar_pattern_atom_matches(
     const shell_scalar_pattern_atom_t *a, unsigned char c) {
   return a->kind == '?' ||
-         (a->kind == '['
-              ? (memchr(a->set, c, a->set_length) != NULL) != a->negate
-              : !a->kind && a->literal == c);
+         (a->kind == '[' ? (c < 128u && memchr(a->set, c, a->set_length) !=
+                                            NULL) != a->negate
+                         : !a->kind && a->literal == c);
 }
 
 /* For long subjects, update the bounded NFA a machine word at a time.
