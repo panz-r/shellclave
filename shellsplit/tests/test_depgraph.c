@@ -21239,6 +21239,32 @@ TEST(lowered_loop_printf_signed_floating) {
   pass_count++;
 }
 
+TEST(lowered_loop_printf_alternate_floating) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in 1; do printf '%#f|%#8.2E|%#.0g' \"$i\" \"$i\" \"$i\" "
+               ">out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "out");
+  ASSERT(file >= 0);
+  unsigned writes = 0;
+  for (uint32_t j = 0; j < graph.edge_count; ++j) {
+    const shell_dep_edge_t *edge = &graph.edges[j];
+    writes += edge->type == SHELL_EDGE_WRITE && edge->to == (uint32_t)file &&
+              edge->source_fd == 1;
+  }
+  ASSERT(writes == 1);
+  ASSERT(parse("for i in 1; do printf '%#.*g' 8 \"$i\" >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%#.1025f' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%#8.2n' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%#8.2q' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_umask_query_format) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do >out umask -S; done", &graph) == SHELL_DEP_OK);
@@ -39206,6 +39232,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_printf_left_aligned_precision_only);
   RUN(lowered_loop_printf_signed_floating);
+  RUN(lowered_loop_printf_alternate_floating);
   RUN(lowered_loop_umask_query_format);
   RUN(lowered_loop_umask_read_only_print_forms);
   RUN(lowered_loop_umask_separate_print_options);
