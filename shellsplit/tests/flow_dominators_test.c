@@ -139,6 +139,10 @@ static void script_flows(void) {
       {"if probe; then inspect; elif if verify; then inspect; else check; fi; "
        "then deploy; fi",
        false},
+      {"{ verify && inspect; } && deploy", true},
+      {"{ verify; inspect; } && deploy", false},
+      {"if { ! verify; }; then inspect; else { deploy; }; fi", true},
+      {"{ { verify; } && inspect; } && deploy", true},
   };
   static shell_dep_graph_t dep;
   shell_flow_graph_t g;
@@ -183,11 +187,30 @@ static void script_flows(void) {
   }
 }
 
+static void uncertified_compounds(void) {
+  static const char *scripts[] = {
+      "{ verify; } >log && deploy", "{ verify; } | inspect && deploy",
+      "{ verify; } & deploy",       "time { verify; } && deploy",
+      "(verify) && deploy",
+  };
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t flow;
+  for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
+    const char *src = scripts[i];
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(!shell_flow_graph_build(&dep, &flow));
+    CHECK(flow.point_count == 0);
+  }
+}
+
 int main(void) {
   all_four_point_graphs();
   larger_graphs();
   script_flows();
+  uncertified_compounds();
   puts("58,564 exhaustive rooted graphs, 2,000 larger graphs, a capacity "
-       "graph, and 10 script flows passed");
+       "graph, 14 script flows, and 5 unsupported shapes passed");
   return EXIT_SUCCESS;
 }

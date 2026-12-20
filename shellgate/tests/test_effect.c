@@ -846,6 +846,21 @@ static void test_prior_success(void) {
         "if probe; then if verify a; then deploy; fi >log; else inspect; fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
 
+  check(gate, "{ verify a && inspect; } && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  check(gate, "{ verify a; inspect; } && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate, "! { verify a; } || deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "{ ! verify a; } && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        121);
+  check(gate, "if { verify a <config; }; then { deploy; }; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "{ if probe; then verify a; else verify b; fi; } && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "{ verify a; } >log && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate, "(verify a) && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+
   st_policy_t *only_a = command_policy("verify a");
   rule.second.owner_policy = only_a;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -1220,6 +1235,84 @@ static void test_prior_success_nested_if(sg_gate_t *gate) {
   st_policy_free(target);
 }
 
+/* A concrete status oracle for ordinary brace lists and brace lists used
+ * as a conditional branch. Run only on modeled outcomes, not via a shell. */
+static bool oracle_brace(unsigned body_op, unsigned post_op, unsigned guards,
+                         unsigned invert, bool conditional) {
+  for (unsigned raw = 0; raw < 8; ++raw) {
+    unsigned used = conditional ? 4u : 0u;
+    bool status;
+    if (conditional && !(raw & 4u)) {
+      status = true; /* No arm selected. */
+    } else {
+      used |= 1u;
+      status = ((raw & 1u) != 0) ^ ((invert & 1u) != 0);
+      if (oracle_runs(body_op, status)) {
+        used |= 2u;
+        status = (raw & 2u) != 0;
+      }
+      status ^= (invert & 2u) != 0;
+    }
+    if (oracle_runs(post_op, status) && !(raw & guards & used))
+      return true;
+  }
+  return false;
+}
+
+static void test_prior_success_brace(sg_gate_t *gate) {
+  static const char *names[] = {"stage_a", "stage_b", "stage_c"};
+  static const char *ops[] = {";", "&&", "||"};
+  st_policy_t *target = command_policy("deploy");
+  for (unsigned guards = 0; guards < 8; ++guards) {
+    st_policy_t *verify = command_policy("irrelevant");
+    for (unsigned i = 0; i < 3; ++i)
+      if (guards & (1u << i))
+        add_command_pattern(verify, names[i]);
+    sg_effect_rule_t rule = {
+        .id = 126,
+        .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = target},
+        .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = verify},
+        .outcome = SG_VERDICT_DENY,
+        .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+    };
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    for (unsigned body = 0; body < 3; ++body)
+      for (unsigned post = 0; post < 3; ++post)
+        for (unsigned invert = 0; invert < 4; ++invert)
+          for (unsigned branch = 0; branch < 2; ++branch) {
+            char source[128];
+            int len = snprintf(source, sizeof source,
+                               "%s%s{ %sstage_a %s stage_b; }%s %s deploy",
+                               branch ? "if stage_c; then " : "",
+                               invert & 2u ? "! " : "", invert & 1u ? "! " : "",
+                               ops[body], branch ? "; fi" : "", ops[post]);
+            CHECK(len > 0 && (size_t)len < sizeof source);
+            CHECK(shell_dep_graph_parse(source, (size_t)len, "/project", NULL,
+                                        &graph) == SHELL_DEP_OK);
+            if (!guards) {
+              shell_flow_graph_t flow;
+              CHECK(shell_dep_graph_validate(&graph).valid);
+              if (!shell_flow_graph_build(&graph, &flow)) {
+                fprintf(stderr, "Expected brace CFG: %s\n", source);
+                exit(EXIT_FAILURE);
+              }
+            }
+            sg_effect_result_t effect;
+            CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK,
+                                           &effect) == SG_OK);
+            bool unguarded =
+                oracle_brace(body, post, guards, invert, branch != 0);
+            CHECK(effect.status ==
+                  (unguarded ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH));
+            if (unguarded)
+              CHECK(effect.verdict == SG_VERDICT_DENY && effect.rule_id == 126);
+          }
+    CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
+    st_policy_free(verify);
+  }
+  st_policy_free(target);
+}
+
 static void test_many_rules(sg_gate_t *gate) {
   static sg_effect_rule_t rules[5000];
   for (size_t i = 0; i < sizeof(rules) / sizeof(*rules); ++i)
@@ -1404,6 +1497,7 @@ int main(void) {
   test_prior_success_if_list_table(gate);
   test_prior_success_elif_table(gate);
   test_prior_success_nested_if(gate);
+  test_prior_success_brace(gate);
   test_scope_join(gate);
   test_reduction(gate);
   test_many_rules(gate);

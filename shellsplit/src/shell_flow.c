@@ -7,7 +7,7 @@ typedef struct {
   uint8_t head, stage_count;
   uint8_t next[SHELL_DEP_MAX_NODES];
   uint8_t connector[SHELL_DEP_MAX_NODES];
-  uint8_t condition[SHELL_DEP_MAX_NODES];
+  uint8_t body[SHELL_DEP_MAX_NODES];
   uint8_t yes[SHELL_DEP_MAX_NODES], no[SHELL_DEP_MAX_NODES];
   uint8_t tail[SHELL_DEP_MAX_NODES];
 } control_shape_t;
@@ -75,8 +75,8 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
     if ((node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE) ||
         (node->type == SHELL_NODE_FD && node->fd.number <= 2u))
       continue;
-    if (!((node->type == SHELL_NODE_GROUP &&
-           node->group.if_status_stage_count && !node->execution_ordinal) ||
+    if (!((node->type == SHELL_NODE_GROUP && node->group.status_stage_count &&
+           !node->execution_ordinal) ||
           control_direct(node)))
       return false;
     stage[i] = 1;
@@ -150,7 +150,7 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
     const shell_dep_node_t *node = &g->nodes[i];
     uint8_t entry = control_entry(node), id = (uint8_t)(i + 1u);
     if (node->type == SHELL_NODE_GROUP &&
-        members[i] != node->group.if_status_stage_count)
+        members[i] != node->group.status_stage_count)
       return false;
     if (node->type == SHELL_NODE_CMD &&
         (node->cmd.group_depth != 0) != (parent[i] != 0))
@@ -166,16 +166,21 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
       if (!has_groups)
         continue; /* The emitter checks the size of the single root list. */
     } else {
-      if (!entry) {
-        if (!incoming[i])
-          return false;
+      if (!entry && incoming[i])
         continue;
-      }
-      if (!incoming[i]) {
-        uint8_t gidx = parent[i] - 1u;
-        if (entry != SHELL_DEP_IF_LIST_CONDITION || model->condition[gidx])
+      uint8_t gidx = parent[i] - 1u;
+      if (g->nodes[gidx].group.kind == SHELL_GROUP_BRACE) {
+        if (entry || model->body[gidx])
           return false;
-        model->condition[gidx] = id;
+        model->body[gidx] = id;
+      } else {
+        if (!entry)
+          return false;
+        if (!incoming[i]) {
+          if (entry != SHELL_DEP_IF_LIST_CONDITION || model->body[gidx])
+            return false;
+          model->body[gidx] = id;
+        }
       }
     }
     uint8_t tail;
@@ -257,15 +262,15 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
                    shape->connector[i] == SHELL_EDGE_AND ? failure : stage);
 
       const shell_dep_node_t *node = &b->dep->nodes[i];
-      uint8_t condition = shape->condition[i];
+      bool compound = node->type == SHELL_NODE_GROUP;
       /* Invert the compound's result, not selection within it. */
-      if (condition ? node->group.pipeline_negated
-                    : node->cmd.pipeline_negated) {
+      if (compound ? node->group.pipeline_negated
+                   : node->cmd.pipeline_negated) {
         uint16_t swap = success;
         success = failure;
         failure = swap;
       }
-      if (node->type == SHELL_NODE_CMD) {
+      if (!compound) {
         control_link(out, stage, base + FLOW_INVOKE);
         if (node->cmd.status_file_redirections)
           control_link(out, stage, failure);
@@ -275,9 +280,17 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         control_link(out, base + FLOW_RAW_FAILURE, failure);
         continue;
       }
-      if (!condition)
+      uint8_t body = shape->body[i];
+      if (!body)
         return false;
-      control_link(out, stage, b->base[condition - 1u] + FLOW_STAGE);
+      control_link(out, stage, b->base[body - 1u] + FLOW_STAGE);
+      if (node->group.kind == SHELL_GROUP_BRACE) {
+        if (++scheduled > shape->stage_count)
+          return false;
+        work[count++] = (control_list_job_t){success, failure, body};
+        continue;
+      }
+      uint8_t condition = body;
       for (;;) {
         uint8_t tail = shape->tail[condition - 1u];
         uint8_t yes = shape->yes[tail - 1u], no = shape->no[tail - 1u];

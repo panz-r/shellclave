@@ -748,10 +748,10 @@ typedef struct {
   uint32_t length;   /* Complete group span, including delimiters */
   uint32_t parent;   /* Parent group node, or UINT32_MAX */
   uint8_t kind;      /* shell_group_kind_t */
-  /* Number of immediate stages in a certified foreground if/elif chain.
-   * Zero means not certified. A certified chain may contain nested ifs;
-   * member entry markers and control edges describe status composition. */
-  uint8_t if_status_stage_count;
+  /* Number of immediate stages in a certified foreground conditional or
+   * brace list; zero means not certified. Member entry markers and control
+   * edges describe status composition for the separate control-flow tier. */
+  uint8_t status_stage_count;
   uint32_t pipeline_negation_count;
   /* Effective odd-count inversion for this compound pipeline member. */
   bool pipeline_negated;

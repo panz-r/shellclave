@@ -39,7 +39,7 @@ typedef struct {
  * refer to that graph's node indices. Storage must not overlap graph.
  *
  * The domain is foreground direct simple commands and certified nested
- * if/elif lists over sequence, && and ||. Both ordinary command
+ * if/elif and unredirected brace lists over sequence, && and ||. Both command
  * results are possible; termination is not needed to overapproximate paths
  * to later points. An ordinary file-open failure can skip invocation.
  * A path in the flow graph need not be feasible. Unsupported input returns
