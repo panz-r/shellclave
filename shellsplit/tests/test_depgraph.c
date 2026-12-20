@@ -20963,6 +20963,21 @@ TEST(lowered_loop_printf_ascii_unicode_escapes) {
   pass_count++;
 }
 
+TEST(lowered_loop_printf_locale_character_data) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in x y; do printf '[%S][%C]' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x; do printf '%8S' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do printf '%.*C' 1 \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do printf '%C%n' \"$i\" \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_printf_escape_data) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do printf '%b' \"$i\\\\n\" >out; done", &graph) ==
@@ -38247,6 +38262,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_readonly_dirs);
   RUN(lowered_loop_printf_alternate_unsigned);
   RUN(lowered_loop_printf_ascii_unicode_escapes);
+  RUN(lowered_loop_printf_locale_character_data);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_printf_left_aligned_precision_only);
