@@ -5165,9 +5165,24 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
         /* Exact products retain the earliest tail and all lengths below
          * it. Beyond the bitset a finite product cannot be truncated.
          * Bound the number of flat factors independently of proof depth. */
-        for (unsigned factor = 1;
-             factor < 3u && case_proof_choice_opener(source, after, end);
-             ++factor) {
+        for (unsigned factor = 1; factor < 3u; ++factor) {
+          size_t sibling = after;
+          unsigned separation = 0;
+          while (sibling < end && source[sibling] == '?') {
+            if (!shell_source_work_charge(1))
+              return false;
+            if (++separation >= 32u)
+              return true;
+            ++sibling;
+          }
+          if (!case_proof_choice_opener(source, sibling, end))
+            break;
+          /* Fixed-width separators commute with the other factors in
+           * a length-only language. Account for them in the final shift. */
+          width += separation;
+          if (width >= 32u)
+            return true;
+          after = sibling;
           uint32_t second;
           unsigned second_tail;
           if (!case_proof_exact_length_group(source, after, end, &after,
