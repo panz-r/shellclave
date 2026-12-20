@@ -222,6 +222,8 @@ bool lowered_compound_file_guards(arena &workspace) {
       {"${x:+chosen} -nt ''", 3, false, 1, "file"},
       {"'' -nt ${x:-dir/file.txt}", 1, false, 1, "", "dir/file.txt"},
       {"'' -nt ${x:-$unknown}", 3, false, 1},
+      {"'' -nt ${x}${x}", 1, false, 2, "note", "notenote"},
+      {"'' -nt ${x}${unknown}", 3, false, 2, "note"},
       {"x || '' -ef /left", 0, true},
       {"x && '' -ef /left", 1, false},
       {"'' -nt /left || /right -ot ''", 2, false},

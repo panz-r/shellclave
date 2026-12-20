@@ -27010,20 +27010,17 @@ static void dep_loop_remember_argument(dep_loop_word_cache_t *cache,
 /* A composition with one contiguous exact-binding slice and no emitted
  * literal or replacement bytes can borrow the binding's immutable storage.
  * In particular, a plan-local decimal must never escape. */
-static SHELL_NONNULL(1, 2) const
-    char *dep_for_borrow_composed_field(const dep_loop_composition_t *plan,
-                                        const dep_loop_variable_view_t *vars) {
+static SHELL_NONNULL(1, 2) bool dep_for_can_borrow_composed_field(
+    const dep_loop_composition_t *plan, const dep_loop_variable_view_t *vars) {
   if (plan->count != 1 || plan->slots[0] == UINT8_MAX ||
       plan->replacements[0].count || plan->payload != plan->lengths[0])
-    return NULL;
+    return false;
   const dep_loop_variable_t *v = &vars->values[plan->slots[0]];
   uintptr_t first = (uintptr_t)v->value->word.first;
   uintptr_t selected = (uintptr_t)plan->values[0];
-  if (v->kind == SHELL_DEP_SCALAR_EXACT && first && selected >= first &&
-      selected - first <= v->value->word.first_length &&
-      plan->payload <= v->value->word.first_length - (selected - first))
-    return plan->values[0];
-  return NULL;
+  return v->kind == SHELL_DEP_SCALAR_EXACT && first && selected >= first &&
+         selected - first <= v->value->word.first_length &&
+         plan->payload <= v->value->word.first_length - (selected - first);
 }
 
 /* Assignment values suppress field splitting and pathname expansion.
@@ -27045,16 +27042,14 @@ static SHELL_NONNULL(1, 2, 7) shell_dep_error_t
     return status;
   /* A list snapshot is a scalar observation, not an argv record. Defer
    * framing and classification until a reached command needs that value. */
-  const char *borrowed =
-      require_frame ? NULL : dep_for_borrow_composed_field(&plan, variables);
-  if (borrowed) {
+  if (!require_frame && dep_for_can_borrow_composed_field(&plan, variables)) {
     size_t mark = shell_source_scratch_mark();
     shell_dep_word_value_t *entry = shell_source_scratch_take_array(
         1, sizeof(*entry), _Alignof(shell_dep_word_value_t));
     if (!entry)
       return dep_composition_status(SHELL_DEP_EWORKSPACE);
     *entry = (shell_dep_word_value_t){.count = 1,
-                                      .first = borrowed,
+                                      .first = plan.values[0],
                                       .first_length = plan.payload,
                                       .resolved = true,
                                       .dynamic = true};
@@ -36768,11 +36763,24 @@ static SHELL_NONNULL(1) bool dep_loop_literal_path_operand(
   return true;
 }
 
+static SHELL_NONNULL(1) bool dep_loop_comparison_path_bytes(const char *path,
+                                                            size_t length) {
+  for (size_t j = 0; j < length; ++j) {
+    unsigned char byte = path[j];
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted() ||
+        !(byte >= 128u || shell_ascii_alnum(byte) ||
+          shell_ascii_in("._/- *?[]+@,:=", byte)))
+      return false;
+  }
+  return true;
+}
+
 /* Only the nondecisive peer of an empty comparison uses this literal.
  * No existence or identity follows from a known pathname spelling. */
 static SHELL_NONNULL(1, 3) shell_conditional_value_t
-    dep_loop_exact_comparison_path(const char *word, size_t length,
-                                   const dep_loop_variable_view_t *variables) {
+    dep_loop_simple_comparison_path(const char *word, size_t length,
+                                    const dep_loop_variable_view_t *variables) {
   shell_conditional_value_t unknown = {0};
   bool quoted = length >= 2 && word[0] == '"' && word[length - 1] == '"';
   if (!length || (!quoted && word[0] != '$'))
@@ -36804,17 +36812,31 @@ static SHELL_NONNULL(1, 3) shell_conditional_value_t
   } else if (choice.op == 'A') {
     return unknown; /* The unselected alternate is empty instead. */
   }
-  if (!path_length)
+  if (!path_length || !dep_loop_comparison_path_bytes(path, path_length))
     return unknown;
-  for (size_t j = 0; j < path_length; ++j) {
-    unsigned char byte = path[j];
-    SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted() ||
-        !(byte >= 128u || shell_ascii_alnum(byte) ||
-          shell_ascii_in("._/- *?[]+@,:=", byte)))
-      return unknown;
-  }
   return (shell_conditional_value_t){path, path_length, true};
+}
+
+/* A composition's borrowed field lasts for the active analysis operation.
+ * Its caller either copies it for publication or verifies the published bytes.
+ */
+static SHELL_NONNULL(1, 3) shell_conditional_value_t
+    dep_loop_exact_comparison_path(const char *word, size_t length,
+                                   const dep_loop_variable_view_t *variables) {
+  shell_conditional_value_t path =
+      dep_loop_simple_comparison_path(word, length, variables);
+  if (path.known || length > UINT32_MAX ||
+      !dep_loop_plain_subject(word, length, false, NULL))
+    return path;
+  dep_token_t token = {word, (uint32_t)length};
+  const shell_dep_word_value_t *value;
+  if (dep_for_resolve_composed_argument(&token, variables, true, NULL, false,
+                                        SHELL_SOURCE_WORD_ASSIGNMENT,
+                                        &value) != SHELL_DEP_OK ||
+      !value->resolved || value->count != 1 || !value->first_length ||
+      !dep_loop_comparison_path_bytes(value->first, value->first_length))
+    return path;
+  return (shell_conditional_value_t){value->first, value->first_length, true};
 }
 
 /* For binary file comparisons, an exact scalar reference can contribute
@@ -37778,8 +37800,10 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   if (status == SHELL_DEP_OK) {
     /* A sole contiguous slice of an exact binding already has retained
      * storage. Do not borrow plan-local decimals or replacement output. */
-    const char *bytes = dep_for_borrow_composed_field(&plan, &variables);
-    if (!bytes) {
+    const char *bytes;
+    if (dep_for_can_borrow_composed_field(&plan, &variables)) {
+      bytes = plan.values[0];
+    } else {
       if (!shell_source_work_charge(plan.payload))
         return SHELL_DEP_ETRUNC;
       DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CASE_SELECTOR_MATERIALIZATION);
