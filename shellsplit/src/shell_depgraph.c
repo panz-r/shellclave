@@ -36650,6 +36650,20 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
          shell_source_resource_error() == SHELL_OK;
 }
 
+/* A path literal in a parameter operand must have no markers for an
+ * additional expansion. The caller still evaluates the operator choice. */
+static SHELL_NONNULL(1) bool dep_loop_literal_path_operand(
+    const dep_loop_parameter_t *choice) {
+  for (size_t j = 0; j < choice->operand_length; ++j) {
+    unsigned char byte = choice->operand[j];
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted() ||
+        !(shell_ascii_alnum(byte) || shell_ascii_in("._/-", byte)))
+      return false;
+  }
+  return true;
+}
+
 /* Only the nondecisive peer of an empty comparison uses this literal.
  * No existence or identity follows from a known pathname spelling. */
 static SHELL_NONNULL(1, 3) shell_conditional_value_t
@@ -36668,7 +36682,7 @@ static SHELL_NONNULL(1, 3) shell_conditional_value_t
                                            &choice) ||
         (choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
          choice.op != 'A') ||
-        !dep_loop_literal_default(&choice))
+        !dep_loop_literal_path_operand(&choice))
       return unknown;
     variable = dep_for_find_bound_parameter(
         variables, choice.name, choice.name_length, choice.name_logical_length);
