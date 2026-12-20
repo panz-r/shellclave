@@ -221,11 +221,11 @@ static inline SHELL_NONNULL(1, 3) bool shell_conditional_wrapped_negation(
          !memcmp(plain + 1u, negated + 3u, plain_length - 2u);
 }
 
-/* The caller bounds this field to at most 19 bytes. Reject leading zeros
- * (Bash interprets them as octal) and magnitudes outside the proof domain. */
+/* Reject leading zeros (Bash interprets them as octal) and magnitudes
+ * outside the proof domain. A zero return means no nonzero offset. */
 static inline SHELL_NONNULL(1) int64_t
     shell_conditional_offset_decimal(const char *text, size_t length) {
-  if (text[0] < '1' || text[0] > '9')
+  if (!length || length > 19u || text[0] < '1' || text[0] > '9')
     return 0;
   int64_t value = text[0] - '0';
   for (size_t i = 1u; i < length; ++i) {
@@ -237,34 +237,65 @@ static inline SHELL_NONNULL(1) int64_t
   return value;
 }
 
-/* A literal signed offset wraps the same single-quoted expression.
- * Its spelling does not establish that the offset fits. */
+static inline bool shell_conditional_offset_blank(char byte) {
+  return byte == ' ' || byte == '\t';
+}
+
+static inline SHELL_NONNULL(1) size_t
+    shell_conditional_skip_offset_blanks(const char *text, size_t begin,
+                                         size_t end) {
+  while (begin < end && shell_conditional_offset_blank(text[begin]))
+    ++begin;
+  return begin;
+}
+
+/* Match the same single-quoted expression inside a literal offset. Allow
+ * horizontal whitespace between outer arithmetic tokens, not inside the
+ * copied expression or decimal token. Spelling does not establish fit. */
 static inline SHELL_NONNULL(1, 3) int64_t
     shell_conditional_literal_offset(const char *plain, size_t plain_length,
                                      const char *shifted,
                                      size_t shifted_length) {
   if (plain_length < 3u || shifted_length < plain_length + 4u ||
-      shifted_length > plain_length + 22u || plain[0] != '\'' ||
-      plain[plain_length - 1u] != '\'' || shifted[0] != '\'' ||
-      shifted[shifted_length - 1u] != '\'' ||
+      plain[0] != '\'' || plain[plain_length - 1u] != '\'' ||
+      shifted[0] != '\'' || shifted[shifted_length - 1u] != '\'' ||
       memchr(plain + 1u, '\'', plain_length - 2u))
     return 0;
-  const size_t digits = shifted_length - plain_length - 3u;
-  const size_t tail = shifted_length - digits - 1u;
-  if (shifted[1] == '(' && shifted[tail - 2u] == ')') {
-    const char op = shifted[tail - 1u];
-    if ((op == '+' || op == '-') &&
-        !memcmp(plain + 1u, shifted + 2u, plain_length - 2u)) {
-      const int64_t amount =
-          shell_conditional_offset_decimal(shifted + tail, digits);
-      return op == '+' ? amount : -amount;
-    }
+  size_t end = shifted_length - 1u;
+  const size_t start = shell_conditional_skip_offset_blanks(shifted, 1u, end);
+  while (end > start && shell_conditional_offset_blank(shifted[end - 1u]))
+    --end;
+  if (end - start < plain_length + 2u)
+    return 0;
+  const size_t body = plain_length - 2u;
+  if (shifted[start] == '(') {
+    const size_t close = start + 1u + body;
+    if (shifted[close] != ')' || memcmp(plain + 1u, shifted + start + 1u, body))
+      return 0;
+    const size_t op =
+        shell_conditional_skip_offset_blanks(shifted, close + 1u, end);
+    if (op == end || (shifted[op] != '+' && shifted[op] != '-'))
+      return 0;
+    const size_t digits =
+        shell_conditional_skip_offset_blanks(shifted, op + 1u, end);
+    const int64_t amount =
+        shell_conditional_offset_decimal(shifted + digits, end - digits);
+    return shifted[op] == '+' ? amount : -amount;
   }
-  if (shifted[digits + 1u] == '+' && shifted[digits + 2u] == '(' &&
-      shifted[shifted_length - 2u] == ')' &&
-      !memcmp(plain + 1u, shifted + digits + 3u, plain_length - 2u))
-    return shell_conditional_offset_decimal(shifted + 1u, digits);
-  return 0;
+  size_t digits_end = start;
+  while (digits_end < end && shifted[digits_end] >= '0' &&
+         shifted[digits_end] <= '9')
+    ++digits_end;
+  const size_t op =
+      shell_conditional_skip_offset_blanks(shifted, digits_end, end);
+  if (op == end || shifted[op] != '+')
+    return 0;
+  const size_t open =
+      shell_conditional_skip_offset_blanks(shifted, op + 1u, end);
+  if (end - open != plain_length || shifted[open] != '(' ||
+      shifted[end - 1u] != ')' || memcmp(plain + 1u, shifted + open + 1u, body))
+    return 0;
+  return shell_conditional_offset_decimal(shifted + start, digits_end - start);
 }
 
 /* Redundant arithmetic grouping preserves a defined pure operand. Compare
