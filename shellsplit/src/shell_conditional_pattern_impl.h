@@ -2911,7 +2911,9 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_clause_covered(
           (!case_proof_finite_covered(source, parsed, misses, count, text, 0,
                                       projected.length) &&
            !case_proof_flat_extglob_covered(source, parsed, misses, count, text,
-                                            0, projected.length)))
+                                            0, projected.length) &&
+           !case_proof_nested_covered(source, parsed, misses, count, text, 0,
+                                      projected.length)))
         return false;
     }
   }
