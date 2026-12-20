@@ -757,7 +757,7 @@ static SHELL_NONNULL(1,
       const case_nfa_set_t *set = &n->sets[n->set_count - 1u];
       /* A set consumes one character even when its membership depends on
        * the locale. The affix matcher accepts only definite outcomes. */
-      if (set->negate || set->wide_count)
+      if ((set->negate && set->uncertain) || set->wide_count)
         return false;
       atom.set = (uint8_t)(n->set_count - 1u);
     } else if (c >= 128) {
@@ -798,8 +798,13 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_case_match_t
     if (!shell_source_work_charge(width))
       return SHELL_CASE_MATCH_LIMIT;
     if (atom->set != UINT8_MAX) {
+      const case_nfa_set_t *set = &n->sets[atom->set];
+      /* A negated ASCII set has a portable answer on ASCII atoms.
+       * Keep its non-ASCII interpretation out of the affix proof. */
+      if (set->negate && (unsigned char)subject[pos] >= 128)
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
       shell_case_match_t matched =
-          case_nfa_set_atom(n, &n->sets[atom->set], subject + pos, width);
+          case_nfa_set_atom(n, set, subject + pos, width);
       if (matched == SHELL_CASE_MATCH_LIMIT || matched == SHELL_CASE_NO_MATCH)
         return matched;
       uncertain |= matched == SHELL_CASE_MAY_MATCH;

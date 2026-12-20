@@ -37059,6 +37059,37 @@ TEST(case_complement_disproves_uncertain_affix_branch) {
   pass_count++;
 }
 
+TEST(case_complement_exact_negated_ascii_affixes) {
+  static const char *const scripts[] = {
+      "case cz in [!ab]!(x)) cat <chosen ;; *) cat <unreachable ;; esac",
+      "case az in [!ab]!(x)) cat <unreachable ;; *) cat <chosen ;; esac",
+      "case zc in !(x)[^ab]) cat <chosen ;; *) cat <unreachable ;; esac",
+      "case xc in !(x)[!ab]) cat <unreachable ;; *) cat <chosen ;; esac",
+  };
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < sizeof scripts / sizeof *scripts; ++j) {
+    ASSERT(parse(scripts[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int chosen = find_file_doc(&graph, "chosen");
+    int unreachable = find_file_doc(&graph, "unreachable");
+    bool reads_chosen = false;
+    for (uint32_t i = 0; i < graph.edge_count; ++i) {
+      if (graph.edges[i].type != SHELL_EDGE_READ)
+        continue;
+      ASSERT(unreachable < 0 || graph.edges[i].from != (uint32_t)unreachable);
+      reads_chosen |= chosen >= 0 && graph.edges[i].from == (uint32_t)chosen;
+    }
+    ASSERT(reads_chosen);
+  }
+  ASSERT(parse("case xé in !(x)[!ab]) cat <one ;; *) cat <two ;; esac",
+               &graph) == SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  ASSERT(parse("case zz in [![:alpha:]]!(x)) cat <one ;; *) cat <two ;; esac",
+               &graph) == SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -39271,6 +39302,7 @@ int main(int argc, char **argv) {
   RUN(case_extglob_protected_ascii_controls);
   RUN(case_complement_definite_class_affixes);
   RUN(case_complement_disproves_uncertain_affix_branch);
+  RUN(case_complement_exact_negated_ascii_affixes);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);
