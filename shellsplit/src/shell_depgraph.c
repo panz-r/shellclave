@@ -12860,7 +12860,15 @@ static bool dep_getopts_plain_spec_byte(unsigned char byte, void *unused) {
   return shell_ascii_alnum(byte) || byte == ':';
 }
 
-/* A slash-bearing plain name cannot receive the result of getopts.
+static SHELL_NONNULL(2) bool dep_getopts_plain_name_byte(unsigned char byte,
+                                                         void *context) {
+  bool *punctuation = context;
+  *punctuation |= shell_ascii_in("/.-", byte);
+  return shell_ascii_alnum(byte) || shell_ascii_in("_/.-", byte);
+}
+
+/* Plain ASCII destination names containing punctuation fail Bash's
+ * identifier check. This proof excludes subscripts and expansions.
  * Keep OPTIND/OPTARG effects: Bash may update them before rejecting it. */
 static SHELL_NONNULL(1) bool dep_getopts_bad_destination(
     const dep_token_list_t *tokens, uint32_t command) {
@@ -12881,10 +12889,11 @@ static SHELL_NONNULL(1) bool dep_getopts_bad_destination(
           !shell_builtin_word_guarantees_argument(word->start, word->len))
         return false;
     } else {
-      dep_help_plain_topic_t name = {0};
-      return shell_source_visit_static_argument(
-                 word->start, word->len, dep_help_plain_topic_byte, &name) &&
-             name.slash && !name.pattern;
+      bool punctuation = false;
+      return shell_source_visit_static_argument(word->start, word->len,
+                                                dep_getopts_plain_name_byte,
+                                                &punctuation) &&
+             punctuation;
     }
     ++operand;
   }
