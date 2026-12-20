@@ -251,15 +251,10 @@ typedef enum {
   /* first/second are COMMAND clauses with borrowed owner policies for the
    * target and verifier respectively; join must be zero. Before any
    * represented target, require a prior successful invocation matching
-   * the verifier policy on every modeled route to that target. The first
-   * implementation proves this for foreground lists joined by sequence,
-   * &&, or ||. Stages are direct simple commands or top-level if commands
-   * with if/elif condition and then lists and an optional else list of
-   * such commands. Status inversion affects the route, not whether the
-   * verifier itself succeeded. Direct commands can use static pathname
-   * opens on stdin/stdout/stderr, which can fail before the invocation.
-   * Pipes, wrappers, other redirects, timing, and nested compounds are
-   * outside this proof. A missing proof contributes
+   * the verifier policy on every modeled route to that target. Shellsplit's
+   * shell_flow_graph_build defines the admitted foreground control shapes
+   * and the setup failures it models. Status inversion affects the route,
+   * not whether the verifier itself succeeded. A missing proof contributes
    * the configured outcome with UNKNOWN status. No applicable target
    * contributes nothing. This is a static condition on reaching the target,
    * not a runtime guarantee or executable identity check. */

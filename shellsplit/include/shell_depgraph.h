@@ -715,8 +715,9 @@ typedef struct {
    * offset is not an authoritative path unless cwd_known is true. */
   bool cwd_known;
   bool cwd_absolute; /* False when CWD is rooted at a relative initial path */
-  /* For opt-in, modeled top-level foreground direct external launches:
-   * after successful setup and at successful exec, one-based FILE document
+  /* For opt-in, modeled foreground direct external launches (including
+   * supported in-shell if/brace lists): after successful setup and at
+   * successful exec, one-based FILE document
    * index in each numeric auxiliary slot. NONE proves no script-established
    * FILE binding for that slot; UNKNOWN indicates uncollected or ambiguous
    * state. An open in either direction can qualify, but is not a byte use.

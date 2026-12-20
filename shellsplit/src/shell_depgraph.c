@@ -3852,6 +3852,8 @@ typedef struct {
   /* Prepared with the compound's redirect operations. Numeric self-dup is
    * a Bash no-op, including on a closed descriptor, and cannot fail setup. */
   bool setup_can_fail;
+  /* A foreground if/brace chain supported for auxiliary launch evidence. */
+  bool launch_files_supported;
   /* Parent-before-child preparation makes both lookups constant-time. */
   int32_t isolated_scope;
   int32_t parent_scope;
@@ -18765,8 +18767,7 @@ static void dep_publish_launch_files(shell_dep_graph_t *graph, uint32_t owner,
                                      const dep_route_state_t *state) {
   shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   if (state->truncated || cmd->kind != SHELL_COMMAND_SIMPLE ||
-      cmd->group_depth || cmd->backgrounded || !cmd->token_count ||
-      !cmd->effective_command_known ||
+      cmd->backgrounded || !cmd->token_count || !cmd->effective_command_known ||
       cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
       shell_source_word_is_builtin(cmd->tokens[0], cmd->token_lens[0]))
     return;
@@ -19061,10 +19062,17 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     dep_route_state_t local_route_state = frame->event_executed[source_event];
     if (context->capture_launch_fds &&
         graph->nodes[owner].type == SHELL_NODE_CMD &&
-        context->owner_setup_stop[owner] == UINT32_MAX)
-      dep_publish_launch_files(graph, owner, original_edges,
-                               original_edge_count, &workspace->journal,
-                               &local_route_state);
+        context->owner_setup_stop[owner] == UINT32_MAX) {
+      uint32_t range = node_range[owner];
+      if (control_group < 0 ||
+          (group_exec[control_group].launch_files_supported &&
+           pipeline->range_connector[range] != SHELL_TYPE_PIPELINE &&
+           pipeline->range_successor[range] != SHELL_TYPE_PIPELINE &&
+           graph->nodes[owner].cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE))
+        dep_publish_launch_files(graph, owner, original_edges,
+                                 original_edge_count, &workspace->journal,
+                                 &local_route_state);
+    }
     dep_mark_dynamic_process_edges(
         process_routes, owner, stdin_source, context->owner_setup_stop[owner],
         (graph->nodes[owner].type == SHELL_NODE_CMD &&
@@ -33304,6 +33312,16 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     group_exec[group].inherited_background =
         async->unit[group] != 0 || group_exec[group].backgrounded ||
         (parent != UINT16_MAX && group_exec[parent].inherited_background);
+    /* The existing post-setup journal already accounts for branch selection,
+     * temporary bindings and restoration. Only retain launch evidence for
+     * known in-shell containment; never walk ancestors for each leaf. */
+    group_exec[group].launch_files_supported =
+        parse_context.capture_launch_fds &&
+        dep_status_group_supported(fast->groups[group].kind) &&
+        !group_exec[group].isolated &&
+        !group_exec[group].inherited_background &&
+        fast->groups[group].pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+        (parent == UINT16_MAX || group_exec[parent].launch_files_supported);
   }
 
   /* A compound command's trailing redirects are installed before its body

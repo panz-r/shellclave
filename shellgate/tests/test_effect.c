@@ -527,7 +527,31 @@ static void test_aux_fd_handoff(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "exec 3<fixture && other", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
-  check_with_limits(gate, "exec 3<fixture && { inspect; }", &limits,
+  static const char *compound_handoffs[] = {
+      "exec 3<fixture && { inspect; }",
+      "{ inspect; } 3<fixture",
+      "if exec 3<fixture; then { inspect; }; fi",
+      "if other; then other; elif exec 3<fixture; then inspect; fi",
+      "{ { cd /other && inspect; }; } 3<fixture",
+  };
+  for (size_t i = 0; i < sizeof compound_handoffs / sizeof *compound_handoffs;
+       ++i) {
+    sg_effect_result_t result =
+        check_with_limits(gate, compound_handoffs[i], &limits, SG_EFFECT_MATCH,
+                          SG_VERDICT_DENY, 127);
+    CHECK(result.first_edge == UINT32_MAX);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    for (uint32_t j = 0; j < graph.edge_count; ++j) {
+      const shell_dep_edge_t *edge = &graph.edges[j];
+      CHECK(!(edge->type == SHELL_EDGE_READ && edge->to == result.first_owner &&
+              edge->target_fd == 3));
+    }
+  }
+  check_with_limits(gate, "{ other; } 3<fixture; inspect", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ inspect 3<&-; } 3<fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ inspect 3<other; } 3<fixture", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
 
   const char changed_cwd[] = "exec 3<fixture && cd /other && inspect";
@@ -554,7 +578,23 @@ static void test_aux_fd_handoff(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "inspect", &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "exec 3<fixture && { inspect; }", &limits,
-                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 127);
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 127);
+  check_with_limits(gate, "{ other; } 3<fixture; inspect", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ inspect 3<&-; } 3<fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  static const char *uncertain[] = {
+      "if other; then exec 3<fixture; else exec 3<other; fi; inspect",
+      "exec 3<fixture && ( { inspect; }; )",
+      "exec 3<fixture && { inspect; } | other",
+      "exec 3<fixture && { inspect | other; }",
+      "exec 3<fixture && { other | inspect; }",
+      "exec 3<fixture && { inspect; } &",
+      "exec 3<fixture && time { inspect; }",
+  };
+  for (size_t i = 0; i < sizeof uncertain / sizeof *uncertain; ++i)
+    check_with_limits(gate, uncertain[i], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, 127);
 
   /* The ordinary borrowed graph has no requested launch evidence. */
   CHECK(shell_dep_graph_parse("inspect", sizeof("inspect") - 1, "/project",
