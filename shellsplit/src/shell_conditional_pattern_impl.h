@@ -5175,12 +5175,22 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
         for (unsigned factor = 1; factor < 3u; ++factor) {
           size_t sibling = after;
           unsigned separation = 0;
-          while (sibling < end && source[sibling] == '?') {
-            if (!shell_source_work_charge(1))
-              return false;
-            if (++separation >= 32u)
-              return true;
-            ++sibling;
+          while (sibling < end) {
+            size_t empty =
+                case_proof_empty_quote_width(source + sibling, end - sibling);
+            if (empty) {
+              if (!shell_source_work_charge(empty))
+                return false;
+              sibling += empty;
+            } else if (source[sibling] == '?') {
+              if (!shell_source_work_charge(1))
+                return false;
+              if (++separation >= 32u)
+                return true;
+              ++sibling;
+            } else {
+              break;
+            }
           }
           if (!case_proof_choice_opener(source, sibling, end))
             break;
