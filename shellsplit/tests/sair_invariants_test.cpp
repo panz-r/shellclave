@@ -19,6 +19,7 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {"! -n $x", "", true, true},
       {"-t $x", "", false, true},
       {"-o $x", "", false, true},
+      {"\"pre\\\nfix\"${x} == \"prefixone two\"", "one two", true, true, 1},
       {"${x}=ready == 'one two=ready'", "one two", true, true, 1},
       {"räksmörgås-${x} == 'räksmörgås-one two'", "one two", true, true, 1},
       {"'tag=;#'${x} == 'tag=;#one two'", "one two", true, true, 1},
