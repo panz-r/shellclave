@@ -35605,6 +35605,20 @@ static SHELL_NONNULL(1) size_t
   return 0;
 }
 
+/* A leading quoted run is scanned backwards. Only recognize an isolated
+ * protection byte before quote or dollar; leave slash runs unsupported. */
+static SHELL_NONNULL(1) size_t
+    dep_loop_subject_quoted_backstep(const char *text, size_t begin,
+                                     size_t end) {
+  unsigned char byte = text[end - 1];
+  if (dep_loop_subject_quoted_byte(byte))
+    return 1;
+  if ((byte == '"' || byte == '$') && end - begin >= 2 &&
+      text[end - 2] == '\\' && (end - begin == 2 || text[end - 3] != '\\'))
+    return 2;
+  return 0;
+}
+
 static SHELL_NONNULL(1) bool dep_loop_plain_subject(
     const char *text, size_t length, bool allow_literals,
     const dep_loop_variable_view_t *empty_variables) {
@@ -35615,12 +35629,15 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
   while (shell_source_next_word_fragment(text, length, &scan, &fragment)) {
     size_t quoted_start = fragment.start;
     if (allow_literals && fragment.quote == '"' && !double_quote) {
-      while (quoted_start > cursor &&
-             dep_loop_subject_quoted_byte(text[quoted_start - 1])) {
-        SHELL_SOURCE_WORD_SCAN(1);
+      while (quoted_start > cursor) {
+        size_t step =
+            dep_loop_subject_quoted_backstep(text, cursor, quoted_start);
+        if (!step)
+          break;
+        SHELL_SOURCE_WORD_SCAN(step);
         if (shell_source_work_exhausted())
           return false;
-        --quoted_start;
+        quoted_start -= step;
       }
     }
     bool opens_quote = fragment.quote == '"' && !double_quote &&
