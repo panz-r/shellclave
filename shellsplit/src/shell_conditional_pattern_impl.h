@@ -1392,6 +1392,47 @@ static SHELL_NONNULL(1, 4, 5, 7) shell_case_match_t
              : SHELL_CASE_MAY_MATCH;
 }
 
+/* Peel fixed literal affixes around a single explicit list and adjacent
+ * stars. Compiled literal atoms account for one decoded byte each. */
+static SHELL_NONNULL(1, 2, 4) shell_case_match_t
+    case_affixed_star_list(const conditional_set_pattern_t *p,
+                           const char *subject, size_t length,
+                           unsigned *modes) {
+  size_t lo = 0, hi = p->count;
+  while (lo < hi && !p->atoms[lo].kind)
+    ++lo;
+  while (hi > lo && !p->atoms[hi - 1u].kind)
+    --hi;
+  size_t prefix = lo, suffix = p->count - hi;
+  if (!prefix && !suffix)
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  if (hi - lo < 2u)
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  bool leading = p->atoms[lo].kind == '*';
+  bool trailing = p->atoms[hi - 1u].kind == '*';
+  size_t slot = lo + leading;
+  if (!(leading || trailing) || hi - lo != 1u + leading + trailing ||
+      p->atoms[slot].kind != '[')
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  size_t open = slot, end = p->length - suffix - trailing - 1u;
+  size_t inner = open + 1u + p->atoms[slot].negate;
+  if (inner >= end || p->quoted[open] || p->bytes[open] != '[' ||
+      p->quoted[end] || p->bytes[end] != ']' ||
+      (leading && (p->quoted[open - 1u] || p->bytes[open - 1u] != '*')) ||
+      (trailing && (p->quoted[end + 1u] || p->bytes[end + 1u] != '*')))
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  if (length <= prefix + suffix)
+    return SHELL_CASE_NO_MATCH;
+  if (!shell_source_work_charge(prefix + suffix))
+    return SHELL_CASE_MATCH_LIMIT;
+  if (memcmp(p->bytes, subject, prefix) ||
+      memcmp(p->bytes + p->length - suffix, subject + length - suffix, suffix))
+    return SHELL_CASE_NO_MATCH;
+  return case_star_list_match(p, inner, end, &p->atoms[slot], subject + prefix,
+                              length - prefix - suffix, modes, leading,
+                              trailing);
+}
+
 static SHELL_NONNULL(1, 5) shell_case_match_t
     case_explicit_set_match(const char *word, size_t length,
                             const char *subject, size_t subject_length,
@@ -1415,6 +1456,10 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   if (!bounds.utf8_valid)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (pattern.has_nonascii_set && bounds.prefix != subject_length) {
+    shell_case_match_t extended =
+        case_affixed_star_list(&pattern, subject, subject_length, modes);
+    if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
+      return extended;
     /* A single wide collating symbol has no byte-mode member. In
      * UTF-8, adjoining stars leave an edge or containment test. */
     if ((pattern.count == 2u &&
