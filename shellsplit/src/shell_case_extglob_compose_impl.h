@@ -842,7 +842,7 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_case_match_t
   size_t consumed;
   shell_case_match_t match = case_nfa_match_prefix(
       n, affix, subject + pos, subject_length - pos, &consumed);
-  if (match == SHELL_CASE_MATCH)
+  if (match == SHELL_CASE_MATCH || match == SHELL_CASE_MAY_MATCH)
     *remaining = pos;
   return match;
 }
@@ -913,16 +913,18 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       return affix;
     if (affix == SHELL_CASE_NO_MATCH)
       continue;
-    if (affix != SHELL_CASE_MATCH)
+    if (affix != SHELL_CASE_MATCH && affix != SHELL_CASE_MAY_MATCH)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
+    bool uncertain_affix = affix == SHELL_CASE_MAY_MATCH;
     affix = case_nfa_match_suffix(&machine, &suffix_atoms, subject + lo,
                                   subject_length - lo, &hi);
     if (affix == SHELL_CASE_MATCH_LIMIT)
       return affix;
     if (affix == SHELL_CASE_NO_MATCH)
       continue;
-    if (affix != SHELL_CASE_MATCH)
+    if (affix != SHELL_CASE_MATCH && affix != SHELL_CASE_MAY_MATCH)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
+    uncertain_affix |= affix == SHELL_CASE_MAY_MATCH;
     /* Definite transitions underapproximate the language. A second pass
      * only after a failed proof overapproximates it. If they disagree, no
      * exact mode result may enter the caller's evidence mask. */
@@ -938,8 +940,13 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       if (upper != matched)
         return SHELL_CASE_UNSUPPORTED_PATTERN;
     }
-    if ((matched == SHELL_CASE_MATCH) != negate)
+    /* In a fixed split, an impossible body or opposite affix rejects the
+     * conjunction even when membership in another affix is still unknown. */
+    if ((matched == SHELL_CASE_MATCH) != negate) {
+      if (uncertain_affix)
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
       evidence |= mode ? CASE_MATCH_UTF8_MODE : CASE_MATCH_BYTE_MODE;
+    }
   }
   *modes |= evidence;
   return evidence == CASE_MATCH_BOTH_MODES ? SHELL_CASE_MATCH
