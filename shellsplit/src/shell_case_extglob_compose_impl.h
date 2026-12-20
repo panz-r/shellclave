@@ -510,6 +510,39 @@ static SHELL_NONNULL(1, 4, 6) shell_case_match_t
   return SHELL_CASE_MATCH;
 }
 
+static SHELL_NONNULL(1) size_t
+    case_nfa_previous(const char *text, size_t end, bool utf8) {
+  size_t start = end - 1;
+  if (utf8)
+    while (start && ((unsigned char)text[start] & 0xc0u) == 0x80u)
+      --start;
+  return start;
+}
+
+static SHELL_NONNULL(1, 3, 5) shell_case_match_t
+    case_nfa_match_suffix(const case_nfa_t *n, size_t begin,
+                          const char *subject, size_t subject_length,
+                          size_t *remaining) {
+  size_t pos = subject_length;
+  for (size_t i = n->word->count; i > begin;) {
+    if (!pos)
+      return SHELL_CASE_NO_MATCH;
+    size_t before = case_nfa_previous(subject, pos, n->utf8);
+    size_t atom = case_nfa_previous((const char *)n->word->bytes, i, n->utf8);
+    size_t width = pos - before;
+    if (!shell_source_work_charge(width))
+      return SHELL_CASE_MATCH_LIMIT;
+    if (!case_nfa_active(n, atom, '?') &&
+        (width != i - atom ||
+         memcmp(n->word->bytes + atom, subject + before, width)))
+      return SHELL_CASE_NO_MATCH;
+    i = atom;
+    pos = before;
+  }
+  *remaining = pos;
+  return SHELL_CASE_MATCH;
+}
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
@@ -563,55 +596,35 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       program = case_nfa_sequence(&machine, 0);
     if (!machine.valid || !machine.groups)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
-    size_t suffix_end = word.count;
-    if (negate && (features & CASE_NFA_QUESTION))
-      while (suffix_end > machine.cursor &&
-             case_nfa_active(&machine, suffix_end - 1, '?'))
-        --suffix_end;
-    size_t suffix = suffix_end - machine.cursor;
-    if (suffix &&
-        (!negate || !case_extglob_run(&word, machine.cursor, suffix_end)))
+    if (machine.cursor != word.count &&
+        (!negate ||
+         !case_nfa_affix(&word, machine.cursor, word.count, features)))
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     if (!subject)
       return SHELL_CASE_MAY_MATCH;
-    size_t hi = subject_length;
-    for (size_t j = suffix_end; j < word.count && hi; ++j) {
-      if (!shell_source_work_charge(1))
-        return SHELL_CASE_MATCH_LIMIT;
-      --hi;
-      if (machine.utf8)
-        while (hi && ((unsigned char)subject[hi] & 0xc0u) == 0x80u)
-          --hi;
-      if (!hi && j + 1 < word.count) {
-        hi = SIZE_MAX;
-        break;
-      }
-    }
-    if ((!subject_length && suffix_end < word.count) || hi == SIZE_MAX)
-      continue;
-    size_t lo;
-    shell_case_match_t affix =
-        case_nfa_match_prefix(&machine, 0, prefix, subject, hi, &lo);
+    size_t lo, hi;
+    shell_case_match_t affix = case_nfa_match_prefix(
+        &machine, 0, prefix, subject, subject_length, &lo);
     if (affix == SHELL_CASE_MATCH_LIMIT)
       return affix;
-    if (affix != SHELL_CASE_MATCH || suffix > hi - lo)
+    if (affix != SHELL_CASE_MATCH)
       continue;
-    if (!shell_source_work_charge(suffix))
-      return SHELL_CASE_MATCH_LIMIT;
-    if (suffix &&
-        memcmp(word.bytes + machine.cursor, subject + hi - suffix, suffix))
+    affix = case_nfa_match_suffix(&machine, machine.cursor, subject + lo,
+                                  subject_length - lo, &hi);
+    if (affix == SHELL_CASE_MATCH_LIMIT)
+      return affix;
+    if (affix != SHELL_CASE_MATCH)
       continue;
-    size_t span = hi - lo - suffix;
     /* Definite transitions underapproximate the language. A second pass
      * only after a failed proof overapproximates it. If they disagree, no
      * exact mode result may enter the caller's evidence mask. */
     shell_case_match_t matched =
-        case_nfa_execute(&machine, program, subject + lo, span, false);
+        case_nfa_execute(&machine, program, subject + lo, hi, false);
     if (matched == SHELL_CASE_MATCH_LIMIT)
       return matched;
     if (matched == SHELL_CASE_NO_MATCH && machine.uncertain_set) {
       shell_case_match_t upper =
-          case_nfa_execute(&machine, program, subject + lo, span, true);
+          case_nfa_execute(&machine, program, subject + lo, hi, true);
       if (upper == SHELL_CASE_MATCH_LIMIT)
         return upper;
       if (upper != matched)

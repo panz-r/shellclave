@@ -6152,6 +6152,9 @@ static void source_composed_pattern_members(void) {
       {"[[ pbb == p?!(a) ]]", true, true},
       {"[[ pba == p?!(a) ]]", true, false},
       {"[[ péa == p?!(a) ]]", false, false},
+      {"[[ bxbz == !(a)x?z ]]", true, true},
+      {"[[ axbz == !(a)x?z ]]", true, false},
+      {"[[ aéz == !(a)?z ]]", false, false},
       /* end of extended bracket and affix cases */
   };
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
