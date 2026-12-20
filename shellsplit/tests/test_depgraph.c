@@ -38982,6 +38982,16 @@ TEST(case_affix_ordered_islands) {
   pass_count++;
 }
 
+TEST(case_affix_finite_prefix_conflict) {
+  expect_case_affix_reads("case \"xq${mode}z\" in x[ab]z) cat <first ;; "
+                          "xq*z) cat <second ;; esac",
+                          2);
+  expect_case_affix_reads("case \"xq${mode}z\" in x[aq]z) cat <first ;; "
+                          "xq*z) cat <second ;; esac",
+                          3);
+  pass_count++;
+}
+
 TEST(case_length_wildcards_between_groups) {
   expect_case_chosen_read("case \"$mode\" in ''|?|?"
                           "?|@(?)?@(?*)) "
@@ -41307,6 +41317,7 @@ int main(int argc, char **argv) {
   RUN(case_affix_two_star_middle_cover);
   RUN(case_affix_three_scalar_holes);
   RUN(case_affix_ordered_islands);
+  RUN(case_affix_finite_prefix_conflict);
   RUN(case_length_wildcards_between_groups);
   RUN(case_length_leading_wildcards_before_complement);
   RUN(case_length_empty_quotes_in_exclusion);

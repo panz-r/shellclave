@@ -5514,13 +5514,36 @@ static SHELL_NONNULL(3) bool case_affix_count_fixed_ascii(unsigned char byte,
   return true;
 }
 
+/* A fixed ASCII atom either accepts its aligned selector byte or makes
+ * the entire pattern impossible. A question atom has no restriction. */
+static bool case_affix_accepts_byte(uint64_t members, bool complement,
+                                    unsigned char byte) {
+  return members == UINT64_MAX ||
+         ((members & case_proof_ascii_member(byte)) != 0) != complement;
+}
+
 /* ASCII selector anchors require one character per byte in both admitted
  * locales. A question mark adds only one to a pattern's finite width. */
-static SHELL_NONNULL(1) bool case_affix_fixed_pattern_too_short(
-    const char *word, size_t length, size_t minimum) {
+static SHELL_NONNULL(1, 4) bool case_affix_fixed_pattern_excluded(
+    const char *word, size_t length, size_t minimum,
+    const case_selector_affixes_t *affixes) {
   size_t width = 0;
-  if (case_proof_fixed_width(word, 0, length, &width))
-    return width < minimum;
+  if (case_proof_fixed_width(word, 0, length, &width)) {
+    if (width < minimum)
+      return true;
+    size_t at = 0;
+    for (size_t i = 0; i < affixes->prefix_length; ++i) {
+      bool complement;
+      uint64_t atom =
+          case_proof_fixed_atom(word, length, &at, true, &complement);
+      if (!atom)
+        return false;
+      if (!case_affix_accepts_byte(atom, complement,
+                                   (unsigned char)affixes->prefix[i]))
+        return true;
+    }
+    return false;
+  }
   width = 0;
   return !shell_source_word_has_dynamic_syntax_in_context(
              word, length, SHELL_SOURCE_WORD_CASE) &&
@@ -5604,8 +5627,8 @@ static SHELL_NONNULL(1, 2, 3) shell_case_match_t
                                     &pattern)) {
       if (case_affix_middle_cover(source + start, end - start, affixes))
         return SHELL_CASE_MATCH;
-      if (!case_affix_fixed_pattern_too_short(source + start, end - start,
-                                              minimum))
+      if (!case_affix_fixed_pattern_excluded(source + start, end - start,
+                                             minimum, affixes))
         maybe = true;
       continue;
     }
