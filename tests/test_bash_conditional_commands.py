@@ -591,7 +591,6 @@ class ConditionalCommands(unittest.TestCase):
                 self.assertNotEqual(self.bash_result(source, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(source, "--status"), 2)
         for source in ('[[ x == $value ]]', '[[ x == "${value}"* ]]',
-                       '[[ x == @(x|y) ]]', '[[ x == *(x) ]]',
                        '[[ x == ~/* ]]'):
             with self.subTest(source=source):
                 self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
@@ -842,8 +841,7 @@ class ConditionalCommands(unittest.TestCase):
                 result = self.bash_result(source, locale=locale)
                 self.assertIn(result.returncode, (0, 1))
                 self.assertFalse(result.stderr)
-        for source in ('[[ x == ?(x) ]]',
-                       '[[ x == "$prefix"? ]]'):
+        for source in ('[[ x == "$prefix"? ]]',):
             self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
             self.assertEqual(self.probe_result(source, '--status'), 4)
 
@@ -916,7 +914,7 @@ class ConditionalCommands(unittest.TestCase):
                        "[[ $'\\xff' == *?* ]]", "[[ é == *$'\\xc3'?* ]]"):
             self.assertEqual(self.probe_result(source, '--status'), 0)
             self.assertEqual(self.probe_result(source), 0)
-        for source in ('[[ x == ?*(x) ]]', '[[ x == [z-a-b?]* ]]',
+        for source in ('[[ x == a!(x) ]]', '[[ x == [z-a-b?]* ]]',
                        '[[ x == "$prefix"?* ]]'):
             self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)
             self.assertEqual(self.probe_result(source, '--status'), 4)

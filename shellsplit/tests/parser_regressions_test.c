@@ -8901,9 +8901,9 @@ static bool audit_conditional_extglob_metadata(void) {
     bool pattern;
     shell_source_status_t draft_status;
   } cases[] = {
-      {"[[ x == @(a|b) ]]", true, SHELL_SOURCE_UNSUPPORTED},
-      {"[[ x != !(x) ]]", true, SHELL_SOURCE_UNSUPPORTED},
-      {"[[ x == @(a|*) ]]", true, SHELL_SOURCE_UNSUPPORTED},
+      {"[[ x == @(a|b) ]]", true, SHELL_SOURCE_COMPLETE},
+      {"[[ x != !(x) ]]", true, SHELL_SOURCE_COMPLETE},
+      {"[[ x == @(a|*) ]]", true, SHELL_SOURCE_COMPLETE},
       {"[[ x == a* ]]", true, SHELL_SOURCE_COMPLETE},
       {"[[ x == \"@(a|b)\" ]]", false, SHELL_SOURCE_COMPLETE},
       {"[[ x =~ a* ]]", false, SHELL_SOURCE_UNSUPPORTED},

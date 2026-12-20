@@ -564,7 +564,7 @@ static void case_static_patterns(void) {
       {"?|?\?)", "é", SHELL_CASE_MATCH},
       {"??|?)", "é", SHELL_CASE_MATCH},
       {"?|???|???\?)", "é", SHELL_CASE_MAY_MATCH},
-      {"?|??|[[:xdigit:]])", "é", SHELL_CASE_UNSUPPORTED_PATTERN},
+      {"?|??|[[:alpha:]])", "é", SHELL_CASE_UNSUPPORTED_PATTERN},
       {"'?'?)", "?a", SHELL_CASE_MATCH},
       {"'?'?)", "aa", SHELL_CASE_NO_MATCH},
       {"a*b*$name)", NULL, SHELL_CASE_UNSUPPORTED_PATTERN},
@@ -2711,6 +2711,20 @@ static void case_graph_dispatch(void) {
                "else cat <fallback; fi");
   CHECK(case_input_deliveries("chosen") == 0 &&
         case_input_deliveries("fallback") == 1);
+
+  source_parse("if [[ é == @(?) ]]; then cat <character; "
+               "else cat <bytes; fi");
+  CHECK(case_input_deliveries("character") == 1 &&
+        case_input_deliveries("bytes") == 1);
+  source_parse("if [[ debug != @(debug|release) ]]; then cat <different; "
+               "else cat <same; fi");
+  CHECK(case_input_deliveries("different") == 0 &&
+        case_input_deliveries("same") == 1);
+  source_parse(
+      "if [[ \"$profile\" == @(debug|release) ]]; then cat <configured; "
+      "else cat <unknown; fi");
+  CHECK(case_input_deliveries("configured") == 1 &&
+        case_input_deliveries("unknown") == 1);
 
   source_parse("case v1 in v?) cat <selected ;; *) cat <fallback ;; esac");
   CHECK(case_input_deliveries("selected") == 1 &&

@@ -34975,11 +34975,13 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
         shell_conditional_static_empty(source + primary->operands[0],
                                        primary->operand_lengths[0],
                                        &left_empty) &&
-        left_empty &&
         shell_conditional_static_empty(source + primary->operands[1],
                                        primary->operand_lengths[1],
                                        &right_empty) &&
-        right_empty;
+        (primary->predicate == SHELL_CONDITIONAL_FILE_NEWER ? left_empty
+         : primary->predicate == SHELL_CONDITIONAL_FILE_OLDER
+             ? right_empty
+             : left_empty || right_empty);
     if (!unary && !empty_file && !empty_file_pair &&
         !shell_conditional_numeric(primary->predicate) &&
         !shell_conditional_order(primary->predicate) &&
@@ -37862,7 +37864,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
       command_count++;
     } else if (node->type == SHELL_NODE_TIME ||
                (conditional && node->type == SHELL_NODE_FILE_COMPARISON &&
-                node->file_comparison.empty_operands == 3)) {
+                node->file_comparison.empty_operands != 0)) {
       continue;
     } else if (node->type != SHELL_NODE_DOC ||
                (node->doc.kind != SHELL_DOC_FILE &&
@@ -46919,7 +46921,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     if (n->execution_ordinal && n->type != SHELL_NODE_CMD &&
         n->type != SHELL_NODE_TIME &&
         !(n->type == SHELL_NODE_FILE_COMPARISON &&
-          n->file_comparison.empty_operands == 3) &&
+          n->file_comparison.empty_operands != 0) &&
         !(n->type == SHELL_NODE_DOC &&
           ((n->doc.kind == SHELL_DOC_HEREDOC && index.doc_opened[i] &&
             n->doc.flags == SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL) ||
@@ -48296,7 +48298,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           !(node->type == SHELL_NODE_TIME && node->execution_ordinal) &&
           !(node->type == SHELL_NODE_FILE_COMPARISON &&
             node->execution_ordinal &&
-            node->file_comparison.empty_operands == 3) &&
+            node->file_comparison.empty_operands != 0) &&
           !(node->type == SHELL_NODE_FD && !node->execution_ordinal &&
             node->fd.number <= 2) &&
           !(node->type == SHELL_NODE_DOC && node->execution_ordinal &&
@@ -49011,7 +49013,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            (!lowered_command_count ||
             (g->nodes[e->from].cmd.kind == SHELL_COMMAND_CONDITIONAL &&
              g->nodes[e->from].cmd.conditional_operand_count == 2 &&
-             g->nodes[e->to].file_comparison.empty_operands == 3)) &&
+             g->nodes[e->to].file_comparison.empty_operands != 0)) &&
            dep_file_observer_cached(g, observer_cache, e->from) &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
             (g->nodes[e->to].file_comparison.predicates &

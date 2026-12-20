@@ -1165,7 +1165,9 @@ typedef struct {
  * and active question marks use up to 256 projected bytes; bracket patterns
  * use the bounded scalar subset (65 projected bytes). Explicit ASCII members,
  * the portable digit class and portable collating symbols are supported.
- * Explicit UTF-8 members require an ASCII selector to establish a result.
+ * The standalone blank, space and hexadecimal classes prove only required
+ * membership. UTF-8 members can be checked against ASCII selectors, or
+ * against non-ASCII selectors when the pattern is one all-UTF-8 set.
  * Positive extglob groups can be sequenced or nested within 128 source bytes
  * and four group levels, with supported ordinary wildcards and ASCII sets.
  * A negative group must occupy the entire alternative. The executor must
@@ -1174,8 +1176,11 @@ typedef struct {
  * `;&` enters the following arm and `;;&` resumes testing the original
  * selector when the continuation can be proved. `;;` exits regardless
  * of body status. A selected empty arm or a case with no match succeeds.
- * Dynamic patterns, ranges and locale-sensitive classes are outside the
- * ordinary graph's subset.
+ * Dynamic patterns, ranges and general locale-sensitive class tests are
+ * outside the ordinary graph's subset.
+ * The same bounded extglob subset is available on the static right operand
+ * of `[[ == ]]` and `[[ != ]]` without an extglob startup requirement.
+ * Ambiguous character-mode results leave both conditional paths possible.
  * The CASE group reports unresolved selectors, uncertain selection, and
  * precision lost at completion joins. Retained lexical commands remain
  * available independently of their effects.

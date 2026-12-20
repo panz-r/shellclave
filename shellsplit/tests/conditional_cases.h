@@ -7,6 +7,9 @@ static const struct {
   const char *source;
   int truth; /* 0 unknown, 1 false, 2 true. */
 } conditional_cases[] = {
+    {"[[ x == ?(x) ]]", 2},
+    {"[[ x == @(x|y) ]]", 2},
+    {"[[ x == *(x) ]]", 2},
     /* An unclosed trailing opener is literal; wildcard syntax after it
      * remains active. Existing complete sets retain their own membership. */
     /* The only remaining active ']' is the initial member, not a
@@ -1406,7 +1409,6 @@ static const char *const conditional_unsupported[] = {
     "[[ -v 1$(printf 2) ]]",
     "[[ -v \"$1\" ]]",
     "[[ x =~",
-    "[[ x == ?(x) ]]",
     "[[ x == []-a] ]]",
     "[[ x == [][:unknown:]] ]]",
     "[[ x == [a-[] ]]",
@@ -1514,8 +1516,6 @@ static const char *const conditional_unsupported[] = {
     "[[ x == [a-[=.=]] ]]",
     "[[ x == [[./.]-[.:.]-z] ]]",
     "[[ x == \"$value\"[[.*.]] ]]",
-    "[[ x == @(x|y) ]]",
-    "[[ x == *(x) ]]",
     "[[ x == ~/* ]]",
     "[[ x == $value ]]",
     "[[ x == \"${value}\"* ]]",

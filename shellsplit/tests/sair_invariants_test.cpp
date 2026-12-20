@@ -79,14 +79,21 @@ bool lowered_empty_binary_file_guards(arena &workspace) {
     const char *expression;
     unsigned kind;
     bool negated;
+    unsigned empty_operands;
   } fixtures[] = {
-      {"'' -nt ''", SHELL_FILE_COMPARE_NEWER, false},
-      {R"('' -ot "")", SHELL_FILE_COMPARE_OLDER, false},
-      {"'' -ef ''", SHELL_FILE_COMPARE_SAME, false},
-      {"'' -nt /fixture", 0, false},
-      {"/fixture -ot ''", 0, false},
-      {"! '' -ef ''", SHELL_FILE_COMPARE_SAME, true},
-      {"'' -ef '' || x", 0, false},
+      {"'' -nt ''", SHELL_FILE_COMPARE_NEWER, false, 3},
+      {R"('' -ot "")", SHELL_FILE_COMPARE_OLDER, false, 3},
+      {"'' -ef ''", SHELL_FILE_COMPARE_SAME, false, 3},
+      {"'' -nt /fixture", SHELL_FILE_COMPARE_NEWER, false, 1},
+      {"/fixture -ot ''", SHELL_FILE_COMPARE_OLDER, false, 2},
+      {"'' -ef /fixture", SHELL_FILE_COMPARE_SAME, false, 1},
+      {"/fixture -ef ''", SHELL_FILE_COMPARE_SAME, false, 2},
+      {"! '' -nt /fixture", SHELL_FILE_COMPARE_NEWER, true, 1},
+      {"/fixture -nt ''", 0, false, 0},
+      {"'' -ot /fixture", 0, false, 0},
+      {"/left -ef /right", 0, false, 0},
+      {"! '' -ef ''", SHELL_FILE_COMPARE_SAME, true, 3},
+      {"'' -ef '' || x", 0, false, 0},
   };
   for (const auto &fixture : fixtures) {
     const std::string source = std::string("if [[ ") + fixture.expression +
@@ -113,7 +120,7 @@ bool lowered_empty_binary_file_guards(arena &workspace) {
       if (node.type == SHELL_NODE_FILE_COMPARISON) {
         if (node.execution_ordinal != 1 ||
             node.file_comparison.predicates != fixture.kind ||
-            node.file_comparison.empty_operands != 3)
+            node.file_comparison.empty_operands != fixture.empty_operands)
           return fail("wrong binary file operand facts", source);
         ++comparisons;
       } else if (node.type == SHELL_NODE_CMD) {
@@ -130,15 +137,22 @@ bool lowered_empty_binary_file_guards(arena &workspace) {
           return fail("wrong binary file guard branch", source);
       }
     }
-    unsigned file_edges = 0;
+    unsigned file_edges = 0, fixture_paths = 0;
     for (uint32_t i = 0; i < graph.edge_count; ++i) {
       const auto &edge = graph.edges[i];
       if (edge.type == SHELL_EDGE_FILE_COMPARE ||
           edge.type == SHELL_EDGE_FILE_LEFT ||
           edge.type == SHELL_EDGE_FILE_RIGHT)
         ++file_edges;
+      if (edge.type == SHELL_EDGE_FILE_LEFT ||
+          edge.type == SHELL_EDGE_FILE_RIGHT) {
+        const auto &doc = graph.nodes[edge.to].doc;
+        if (doc.path_len == 8 && !memcmp(doc.path, "/fixture", 8))
+          ++fixture_paths;
+      }
     }
-    if (comparisons != 1 || guards != 1 || arms != 1 || file_edges != 3)
+    if (comparisons != 1 || guards != 1 || arms != 1 || file_edges != 3 ||
+        fixture_paths != static_cast<unsigned>(fixture.empty_operands != 3))
       return fail("lost binary file comparison topology", source);
   }
   return true;
