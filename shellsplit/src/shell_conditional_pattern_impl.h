@@ -795,9 +795,11 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
             continue;
           }
           /* Equal raw ASCII endpoints define a singleton in both modes. */
-          if (!p->quoted[i] && shell_ascii_alnum(byte) &&
-              conditional_range_follows(p, i + 1u) && !p->quoted[i + 2u] &&
-              p->bytes[i + 2u] == byte) {
+          if (conditional_range_follows(p, i + 1u) &&
+              p->bytes[i + 2u] == byte &&
+              (shell_ascii_alnum(byte) || shell_ascii_in("_.:/", byte) ||
+               (p->quoted[i] && p->quoted[i + 2u] &&
+                shell_ascii_in("+@?*", byte)))) {
             if (members == sizeof p->members || !shell_source_work_charge(2u))
               return false;
             p->members[members++] = byte;
