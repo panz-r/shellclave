@@ -27950,8 +27950,9 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       *modifier = '#';
       *state = DEP_PRINTF_WIDTH;
     } else {
-      *state = shell_ascii_in("oxXqQfFeEgGaA", byte) ? DEP_PRINTF_TEXT
-                                                     : DEP_PRINTF_BAD;
+      const char *conversions = *modifier ? "oxXfFeEgGaA" : "oxXqQfFeEgGaA";
+      *state =
+          shell_ascii_in(conversions, byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
       return *state == DEP_PRINTF_TEXT;
     }
   }
@@ -27960,6 +27961,11 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     return true;
   }
   if (*state == DEP_PRINTF_LEFT_WIDTH_START) {
+    if (byte == '#') {
+      *modifier = '#';
+      *state = DEP_PRINTF_ALT_FORM;
+      return true;
+    }
     /* Left alignment may precede an explicit sign on the same field. */
     if (byte == '+' || byte == ' ') {
       *modifier = byte;
