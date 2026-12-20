@@ -540,6 +540,17 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                                 ? PARITY_EVEN
                                                 : PARITY_UNKNOWN};
     }
+    /* The sum of two nonpositive small values cannot cancel. Between
+     * them at least one must exclude zero before proving nonzero. */
+    if (op == OP_ADD && left.lower_two && right.lower_two &&
+        (truth_nonzero(left) || truth_nonzero(right))) {
+      int a = parity(left), b = parity(right);
+      return (arithmetic_value_t){
+          .nonzero = true,
+          .parity = a == PARITY_UNKNOWN || b == PARITY_UNKNOWN ? PARITY_UNKNOWN
+                    : a == b                                   ? PARITY_EVEN
+                                                               : PARITY_ODD};
+    }
     /* With either sign, two small operands combine within [-4,4]. */
     if ((op == OP_ADD || op == OP_SUB) && (left.lower_two || right.lower_two) &&
         (left.boolean || left.upper_two || left.lower_two) &&
