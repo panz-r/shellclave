@@ -3373,14 +3373,25 @@ static SHELL_NONNULL(1, 4) bool case_proof_repetition_generators_cover(
     return true;
   case_proof_repetition_t inner;
   if (depth == MAX_REPEAT_DEPTH ||
-      !case_proof_repetition_parts(source, word, stop, true, &inner) ||
-      inner.list != word + 2 || inner.close + 1 != stop ||
-      (inner.nullable && !outer->nullable))
+      !case_proof_repetition_parts(source, word, stop, true, &inner))
+    return false;
+  bool leading = inner.list != word + 2;
+  bool trailing = inner.close + 1 != stop;
+  if ((leading && !case_proof_repetition_word(source, source, word,
+                                              inner.list - 2, outer)) ||
+      (trailing && !case_proof_repetition_word(source, source, inner.close + 1,
+                                               stop, outer)))
+    return false;
+  /* The checker below admits nullable inner factors once a fixed,
+   * nonempty neighbor already witnesses the positive outer closure. */
+  case_proof_repetition_t product = *outer;
+  product.nullable |= leading || trailing;
+  if (inner.nullable && !product.nullable)
     return false;
   for (size_t at = inner.list; at < inner.close;) {
     size_t after = case_proof_generator_end(source, at, inner.close);
     if (after != at && !case_proof_repetition_generators_cover(
-                           source, at, after, outer, depth + 1))
+                           source, at, after, &product, depth + 1))
       return false;
     if (shell_source_resource_error() != SHELL_OK)
       return false;
