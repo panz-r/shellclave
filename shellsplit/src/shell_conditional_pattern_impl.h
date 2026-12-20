@@ -875,9 +875,11 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   };
   /* Inert ASCII affixes force the one remaining selector unit. */
   size_t left = 0, right = p->length;
-  while (left < right && shell_ascii_alnum(p->bytes[left]))
+  while (left < right && (shell_ascii_alnum(p->bytes[left]) ||
+                          shell_ascii_in("_.:/", p->bytes[left])))
     ++left;
-  while (right > left && shell_ascii_alnum(p->bytes[right - 1u]))
+  while (right > left && (shell_ascii_alnum(p->bytes[right - 1u]) ||
+                          shell_ascii_in("_.:/", p->bytes[right - 1u])))
     --right;
   if (right - left < 4u || p->bytes[left] != '[' || p->bytes[right - 1u] != ']')
     return SHELL_CASE_UNSUPPORTED_PATTERN;
