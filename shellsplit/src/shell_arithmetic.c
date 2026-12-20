@@ -364,6 +364,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_MOD && truth_known(left) && right.known &&
         (right.value == 1 || right.value == -1))
       return known(0);
+    /* A base of either sign with magnitude one can be squared
+     * safely. A positive odd power preserves that same base. */
+    if (op == OP_POWER && left.magnitude_known && left.value == 1 &&
+        right.known && right.value > 0)
+      return ((uint64_t)right.value & 1) ? left : known(1);
     /* Bash evaluates the base first, then returns one for exponent
      * zero without multiplying. An unresolved base may still fail. */
     if (op == OP_POWER && truth_known(left) && right.known && right.value == 0)
