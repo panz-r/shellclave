@@ -1799,6 +1799,22 @@ static bool dep_process_redirect_maybe_start(const dep_token_t *target) {
   return target->len && (target->start[0] == '<' || target->start[0] == '>');
 }
 
+/* Narrow setup forms with no executable pathname expansion or descriptor
+ * copy. The status interpreter may model failure to open as a failed stage. */
+static SHELL_NONNULL(1, 3) bool dep_status_file_redirection(
+    const dep_token_t *op, dep_redirect_t kind, const dep_token_t *target) {
+  if (kind != DEP_REDIRECT_IN && kind != DEP_REDIRECT_OUT &&
+      kind != DEP_REDIRECT_APPEND)
+    return false;
+  uint32_t fd = redirect_fd(op, kind);
+  if (kind == DEP_REDIRECT_IN ? fd != 0 : (fd != 1 && fd != 2))
+    return false;
+  size_t decoded;
+  return shell_word_visit_static_value(target->start, target->len, NULL, NULL,
+                                       &decoded) &&
+         decoded != 0;
+}
+
 static bool
 dep_redirect_target_is_process_substitution(const dep_token_t *target) {
   return target &&
@@ -20435,6 +20451,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
        * private analysis units through the enclosing graph. */
       memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
       node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
+      node->cmd.status_file_redirections = false;
       if (node_offset) {
         if (node->cmd.pipeline_time_id != 0)
           node->cmd.pipeline_time_id += node_offset;
@@ -34199,9 +34216,27 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.has_redirections =
         lexical_documents[si].type == SHELL_TYPE_HEREDOC ||
         lexical_documents[si].type == SHELL_TYPE_HERESTRING;
-    for (uint32_t t = 0; t < tokens->count; ++t)
-      node->cmd.has_redirections |=
-          classify_redirect(&tokens->tokens[t]) != DEP_REDIRECT_NONE;
+    bool file_redirections =
+        !depth && range->kind == SHELL_COMMAND_SIMPLE &&
+        !node->cmd.has_redirections &&
+        execution->pipeline.range_connector[si] != SHELL_TYPE_PIPELINE &&
+        successor != SHELL_TYPE_PIPELINE && !range_backgrounded;
+    for (uint32_t t = 0; t < tokens->count; ++t) {
+      const dep_token_t *op = &tokens->tokens[t];
+      dep_redirect_t kind = classify_redirect(op);
+      if (kind == DEP_REDIRECT_NONE)
+        continue;
+      node->cmd.has_redirections = true;
+      if (file_redirections) {
+        file_redirections =
+            t + 1 < tokens->count &&
+            dep_status_file_redirection(op, kind, &tokens->tokens[t + 1]);
+        if (file_redirections)
+          ++t;
+      }
+    }
+    node->cmd.status_file_redirections =
+        node->cmd.has_redirections && file_redirections;
     node->cmd.conditional_expression = NULL;
     node->cmd.conditional_expression_length = 0;
     node->cmd.conditional_operand_count = 0;
@@ -34311,6 +34346,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           (fd == 0 || fd == SHELL_DEP_FD_NAMED))
         expansion_status[source_event].isolated_setup = true;
       node->cmd.has_redirections = true;
+      node->cmd.status_file_redirections = false;
       if (!add_document_read(out, max_nodes, max_edges, cmd_node_idx, kind,
                              name, name_len, value, value_len, fd, flags,
                              &out->status, &stage_document[fragment],

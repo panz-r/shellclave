@@ -650,6 +650,12 @@ typedef struct {
   bool
       has_redirections; /* Explicit setup for any kind, including unused copies.
                          */
+  /* A simple foreground stage outside a pipeline whose explicit redirections
+   * are only static pathname opens: stdin input, stdout/stderr output or
+   * append. A failed open contributes ordinary command failure before status
+   * inversion. This does not certify that an open succeeds or an invocation
+   * takes place. Imported or lowered commands do not carry the certificate. */
+  bool status_file_redirections;
   /* Borrowed surviving source-word occurrences in nonoverlapping source order.
    */
   const char *tokens[SHELL_DEP_MAX_TOKENS];

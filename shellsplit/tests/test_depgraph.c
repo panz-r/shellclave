@@ -6,6 +6,7 @@
 #include "depgraph_invariants.h"
 #include "depgraph_test_workspace.h"
 #include "shell_depgraph.h"
+#include "shell_flow.h"
 #include "shell_processor.h"
 #include "shell_sequence.h"
 #include "shell_source.h"
@@ -40821,6 +40822,80 @@ TEST(redirect_frames_reuse_only_initialized_rows) {
   pass_count++;
 }
 
+typedef struct {
+  bool seen[SHELL_FLOW_MAX_POINTS];
+  uint8_t verifier, target;
+  shell_flow_point_kind_t cut;
+  bool invoked_target;
+} flow_walk_case_t;
+
+static SHELL_NONNULL(2, 3) shell_flow_visit_t
+    control_flow_visit(uint16_t id, const shell_flow_point_t *point,
+                       void *data) {
+  flow_walk_case_t *walk = data;
+  ASSERT(!walk->seen[id]);
+  walk->seen[id] = true;
+  if (point->owner == walk->target && point->kind == SHELL_FLOW_INVOKE)
+    walk->invoked_target = true;
+  return (point->owner == walk->verifier && point->kind == walk->cut)
+             ? SHELL_FLOW_CUT
+             : SHELL_FLOW_FOLLOW;
+}
+
+TEST(control_flow_reachability) {
+  static const struct {
+    const char *source;
+    shell_flow_point_kind_t cut;
+    bool supported, target_reached;
+  } cases[] = {
+      {"verify >log || deploy", SHELL_FLOW_INVOKE, true, true},
+      {"verify || deploy", SHELL_FLOW_INVOKE, true, false},
+      {"verify >log && deploy", SHELL_FLOW_RETURN_SUCCESS, true, false},
+      {"! verify >log || deploy", SHELL_FLOW_RETURN_SUCCESS, true, false},
+      {"! verify >log && deploy", SHELL_FLOW_RETURN_SUCCESS, true, true},
+      {"if verify <input; then deploy; fi", SHELL_FLOW_RETURN_SUCCESS, true,
+       false},
+      {"if verify <input; then inspect; fi && deploy",
+       SHELL_FLOW_RETURN_SUCCESS, true, true},
+      {"verify >log 1>&1 && deploy", SHELL_FLOW_RETURN_SUCCESS, false, false},
+      {"verify >log | deploy", SHELL_FLOW_RETURN_SUCCESS, false, false},
+      {"verify <<<'body' && deploy", SHELL_FLOW_RETURN_SUCCESS, false, false},
+      {"if verify; then inspect; fi >log && deploy", SHELL_FLOW_RETURN_SUCCESS,
+       false, false},
+  };
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    ASSERT(shell_dep_graph_parse(cases[t].source, strlen(cases[t].source),
+                                 "/project", NULL, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(shell_flow_graph_build(&graph, &flow) == cases[t].supported);
+    if (!cases[t].supported) {
+      ASSERT(flow.point_count == 0);
+      continue;
+    }
+    flow_walk_case_t walk = {.verifier = SHELL_FLOW_NO_OWNER,
+                             .target = SHELL_FLOW_NO_OWNER,
+                             .cut = cases[t].cut};
+    for (uint32_t i = 0; i < graph.node_count; ++i) {
+      const shell_dep_node_t *node = &graph.nodes[i];
+      if (node->type != SHELL_NODE_CMD || !node->cmd.token_count ||
+          node->cmd.token_lens[0] != 6)
+        continue;
+      if (!memcmp(node->cmd.tokens[0], "verify", 6))
+        walk.verifier = (uint8_t)i;
+      else if (!memcmp(node->cmd.tokens[0], "deploy", 6))
+        walk.target = (uint8_t)i;
+    }
+    ASSERT(walk.verifier != SHELL_FLOW_NO_OWNER);
+    ASSERT(walk.target != SHELL_FLOW_NO_OWNER);
+    ASSERT(
+        shell_flow_walk(&flow, SHELL_FLOW_ENTRY_ID, control_flow_visit, &walk));
+    ASSERT(walk.invoked_target == cases[t].target_reached);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -42202,6 +42277,7 @@ int main(int argc, char **argv) {
   RUN(validation_test_body_phantom_byte_routes);
 
   printf("\nComplex:\n");
+  RUN(control_flow_reachability);
   RUN(flat_external_boundary_work);
   RUN(graph_dump_contract);
   RUN(name_helpers);

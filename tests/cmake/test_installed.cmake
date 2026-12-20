@@ -27,6 +27,7 @@ set(expected_headers
   shell_contract.h
   shell_depgraph.h
   shell_expand.h
+  shell_flow.h
   shell_interop.h
   shell_netstring.h
   shell_processor.h

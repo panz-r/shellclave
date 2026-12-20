@@ -733,8 +733,30 @@ static void test_prior_success(void) {
   check(gate, "! if probe; then ! verify a; else ! verify b; fi && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);
 
-  check(gate, "verify a >log && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+  check(gate, "verify a >log && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check(gate, "<config verify a >>'build log' 2>err && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify a >first >second && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify a >log || deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         121);
+  check(gate, "verify a >log; deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "! verify a >log && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        121);
+  check(gate, "! verify a >log || deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if verify a <config; then deploy 2>err; fi", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "if verify a <config; then inspect; else deploy; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "verify a >log || verify b >>log && deploy", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "verify a >log | inspect && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate, "verify a >log 1>&1 && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate, "verify a >\"$LOG\" && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
   const char both_arms[] =
       "if probe; then verify a; else verify b; fi && deploy";
   check(gate, both_arms, SG_EFFECT_NO_MATCH, 0, 0);

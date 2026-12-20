@@ -1,5 +1,6 @@
 #include "sg_alloc.h"
 #include "sg_effect_internal.h"
+#include "shell_flow.h"
 #include "shell_netstring.h"
 #include "shell_processor.h"
 
@@ -669,312 +670,73 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
   return SG_OK;
 }
 
-/* IDs are biased by one so zero means no stage. A group is one root-list
- * stage; its two status arms are not successive commands in that list. */
-_Static_assert(SHELL_DEP_MAX_NODES < UINT8_MAX, "success model node IDs");
 typedef struct {
-  uint8_t head;
-  uint8_t next[SHELL_DEP_MAX_NODES];
-  uint8_t connector[SHELL_DEP_MAX_NODES];
-  uint8_t condition[SHELL_DEP_MAX_NODES];
-  uint8_t yes[SHELL_DEP_MAX_NODES], no[SHELL_DEP_MAX_NODES];
-} success_model_t;
+  const sg_effect_step_t *step;
+  const shell_dep_graph_t *graph;
+  uint32_t *visits;
+  sg_effect_result_t *best;
+  int *rank;
+  sg_error_t error;
+} prior_success_query_t;
 
-static bool success_direct(const shell_dep_node_t *node) {
-  return node->type == SHELL_NODE_CMD &&
-         node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count &&
-         node->cmd.effective_command_known &&
-         node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-         !node->cmd.backgrounded &&
-         node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-         !node->cmd.has_redirections && !node->execution_ordinal;
-}
-
-static bool success_inherited_io(const shell_dep_edge_t *edge,
-                                 const shell_dep_node_t *from,
-                                 const shell_dep_node_t *to) {
-  return (edge->type == SHELL_EDGE_READ && from->type == SHELL_NODE_FD &&
-          (to->type == SHELL_NODE_CMD || to->type == SHELL_NODE_GROUP) &&
-          from->fd.number == 0 && edge->target_fd == 0) ||
-         (edge->type == SHELL_EDGE_WRITE && to->type == SHELL_NODE_FD &&
-          (from->type == SHELL_NODE_CMD || from->type == SHELL_NODE_GROUP) &&
-          to->fd.number > 0 && edge->source_fd == to->fd.number);
-}
-
-static bool success_model_build(const shell_dep_graph_t *g,
-                                success_model_t *model) {
-  if (g->sair_source || g->status != SHELL_DEP_STATUS_OK)
+static SHELL_NONNULL(1) bool prior_success_target(prior_success_query_t *q,
+                                                  uint32_t owner) {
+  fact_truth_t target = command_test(
+      &q->graph->nodes[owner], q->step->rule.first.owner_policy, &q->error);
+  if (q->error != SG_OK || target == FACT_NO)
     return false;
-  for (uint32_t i = 0; i < g->node_count; ++i) {
-    const shell_dep_node_t *node = &g->nodes[i];
-    if ((node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE) ||
-        (node->type == SHELL_NODE_FD && node->fd.number <= 2u) ||
-        (node->type == SHELL_NODE_GROUP && node->group.if_status_lists &&
-         !node->execution_ordinal) ||
-        success_direct(node))
-      continue;
-    return false;
-  }
-
-  uint8_t parent[SHELL_DEP_MAX_NODES] = {0};
-  for (uint32_t i = 0; i < g->edge_count; ++i) {
-    const shell_dep_edge_t *e = &g->edges[i];
-    if (e->type != SHELL_EDGE_GROUP)
-      continue;
-    if (g->nodes[e->from].type != SHELL_NODE_GROUP ||
-        g->nodes[e->to].type != SHELL_NODE_CMD || parent[e->to])
-      return false;
-    parent[e->to] = (uint8_t)(e->from + 1);
-  }
-
-  /* Boundary tags identify where ordinary short-circuit lists end and
-   * the conditional selects another list. All IDs here are one-based. */
-  uint8_t prior[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t bridge_from[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t bridge_kind[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t bridge_seen[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t last[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t current_condition[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t condition_tail[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t current_section[SHELL_DEP_MAX_NODES] = {0};
-  for (uint32_t i = 0; i < g->node_count; ++i) {
-    const shell_dep_node_t *node = &g->nodes[i];
-    if (node->type != SHELL_NODE_CMD)
-      continue;
-    uint8_t entry = node->cmd.if_status_entry;
-    if (node->cmd.group_depth != (parent[i] != 0))
-      return false;
-    if (!parent[i]) {
-      if (entry)
-        return false;
-      continue;
-    }
-    uint32_t group = parent[i] - 1u;
-    uint8_t id = (uint8_t)(i + 1);
-    uint8_t current = current_section[group];
-    uint8_t condition = current_condition[group];
-    switch (entry) {
-    case SHELL_DEP_IF_LIST_NONE:
-      if (!current)
-        return false;
-      prior[i] = last[group];
-      break;
-    case SHELL_DEP_IF_LIST_CONDITION:
-      if (!condition)
-        model->condition[group] = id;
-      else {
-        if (current != SHELL_DEP_IF_LIST_THEN)
-          return false;
-        model->no[condition - 1u] = id;
-        bridge_from[i] = condition_tail[group];
-        bridge_kind[i] = SHELL_EDGE_OR;
-      }
-      current_condition[group] = id;
-      break;
-    case SHELL_DEP_IF_LIST_THEN:
-      if (current != SHELL_DEP_IF_LIST_CONDITION)
-        return false;
-      model->yes[condition - 1u] = id;
-      condition_tail[group] = last[group];
-      bridge_from[i] = last[group];
-      bridge_kind[i] = SHELL_EDGE_AND;
-      break;
-    case SHELL_DEP_IF_LIST_ELSE:
-      if (current != SHELL_DEP_IF_LIST_THEN)
-        return false;
-      model->no[condition - 1u] = id;
-      bridge_from[i] = condition_tail[group];
-      bridge_kind[i] = SHELL_EDGE_OR;
-      break;
-    default:
-      return false;
-    }
-    if (entry)
-      current_section[group] = entry;
-    last[group] = id;
-  }
-
-  for (uint32_t i = 0; i < g->edge_count; ++i) {
-    const shell_dep_edge_t *e = &g->edges[i];
-    const shell_dep_node_t *from = &g->nodes[e->from];
-    const shell_dep_node_t *to = &g->nodes[e->to];
-    if (e->type == SHELL_EDGE_ARG || e->type == SHELL_EDGE_GROUP ||
-        success_inherited_io(e, from, to))
-      continue;
-    if ((e->type != SHELL_EDGE_SEQ && e->type != SHELL_EDGE_AND &&
-         e->type != SHELL_EDGE_OR) ||
-        (from->type != SHELL_NODE_CMD && from->type != SHELL_NODE_GROUP) ||
-        (to->type != SHELL_NODE_CMD && to->type != SHELL_NODE_GROUP) ||
-        parent[e->from] != parent[e->to])
-      return false;
-    if (parent[e->from]) {
-      if (bridge_kind[e->to]) {
-        if (bridge_from[e->to] != e->from + 1u ||
-            bridge_kind[e->to] != e->type || bridge_seen[e->to])
-          return false;
-        bridge_seen[e->to] = true;
-        continue;
-      }
-      if (prior[e->to] != e->from + 1u)
-        return false;
-    }
-    if (model->connector[e->to] || model->next[e->from])
-      return false;
-    model->connector[e->to] = (uint8_t)e->type;
-    model->next[e->from] = (uint8_t)(e->to + 1);
-  }
-
-  uint32_t roots = 0;
-  for (uint32_t i = 0; i < g->node_count; ++i) {
-    const shell_dep_node_t *node = &g->nodes[i];
-    if (node->type == SHELL_NODE_GROUP) {
-      if (!model->condition[i] ||
-          (current_section[i] != SHELL_DEP_IF_LIST_THEN &&
-           current_section[i] != SHELL_DEP_IF_LIST_ELSE))
-        return false;
-    } else if (node->type != SHELL_NODE_CMD)
-      continue;
-    if (parent[i]) {
-      if ((prior[i] && !model->connector[i]) ||
-          (bridge_kind[i] && !bridge_seen[i]))
-        return false;
-      continue;
-    }
-    ++roots;
-    if (!model->connector[i]) {
-      if (model->head)
-        return false;
-      model->head = (uint8_t)(i + 1);
-    }
-  }
-  uint32_t seen = 0;
-  for (uint8_t id = model->head; id; id = model->next[id - 1u])
-    if (++seen > roots)
-      return false;
-  return seen == roots;
+  consider(q->best, q->rank, q->step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+           owner, UINT32_MAX);
+  return true;
 }
 
-enum { SUCCESS = 1u, FAILURE = 2u, EITHER = SUCCESS | FAILURE };
-
-static sg_error_t success_step(const sg_effect_step_t *step,
-                               const shell_dep_graph_t *g, uint32_t i,
-                               bool modeled, uint32_t *visits,
-                               sg_effect_result_t *best, int *rank,
-                               unsigned *status, bool *undecided) {
-  if (++*visits > SG_EFFECT_MAX_VISITS)
-    return SG_ERR_TRUNC;
-  sg_error_t error = SG_OK;
-  fact_truth_t target =
-      command_test(&g->nodes[i], step->rule.first.owner_policy, &error);
-  if (error != SG_OK)
-    return error;
-  if (target != FACT_NO) {
-    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, i,
-             UINT32_MAX);
-    *undecided = true;
-    return SG_OK;
+/* Cut only actual successful returns of definitely matching verifiers.
+ * Reachability of any remaining candidate target leaves the proof unknown. */
+static SHELL_NONNULL(2, 3) shell_flow_visit_t
+    prior_success_visit(uint16_t id, const shell_flow_point_t *point,
+                        void *data) {
+  (void)id;
+  prior_success_query_t *q = data;
+  if (++*q->visits > SG_EFFECT_MAX_VISITS) {
+    q->error = SG_ERR_TRUNC;
+    return SHELL_FLOW_STOP;
   }
-  if (modeled) {
+  if (point->kind == SHELL_FLOW_INVOKE) {
+    if (prior_success_target(q, point->owner) || q->error != SG_OK)
+      return SHELL_FLOW_STOP;
+  } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
     fact_truth_t guard =
-        command_test(&g->nodes[i], step->rule.second.owner_policy, &error);
-    /* Discard raw command success before applying shell status inversion. */
-    *status = guard != FACT_YES                  ? EITHER
-              : g->nodes[i].cmd.pipeline_negated ? SUCCESS
-                                                 : FAILURE;
+        command_test(&q->graph->nodes[point->owner],
+                     q->step->rule.second.owner_policy, &q->error);
+    if (q->error != SG_OK)
+      return SHELL_FLOW_STOP;
+    if (guard == FACT_YES)
+      return SHELL_FLOW_CUT;
   }
-  return error;
-}
-
-/* Track only paths with no definite successful verifier yet. Every command
- * may return either status, but a successful verifier leaves this path set.
- * Skipped list members keep the previous status. An if transfers each
- * remaining condition outcome to its arm and joins the returned statuses.
- * Certified group members contain no groups, so this recurses one level. */
-static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 9) sg_error_t
-    success_list(const sg_effect_step_t *step, const shell_dep_graph_t *g,
-                 const success_model_t *model, uint8_t head, uint32_t *visits,
-                 sg_effect_result_t *best, int *rank, unsigned *returned,
-                 bool *undecided) {
-  unsigned status = EITHER;
-  for (uint8_t id = head; id; id = model->next[id - 1u]) {
-    uint32_t i = id - 1u;
-    unsigned required = model->connector[i] == SHELL_EDGE_AND  ? SUCCESS
-                        : model->connector[i] == SHELL_EDGE_OR ? FAILURE
-                                                               : EITHER;
-    if (!(status & required))
-      continue;
-    unsigned skipped = status & ~required;
-    if (!model->condition[i]) {
-      sg_error_t error = success_step(step, g, i, true, visits, best, rank,
-                                      &status, undecided);
-      if (error != SG_OK || *undecided)
-        return error;
-    } else {
-      unsigned completed = 0;
-      uint8_t head = model->condition[i];
-      for (;;) {
-        unsigned condition, branch;
-        uint32_t at = head - 1u;
-        sg_error_t error = success_list(step, g, model, head, visits, best,
-                                        rank, &condition, undecided);
-        if (error != SG_OK || *undecided)
-          return error;
-        if (condition & SUCCESS) {
-          error = success_list(step, g, model, model->yes[at], visits, best,
-                               rank, &branch, undecided);
-          if (error != SG_OK || *undecided)
-            return error;
-          completed |= branch;
-        }
-        if (!(condition & FAILURE))
-          break;
-        head = model->no[at];
-        if (!head) {
-          /* No selected arm: the condition failed, but the if succeeds. */
-          completed |= SUCCESS;
-          break;
-        }
-        if (!model->yes[head - 1u]) {
-          error = success_list(step, g, model, head, visits, best, rank,
-                               &branch, undecided);
-          if (error != SG_OK || *undecided)
-            return error;
-          completed |= branch;
-          break;
-        }
-      }
-      /* Invert the compound result, not the status used to select an arm. */
-      status = g->nodes[i].group.pipeline_negated
-                   ? ((completed & SUCCESS) << 1) | ((completed & FAILURE) >> 1)
-                   : completed;
-    }
-    status |= skipped;
-  }
-  *returned = status;
-  return SG_OK;
+  return SHELL_FLOW_FOLLOW;
 }
 
 static sg_error_t eval_prior_success(const sg_effect_step_t *step,
                                      const shell_dep_graph_t *g,
-                                     const success_model_t *model,
+                                     const shell_flow_graph_t *flow,
                                      uint32_t *visits, sg_effect_result_t *best,
                                      int *rank) {
-  bool undecided = false;
-  unsigned status = EITHER;
-  if (model)
-    return success_list(step, g, model, model->head, visits, best, rank,
-                        &status, &undecided);
+  prior_success_query_t q = {step, g, visits, best, rank, SG_OK};
+  if (flow) {
+    shell_flow_walk(flow, SHELL_FLOW_ENTRY_ID, prior_success_visit, &q);
+    return q.error;
+  }
   for (uint32_t i = 0; i < g->node_count; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
-    sg_error_t error = success_step(step, g, i, false, visits, best, rank,
-                                    &status, &undecided);
-    if (error != SG_OK || undecided)
-      return error;
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    if (prior_success_target(&q, i) || q.error != SG_OK)
+      break;
   }
-  return SG_OK;
+  return q.error;
 }
 
 sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
@@ -984,7 +746,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   int rank = -1;
   uint32_t visits = 0;
   sg_error_t error = SG_OK;
-  success_model_t model;
+  shell_flow_graph_t flow;
   bool model_checked = false, modeled = false;
   for (size_t p = 0; p < plan->count; ++p) {
     const sg_effect_step_t *step = &plan->steps[p];
@@ -993,11 +755,10 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       break;
     if (step->rule.action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS) {
       if (!model_checked) {
-        model = (success_model_t){0};
-        modeled = success_model_build(graph, &model);
+        modeled = shell_flow_graph_build(graph, &flow);
         model_checked = true;
       }
-      error = eval_prior_success(step, graph, modeled ? &model : NULL, &visits,
+      error = eval_prior_success(step, graph, modeled ? &flow : NULL, &visits,
                                  &best, &rank);
       if (error != SG_OK)
         return error;

@@ -256,8 +256,10 @@ typedef enum {
    * &&, or ||. Stages are direct simple commands or top-level if commands
    * with if/elif condition and then lists and an optional else list of
    * such commands. Status inversion affects the route, not whether the
-   * verifier itself succeeded. Pipes, wrappers, redirects, timing, and
-   * nested compounds are outside this proof. A missing proof contributes
+   * verifier itself succeeded. Direct commands can use static pathname
+   * opens on stdin/stdout/stderr, which can fail before the invocation.
+   * Pipes, wrappers, other redirects, timing, and nested compounds are
+   * outside this proof. A missing proof contributes
    * the configured outcome with UNKNOWN status. No applicable target
    * contributes nothing. This is a static condition on reaching the target,
    * not a runtime guarantee or executable identity check. */

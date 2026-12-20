@@ -54,6 +54,7 @@ set(SHELLCLAVE_PUBLIC_HEADERS
   shellsplit/include/relative_permutation_entropy.h
   shellsplit/include/shell_abstract.h
   shellsplit/include/shell_depgraph.h
+  shellsplit/include/shell_flow.h
   shellsplit/include/shell_expand.h
   shellsplit/include/shell_interop.h
   shellsplit/include/shell_netstring.h
@@ -122,6 +123,7 @@ set(SHELLSPLIT_SOURCES
   shellsplit/src/shell_conditional.c
   shellsplit/src/shell_test.c
   shellsplit/src/shell_depgraph.c
+  shellsplit/src/shell_flow.c
   shellsplit/src/shell_expand.c
   shellsplit/src/shell_heredoc.c
   shellsplit/src/shell_interop.c
