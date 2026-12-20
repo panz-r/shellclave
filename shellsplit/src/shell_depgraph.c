@@ -12913,9 +12913,13 @@ static SHELL_NONNULL(1) bool dep_command_without_subject(
       return false;
     if (dep_token_static_equals(word, "--"))
       end_options = true;
-    else if (!dep_token_static_equals(word, "-V") &&
-             !dep_static_short_flags(word, "pv"))
-      return false;
+    else {
+      dep_short_options_t flags = {.allowed = "pvV"};
+      if (!shell_source_visit_static_argument(word->start, word->len,
+                                              dep_short_option_byte, &flags) ||
+          flags.phase != 2 || flags.bad)
+        return false;
+    }
   }
   return true;
 }
