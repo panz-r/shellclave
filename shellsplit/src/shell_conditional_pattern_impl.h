@@ -901,9 +901,36 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   shell_scalar_character_bounds_t bounds;
   if (!shell_scalar_character_bounds(subject, subject_length, &bounds))
     return SHELL_CASE_MATCH_LIMIT;
-  if (!bounds.utf8_valid ||
-      (pattern.has_nonascii_set && bounds.prefix != subject_length))
+  if (!bounds.utf8_valid)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
+  if (pattern.has_nonascii_set && bounds.prefix != subject_length) {
+    /* Singleton sets containing only strict UTF-8 members: a non-ASCII
+     * selector uses at least two bytes in C/POSIX, so one atom cannot
+     * match. UTF-8 mode compares one complete scalar, never a lead byte. */
+    if (pattern.count != 1u || pattern.atoms[0].kind != '[')
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+    bool negate = pattern.atoms[0].negate;
+    bool member = false;
+    size_t i = 1u + negate;
+    size_t end = pattern.length - 1u;
+    for (; i < end;) {
+      if (pattern.bytes[i] < 128u)
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
+      size_t width = conditional_utf8_literal_width(&pattern, i);
+      if (!width || width > end - i)
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
+      if (!shell_source_work_charge(width))
+        return SHELL_CASE_MATCH_LIMIT;
+      member |=
+          width == subject_length && !memcmp(pattern.bytes + i, subject, width);
+      i += width;
+    }
+    if (bounds.lower == 1u && member != negate) {
+      *modes |= CASE_MATCH_UTF8_MODE;
+      return SHELL_CASE_MAY_MATCH;
+    }
+    return SHELL_CASE_NO_MATCH;
+  }
   const char *rest = subject;
   size_t remaining = subject_length;
   bool bytes, characters;
