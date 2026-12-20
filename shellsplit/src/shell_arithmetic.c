@@ -909,6 +909,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                          (right.boolean && magnitude_known(left) &&
                           defined_magnitude(left) > 1)))
       return (arithmetic_value_t){.nonzero = true};
+    if (op == OP_XOR &&
+        ((left.lower_two && parity(left) == PARITY_EVEN && right.known &&
+          (right.value == 1 || right.value == -1)) ||
+         (right.lower_two && parity(right) == PARITY_EVEN && left.known &&
+          (left.value == 1 || left.value == -1))))
+      return signed_magnitude(1);
     /* Opposite low bits make the XOR result odd and nonzero. */
     if (op == OP_XOR &&
         ((parity(left) == PARITY_ODD && parity(right) == PARITY_EVEN) ||
