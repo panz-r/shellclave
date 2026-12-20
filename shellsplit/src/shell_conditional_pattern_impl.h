@@ -1521,11 +1521,9 @@ static SHELL_NONNULL(1, 3, 5) uint64_t
   return 0;
 }
 
-static SHELL_NONNULL(1) bool case_proof_fixed_covers(const char *source,
-                                                     size_t other,
-                                                     size_t other_end,
-                                                     size_t start, size_t end,
-                                                     bool lists) {
+static SHELL_NONNULL(1, 7) bool case_proof_fixed_prefix(
+    const char *source, size_t other, size_t other_end, size_t start,
+    size_t end, bool lists, size_t *after) {
   while (other < other_end && start < end) {
     bool outer_complement, inner_complement;
     uint64_t outer = case_proof_fixed_atom(source, other_end, &other, lists,
@@ -1538,7 +1536,19 @@ static SHELL_NONNULL(1) bool case_proof_fixed_covers(const char *source,
         (outer_complement ? (outer & ~inner) : (inner & ~outer)))
       return false;
   }
-  return other == other_end && start == end;
+  *after = start;
+  return other == other_end;
+}
+
+static SHELL_NONNULL(1) bool case_proof_fixed_covers(const char *source,
+                                                     size_t other,
+                                                     size_t other_end,
+                                                     size_t start, size_t end,
+                                                     bool lists) {
+  size_t after;
+  return case_proof_fixed_prefix(source, other, other_end, start, end, lists,
+                                 &after) &&
+         after == end;
 }
 
 static SHELL_NONNULL(1) size_t
@@ -1563,8 +1573,16 @@ static SHELL_NONNULL(1) bool case_proof_aligned_star(const char *source,
   if (inner == end)
     return false;
   /* Atom parsing on both sides rejects escaped or additional stars. */
-  return case_proof_fixed_covers(source, other, outer, start, inner, true) &&
-         case_proof_fixed_covers(source, outer + 1, other_end, inner + 1, end,
+  size_t after;
+  if (!case_proof_fixed_prefix(source, other, outer, start, inner, true,
+                               &after))
+    return false;
+  while (after < inner) {
+    bool complement;
+    if (!case_proof_fixed_atom(source, inner, &after, true, &complement))
+      return false;
+  }
+  return case_proof_fixed_covers(source, outer + 1, other_end, inner + 1, end,
                                  true);
 }
 
