@@ -35073,11 +35073,7 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
         primary->operand_count == 2 &&
         ((condition.operand_count == 2 &&
           condition.predicate == primary->predicate) ||
-         (!condition.operand_count &&
-          !shell_conditional_word_dynamic(source + primary->operands[0],
-                                          primary->operand_lengths[0]) &&
-          !shell_conditional_word_dynamic(source + primary->operands[1],
-                                          primary->operand_lengths[1]))) &&
+         !condition.operand_count) &&
         primary->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
         primary->predicate <= SHELL_CONDITIONAL_FILE_SAME &&
         dep_loop_comparison_empty(source + primary->operands[0],
@@ -45868,6 +45864,25 @@ static SHELL_NONNULL(1, 2) bool dep_validate_scalar_span(
   return true;
 }
 
+/* The prior graph checks bind comparison documents to exact primary
+ * operand spans. Recheck their value-level empty bits against the current
+ * SAIR binding view, including records from compound guards. */
+static SHELL_NONNULL(1, 2, 4) bool dep_sair_comparison_operands_valid(
+    const shell_dep_graph_t *graph, const dep_validation_index_t *index,
+    uint32_t comparison, const dep_loop_variable_view_t *variables) {
+  uint32_t operands[2] = {index->comparison_left_doc[comparison],
+                          index->comparison_right_doc[comparison]};
+  unsigned bits = 0;
+  for (unsigned side = 0; side < 2; ++side) {
+    const shell_dep_doc_t *doc = &graph->nodes[operands[side] - 1].doc;
+    bool empty;
+    if (!dep_loop_comparison_empty(doc->path, doc->path_len, variables, &empty))
+      return false;
+    bits |= (unsigned)empty << side;
+  }
+  return graph->nodes[comparison].file_comparison.empty_operands == bits;
+}
+
 static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     const shell_dep_graph_t *graph, const dep_validation_index_t *index,
     shell_dep_graph_validation_t *result, uint32_t command_count,
@@ -46358,18 +46373,17 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         if (ok && command->conditional_operand_count == 2 &&
             command->conditional_predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
             command->conditional_predicate <= SHELL_CONDITIONAL_FILE_SAME) {
-          bool left_empty, right_empty;
           uint32_t comparison = index->conditional_comparison[node];
-          ok =
-              comparison &&
-              dep_loop_comparison_empty(command->conditional_operands[0],
-                                        command->conditional_operand_lengths[0],
-                                        &variable_view, &left_empty) &&
-              dep_loop_comparison_empty(command->conditional_operands[1],
-                                        command->conditional_operand_lengths[1],
-                                        &variable_view, &right_empty) &&
-              graph->nodes[comparison - 1].file_comparison.empty_operands ==
-                  (unsigned)(left_empty | (right_empty << 1));
+          ok = comparison && dep_sair_comparison_operands_valid(
+                                 graph, index, comparison - 1, &variable_view);
+        } else if (ok && compound && index->conditional_comparison[node]) {
+          for (uint32_t edge = 0; edge < graph->edge_count && ok; ++edge) {
+            const shell_dep_edge_t *relation = &graph->edges[edge];
+            if (relation->type == SHELL_EDGE_FILE_COMPARE &&
+                relation->from == node)
+              ok = dep_sair_comparison_operands_valid(
+                  graph, index, relation->to, &variable_view);
+          }
         }
       } else {
         uint32_t last_token = command->token_count - 1;

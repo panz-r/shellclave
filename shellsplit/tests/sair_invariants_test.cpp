@@ -93,11 +93,17 @@ bool lowered_compound_file_guards(arena &workspace) {
     const char *expression;
     unsigned compares;
     bool enters;
+    unsigned reads = 0;
   } fixtures[] = {
       {"x || '' -ef /left", 0, true},
       {"x && '' -ef /left", 1, false},
       {"'' -nt /left || /right -ot ''", 2, false},
       {"x && /left -nt ''", 3, false},
+      {"x || $x -ef /left", 0, true},
+      {"x && $x -ef /left", 1, false, 1},
+      {"$x -nt /left || /right -ot $x", 2, false, 2},
+      {"x && /left -nt $x", 3, false, 1},
+      {"x && $unknown -ef /left", 3, false},
   };
   for (const auto &fixture : fixtures) {
     const std::string source = std::string("if [[ ") + fixture.expression +
@@ -106,18 +112,23 @@ bool lowered_compound_file_guards(arena &workspace) {
     if (!workspace.limits(source.size(), limits))
       return fail("compound file workspace", source);
     shell_dep_graph_t graph;
+    const shell_dep_entry_scalar_t empty = {
+        "x", "", 1, 0, SHELL_DEP_SCALAR_EXACT, 0, {}};
     auto status = shell_dep_graph_parse_with_entry_scalars(
-        source.data(), source.size(), "/workspace", &limits, nullptr, 0,
-        &graph);
+        source.data(), source.size(), "/workspace", &limits, &empty, 1, &graph);
     if (fixture.compares == 3) {
       if (status != SHELL_DEP_EUNMODELED || graph.sair_operation_count)
         return fail("indeterminate compound file guard was lowered", source);
       continue;
     }
-    if (status != SHELL_DEP_OK || graph.sair_operation_count != 4 ||
+    if (status != SHELL_DEP_OK ||
+        graph.sair_operation_count != 4 + fixture.reads ||
         !shell_dep_graph_validate(&graph).valid)
       return fail("compound file graph must validate", source);
-    unsigned comparisons = 0, paths = 0, guards = 0, arms = 0;
+    unsigned comparisons = 0, paths = 0, guards = 0, arms = 0, reads = 0;
+    for (uint32_t i = 0; i < graph.edge_count; ++i)
+      reads += graph.edges[i].type == SHELL_EDGE_ENV &&
+               graph.edges[i].flags == SHELL_DEP_EDGE_FLAG_ENV_READ;
     const char *arm = fixture.enters ? "selected" : "other";
     for (uint32_t i = 0; i < graph.node_count; ++i) {
       const auto &node = graph.nodes[i];
@@ -143,7 +154,7 @@ bool lowered_compound_file_guards(arena &workspace) {
       }
     }
     if (comparisons != fixture.compares || paths != fixture.compares ||
-        guards != 1 || arms != 1)
+        guards != 1 || arms != 1 || reads != fixture.reads)
       return fail("wrong reached compound file observation set", source);
   }
   return true;

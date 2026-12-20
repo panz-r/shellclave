@@ -1170,17 +1170,17 @@ typedef struct {
  * explicit UTF-8 set can retain compatible ASCII members in both modes.
  * Positive extglob groups can be sequenced or nested within 128 source
  * bytes and four group levels, with ordinary wildcards, explicit ASCII or
- * UTF-8 set members, and portable collating symbols. Composed alpha
- * classes prove only what follows from the required ASCII letter
- * witnesses and the pattern structure. A single outer negative group may
- * have static
- * literal affixes. The executor must have extglob enabled for that syntax.
- * A known selector's dispatch must agree in C/POSIX and UTF-8 modes.
+ * UTF-8 set members, and portable collating symbols. Composed named
+ * classes use required witnesses; simple alphanumeric ranges contribute
+ * only possible matches, independent of executor collation. A single
+ * outer negative group may have static literal affixes. The executor must have
+ * extglob enabled for that syntax. A known selector's dispatch must agree in
+ * C/POSIX and UTF-8 modes.
  * `;&` enters the following arm and `;;&` resumes testing the original
  * selector when the continuation can be proved. `;;` exits regardless
  * of body status. A selected empty arm or a case with no match succeeds.
- * Dynamic patterns, ranges and general locale-sensitive class tests are
- * outside the ordinary graph's subset.
+ * Dynamic patterns and proofs requiring arbitrary locale membership
+ * or range membership are outside the ordinary graph's subset.
  * The same bounded extglob subset is available on the static right operand
  * of `[[ == ]]` and `[[ != ]]` without an extglob startup requirement.
  * Ambiguous character-mode results leave both conditional paths possible.
