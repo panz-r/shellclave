@@ -1934,11 +1934,17 @@ static SHELL_NONNULL(1,
       ++i;
     } else {
       bool complement;
-      if (!case_proof_fixed_atom(source, end, &i, true, &complement))
+      uint64_t atom = case_proof_fixed_atom(source, end, &i, true, &complement);
+      if (!atom)
         return false;
-      /* A supported but nonliteral atom has one position and no required
-       * literal byte. A literal island cannot use it to bridge runs. */
-      runs->text[runs->length++] = 0;
+      static const unsigned char members[] =
+          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+      /* A positive singleton has a required literal. Other fixed atoms
+       * stay opaque to literal matching. */
+      unsigned char literal = 0;
+      if (!complement && !(atom & (atom - 1)))
+        literal = members[shell_ctz64(atom)];
+      runs->text[runs->length++] = literal;
     }
   }
   return true;
