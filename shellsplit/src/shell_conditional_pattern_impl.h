@@ -993,7 +993,7 @@ shell_error_t shell_case_select_arms(const char *source,
   if (shell_source_resource_error() != SHELL_OK)
     return SHELL_ETRUNC;
   bool remaining = true;
-  bool forced = false, ran_body = false;
+  bool forced = false, ran_body = false, uncertain = false;
   bool selected[SHELL_MAX_CASE_CLAUSES];
   shell_case_dispatch_t result = {.first_body = UINT16_MAX};
   uint16_t next = group->case_first_clause;
@@ -1012,9 +1012,6 @@ shell_error_t shell_case_select_arms(const char *source,
      * Still admit its pattern before continuing. */
     bool empty_retest = group->end && !subject && !forced && retest &&
                         !clause->command_count && !clause->group_count;
-    if ((fallthrough || (retest && !empty_retest)) && !subject)
-      return SHELL_EPARSE;
-    result.sequential |= fallthrough || (retest && !empty_retest);
     const char *value = remaining && !forced ? subject : NULL;
     shell_case_match_t match = shell_case_clause_match(
         source, clause->patterns_start, clause->body_start, value,
@@ -1032,6 +1029,13 @@ shell_error_t shell_case_select_arms(const char *source,
     }
     selected[arm] = forced || (remaining && match != SHELL_CASE_NO_MATCH);
     if (selected[arm]) {
+      if (!group->end && !subject && (fallthrough || retest))
+        return SHELL_EPARSE;
+      /* A universal alternative can settle an unresolved selector. Do
+       * not publish a sequential plan if any live arm was only possible,
+       * rather than certain: such a plan needs a state join we do not model. */
+      uncertain |= !subject && !forced && match == SHELL_CASE_MAY_MATCH;
+      result.sequential |= fallthrough || retest;
       bool has_body = clause->command_count != 0 || clause->group_count != 0;
       if (has_body && !ran_body)
         result.first_body = arm;
@@ -1046,6 +1050,8 @@ shell_error_t shell_case_select_arms(const char *source,
     if (selected[arm] && retest)
       remaining = true;
   }
+  if (result.sequential && uncertain)
+    return SHELL_EPARSE;
   result.choices = result.sequential ? 1 : result.choices + remaining;
   result.empty_success =
       result.sequential ? !ran_body : result.empty_success || remaining;

@@ -29662,6 +29662,28 @@ TEST(case_retest_carries_state_past_unmatched_arms) {
   pass_count++;
 }
 
+TEST(case_universal_pattern_settles_sequential_unknown_selector) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case \"$mode\" in *) exec 3<input ;& x) cat <&3 ;; esac",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int input = find_file_doc(&graph, "input");
+  int cat = find_cmd_tokens(&graph, "cat", NULL);
+  ASSERT(input >= 0 && cat >= 0 &&
+         has_edge(&graph, SHELL_EDGE_READ, (uint32_t)input, (uint32_t)cat));
+  ASSERT(parse("case \"$mode\" in *) false ;;& *) : ;; esac && cat <after",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  input = find_file_doc(&graph, "after");
+  cat = find_cmd_tokens(&graph, "cat", NULL);
+  ASSERT(input >= 0 && cat >= 0 &&
+         has_edge(&graph, SHELL_EDGE_READ, (uint32_t)input, (uint32_t)cat));
+  ASSERT(parse("case \"$mode\" in *) : ;;& y) : ;; esac", &graph) ==
+         SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -31565,6 +31587,7 @@ int main(int argc, char **argv) {
   RUN(case_fallthrough_carries_returning_state);
   RUN(case_empty_retest_does_not_consume_unknown_selector);
   RUN(case_retest_carries_state_past_unmatched_arms);
+  RUN(case_universal_pattern_settles_sequential_unknown_selector);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);
