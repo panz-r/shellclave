@@ -5420,8 +5420,29 @@ static bool case_selector_literal_byte(unsigned char byte) {
   return byte >= ' ' && byte <= '~' && !shell_ascii_in("\"\\$`!", byte);
 }
 
-/* A single quoted scalar expansion cannot change the raw literal bytes
- * surrounding it. Give up on other quote or expansion forms. */
+/* Consume one named scalar in the already framed double-quoted word.
+ * The caller has seen '$' before the closing quote. */
+static SHELL_NONNULL(1, 3) bool case_selector_skip_scalar(const char *word,
+                                                          size_t limit,
+                                                          size_t *at) {
+  size_t cursor = *at + 1;
+  bool braced = cursor < limit && word[cursor] == '{';
+  cursor += braced;
+  if (cursor == limit ||
+      !(shell_ascii_alpha((unsigned char)word[cursor]) || word[cursor] == '_'))
+    return false;
+  do {
+    ++cursor;
+  } while (cursor < limit && (shell_ascii_alnum((unsigned char)word[cursor]) ||
+                              word[cursor] == '_'));
+  if (braced && (cursor == limit || word[cursor++] != '}'))
+    return false;
+  *at = cursor;
+  return true;
+}
+
+/* Quoted scalar expansions cannot change either outer literal run.
+ * Keep at most two holes; a larger word falls back to ordinary dispatch. */
 static case_selector_affixes_t case_selector_affixes(const char *word,
                                                      size_t length) {
   case_selector_affixes_t none = {0};
@@ -5429,30 +5450,28 @@ static case_selector_affixes_t case_selector_affixes(const char *word,
       word[0] != '"' || word[length - 1] != '"' ||
       !shell_source_work_charge(length))
     return none;
-  size_t hole = 1;
-  while (hole < length - 1 &&
-         case_selector_literal_byte((unsigned char)word[hole]))
-    ++hole;
-  if (length - hole < 3 || word[hole] != '$')
-    return none;
-  bool braced = word[hole + 1] == '{';
-  size_t name = hole + (braced ? 2 : 1);
-  if (!(shell_ascii_alpha((unsigned char)word[name]) || word[name] == '_'))
-    return none;
-  size_t suffix = name + 1;
-  while (
-      suffix < length - 1 &&
-      (shell_ascii_alnum((unsigned char)word[suffix]) || word[suffix] == '_'))
-    ++suffix;
-  /* Unbraced names consume the entire identifier; a following eligible
-   * non-identifier byte starts the literal right anchor. */
-  if (braced && word[suffix++] != '}')
-    return none;
-  for (size_t i = suffix; i < length - 1; ++i)
-    if (!case_selector_literal_byte((unsigned char)word[i]))
+  size_t limit = length - 1;
+  size_t cursor = 1, prefix_end = 0, suffix = 1;
+  unsigned holes = 0;
+  while (cursor < limit) {
+    unsigned char byte = (unsigned char)word[cursor];
+    if (case_selector_literal_byte(byte)) {
+      ++cursor;
+      continue;
+    }
+    if (byte != '$' || holes == 2)
       return none;
-  return (case_selector_affixes_t){word + 1, word + suffix, hole - 1,
-                                   length - 1 - suffix};
+    if (!holes)
+      prefix_end = cursor;
+    if (!case_selector_skip_scalar(word, limit, &cursor))
+      return none;
+    suffix = cursor;
+    ++holes;
+  }
+  if (!holes)
+    return none;
+  return (case_selector_affixes_t){word + 1, word + suffix, prefix_end - 1,
+                                   limit - suffix};
 }
 
 /* The original dispatch covers continuations and status joins. This local
