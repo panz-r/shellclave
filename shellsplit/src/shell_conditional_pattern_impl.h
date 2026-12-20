@@ -4967,6 +4967,29 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_pattern_previously_missed(
   return count && case_clause_covered(source, parsed, misses, count, clause);
 }
 
+/* Concatenation adds proven lengths, not assumptions about unknown
+ * generators. Keep exact witnesses and tail witnesses separate. */
+static SHELL_NONNULL(5, 6) bool case_proof_length_product(
+    uint32_t first, unsigned first_tail, uint32_t second, unsigned second_tail,
+    uint32_t *exact, unsigned *threshold) {
+  unsigned product_tail = first_tail + second_tail;
+  uint32_t product = 0;
+  for (uint32_t bits = first; bits; bits &= bits - 1u) {
+    if (!shell_source_work_charge(1))
+      return false;
+    unsigned width = (unsigned)shell_ctz32(bits);
+    product |= second << width;
+    if (product_tail > width + second_tail)
+      product_tail = width + second_tail;
+  }
+  if (second && product_tail > first_tail + (unsigned)shell_ctz32(second))
+    product_tail = first_tail + (unsigned)shell_ctz32(second);
+  *exact |= product;
+  if (product_tail < *threshold)
+    *threshold = product_tail;
+  return true;
+}
+
 /* Pure question runs exclude every word of one length. If a contiguous
  * run also has a star, it excludes every word at or above that length.
  * Length is interpreted independently in each admitted executor mode. */
@@ -5017,31 +5040,6 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
             }
           }
         }
-        /* Compose independent sibling groups through complete witnesses
-         * for both factors; unknown lengths never contribute. */
-        if (end - (stop + 1) >= 3 && source[stop + 2] == '(') {
-          uint32_t suffix = 0, product = 0;
-          unsigned suffix_tail = 33, product_tail = 33;
-          if (!case_proof_length_piece(source, stop + 1, end, &suffix,
-                                       &suffix_tail, depth + 1))
-            return false;
-          for (uint32_t bits = lengths; bits; bits &= bits - 1) {
-            if (!shell_source_work_charge(1))
-              return false;
-            unsigned n = (unsigned)shell_ctz32(bits);
-            product |= suffix << n;
-            if (n + suffix_tail < product_tail)
-              product_tail = n + suffix_tail;
-          }
-          if (suffix && tail + (unsigned)shell_ctz32(suffix) < product_tail)
-            product_tail = tail + (unsigned)shell_ctz32(suffix);
-          if (tail + suffix_tail < product_tail)
-            product_tail = tail + suffix_tail;
-          *exact |= product;
-          if (product_tail < *threshold)
-            *threshold = product_tail;
-          return true;
-        }
         /* A raw fixed number of question atoms shifts all witnessed
          * lengths. A suffix star also extends the smallest such length. */
         unsigned shift = 0;
@@ -5049,6 +5047,18 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
         for (size_t i = stop + 1; i < end; ++i) {
           if (!shell_source_work_charge(1))
             return false;
+          /* A later positive group may follow raw question/star atoms.
+           * Keep immediate complements eligible as before. */
+          bool adjacent_complement = i == stop + 1u && end - i >= 3u &&
+                                     source[i] == '!' && source[i + 1u] == '(';
+          if (case_proof_choice_opener(source, i, end) || adjacent_complement) {
+            uint32_t suffix = 0;
+            unsigned suffix_tail = 33;
+            return case_proof_length_piece(source, stop + 1, end, &suffix,
+                                           &suffix_tail, depth + 1) &&
+                   case_proof_length_product(lengths, tail, suffix, suffix_tail,
+                                             exact, threshold);
+          }
           size_t empty = case_proof_empty_quote_width(source + i, end - i);
           if (empty) {
             if (!shell_source_work_charge(empty - 1u))
