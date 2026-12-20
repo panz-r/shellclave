@@ -33178,7 +33178,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       /* A formatless printf returns usage status before output. */
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "printf") &&
-          dep_builtin_no_operands(tokens, effective_command))
+          (dep_builtin_no_operands(tokens, effective_command) ||
+           dep_bad_short_options(tokens, effective_command, "v", false, 'v')))
         outcomes = DEP_STATUS_MAY_FAIL;
       /* The empty direct wrapper returns without looking up any target. */
       if (command < tokens->count &&
