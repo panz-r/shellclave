@@ -36922,11 +36922,21 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
        (choice.operand_length == 2u && (!memcmp(choice.operand, "?*", 2u) ||
                                         !memcmp(choice.operand, "*?", 2u)))) &&
       dep_for_pattern_trims_entire_value(&choice);
-  if (!erases && choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
-      choice.op != 'A')
+  bool literal_trim =
+      (choice.op == '#' || choice.op == '%') &&
+      (choice.literal_trim || dep_loop_literal_default(&choice)) &&
+      choice.operand_length;
+  if (!literal_trim && !erases && choice.op != '-' && choice.op != 'D' &&
+      choice.op != '+' && choice.op != 'A')
     return false;
   variable = dep_for_find_bound_parameter(vars, choice.name, choice.name_length,
                                           choice.name_logical_length);
+  if (literal_trim)
+    return variable && variable->kind == SHELL_DEP_SCALAR_EXACT &&
+           variable->value && variable->value->word.first &&
+           variable->value->word.first_length == choice.operand_length &&
+           shell_test_span_equal(variable->value->word.first, choice.operand,
+                                 choice.operand_length);
   if (erases) {
     if (!variable)
       return false;
