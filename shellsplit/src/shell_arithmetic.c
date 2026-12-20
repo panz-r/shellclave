@@ -603,6 +603,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if ((op == OP_DIV || op == OP_MOD) && left.known && left.value == 0 &&
         truth_nonzero(right))
       return known(0);
+    if (op == OP_MOD && left.lower_two && right.known &&
+        (right.value == 2 || right.value == -2)) {
+      if (parity(left) == PARITY_EVEN)
+        return known(0);
+      if (parity(left) == PARITY_ODD)
+        return known(-1);
+      return (arithmetic_value_t){.defined = true, .lower_two = true};
+    }
     /* An even dividend has remainder zero modulo two. For odd
      * dividends only the remainder's sign depends on the dividend. */
     if (op == OP_MOD && right.known &&
