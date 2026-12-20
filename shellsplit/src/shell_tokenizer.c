@@ -1795,6 +1795,9 @@ static SHELL_NONNULL(1, 3, 4, 6) void normalize_result_metadata(
   for (uint32_t root = 0; root < result->count; root++) {
     if (execution.owner[root] != root || !execution.stage[root])
       continue;
+    /* A stage with no owned fragments already has its final local bits. */
+    if (root + 1 == result->count || execution.owner[root + 1] != root)
+      continue;
     bool backgrounded = shell_execution_backgrounded(result, &execution, root);
     for (uint32_t member = root;
          member < result->count && execution.owner[member] == root; member++) {
