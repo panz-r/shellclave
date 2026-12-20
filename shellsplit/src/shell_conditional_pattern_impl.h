@@ -697,13 +697,14 @@ static SHELL_NONNULL(1, 5) bool case_extended_match(const char *word,
                                                     const char *subject,
                                                     size_t subject_length,
                                                     unsigned *modes) {
-  if (length > SHELL_CASE_LOCAL_BYTES ||
-      shell_source_word_has_dynamic_syntax_in_context(word, length,
+  if (shell_source_word_has_dynamic_syntax_in_context(word, length,
                                                       SHELL_SOURCE_WORD_CASE))
     return false;
+  /* Bound the projected units, not quote and continuation syntax. The
+   * source scanner still charges the original input bytes. */
   pattern_unit_t units[SHELL_CASE_LOCAL_BYTES];
   case_extended_builder_t extended = {
-      .pattern = {.units = units, .capacity = length}};
+      .pattern = {.units = units, .capacity = SHELL_CASE_LOCAL_BYTES}};
   if (!shell_source_visit_quoted_word_policy(word, length, case_extended_byte,
                                              &extended, true))
     return false;

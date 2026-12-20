@@ -574,6 +574,25 @@ static void case_static_patterns(void) {
   overlong[sizeof(overlong) - 1] = ')';
   CHECK(shell_case_clause_match(overlong, 0, sizeof(overlong), NULL, 0) ==
         SHELL_CASE_UNSUPPORTED_PATTERN);
+  char long_source[2 * SHELL_CASE_LOCAL_BYTES + 5];
+  unsigned char scratch[sizeof(long_source) * 2];
+  for (unsigned continuations = 0; continuations < 2; ++continuations) {
+    memset(long_source, '*', sizeof(long_source));
+    memcpy(long_source + sizeof(long_source) - 5, "a*b?)", 5);
+    if (continuations)
+      for (size_t i = 0; i < sizeof(long_source) - 5; i += 2) {
+        long_source[i] = '\\';
+        long_source[i + 1] = '\n';
+      }
+    shell_source_operation_begin(long_source, sizeof(long_source));
+    shell_source_workspace_scope_t ws;
+    shell_source_workspace_begin(&ws, long_source, sizeof(long_source), scratch,
+                                 sizeof(scratch));
+    CHECK(shell_case_clause_match(long_source, 0, sizeof(long_source), "axbz",
+                                  sizeof("axbz") - 1) == SHELL_CASE_MATCH);
+    shell_source_workspace_end(&ws);
+    shell_source_operation_end();
+  }
   const char cutoff[] = "*needle*)";
   bool complete = false;
   for (size_t budget = 0; budget < 512; ++budget) {
