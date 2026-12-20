@@ -124,6 +124,7 @@ set(SHELLSPLIT_SOURCES
   shellsplit/src/shell_test.c
   shellsplit/src/shell_depgraph.c
   shellsplit/src/shell_flow.c
+  shellsplit/src/shell_flow_dominators.c
   shellsplit/src/shell_expand.c
   shellsplit/src/shell_heredoc.c
   shellsplit/src/shell_interop.c
@@ -640,6 +641,11 @@ if(BUILD_TESTING)
   endforeach()
   set_property(TEST shellsplit_grammar_test APPEND PROPERTY LABELS shellsplit)
   shellclave_add_test(shellsplit_depgraph_test shellsplit/tests/test_depgraph.c shellsplit_test)
+  shellclave_add_test(shellsplit_flow_dominators_test
+    shellsplit/tests/flow_dominators_test.c shellsplit_test)
+  set_property(TEST shellsplit_flow_dominators_test APPEND PROPERTY LABELS shellsplit)
+  shellclave_add_production_test(shellsplit_flow_dominators_production_test
+    shellsplit/tests/flow_dominators_test.c shellsplit)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
       AND NOT SHELLCLAVE_ENABLE_SANITIZERS AND NOT SHELLCLAVE_ENABLE_TSAN
       AND NOT SHELLCLAVE_BUILD_FUZZERS)

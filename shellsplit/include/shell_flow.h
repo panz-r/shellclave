@@ -65,6 +65,46 @@ bool shell_flow_walk(const shell_flow_graph_t *graph, uint16_t start,
                      shell_flow_visit_fn visit, void *context)
     SHELL_NONNULL(1, 3);
 
+#define SHELL_FLOW_NO_POINT UINT16_MAX
+
+typedef struct {
+  uint16_t immediate[SHELL_FLOW_MAX_POINTS];
+  uint16_t preorder[SHELL_FLOW_MAX_POINTS];
+  uint16_t subtree_end[SHELL_FLOW_MAX_POINTS];
+} shell_flow_dominators_t;
+
+/* Build the dominator tree rooted at start without allocating. The graph
+ * must have 1..SHELL_FLOW_MAX_POINTS points with at most two successors per
+ * point, each naming a point in the graph. Only topology is read. start
+ * must name a point. out must not overlap graph. Build takes O(V + E log V)
+ * time and O(V + E) temporary space; the graph need not be acyclic.
+ *
+ * The result covers the graph as built, not just feasible script paths.
+ * Unreachable points cannot establish a dominance proof. */
+void shell_flow_dominators_build(const shell_flow_graph_t *graph,
+                                 uint16_t start, shell_flow_dominators_t *out)
+    SHELL_NONNULL(1, 3);
+
+/* Query a result built for these point IDs. All take constant time. The
+ * start and unreachable points have no immediate dominator. A reachable
+ * point dominates itself. */
+static inline SHELL_NONNULL(1) bool shell_flow_reachable(
+    const shell_flow_dominators_t *index, uint16_t point) {
+  return index->preorder[point] != 0;
+}
+
+static inline SHELL_NONNULL(1) uint16_t
+    shell_flow_immediate_dominator(const shell_flow_dominators_t *index,
+                                   uint16_t point) {
+  return index->immediate[point];
+}
+
+static inline SHELL_NONNULL(1) bool shell_flow_dominates(
+    const shell_flow_dominators_t *index, uint16_t dominator, uint16_t point) {
+  uint16_t a = index->preorder[dominator], b = index->preorder[point];
+  return a != 0 && a <= b && b < index->subtree_end[dominator];
+}
+
 #ifdef __cplusplus
 }
 #endif

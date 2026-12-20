@@ -1,0 +1,179 @@
+#include "depgraph_test_workspace.h"
+#include "shell_flow.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(expr)                                                            \
+  do {                                                                         \
+    if (!(expr)) {                                                             \
+      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr);               \
+      exit(EXIT_FAILURE);                                                      \
+    }                                                                          \
+  } while (0)
+
+/* Independent oracle: closure by repeated full scan after deleting one
+ * vertex, no traversal state or dominator recurrence shared with the index. */
+static void closure(const shell_flow_graph_t *g, uint16_t start, uint16_t cut,
+                    bool *reachable) {
+  memset(reachable, 0, g->point_count * sizeof *reachable);
+  if (start == cut)
+    return;
+  reachable[start] = true;
+  bool changed;
+  do {
+    changed = false;
+    for (uint16_t v = 0; v < g->point_count; ++v) {
+      if (!reachable[v])
+        continue;
+      for (uint8_t i = 0; i < g->points[v].successor_count; ++i) {
+        uint16_t t = g->points[v].successor[i];
+        if (t != cut && !reachable[t]) {
+          reachable[t] = true;
+          changed = true;
+        }
+      }
+    }
+  } while (changed);
+}
+
+static void check_index(const shell_flow_graph_t *g, uint16_t start) {
+  shell_flow_dominators_t index;
+  bool reachable[SHELL_FLOW_MAX_POINTS], without[SHELL_FLOW_MAX_POINTS];
+  closure(g, start, SHELL_FLOW_NO_POINT, reachable);
+  shell_flow_dominators_build(g, start, &index);
+  for (uint16_t a = 0; a < g->point_count; ++a) {
+    CHECK(shell_flow_reachable(&index, a) == reachable[a]);
+    if (reachable[a])
+      closure(g, start, a, without);
+    for (uint16_t b = 0; b < g->point_count; ++b)
+      CHECK(shell_flow_dominates(&index, a, b) ==
+            (reachable[a] && reachable[b] && !without[b]));
+  }
+  for (uint16_t b = 0; b < g->point_count; ++b) {
+    uint16_t p = shell_flow_immediate_dominator(&index, b);
+    if (!reachable[b] || b == start) {
+      CHECK(p == SHELL_FLOW_NO_POINT);
+      continue;
+    }
+    CHECK(p < g->point_count && p != b);
+    CHECK(shell_flow_dominates(&index, p, b));
+    for (uint16_t a = 0; a < g->point_count; ++a)
+      if (a != b && shell_flow_dominates(&index, a, b))
+        CHECK(shell_flow_dominates(&index, a, p));
+  }
+}
+
+static void all_four_point_graphs(void) {
+  /* Each point can have no successors, one of four, or one of six pairs.
+   * Covers disconnected, cyclic, irreducible and reflexive-edge graphs. */
+  static const uint8_t masks[] = {0, 1, 2, 4, 8, 3, 5, 9, 6, 10, 12};
+  shell_flow_graph_t g = {.point_count = 4};
+  for (unsigned sample = 0; sample < 14641; ++sample) {
+    unsigned code = sample;
+    for (uint16_t v = 0; v < 4; ++v) {
+      unsigned mask = masks[code % 11u];
+      code /= 11u;
+      g.points[v].successor_count = 0;
+      for (uint16_t t = 0; t < 4; ++t)
+        if (mask & (1u << t))
+          g.points[v].successor[g.points[v].successor_count++] = t;
+    }
+    for (uint16_t start = 0; start < g.point_count; ++start)
+      check_index(&g, start);
+  }
+}
+
+static uint32_t next_random(uint32_t *state) {
+  uint32_t x = *state;
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  return *state = x;
+}
+
+static void larger_graphs(void) {
+  shell_flow_graph_t g = {.point_count = 32};
+  uint32_t state = 0x324790fd;
+  for (unsigned sample = 0; sample < 2000; ++sample) {
+    for (uint16_t v = 0; v < g.point_count; ++v) {
+      uint32_t bits = next_random(&state);
+      g.points[v].successor_count = (uint8_t)(bits % 3u);
+      g.points[v].successor[0] = (uint16_t)((bits >> 8) % g.point_count);
+      g.points[v].successor[1] = (uint16_t)((bits >> 16) % g.point_count);
+    }
+    check_index(&g, (uint16_t)(next_random(&state) % g.point_count));
+  }
+  /* A graph at the point and edge limits, including backedges to the root. */
+  g.point_count = SHELL_FLOW_MAX_POINTS;
+  for (uint16_t v = 0; v < g.point_count; ++v) {
+    g.points[v].successor_count = 2;
+    g.points[v].successor[0] = (uint16_t)((v + 1u) % g.point_count);
+    g.points[v].successor[1] = 0;
+  }
+  shell_flow_dominators_t index;
+  shell_flow_dominators_build(&g, 0, &index);
+  for (uint16_t v = 0; v < g.point_count; ++v) {
+    CHECK(shell_flow_reachable(&index, v));
+    CHECK(shell_flow_immediate_dominator(&index, v) ==
+          (v ? v - 1u : SHELL_FLOW_NO_POINT));
+    for (uint16_t a = 0; a < g.point_count; ++a)
+      CHECK(shell_flow_dominates(&index, a, v) == (a <= v));
+  }
+}
+
+static void script_flows(void) {
+  static const struct {
+    const char *script;
+    bool single_guard_dominates;
+  } cases[] = {
+      {"verify && deploy", true},
+      {"verify >log || deploy", false},
+      {"! verify || deploy", true},
+      {"if probe; then verify; else check; fi && deploy", false},
+      {"if verify <input; then deploy; fi", true},
+      {"if probe; then inspect; elif verify; then deploy; fi", true},
+  };
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t g;
+  shell_flow_dominators_t index;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *src = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &g));
+    check_index(&g, SHELL_FLOW_ENTRY_ID);
+    shell_flow_dominators_build(&g, SHELL_FLOW_ENTRY_ID, &index);
+    uint16_t guard = SHELL_FLOW_NO_POINT, target = SHELL_FLOW_NO_POINT;
+    for (uint16_t v = 0; v < g.point_count; ++v) {
+      const shell_flow_point_t *point = &g.points[v];
+      if (point->kind != SHELL_FLOW_RETURN_SUCCESS &&
+          point->kind != SHELL_FLOW_INVOKE)
+        continue;
+      const shell_dep_cmd_t *cmd = &dep.nodes[point->owner].cmd;
+      if (cmd->token_lens[0] != 6)
+        continue;
+      if (point->kind == SHELL_FLOW_RETURN_SUCCESS &&
+          memcmp(cmd->tokens[0], "verify", 6) == 0)
+        guard = v;
+      if (point->kind == SHELL_FLOW_INVOKE &&
+          memcmp(cmd->tokens[0], "deploy", 6) == 0)
+        target = v;
+    }
+    CHECK(guard != SHELL_FLOW_NO_POINT && target != SHELL_FLOW_NO_POINT);
+    CHECK(shell_flow_reachable(&index, target));
+    CHECK(shell_flow_dominates(&index, guard, target) ==
+          cases[t].single_guard_dominates);
+  }
+}
+
+int main(void) {
+  all_four_point_graphs();
+  larger_graphs();
+  script_flows();
+  puts("58,564 exhaustive rooted graphs, 2,000 larger graphs, a capacity "
+       "graph, and 6 script flows passed");
+  return EXIT_SUCCESS;
+}
