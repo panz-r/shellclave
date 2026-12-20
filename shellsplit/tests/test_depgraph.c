@@ -38160,6 +38160,12 @@ TEST(case_complement_group_star_prefix) {
   pass_count++;
 }
 
+TEST(case_complement_pair_exact_groups) {
+  expect_case_chosen_read("case \"$mode\" in ???|!(@(?)@(?"
+                          "?))) cat <chosen ;; *) cat <unreachable ;; esac");
+  pass_count++;
+}
+
 TEST(case_length_complemented_star_tails) {
   expect_case_chosen_read("case \"$mode\" in ??*|!(??*)) cat <chosen ;; "
                           "*) cat <unreachable ;; esac");
@@ -40489,6 +40495,7 @@ int main(int argc, char **argv) {
   RUN(case_complement_group_question_prefix);
   RUN(case_complement_group_star_suffix);
   RUN(case_complement_group_star_prefix);
+  RUN(case_complement_pair_exact_groups);
   RUN(case_length_complemented_star_tails);
   RUN(case_length_wildcards_between_groups);
   RUN(case_length_leading_wildcards_before_complement);
