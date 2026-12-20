@@ -25650,6 +25650,22 @@ TEST(case_ordinary_unicode_star_list_trailing_question) {
   pass_count++;
 }
 
+TEST(case_ordinary_unicode_star_list_interior_literal) {
+  shell_dep_graph_t graph;
+  static const char *const scripts[] = {
+      "case éqx in [éö]q*|???\?) cat <p/yes ;; *) cat <p/no ;; esac",
+      "case érx in [éö]q*) cat <p/no ;; *) cat <p/yes ;; esac",
+      "case aéqx in *[éö]q*) cat <p/yes ;; *) cat <p/no ;; esac",
+      "case aéx in *[éö]q*) cat <p/no ;; *) cat <p/yes ;; esac",
+  };
+  for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
+    ASSERT(parse(scripts[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  pass_count++;
+}
+
 TEST(case_ordinary_portable_digit_class) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -36720,6 +36736,7 @@ int main(int argc, char **argv) {
   RUN(case_ordinary_unicode_star_list_literal_affixes);
   RUN(case_ordinary_unicode_star_list_leading_question);
   RUN(case_ordinary_unicode_star_list_trailing_question);
+  RUN(case_ordinary_unicode_star_list_interior_literal);
   RUN(case_ordinary_portable_digit_class);
   RUN(case_set_compound_digit_class);
   RUN(case_utf8_members_with_ascii_selector);
