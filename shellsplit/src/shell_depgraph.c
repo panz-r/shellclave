@@ -11909,10 +11909,13 @@ static SHELL_NONNULL(1) bool dep_umask_bad_number(
 static SHELL_NONNULL(1, 2) uint32_t
     dep_static_short_flags(const dep_token_t *word, const char *allowed);
 
-/* Listing or deleting hash entries requires at least one name. */
-static SHELL_NONNULL(1) bool dep_hash_missing_names(
+/* Certain lookup failures do not depend on the incoming hash table. */
+static SHELL_NONNULL(1) bool dep_hash_lookup_failure(
     const dep_token_list_t *tokens, uint32_t command) {
   bool required = false, end_options = false;
+  uint32_t options_seen = 0;
+  const uint32_t clear_and_query =
+      (UINT32_C(1) << ('r' - 'a')) | (UINT32_C(1) << ('t' - 'a'));
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -11927,6 +11930,11 @@ static SHELL_NONNULL(1) bool dep_hash_missing_names(
     uint32_t options = dep_static_short_flags(word, "dlrt");
     if (!options)
       return false;
+    options_seen |= options;
+    /* With both flags set, the table is flushed before any name lookup.
+     * With no names Bash also fails, before getting as far as the flush. */
+    if ((options_seen & clear_and_query) == clear_and_query)
+      return true;
     required |= (options & ((UINT32_C(1) << ('d' - 'a')) |
                             (UINT32_C(1) << ('t' - 'a')))) != 0;
   }
@@ -34927,7 +34935,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "hash") &&
-          dep_hash_missing_names(tokens, effective_command))
+          dep_hash_lookup_failure(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "history") &&
