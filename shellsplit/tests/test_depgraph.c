@@ -21020,6 +21020,15 @@ TEST(lowered_loop_printf_alternate_unsigned) {
   ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in text; do printf '%#8q' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 8; do printf '%#8x|%#.3o|%#8.4X' \"$i\" \"$i\" \"$i\" "
+               ">out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in 8; do printf '%#1025x' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 8; do printf '%#.2n' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
   pass_count++;
 }
 

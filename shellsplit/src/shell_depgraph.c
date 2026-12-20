@@ -27814,8 +27814,13 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     return true;
   }
   if (*state == DEP_PRINTF_ALT_FORM) {
-    *state = shell_ascii_in("oxXqQ", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
-    return *state == DEP_PRINTF_TEXT;
+    if (digit || byte == '.') {
+      *modifier = '#';
+      *state = DEP_PRINTF_WIDTH;
+    } else {
+      *state = shell_ascii_in("oxXqQ", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      return *state == DEP_PRINTF_TEXT;
+    }
   }
   if (*state == DEP_PRINTF_PERCENT && byte == '-') {
     *state = DEP_PRINTF_LEFT_WIDTH_START;
@@ -27844,8 +27849,10 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       *field = 0;
       return true;
     } else if (*state == DEP_PRINTF_WIDTH) {
-      if (*modifier == '+') {
-        *state = shell_ascii_in("di", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      if (*modifier) {
+        const char *conversions = *modifier == '+' ? "di" : "oxX";
+        *state = shell_ascii_in(conversions, byte) ? DEP_PRINTF_TEXT
+                                                   : DEP_PRINTF_BAD;
         return *state == DEP_PRINTF_TEXT;
       }
       if (byte == 'l') {
@@ -27868,8 +27875,10 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     *state = DEP_PRINTF_PRECISION;
   if (*state == DEP_PRINTF_WIDTH || *state == DEP_PRINTF_PRECISION) {
     if (!digit) {
-      if (*modifier == '+') {
-        *state = shell_ascii_in("di", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      if (*modifier) {
+        const char *conversions = *modifier == '+' ? "di" : "oxX";
+        *state = shell_ascii_in(conversions, byte) ? DEP_PRINTF_TEXT
+                                                   : DEP_PRINTF_BAD;
         return *state == DEP_PRINTF_TEXT;
       }
       if (*state == DEP_PRINTF_PRECISION && byte == 'l') {
@@ -27997,6 +28006,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
 typedef struct {
   dep_printf_state_t state;
   unsigned field, escape_left;
+  /* The field scanner must keep an explicit flag's conversion whitelist. */
   unsigned char modifier;
   bool leading_dash, only_dashes;
 } dep_printf_format_t;
