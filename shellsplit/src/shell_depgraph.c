@@ -28142,6 +28142,10 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     return true;
   }
   if (*state == DEP_PRINTF_GROUPING || *state == DEP_PRINTF_GROUPING_LEFT) {
+    if (byte == 'L') {
+      *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
+      return true;
+    }
     dep_printf_state_t length = dep_printf_integer_length(byte);
     if (length != DEP_PRINTF_BAD) {
       *state = length;
@@ -28185,8 +28189,9 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     return true;
   }
   if (*state == DEP_PRINTF_LONG_DOUBLE_LENGTH) {
-    *state =
-        shell_ascii_in("fFeEgGaA", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+    *state = shell_ascii_in(*modifier == '\'' ? "fFgG" : "fFeEgGaA", byte)
+                 ? DEP_PRINTF_TEXT
+                 : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT && byte == 'h') {
@@ -28317,7 +28322,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       *field = 0;
       return true;
     } else if (*state == DEP_PRINTF_WIDTH) {
-      if (byte == 'L' && *modifier && *modifier != '\'') {
+      if (byte == 'L' && *modifier) {
         *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
         return true;
       }
@@ -28366,7 +28371,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     *state = DEP_PRINTF_PRECISION;
   if (*state == DEP_PRINTF_WIDTH || *state == DEP_PRINTF_PRECISION) {
     if (!digit) {
-      if (byte == 'L' && *modifier && *modifier != '\'') {
+      if (byte == 'L' && *modifier) {
         *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
         return true;
       }
@@ -28420,7 +28425,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
   }
   if (*state == DEP_PRINTF_PRECISION_START) {
     /* An explicit dot without digits means zero precision. */
-    if (byte == 'L' && *modifier != '\'') {
+    if (byte == 'L') {
       *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
       return true;
     }
