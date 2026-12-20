@@ -2210,10 +2210,9 @@ static SHELL_NONNULL(1, 2, 3) bool case_proof_flat_extglob_covered(
     } else {
       char op = source[i];
       if ((op != '@' && op != '?') || end - i < 4 || source[i + 1] != '(' ||
-          ++groups != 1)
+          !shell_source_work_charge(1))
         return false;
-      if (!shell_source_work_charge(1))
-        return false;
+      ++groups;
       if (op == '?')
         pieces[piece_count++] = (case_proof_word_piece_t){0, 0};
       i += 2;
