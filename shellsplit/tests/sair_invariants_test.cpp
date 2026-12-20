@@ -19,6 +19,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {"! -n $x", "", true, true},
       {"-t $x", "", false, true},
       {"-o $x", "", false, true},
+      {R"("preone twopost" < pre${x}post)", "one two", false, true},
+      {R"(! "preone twopost" > pre${x}post)", "one two", true, true},
       {"-o $x", "unknown option", false, true},
       {"-t $x", "not a descriptor", false, true},
       {"! -o $x", "unknown option", true, true},

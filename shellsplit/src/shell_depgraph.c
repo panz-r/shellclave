@@ -35116,7 +35116,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
         return status;
       memcpy(bytes, scalar->value->word.first, length);
       entry->value = one;
-    } else if ((unary_string || binary_string_left) &&
+    } else if ((unary_string || binary_string_left || ordered_string_right) &&
                dep_loop_plain_subject(word.start, word.len, true, NULL)) {
       /* This is one conditional operand, not cached ordinary argv. */
       shell_dep_error_t status = dep_for_resolve_composed_argument(
