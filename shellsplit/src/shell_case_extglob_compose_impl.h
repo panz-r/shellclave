@@ -420,12 +420,12 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
         i = rhs + width + 1u;
         continue;
       }
-      if (width > 1u && !n->word->quoted[i] &&
-          case_nfa_active(n, middle, '-') &&
+      if (width > 1u && case_nfa_active(n, middle, '-') &&
           width <= n->word->count - middle - 1u &&
           !memcmp(n->word->bytes + i, n->word->bytes + middle + 1u, width)) {
         for (size_t j = 0; j < width; ++j)
-          if (n->word->quoted[i + j] || n->word->quoted[middle + 1u + j])
+          if (n->word->quoted[i + j] != n->word->quoted[i] ||
+              n->word->quoted[middle + 1u + j] != n->word->quoted[middle + 1u])
             return false;
         if (!shell_source_work_charge(2u * width))
           return false;
