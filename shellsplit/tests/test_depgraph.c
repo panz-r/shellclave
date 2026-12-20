@@ -1285,6 +1285,11 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"shopt -q -- -su && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin shopt -oq >report -- '-errexit' && cd \"$destination\"; printf "
+       "x",
+       "/home/user", "/home/user"},
       {"ulimit -SH -s unbounded && cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
       {"builtin ulimit -HS >report -d ordinary && cd \"$destination\"; printf "
@@ -1745,7 +1750,6 @@ TEST(cwd_decoded_operand_matrix) {
       "hash -lp/tmp/tool tool && cd \"$destination\"; printf x",
       "dirs -l -1 && cd \"$destination\"; printf x",
       "help -d -- cd && cd \"$destination\"; printf x",
-      "shopt -q -- -su && cd \"$destination\"; printf x",
       "history -d \"$position\" && cd \"$destination\"; printf x",
       "history -d 12 && cd \"$destination\"; printf x",
       "dirs -l +0 && cd \"$destination\"; printf x",
