@@ -23557,9 +23557,36 @@ static SHELL_NONNULL(1, 3, 5) bool dep_pattern_negated_set_containment(
   if (count != 3u || atoms[0].kind != '*' || atoms[2].kind != '*' ||
       atoms[1].kind != '[' || !atoms[1].negate)
     return false;
-  bool members[128] = {0};
   if (!shell_source_work_charge(128u + atoms[1].set_length))
     return false;
+  if (atoms[1].set_length == 1) {
+    unsigned char member = (unsigned char)atoms[1].set[0];
+    uint64_t repeated = UINT64_C(0x0101010101010101) * member;
+    *full = false;
+    for (size_t at = 0; at < length;) {
+      size_t chunk = length - at < 64u ? length - at : 64u;
+      if (!shell_source_work_charge(chunk))
+        return false;
+      size_t end = at + chunk;
+      while (end - at >= sizeof(uint64_t)) {
+        uint64_t block;
+        memcpy(&block, value + at, sizeof(block));
+        if (block != repeated) {
+          *full = true;
+          return true;
+        }
+        at += sizeof(block);
+      }
+      while (at < end) {
+        if ((unsigned char)value[at++] != member) {
+          *full = true;
+          return true;
+        }
+      }
+    }
+    return true;
+  }
+  bool members[128] = {0};
   for (size_t j = 0; j < atoms[1].set_length; ++j)
     members[(unsigned char)atoms[1].set[j]] = true;
   *full = false;
