@@ -37034,8 +37034,7 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
       dep_for_pattern_trims_entire_value(&choice);
   bool literal_trim =
       (choice.op == '#' || choice.op == '%') &&
-      (choice.literal_trim || dep_loop_literal_default(&choice)) &&
-      choice.operand_length;
+      (choice.literal_trim || dep_loop_literal_default(&choice));
   bool wildcard_trim = (choice.op == '#' || choice.op == '%') &&
                        !choice.literal_trim && choice.operand_length;
   bool literal_replace = choice.op == 'R' && !choice.replacement.wildcard &&
@@ -37050,9 +37049,10 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
   if (literal_trim)
     return variable && variable->kind == SHELL_DEP_SCALAR_EXACT &&
            variable->value && variable->value->word.first &&
-           variable->value->word.first_length == choice.operand_length &&
-           shell_test_span_equal(variable->value->word.first, choice.operand,
-                                 choice.operand_length);
+           (!variable->value->word.first_length ||
+            (variable->value->word.first_length == choice.operand_length &&
+             shell_test_span_equal(variable->value->word.first, choice.operand,
+                                   choice.operand_length)));
   /* A nonempty literal cannot match a set but empty scalar, even when
    * replacement text would be emitted for a match. */
   if (literal_replace && variable && variable->kind == SHELL_DEP_SCALAR_EXACT &&
