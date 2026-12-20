@@ -166,17 +166,30 @@ static SHELL_NONNULL(3) bool multiply(int64_t a, int64_t b, int64_t *out) {
   return !shell_mul_overflow64(a, b, out);
 }
 
+static bool truth_known(arithmetic_value_t value) {
+  return value.known || value.nonzero_without_value;
+}
+
+static bool truth_nonzero(arithmetic_value_t value) {
+  return value.nonzero_without_value || (value.known && value.value != 0);
+}
+
 static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                        arithmetic_value_t left,
                                        arithmetic_value_t right) {
+  if (op == OP_OR || op == OP_AND) {
+    if (!truth_known(left) || !truth_known(right))
+      return (arithmetic_value_t){0};
+    return known(op == OP_OR ? truth_nonzero(left) || truth_nonzero(right)
+                             : truth_nonzero(left) && truth_nonzero(right));
+  }
   if (!left.known || !right.known)
     return (arithmetic_value_t){0};
   int64_t a = left.value, b = right.value, result;
   switch (op) {
   case OP_OR:
-    return known(a != 0 || b != 0);
   case OP_AND:
-    return known(a != 0 && b != 0);
+    break; /* Handled above using Boolean, rather than integer, facts. */
   case OP_BITOR:
     return known(signed_bits((uint64_t)a | (uint64_t)b));
   case OP_XOR:
@@ -466,8 +479,8 @@ static SHELL_NONNULL(1, 2) void arithmetic_push(arithmetic_parser_t *p,
 }
 
 static bool short_circuit(arithmetic_operator_t op, arithmetic_value_t left) {
-  return left.known &&
-         ((op == OP_AND && !left.value) || (op == OP_OR && left.value));
+  return truth_known(left) && ((op == OP_AND && !truth_nonzero(left)) ||
+                               (op == OP_OR && truth_nonzero(left)));
 }
 
 static SHELL_NONNULL(1, 2) bool next_operator(arithmetic_parser_t *p,
@@ -590,7 +603,7 @@ static SHELL_NONNULL(1) arithmetic_value_t parse_comma(arithmetic_parser_t *p) {
         break;
       frame->left = value;
       frame->evaluating = p->evaluating;
-      p->evaluating &= !value.known || value.value != 0;
+      p->evaluating &= !truth_known(value) || truth_nonzero(value);
       frame->step = ARITHMETIC_YES;
       arithmetic_push(p, &top, ARITHMETIC_COMMA, depth + 1, 0);
       continue;
@@ -601,16 +614,16 @@ static SHELL_NONNULL(1) arithmetic_value_t parse_comma(arithmetic_parser_t *p) {
         break;
       }
       frame->yes = value;
-      p->evaluating =
-          frame->evaluating && (!frame->left.known || frame->left.value == 0);
+      p->evaluating = frame->evaluating && (!truth_known(frame->left) ||
+                                            !truth_nonzero(frame->left));
       frame->step = ARITHMETIC_NO;
       arithmetic_push(p, &top, ARITHMETIC_CONDITIONAL, depth + 1, 0);
       continue;
     case ARITHMETIC_NO:
       p->evaluating = frame->evaluating;
-      value = !frame->left.known  ? (arithmetic_value_t){0}
-              : frame->left.value ? frame->yes
-                                  : value;
+      value = !truth_known(frame->left)    ? (arithmetic_value_t){0}
+              : truth_nonzero(frame->left) ? frame->yes
+                                           : value;
       break;
     case ARITHMETIC_COMMA_RIGHT:
       if (!frame->left.known)
