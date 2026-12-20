@@ -37088,9 +37088,9 @@ static SHELL_NONNULL(1) bool dep_loop_literal_default(
 static SHELL_NONNULL(1) bool dep_loop_literal_path_operand(
     const dep_loop_parameter_t *choice);
 
-/* A single deletion can erase the value only by matching it in full.
- * Use the correct search direction for a suffix anchor. Fixed ASCII
- * makes the byte and character boundaries identical. */
+/* A single deletion must match in full. Global deletion must cover
+ * every byte with successive longest matches and no skipped gaps.
+ * Fixed ASCII keeps the byte and character boundaries identical. */
 static SHELL_NONNULL(1, 2) bool dep_loop_wildcard_erases_exact(
     const shell_scalar_replacement_t *replacement, const char *path,
     size_t size) {
@@ -37102,9 +37102,14 @@ static SHELL_NONNULL(1, 2) bool dep_loop_wildcard_erases_exact(
   size_t count = shell_scalar_pattern_atoms(replacement->pattern,
                                             replacement->pattern_length, atoms);
   bool prefix = replacement->mode != SHELL_SCALAR_REPLACE_SUFFIX;
-  return shell_scalar_pattern_match(atoms, count, prefix, true, false, &path,
-                                    &size, NULL) &&
-         !size;
+  do {
+    size_t previous = size;
+    if (!shell_scalar_pattern_match(atoms, count, prefix, true, false, &path,
+                                    &size, NULL) ||
+        size == previous)
+      return false;
+  } while (size && replacement->mode == SHELL_SCALAR_REPLACE_ALL);
+  return !size;
 }
 
 static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
@@ -37150,8 +37155,7 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
       variable->kind == SHELL_DEP_SCALAR_EXACT && variable->value &&
       variable->value->word.first && !variable->value->word.first_length)
     return true;
-  if (deletion && choice.replacement.wildcard &&
-      choice.replacement.mode != SHELL_SCALAR_REPLACE_ALL && variable &&
+  if (deletion && choice.replacement.wildcard && variable &&
       variable->kind == SHELL_DEP_SCALAR_EXACT && variable->value &&
       variable->value->word.first)
     return dep_loop_wildcard_erases_exact(&choice.replacement,
