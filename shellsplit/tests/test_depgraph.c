@@ -38746,6 +38746,12 @@ TEST(case_affix_two_sided_cover) {
       "case \"cache-${mode}.json\" in cache-x*.json) cat <first ;; "
       "*) cat <second ;; esac",
       3);
+  expect_case_affix_reads("case \"aba${mode}aba\" in aba) cat <first ;; "
+                          "aba*aba) cat <second ;; esac",
+                          2);
+  expect_case_affix_reads("case \"aba${mode}aba\" in abaaba) cat <first ;; "
+                          "aba*aba) cat <second ;; esac",
+                          3);
   shell_dep_graph_t graph;
   ASSERT(parse("case \"cache-${mode}.json\" in cache-*.json) cat <first ;;& "
                "*) cat <second ;; esac",

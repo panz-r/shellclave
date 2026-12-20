@@ -5487,6 +5487,11 @@ static SHELL_NONNULL(1, 2, 3) shell_case_match_t
       maybe = true;
       continue;
     }
+    /* The selector anchors are disjoint, even for an empty expansion.
+     * A shorter literal cannot match by overlapping them. */
+    if (!pattern.has_star &&
+        pattern.prefix_length < affixes->prefix_length + affixes->suffix_length)
+      continue;
     size_t overlap = pattern.prefix_length < affixes->prefix_length
                          ? pattern.prefix_length
                          : affixes->prefix_length;
