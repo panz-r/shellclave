@@ -583,8 +583,8 @@ static SHELL_NONNULL(1) arithmetic_value_t
     if (!value.known) {
       if (c == '!')
         value = known(0);
-      else if (c == '~' && value.boundary_quotient)
-        value = (arithmetic_value_t){.nonzero = true};
+      else if (c == '~' && parity(value) == PARITY_EVEN)
+        value = nonzero_magnitude(1);
       else if (c == '-' || c == '~')
         value = (arithmetic_value_t){0};
       continue;
