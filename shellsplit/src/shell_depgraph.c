@@ -11775,7 +11775,7 @@ typedef struct {
   const char *allowed;
   size_t position;
   unsigned phase;
-  unsigned char takes_operand;
+  const char *operand_options;
   bool bad;
 } dep_short_options_t;
 
@@ -11790,7 +11790,8 @@ static SHELL_NONNULL(2) bool dep_short_option_byte(unsigned char byte,
   else if (option->phase && option->phase != 3) {
     option->phase = 2;
     option->bad |= !shell_ascii_in(option->allowed, byte);
-    if (option->takes_operand && byte == option->takes_operand)
+    if (option->operand_options &&
+        shell_ascii_in(option->operand_options, byte))
       option->phase = 3; /* Remaining bytes or the next word are its operand. */
   }
   return true;
@@ -11800,7 +11801,7 @@ static SHELL_NONNULL(2) bool dep_short_option_byte(unsigned char byte,
  * --, or an option owning an operand: later bytes need not be options. */
 static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
     const dep_token_list_t *tokens, uint32_t command, const char *allowed,
-    bool type_compat, unsigned char takes_operand) {
+    bool type_compat, const char *operand_options) {
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -11818,7 +11819,7 @@ static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
     if (dep_token_static_equals(word, "--help"))
       return true;
     dep_short_options_t option = {.allowed = allowed,
-                                  .takes_operand = takes_operand};
+                                  .operand_options = operand_options};
     if (!shell_source_visit_static_argument(word->start, word->len,
                                             dep_short_option_byte, &option))
       return false;
@@ -33135,30 +33136,33 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = dep_static_command_status(effective_builtin);
       if (effective_builtin &&
           ((dep_token_static_equals(effective_builtin, "pwd") &&
-            dep_bad_short_options(tokens, effective_command, "LP", false, 0)) ||
+            dep_bad_short_options(tokens, effective_command, "LP", false,
+                                  NULL)) ||
            (dep_token_static_equals(effective_builtin, "umask") &&
-            (dep_bad_short_options(tokens, effective_command, "Sp", false, 0) ||
+            (dep_bad_short_options(tokens, effective_command, "Sp", false,
+                                   NULL) ||
              dep_umask_bad_number(tokens, effective_command))) ||
            (dep_token_static_equals(effective_builtin, "help") &&
             dep_bad_short_options(tokens, effective_command, "dms", false,
-                                  0)) ||
+                                  NULL)) ||
            (dep_token_static_equals(effective_builtin, "type") &&
             dep_bad_short_options(tokens, effective_command, "afptP", true,
-                                  0)) ||
+                                  NULL)) ||
            (dep_token_static_equals(effective_builtin, "jobs") &&
             dep_bad_short_options(tokens, effective_command, "lpnxrs", false,
-                                  0)) ||
+                                  NULL)) ||
            (dep_token_static_equals(effective_builtin, "times") &&
-            dep_bad_short_options(tokens, effective_command, "", false, 0)) ||
+            dep_bad_short_options(tokens, effective_command, "", false,
+                                  NULL)) ||
            (dep_token_static_equals(effective_builtin, "hash") &&
             dep_bad_short_options(tokens, effective_command, "dlprt", false,
-                                  'p')) ||
+                                  "p")) ||
            (dep_token_static_equals(effective_builtin, "history") &&
             dep_bad_short_options(tokens, effective_command, "acdnpsrw", false,
-                                  'd')) ||
+                                  "d")) ||
            (dep_token_static_equals(effective_builtin, "shopt") &&
             dep_bad_short_options(tokens, effective_command, "psuoq", false,
-                                  0))))
+                                  NULL))))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "dirs")) {
@@ -33179,7 +33183,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "printf") &&
           (dep_builtin_no_operands(tokens, effective_command) ||
-           dep_bad_short_options(tokens, effective_command, "v", false, 'v')))
+           dep_bad_short_options(tokens, effective_command, "v", false, "v")))
         outcomes = DEP_STATUS_MAY_FAIL;
       /* The empty direct wrapper returns without looking up any target. */
       if (command < tokens->count &&
@@ -33196,7 +33200,15 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = DEP_STATUS_MAY_FAIL;
       if (command < tokens->count &&
           dep_token_static_equals(&tokens->tokens[command], "command") &&
-          dep_bad_short_options(tokens, command, "pvV", false, 0))
+          dep_bad_short_options(tokens, command, "pvV", false, NULL))
+        outcomes = DEP_STATUS_MAY_FAIL;
+      /* Admit all target-dependent resource letters when looking only
+       * for definitely invalid flags; each resource option may own a value. */
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "ulimit") &&
+          dep_bad_short_options(tokens, effective_command,
+                                "aSHPRTbcdefiklmnpqrstuvwx", false,
+                                "PRTbcdefiklmnpqrstuvwx"))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
