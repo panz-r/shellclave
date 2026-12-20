@@ -1113,6 +1113,12 @@ static SHELL_NONNULL(1) arithmetic_value_t
                                      .parity = parity(value),
                                      .upper_two = value.lower_two,
                                      .lower_two = value.upper_two};
+      } else if (c == '~' && value.lower_two && truth_nonzero(value)) {
+        /* The complement maps -2 to one and -1 to zero. */
+        int bit = parity(value);
+        value = bit == PARITY_UNKNOWN
+                    ? (arithmetic_value_t){.defined = true, .boolean = true}
+                    : known(bit == PARITY_EVEN);
       } else if (value.defined && c == '-')
         value = (arithmetic_value_t){.defined = value.boolean};
       else if (c == '~' && value.defined && parity(value) == PARITY_EVEN)
