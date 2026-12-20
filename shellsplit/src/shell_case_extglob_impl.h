@@ -25,8 +25,9 @@ static SHELL_NONNULL(1) bool case_extglob_literal(
   unsigned char byte = word->bytes[i];
   /* Quote removal marks delimiters and wildcard bytes from literal
    * fragments; only unprotected spelling can frame the group. */
-  if (word->quoted[i] && ((byte >= 32 && byte < 127) || byte == '\t' ||
-                          byte == '\n' || byte == '\r'))
+  /* Collection already rejects NUL; every other protected ASCII byte
+   * matches itself in both character modes. */
+  if (word->quoted[i] && byte < 128)
     return true;
   return shell_ascii_alnum(byte) || byte == '_' || byte == '-' || byte == '.' ||
          byte == '/' || byte == '=' || byte == ':' || byte == ',' ||
