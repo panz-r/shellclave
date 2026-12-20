@@ -3494,10 +3494,14 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
           !dynamic_word ||
           shell_builtin_word_guarantees_argument(token->start, token->len);
       /* After --, a guaranteed first word is an operand even when its
-       * value was produced by expansion. */
+       * value was produced by expansion. A quoted leading slash also
+       * provides a nonempty first field that cannot start with a dash. */
       bool first_operand =
-          !ambiguous || (end_options && shell_builtin_word_guarantees_argument(
-                                            found->start, found->len));
+          !ambiguous ||
+          (found->len >= 2 && found->start[0] == '"' &&
+           found->start[1] == '/') ||
+          (end_options &&
+           shell_builtin_word_guarantees_argument(found->start, found->len));
       return first_operand && second_argument ? DEP_CD_INVALID : DEP_CD_DYNAMIC;
     }
     ambiguous = ambiguous || dynamic_word;
