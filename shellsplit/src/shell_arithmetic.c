@@ -1513,6 +1513,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
           return bound;
         }
       }
+      /* A Boolean operand has no set bit above bit zero, regardless
+       * of the other defined operand's width or sign. */
+      if (op == OP_BITAND && (left.boolean || right.boolean))
+        return (arithmetic_value_t){.defined = true, .boolean = true};
       if (op == OP_BITAND && (left.upper_two || right.upper_two))
         return (arithmetic_value_t){.defined = true,
                                     .upper_two = true,
@@ -1521,10 +1525,6 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                                 parity(right) == PARITY_EVEN
                                             ? PARITY_EVEN
                                             : PARITY_UNKNOWN};
-      /* A Boolean operand has no set bit above bit zero, regardless
-       * of the other defined operand's width or sign. */
-      if (op == OP_BITAND && (left.boolean || right.boolean))
-        return (arithmetic_value_t){.defined = true, .boolean = true};
       if (OP_BITAND == op &&
           (parity(left) == PARITY_EVEN || parity(right) == PARITY_EVEN))
         return (arithmetic_value_t){.defined = true, .parity = PARITY_EVEN};
