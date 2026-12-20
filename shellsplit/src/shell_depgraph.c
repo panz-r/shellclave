@@ -37155,6 +37155,14 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
       variable->kind == SHELL_DEP_SCALAR_EXACT && variable->value &&
       variable->value->word.first && !variable->value->word.first_length)
     return true;
+  /* An all-star pattern takes the entire set scalar. A single question
+   * surrounded by stars does the same for any nonempty value and leaves a
+   * set empty value unchanged. Neither case needs the scalar's bytes. */
+  if (deletion && variable &&
+      (choice.replacement.all_stars || choice.replacement.all_nonempty) &&
+      (dep_fact_category(variable->kind) == SHELL_DEP_SCALAR_PRESENT ||
+       dep_fact_category(variable->kind) == SHELL_DEP_SCALAR_NONEMPTY))
+    return true;
   if (deletion && choice.replacement.wildcard && variable &&
       variable->kind == SHELL_DEP_SCALAR_EXACT && variable->value &&
       variable->value->word.first)
