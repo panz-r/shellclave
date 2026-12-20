@@ -5162,9 +5162,8 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
         if (!case_proof_exact_length_group(source, i, end, &after, &group,
                                            &group_tail))
           return shell_source_resource_error() == SHELL_OK;
-        /* Two finite exact factors can be convolved without losing an
-         * excluded length. Do not truncate their product or guess at
-         * a second factor with a tail. */
+        /* Exact products retain the earliest tail and all lengths below
+         * it. Beyond the bitset a finite product cannot be truncated. */
         if (end - after >= 3u && source[after + 1u] == '(' &&
             (source[after] == '@' || source[after] == '?')) {
           uint32_t second;
@@ -5172,18 +5171,22 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
           if (!case_proof_exact_length_group(source, after, end, &after,
                                              &second, &second_tail))
             return shell_source_resource_error() == SHELL_OK;
-          if (group_tail < 33u || second_tail < 33u)
-            return true;
           uint32_t product = 0;
-          for (uint32_t bits = group; bits; bits &= bits - 1u) {
-            if (!shell_source_work_charge(1))
-              return false;
-            unsigned offset = (unsigned)shell_ctz32(bits);
-            if (second > (UINT32_MAX >> offset))
-              return true;
-            product |= second << offset;
-          }
-          group = product;
+          unsigned product_tail = 33;
+          if (!case_proof_length_product(group, group_tail, second, second_tail,
+                                         &product, &product_tail))
+            return false;
+          if (product_tail == 33u &&
+              (group_tail < 33u || second_tail < 33u ||
+               (group && second &&
+                (63u - shell_clz64((uint64_t)group)) +
+                        (63u - shell_clz64((uint64_t)second)) >=
+                    32u)))
+            return true;
+          group = product_tail < 32u
+                      ? product & ((UINT32_C(1) << product_tail) - 1u)
+                      : product;
+          group_tail = product_tail;
         }
         unsigned shift = width;
         bool group_star = star;
