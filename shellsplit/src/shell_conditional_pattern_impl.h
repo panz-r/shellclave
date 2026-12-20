@@ -4953,6 +4953,17 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
             tail = zero ? 0u : 1u;
           if (zero)
             lengths |= 1u;
+          /* Close the bounded exact lengths under concatenation. Only
+           * positive generator widths advance the forward recurrence. */
+          uint32_t generators = lengths & ~UINT32_C(1);
+          if (generators && tail) {
+            for (unsigned n = 1; n < 32; ++n) {
+              if (!shell_source_work_charge(1))
+                return false;
+              if (lengths & (UINT32_C(1) << n))
+                lengths |= generators << n;
+            }
+          }
         }
         /* Compose independent sibling groups through complete witnesses
          * for both factors; unknown lengths never contribute. */
