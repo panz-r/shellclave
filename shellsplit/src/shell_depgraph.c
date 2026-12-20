@@ -12472,6 +12472,9 @@ static SHELL_NONNULL(2) bool dep_umask_symbolic_byte(unsigned char byte,
     /* A letter that is not a class is not a valid leading operator. */
     mode->invalid = mode->symbolic_start && !shell_ascii_in("ugoa", byte);
   }
+  /* When the class prefix ends, the next byte must be an operator. */
+  if (mode->only_who && !shell_ascii_in("ugoa+-=", byte))
+    mode->invalid = true;
   /* Each comma starts another clause, which needs its own operator. */
   mode->only_who =
       byte == ',' || (mode->only_who && shell_ascii_in("ugoa", byte));
