@@ -3714,11 +3714,19 @@ static SHELL_NONNULL(1, 4) bool case_proof_repetition_generators_cover(
       if (after == stop && !split)
         return false;
       if (!outer->nullable && !nonempty && source[at] == '+') {
-        size_t body = at + 2;
-        /* One unbranched nonempty literal generator guarantees at least
-         * one character. A wildcard or optional arm is not a witness. */
-        nonempty = body < after - 1 &&
-                   case_proof_repetition_literal(source, body, after - 1);
+        /* A positive group with only nonempty literal arms guarantees
+         * at least one character regardless of the chosen alternative. */
+        nonempty = true;
+        for (size_t body = at + 2; body < after;) {
+          size_t stop_arm;
+          if (!case_proof_choice_delimiter(source, body, after, &stop_arm) ||
+              stop_arm == body ||
+              !case_proof_repetition_literal(source, body, stop_arm)) {
+            nonempty = false;
+            break;
+          }
+          body = stop_arm + 1;
+        }
       }
       if (!case_proof_repetition_generators_cover(source, at, after, &product,
                                                   depth + 1))
