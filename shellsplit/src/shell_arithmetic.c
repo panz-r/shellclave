@@ -331,6 +331,15 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
           (op == OP_ADD || op == OP_BITOR || op == OP_XOR)) ||
          (left.value == 1 && op == OP_MUL)))
       return right;
+    if (op == OP_BITAND &&
+        ((left.lower_two && right.known && right.value == -2) ||
+         (right.lower_two && left.known && left.value == -2))) {
+      arithmetic_value_t bound = left.lower_two ? left : right;
+      if (truth_nonzero(bound))
+        return known(-2);
+      return (arithmetic_value_t){
+          .defined = true, .lower_two = true, .parity = PARITY_EVEN};
+    }
     if (op == OP_BITAND && left.lower_two && right.lower_two) {
       /* All nonzero members of [-2,0] share every high set bit. */
       bool nonzero = truth_nonzero(left) && truth_nonzero(right);
