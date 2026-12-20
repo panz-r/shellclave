@@ -733,8 +733,8 @@ typedef struct {
 } case_nfa_affix_t;
 
 static SHELL_NONNULL(1,
-                     5) bool case_nfa_affix_compile(case_nfa_t *n, size_t begin,
-                                                    size_t end, bool prefix,
+                     4) bool case_nfa_affix_compile(case_nfa_t *n, size_t begin,
+                                                    size_t end,
                                                     case_nfa_affix_t *affix) {
   size_t saved = n->cursor;
   affix->count = 0;
@@ -749,7 +749,7 @@ static SHELL_NONNULL(1,
         return false;
       atom.any = true;
     } else if (case_nfa_active(n, i, '[')) {
-      if (!prefix || !(n->features & CASE_NFA_BRACKET))
+      if (!(n->features & CASE_NFA_BRACKET))
         return false;
       n->cursor = i;
       if (!case_nfa_set(n) || n->cursor > end)
@@ -822,28 +822,29 @@ static SHELL_NONNULL(1) size_t
   return start;
 }
 
-static SHELL_NONNULL(1, 3, 5) shell_case_match_t
-    case_nfa_match_suffix(const case_nfa_t *n, size_t begin,
+/* Walk the fixed-width suffix backwards to locate its start, then
+ * test it forward using the same membership rules as the prefix. */
+static SHELL_NONNULL(1, 2, 3, 5) shell_case_match_t
+    case_nfa_match_suffix(const case_nfa_t *n, const case_nfa_affix_t *affix,
                           const char *subject, size_t subject_length,
                           size_t *remaining) {
   size_t pos = subject_length;
-  for (size_t i = n->word->count; i > begin;) {
-    if (!pos)
+  for (size_t i = affix->count; i;) {
+    const case_nfa_affix_atom_t *atom = &affix->atoms[--i];
+    if (pos < atom->width)
       return SHELL_CASE_NO_MATCH;
-    size_t before = case_nfa_previous(subject, pos, n->utf8);
-    size_t atom = case_nfa_previous((const char *)n->word->bytes, i, n->utf8);
-    size_t width = pos - before;
-    if (!shell_source_work_charge(width))
+    size_t before =
+        n->utf8 ? case_nfa_previous(subject, pos, true) : pos - atom->width;
+    if (!shell_source_work_charge(pos - before))
       return SHELL_CASE_MATCH_LIMIT;
-    if (!case_nfa_active(n, atom, '?') &&
-        (width != i - atom ||
-         memcmp(n->word->bytes + atom, subject + before, width)))
-      return SHELL_CASE_NO_MATCH;
-    i = atom;
     pos = before;
   }
-  *remaining = pos;
-  return SHELL_CASE_MATCH;
+  size_t consumed;
+  shell_case_match_t match = case_nfa_match_prefix(
+      n, affix, subject + pos, subject_length - pos, &consumed);
+  if (match == SHELL_CASE_MATCH)
+    *remaining = pos;
+  return match;
 }
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -859,9 +860,8 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
                                              &word, true) ||
       (subject && !shell_scalar_valid_literal_utf8(subject, subject_length)))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
-  /* If the first group is a complement, literal affixes and outer
-   * single-character wildcards force a unique span in each mode.
-   * Variable-width wildcard affixes remain unsupported. */
+  /* If the first group is a complement, fixed-width outer atoms force
+   * a unique span in each mode. Variable-width affixes stay unsupported. */
   size_t negative_open = 0;
   bool negate = false;
   for (size_t i = 0; i < word.count; ++i) {
@@ -898,12 +898,11 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       program = case_nfa_sequence(&machine, 0);
     if (!machine.valid || !machine.groups)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
-    case_nfa_affix_t prefix_atoms, suffix_atoms;
-    if (!case_nfa_affix_compile(&machine, 0, prefix, true, &prefix_atoms) ||
+    case_nfa_affix_t prefix_atoms, suffix_atoms = {.count = 0};
+    if (!case_nfa_affix_compile(&machine, 0, prefix, &prefix_atoms) ||
         (machine.cursor != word.count &&
-         (!negate ||
-          !case_nfa_affix_compile(&machine, machine.cursor, word.count, false,
-                                  &suffix_atoms))))
+         (!negate || !case_nfa_affix_compile(&machine, machine.cursor,
+                                             word.count, &suffix_atoms))))
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     if (!subject)
       return SHELL_CASE_MAY_MATCH;
@@ -916,12 +915,14 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       continue;
     if (affix != SHELL_CASE_MATCH)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
-    affix = case_nfa_match_suffix(&machine, machine.cursor, subject + lo,
+    affix = case_nfa_match_suffix(&machine, &suffix_atoms, subject + lo,
                                   subject_length - lo, &hi);
     if (affix == SHELL_CASE_MATCH_LIMIT)
       return affix;
-    if (affix != SHELL_CASE_MATCH)
+    if (affix == SHELL_CASE_NO_MATCH)
       continue;
+    if (affix != SHELL_CASE_MATCH)
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
     /* Definite transitions underapproximate the language. A second pass
      * only after a failed proof overapproximates it. If they disagree, no
      * exact mode result may enter the caller's evidence mask. */
