@@ -624,6 +624,39 @@ static SHELL_NONNULL(1) void case_nfa_add(case_nfa_frontier_t *f, uint16_t id) {
   f->queue[f->count++] = id;
 }
 
+/* Match one already decoded character against a compiled set. Unknown
+ * membership is independent of whether the set itself is negated. */
+static SHELL_NONNULL(1, 2, 3) shell_case_match_t
+    case_nfa_set_atom(const case_nfa_t *n, const case_nfa_set_t *set,
+                      const char *subject, size_t width) {
+  unsigned char c = (unsigned char)subject[0];
+  bool member = false;
+  if (c < 128)
+    member = (set->bits[c / 64u] & (UINT64_C(1) << (c % 64u))) != 0;
+  else if (!n->utf8) {
+    unsigned high = c - 128u;
+    member = (set->high_bytes[high / 64u] & (UINT64_C(1) << (high % 64u))) != 0;
+  } else {
+    for (unsigned j = 0; j < set->wide_count; ++j) {
+      if (!shell_source_work_charge(1))
+        return SHELL_CASE_MATCH_LIMIT;
+      size_t at = n->wide_positions[set->wide_begin + j];
+      const char *literal = (const char *)n->word->bytes + at;
+      if (width == shell_scalar_utf8_width(literal, n->word->count - at) &&
+          !memcmp(subject, literal, width)) {
+        member = true;
+        break;
+      }
+    }
+  }
+  /* Exact members win even when the set also contains a class.
+   * For a non-witness, bound the whole transition after negation. */
+  bool unknown = set->uncertain && !(set->excluded & case_nfa_exclusion(c));
+  if (!member && unknown)
+    return SHELL_CASE_MAY_MATCH;
+  return member != set->negate ? SHELL_CASE_MATCH : SHELL_CASE_NO_MATCH;
+}
+
 static SHELL_NONNULL(1, 3) shell_case_match_t
     case_nfa_execute(const case_nfa_t *n, case_nfa_fragment_t program,
                      const char *subject, size_t length, bool allow_uncertain) {
@@ -653,35 +686,12 @@ static SHELL_NONNULL(1, 3) shell_case_match_t
         break;
       case CASE_NFA_SET:
         if (width) {
-          unsigned char c = (unsigned char)subject[pos];
-          const case_nfa_set_t *set = &n->sets[state->at];
-          bool member = false;
-          if (c < 128)
-            member = (set->bits[c / 64u] & (UINT64_C(1) << (c % 64u))) != 0;
-          else if (!n->utf8) {
-            unsigned high = c - 128u;
-            member = (set->high_bytes[high / 64u] &
-                      (UINT64_C(1) << (high % 64u))) != 0;
-          } else {
-            for (unsigned j = 0; j < set->wide_count; ++j) {
-              if (!shell_source_work_charge(1))
-                return SHELL_CASE_MATCH_LIMIT;
-              size_t at = n->wide_positions[set->wide_begin + j];
-              const char *literal = (const char *)n->word->bytes + at;
-              if (width ==
-                      shell_scalar_utf8_width(literal, n->word->count - at) &&
-                  !memcmp(subject + pos, literal, width)) {
-                member = true;
-                break;
-              }
-            }
-          }
-          /* Exact members win even when the set also contains a class.
-           * For a non-witness, bound the whole transition after negation. */
-          bool unknown =
-              set->uncertain && !(set->excluded & case_nfa_exclusion(c));
-          bool accept =
-              !member && unknown ? allow_uncertain : member != set->negate;
+          shell_case_match_t match =
+              case_nfa_set_atom(n, &n->sets[state->at], subject + pos, width);
+          if (match == SHELL_CASE_MATCH_LIMIT)
+            return match;
+          bool accept = match == SHELL_CASE_MATCH ||
+                        (match == SHELL_CASE_MAY_MATCH && allow_uncertain);
           if (accept)
             case_nfa_add(next, state->next);
         }
@@ -710,50 +720,97 @@ static SHELL_NONNULL(1, 3) shell_case_match_t
   }
 }
 
-/* Literal and single-character atoms have a unique consumed span in
- * either executor mode. Validate before matching even for unknown subjects. */
-static SHELL_NONNULL(1) bool case_nfa_affix(const case_extglob_word_t *word,
-                                            size_t begin, size_t end,
-                                            unsigned features) {
-  size_t start = begin;
-  for (size_t i = begin; (features & CASE_NFA_QUESTION) && i < end; ++i) {
-    if (word->quoted[i] || word->bytes[i] != '?')
-      continue;
-    if (!case_extglob_run(word, start, i) || !shell_source_work_charge(1))
+/* Literal and single-character atoms force a unique span in each mode.
+ * Compile affixes privately even when the subject is not known. */
+typedef struct {
+  uint8_t at, width, set;
+  bool any;
+} case_nfa_affix_atom_t;
+
+typedef struct {
+  case_nfa_affix_atom_t atoms[CASE_EXTGLOB_BYTES];
+  size_t count;
+} case_nfa_affix_t;
+
+static SHELL_NONNULL(1,
+                     5) bool case_nfa_affix_compile(case_nfa_t *n, size_t begin,
+                                                    size_t end, bool prefix,
+                                                    case_nfa_affix_t *affix) {
+  size_t saved = n->cursor;
+  affix->count = 0;
+  for (size_t i = begin; i < end;) {
+    unsigned char c = n->word->bytes[i];
+    case_nfa_affix_atom_t atom = {
+        .at = (uint8_t)i, .width = 1u, .set = UINT8_MAX};
+    if (!shell_source_work_charge(1))
       return false;
-    start = i + 1;
+    if (case_nfa_active(n, i, '?')) {
+      if (!(n->features & CASE_NFA_QUESTION))
+        return false;
+      atom.any = true;
+    } else if (case_nfa_active(n, i, '[')) {
+      if (!prefix || !(n->features & CASE_NFA_BRACKET))
+        return false;
+      n->cursor = i;
+      if (!case_nfa_set(n) || n->cursor > end)
+        return false;
+      const case_nfa_set_t *set = &n->sets[n->set_count - 1u];
+      /* Keep the complement split independent of uncertain collation and
+       * non-ASCII bracket interpretations. */
+      if (set->negate || set->uncertain || set->wide_count)
+        return false;
+      atom.set = (uint8_t)(n->set_count - 1u);
+    } else if (c >= 128) {
+      size_t width =
+          shell_scalar_utf8_width((const char *)n->word->bytes + i, end - i);
+      if (!width || !shell_source_work_charge(width - 1u))
+        return false;
+      for (size_t j = 1; j < width; ++j)
+        if (n->word->quoted[i + j] != n->word->quoted[i])
+          return false;
+      /* In byte mode group the bytes of a complete literal scalar.
+       * Its width is still exact and it consumes the same bytes. */
+      atom.width = (uint8_t)width;
+    } else if (!case_extglob_literal(n->word, i))
+      return false;
+    affix->atoms[affix->count++] = atom;
+    i = atom.set == UINT8_MAX ? i + atom.width : n->cursor;
   }
-  return case_extglob_run(word, start, end);
+  n->cursor = saved;
+  return true;
 }
 
-/* Both the subject and admitted literal spans have complete UTF-8 units.
- * In byte mode every byte, including a wildcard's match, has width one. */
-static SHELL_NONNULL(1, 4, 6) shell_case_match_t
-    case_nfa_match_prefix(const case_nfa_t *n, size_t begin, size_t end,
-                          const char *subject, size_t subject_length,
+static SHELL_NONNULL(1, 2, 3, 5) shell_case_match_t
+    case_nfa_match_prefix(const case_nfa_t *n, const case_nfa_affix_t *affix,
+                          const char *subject, size_t length,
                           size_t *consumed) {
   size_t pos = 0;
-  for (size_t i = begin; i < end;) {
-    if (pos == subject_length)
+  bool uncertain = false;
+  for (size_t i = 0; i < affix->count; ++i) {
+    if (pos == length)
       return SHELL_CASE_NO_MATCH;
-    size_t sw =
-        n->utf8 ? shell_scalar_utf8_width(subject + pos, subject_length - pos)
-                : 1;
-    bool wildcard = case_nfa_active(n, i, '?');
-    size_t pw =
-        n->utf8 && !wildcard
-            ? shell_scalar_utf8_width((const char *)n->word->bytes + i, end - i)
-            : 1;
-    if (!shell_source_work_charge(sw))
+    const case_nfa_affix_atom_t *atom = &affix->atoms[i];
+    size_t width = n->utf8
+                       ? shell_scalar_utf8_width(subject + pos, length - pos)
+                       : atom->width;
+    if (width > length - pos)
+      return SHELL_CASE_NO_MATCH;
+    if (!shell_source_work_charge(width))
       return SHELL_CASE_MATCH_LIMIT;
-    if (!wildcard &&
-        (pw != sw || memcmp(n->word->bytes + i, subject + pos, sw)))
+    if (atom->set != UINT8_MAX) {
+      shell_case_match_t matched =
+          case_nfa_set_atom(n, &n->sets[atom->set], subject + pos, width);
+      if (matched == SHELL_CASE_MATCH_LIMIT || matched == SHELL_CASE_NO_MATCH)
+        return matched;
+      uncertain |= matched == SHELL_CASE_MAY_MATCH;
+    } else if (!atom->any &&
+               (width != atom->width ||
+                memcmp(n->word->bytes + atom->at, subject + pos, width)))
       return SHELL_CASE_NO_MATCH;
-    i += pw;
-    pos += sw;
+    pos += width;
   }
   *consumed = pos;
-  return SHELL_CASE_MATCH;
+  return uncertain ? SHELL_CASE_MAY_MATCH : SHELL_CASE_MATCH;
 }
 
 static SHELL_NONNULL(1) size_t
@@ -818,8 +875,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     break;
   }
   size_t prefix = negate ? negative_open - 1 : 0;
-  if (negate && (!(features & CASE_NFA_COMPLEMENT) ||
-                 !case_nfa_affix(&word, 0, prefix, features)))
+  if (negate && !(features & CASE_NFA_COMPLEMENT))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   case_nfa_t machine;
   unsigned evidence = 0;
@@ -842,19 +898,24 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       program = case_nfa_sequence(&machine, 0);
     if (!machine.valid || !machine.groups)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
-    if (machine.cursor != word.count &&
-        (!negate ||
-         !case_nfa_affix(&word, machine.cursor, word.count, features)))
+    case_nfa_affix_t prefix_atoms, suffix_atoms;
+    if (!case_nfa_affix_compile(&machine, 0, prefix, true, &prefix_atoms) ||
+        (machine.cursor != word.count &&
+         (!negate ||
+          !case_nfa_affix_compile(&machine, machine.cursor, word.count, false,
+                                  &suffix_atoms))))
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     if (!subject)
       return SHELL_CASE_MAY_MATCH;
     size_t lo, hi;
     shell_case_match_t affix = case_nfa_match_prefix(
-        &machine, 0, prefix, subject, subject_length, &lo);
+        &machine, &prefix_atoms, subject, subject_length, &lo);
     if (affix == SHELL_CASE_MATCH_LIMIT)
       return affix;
-    if (affix != SHELL_CASE_MATCH)
+    if (affix == SHELL_CASE_NO_MATCH)
       continue;
+    if (affix != SHELL_CASE_MATCH)
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
     affix = case_nfa_match_suffix(&machine, machine.cursor, subject + lo,
                                   subject_length - lo, &hi);
     if (affix == SHELL_CASE_MATCH_LIMIT)
