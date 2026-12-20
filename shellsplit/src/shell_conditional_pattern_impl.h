@@ -1709,6 +1709,39 @@ static SHELL_NONNULL(1) bool case_proof_fixed_covers_projected_literal(
   return other == other_end;
 }
 
+static SHELL_NONNULL(1, 4, 6) bool case_proof_literal_matches_fixed_prefix(
+    const char *source, size_t start, size_t end, const unsigned char *literal,
+    size_t length, size_t *after) {
+  for (size_t i = 0; i < length; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    bool complement;
+    uint64_t atom =
+        case_proof_fixed_atom(source, end, &start, true, &complement);
+    uint64_t member = case_proof_ascii_member(literal[i]);
+    if (complement || !member || atom != member)
+      return false;
+  }
+  *after = start;
+  return true;
+}
+
+static SHELL_NONNULL(1) bool case_proof_projected_covers_fixed(
+    const char *source, size_t other, size_t other_end, size_t start,
+    size_t end) {
+  size_t bytes = other_end - other;
+  if (bytes > SHELL_CASE_LOCAL_BYTES)
+    return false;
+  unsigned char literal[SHELL_CASE_LOCAL_BYTES];
+  case_pattern_builder_t projected = {.bytes = literal, .capacity = bytes};
+  size_t after;
+  return case_pattern_project(source + other, bytes, &projected) &&
+         !projected.has_star &&
+         case_proof_literal_matches_fixed_prefix(source, start, end, literal,
+                                                 projected.length, &after) &&
+         after == end;
+}
+
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
     const char *source, const shell_case_clause_t *prior, size_t start,
     size_t end) {
@@ -1727,7 +1760,8 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
         case_proof_aligned_star(source, other, other_end, start, end) ||
         case_proof_projected_star(source, other, other_end, start, end) ||
         case_proof_fixed_covers_projected_literal(source, other, other_end,
-                                                  start, end))
+                                                  start, end) ||
+        case_proof_projected_covers_fixed(source, other, other_end, start, end))
       return true;
     if (shell_source_resource_error() != SHELL_OK)
       return false;
