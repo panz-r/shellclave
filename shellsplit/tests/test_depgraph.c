@@ -20798,6 +20798,33 @@ TEST(lowered_loop_printf_widthless_left_quoted_output) {
   pass_count++;
 }
 
+TEST(lowered_loop_printf_omitted_precision_data_text) {
+  shell_dep_graph_t graph;
+  ASSERT(
+      parse(
+          "for i in 1; do printf 'data=%.b|%8.q|%.Q' \"$i\" \"$i\" >out; done",
+          &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "out");
+  ASSERT(file >= 0);
+  unsigned writes = 0;
+  for (uint32_t j = 0; j < graph.edge_count; ++j) {
+    const shell_dep_edge_t *edge = &graph.edges[j];
+    writes += edge->type == SHELL_EDGE_WRITE && edge->to == (uint32_t)file &&
+              edge->source_fd == 1;
+  }
+  ASSERT(writes == 1);
+  ASSERT(parse("for i in 1; do printf '%.*b' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%.c' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%1025.q' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%+.Q' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_printf_end_options) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do printf -- '-item=%s' \"$i\" >out; done",
@@ -40637,6 +40664,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_printf_omitted_precision_integer_lengths);
   RUN(lowered_loop_printf_omitted_precision_long_double);
   RUN(lowered_loop_printf_widthless_left_quoted_output);
+  RUN(lowered_loop_printf_omitted_precision_data_text);
   RUN(lowered_loop_printf_end_options);
   RUN(lowered_loop_printf_redirect_before_format);
   RUN(lowered_loop_printf_static_string_fields);
