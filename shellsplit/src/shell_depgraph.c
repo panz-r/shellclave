@@ -29549,7 +29549,11 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
           classify_redirect(&tokens.tokens[command_word + 1]) !=
               DEP_REDIRECT_NONE)
         goto failed;
-      command_word += 2;
+      if (command_word + 4 < tokens.count &&
+          dep_loop_duplicate_file(&tokens.tokens[command_word]))
+        command_word += 4;
+      else
+        command_word += 2;
     }
     if (command_word && dep_loop_is_test_command(&tokens.tokens[command_word]))
       goto failed;
@@ -29595,7 +29599,7 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
         if (!redirects || document || word + 1 >= tokens.count ||
             dep_loop_is_test_command(&tokens.tokens[command_word]))
           goto failed;
-        if (word >= 3 && redirected &&
+        if (word >= 2 && redirected &&
             dep_loop_duplicate_file(&tokens.tokens[word - 2])) {
           if (pipe_in || pipe_out)
             goto failed;
