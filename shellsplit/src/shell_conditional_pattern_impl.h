@@ -1060,8 +1060,12 @@ shell_error_t shell_case_select_arms(const char *source,
     if (match == SHELL_CASE_UNSUPPORTED_PATTERN ||
         (value && match == SHELL_CASE_MAY_MATCH))
       return SHELL_EPARSE;
-    if (require_universal && match != SHELL_CASE_MATCH)
-      return SHELL_EPARSE;
+    if (require_universal && match != SHELL_CASE_MATCH) {
+      if (!fallthrough || clause->command_count || clause->group_count)
+        return SHELL_EPARSE;
+      selected[arm] = false;
+      continue;
+    }
     require_universal = false;
     if (empty_retest || (group->end && !subject && !forced && remaining &&
                          fallthrough && match == SHELL_CASE_MAY_MATCH &&
