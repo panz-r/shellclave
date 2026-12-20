@@ -34877,10 +34877,10 @@ static SHELL_NONNULL(2, 5, 6) bool dep_walk_conditional_reachability(
     unsigned index, bool *reachable, bool *truth, bool *total,
     dep_loop_condition_t *loop);
 
-/* Keep this admission local to a single exact scalar. An
- * unevaluated operand with an unknown value must not expand the subset. */
-static bool dep_loop_exact_empty_path(const char *word, size_t length,
-                                      const dep_loop_variable_view_t *vars) {
+/* Borrow the binding of one plain scalar expansion, not composites,
+ * arrays or special parameters. */
+static SHELL_NONNULL(1, 3) const dep_loop_variable_t *dep_loop_exact_scalar(
+    const char *word, size_t length, const dep_loop_variable_view_t *vars) {
   const char *name;
   size_t raw_length, logical_length;
   if (length >= 2 && word[0] == '"' && word[length - 1] == '"') {
@@ -34889,12 +34889,20 @@ static bool dep_loop_exact_empty_path(const char *word, size_t length,
   }
   if (!dep_for_plain_parameter_name(word, length, &name, &raw_length,
                                     &logical_length))
-    return false;
+    return NULL;
   const dep_loop_variable_t *variable =
       dep_for_find_bound_parameter(vars, name, raw_length, logical_length);
   return variable && variable->kind == SHELL_DEP_SCALAR_EXACT &&
-         variable->value && variable->value->word.first &&
-         !variable->value->word.first_length;
+                 variable->value && variable->value->word.first
+             ? variable
+             : NULL;
+}
+
+static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
+    const char *word, size_t length, const dep_loop_variable_view_t *vars) {
+  const dep_loop_variable_t *variable =
+      dep_loop_exact_scalar(word, length, vars);
+  return variable && !variable->value->word.first_length;
 }
 
 /* For binary file comparisons, an exact quoted reference can contribute
@@ -34946,10 +34954,17 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
          primary->predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL ||
          shell_conditional_pattern(primary->predicate) ||
          shell_conditional_order(primary->predicate));
-    if (((unary_no_split && primary->operand_count == 1) ||
+    bool unary_string =
+        primary->operand_count == 1 &&
+        (primary->predicate == SHELL_CONDITIONAL_STRING_EMPTY ||
+         primary->predicate == SHELL_CONDITIONAL_STRING_NONEMPTY);
+    const dep_loop_variable_t *scalar =
+        ((unary_no_split && primary->operand_count == 1) ||
          binary_string_left) &&
-        word.len && word.start[0] == '$' &&
-        dep_loop_exact_empty_path(word.start, word.len, loop->variables)) {
+                word.len && word.start[0] == '$'
+            ? dep_loop_exact_scalar(word.start, word.len, loop->variables)
+            : NULL;
+    if (scalar && !scalar->value->word.first_length) {
       /* A bare empty expansion is still one operand inside [[ ]]. */
       static const char framed_empty[] = "0:,";
       static const shell_dep_word_value_t empty = {.netargv = framed_empty,
@@ -34960,6 +34975,21 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                                                    .resolved = true,
                                                    .dynamic = true};
       entry->value = &empty;
+    } else if (scalar && (unary_string || binary_string_left)) {
+      /* A test subject has one value even when its bytes are ordinary
+       * argument separators or filename-pattern characters. */
+      shell_dep_word_value_t *one = shell_source_scratch_take_array(
+          1, sizeof(*one), _Alignof(shell_dep_word_value_t));
+      if (!one)
+        return SHELL_DEP_EWORKSPACE;
+      char *bytes;
+      size_t length = scalar->value->word.first_length;
+      shell_dep_error_t status =
+          dep_for_allocate_word_record(length, one, &bytes);
+      if (status != SHELL_DEP_OK)
+        return status;
+      memcpy(bytes, scalar->value->word.first, length);
+      entry->value = one;
     } else {
       shell_dep_error_t status = dep_for_resolve_argument_field(
           &word, loop->variables, true, loop->cache, &entry->value);

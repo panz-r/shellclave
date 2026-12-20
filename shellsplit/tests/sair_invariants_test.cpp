@@ -22,6 +22,11 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {"$x != literal", "", true, true},
       {"$x == *", "", true, true},
       {"$x == ?", "", false, true},
+      {"-n $x", "one two", true, true},
+      {"-z $x", "*", false, true},
+      {R"($x == "one two")", "one two", true, true},
+      {R"($x == "*")", "*", true, true},
+      {R"($x == "?")", "*", false, true},
       {R"(-t "$x")", "0", false, false},
       {R"(-o "$x")", "nounset", false, false},
   };

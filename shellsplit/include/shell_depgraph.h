@@ -1165,13 +1165,15 @@ typedef struct {
  * and active question marks use up to 256 projected bytes; bracket patterns
  * use the bounded scalar subset (65 projected bytes). Explicit ASCII members,
  * the portable digit class and portable collating symbols are supported.
- * Standalone blank, space, hexadecimal, lower, upper and alnum classes
- * use required membership and empty-selector proofs. UTF-8 members can
- * be checked against ASCII selectors, or against non-ASCII selectors in
- * one set containing only strict UTF-8 members and optional ASCII alnum
- * members. Positive extglob groups can be sequenced or nested within 128
- * source bytes and four group levels, with ordinary wildcards and explicit
- * ASCII or UTF-8 set members. A single outer negative group may have static
+ * Additional standalone named classes use required membership and
+ * empty-selector proofs, not arbitrary locale nonmembership. A single
+ * explicit UTF-8 set can retain compatible ASCII members in both modes.
+ * Positive extglob groups can be sequenced or nested within 128 source
+ * bytes and four group levels, with ordinary wildcards, explicit ASCII or
+ * UTF-8 set members, and portable collating symbols. Composed alpha
+ * classes prove only what follows from the required ASCII letter
+ * witnesses and the pattern structure. A single outer negative group may
+ * have static
  * literal affixes. The executor must have extglob enabled for that syntax.
  * A known selector's dispatch must agree in C/POSIX and UTF-8 modes.
  * `;&` enters the following arm and `;;&` resumes testing the original
