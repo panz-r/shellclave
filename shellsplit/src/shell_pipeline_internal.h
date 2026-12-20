@@ -358,18 +358,23 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_build(
   }
 
   uint16_t current = UINT16_MAX;
+  uint32_t current_end = 0;
   for (uint32_t range = 0; range < parsed->count; range++) {
     SHELL_PIPELINE_WORK();
     while (current != UINT16_MAX) {
       SHELL_PIPELINE_WORK();
-      const shell_group_t *group = &parsed->groups[current];
-      uint32_t end = (uint32_t)group->first_command + group->command_count;
-      if (range < end)
+      if (range < current_end)
         break;
-      current = group->parent;
+      current = parsed->groups[current].parent;
+      if (current != UINT16_MAX)
+        current_end = (uint32_t)parsed->groups[current].first_command +
+                      parsed->groups[current].command_count;
     }
-    if (innermost_start[range] != UINT16_MAX)
+    if (innermost_start[range] != UINT16_MAX) {
       current = innermost_start[range];
+      current_end = (uint32_t)parsed->groups[current].first_command +
+                    parsed->groups[current].command_count;
+    }
     index->containing_group[range] = current;
   }
 }
