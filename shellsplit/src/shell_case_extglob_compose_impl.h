@@ -263,7 +263,8 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
                                           n->word->count, rhs, '.', &endpoint);
         } else if (rhs < n->word->count &&
                    (shell_ascii_alnum(n->word->bytes[rhs]) ||
-                    shell_ascii_in("_.:/", n->word->bytes[rhs]))) {
+                    shell_ascii_in("_.:/", n->word->bytes[rhs]) ||
+                    (n->word->quoted[rhs] && n->word->bytes[rhs] == member))) {
           endpoint = n->word->bytes[rhs];
           end = rhs + 1u;
         }
@@ -291,14 +292,18 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       i = after - 1;
       continue;
     }
-    if ((shell_ascii_alnum(c) || shell_ascii_in("_.:/", c)) &&
+    if ((shell_ascii_alnum(c) || shell_ascii_in("_.:/", c) ||
+         (n->word->quoted[i] && c < 128)) &&
         case_nfa_active(n, i + 1u, '-') && case_nfa_active(n, i + 2u, '[') &&
         case_nfa_active(n, i + 3u, '.')) {
       unsigned char endpoint;
       size_t end =
           conditional_symbol_span_end(n->word->bytes, n->word->quoted,
                                       n->word->count, i + 2u, '.', &endpoint);
-      if (!end || !shell_source_work_charge(end - i - 1u))
+      if (!end ||
+          (!(shell_ascii_alnum(c) || shell_ascii_in("_.:/", c)) &&
+           endpoint != c) ||
+          !shell_source_work_charge(end - i - 1u))
         return false;
       if (!n->utf8) {
         for (unsigned ch = c; ch <= endpoint; ++ch) {
