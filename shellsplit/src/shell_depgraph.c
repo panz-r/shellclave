@@ -12898,6 +12898,8 @@ static SHELL_NONNULL(2) bool dep_ulimit_attached_byte(unsigned char byte,
     return byte == '-';
   }
   if (arg->prefix == 1) {
+    if (byte == 'S' || byte == 'H')
+      return true;
     arg->prefix = 2;
     return shell_ascii_in("cdfnst", byte);
   }
@@ -12906,13 +12908,18 @@ static SHELL_NONNULL(2) bool dep_ulimit_attached_byte(unsigned char byte,
   return dep_ulimit_numeric_byte(byte, &arg->value);
 }
 
-/* A sole resource option may own a numeric value in the same word. */
+/* Mode flags leave the sole resource option free to own its attached value. */
 static SHELL_NONNULL(1) bool dep_ulimit_bad_attached_amount(
     const dep_token_list_t *tokens, uint32_t command) {
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    dep_short_options_t mode = {.allowed = "SH"};
+    if (shell_source_visit_static_argument(word->start, word->len,
+                                           dep_short_option_byte, &mode) &&
+        mode.phase == 2 && !mode.bad)
+      continue;
     dep_ulimit_attached_t arg = {0};
     return shell_source_visit_static_argument(word->start, word->len,
                                               dep_ulimit_attached_byte, &arg) &&
