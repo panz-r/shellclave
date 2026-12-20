@@ -35742,6 +35742,28 @@ TEST(case_positive_repeat_has_mandatory_product_factor) {
   pass_count++;
 }
 
+TEST(case_repeat_covers_star_generator_inside_choice) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case \"$mode\" in *(ab*|z)) : ;; +(@(ab*c|ab*d))) cat <unused "
+               ";& w) cat <input ;; esac",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int input = find_file_doc(&graph, "input");
+  int unused = find_file_doc(&graph, "unused");
+  bool reads_input = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_READ) {
+      ASSERT(unused < 0 || graph.edges[i].from != (uint32_t)unused);
+      reads_input |= input >= 0 && graph.edges[i].from == (uint32_t)input;
+    }
+  ASSERT(reads_input);
+  ASSERT(parse("case \"$mode\" in *(ab*|z)) : ;; +(@(ab*c|ax*d))) cat <unused "
+               ";& w) cat <input ;; esac",
+               &graph) == SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -37910,6 +37932,7 @@ int main(int argc, char **argv) {
   RUN(case_repeat_covers_literals_composed_with_punctuation);
   RUN(case_repeat_covers_whole_nonfinite_choice);
   RUN(case_positive_repeat_has_mandatory_product_factor);
+  RUN(case_repeat_covers_star_generator_inside_choice);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);

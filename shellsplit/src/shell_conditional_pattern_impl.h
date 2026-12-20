@@ -3610,6 +3610,15 @@ static SHELL_NONNULL(1, 4) bool case_proof_repetition_generators_cover(
   if (case_proof_repetition_word(source, source, word, stop, outer) ||
       case_proof_repetition_finite_covers(source, word, stop, outer))
     return true;
+  for (size_t earlier = outer->list; earlier < outer->close;) {
+    size_t end = case_proof_generator_end(source, earlier, outer->close);
+    if (case_proof_star_covers(source, earlier, end, word, stop) ||
+        case_proof_aligned_star(source, earlier, end, word, stop))
+      return true;
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+    earlier = end + 1;
+  }
   if (depth == MAX_REPEAT_DEPTH)
     return false;
   if (stop - word >= 3 && (source[word] == '@' || source[word] == '?') &&
@@ -4254,6 +4263,10 @@ static SHELL_NONNULL(1, 4) bool case_proof_choice_delimiter(const char *pattern,
       if (!case_proof_fixed_atom(pattern, end, &i, true, &complement) ||
           complement)
         return false;
+    } else if (c == '*' || c == '?') {
+      /* A wildcard is not a separator. The finite-word visitor still
+       * declines unbounded or unknown atoms when enumerating values. */
+      ++i;
     } else {
       size_t width = case_proof_word_literal_width(pattern, i, end);
       if (!width || !shell_source_work_charge(width - 1))
