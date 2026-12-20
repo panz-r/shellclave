@@ -1285,6 +1285,10 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"ulimit -c+1 && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin ulimit >report -f.5 && cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
       {"history -rr -d '1-q' && cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
       {"builtin history -nn >report -d '1-q' marker && cd \"$destination\"; "
@@ -1697,6 +1701,8 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "ulimit -c42 && cd \"$destination\"; printf x",
+      "ulimit -fhard && cd \"$destination\"; printf x",
       "history -rr -d '1-2' && cd \"$destination\"; printf x",
       "history -rs -d '1-q' marker && cd \"$destination\"; printf x",
       "history -d1-q -s marker && cd \"$destination\"; printf x",

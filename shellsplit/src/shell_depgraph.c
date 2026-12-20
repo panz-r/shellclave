@@ -12887,6 +12887,7 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_numeric_amount(
 typedef struct {
   dep_ulimit_numeric_t value;
   unsigned prefix;
+  bool nondecimal_start;
 } dep_ulimit_attached_t;
 
 static SHELL_NONNULL(2) bool dep_ulimit_attached_byte(unsigned char byte,
@@ -12900,6 +12901,8 @@ static SHELL_NONNULL(2) bool dep_ulimit_attached_byte(unsigned char byte,
     arg->prefix = 2;
     return shell_ascii_in("cdfnst", byte);
   }
+  if (!arg->value.seen)
+    arg->nondecimal_start = shell_ascii_in("._+-", byte);
   return dep_ulimit_numeric_byte(byte, &arg->value);
 }
 
@@ -12913,7 +12916,7 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_attached_amount(
     dep_ulimit_attached_t arg = {0};
     return shell_source_visit_static_argument(word->start, word->len,
                                               dep_ulimit_attached_byte, &arg) &&
-           arg.value.numeric && arg.value.invalid &&
+           (arg.nondecimal_start || (arg.value.numeric && arg.value.invalid)) &&
            dep_builtin_no_operands(tokens, i);
   }
   return false;
