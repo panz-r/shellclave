@@ -869,6 +869,8 @@ static SHELL_NONNULL(1) arithmetic_value_t
         value = (arithmetic_value_t){.defined = value.boolean};
       else if (c == '~' && value.defined && parity(value) == PARITY_EVEN)
         value = nonzero_magnitude(1);
+      else if (c == '~' && parity(value) == PARITY_ODD)
+        value = (arithmetic_value_t){.defined = true, .parity = PARITY_EVEN};
       else if (value.defined) {
         if (c == '!' || c == '~') {
           value.boolean = c == '!';
