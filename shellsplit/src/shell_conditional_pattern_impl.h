@@ -2742,6 +2742,114 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
   return true;
 }
 
+typedef struct case_proof_tail {
+  size_t start, end;
+  const struct case_proof_tail *following;
+} case_proof_tail_t;
+
+typedef struct {
+  case_proof_missed_words_t misses;
+  const char *pattern;
+  char word[SHELL_CASE_LOCAL_BYTES];
+  unsigned words;
+} case_proof_nested_t;
+
+static SHELL_NONNULL(1) bool case_proof_choice_opener(const char *pattern,
+                                                      size_t i, size_t end) {
+  return end - i >= 2 && pattern[i] == '@' && pattern[i + 1] == '(';
+}
+
+/* Return the next alternative delimiter at this group's depth. */
+static SHELL_NONNULL(1, 4) bool case_proof_choice_delimiter(const char *pattern,
+                                                            size_t i,
+                                                            size_t end,
+                                                            size_t *at) {
+  unsigned depth = 0;
+  while (i < end) {
+    if (!shell_source_work_charge(1))
+      return false;
+    char c = pattern[i];
+    if (case_proof_choice_opener(pattern, i, end)) {
+      if (!shell_source_work_charge(1))
+        return false;
+      ++depth;
+      i += 2;
+    } else if (c == ')' || c == '|') {
+      if (!depth) {
+        *at = i;
+        return true;
+      }
+      if (c == ')')
+        --depth;
+      ++i;
+    } else {
+      size_t width = case_proof_word_literal_width(pattern, i, end);
+      if (!width || !shell_source_work_charge(width - 1))
+        return false;
+      i += width;
+    }
+  }
+  return false;
+}
+
+static SHELL_NONNULL(1) bool case_proof_nested_walk(
+    case_proof_nested_t *proof, size_t start, size_t end,
+    const case_proof_tail_t *tail, size_t length, unsigned depth) {
+  enum { MAX_WORDS = 32, MAX_PROOF_DEPTH = 24 };
+  if (depth == MAX_PROOF_DEPTH)
+    return false;
+  const char *pattern = proof->pattern;
+  while (start < end) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if (case_proof_choice_opener(pattern, start, end)) {
+      if (!shell_source_work_charge(1))
+        return false;
+      size_t first = start + 2, close = first;
+      do {
+        if (!case_proof_choice_delimiter(pattern, close, end, &close))
+          return false;
+      } while (pattern[close++] == '|');
+      case_proof_tail_t resume = {close, end, tail};
+      for (size_t arm = first; arm < close;) {
+        size_t stop;
+        if (!case_proof_choice_delimiter(pattern, arm, close, &stop) ||
+            stop == arm ||
+            !case_proof_nested_walk(proof, arm, stop, &resume, length,
+                                    depth + 1))
+          return false;
+        arm = stop + 1;
+      }
+      return true;
+    }
+    size_t width = case_proof_word_literal_width(pattern, start, end);
+    if (!width || !shell_source_work_charge(width - 1))
+      return false;
+    /* Each chosen fragment contributes at most its own source width. */
+    memcpy(proof->word + length, pattern + start, width);
+    length += width;
+    start += width;
+  }
+  if (tail)
+    return case_proof_nested_walk(proof, tail->start, tail->end,
+                                  tail->following, length, depth + 1);
+  if (proof->words == MAX_WORDS)
+    return false;
+  ++proof->words;
+  return case_proof_missed_word_visit(proof->word, length, &proof->misses);
+}
+
+static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_nested_covered(
+    const char *source, const shell_parse_result_t *parsed,
+    const uint16_t *misses, uint16_t count, const char *pattern, size_t start,
+    size_t end) {
+  if (end - start > SHELL_CASE_LOCAL_BYTES)
+    return false;
+  case_proof_nested_t proof = {.misses = {source, parsed, misses, count},
+                               .pattern = pattern};
+  return case_proof_nested_walk(&proof, start, end, NULL, 0, 0);
+}
+
 static SHELL_NONNULL(1, 2, 3, 5) bool case_clause_covered(
     const char *source, const shell_parse_result_t *parsed,
     const uint16_t *misses, uint16_t count, const shell_case_clause_t *clause) {
@@ -2763,7 +2871,9 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_clause_covered(
         !case_proof_finite_covered(source, parsed, misses, count, source, start,
                                    end) &&
         !case_proof_flat_extglob_covered(source, parsed, misses, count, source,
-                                         start, end)) {
+                                         start, end) &&
+        !case_proof_nested_covered(source, parsed, misses, count, source, start,
+                                   end)) {
       if (end - start > SHELL_CASE_LOCAL_BYTES)
         return false;
       char text[SHELL_CASE_LOCAL_BYTES];
