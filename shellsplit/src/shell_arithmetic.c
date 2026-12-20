@@ -1291,6 +1291,9 @@ static SHELL_NONNULL(1) arithmetic_value_t
                                                : low == PARITY_ODD
                                                    ? PARITY_EVEN
                                                    : PARITY_UNKNOWN};
+      } else if (c == '-' && value.boolean) {
+        /* Negating a defined Boolean yields either -1 or zero. */
+        value = (arithmetic_value_t){.defined = true, .lower_two = true};
       } else if (c == '-' && (value.upper_two || value.lower_two)) {
         bool nonzero = truth_nonzero(value);
         value = (arithmetic_value_t){.defined = !nonzero,
