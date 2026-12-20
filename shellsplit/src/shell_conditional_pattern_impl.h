@@ -1775,6 +1775,45 @@ static SHELL_NONNULL(1) bool case_proof_projected_covers_fixed(
          after == end;
 }
 
+typedef struct {
+  char *bytes;
+  size_t length, capacity;
+} case_proof_fixed_projection_t;
+
+static SHELL_NONNULL(3) bool case_proof_fixed_project_byte(unsigned char byte,
+                                                           bool quoted,
+                                                           void *data) {
+  case_proof_fixed_projection_t *projection = data;
+  if ((quoted && !case_proof_ascii_member(byte)) ||
+      projection->length == projection->capacity ||
+      !shell_source_work_charge(1))
+    return false;
+  projection->bytes[projection->length++] = (char)byte;
+  return true;
+}
+
+static SHELL_NONNULL(1) bool case_proof_protected_fixed_covers(
+    const char *source, size_t other, size_t other_end, size_t start,
+    size_t end) {
+  if (other_end - other > SHELL_CASE_LOCAL_BYTES ||
+      end - start > SHELL_CASE_LOCAL_BYTES)
+    return false;
+  char storage[2 * SHELL_CASE_LOCAL_BYTES];
+  case_proof_fixed_projection_t a = {storage, 0, SHELL_CASE_LOCAL_BYTES};
+  case_proof_fixed_projection_t b = {storage + SHELL_CASE_LOCAL_BYTES, 0,
+                                     SHELL_CASE_LOCAL_BYTES};
+  /* Removing protection is safe only for literal ASCII member bytes.
+   * In particular, a quoted '?' or bracket must not become an atom. */
+  return shell_source_visit_quoted_word_policy(
+             source + other, other_end - other, case_proof_fixed_project_byte,
+             &a, true) &&
+         shell_source_visit_quoted_word_policy(source + start, end - start,
+                                               case_proof_fixed_project_byte,
+                                               &b, true) &&
+         case_proof_fixed_covers(storage, 0, a.length, SHELL_CASE_LOCAL_BYTES,
+                                 SHELL_CASE_LOCAL_BYTES + b.length, true);
+}
+
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
     const char *source, const shell_case_clause_t *prior, size_t start,
     size_t end) {
@@ -1794,7 +1833,9 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
         case_proof_projected_star(source, other, other_end, start, end) ||
         case_proof_fixed_covers_projected_literal(source, other, other_end,
                                                   start, end) ||
-        case_proof_projected_covers_fixed(source, other, other_end, start, end))
+        case_proof_projected_covers_fixed(source, other, other_end, start,
+                                          end) ||
+        case_proof_protected_fixed_covers(source, other, other_end, start, end))
       return true;
     if (shell_source_resource_error() != SHELL_OK)
       return false;
