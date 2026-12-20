@@ -1122,9 +1122,35 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       if (memcmp(pattern.bytes, subject, before) ||
           memcmp(pattern.bytes + stop, value + length, suffix))
         return SHELL_CASE_NO_MATCH;
-      size_t cursor = before, matched = 0, selectors = 0;
+      size_t cursor = before, matched = 0;
       bool hit = true, byte_hit = subject_length == pattern.count;
       for (size_t atom = before; atom < after; ++atom) {
+        if (!pattern.atoms[atom].kind) {
+          if (cursor >= stop)
+            return SHELL_CASE_UNSUPPORTED_PATTERN;
+          size_t width = pattern.bytes[cursor] < 128u
+                             ? 1u
+                             : conditional_utf8_literal_width(&pattern, cursor);
+          if (!width || width > after - atom || width > stop - cursor)
+            return SHELL_CASE_UNSUPPORTED_PATTERN;
+          size_t next =
+              matched < length
+                  ? shell_scalar_utf8_width(value + matched, length - matched)
+                  : 0u;
+          if (!shell_source_work_charge(width))
+            return SHELL_CASE_MATCH_LIMIT;
+          hit &= next == width &&
+                 !memcmp(pattern.bytes + cursor, value + matched, width);
+          if (byte_hit) {
+            if (!shell_source_work_charge(width))
+              return SHELL_CASE_MATCH_LIMIT;
+            byte_hit = !memcmp(pattern.bytes + cursor, subject + atom, width);
+          }
+          cursor += width;
+          matched += next;
+          atom += width - 1u;
+          continue;
+        }
         if (pattern.atoms[atom].kind != '[' || cursor >= stop ||
             pattern.bytes[cursor] != '[')
           return SHELL_CASE_UNSUPPORTED_PATTERN;
@@ -1191,13 +1217,12 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           return SHELL_CASE_UNSUPPORTED_PATTERN;
         byte_hit &= byte_member != negate;
         cursor = end + 1u;
-        hit &= member != negate;
+        hit &= next && member != negate;
         matched += next;
-        selectors += next != 0;
       }
       if (cursor != stop)
         return SHELL_CASE_UNSUPPORTED_PATTERN;
-      bool utf8_hit = hit && selectors == after - before && matched == length;
+      bool utf8_hit = hit && matched == length;
       *modes |= (byte_hit ? CASE_MATCH_BYTE_MODE : 0u) |
                 (utf8_hit ? CASE_MATCH_UTF8_MODE : 0u);
       return byte_hit == utf8_hit
