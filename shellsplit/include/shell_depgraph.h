@@ -669,8 +669,8 @@ typedef struct {
    * inversion. This does not certify that an open succeeds or an invocation
    * takes place. Imported or lowered commands do not carry the certificate. */
   bool status_file_redirections;
-  /* Raw outcomes of a certified direct exit builtin, after invocation.
-   * MAY also returns ordinary failure; MUST has no ordinary return.
+  /* Raw outcomes of a certified direct exit or exec replacement, after
+   * invocation. MAY retains ordinary failure; MUST has no ordinary return.
    * Setup failure and inversion are separate. NONE is not proof of return. */
   uint8_t status_shell_exit;
   /* Borrowed surviving source-word occurrences in nonoverlapping source order.

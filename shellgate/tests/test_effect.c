@@ -1037,6 +1037,10 @@ static void test_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
 
   check(gate, "exit; deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "exec /app/worker && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "exec /app/worker || deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        121);
+
   check(gate, "if probe; then exit; fi; deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 121);
   check(gate, "if probe; then exit; else verify a && deploy; fi",

@@ -15811,6 +15811,7 @@ TEST(validation_rejects_hidden_static_command_target) {
     ASSERT(shell_dep_graph_validate(&graph).valid);
     shell_dep_cmd_t *cmd = &graph.nodes[find_first_cmd(&graph)].cmd;
     ASSERT(cmd->effective_command_known);
+    cmd->status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
     cmd->effective_command_known = false;
     cmd->effective_command_token = 0;
     cmd->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
@@ -17874,6 +17875,7 @@ TEST(validation_rejects_concealed_bash_stdin_prefix) {
     shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
     ASSERT(cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE);
     graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    cmd->status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
     cmd->effective_command_known = false;
     cmd->effective_command_token = 0;
     cmd->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
@@ -17991,6 +17993,7 @@ TEST(validation_rejects_concealed_nonexport_assignment) {
     shell_dep_cmd_t *owner = &graph.nodes[graph.edges[edge].to].cmd;
     shell_dep_doc_t *doc = &graph.nodes[graph.edges[edge].from].doc;
     graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    owner->status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
     owner->effective_command_known = false;
     owner->effective_command_token = 0;
     owner->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;

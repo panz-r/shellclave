@@ -23,7 +23,7 @@ typedef enum {
   /* Raw command returns, before any status inversion. */
   SHELL_FLOW_RETURN_SUCCESS,
   SHELL_FLOW_RETURN_FAILURE,
-  SHELL_FLOW_EXIT_TERMINATED, /* Modeled early exit, without a status value. */
+  SHELL_FLOW_EXIT_TERMINATED, /* Modeled end or replacement, without status. */
 } shell_flow_point_kind_t;
 
 typedef struct {
@@ -52,9 +52,11 @@ typedef struct {
  * A selected trailing empty action resets the last body's normal status. Owners
  * in unselected arms can remain in the depgraph without points in this
  * projection. Ordinary invocations can return either status. A certified
- * direct exit invocation instead has an early-termination edge, plus failure
- * return if its operands may cause one. Other termination mechanisms are
- * not covered by this model. An ordinary file-open failure can
+ * direct exit invocation has an early-termination edge, plus failure return
+ * if its operands may cause one. A certified direct exec replacement has
+ * termination and possible failure return, but no ordinary success return;
+ * the replacement program's status is outside this graph. Other termination
+ * mechanisms are not covered by this model. An ordinary file-open failure can
  * skip invocation or skip a compound before its condition, selector or body.
  * Foreground compound setup failure is not inverted by !; a normal compound
  * result is. The CFG does not determine which opens occurred before a later one

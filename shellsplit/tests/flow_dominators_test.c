@@ -222,6 +222,8 @@ static void cleanup_normal_exit_paths(void) {
       {"create scratch && { if probe; then clean scratch; exit 0; "
        "else clean scratch; fi; }",
        false, false},
+      {"create scratch && exec /app/worker || clean scratch", false, true},
+      {"create scratch && { clean scratch; exec /app/worker; }", false, false},
   };
   static shell_dep_graph_t graph;
   shell_flow_graph_t flow;
@@ -355,6 +357,70 @@ static void explicit_exit_routes(void) {
       if (graph.nodes[i].type == SHELL_NODE_CMD)
         CHECK(graph.nodes[i].cmd.status_shell_exit ==
               SHELL_DEP_SHELL_EXIT_NONE);
+  }
+}
+
+static void replacement_routes(void) {
+  static const struct {
+    const char *source;
+    bool later_reachable;
+    bool certified;
+  } cases[] = {
+      {"exec /app/worker && later", false, true},
+      {"exec /app/worker || later", true, true},
+      {"! exec /app/worker && later", true, true},
+      {"! exec /app/worker || later", false, true},
+      {"exec -a display -- /app/worker && later", false, true},
+      {"exec /app/worker <config || later", true, true},
+      {"{ exec /app/worker; } && later", false, true},
+      {"exec; later", true, false},
+      {"exec /app/worker & later", false, false},
+      {"(exec /app/worker); later", false, false},
+      {"command exec /app/worker; later", false, false},
+      {"exec \"$target\"; later", false, false},
+  };
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  shell_flow_dominators_t index;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    unsigned certified = 0;
+    for (uint32_t i = 0; i < graph.node_count; ++i)
+      if (graph.nodes[i].type == SHELL_NODE_CMD &&
+          graph.nodes[i].cmd.status_shell_exit != SHELL_DEP_SHELL_EXIT_NONE) {
+        CHECK(graph.nodes[i].cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY);
+        ++certified;
+      }
+    CHECK(certified == cases[t].certified);
+    if (!cases[t].certified)
+      continue;
+
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    uint16_t end = shell_flow_termination_point(&flow);
+    CHECK(end != SHELL_FLOW_NO_POINT);
+    shell_flow_dominators_build(&flow, SHELL_FLOW_ENTRY_ID, &index);
+    CHECK(shell_flow_reachable(&index, end));
+    unsigned replacements = 0, later_count = 0;
+    for (uint16_t v = 0; v < flow.point_count; ++v) {
+      const shell_flow_point_t *point = &flow.points[v];
+      if (point->kind != SHELL_FLOW_INVOKE)
+        continue;
+      const shell_dep_cmd_t *cmd = &graph.nodes[point->owner].cmd;
+      if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC) {
+        CHECK(point->successor_count == 2 && point->successor[0] == end);
+        CHECK(flow.points[point->successor[1]].kind ==
+              SHELL_FLOW_RETURN_FAILURE);
+        ++replacements;
+      } else if (cmd->token_lens[0] == 5 &&
+                 !memcmp(cmd->tokens[0], "later", 5)) {
+        CHECK(shell_flow_reachable(&index, v) == cases[t].later_reachable);
+        ++later_count;
+      }
+    }
+    CHECK(replacements == 1 && later_count == 1);
   }
 }
 
@@ -762,6 +828,7 @@ int main(void) {
   script_flows();
   cleanup_normal_exit_paths();
   explicit_exit_routes();
+  replacement_routes();
   compact_routes();
   resumed_compound_setup();
   negated_file_setup();

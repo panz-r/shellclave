@@ -14,11 +14,14 @@ typedef struct {
   uint8_t tail[SHELL_DEP_MAX_NODES];
 } control_shape_t;
 
-static SHELL_NONNULL(1) bool control_direct(const shell_dep_node_t *node) {
+static SHELL_NONNULL(1) bool control_foreground_stage(
+    const shell_dep_node_t *node) {
   return node->type == SHELL_NODE_CMD &&
          node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count &&
          node->cmd.effective_command_known &&
-         node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+         (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT ||
+          (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_EXEC &&
+           node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)) &&
          !node->cmd.backgrounded &&
          node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
          (!node->cmd.has_redirections || node->cmd.status_file_redirections) &&
@@ -101,7 +104,7 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
     if (!((node->type == SHELL_NODE_GROUP &&
            (node->group.status_stage_count || node->group.status_case_empty) &&
            !node->execution_ordinal) ||
-          control_direct(node)))
+          control_foreground_stage(node)))
       return false;
     stage[i] = CONTROL_STAGE;
     has_groups |= node->type == SHELL_NODE_GROUP;

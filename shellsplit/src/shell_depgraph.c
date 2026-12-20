@@ -13621,6 +13621,12 @@ static SHELL_NONNULL(1) uint8_t
   return outcomes;
 }
 
+static SHELL_NONNULL(1) bool dep_foreground_transfer(
+    const shell_dep_cmd_t *cmd) {
+  return !cmd->backgrounded && !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
+         cmd->kind == SHELL_COMMAND_SIMPLE && cmd->effective_command_known;
+}
+
 static uint8_t dep_shell_exit_class(uint8_t outcomes) {
   if (!(outcomes & (DEP_STATUS_TERMINAL | DEP_STATUS_EXIT_INCOMING)))
     return SHELL_DEP_SHELL_EXIT_NONE;
@@ -36035,15 +36041,21 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = DEP_STATUS_MAY_FAIL;
       if (is_cd && cd_target_kind == DEP_CD_INVALID)
         outcomes = DEP_STATUS_MAY_FAIL;
-      if (exec_analysis.kind != DEP_EXEC_NONE)
+      if (exec_analysis.kind != DEP_EXEC_NONE) {
         outcomes = exec_analysis.outcomes;
-      else if (effective_builtin &&
-               dep_token_static_equals(effective_builtin, "exit")) {
+        if (exec_analysis.kind == DEP_EXEC_REPLACE && !depth && !cwd_isolated &&
+            dep_foreground_transfer(&node->cmd) &&
+            effective_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+            node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_EXEC) {
+          /* The CFG does not prove that execfail is disabled on each path.
+           * A replacement can terminate this shell or return failure, but
+           * its new program's status is never an ordinary shell return. */
+          node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_MAY;
+        }
+      } else if (effective_builtin &&
+                 dep_token_static_equals(effective_builtin, "exit")) {
         outcomes = dep_analyze_exit(tokens, effective_command);
-        if (!depth && !cwd_isolated && !node->cmd.backgrounded &&
-            !(node->cmd.group_kinds & SHELL_GROUP_SUBSHELL) &&
-            range->kind == SHELL_COMMAND_SIMPLE &&
-            node->cmd.effective_command_known &&
+        if (!depth && !cwd_isolated && dep_foreground_transfer(&node->cmd) &&
             node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT)
           node->cmd.status_shell_exit = dep_shell_exit_class(outcomes);
         if (outcomes & DEP_STATUS_EXIT_INCOMING) {
@@ -44805,12 +44817,19 @@ static SHELL_NONNULL(1) bool dep_validation_shell_exit(
   if (node->execution_ordinal || cmd->backgrounded ||
       (cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
       cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->token_count ||
-      cmd->token_count > SHELL_DEP_MAX_TOKENS ||
-      !cmd->effective_command_known ||
-      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+      cmd->token_count > SHELL_DEP_MAX_TOKENS || !cmd->effective_command_known)
     return false;
+  if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC) {
+    /* The wrapper validator checks the retained target and exec options.
+     * Here require the direct builtin and the conservative failure lane. */
+    return cmd->tokens[0] &&
+           dep_token_static_equals(
+               &(dep_token_t){cmd->tokens[0], cmd->token_lens[0]}, "exec") &&
+           cmd->status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY;
+  }
   dep_token_list_t argv;
-  return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+  return cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+         dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
          dep_token_static_equals(&argv.tokens[0], "exit") &&
          cmd->status_shell_exit ==
              dep_shell_exit_class(dep_analyze_exit(&argv, 0));
