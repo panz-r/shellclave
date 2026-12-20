@@ -12510,6 +12510,43 @@ static SHELL_NONNULL(1) bool dep_printf_bad_assignment_name(
   return false;
 }
 
+typedef struct {
+  bool seen;
+  bool invalid;
+} dep_wait_name_t;
+
+static SHELL_NONNULL(2) bool dep_wait_name_byte(unsigned char byte,
+                                                void *context) {
+  dep_wait_name_t *name = context;
+  if (!name->seen) {
+    name->seen = true;
+    name->invalid = shell_ascii_alpha(byte) != 0;
+  }
+  return true;
+}
+
+/* A sole alphabetic-leading operand is neither a PID nor a job spec.
+ * Do not assume failure survives a later wait operand. */
+static SHELL_NONNULL(1) bool dep_wait_bad_single_name(
+    const dep_token_list_t *tokens, uint32_t command) {
+  bool end_options = false, consumed = false;
+  dep_wait_name_t name = {0};
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (!end_options && !consumed && dep_token_static_equals(word, "--")) {
+      end_options = true;
+      continue;
+    }
+    if (consumed || !shell_source_visit_static_argument(
+                        word->start, word->len, dep_wait_name_byte, &name))
+      return false;
+    consumed = true;
+  }
+  return consumed && name.invalid;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -34239,7 +34276,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       /* Getopt rejects unknown wait options before examining jobs. */
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "wait") &&
-          dep_bad_short_options(tokens, effective_command, "fnp", false, "p"))
+          (dep_bad_short_options(tokens, effective_command, "fnp", false,
+                                 "p") ||
+           dep_wait_bad_single_name(tokens, effective_command)))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
