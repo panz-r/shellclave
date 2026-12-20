@@ -23652,6 +23652,23 @@ TEST(case_ordinary_literal_affixes_around_unicode_set) {
   pass_count++;
 }
 
+TEST(case_ordinary_repeated_portable_digit_terms) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const char *selected[] = {
+      "case 5 in [[:digit:][:digit:]]) cat <p/yes;; *) cat <p/no;; esac",
+      "case x in [[:digit:][:digit:]]) cat <p/no;; *) cat <p/yes;; esac",
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(selected) / sizeof(*selected); ++i) {
+    ASSERT(shell_dep_graph_parse(selected[i], strlen(selected[i]), "/tmp",
+                                 &limits, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  pass_count++;
+}
+
 TEST(case_ordinary_portable_digit_class) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -32946,6 +32963,7 @@ int main(int argc, char **argv) {
   RUN(case_ordinary_set_unclosed_leading_close_member);
   RUN(case_ordinary_class_cntrl_printable_exclusion);
   RUN(case_ordinary_literal_affixes_around_unicode_set);
+  RUN(case_ordinary_repeated_portable_digit_terms);
   RUN(case_ordinary_portable_digit_class);
   RUN(case_set_compound_digit_class);
   RUN(case_utf8_members_with_ascii_selector);

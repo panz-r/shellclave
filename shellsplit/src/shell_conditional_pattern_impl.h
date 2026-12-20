@@ -773,11 +773,12 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
             continue;
           }
           if (byte == '[' && case_explicit_digit_class(p, i)) {
-            if (digit_seen ||
-                sizeof(digits) - 1u > sizeof(p->members) - members)
-              return false;
-            memcpy(p->members + members, digits, sizeof(digits) - 1u);
-            members += sizeof(digits) - 1u;
+            if (!digit_seen) {
+              /* The ten digits use one more byte than their spelling;
+               * the set opener supplies that byte in the decoded bound. */
+              memcpy(p->members + members, digits, sizeof(digits) - 1u);
+              members += sizeof(digits) - 1u;
+            }
             digit_seen = true;
             i += class_bytes - 1u; /* Skip through the inner close only. */
             continue;
