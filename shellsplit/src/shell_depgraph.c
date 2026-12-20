@@ -12030,6 +12030,8 @@ static SHELL_NONNULL(1) bool dep_printf_target_without_format(
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    if (phase == 0 && dep_token_static_equals(word, "--"))
+      return dep_builtin_no_operands(tokens, i);
     if (phase == 0   ? !dep_token_static_equals(word, "-v")
         : phase == 1 ? (!shell_source_work_charge(word->len) ||
                         !dep_logical_env_name_valid(word->start, word->len))
