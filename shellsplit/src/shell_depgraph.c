@@ -37563,7 +37563,7 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
         ++end;
         continue;
       }
-      if (interior < 0x80 && !shell_ascii_alnum(interior) &&
+      if (interior < 0x80 && interior != '\t' && !shell_ascii_alnum(interior) &&
           !shell_ascii_in(" _.-+/@:,?*[]=;#", interior))
         return false;
     }
