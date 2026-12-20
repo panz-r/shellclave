@@ -2106,8 +2106,7 @@ static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
 }
 
 static SHELL_NONNULL(1, 4, 5) bool case_proof_negative_parts(
-    const char *source, size_t start, size_t end, size_t *list, size_t *close,
-    bool stars) {
+    const char *source, size_t start, size_t end, size_t *list, size_t *close) {
   size_t opener = start;
   while (opener < end &&
          case_proof_ascii_member((unsigned char)source[opener])) {
@@ -2136,7 +2135,13 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_negative_parts(
         return true;
       }
       word = i + 1;
-    } else if (!case_proof_ascii_member(byte) && (!stars || byte != '*'))
+    } else if (byte == '[') {
+      size_t after = i;
+      bool complement;
+      if (!case_proof_fixed_atom(source, end, &after, true, &complement))
+        return false;
+      i = after - 1;
+    } else if (!case_proof_ascii_member(byte) && byte != '*' && byte != '?')
       return false;
   }
   return false;
@@ -2150,8 +2155,8 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
                                                         size_t start,
                                                         size_t end) {
   size_t a, a_end, b, b_end;
-  if (!case_proof_negative_parts(source, other, other_end, &a, &a_end, true) ||
-      !case_proof_negative_parts(source, start, end, &b, &b_end, true))
+  if (!case_proof_negative_parts(source, other, other_end, &a, &a_end) ||
+      !case_proof_negative_parts(source, start, end, &b, &b_end))
     return false;
   size_t prefix = a - other - 2, suffix = other_end - a_end - 1;
   if (prefix != b - start - 2 || suffix != end - b_end - 1 ||
@@ -2179,8 +2184,9 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
                 !memcmp(source + a, source + word, length);
       /* Inclusion reverses at the negative group: a new exclusion may
        * cover the earlier literal or narrower star. */
-      present |=
-          !present && case_proof_star_covers(source, word, next, a, stop);
+      present |= !present &&
+                 (case_proof_star_covers(source, word, next, a, stop) ||
+                  case_proof_fixed_covers(source, word, next, a, stop, true));
       word = next + 1;
     }
     if (!present)
