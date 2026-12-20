@@ -34727,6 +34727,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_builtin_flags_without_operands(tokens, effective_command,
                                              "lpnrs"))
         outcomes = DEP_STATUS_MAY_SUCCEED;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "shift") &&
+          dep_caller_bad_frame(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED
