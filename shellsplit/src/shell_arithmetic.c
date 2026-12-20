@@ -714,6 +714,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if ((op == OP_DIV || op == OP_MOD) && left.lower_two &&
         magnitude_known(right) && defined_magnitude(right) > 2)
       return op == OP_DIV ? known(0) : left;
+    /* Division of [0,2] by -2 yields either zero or -1. When the
+     * dividend is Boolean, even its larger endpoint truncates to zero. */
+    if (op == OP_DIV && right.known && right.value == -2) {
+      if (left.boolean)
+        return known(0);
+      if (left.upper_two)
+        return (arithmetic_value_t){.defined = true, .lower_two = true};
+    }
     if (op == OP_DIV && left.upper_two && right.known && right.value == 2)
       return (arithmetic_value_t){.defined = true, .boolean = true};
     if (op == OP_DIV && left.lower_two && right.known &&
