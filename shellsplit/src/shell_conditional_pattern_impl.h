@@ -3298,7 +3298,7 @@ static SHELL_NONNULL(1, 5) bool case_proof_repetition_parts(
                (source[i + 1] == ')' || source[i + 1] == '|')) {
       /* A complete star generator is all strings, including empty. */
       universal = nullable = true;
-    } else if (c != '?' && !case_proof_ascii_member(c))
+    } else if (c != '*' && c != '?' && !case_proof_ascii_member(c))
       return false;
   }
   return false;
@@ -3596,9 +3596,12 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
     for (size_t earlier = outer.list; earlier < outer.close && !found;) {
       size_t next = case_proof_generator_end(source, earlier, outer.close);
       size_t length = stop - word;
-      found = (length == next - earlier && shell_source_work_charge(length) &&
-               !memcmp(source + earlier, source + word, length)) ||
-              case_proof_fixed_covers(source, earlier, next, word, stop, true);
+      found =
+          (length == next - earlier && shell_source_work_charge(length) &&
+           !memcmp(source + earlier, source + word, length)) ||
+          case_proof_fixed_covers(source, earlier, next, word, stop, true) ||
+          case_proof_star_covers(source, earlier, next, word, stop) ||
+          case_proof_aligned_star(source, earlier, next, word, stop);
       earlier = next + 1;
     }
     if (!found &&
