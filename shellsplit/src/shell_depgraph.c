@@ -14642,6 +14642,9 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
   bool eligible[SHELL_MAX_GROUPS];
   uint8_t section[SHELL_MAX_GROUPS] = {0}, arm[SHELL_MAX_GROUPS] = {0};
   uint8_t count[SHELL_MAX_GROUPS] = {0};
+  /* One-based case scope owning an excluded group. Source order visits
+   * each group before its body, so descendants inherit it in one lookup. */
+  uint8_t excluded_scope[SHELL_MAX_GROUPS] = {0};
   uint8_t entry[SHELL_DEP_MAX_NODES] = {0};
   uint8_t scope[SHELL_DEP_MAX_NODES];
 
@@ -14690,10 +14693,28 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
   for (uint32_t j = 0; j < frame->owner_count; ++j) {
     uint32_t event = frame->owners[j].owner;
     int32_t g = dep_snapshot_event_group(context, event);
-    if (g < 0 || !eligible[g])
+    if (g < 0)
       continue;
-    if (event < SHELL_MAX_GROUPS &&
-        !dep_status_group_supported(fast->groups[event].kind) &&
+    bool compound = event < SHELL_MAX_GROUPS;
+    if (excluded_scope[g]) {
+      uint8_t root = excluded_scope[g] - 1u;
+      if (!eligible[root])
+        continue;
+      uint32_t owner = dep_snapshot_event_owner(context, event);
+      if (owner == UINT32_MAX ||
+          (compound && !dep_status_group_supported(fast->groups[event].kind))) {
+        eligible[root] = false;
+      } else {
+        entry[owner] = SHELL_DEP_STATUS_CASE_EXCLUDED;
+        scope[owner] = root;
+        if (compound)
+          excluded_scope[event] = excluded_scope[g];
+      }
+      continue;
+    }
+    if (!eligible[g])
+      continue;
+    if (compound && !dep_status_group_supported(fast->groups[event].kind) &&
         fast->groups[event].kind != SHELL_GROUP_CASE) {
       eligible[g] = false;
       continue;
@@ -14713,8 +14734,8 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
         eligible[g] = false;
       } else if (context->cases->possible[context->cases->arm_base[g] + a]) {
         ++count[g];
-      } else if (event < SHELL_MAX_GROUPS) {
-        /* Do not project out an unselected compound or its descendants. */
+      } else if (compound &&
+                 !dep_status_group_supported(fast->groups[event].kind)) {
         eligible[g] = false;
       } else {
         /* A case projection must have a retained owner for each omitted
@@ -14725,6 +14746,8 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
         } else {
           entry[owner] = SHELL_DEP_STATUS_CASE_EXCLUDED;
           scope[owner] = (uint8_t)g;
+          if (compound)
+            excluded_scope[event] = (uint8_t)(g + 1);
         }
       }
       continue;

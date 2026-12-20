@@ -70,8 +70,9 @@ static SHELL_NONNULL(1) uint8_t control_entry(const shell_dep_node_t *node) {
 /* Keep source owners intact: an excluded command has no CFG points. */
 static SHELL_NONNULL(1) bool control_case_excluded(
     const shell_dep_node_t *node) {
-  return node->type == SHELL_NODE_CMD &&
-         node->cmd.if_status_entry == SHELL_DEP_STATUS_CASE_EXCLUDED;
+  if (node->type != SHELL_NODE_CMD && node->type != SHELL_NODE_GROUP)
+    return false;
+  return control_entry(node) == SHELL_DEP_STATUS_CASE_EXCLUDED;
 }
 
 enum { CONTROL_STAGE = 1, CONTROL_CASE_EXCLUDED };
@@ -111,10 +112,14 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
         parent[e->to])
       return false;
     parent[e->to] = (uint8_t)(e->from + 1u);
-    if (stage[e->to] == CONTROL_STAGE)
+    if (stage[e->to] == CONTROL_STAGE) {
+      if (stage[e->from] != CONTROL_STAGE)
+        return false;
       ++members[e->from];
-    else if (g->nodes[e->from].group.kind != SHELL_GROUP_CASE)
+    } else if (stage[e->from] != CONTROL_CASE_EXCLUDED &&
+               g->nodes[e->from].group.kind != SHELL_GROUP_CASE) {
       return false;
+    }
   }
 
   uint16_t bridges = 0, used_bridges = 0;

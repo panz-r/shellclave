@@ -952,6 +952,15 @@ static void test_prior_success(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   check(gate, "case build in build) verify a;; *) deploy;; esac && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "case build in other) { deploy; };; build) verify a;; esac && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "case build in other) if probe; then { verify a; }; fi;; "
+        "build) inspect;; esac && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "case release in build) if probe; then { deploy; }; fi;; esac",
+        SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT) == SG_OK);
 
   st_policy_t *only_a = command_policy("verify a");

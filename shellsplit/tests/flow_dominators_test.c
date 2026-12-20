@@ -221,6 +221,9 @@ static void compact_routes(void) {
       {"case build in other) other; inspect;; build) verify;; esac && deploy",
        11, 11},
       {"case release in build) verify; inspect;; esac", 4, 2},
+      {"case build in build) verify;; other) { inspect; };; esac && deploy", 11,
+       11},
+      {"case release in build) if probe; then { deploy; }; fi;; esac", 4, 2},
   };
   static shell_dep_graph_t dep;
   shell_flow_graph_t flow;
@@ -324,24 +327,29 @@ static void negated_file_setup(void) {
 
 static void excluded_case_commands(void) {
   static const char *source =
-      "case build in other) skipped; also_skipped;; build) verify;; esac";
+      "case build in other) if probe; then { skipped; }; else also_skipped; "
+      "fi;; build) verify;; esac";
   static shell_dep_graph_t dep;
   shell_flow_graph_t flow;
   CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
                                         NULL, &dep) == SHELL_DEP_OK);
   CHECK(shell_dep_graph_validate(&dep).valid);
   CHECK(shell_flow_graph_build(&dep, &flow));
-  unsigned count = 0;
+  unsigned commands = 0, groups = 0;
   for (uint32_t i = 0; i < dep.node_count; ++i) {
     const shell_dep_node_t *node = &dep.nodes[i];
-    if (node->type != SHELL_NODE_CMD ||
-        node->cmd.if_status_entry != SHELL_DEP_STATUS_CASE_EXCLUDED)
+    if (node->type == SHELL_NODE_CMD &&
+        node->cmd.if_status_entry == SHELL_DEP_STATUS_CASE_EXCLUDED)
+      ++commands;
+    else if (node->type == SHELL_NODE_GROUP &&
+             node->group.if_status_entry == SHELL_DEP_STATUS_CASE_EXCLUDED)
+      ++groups;
+    else
       continue;
-    ++count;
     for (uint16_t p = 0; p < flow.point_count; ++p)
       CHECK(flow.points[p].owner != i);
   }
-  CHECK(count == 2);
+  CHECK(commands == 3 && groups == 2);
 }
 
 static void uncertified_compounds(void) {
@@ -359,7 +367,7 @@ static void uncertified_compounds(void) {
       "! if verify; then inspect; fi >\"$DEST\" && deploy",
       "if verify; then inspect; fi 2>&1 && deploy",
       "case \"$mode\" in build) verify;; esac && deploy",
-      "case build in build) verify;; other) { inspect; };; esac && deploy",
+      "case build in build) verify;; other) (inspect);; esac && deploy",
       "case build in build) verify;; esac >log && deploy",
   };
   static shell_dep_graph_t dep;

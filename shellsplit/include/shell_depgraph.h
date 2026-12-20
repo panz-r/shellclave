@@ -539,7 +539,7 @@ typedef enum {
   SHELL_DEP_IF_LIST_CONDITION,
   SHELL_DEP_IF_LIST_THEN,
   SHELL_DEP_IF_LIST_ELSE,
-  SHELL_DEP_STATUS_CASE_EXCLUDED, /* Direct CMD in an unselected literal arm. */
+  SHELL_DEP_STATUS_CASE_EXCLUDED, /* Owner in an unselected literal arm. */
 } shell_dep_if_list_entry_t;
 
 typedef struct {
@@ -726,7 +726,7 @@ typedef struct {
    * outside the executor contract. The first implementation covers fd 3–9. */
   uint16_t launch_files[SHELL_DEP_LAUNCH_FD_COUNT];
   /* A certified if-list entry marker, or SHELL_DEP_STATUS_CASE_EXCLUDED
-   * for an unselected direct case member. Zero means neither. */
+   * for an owner in an unselected case arm. Zero means neither. */
   uint8_t if_status_entry;
   /* Effective fd-0 and fd-1 pipeline endpoint pairs after redirects and
    * descriptor copies. Both fields in a pair are UINT32_MAX when that stream
@@ -784,7 +784,7 @@ typedef struct {
   /* Joining completions discarded a known directory or exceeded the route
    * correlation bound. The graph retains conservative effects. */
   bool case_join_imprecise;
-  /* List-entry marker in the immediately enclosing certified conditional. */
+  /* A certified if-list entry marker or exclusion from a literal case. */
   uint8_t if_status_entry;
 } shell_dep_group_t;
 
