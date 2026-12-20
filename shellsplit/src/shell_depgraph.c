@@ -36847,8 +36847,7 @@ static SHELL_NONNULL(1, 3) shell_conditional_value_t
     return path;
   bool plain = dep_loop_plain_subject(word, length, false, NULL);
   if (!plain &&
-      (!shell_source_work_charge(length) || memchr(word, '"', length) ||
-       memchr(word, '\'', length) || memchr(word, '\\', length) ||
+      (!shell_source_work_charge(length) || memchr(word, '\\', length) ||
        !dep_loop_plain_subject(word, length, true, NULL) ||
        !dep_loop_comparison_plain_fragments(word, length)))
     return path;
