@@ -33122,6 +33122,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_token_static_equals(effective_builtin, "printf") &&
           dep_builtin_no_operands(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
+      /* The empty direct wrapper returns without looking up any target. */
+      if (command < tokens->count &&
+          dep_token_static_equals(&tokens->tokens[command], "builtin") &&
+          dep_builtin_no_operands(tokens, command))
+        outcomes = DEP_STATUS_MAY_SUCCEED;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED
