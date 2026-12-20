@@ -358,6 +358,24 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       if (b != 0 && a <= INT64_MAX / b)
         return a ? signed_magnitude(a * b) : known(0);
     }
+    /* Evaluate the two possible endpoints of an arithmetic
+     * offset. Neither operation may cross the signed 64-bit bounds. */
+    if ((op == OP_ADD || op == OP_SUB) &&
+        ((left.known && right.boolean) || (right.known && left.boolean))) {
+      int64_t n = left.known ? left.value : right.value;
+      bool reflect = op == OP_SUB && left.boolean;
+      bool descend = op == OP_SUB && right.boolean;
+      /* For 0 - n and 1 - n, the extreme bound is n >= MIN+2. */
+      if (reflect   ? n >= INT64_MIN + 2
+          : descend ? n > INT64_MIN
+                    : n < INT64_MAX) {
+        int64_t first = reflect ? -n : n;
+        int64_t second = descend ? first - 1 : first + 1;
+        if (first != 0 && second != 0)
+          return (arithmetic_value_t){.nonzero = true};
+        return (arithmetic_value_t){.defined = true};
+      }
+    }
     /* Unequal operand magnitudes cannot cancel. Bound both
      * signs of the result before retaining even a truth-only proof. */
     if ((op == OP_ADD || op == OP_SUB) && magnitude_known(left) &&
