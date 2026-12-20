@@ -1254,8 +1254,8 @@ static SHELL_NONNULL(1, 4, 5, 7) shell_case_match_t
     case_star_list_match(const conditional_set_pattern_t *p, size_t inner,
                          size_t end, const shell_scalar_pattern_atom_t *atom,
                          const char *subject, size_t length, unsigned *modes,
-                         size_t byte_skip, size_t wide_skip, bool leading,
-                         bool trailing) {
+                         size_t byte_skip, size_t wide_skip, size_t byte_trim,
+                         size_t wide_trim, bool leading, bool trailing) {
   uint64_t bytes[4] = {0};
   uint8_t offsets[SHELL_SCALAR_PATTERN_BYTES],
       widths[SHELL_SCALAR_PATTERN_BYTES];
@@ -1343,7 +1343,8 @@ static SHELL_NONNULL(1, 4, 5, 7) shell_case_match_t
 
   bool byte_hit = false, wide_hit = false;
   const char *byte_subject = subject + byte_skip;
-  size_t byte_length = length - byte_skip;
+  size_t byte_length =
+      length > byte_skip + byte_trim ? length - byte_skip - byte_trim : 0u;
   size_t first = leading && !trailing && byte_length ? byte_length - 1u : 0u;
   size_t last = leading && trailing ? byte_length : first + (byte_length != 0);
   for (size_t j = first; j < last; ++j) {
@@ -1357,7 +1358,8 @@ static SHELL_NONNULL(1, 4, 5, 7) shell_case_match_t
     }
   }
   const char *wide_subject = subject + wide_skip;
-  size_t wide_length = length - wide_skip;
+  size_t wide_length =
+      length > wide_skip + wide_trim ? length - wide_skip - wide_trim : 0u;
   first = leading && !trailing && wide_length ? wide_length - 1u : 0u;
   if (leading && !trailing && wide_length)
     while (((unsigned char)wide_subject[first] & 0xc0u) == 0x80u)
@@ -1416,7 +1418,14 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     ++lo;
   }
-  if (!prefix && !suffix && !leading_question)
+  bool trailing_question = lo < hi && p->atoms[hi - 1u].kind == '?';
+  if (trailing_question) {
+    size_t raw = p->length - suffix - 1u;
+    if (p->quoted[raw] || p->bytes[raw] != '?')
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+    --hi;
+  }
+  if (!prefix && !suffix && !leading_question && !trailing_question)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (hi - lo < 2u)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
@@ -1426,7 +1435,8 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   if (!(leading || trailing) || hi - lo != 1u + leading + trailing ||
       p->atoms[slot].kind != '[')
     return SHELL_CASE_UNSUPPORTED_PATTERN;
-  size_t open = slot, end = p->length - suffix - trailing - 1u;
+  size_t open = slot,
+         end = p->length - suffix - trailing_question - trailing - 1u;
   size_t inner = open + 1u + p->atoms[slot].negate;
   if (inner >= end || p->quoted[open] || p->bytes[open] != '[' ||
       p->quoted[end] || p->bytes[end] != ']' ||
@@ -1445,9 +1455,18 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
       leading_question ? shell_scalar_utf8_width(subject + prefix, middle) : 0u;
   if (leading_question && (!wide_skip || !shell_source_work_charge(wide_skip)))
     return wide_skip ? SHELL_CASE_MATCH_LIMIT : SHELL_CASE_NO_MATCH;
+  size_t wide_trim = 0;
+  if (trailing_question) {
+    size_t at = length - suffix - 1u;
+    while (((unsigned char)subject[at] & 0xc0u) == 0x80u)
+      --at;
+    wide_trim = length - suffix - at;
+    if (!shell_source_work_charge(wide_trim))
+      return SHELL_CASE_MATCH_LIMIT;
+  }
   return case_star_list_match(p, inner, end, &p->atoms[slot], subject + prefix,
                               middle, modes, leading_question, wide_skip,
-                              leading, trailing);
+                              trailing_question, wide_trim, leading, trailing);
 }
 
 static SHELL_NONNULL(1, 5) shell_case_match_t
@@ -1555,7 +1574,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       if (bracket) {
         shell_case_match_t match = case_star_list_match(
             &pattern, inner, stop - 1u, &pattern.atoms[open], subject,
-            subject_length, modes, 0, 0, leading_star, trailing_star);
+            subject_length, modes, 0, 0, 0, 0, leading_star, trailing_star);
         if (match != SHELL_CASE_UNSUPPORTED_PATTERN)
           return match;
       }
