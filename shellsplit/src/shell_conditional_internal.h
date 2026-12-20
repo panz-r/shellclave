@@ -197,10 +197,13 @@ typedef enum {
   SHELL_CONDITIONAL_NUMERIC_UNRELATED,
   SHELL_CONDITIONAL_NUMERIC_SAME_SPELLING,
   SHELL_CONDITIONAL_NUMERIC_SIGN_NEGATED_SPELLING,
-  SHELL_CONDITIONAL_NUMERIC_LEFT_SUCCESSOR,
-  SHELL_CONDITIONAL_NUMERIC_RIGHT_SUCCESSOR,
-  SHELL_CONDITIONAL_NUMERIC_LEFT_PREDECESSOR,
-  SHELL_CONDITIONAL_NUMERIC_RIGHT_PREDECESSOR,
+  SHELL_CONDITIONAL_NUMERIC_LEFT_OFFSET,
+  SHELL_CONDITIONAL_NUMERIC_RIGHT_OFFSET,
+} shell_conditional_numeric_relation_kind_t;
+
+typedef struct {
+  shell_conditional_numeric_relation_kind_t kind;
+  int delta;
 } shell_conditional_numeric_relation_t;
 
 /* A single-quoted operand can be wrapped in literal arithmetic negation
@@ -218,21 +221,28 @@ static inline SHELL_NONNULL(1, 3) bool shell_conditional_wrapped_negation(
          !memcmp(plain + 1u, negated + 3u, plain_length - 2u);
 }
 
-/* A unit offset must wrap the entire same single-quoted expression.
+/* A literal signed offset wraps the same single-quoted expression.
  * Its spelling does not establish that the offset fits. */
-static inline SHELL_NONNULL(1, 3) char shell_conditional_unit_offset(
+static inline SHELL_NONNULL(1, 3) int shell_conditional_literal_offset(
     const char *plain, size_t plain_length, const char *shifted,
     size_t shifted_length) {
   if (plain_length < 3u || shifted_length != plain_length + 4u ||
       plain[0] != '\'' || plain[plain_length - 1u] != '\'' ||
-      shifted[0] != '\'' || shifted[1] != '(' ||
-      shifted[shifted_length - 4u] != ')' ||
-      shifted[shifted_length - 2u] != '1' ||
-      shifted[shifted_length - 1u] != '\'' ||
-      memchr(plain + 1u, '\'', plain_length - 2u) ||
-      memcmp(plain + 1u, shifted + 2u, plain_length - 2u))
+      shifted[0] != '\'' || shifted[shifted_length - 1u] != '\'' ||
+      memchr(plain + 1u, '\'', plain_length - 2u))
     return 0;
-  return shifted[shifted_length - 3u];
+  if (shifted[1] == '(' && shifted[shifted_length - 4u] == ')') {
+    const char op = shifted[shifted_length - 3u];
+    const char digit = shifted[shifted_length - 2u];
+    if ((op == '+' || op == '-') && digit >= '1' && digit <= '9' &&
+        !memcmp(plain + 1u, shifted + 2u, plain_length - 2u))
+      return op == '+' ? digit - '0' : '0' - digit;
+  }
+  if (shifted[1] >= '1' && shifted[1] <= '9' && shifted[2] == '+' &&
+      shifted[3] == '(' && shifted[shifted_length - 2u] == ')' &&
+      !memcmp(plain + 1u, shifted + 4u, plain_length - 2u))
+    return shifted[1] - '0';
+  return 0;
 }
 
 /* Both operand spans were framed by the conditional boundary. Keep this
@@ -240,30 +250,30 @@ static inline SHELL_NONNULL(1, 3) char shell_conditional_unit_offset(
 static inline SHELL_NONNULL(1, 3) shell_conditional_numeric_relation_t
     shell_conditional_numeric_spelling(const char *left, size_t left_length,
                                        const char *right, size_t right_length) {
+  const shell_conditional_numeric_relation_t unrelated = {
+      SHELL_CONDITIONAL_NUMERIC_UNRELATED, 0};
   if (left_length > 256u || right_length > 256u)
-    return SHELL_CONDITIONAL_NUMERIC_UNRELATED;
+    return unrelated;
   if (left_length == right_length && !memcmp(left, right, left_length))
-    return SHELL_CONDITIONAL_NUMERIC_SAME_SPELLING;
+    return (shell_conditional_numeric_relation_t){
+        SHELL_CONDITIONAL_NUMERIC_SAME_SPELLING, 0};
   if (shell_conditional_wrapped_negation(left, left_length, right,
                                          right_length) ||
       shell_conditional_wrapped_negation(right, right_length, left,
                                          left_length))
-    return SHELL_CONDITIONAL_NUMERIC_SIGN_NEGATED_SPELLING;
-  switch (
-      shell_conditional_unit_offset(right, right_length, left, left_length)) {
-  case '+':
-    return SHELL_CONDITIONAL_NUMERIC_LEFT_SUCCESSOR;
-  case '-':
-    return SHELL_CONDITIONAL_NUMERIC_LEFT_PREDECESSOR;
-  }
-  switch (
-      shell_conditional_unit_offset(left, left_length, right, right_length)) {
-  case '+':
-    return SHELL_CONDITIONAL_NUMERIC_RIGHT_SUCCESSOR;
-  case '-':
-    return SHELL_CONDITIONAL_NUMERIC_RIGHT_PREDECESSOR;
-  }
-  return SHELL_CONDITIONAL_NUMERIC_UNRELATED;
+    return (shell_conditional_numeric_relation_t){
+        SHELL_CONDITIONAL_NUMERIC_SIGN_NEGATED_SPELLING, 0};
+  int delta =
+      shell_conditional_literal_offset(right, right_length, left, left_length);
+  if (delta)
+    return (shell_conditional_numeric_relation_t){
+        SHELL_CONDITIONAL_NUMERIC_LEFT_OFFSET, delta};
+  delta =
+      shell_conditional_literal_offset(left, left_length, right, right_length);
+  if (delta)
+    return (shell_conditional_numeric_relation_t){
+        SHELL_CONDITIONAL_NUMERIC_RIGHT_OFFSET, delta};
+  return unrelated;
 }
 
 /* Used only for static operands reproducible from source. For ordering,
@@ -282,7 +292,7 @@ static inline SHELL_NONNULL(2, 5) bool shell_conditional_partial_comparison(
                                    SHELL_CONDITIONAL_NUMERIC_EQUAL);
   /* Identical pure, defined evaluations yield the same result even
    * when its value is unknown. A potential error is not such a value. */
-  if (relation == SHELL_CONDITIONAL_NUMERIC_SAME_SPELLING &&
+  if (relation.kind == SHELL_CONDITIONAL_NUMERIC_SAME_SPELLING &&
       (operands[0].result.known || operands[0].result.nonzero_without_value ||
        operands[0].small_interval != SHELL_ARITHMETIC_NO_INTERVAL) &&
       (operands[1].result.known || operands[1].result.nonzero_without_value ||
@@ -290,21 +300,18 @@ static inline SHELL_NONNULL(2, 5) bool shell_conditional_partial_comparison(
     *truth = shell_numeric_compare(comparison, 0, 0) != negated;
     return true;
   }
-  const bool successor = relation == SHELL_CONDITIONAL_NUMERIC_LEFT_SUCCESSOR ||
-                         relation == SHELL_CONDITIONAL_NUMERIC_RIGHT_SUCCESSOR;
-  const bool predecessor =
-      relation == SHELL_CONDITIONAL_NUMERIC_LEFT_PREDECESSOR ||
-      relation == SHELL_CONDITIONAL_NUMERIC_RIGHT_PREDECESSOR;
-  if (successor || predecessor) {
-    const bool left = relation == SHELL_CONDITIONAL_NUMERIC_LEFT_SUCCESSOR ||
-                      relation == SHELL_CONDITIONAL_NUMERIC_LEFT_PREDECESSOR;
+  if (relation.kind == SHELL_CONDITIONAL_NUMERIC_LEFT_OFFSET ||
+      relation.kind == SHELL_CONDITIONAL_NUMERIC_RIGHT_OFFSET) {
+    const bool left = relation.kind == SHELL_CONDITIONAL_NUMERIC_LEFT_OFFSET;
+    const bool positive = relation.delta > 0;
     int64_t lower, upper;
     /* The offset preserves strict ordering only if the corresponding
      * boundary of the proof domain cannot be crossed. */
     if (shell_conditional_arithmetic_bounds(&operands[left ? 1 : 0], &lower,
                                             &upper) &&
-        (successor ? upper < INT64_MAX : lower > INT64_MIN)) {
-      const bool left_greater = left == successor;
+        (positive ? upper <= INT64_MAX - relation.delta
+                  : lower >= INT64_MIN - relation.delta)) {
+      const bool left_greater = left == positive;
       *truth = shell_numeric_compare(comparison, left_greater ? 1 : 0,
                                      left_greater ? 0 : 1) != negated;
       return true;
@@ -316,7 +323,7 @@ static inline SHELL_NONNULL(2, 5) bool shell_conditional_partial_comparison(
     /* A proved positive magnitude is representable with either sign.
      * The exact negation is therefore unequal even if its sign is unknown. */
     const bool opposite =
-        relation == SHELL_CONDITIONAL_NUMERIC_SIGN_NEGATED_SPELLING &&
+        relation.kind == SHELL_CONDITIONAL_NUMERIC_SIGN_NEGATED_SPELLING &&
         operands[0].fixed_magnitude > 0 &&
         operands[0].fixed_magnitude == operands[1].fixed_magnitude;
     if (opposite || shell_conditional_distinct_magnitudes(operands)) {
