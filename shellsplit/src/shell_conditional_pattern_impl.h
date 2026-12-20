@@ -1390,6 +1390,13 @@ shell_error_t shell_case_select_arms(const char *source,
       selected[arm] = false;
       continue;
     }
+    bool ordinary_test = !subject && remaining && !forced &&
+                         !result.sequential && !require_universal && group->end;
+    if (ordinary_test && prior_break &&
+        case_same_pattern_spelling(source, prior_break, clause))
+      match = SHELL_CASE_NO_MATCH;
+    if (shell_source_resource_error() != SHELL_OK)
+      return SHELL_ETRUNC;
     require_universal = false;
     bool skip_empty_retest =
         empty_retest && (!subject || match == SHELL_CASE_MAY_MATCH);
@@ -1412,13 +1419,6 @@ shell_error_t shell_case_select_arms(const char *source,
       selected[arm] = false;
       continue;
     }
-    bool ordinary_test =
-        !subject && remaining && !forced && !result.sequential && group->end;
-    if (ordinary_test && prior_break &&
-        case_same_pattern_spelling(source, prior_break, clause))
-      match = SHELL_CASE_NO_MATCH;
-    if (shell_source_resource_error() != SHELL_OK)
-      return SHELL_ETRUNC;
     /* Reaching the next test means this breaking arm did not match.
      * With static identical patterns, repeating it cannot match either. */
     if (ordinary_test && !fallthrough && !retest)
