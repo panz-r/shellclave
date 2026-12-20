@@ -20148,6 +20148,8 @@ TEST(lowered_loop_adjacent_duplication_and_logical_fd) {
     unsigned routes;
   } cases[] = {
       {"for i in x; do >out 2>&1 echo text; done", "out", 6},
+      {"for i in x; do >out echo 2>&1; done", "out", 6},
+      {"for i in x; do echo >out text 2>&1; done", "out", 6},
       {"for i in x; do echo text | cat >out 2>&1; done", "out", 6},
       {"for i in x; do echo text | 2>log >&2 cat; done", "log", 6},
       {"for i in x; do echo text >out 2>&01; done", "out", 6},
@@ -20189,6 +20191,8 @@ TEST(lowered_loop_adjacent_duplication_and_logical_fd) {
   ASSERT(parse("for i in x; do >out 2>&1 echo text | cat; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do echo text 00>out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do echo >out \"$i\" 2>&1; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
 }

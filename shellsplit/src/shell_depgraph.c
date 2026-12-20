@@ -29505,12 +29505,11 @@ static SHELL_NONNULL(1,
   return fd == 1 || fd == 2 ? 1u << fd : 0u;
 }
 
-/* The four tokens are a file operator and target followed by a
- * duplication operator and number. Only copy the route just installed.
- * A duplication before the open would retain the inherited route. */
-static SHELL_NONNULL(1) unsigned dep_loop_duplicate_file(
-    const dep_token_t *tokens) {
-  const dep_token_t *op = &tokens[2], *number = &tokens[3];
+/* file is the mask of the most recent admitted file redirect; dup points
+ * to a two-token operator/operand span. Only copy the route just installed. */
+static SHELL_NONNULL(2) unsigned dep_loop_duplicate_file(
+    unsigned file, const dep_token_t *dup) {
+  const dep_token_t *op = dup, *number = dup + 1;
   if (classify_redirect(op) != DEP_REDIRECT_DUP ||
       shell_source_argument_has_dynamic_syntax(number->start, number->len))
     return 0;
@@ -29530,7 +29529,6 @@ static SHELL_NONNULL(1) unsigned dep_loop_duplicate_file(
   if (shell_process_classify_static_fd_target(
           number->start, number->len, &source) != SHELL_PROCESS_FD_TARGET_FD)
     return 0;
-  unsigned file = dep_loop_redirect(tokens, tokens + 1);
   return ((file == (1u << 1) && target == 2 && source == 1) ||
           (file == (1u << 2) && target == 1 && source == 2))
              ? 1u << target
@@ -29604,13 +29602,15 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
       /* The terminal transfer's own token shape is checked below. A
        * leading redirect on an earlier command does not belong to it. */
       if (!redirects || partial || command_word + 2 >= tokens.count ||
-          !dep_loop_redirect(&tokens.tokens[command_word],
-                             &tokens.tokens[command_word + 1]) ||
           classify_redirect(&tokens.tokens[command_word + 1]) !=
               DEP_REDIRECT_NONE)
         goto failed;
+      unsigned file = dep_loop_redirect(&tokens.tokens[command_word],
+                                        &tokens.tokens[command_word + 1]);
+      if (!file)
+        goto failed;
       if (command_word + 4 < tokens.count &&
-          dep_loop_duplicate_file(&tokens.tokens[command_word]))
+          dep_loop_duplicate_file(file, &tokens.tokens[command_word + 2]))
         command_word += 4;
       else
         command_word += 2;
@@ -29650,7 +29650,8 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
                     plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE;
     bool pipe_stderr = pipe_out && plan->body.cmds[i + 1].pipe_input_mode ==
                                        SHELL_PIPE_MODE_STDOUT_AND_STDERR;
-    unsigned redirected = 0;
+    unsigned redirected = 0, preceding_file = 0;
+    uint32_t preceding_operand = 0;
     for (uint32_t word = 0; word < tokens.count; ++word) {
       if (word == command_word)
         continue;
@@ -29659,13 +29660,16 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
         if (!redirects || document || word + 1 >= tokens.count ||
             dep_loop_is_test_command(&tokens.tokens[command_word]))
           goto failed;
-        unsigned dup = word >= 2 && redirected
-                           ? dep_loop_duplicate_file(&tokens.tokens[word - 2])
+        /* At most one ordinary static word can separate the two routes.
+         * A dynamic intervening word drops the witness below. */
+        unsigned dup = preceding_file && word - preceding_operand <= 2u
+                           ? dep_loop_duplicate_file(preceding_file, arg)
                            : 0;
         if (dup) {
           if (pipe_out || (redirected & dup))
             goto failed;
           redirected |= dup;
+          preceding_file = 0;
           ++word;
           continue;
         }
@@ -29683,10 +29687,14 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
           goto failed;
         redirected |= mask;
         arg = &tokens.tokens[++word];
+        preceding_file = mask;
+        preceding_operand = word;
         if (classify_redirect(arg) != DEP_REDIRECT_NONE)
           goto failed;
       }
       if (shell_source_argument_has_dynamic_syntax(arg->start, arg->len)) {
+        if (word != preceding_operand)
+          preceding_file = 0;
         data_only[count] = require_data;
         uint64_t bit = UINT64_C(1) << word;
         abstract_kind[count] =
@@ -45539,9 +45547,18 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       if (guard || redirect_index >= list->count || t + 1 >= tokens.count)
         return false;
       const dep_token_t *target = &tokens.tokens[t + 1];
-      bool duplicate = t + 3 < tokens.count && dep_loop_duplicate_file(op);
-      unsigned mask =
-          duplicate ? (1u << 1) | (1u << 2) : dep_loop_redirect(op, target);
+      unsigned mask = dep_loop_redirect(op, target);
+      uint32_t dup = t + 2;
+      unsigned alias = 0;
+      if (mask && dup + 1 < tokens.count) {
+        const dep_token_t *next = &tokens.tokens[dup];
+        if (dup + 2 < tokens.count &&
+            classify_redirect(next) == DEP_REDIRECT_NONE &&
+            !shell_source_argument_has_dynamic_syntax(next->start, next->len))
+          ++dup;
+        alias = dep_loop_duplicate_file(mask, &tokens.tokens[dup]);
+      }
+      mask |= alias;
       if (!mask || mask != list->masks[redirect_index] || (redirected & mask))
         return false;
       redirected |= mask;
@@ -45555,7 +45572,9 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       const shell_dep_doc_t *doc = list->docs[redirect_index++];
       if (target->start != doc->path || target->len != doc->path_len)
         return false;
-      t += duplicate ? 4 : 2;
+      if (alias && dup != t + 2)
+        tokens.tokens[argv_count++] = tokens.tokens[t + 2];
+      t = alias ? dup + 2 : t + 2;
     }
     if (!argv_count || redirect_index != list->count)
       return false;
