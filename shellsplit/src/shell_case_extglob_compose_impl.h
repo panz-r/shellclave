@@ -231,6 +231,23 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       i = after - 1;
       continue;
     }
+    if ((shell_ascii_alnum(c) || shell_ascii_in("_.:/", c)) &&
+        case_nfa_active(n, i + 1u, '-') && case_nfa_active(n, i + 2u, '[') &&
+        case_nfa_active(n, i + 3u, '.')) {
+      unsigned char endpoint;
+      size_t end =
+          conditional_symbol_span_end(n->word->bytes, n->word->quoted,
+                                      n->word->count, i + 2u, '.', &endpoint);
+      if (!end || endpoint != c || !shell_source_work_charge(end - i - 1u))
+        return false;
+      set.bits[c / 64u] |= UINT64_C(1) << (c % 64u);
+      if (n->utf8) {
+        set.excluded = 0;
+        set.uncertain = n->uncertain_set = true;
+      }
+      i = end - 1u;
+      continue;
+    }
     /* Treat a complete ASCII alphanumeric range as a possible match,
      * not as a byte interval. The executor controls collation and range
      * ordering. Interior and chained hyphens still cannot be literals. */
