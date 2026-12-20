@@ -1050,7 +1050,9 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
           multiply(square, square, &fourth))
         return (arithmetic_value_t){
             .nonzero = true,
-            .parity = parity(left) == PARITY_ODD ? PARITY_ODD : PARITY_UNKNOWN};
+            .parity = truth_nonzero(right)         ? parity(left)
+                      : parity(left) == PARITY_ODD ? PARITY_ODD
+                                                   : PARITY_UNKNOWN};
     }
     /* An exponent in [0,2] can trigger two squarings. Prove the
      * fourth power fits even when Bash does not use that square. */
