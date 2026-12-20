@@ -28490,7 +28490,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       if (*modifier) {
         const char *conversions = *modifier == 'A'    ? "fFgG"
                                   : *modifier == 'F'  ? "fFeEgGaA"
-                                  : *modifier == '#'  ? "oxXfFeEgGaA"
+                                  : *modifier == '#'  ? "oxXQfFeEgGaA"
                                   : *modifier == 'G'  ? "difFgG"
                                   : *modifier == '\'' ? "diufFgG"
                                                       : "difFeEgGaA";
@@ -28542,7 +28542,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       if (*modifier) {
         const char *conversions = *modifier == 'A'    ? "fFgG"
                                   : *modifier == 'F'  ? "fFeEgGaA"
-                                  : *modifier == '#'  ? "oxXfFeEgGaA"
+                                  : *modifier == '#'  ? "oxXQfFeEgGaA"
                                   : *modifier == 'G'  ? "difFgG"
                                   : *modifier == '\'' ? "diufFgG"
                                                       : "difFeEgGaA";

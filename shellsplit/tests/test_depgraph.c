@@ -21718,6 +21718,10 @@ TEST(lowered_loop_readonly_dirs) {
 
 TEST(lowered_loop_printf_alternate_unsigned) {
   shell_dep_graph_t graph;
+  ASSERT(parse("for i in sample; do printf '%#8.3Q' \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in 8 16; do printf '%#x %#o' \"$i\" \"$i\" >out; done",
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
