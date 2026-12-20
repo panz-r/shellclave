@@ -11826,6 +11826,48 @@ static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
   return false;
 }
 
+typedef struct {
+  unsigned value;
+  bool seen;
+  bool numeric;
+  bool invalid;
+} dep_umask_number_t;
+
+static SHELL_NONNULL(2) bool dep_umask_number_byte(unsigned char byte,
+                                                   void *context) {
+  dep_umask_number_t *number = context;
+  if (!number->seen) {
+    number->seen = true;
+    number->numeric = byte >= '0' && byte <= '9';
+  }
+  if (number->numeric && !number->invalid) {
+    if (byte < '0' || byte > '7') {
+      number->invalid = true;
+    } else {
+      number->value = number->value * 8 + (unsigned)(byte - '0');
+      number->invalid = number->value > 07777;
+    }
+  }
+  return true;
+}
+
+/* Bash sends a digit-leading first operand to read_octal and rejects it
+ * before changing the mask if any digit is invalid or the value exceeds
+ * 07777. Do not infer the result of symbolic, option-first or dynamic forms. */
+static SHELL_NONNULL(1) bool dep_umask_bad_number(
+    const dep_token_list_t *tokens, uint32_t command) {
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    dep_umask_number_t number = {0};
+    return shell_source_visit_static_argument(word->start, word->len,
+                                              dep_umask_number_byte, &number) &&
+           number.invalid;
+  }
+  return false;
+}
+
 /* A proved empty argument list has no names for type to query; Bash returns
  * success before performing name lookup or printing a result. */
 static SHELL_NONNULL(1) bool dep_builtin_no_operands(
@@ -32986,7 +33028,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           ((dep_token_static_equals(effective_builtin, "pwd") &&
             dep_bad_short_options(tokens, effective_command, "LP", false)) ||
            (dep_token_static_equals(effective_builtin, "umask") &&
-            dep_bad_short_options(tokens, effective_command, "Sp", false)) ||
+            (dep_bad_short_options(tokens, effective_command, "Sp", false) ||
+             dep_umask_bad_number(tokens, effective_command))) ||
            (dep_token_static_equals(effective_builtin, "help") &&
             dep_bad_short_options(tokens, effective_command, "dms", false)) ||
            (dep_token_static_equals(effective_builtin, "type") &&
