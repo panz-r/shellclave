@@ -4878,7 +4878,32 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_pattern_previously_missed(
   return count && case_clause_covered(source, parsed, misses, count, clause);
 }
 
-/* Every admitted alternative must exclude a complete bare star.
+/* Pure question runs exclude every word of one length. If a contiguous
+ * run also has a star, it excludes every word at or above that length.
+ * Length is interpreted independently in each admitted executor mode. */
+static SHELL_NONNULL(1, 4, 5) bool case_proof_negative_length_piece(
+    const char *source, size_t start, size_t end, uint32_t *exact,
+    unsigned *threshold) {
+  unsigned length = 0;
+  bool tail = false;
+  for (size_t i = start; i < end; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if (source[i] == '?')
+      ++length;
+    else if (source[i] == '*')
+      tail = true;
+    else
+      return true; /* Not a pure length witness. */
+  }
+  if (tail && length < *threshold)
+    *threshold = length;
+  if (!tail && length < 32)
+    *exact |= UINT32_C(1) << length;
+  return true;
+}
+
+/* Every admitted alternative must exclude all subject lengths.
  * This only proves the pattern cannot match; a forced entry remains live. */
 static SHELL_NONNULL(1, 2) bool case_proof_empty_negative_arm(
     const char *source, const shell_case_clause_t *clause) {
@@ -4889,15 +4914,21 @@ static SHELL_NONNULL(1, 2) bool case_proof_empty_negative_arm(
         !case_proof_alternative(source, clause->body_start, &cursor, &end) ||
         !case_proof_negative_parts(source, start, end, true, &list, &close))
       return false;
-    bool universal = false;
-    for (size_t at = list; at <= close && !universal;) {
+    unsigned threshold = 33; /* No bounded tail witness yet. */
+    uint32_t exact = 0;
+    for (size_t at = list; at <= close && threshold;) {
       size_t stop;
-      if (!case_proof_choice_delimiter(source, at, close + 1, &stop))
+      if (!case_proof_choice_delimiter(source, at, close + 1, &stop) ||
+          !case_proof_negative_length_piece(source, at, stop, &exact,
+                                            &threshold))
         return false;
-      universal = stop == at + 1 && source[at] == '*';
       at = stop + 1;
     }
-    if (!universal)
+    if (threshold > 32)
+      return false;
+    uint32_t below =
+        threshold == 32 ? UINT32_MAX : (UINT32_C(1) << threshold) - 1;
+    if ((exact & below) != below)
       return false;
   }
   return true;
