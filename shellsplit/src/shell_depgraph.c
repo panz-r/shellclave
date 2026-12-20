@@ -12990,6 +12990,7 @@ typedef struct {
   bool trailing;
   bool outside_ascii;
   bool seen;
+  bool leading_dash;
   bool invalid_prefix;
   bool invalid;
 } dep_caller_frame_t;
@@ -12999,6 +13000,7 @@ static SHELL_NONNULL(2) bool dep_caller_frame_byte(unsigned char byte,
   dep_caller_frame_t *frame = context;
   if (!frame->seen) {
     frame->seen = true;
+    frame->leading_dash = byte == '-';
     frame->invalid_prefix = byte >= '!' && byte <= '~' &&
                             (byte < '0' || byte > '9') && byte != '+' &&
                             byte != '-';
@@ -13020,6 +13022,16 @@ static SHELL_NONNULL(2) bool dep_caller_frame_byte(unsigned char byte,
   return true;
 }
 
+static SHELL_NONNULL(1) bool dep_bad_decimal_word(const dep_token_t *word,
+                                                  bool dash_is_operand) {
+  dep_caller_frame_t frame = {0};
+  return shell_source_visit_static_argument(word->start, word->len,
+                                            dep_caller_frame_byte, &frame) &&
+         (dash_is_operand || !frame.leading_dash) &&
+         (frame.invalid_prefix ||
+          (!frame.outside_ascii && (frame.invalid || !frame.digits)));
+}
+
 /* A malformed static ASCII decimal frame is rejected independent of the
  * stack. Valid numbers and non-ASCII input remain outside this proof. */
 static SHELL_NONNULL(1) bool dep_caller_bad_frame(
@@ -13033,11 +13045,25 @@ static SHELL_NONNULL(1) bool dep_caller_bad_frame(
       end_options = true;
       continue;
     }
-    dep_caller_frame_t frame = {0};
-    return shell_source_visit_static_argument(word->start, word->len,
-                                              dep_caller_frame_byte, &frame) &&
-           (frame.invalid_prefix ||
-            (!frame.outside_ascii && (frame.invalid || !frame.digits)));
+    return dep_bad_decimal_word(word, true);
+  }
+  return false;
+}
+
+/* The default history listing validates its optional count. History's
+ * getopt consumes the first --; get_numeric_arg may consume a second. */
+static SHELL_NONNULL(1) bool dep_history_bad_display_count(
+    const dep_token_list_t *tokens, uint32_t command) {
+  unsigned terminators = 0;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (terminators < 2 && dep_token_static_equals(word, "--")) {
+      ++terminators;
+      continue;
+    }
+    return dep_bad_decimal_word(word, terminators != 0);
   }
   return false;
 }
@@ -34867,7 +34893,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_token_static_equals(effective_builtin, "history") &&
           (dep_history_nonnumeric_position(tokens, effective_command) ||
            dep_history_bad_position(tokens, effective_command) ||
-           dep_history_bad_attached_position(tokens, effective_command)))
+           dep_history_bad_attached_position(tokens, effective_command) ||
+           dep_history_bad_display_count(tokens, effective_command)))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "hash") &&
