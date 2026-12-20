@@ -6035,7 +6035,7 @@ static SHELL_NONNULL(1, 2) bool dep_fd_widen(dep_route_state_t *state,
   uint32_t widenings = 0;
   while (n > DEP_ROUTE_VERSION_LIMIT) {
     uint32_t best_low = 0, best_high = 0;
-    bool tried[DEP_ROUTE_STATE_CAPACITY][DEP_ROUTE_MERGE_WINDOW] = {{false}};
+    uint8_t tried[DEP_ROUTE_STATE_CAPACITY] = {0};
     dep_route_state_t joined = {0};
     for (uint32_t budget = 1; !best_high; budget *= 2) {
       bool last = budget > DEP_ROUTE_MERGE_BUDGET;
@@ -6045,8 +6045,8 @@ static SHELL_NONNULL(1, 2) bool dep_fd_widen(dep_route_state_t *state,
           DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_ALTERNATIVES);
           if (shell_source_resource_error() != SHELL_OK)
             return false;
-          bool *attempted = &tried[low][high - low - 1];
-          if (*attempted)
+          uint8_t attempted = (uint8_t)(1u << (high - low - 1));
+          if (tried[low] & attempted)
             continue;
           uint32_t differing;
           if (!last &&
@@ -6059,7 +6059,7 @@ static SHELL_NONNULL(1, 2) bool dep_fd_widen(dep_route_state_t *state,
           /* A widening may refuse a join whose private singleton facts
            * disagree. Try other bounded neighbours rather than losing all
            * the paths because the first cheap pair was incompatible. */
-          *attempted = true;
+          tried[low] |= attempted;
           joined = dep_route_state_single(roots[low]);
           if (dep_fd_join_root(&joined, journal, roots[high])) {
             best_low = low;
