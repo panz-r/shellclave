@@ -11793,8 +11793,9 @@ static SHELL_NONNULL(2) bool dep_short_option_byte(unsigned char byte,
   return true;
 }
 
-/* Static short options with no argument operands. Stop at dynamic words,
- * a non-option or --, because later words need not be parsed as options. */
+/* Static option errors and help status for these no-argument short options.
+ * Stop at dynamic words, a non-option or --, because later words need not
+ * be parsed as options. */
 static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
     const dep_token_list_t *tokens, uint32_t command, const char *allowed,
     bool type_compat) {
@@ -11810,6 +11811,10 @@ static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
                         dep_token_static_equals(word, "-all") ||
                         dep_token_static_equals(word, "--all")))
       continue;
+    /* These builtins handle getopt help by printing usage and returning
+     * EX_USAGE, before reading operands or applying builtin effects. */
+    if (dep_token_static_equals(word, "--help"))
+      return true;
     dep_short_options_t option = {.allowed = allowed};
     if (!shell_source_visit_static_argument(word->start, word->len,
                                             dep_short_option_byte, &option) ||
