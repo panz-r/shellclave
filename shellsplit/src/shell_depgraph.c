@@ -37742,7 +37742,14 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_path_spelling(const char *word,
     bool octal = length - j >= 4u && word[j] >= '0' && word[j] <= '3' &&
                  word[j + 1u] >= '0' && word[j + 1u] <= '7' &&
                  word[j + 2u] >= '0' && word[j + 2u] <= '7';
-    size_t width = hex || octal ? 3u : word[j] == 't' ? 1u : 0u;
+    bool ascii_ucn = word[j] == 'u' && length - j >= 6u &&
+                     word[j + 1u] == '0' && word[j + 2u] == '0' &&
+                     word[j + 3u] >= '0' && word[j + 3u] <= '7' &&
+                     shell_ascii_xdigit(word[j + 4u]);
+    size_t width = ascii_ucn        ? 5u
+                   : hex || octal   ? 3u
+                   : word[j] == 't' ? 1u
+                                    : 0u;
     if (width) {
       /* Only the scanner's ANSI-C frame gives these bytes meaning. */
       while (!done && frame.after <= j - 1u)
