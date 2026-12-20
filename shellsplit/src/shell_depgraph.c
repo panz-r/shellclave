@@ -12080,14 +12080,17 @@ static SHELL_NONNULL(1) uint8_t
   return DEP_STATUS_EITHER;
 }
 
-/* Only the omitted-target forms of kill: a standalone terminator or
- * one separate signal selector not followed by a PID or jobspec. */
+/* Kill's first argument can return usage before signal handling. Missing
+ * targets also fail after a terminator or one separate signal selector. */
 static SHELL_NONNULL(1) bool dep_kill_no_target(const dep_token_list_t *tokens,
                                                 uint32_t command) {
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    if (dep_token_static_equals(word, "--help") ||
+        dep_token_static_equals(word, "-?"))
+      return true;
     if (dep_token_static_equals(word, "--"))
       return dep_builtin_no_operands(tokens, i);
     if (!dep_token_static_equals(word, "-s") &&

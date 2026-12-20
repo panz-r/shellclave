@@ -1481,6 +1481,10 @@ TEST(cwd_decoded_operand_matrix) {
       {"command history -s \"first word\" \"-Z\" || cd \"$destination\"; "
        "printf x",
        "/home/user", "/home/user"},
+      {"kill --help && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin kill \"-?\" && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
       {"cd -PL /tmp && pwd", "/home/user", "/tmp"},
       {"cd -P / && pwd", "/home/user", "/"},
       {"cd -P /./../. && pwd", "/home/user", "/"},
