@@ -3534,7 +3534,8 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
                                         &decoded_length) &&
           option.valid && decoded_length > 1) {
         if (option.attributes)
-          return DEP_CD_DYNAMIC;
+          return cd_definite_excess_paths(tokens, i + 1) ? DEP_CD_INVALID
+                                                         : DEP_CD_DYNAMIC;
         *physical = option.physical;
         continue;
       }

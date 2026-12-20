@@ -1375,6 +1375,7 @@ TEST(cwd_decoded_operand_matrix) {
   static const char *const failed_cd_cases[] = {
       "cd \"/work/$NAME\" extra; pwd",
       "cd -- \"$MAYBE\" extra; pwd",
+      "cd -@ /tmp /var; pwd",
       "cd \"$MODE\" /tmp /var; pwd",
       "cd -- - \"$@\" extra; pwd",
       "cd /tmp \"$@\" extra; pwd",
