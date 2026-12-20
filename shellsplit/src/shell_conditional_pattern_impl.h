@@ -1276,7 +1276,7 @@ shell_error_t shell_case_select_arms(const char *source,
         !retest && empty_completion_is_neutral && !clause->command_count &&
         !clause->group_count) {
       neutral_suffix = case_arm_suffix_empty(parsed, next);
-      if (!neutral_suffix && (!value || require_universal))
+      if (!neutral_suffix && !value)
         return SHELL_EPARSE;
       prove_missing_suffix = !neutral_suffix;
       require_universal = false;
@@ -1313,13 +1313,12 @@ shell_error_t shell_case_select_arms(const char *source,
           return SHELL_EPARSE;
         /* Taking this empty break or continuing through only empty arms
          * gives identical effects and status. Admit their patterns below. */
-        for (uint16_t tail = next; tail != UINT16_MAX;) {
-          const shell_case_clause_t *later = &parsed->case_clauses[tail];
-          if (later->command_count || later->group_count)
-            return SHELL_EPARSE;
-          tail = later->next;
-        }
-        neutral_suffix = true;
+        neutral_suffix = case_arm_suffix_empty(parsed, next);
+        if (!neutral_suffix && !value)
+          return SHELL_EPARSE;
+        /* An empty break ends the forced path. A tested miss can
+         * continue, but only through a suffix proved neutral. */
+        prove_missing_suffix = !neutral_suffix;
         require_universal = false;
       }
       selected[arm] = false;
