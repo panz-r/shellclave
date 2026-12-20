@@ -11884,6 +11884,28 @@ static SHELL_NONNULL(1) bool dep_umask_bad_number(
   return false;
 }
 
+/* Listing or deleting hash entries requires at least one name. */
+static SHELL_NONNULL(1) bool dep_hash_missing_names(
+    const dep_token_list_t *tokens, uint32_t command) {
+  bool required = false, end_options = false;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (end_options)
+      return false;
+    if (dep_token_static_equals(word, "--"))
+      end_options = true;
+    else if (dep_token_static_equals(word, "-t") ||
+             dep_token_static_equals(word, "-d"))
+      required = true;
+    else if (!dep_token_static_equals(word, "-l") &&
+             !dep_token_static_equals(word, "-r"))
+      return false;
+  }
+  return required;
+}
+
 /* A proved empty argument list has no names for type to query; Bash returns
  * success before performing name lookup or printing a result. */
 static SHELL_NONNULL(1) bool dep_builtin_no_operands(
@@ -33351,6 +33373,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (command < tokens->count &&
           dep_token_static_equals(&tokens->tokens[command], "builtin") &&
           dep_bad_short_options(tokens, command, "", false, NULL))
+        outcomes = DEP_STATUS_MAY_FAIL;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "hash") &&
+          dep_hash_missing_names(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
