@@ -1381,6 +1381,7 @@ TEST(cwd_decoded_operand_matrix) {
       "cd \"$MODE\" -- relative extra; pwd",
       "cd -@ /tmp /var; pwd",
       "cd \"$MODE\" /tmp /var; pwd",
+      "cd \"$MODE\" '/tmp' \"/var\"; pwd",
       "cd -- - \"$@\" extra; pwd",
       "cd /tmp \"$@\" extra; pwd",
       "cd -- - \"$MAYBE\"; pwd",

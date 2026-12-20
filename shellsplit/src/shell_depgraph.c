@@ -1960,28 +1960,27 @@ static SHELL_NONNULL(1, 2) bool dep_token_static_equals(const dep_token_t *tok,
 }
 
 typedef struct {
-  bool starts_dash;
-  size_t length;
-} dep_static_dash_word_t;
+  bool matches;
+  unsigned char prefix;
+} dep_static_prefix_word_t;
 
-static SHELL_NONNULL(3) bool dep_static_dash_word_byte(unsigned char byte,
-                                                       size_t position,
-                                                       void *context) {
-  dep_static_dash_word_t *word = context;
+static SHELL_NONNULL(3) bool dep_static_prefix_word_byte(unsigned char byte,
+                                                         size_t position,
+                                                         void *context) {
+  dep_static_prefix_word_t *word = context;
   if (position == 0)
-    word->starts_dash = byte == '-';
-  word->length = position + 1;
+    word->matches = byte == word->prefix;
   return true;
 }
 
-static SHELL_NONNULL(1) bool dep_token_static_starts_dash(
-    const dep_token_t *tok) {
-  dep_static_dash_word_t word = {0};
+static SHELL_NONNULL(1) bool dep_token_static_starts_with(
+    const dep_token_t *tok, unsigned char prefix) {
+  dep_static_prefix_word_t word = {.prefix = prefix};
   size_t decoded_length = 0;
   return shell_word_visit_static_value(tok->start, tok->len,
-                                       dep_static_dash_word_byte, &word,
+                                       dep_static_prefix_word_byte, &word,
                                        &decoded_length) &&
-         word.length == decoded_length && word.length > 0 && word.starts_dash;
+         word.matches;
 }
 
 /* Redirects and wholly elided words are not builtin arguments. tokens is a
@@ -3455,7 +3454,7 @@ static SHELL_NONNULL(3) bool dep_cd_option_byte(unsigned char byte,
 
 /* No cd option consumes an argument. Thus two guaranteed pathname words
  * after an uncertain option or operand force failure regardless of how the
- * earlier word expands. Before --, require bare absolute literals. */
+ * earlier word expands. Before --, require decoded absolute literals. */
 static SHELL_NONNULL(1) bool cd_definite_excess_paths(
     const dep_token_list_t *tokens, uint32_t first) {
   unsigned paths = 0;
@@ -3472,9 +3471,9 @@ static SHELL_NONNULL(1) bool cd_definite_excess_paths(
     }
     if ((end_options
              ? shell_builtin_word_guarantees_argument(word->start, word->len)
-             : word->start[0] == '/' &&
-                   !shell_source_argument_has_dynamic_syntax(word->start,
-                                                             word->len)) &&
+             : !shell_source_argument_has_dynamic_syntax(word->start,
+                                                         word->len) &&
+                   dep_token_static_starts_with(word, '/')) &&
         ++paths == 2)
       return true;
   }
@@ -3550,7 +3549,7 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
         continue;
       }
     }
-    if (!end_options && dep_token_static_starts_dash(token))
+    if (!end_options && dep_token_static_starts_with(token, '-'))
       return ambiguous ? DEP_CD_DYNAMIC : DEP_CD_INVALID;
     found = token;
   }
