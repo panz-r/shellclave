@@ -26787,13 +26787,14 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_OCTAL_SECOND || *state == DEP_PRINTF_OCTAL_THIRD) {
-    if (byte < '0' || byte > '7') {
-      *state = DEP_PRINTF_BAD;
-      return false;
+    if (byte >= '0' && byte <= '7') {
+      *state = *state == DEP_PRINTF_OCTAL_SECOND ? DEP_PRINTF_OCTAL_THIRD
+                                                 : DEP_PRINTF_TEXT;
+      return true;
     }
-    *state = *state == DEP_PRINTF_OCTAL_SECOND ? DEP_PRINTF_OCTAL_THIRD
-                                               : DEP_PRINTF_TEXT;
-    return true;
+    /* The first non-octal byte belongs to the format. In particular a
+     * following percent or backslash must still reach the dispatcher. */
+    *state = DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_HEX_FIRST || *state == DEP_PRINTF_HEX_SECOND) {
     unsigned nibble;
@@ -26822,8 +26823,8 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
       *state = DEP_PRINTF_HEX_FIRST;
       return true;
     }
-    /* Accept only full-width octal byte escapes. After three digits Bash
-     * resumes interpreting the format, not the emitted byte. */
+    /* Start a bounded octal byte escape. Short escapes are accepted
+     * only when another format byte establishes the boundary. */
     if (byte >= '0' && byte <= '3') {
       *state = DEP_PRINTF_OCTAL_SECOND;
       return true;

@@ -20313,7 +20313,7 @@ TEST(lowered_loop_printf_single_byte_format_escapes) {
               e->source_fd == 1;
   }
   ASSERT(writes == 1);
-  ASSERT(parse("for i in text; do printf '\\12%s' \"$i\"; done", &graph) ==
+  ASSERT(parse("for i in text; do printf '\\12' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
 }
@@ -20332,7 +20332,7 @@ TEST(lowered_loop_printf_octal_format_byte) {
               e->source_fd == 1;
   }
   ASSERT(writes == 1);
-  ASSERT(parse("for i in text; do printf '\\018%s' \"$i\"; done", &graph) ==
+  ASSERT(parse("for i in text; do printf '\\01%n' n; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in text; do printf '\\400%s' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
@@ -20348,6 +20348,17 @@ TEST(lowered_loop_printf_hex_format_byte) {
   ASSERT(parse("for i in text; do printf '\\x4%s' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in text; do printf '\\x41%n' n; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
+TEST(lowered_loop_printf_short_octal_format_byte) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in text; do printf '\\12%s\\3\\n' \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in text; do printf '\\12%n' n; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
 }
@@ -34883,6 +34894,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_printf_single_byte_format_escapes);
   RUN(lowered_loop_printf_octal_format_byte);
   RUN(lowered_loop_printf_hex_format_byte);
+  RUN(lowered_loop_printf_short_octal_format_byte);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_printf_left_aligned_precision_only);
