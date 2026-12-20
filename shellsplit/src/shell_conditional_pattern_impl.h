@@ -1218,6 +1218,12 @@ shell_error_t shell_case_select_arms(const char *source,
           ((clause->command_count || clause->group_count) &&
            match != SHELL_CASE_NO_MATCH))
         return SHELL_EPARSE;
+      if (match == SHELL_CASE_MATCH) {
+        /* A certain empty break ends this path. Later patterns still need
+         * admission, but their bodies cannot change the continuation. */
+        prove_missing_suffix = false;
+        neutral_suffix = true;
+      }
       selected[arm] = false;
       continue;
     }
