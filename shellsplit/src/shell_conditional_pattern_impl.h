@@ -1002,8 +1002,12 @@ shell_error_t shell_case_select_arms(const char *source,
       return SHELL_ETRUNC;
     const shell_case_clause_t *clause = &parsed->case_clauses[next];
     next = clause->next;
-    bool fallthrough = clause->terminator == SHELL_CASE_END_FALLTHROUGH;
-    bool retest = clause->terminator == SHELL_CASE_END_TEST_NEXT;
+    /* Only a closed case proves that a missing link ends the case. */
+    bool has_successor = next != UINT16_MAX || !group->end;
+    bool fallthrough =
+        has_successor && clause->terminator == SHELL_CASE_END_FALLTHROUGH;
+    bool retest =
+        has_successor && clause->terminator == SHELL_CASE_END_TEST_NEXT;
     if ((fallthrough || retest) && !subject)
       return SHELL_EPARSE;
     result.sequential |= fallthrough || retest;

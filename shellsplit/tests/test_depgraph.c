@@ -29582,6 +29582,19 @@ TEST(case_exact_selector_memo_and_validation) {
   pass_count++;
 }
 
+TEST(case_final_nonbreaking_terminator_needs_no_selector_proof) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case \"$mode\" in x) cat <input ;& esac", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "input") >= 0);
+  ASSERT(parse("case \"$mode\" in x) cat <input ;;& esac", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "input") >= 0);
+  pass_count++;
+}
+
 TEST(case_fallthrough_carries_returning_state) {
   shell_dep_graph_t graph;
   ASSERT(parse("case x in x) exec 3<input ;& y) cat <&3 ;; "
@@ -31534,6 +31547,7 @@ int main(int argc, char **argv) {
   RUN(shared_scalar_span_nul_validation);
   RUN(case_character_bounds_once);
   RUN(case_exact_selector_memo_and_validation);
+  RUN(case_final_nonbreaking_terminator_needs_no_selector_proof);
   RUN(case_fallthrough_carries_returning_state);
   RUN(case_retest_carries_state_past_unmatched_arms);
   RUN(case_pattern_and_arm_index_reuse);
