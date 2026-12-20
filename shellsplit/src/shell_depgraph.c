@@ -35784,7 +35784,7 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
       unsigned char interior = text[end++];
       SHELL_SOURCE_WORD_SCAN(1);
       if (shell_source_work_exhausted() ||
-          (!shell_ascii_alnum(interior) &&
+          (interior < 0x80 && !shell_ascii_alnum(interior) &&
            !shell_ascii_in(" _.-+/@:,?*[]", interior)))
         return false;
     }
