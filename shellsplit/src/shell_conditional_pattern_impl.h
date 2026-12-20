@@ -1140,6 +1140,19 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           unsigned char current = pattern.bytes[end];
           if (current == ']' && !pattern.quoted[end] && end != first)
             break;
+          if (current == '[' && case_explicit_digit_class(&pattern, end)) {
+            size_t width = sizeof("[:digit:]") - 1u;
+            if (width > stop - end)
+              return SHELL_CASE_UNSUPPORTED_PATTERN;
+            if (!shell_source_work_charge(width))
+              return SHELL_CASE_MATCH_LIMIT;
+            member |=
+                next == 1u && shell_ascii_digit((unsigned char)value[matched]);
+            byte_member |=
+                byte_hit && shell_ascii_digit((unsigned char)subject[atom]);
+            end += width;
+            continue;
+          }
           if (current == '[' && !pattern.quoted[end] && end + 1u < stop &&
               !pattern.quoted[end + 1u] &&
               shell_ascii_in(":.=", pattern.bytes[end + 1u]))
