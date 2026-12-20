@@ -2524,7 +2524,7 @@ static SHELL_NONNULL(1) bool case_proof_projected_negative_covers(
 
 typedef struct {
   size_t list, close;
-  char operator;
+  bool nullable;
 } case_proof_repetition_t;
 
 static SHELL_NONNULL(1, 4) bool case_proof_repetition_parts(
@@ -2537,19 +2537,19 @@ static SHELL_NONNULL(1, 4) bool case_proof_repetition_parts(
       return false;
     ++opener;
   }
-  if (end - opener < 4 || (source[opener] != '*' && source[opener] != '+') ||
+  if (end - opener < 3 || (source[opener] != '*' && source[opener] != '+') ||
       source[opener + 1] != '(' || !shell_source_work_charge(2))
     return false;
   size_t word = opener + 2;
+  bool nullable = source[opener] == '*';
   for (size_t i = word; i < end; ++i) {
     if (!shell_source_work_charge(1))
       return false;
     unsigned char c = (unsigned char)source[i];
     if (c == ')' || c == '|') {
-      if (i == word)
-        return false;
+      nullable |= i == word;
       if (c == ')') {
-        *parts = (case_proof_repetition_t){opener + 2, i, source[opener]};
+        *parts = (case_proof_repetition_t){opener + 2, i, nullable};
         for (++i; i < end; ++i)
           if (!shell_source_work_charge(1) ||
               !case_proof_ascii_member((unsigned char)source[i]))
@@ -2585,7 +2585,7 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
   case_proof_repetition_t outer, inner;
   if (!case_proof_repetition_parts(source, other, other_end, &outer) ||
       !case_proof_repetition_parts(source, start, end, &inner) ||
-      outer.operator!= inner.operator)
+      (inner.nullable && !outer.nullable))
     return false;
   size_t left = outer.list - other - 2, right = other_end - outer.close - 1;
   if (left != inner.list - start - 2 || right != end - inner.close - 1 ||
@@ -2595,6 +2595,10 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
     return false;
   for (size_t word = inner.list; word < inner.close;) {
     size_t stop = case_proof_generator_end(source, word, inner.close);
+    if (stop == word) {
+      ++word;
+      continue;
+    }
     bool found = false;
     for (size_t earlier = outer.list; earlier < outer.close && !found;) {
       size_t next = case_proof_generator_end(source, earlier, outer.close);
