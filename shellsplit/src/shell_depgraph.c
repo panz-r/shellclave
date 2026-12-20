@@ -4835,6 +4835,7 @@ typedef struct {
   uint16_t arm_base[SHELL_MAX_GROUPS];
   bool possible[SHELL_MAX_CASE_CLAUSES];
   bool join_imprecise[SHELL_MAX_GROUPS];
+  bool literal_dispatch[SHELL_MAX_GROUPS];
 } dep_case_plan_t;
 
 /* Structural parsing discovers a recursive shell before the enclosing graph
@@ -14649,8 +14650,12 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
   bool any = false;
   for (uint32_t i = 0; i < fast->group_count; ++i) {
     const shell_group_t *group = &fast->groups[i];
+    bool single_case = group->kind == SHELL_GROUP_CASE &&
+                       context->cases->literal_dispatch[i] &&
+                       !context->cases->group[i].sequential &&
+                       context->cases->group[i].choices == 1;
     eligible[i] = context->group_node[i] != UINT32_MAX &&
-                  dep_status_group_supported(group->kind) &&
+                  (dep_status_group_supported(group->kind) || single_case) &&
                   group->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
                   (pipeline->group_tail[i].redirect_end <= group->end ||
                    context->group_exec[i].status_file_setup) &&
@@ -14688,7 +14693,8 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
     if (g < 0 || !eligible[g])
       continue;
     if (event < SHELL_MAX_GROUPS &&
-        !dep_status_group_supported(fast->groups[event].kind)) {
+        !dep_status_group_supported(fast->groups[event].kind) &&
+        fast->groups[event].kind != SHELL_GROUP_CASE) {
       eligible[g] = false;
       continue;
     }
@@ -14698,6 +14704,14 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
     uint8_t role, a;
     if (!dep_lexical_event_section(fast, event, g, &role, &a)) {
       eligible[g] = false;
+      continue;
+    }
+    if (fast->groups[g].kind == SHELL_GROUP_CASE) {
+      /* The CFG needs one complete retained list. A retained stage from a
+       * different arm is not part of that list, even if it is unreachable. */
+      if (role != SHELL_RANGE_ROLE_CASE ||
+          !context->cases->possible[context->cases->arm_base[g] + a])
+        eligible[g] = false;
       continue;
     }
     uint8_t next;
@@ -14742,13 +14756,19 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
   }
 
   for (uint32_t i = 0; i < fast->group_count; ++i) {
-    eligible[i] = eligible[i] && count[i] &&
-                  (fast->groups[i].kind == SHELL_GROUP_BRACE ||
-                   section[i] == SHELL_DEP_IF_LIST_THEN ||
-                   section[i] == SHELL_DEP_IF_LIST_ELSE);
+    uint8_t kind = fast->groups[i].kind;
+    bool empty_case =
+        kind == SHELL_GROUP_CASE && context->cases->group[i].empty_success;
+    eligible[i] = eligible[i] &&
+                  (kind == SHELL_GROUP_CASE
+                       ? ((count[i] == 0) == empty_case)
+                       : count[i] && (kind == SHELL_GROUP_BRACE ||
+                                      section[i] == SHELL_DEP_IF_LIST_THEN ||
+                                      section[i] == SHELL_DEP_IF_LIST_ELSE));
     if (eligible[i]) {
       shell_dep_group_t *group = &graph->nodes[context->group_node[i]].group;
       group->status_stage_count = count[i];
+      group->status_case_empty = empty_case;
       group->status_file_redirections =
           context->group_exec[i].status_file_setup;
     }
@@ -20548,6 +20568,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
     } else if (node->type == SHELL_NODE_GROUP) {
       /* Imported or lowered units do not certify outer status routing. */
       node->group.status_stage_count = 0;
+      node->group.status_case_empty = false;
       node->group.status_file_redirections = false;
       node->group.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       if (node_offset && node->group.pipeline_time_id != 0)
@@ -22520,6 +22541,7 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
 
   const char *subject = NULL;
   size_t length = 0;
+  bool literal_selector = false;
   char local[SHELL_CASE_LOCAL_BYTES];
   size_t mark = shell_source_scratch_mark();
   if (resolved && resolved->resolved) {
@@ -22539,6 +22561,7 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
       return SHELL_DEP_EPARSE;
     }
     subject = decoded;
+    literal_selector = true;
   }
   dep_case_plan_t *plan = context->cases;
   shell_error_t parsed = shell_case_select_arms(
@@ -22547,6 +22570,7 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
       eligible && !subject ? word->len : 0,
       plan->possible + plan->arm_base[group], &plan->group[group]);
   if (parsed == SHELL_OK) {
+    plan->literal_dispatch[group] = eligible && literal_selector;
     graph->nodes[owner].group.case_selector_unresolved = eligible && !subject;
     graph->nodes[owner].group.case_selection_approximate =
         eligible && plan->group[group].choices > 1;

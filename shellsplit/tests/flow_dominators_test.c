@@ -152,6 +152,10 @@ static void script_flows(void) {
       {"if verify; then deploy; fi >log", true},
       {"if probe; then ! verify; fi <config || deploy", false},
       {"if probe; then ! verify; fi || deploy", true},
+      {"case build in build) verify;; esac && deploy", true},
+      {"case build in other) ;; bu*) verify;; esac && deploy", true},
+      {"case build in build) verify; inspect;; esac && deploy", false},
+      {"if probe; then case build in build) verify;; esac && deploy; fi", true},
   };
   static shell_dep_graph_t dep;
   shell_flow_graph_t g;
@@ -211,6 +215,9 @@ static void compact_routes(void) {
       {"{ verify; } >log && deploy", 11, 12},
       {"if verify; then deploy; fi", 10, 10},
       {"if verify; then deploy; fi >log", 10, 11},
+      {"case build in build) verify;; esac && deploy", 11, 11},
+      {"case release in build) ;; esac", 4, 2},
+      {"case build in build) ;; esac", 4, 2},
   };
   static shell_dep_graph_t dep;
   shell_flow_graph_t flow;
@@ -326,6 +333,9 @@ static void uncertified_compounds(void) {
       "{ verify; } <<<data && deploy",
       "! if verify; then inspect; fi >\"$DEST\" && deploy",
       "if verify; then inspect; fi 2>&1 && deploy",
+      "case \"$mode\" in build) verify;; esac && deploy",
+      "case build in build) verify;; other) inspect;; esac && deploy",
+      "case build in build) verify;; esac >log && deploy",
   };
   static shell_dep_graph_t dep;
   shell_flow_graph_t flow;
@@ -348,6 +358,6 @@ int main(void) {
   negated_file_setup();
   uncertified_compounds();
   puts("58,564 exhaustive rooted graphs, 2,000 larger graphs, a capacity "
-       "graph, 14 script flows, and 5 unsupported shapes passed");
+       "graph, and parser-derived flow checks passed");
   return EXIT_SUCCESS;
 }

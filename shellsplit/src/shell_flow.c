@@ -80,7 +80,8 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
     if ((node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE) ||
         (node->type == SHELL_NODE_FD && node->fd.number <= 2u))
       continue;
-    if (!((node->type == SHELL_NODE_GROUP && node->group.status_stage_count &&
+    if (!((node->type == SHELL_NODE_GROUP &&
+           (node->group.status_stage_count || node->group.status_case_empty) &&
            !node->execution_ordinal) ||
           control_direct(node)))
       return false;
@@ -174,7 +175,7 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
       if (!entry && incoming[i])
         continue;
       uint8_t gidx = parent[i] - 1u;
-      if (g->nodes[gidx].group.kind == SHELL_GROUP_BRACE) {
+      if (g->nodes[gidx].group.kind != SHELL_GROUP_IF) {
         if (entry || model->body[gidx])
           return false;
         model->body[gidx] = id;
@@ -290,6 +291,10 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         control_link(out, invoke + 2u, failure);
         continue;
       }
+      if (node->group.status_case_empty) {
+        control_link(out, stage, success);
+        continue;
+      }
       uint8_t body = shape->body[i];
       if (!body)
         return false;
@@ -298,7 +303,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
        * Failure is not the successful no-arm result of a conditional. */
       if (node->group.status_file_redirections)
         control_link(out, stage, setup_failure);
-      if (node->group.kind == SHELL_GROUP_BRACE) {
+      if (node->group.kind != SHELL_GROUP_IF) {
         if (++scheduled > shape->stage_count)
           return false;
         work[count++] = (control_list_job_t){success, failure, body};

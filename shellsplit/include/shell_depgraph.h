@@ -749,14 +749,17 @@ typedef struct {
   uint32_t length;   /* Complete group span, including delimiters */
   uint32_t parent;   /* Parent group node, or UINT32_MAX */
   uint8_t kind;      /* shell_group_kind_t */
-  /* Number of immediate stages in a certified foreground conditional or
-   * brace list; zero means not certified. Member entry markers and control
+  /* Number of immediate stages in a certified foreground if, brace or
+   * selected case list; zero is uncertified unless status_case_empty.
+   * Member entry markers and control
    * edges describe status composition for the separate control-flow tier. */
   uint8_t status_stage_count;
   /* This certified foreground compound has only static ordinary file opens
    * in its trailing setup. Failure can skip the condition and body without
    * undoing earlier opens. */
   bool status_file_redirections;
+  /* A certified case has no executed body and returns success (before !). */
+  bool status_case_empty;
   uint32_t pipeline_negation_count;
   /* Effective odd-count inversion for this compound pipeline member. */
   bool pipeline_negated;

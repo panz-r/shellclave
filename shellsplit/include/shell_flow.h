@@ -41,7 +41,8 @@ typedef struct {
  * Storage must not overlap graph.
  *
  * The domain is foreground direct simple commands and certified nested
- * if/elif and brace lists over sequence, && and ||. Both command
+ * if/elif, brace lists and single-outcome literal case lists over sequence,
+ * && and ||. Both command
  * results are possible; termination is not needed to overapproximate paths
  * to later points. An ordinary file-open failure can skip invocation or
  * skip a compound before its condition or body. Foreground compound setup
