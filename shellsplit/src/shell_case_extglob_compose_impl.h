@@ -272,10 +272,17 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       size_t end =
           conditional_symbol_span_end(n->word->bytes, n->word->quoted,
                                       n->word->count, i + 2u, '.', &endpoint);
-      if (!end || endpoint != c || !shell_source_work_charge(end - i - 1u))
+      if (!end || !shell_source_work_charge(end - i - 1u))
         return false;
-      set.bits[c / 64u] |= UINT64_C(1) << (c % 64u);
-      if (n->utf8) {
+      if (!n->utf8) {
+        for (unsigned ch = c; ch <= endpoint; ++ch) {
+          if (!shell_source_work_charge(1))
+            return false;
+          set.bits[ch / 64u] |= UINT64_C(1) << (ch % 64u);
+        }
+      } else {
+        if (endpoint == c)
+          set.bits[c / 64u] |= UINT64_C(1) << (c % 64u);
         set.excluded = 0;
         set.uncertain = n->uncertain_set = true;
       }
