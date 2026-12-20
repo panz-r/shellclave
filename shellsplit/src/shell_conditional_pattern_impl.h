@@ -4154,6 +4154,10 @@ static SHELL_NONNULL(1) bool case_proof_negative_longer_anchors(
     const char *source, size_t other, size_t other_end, size_t start,
     size_t end);
 
+static SHELL_NONNULL(1) bool case_proof_negative_covers_disjoint(
+    const char *source, size_t other, size_t other_end, size_t start,
+    size_t end);
+
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
     const char *source, const shell_case_clause_t *prior, size_t start,
     size_t end) {
@@ -4181,6 +4185,8 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
         case_proof_negative_covers(source, other, other_end, start, end) ||
         case_proof_negative_longer_anchors(source, other, other_end, start,
                                            end) ||
+        case_proof_negative_covers_disjoint(source, other, other_end, start,
+                                            end) ||
         case_proof_projected_negative_covers(source, other, other_end, start,
                                              end) ||
         case_proof_repetition_covers(source, other, other_end, start, end) ||
@@ -4372,6 +4378,50 @@ static SHELL_NONNULL(1) bool case_proof_negative_longer_anchors(
              source, at, stop, case_proof_negative_trimmed_word, &context) &&
          !case_proof_each_nested_word(
              source, at, stop, case_proof_negative_trimmed_word, &context)))
+      return false;
+    at = stop + 1;
+  }
+  return true;
+}
+
+static SHELL_NONNULL(1, 3) bool case_proof_word_misses_candidate(
+    const char *word, size_t length, const void *context) {
+  const case_proof_exclusion_list_t *candidate = context;
+  const char *raw = candidate->source + candidate->start;
+  size_t width = candidate->end - candidate->start;
+  unsigned char local[SHELL_CASE_LOCAL_BYTES];
+  case_pattern_builder_t builder = {.bytes = local, .capacity = width};
+  if (width > sizeof(local))
+    return false;
+  if (case_pattern_project(raw, width, &builder)) {
+    size_t prefix = builder.has_star ? builder.prefix_length : builder.length;
+    shell_case_pattern_t pattern = {local, prefix, builder.length - prefix,
+                                    builder.has_star};
+    return !shell_case_pattern_matches(&pattern, word, length);
+  }
+  unsigned modes = 0;
+  return case_extended_match(raw, width, word, length, &modes) && !modes;
+}
+
+/* An unanchored complement contains a candidate only if every finite
+ * excluded value is an exact miss of that candidate in both modes. */
+static SHELL_NONNULL(1) bool case_proof_negative_covers_disjoint(
+    const char *source, size_t other, size_t other_end, size_t start,
+    size_t end) {
+  size_t list, close;
+  if (other_end - other < 3 || source[other] != '!' ||
+      !case_proof_negative_parts(source, other, other_end, true, &list,
+                                 &close) ||
+      close + 1 != other_end)
+    return false;
+  const case_proof_exclusion_list_t candidate = {source, start, end};
+  for (size_t at = list; at <= close;) {
+    size_t stop;
+    if (!case_proof_choice_delimiter(source, at, close + 1, &stop) ||
+        (!case_proof_each_finite_word(
+             source, at, stop, case_proof_word_misses_candidate, &candidate) &&
+         !case_proof_each_nested_word(
+             source, at, stop, case_proof_word_misses_candidate, &candidate)))
       return false;
     at = stop + 1;
   }

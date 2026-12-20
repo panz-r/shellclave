@@ -36309,6 +36309,28 @@ TEST(case_negative_exclusions_trim_longer_literal_anchors) {
   pass_count++;
 }
 
+TEST(case_earlier_complement_covers_disjoint_nonfinite_pattern) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case \"$mode\" in !(red|blue)) : ;; +(gold)) cat <unused ;& "
+               "red) cat <input ;; esac",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int input = find_file_doc(&graph, "input");
+  int unused = find_file_doc(&graph, "unused");
+  bool reads_input = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_READ) {
+      ASSERT(unused < 0 || graph.edges[i].from != (uint32_t)unused);
+      reads_input |= input >= 0 && graph.edges[i].from == (uint32_t)input;
+    }
+  ASSERT(reads_input);
+  ASSERT(parse("case \"$mode\" in !(red|blue)) : ;; +(red|gold)) cat <unused "
+               ";& red) cat <input ;; esac",
+               &graph) == SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -38501,6 +38523,7 @@ int main(int argc, char **argv) {
   RUN(case_negative_empty_exclusion_has_independent_witness);
   RUN(case_later_repeat_exclusion_contains_earlier_product);
   RUN(case_negative_exclusions_trim_longer_literal_anchors);
+  RUN(case_earlier_complement_covers_disjoint_nonfinite_pattern);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);
