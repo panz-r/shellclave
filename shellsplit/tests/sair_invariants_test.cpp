@@ -42,6 +42,10 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {"-z ${x}${x}", "", true, true, 2},
       {R"(${x}${x} == '**')", "*", true, true, 2},
       {R"(${x}${unknown} == 'one two')", "one two", false, false},
+      {R"(pre${x}post == 'preone twopost')", "one two", true, true},
+      {R"(${x}._${x} == '*._*')", "*", true, true, 2},
+      {R"(-n pre${x}post)", "", true, true},
+      {R"(pre${unknown}post == prepost)", "", false, false},
       {R"(-t "$x")", "0", false, false},
       {R"(-o "$x")", "nounset", false, false},
   };

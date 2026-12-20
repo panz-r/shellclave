@@ -34941,13 +34941,25 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
 }
 
 /* Conditional subjects have no field splitting or pathname expansion.
- * This recognizer admits only adjacent plain scalar expansions. */
+ * This recognizer admits adjacent plain scalars and, when requested,
+ * inert literal bytes around them. */
+static bool dep_loop_inert_subject_byte(unsigned char byte) {
+  return shell_ascii_alnum(byte) || byte == '_' || byte == '-' || byte == '.';
+}
+
 static SHELL_NONNULL(1) bool dep_loop_plain_subject(const char *text,
-                                                    size_t length) {
+                                                    size_t length,
+                                                    bool allow_literals) {
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment;
   size_t cursor = 0, count = 0;
+  bool literal = false;
   while (shell_source_next_word_fragment(text, length, &scan, &fragment)) {
+    for (; cursor < fragment.start; ++cursor) {
+      if (!allow_literals || !dep_loop_inert_subject_byte(text[cursor]))
+        return false;
+      literal = true;
+    }
     const char *name;
     size_t raw, logical;
     if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER || fragment.quote ||
@@ -34959,7 +34971,12 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(const char *text,
     cursor = fragment.after;
     ++count;
   }
-  return cursor == length && count > 1 &&
+  for (; cursor < length; ++cursor) {
+    if (!allow_literals || !dep_loop_inert_subject_byte(text[cursor]))
+      return false;
+    literal = true;
+  }
+  return (count > 1 || (count && literal)) &&
          shell_source_resource_error() == SHELL_OK;
 }
 
@@ -35058,7 +35075,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       memcpy(bytes, scalar->value->word.first, length);
       entry->value = one;
     } else if ((unary_string || binary_string_left) &&
-               dep_loop_plain_subject(word.start, word.len)) {
+               dep_loop_plain_subject(word.start, word.len, true)) {
       /* This is one conditional operand, not cached ordinary argv. */
       shell_dep_error_t status = dep_for_resolve_composed_argument(
           &word, loop->variables, true, NULL, true,
