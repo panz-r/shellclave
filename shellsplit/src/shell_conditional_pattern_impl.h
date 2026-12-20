@@ -1150,10 +1150,12 @@ shell_error_t shell_case_select_arms(const char *source,
     bool empty_fallthrough = group->end && !forced && remaining &&
                              fallthrough && !clause->command_count &&
                              !clause->group_count;
-    /* Before any body has run, either outcome of a final empty arm
-     * succeeds without changing descriptor or directory state. */
-    if (value && match == SHELL_CASE_MAY_MATCH && !has_successor && !ran_body &&
-        !clause->command_count && !clause->group_count) {
+    /* A final empty arm is transparent if no body has run or an earlier
+     * selected empty arm already reset returning status to success. */
+    bool empty_completion_is_neutral = !ran_body || last_empty;
+    if (value && match == SHELL_CASE_MAY_MATCH && !has_successor &&
+        empty_completion_is_neutral && !clause->command_count &&
+        !clause->group_count) {
       selected[arm] = false;
       continue;
     }
