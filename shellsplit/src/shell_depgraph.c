@@ -12200,6 +12200,18 @@ static SHELL_NONNULL(1) bool dep_hash_missing_path(
   return false;
 }
 
+/* A chain of literal direct wrappers has no other argv to resolve. */
+static SHELL_NONNULL(1) bool dep_empty_builtin_chain(
+    const dep_token_list_t *tokens, uint32_t command) {
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    if (!dep_token_static_equals(&tokens->tokens[i], "builtin"))
+      return false;
+  }
+  return true;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -33695,7 +33707,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       /* The empty direct wrapper returns without looking up any target. */
       if (command < tokens->count &&
           dep_token_static_equals(&tokens->tokens[command], "builtin") &&
-          dep_builtin_no_operands(tokens, command))
+          dep_empty_builtin_chain(tokens, command))
         outcomes = DEP_STATUS_MAY_SUCCEED;
       if (command < tokens->count &&
           dep_token_static_equals(&tokens->tokens[command], "command") &&
