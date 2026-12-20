@@ -100,6 +100,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {R"(\é${other} == 'éone two')", "one two", false, false},
       {R"(tag#${x} == 'tag#one two')", "one two", true, true},
       {R"(tag#${other} == 'tag#one two')", "one two", false, false},
+      {R"({${x}} == '{one two}')", "one two", true, true},
+      {R"({${other}} == '{one two}')", "one two", false, false},
       {R"(-e ${x}""${x})", "", false, true, 2},
       {R"(! -d "${x}"''${x})", "", true, true, 2},
       {R"(-e ${x}""${x})", "ordinary", false, false},
