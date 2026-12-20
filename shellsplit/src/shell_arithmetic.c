@@ -668,6 +668,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return (arithmetic_value_t){
           .defined = !nonzero, .nonzero = nonzero, .parity = parity(left)};
     }
+    if (op == OP_POWER && left.lower_two && right.known && right.value > 0 &&
+        right.value <= 31) {
+      if (right.value == 1)
+        return left;
+      bool nonzero = truth_nonzero(left);
+      return (arithmetic_value_t){
+          .defined = !nonzero, .nonzero = nonzero, .parity = parity(left)};
+    }
     /* A base of either sign with magnitude one can be squared
      * safely. A positive odd power preserves that same base. */
     if (op == OP_POWER && left.magnitude_known && left.value == 1 &&
