@@ -975,9 +975,14 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
       operands[i] = shell_conditional_arithmetic_operand(
           source + condition->operands[i], condition->operand_lengths[i],
           values[i].data, values[i].length, values[i].known, NULL, NULL);
-      if (!operands[i].result.known)
-        return false;
     }
+    if (!operands[0].result.known || !operands[1].result.known)
+      return shell_conditional_zero_comparison(condition->predicate, operands,
+                                               condition->negated, truth) &&
+             !shell_conditional_word_dynamic(source + condition->operands[0],
+                                             condition->operand_lengths[0]) &&
+             !shell_conditional_word_dynamic(source + condition->operands[1],
+                                             condition->operand_lengths[1]);
     shell_numeric_comparison_t comparison =
         (shell_numeric_comparison_t)(SHELL_NUMERIC_EQUAL +
                                      condition->predicate -

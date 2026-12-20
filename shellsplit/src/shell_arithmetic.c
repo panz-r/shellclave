@@ -1776,6 +1776,9 @@ static SHELL_NONNULL(1) shell_arithmetic_scalar_result_t
   return (shell_arithmetic_scalar_result_t){
       .result = {.supported = supported,
                  .known = proved,
+                 .nonzero_without_value = supported && !proved &&
+                                          !p.uncertain_expansion &&
+                                          !p.references && truth_nonzero(value),
                  .value = proved ? value.value : 0},
       .references = p.references,
       .mutation = p.mutation};

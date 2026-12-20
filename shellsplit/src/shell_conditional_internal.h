@@ -144,6 +144,30 @@ shell_conditional_numeric(shell_conditional_predicate_t predicate) {
          predicate <= SHELL_CONDITIONAL_NUMERIC_GREATER_EQUAL;
 }
 
+/* A checked nonzero value is sufficient only for equality against zero,
+ * never for signed ordering or comparison with another nonzero value.
+ * The caller uses this only for static operands it can reproduce from source.
+ */
+static inline SHELL_NONNULL(2, 4) bool shell_conditional_zero_comparison(
+    shell_conditional_predicate_t predicate,
+    const shell_arithmetic_scalar_result_t operands[2], bool negated,
+    bool *truth) {
+  if (predicate != SHELL_CONDITIONAL_NUMERIC_EQUAL &&
+      predicate != SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL)
+    return false;
+  for (unsigned side = 0; side < 2; ++side)
+    if (operands[side].references || operands[side].unresolved ||
+        !operands[side].result.supported)
+      return false;
+  for (unsigned side = 0; side < 2; ++side)
+    if (operands[side].result.known && operands[side].result.value == 0 &&
+        operands[1 - side].result.nonzero_without_value) {
+      *truth = (predicate == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL) != negated;
+      return true;
+    }
+  return false;
+}
+
 /* Obtain one static decoded arithmetic operand or use an already captured
  * value. Active tilde prefixes require a whole-operand capture; literal
  * complement remains arithmetic. Other opaque expansions also lack a numeric

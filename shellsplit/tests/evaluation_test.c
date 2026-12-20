@@ -1907,6 +1907,38 @@ static void conditional_check_arithmetic_mutation_rejection(void) {
   CHECK(reads == 1);
 }
 
+/* A portable nonzero arithmetic fact can decide only equality to zero. */
+static void conditional_check_numeric_zero_comparison(void) {
+  static const struct {
+    const char *expression;
+    shell_conditional_truth_t truth;
+  } cases[] = {
+      {"'((-9223372036854775807 - 1) / -1) % 3' -ne 0", SHELL_CONDITIONAL_TRUE},
+      {"0 -eq '((-9223372036854775807 - 1) / -1) % 3'",
+       SHELL_CONDITIONAL_FALSE},
+      {"! 0 -ne '((-9223372036854775807 - 1) / -1) % 3'",
+       SHELL_CONDITIONAL_FALSE},
+      {"'((-9223372036854775807 - 1) / -1) % 3' -lt 0",
+       SHELL_CONDITIONAL_UNKNOWN},
+      {"'((-9223372036854775807 - 1) / -1) % 3' -eq 1",
+       SHELL_CONDITIONAL_UNKNOWN},
+      {"'1 / 0' -ne 0", SHELL_CONDITIONAL_UNKNOWN},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    char text[256];
+    snprintf(text, sizeof(text),
+             "if [[ %s ]]; then cat <left; else cat <right; fi",
+             cases[i].expression);
+    conditional_parse(text);
+    const shell_dep_cmd_t *condition =
+        &graph->nodes[conditional_condition_node()].cmd;
+    CHECK(condition->conditional_truth == cases[i].truth);
+    CHECK(reads_file("left") == (cases[i].truth != SHELL_CONDITIONAL_FALSE));
+    CHECK(reads_file("right") == (cases[i].truth != SHELL_CONDITIONAL_TRUE));
+    CHECK(shell_dep_graph_validate(graph).valid);
+  }
+}
+
 static void conditional_check_numeric_conditional_contract(void) {
   static const struct {
     const char *source;
@@ -6449,6 +6481,7 @@ static int run_conditional(int argc, char **argv) {
   conditional_check_scalar_arithmetic_boundary();
   conditional_check_arithmetic_mutation_rejection();
   conditional_check_numeric_conditional_contract();
+  conditional_check_numeric_zero_comparison();
   conditional_check_builtin_argument_read_phase();
   conditional_check_builtin_integer_comparisons();
   conditional_check_nested_arithmetic_coverage();
