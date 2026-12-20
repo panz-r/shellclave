@@ -326,22 +326,13 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       i = end - 1u;
       continue;
     }
-    /* Equal raw punctuation endpoints denote a single byte. Keep
-     * unequal punctuation ranges outside the collation model. */
-    if (!n->word->quoted[i] && case_nfa_plain_punctuation_endpoint(c) &&
-        case_nfa_active(n, i + 1u, '-') && case_nfa_active(n, i + 2u, c)) {
-      if (!shell_source_work_charge(2))
-        return false;
-      set.bits[c / 64u] |= UINT64_C(1) << (c % 64u);
-      i += 2;
-      continue;
-    }
-    /* Quote removal leaves protected endpoint bytes literal. Equal
-     * ASCII endpoints are a singleton even outside the ordinary range
-     * alphabet, since Bash breaks collation ties by code point. */
-    if (c < 128 && n->word->quoted[i] && case_nfa_active(n, i + 1u, '-') &&
-        i + 2u < n->word->count && n->word->quoted[i + 2u] &&
-        c == n->word->bytes[i + 2u]) {
+    /* Quote removal leaves protected bytes literal. Equal endpoints
+     * remain a singleton when only one punctuation endpoint was quoted:
+     * neither endpoint acquires bracket syntax or locale-width rules. */
+    if (c < 128 && case_nfa_active(n, i + 1u, '-') && i + 2u < n->word->count &&
+        c == n->word->bytes[i + 2u] &&
+        ((n->word->quoted[i] && n->word->quoted[i + 2u]) ||
+         case_nfa_plain_punctuation_endpoint(c))) {
       if (!shell_source_work_charge(2))
         return false;
       set.bits[c / 64u] |= UINT64_C(1) << (c % 64u);
