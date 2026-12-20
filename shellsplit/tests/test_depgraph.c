@@ -35219,6 +35219,28 @@ TEST(case_nested_missed_repetition_can_be_nullable) {
   pass_count++;
 }
 
+TEST(case_repetition_covers_nested_repetition_factors) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case \"$mode\" in *(a|bc)) : ;; +(*(a)|+(bca))) cat <unused ;& "
+               "w) cat <input ;; esac",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int input = find_file_doc(&graph, "input");
+  int unused = find_file_doc(&graph, "unused");
+  bool reads_input = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_READ) {
+      ASSERT(unused < 0 || graph.edges[i].from != (uint32_t)unused);
+      reads_input |= input >= 0 && graph.edges[i].from == (uint32_t)input;
+    }
+  ASSERT(reads_input);
+  ASSERT(parse("case \"$mode\" in *(a|bc)) : ;; +(*(a)|+(bcb))) cat <unused ;& "
+               "w) cat <input ;; esac",
+               &graph) == SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -37364,6 +37386,7 @@ int main(int argc, char **argv) {
   RUN(case_repetition_absorbs_each_finite_affix_value);
   RUN(case_nested_missed_repetition_covers_finite_generators);
   RUN(case_nested_missed_repetition_can_be_nullable);
+  RUN(case_repetition_covers_nested_repetition_factors);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);

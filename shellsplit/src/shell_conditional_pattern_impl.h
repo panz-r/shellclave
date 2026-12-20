@@ -3006,8 +3006,8 @@ static SHELL_NONNULL(1, 5) bool case_proof_repetition_parts(
         return true;
       }
       word = i + 1;
-    } else if (nested && (c == '@' || c == '?') && end - i > 1 &&
-               source[i + 1] == '(') {
+    } else if (nested && (c == '@' || c == '?' || c == '*' || c == '+') &&
+               end - i > 1 && source[i + 1] == '(') {
       structured = true;
       size_t delimiter = i + 2;
       if (!shell_source_work_charge(1))
@@ -3036,8 +3036,9 @@ static SHELL_NONNULL(1) size_t
       return end;
     if (source[start] == '|')
       break;
-    if ((source[start] == '@' || source[start] == '?') && end - start > 1 &&
-        source[start + 1] == '(') {
+    if ((source[start] == '@' || source[start] == '?' || source[start] == '*' ||
+         source[start] == '+') &&
+        end - start > 1 && source[start + 1] == '(') {
       if (!shell_source_work_charge(1))
         return end;
       start += 2;
@@ -3166,6 +3167,34 @@ static SHELL_NONNULL(1, 2) bool case_proof_repetition_has_empty(
   return false;
 }
 
+/* A nested repetition that occupies the entire generator is a product
+ * of its own generator values. Each one needs the same independent witness;
+ * do not distribute repetition across neighboring fixed atoms. */
+static SHELL_NONNULL(1, 4) bool case_proof_repetition_generators_cover(
+    const char *source, size_t word, size_t stop,
+    const case_proof_repetition_t *outer, unsigned depth) {
+  enum { MAX_REPEAT_DEPTH = 8 };
+  if (case_proof_repetition_word(source, source, word, stop, outer) ||
+      case_proof_repetition_finite_covers(source, word, stop, outer))
+    return true;
+  case_proof_repetition_t inner;
+  if (depth == MAX_REPEAT_DEPTH ||
+      !case_proof_repetition_parts(source, word, stop, true, &inner) ||
+      inner.list != word + 2 || inner.close + 1 != stop ||
+      (inner.nullable && !outer->nullable))
+    return false;
+  for (size_t at = inner.list; at < inner.close;) {
+    size_t after = case_proof_generator_end(source, at, inner.close);
+    if (after != at && !case_proof_repetition_generators_cover(
+                           source, at, after, outer, depth + 1))
+      return false;
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+    at = after + 1;
+  }
+  return true;
+}
+
 /* Each occurrence of a narrower generator can use the same generator in
  * the missed group. No arbitrary repetition or language equivalence test. */
 static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
@@ -3229,8 +3258,7 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
       earlier = next + 1;
     }
     if (!found &&
-        !case_proof_repetition_word(source, source, word, stop, &outer) &&
-        !case_proof_repetition_finite_covers(source, word, stop, &outer))
+        !case_proof_repetition_generators_cover(source, word, stop, &outer, 0))
       return false;
     word = stop + 1;
   }
