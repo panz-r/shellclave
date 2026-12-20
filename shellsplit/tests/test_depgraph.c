@@ -20794,6 +20794,22 @@ TEST(lowered_loop_hexadecimal_float_output) {
   pass_count++;
 }
 
+TEST(lowered_loop_open_file_limit_query_with_selection) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in x y; do ulimit -H -n >out; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x; do ulimit -Sn >out; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x; do ulimit -H -n 64 >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do ulimit -Hn64 >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_printf_escape_data) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do printf '%b' \"$i\\\\n\" >out; done", &graph) ==
@@ -37372,6 +37388,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_unsigned_literal_fields);
   RUN(lowered_loop_open_file_limit_query);
   RUN(lowered_loop_hexadecimal_float_output);
+  RUN(lowered_loop_open_file_limit_query_with_selection);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_printf_left_aligned_precision_only);
