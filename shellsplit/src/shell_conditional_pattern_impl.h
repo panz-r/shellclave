@@ -1917,7 +1917,7 @@ static SHELL_NONNULL(1,
   /* The ordinary single-star projector declines a separated second star.
    * For raw ASCII, retain explicit projected run boundaries instead. */
   runs->length = runs->count = 0;
-  for (size_t i = start; i < end; ++i) {
+  for (size_t i = start; i < end;) {
     if (!shell_source_work_charge(1))
       return false;
     unsigned char c = (unsigned char)source[i];
@@ -1925,10 +1925,18 @@ static SHELL_NONNULL(1,
       if (runs->count == sizeof(runs->splits) / sizeof(*runs->splits))
         return false;
       runs->splits[runs->count++] = (uint16_t)runs->length;
-    } else if (case_proof_ascii_member(c))
+      ++i;
+    } else if (case_proof_ascii_member(c)) {
       runs->text[runs->length++] = c;
-    else
-      return false;
+      ++i;
+    } else {
+      bool complement;
+      if (!case_proof_fixed_atom(source, end, &i, true, &complement))
+        return false;
+      /* A supported but nonliteral atom has one position and no required
+       * literal byte. A literal island cannot use it to bridge runs. */
+      runs->text[runs->length++] = 0;
+    }
   }
   return true;
 }
