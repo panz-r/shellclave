@@ -630,6 +630,9 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return ((uint64_t)right.value & 1) ? left : known(0);
       if (op == OP_BITAND && right.boolean && left.known)
         return ((uint64_t)left.value & 1) ? right : known(0);
+      if (OP_BITAND == op &&
+          (parity(left) == PARITY_EVEN || parity(right) == PARITY_EVEN))
+        return (arithmetic_value_t){.defined = true, .parity = PARITY_EVEN};
       return (arithmetic_value_t){.defined = true,
                                   .boolean = boolean_range(left) &&
                                              boolean_range(right)};
