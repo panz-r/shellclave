@@ -3453,6 +3453,24 @@ static SHELL_NONNULL(3) bool dep_cd_option_byte(unsigned char byte,
   return true;
 }
 
+/* No cd option consumes an argument. Thus two guaranteed pathname words
+ * after an uncertain option or operand force failure regardless of how the
+ * earlier word expands. Restrict this proof to bare absolute literals. */
+static SHELL_NONNULL(1) bool cd_definite_excess_paths(
+    const dep_token_list_t *tokens, uint32_t first) {
+  unsigned paths = 0;
+  for (uint32_t i = first; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (word->start[0] == '/' &&
+        !shell_source_argument_has_dynamic_syntax(word->start, word->len) &&
+        ++paths == 2)
+      return true;
+  }
+  return false;
+}
+
 /* Return the one pathname argument that can change CWD. Redirections do not
  * count as arguments. A provably invalid static form leaves CWD unchanged;
  * expansion-dependent arguments cannot prove that, since an expanded word may
@@ -3486,7 +3504,8 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
                        found->start[1] == '/') ||
                       (end_options && shell_builtin_word_guarantees_argument(
                                           found->start, found->len)))))
-        return DEP_CD_DYNAMIC;
+        return cd_definite_excess_paths(tokens, i) ? DEP_CD_INVALID
+                                                   : DEP_CD_DYNAMIC;
       if ((!dynamic && !shell_source_argument_has_dynamic_syntax(token->start,
                                                                  token->len)) ||
           shell_builtin_word_guarantees_argument(token->start, token->len))
