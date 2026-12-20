@@ -37105,14 +37105,26 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
       variable->kind == SHELL_DEP_SCALAR_EXACT && variable->value &&
       variable->value->word.first && !variable->value->word.first_length)
     return true;
-  if (literal_replace && deletion)
-    return variable && variable->kind == SHELL_DEP_SCALAR_EXACT &&
-           variable->value && variable->value->word.first &&
-           variable->value->word.first_length ==
-               choice.replacement.pattern_length &&
-           shell_test_span_equal(variable->value->word.first,
-                                 choice.replacement.pattern,
-                                 choice.replacement.pattern_length);
+  if (literal_replace && deletion) {
+    if (!variable || variable->kind != SHELL_DEP_SCALAR_EXACT ||
+        !variable->value || !variable->value->word.first)
+      return false;
+    const char *path = variable->value->word.first;
+    size_t size = variable->value->word.first_length;
+    size_t unit = choice.replacement.pattern_length;
+    if (choice.replacement.mode != SHELL_SCALAR_REPLACE_ALL)
+      return size == unit &&
+             shell_test_span_equal(path, choice.replacement.pattern, unit);
+    /* Global literal deletions consume nonoverlapping occurrences in
+     * source order. The entire result is empty exactly on a literal tiling. */
+    if (size % unit)
+      return false;
+    for (size_t offset = 0; offset < size; offset += unit)
+      if (!shell_test_span_equal(path + offset, choice.replacement.pattern,
+                                 unit))
+        return false;
+    return !shell_source_work_exhausted();
+  }
   /* The bounded trim parser has already admitted a pattern without
    * additional expansion. Whether it matches or not, trim never adds bytes. */
   if (wildcard_trim && variable && variable->kind == SHELL_DEP_SCALAR_EXACT &&
