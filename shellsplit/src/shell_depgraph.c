@@ -11882,6 +11882,28 @@ static SHELL_NONNULL(1) bool dep_builtin_no_operands(
   return true;
 }
 
+/* Bash requires both an optstring and a destination before the getopts
+ * data phase. Dynamic words can supply several arguments; do not count
+ * their lexical words as argv entries. */
+static SHELL_NONNULL(1) bool dep_getopts_missing_operand(
+    const dep_token_list_t *tokens, uint32_t command) {
+  unsigned operands = 0;
+  bool end_options = false;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (!operands && !end_options && dep_token_static_equals(word, "--")) {
+      end_options = true;
+      continue;
+    }
+    if (shell_source_argument_has_dynamic_syntax(word->start, word->len) ||
+        ++operands >= 2)
+      return false;
+  }
+  return true;
+}
+
 /* command accepts these static options without consuming operands. With
  * no target or query subject it returns before search or execution. */
 static SHELL_NONNULL(1) bool dep_command_without_subject(
@@ -33167,6 +33189,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_token_static_equals(&tokens->tokens[command], "command") &&
           dep_command_without_subject(tokens, command))
         outcomes = DEP_STATUS_MAY_SUCCEED;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "getopts") &&
+          dep_getopts_missing_operand(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED

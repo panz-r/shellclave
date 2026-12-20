@@ -1293,6 +1293,7 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd /tmp{part} && pwd", "/home/user", "/tmp{part}"},
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
+      {"getopts -- a && cd /tmp; printf x", "/home/user", "/home/user"},
       {"shopt -qZ && cd /tmp; printf x", "/home/user", "/home/user"},
       {"command -p -v -- || cd /tmp; printf x", "/home/user", "/home/user"},
       {"builtin || cd /tmp; printf x", "/home/user", "/home/user"},
@@ -1339,6 +1340,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "getopts a opt && cd \"$destination\"; printf x",
       "shopt -q extglob && cd \"$destination\"; printf x",
       "command -v \"$name\" || cd \"$destination\"; printf x",
       "builtin printf \"$format\" || cd \"$destination\"; printf x",
