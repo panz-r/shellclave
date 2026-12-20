@@ -873,6 +873,10 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     *recognized = true;
     if (!subject)
       return SHELL_CASE_MAY_MATCH;
+    /* One bracket atom cannot consume a zero-length selector in either
+     * character mode, including when its membership test is negated. */
+    if (!subject_length)
+      return SHELL_CASE_NO_MATCH;
     if (subject_length != 1 || !subject[0] ||
         !strchr(classes[i].members, (unsigned char)subject[0]))
       return SHELL_CASE_UNSUPPORTED_PATTERN;
