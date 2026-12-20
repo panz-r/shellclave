@@ -536,6 +536,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                   .upper_two = true,
                                   .parity =
                                       parity(left.lower_two ? left : right)};
+    /* An even member of [0,2] is zero or two. Subtracting it from
+     * one, or subtracting one from it, yields exactly magnitude one. */
+    if (op == OP_SUB && ((left.upper_two && parity(left) == PARITY_EVEN &&
+                          right.known && right.value == 1) ||
+                         (right.upper_two && parity(right) == PARITY_EVEN &&
+                          left.known && left.value == 1)))
+      return signed_magnitude(1);
     /* Reflect the interval around 1 without widening it. */
     if (op == OP_SUB && left.known && left.value == 2 &&
         (right.upper_two || right.boolean))
