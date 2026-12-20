@@ -12063,6 +12063,50 @@ static SHELL_NONNULL(1) bool dep_history_file_conflict(
   return false;
 }
 
+static SHELL_NONNULL(1) bool dep_builtin_no_operands(
+    const dep_token_list_t *tokens, uint32_t command);
+
+typedef struct {
+  bool seen_dash;
+  bool form;
+  bool conflict;
+} dep_jobs_options_t;
+
+static SHELL_NONNULL(2) bool dep_jobs_option_byte(unsigned char byte,
+                                                  void *context) {
+  dep_jobs_options_t *state = context;
+  if (!state->seen_dash) {
+    state->seen_dash = true;
+    return byte == '-';
+  }
+  if (!shell_ascii_in("lpnxrs", byte))
+    return false;
+  state->form |= shell_ascii_in("lpn", byte);
+  state->conflict |= byte == 'x' && state->form;
+  return true;
+}
+
+/* Bash rejects -x if a listing form was already chosen. Reversing the
+ * order is not the same test. Limit the proof to an option-only command. */
+static SHELL_NONNULL(1) bool dep_jobs_option_conflict(
+    const dep_token_list_t *tokens, uint32_t command) {
+  dep_jobs_options_t state = {0};
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (dep_token_static_equals(word, "--"))
+      return state.conflict && dep_builtin_no_operands(tokens, i);
+    state.seen_dash = false;
+    if (dep_token_static_equals(word, "-") ||
+        !shell_source_visit_static_argument(word->start, word->len,
+                                            dep_jobs_option_byte, &state) ||
+        !state.seen_dash)
+      return false;
+  }
+  return state.conflict;
+}
+
 /* Known argument-free options do not supply a command name to look up. */
 static SHELL_NONNULL(1) bool dep_type_without_names(
     const dep_token_list_t *tokens, uint32_t command) {
@@ -35028,8 +35072,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             dep_bad_short_options(tokens, effective_command, "afptP", true,
                                   NULL)) ||
            (dep_token_static_equals(effective_builtin, "jobs") &&
-            dep_bad_short_options(tokens, effective_command, "lpnxrs", false,
-                                  NULL)) ||
+            (dep_bad_short_options(tokens, effective_command, "lpnxrs", false,
+                                   NULL) ||
+             dep_jobs_option_conflict(tokens, effective_command))) ||
            (dep_token_static_equals(effective_builtin, "times") &&
             dep_bad_short_options(tokens, effective_command, "", false,
                                   NULL)) ||
