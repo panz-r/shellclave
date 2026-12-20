@@ -18,6 +18,7 @@ typedef struct {
   /* Bash returns -2^63 or +2^63 for the guarded division, depending
    * on intmax_t width. This is narrower than a general nonzero fact. */
   bool boundary_quotient;
+  bool nonzero;
   int64_t value;
 } arithmetic_value_t;
 
@@ -170,11 +171,12 @@ static SHELL_NONNULL(3) bool multiply(int64_t a, int64_t b, int64_t *out) {
 }
 
 static bool truth_known(arithmetic_value_t value) {
-  return value.known || value.boundary_quotient;
+  return value.known || value.boundary_quotient || value.nonzero;
 }
 
 static bool truth_nonzero(arithmetic_value_t value) {
-  return value.boundary_quotient || (value.known && value.value != 0);
+  return value.boundary_quotient || value.nonzero ||
+         (value.known && value.value != 0);
 }
 
 static arithmetic_value_t binary_value(arithmetic_operator_t op,
@@ -196,6 +198,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
      * the actual +2^63 divided by -1 is also INT64_MIN. */
     if (right.value == -1)
       return known(INT64_MIN);
+    /* Every other signed 64-bit nonzero divisor has magnitude at
+     * most that of the dividend, so truncation cannot give zero. */
+    if (right.value)
+      return (arithmetic_value_t){.nonzero = true};
   }
   if (op == OP_MOD && left.boundary_quotient && right.known) {
     /* Either sign of 2^63 is divisible by every representable power
@@ -203,8 +209,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     uint64_t magnitude = (uint64_t)right.value;
     if (right.value < 0)
       magnitude = UINT64_C(0) - magnitude;
-    if (magnitude && (magnitude & (magnitude - 1)) == 0)
-      return known(0);
+    if (magnitude) {
+      if ((magnitude & (magnitude - 1)) == 0)
+        return known(0);
+      return (arithmetic_value_t){.nonzero = true};
+    }
   }
   /* Both possible quotients have a zero low 63-bit field. The
    * negative alternative arises only at the two's-complement minimum. */
@@ -441,14 +450,14 @@ static SHELL_NONNULL(1) arithmetic_value_t
                 arithmetic_value_t value) {
   /* Visit unary source backwards once; physical continuations contain no
    * operator bytes. This preserves exact operator order without a stack. */
-  for (size_t i = end; (value.known || value.boundary_quotient) && i > start;) {
+  for (size_t i = end; truth_known(value) && i > start;) {
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_resource_error() != SHELL_OK) {
       p->valid = false;
       return (arithmetic_value_t){0};
     }
     char c = p->source[--i];
-    if (value.boundary_quotient) {
+    if (!value.known) {
       if (c == '!')
         value = known(0);
       else if (c == '-' || c == '~')
@@ -735,8 +744,8 @@ shell_arithmetic_result_t shell_arithmetic_analyze(const char *source,
   return (shell_arithmetic_result_t){
       .supported = supported,
       .known = exact,
-      .nonzero_without_value =
-          supported && !p.uncertain_expansion && value.boundary_quotient,
+      .nonzero_without_value = supported && !p.uncertain_expansion &&
+                               !value.known && truth_nonzero(value),
       .value = exact ? value.value : 0,
   };
 }
