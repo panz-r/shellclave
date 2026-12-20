@@ -328,18 +328,19 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return nonzero_magnitude(1);
     /* The all-ones mask changes neither the value nor its proof. */
     if (op == OP_BITAND) {
-      if (left.known && left.value == -1 && truth_known(right))
+      if (left.known && left.value == -1 && evaluation_defined(right))
         return right;
-      if (right.known && right.value == -1 && truth_known(left))
+      if (right.known && right.value == -1 && evaluation_defined(left))
         return left;
     }
     /* OR with all ones gives the exact signed value -1. */
     if (op == OP_BITOR &&
-        ((left.known && left.value == -1 && truth_known(right)) ||
-         (right.known && right.value == -1 && truth_known(left))))
+        ((left.known && left.value == -1 && evaluation_defined(right)) ||
+         (right.known && right.value == -1 && evaluation_defined(left))))
       return known(-1);
     /* OR cannot clear a set bit, but both inputs must be defined. */
-    if (op == OP_BITOR && truth_known(left) && truth_known(right) &&
+    if (op == OP_BITOR && evaluation_defined(left) &&
+        evaluation_defined(right) &&
         (truth_nonzero(left) || truth_nonzero(right)))
       return (arithmetic_value_t){.nonzero = true,
                                   .parity = parity(left) == PARITY_ODD ||
@@ -496,6 +497,9 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     }
     if ((op == OP_EQ || op == OP_NE || op == OP_LT || op == OP_LE ||
          op == OP_GT || op == OP_GE) &&
+        evaluation_defined(left) && evaluation_defined(right))
+      return (arithmetic_value_t){.defined = true};
+    if ((op == OP_BITAND || op == OP_XOR || op == OP_BITOR) &&
         evaluation_defined(left) && evaluation_defined(right))
       return (arithmetic_value_t){.defined = true};
     return (arithmetic_value_t){0};
