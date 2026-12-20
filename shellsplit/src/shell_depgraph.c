@@ -12123,10 +12123,16 @@ static SHELL_NONNULL(1) bool dep_history_missing_position(
   return false;
 }
 
+typedef struct {
+  bool seen;
+  bool slash;
+} dep_shopt_query_name_t;
+
 static SHELL_NONNULL(2) bool dep_shopt_query_name_byte(unsigned char byte,
                                                        void *context) {
-  bool *slash = context;
-  *slash |= byte == '/';
+  dep_shopt_query_name_t *name = context;
+  name->seen = true;
+  name->slash |= byte == '/';
   return true;
 }
 
@@ -12150,10 +12156,10 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
     }
     /* Both read-only query paths retain failure after any unknown option name.
      */
-    bool slash = false;
+    dep_shopt_query_name_t name = {0};
     if (shell_source_visit_static_argument(word->start, word->len,
-                                           dep_shopt_query_name_byte, &slash) &&
-        slash)
+                                           dep_shopt_query_name_byte, &name) &&
+        (!name.seen || name.slash))
       return true;
   }
   return false;
