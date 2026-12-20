@@ -193,7 +193,8 @@ if(BUILD_TESTING)
   target_link_libraries(shelltype_test PRIVATE m PUBLIC Threads::Threads shellsplit_test)
 endif()
 
-set(SHELLGATE_SOURCES shellgate/src/shellgate.c shellgate/src/sg_anomaly.c)
+set(SHELLGATE_SOURCES shellgate/src/shellgate.c shellgate/src/sg_anomaly.c
+                      shellgate/src/sg_effect.c)
 
 function(shellclave_configure_shellgate_target target shelltype_target
          shellsplit_target)
@@ -769,6 +770,9 @@ if(BUILD_TESTING)
       shelltype/src shelltype/tests)
   endforeach()
   shellclave_add_test(shellgate_unit_test shellgate/tests/test_shellgate.c shellgate_test)
+  shellclave_add_test(shellgate_effect_test shellgate/tests/test_effect.c shellgate_test)
+  target_include_directories(shellgate_effect_test PRIVATE shellsplit/tests)
+  set_tests_properties(shellgate_effect_test PROPERTIES LABELS shellgate)
   shellclave_add_test(shellgate_anomaly_test shellgate/tests/test_anomaly.c shellgate_test)
   shellclave_add_test(shellgate_io_test shellgate/tests/test_sg_io.c shellgate_test)
   set(shellclave_command_fixture_json

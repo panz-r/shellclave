@@ -15,6 +15,7 @@
 #define SHELLGATE_H
 
 #include "shell_contract.h"
+#include "shell_depgraph.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -136,6 +137,72 @@ typedef enum {
   SG_VERDICT_DISCOURAGE = 7,
   SG_VERDICT_DENY_ESCALATE = 8,
 } sg_verdict_t;
+
+/* Effect policies match represented graph occurrences, not arbitrary utility
+ * semantics. FILE_READ is a modeled file-to-owner byte route. FILE_OUTPUT
+ * includes output routes and output opens even if later replaced. NONAPPEND
+ * excludes append, but does not assert O_TRUNC (e.g. a read/write open).
+ * PIPE binds a direct graph pipe edge, not transitive reachability. */
+typedef enum {
+  SG_EFFECT_NONE = 0, /* An absent second clause; never a first clause. */
+  SG_EFFECT_FILE_READ,
+  SG_EFFECT_FILE_OUTPUT,
+  SG_EFFECT_FILE_OUTPUT_NONAPPEND,
+  SG_EFFECT_PIPE,
+} sg_effect_kind_t;
+
+typedef struct {
+  sg_effect_kind_t kind;
+  /* Optional absolute lexical FILE identity, excluding the terminating NUL.
+   * Neither comparison nor normalization consults the filesystem. */
+  const char *path;
+  size_t path_length;
+  /* Optional borrowed Shelltype policies. Owner is the file effect owner
+   * or pipe producer; peer is the pipe consumer and only valid for PIPE.
+   * v1 matches statically determined literal argv (not wrapper-stripped);
+   * non-command endpoints or unresolved argv make the predicate undecidable. */
+  const st_policy_t *owner_policy;
+  const st_policy_t *peer_policy;
+} sg_effect_clause_t;
+
+typedef enum {
+  SG_EFFECT_JOIN_OWNER = 1u << 0,
+  SG_EFFECT_JOIN_FILE = 1u << 1,
+  SG_EFFECT_JOIN_PEER_TO_OWNER = 1u << 2,
+} sg_effect_join_t;
+
+typedef struct {
+  uint64_t id;
+  sg_effect_clause_t first, second;
+  /* A second clause requires a keyed join between distinct edges.
+   * OWNER joins both owners;
+   * FILE joins lexical FILE identities; PEER_TO_OWNER joins first pipe
+   * consumer to the second owner. Flags are conjunctive. */
+  uint32_t join;
+  /* A non-promoting floor: REVIEW, NEEDS_REASON, DENY, or DENY_ESCALATE.
+   * An otherwise applicable candidate with unknown facts contributes REVIEW. */
+  sg_verdict_t outcome;
+} sg_effect_rule_t;
+
+#define SG_EFFECT_MAX_RULES 8192u
+#define SG_EFFECT_MAX_PATH 4096u
+
+typedef enum {
+  SG_EFFECT_NOT_EVALUATED = 0,
+  SG_EFFECT_NO_MATCH,
+  SG_EFFECT_MATCH,
+  SG_EFFECT_UNKNOWN,
+} sg_effect_status_t;
+
+typedef struct {
+  sg_effect_status_t status;
+  sg_verdict_t verdict; /* Meaningful only for MATCH or UNKNOWN. */
+  uint64_t rule_id;
+  /* Witness indices in the evaluated graph, not in diagnostic output. A
+   * missing second edge is UINT32_MAX. Source evaluation borrows its graph
+   * internally; there the indices are diagnostic only. */
+  uint32_t first_edge, second_edge;
+} sg_effect_result_t;
 
 /* How evaluation stops early. The modes act on each subcommand's scalar
  * verdict (or on whether it matched any policy). */
@@ -269,7 +336,7 @@ typedef struct {
   void *deciding_user_data;
   /* One result per gate output, in the order they were declared (one for a
    * gate that declared none). Each is the most restrictive of that output over
-   * the subcommands. */
+   * the subcommands, floored by the graph-wide effect outcome if present. */
   sg_output_t outputs[SG_MAX_OUTPUTS];
   uint32_t output_count;
   const char *deny_reason;
@@ -294,8 +361,9 @@ typedef struct {
   bool truncated;
   bool subcommand_truncated;
   /* True when the configured stop mode deliberately left parsed
-   * subcommands unevaluated. The verdict then describes only the evaluated
-   * prefix; this is distinct from capacity or output truncation. */
+   * subcommands unevaluated. The argv contribution then describes only the
+   * evaluated prefix, but an effect floor still covers the full graph. This
+   * is distinct from capacity or output truncation. */
   bool short_circuited;
 
   /* What Shellsplit states must hold for the input to run as analyzed, passed
@@ -361,9 +429,39 @@ typedef struct {
   /* The shared source-size work allowance was exhausted. The verdict is
    * UNDETERMINED and the API returns SG_ERR_TRUNC. */
   bool work_limit_exceeded;
+  /* Graph-wide effect finding, independent of the argv stop mode. A
+   * contributing effect floors every gate output and never grants allowance. */
+  sg_effect_result_t effect;
 } sg_result_t;
 
 typedef struct sg_gate sg_gate_t;
+
+/* Replace the gate's effect-rule set. Installation validates and compiles the
+ * supplied records in memory before replacing the old plan. A zero count
+ * clears the set (rules may then be NULL). Rule IDs must be unique. At most
+ * SG_EFFECT_MAX_RULES records; path spans have at most SG_EFFECT_MAX_PATH
+ * bytes, must be absolute normalized lexical identities, and are copied.
+ * The referenced command policies are borrowed: keep them stable and alive
+ * until all borrowing plans and evaluations finish. Do not lend a policy
+ * owned by a gate operation that can free or replace it. Gate configuration
+ * and evaluation require the same external serialization as other gate APIs.
+ * On error the installed plan is unchanged. */
+sg_error_t sg_gate_set_effect_rules(sg_gate_t *gate,
+                                    const sg_effect_rule_t *rules, size_t count)
+    SHELL_NONNULL(1);
+
+/* Evaluate only the installed effect plan, without reparsing or changing
+ * anomaly state. The caller supplies the original, unmodified graph and its
+ * analysis status; a non-OK analysis or truncated graph contributes no
+ * evaluated result and returns a gate error. Keep source/workspace borrows
+ * live through this call. For graph requirements read the supplied graph
+ * separately. Output must not overlap graph storage. Exceeding the reference
+ * plan's 2^22 edge-visit limit returns SG_ERR_TRUNC, not NO_MATCH. */
+sg_error_t sg_gate_evaluate_effects(const sg_gate_t *gate,
+                                    const shell_dep_graph_t *graph,
+                                    shell_dep_error_t analysis_status,
+                                    sg_effect_result_t *out)
+    SHELL_NONNULL(1, 2, 4);
 
 enum {
   SG_EXPANSION_UNRESOLVED_ARGV = 1u << 0,

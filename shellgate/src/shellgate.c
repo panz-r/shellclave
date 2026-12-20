@@ -7,6 +7,7 @@
 #include "shellgate.h"
 #include "sg_anomaly.h"
 #include "sg_anomaly_internal.h"
+#include "sg_effect_internal.h"
 #include "sg_eval_buffer_internal.h"
 #include "sg_io.h"
 #include "shell_depgraph.h"
@@ -300,6 +301,7 @@ _Static_assert(SG_MAX_POLICIES <= UINT8_MAX, "policy index must fit a uint8_t");
 enum { SG_ALLOW_SLOT = 0, SG_DENY_SLOT = 1, SG_SLOT_COUNT = 2 };
 
 struct sg_gate {
+  sg_effect_plan_t *effect_plan;
   sg_policy_entry_t policies[SG_MAX_POLICIES];
   uint32_t policy_count;
   sg_verdict_t stop_outcome;
@@ -453,6 +455,7 @@ void sg_gate_free(sg_gate_t *gate) {
   free(gate->anomaly_score_buf);
   type_cache_free(&gate->anomaly_type_cache);
   cdf_free(gate);
+  free(gate->effect_plan);
   for (uint32_t i = 0; i < gate->policy_count; i++)
     if (gate->policies[i].owned)
       st_policy_free((st_policy_t *)gate->policies[i].policy);
@@ -478,7 +481,7 @@ static bool sg_outcome_is_policy_outcome(sg_verdict_t outcome);
 
 /* Position in the documented order, larger being more restrictive. `verdict`
  * is one of the sg_verdict_t values. */
-static int sg_verdict_rank(sg_verdict_t verdict) {
+int sg_verdict_rank(sg_verdict_t verdict) {
   static const int ranks[] = {
       [SG_VERDICT_ALLOW] = 0,      [SG_VERDICT_AUDIT] = 1,
       [SG_VERDICT_DISCOURAGE] = 2, [SG_VERDICT_UNDETERMINED] = 3,
@@ -487,6 +490,62 @@ static int sg_verdict_rank(sg_verdict_t verdict) {
       [SG_VERDICT_REJECT] = 8,
   };
   return ranks[verdict];
+}
+
+sg_error_t sg_gate_set_effect_rules(sg_gate_t *gate,
+                                    const sg_effect_rule_t *rules,
+                                    size_t count) {
+  sg_effect_plan_t *plan;
+  sg_error_t status = sg_effect_compile(rules, count, &plan);
+  if (status == SG_OK) {
+    free(gate->effect_plan);
+    gate->effect_plan = plan;
+  }
+  return status;
+}
+
+sg_error_t sg_gate_evaluate_effects(const sg_gate_t *gate,
+                                    const shell_dep_graph_t *graph,
+                                    shell_dep_error_t analysis_status,
+                                    sg_effect_result_t *out) {
+  *out = (sg_effect_result_t){0};
+  if (analysis_status != SHELL_DEP_OK)
+    switch (analysis_status) {
+    case SHELL_DEP_ETRUNC:
+      return SG_ERR_TRUNC;
+    case SHELL_DEP_EWORKSPACE:
+      return SG_ERR_MEMORY;
+    case SHELL_DEP_EEXPAND:
+      return SG_ERR_EXPAND;
+    case SHELL_DEP_EUNMODELED:
+      return SG_ERR_UNMODELED;
+    default:
+      return SG_ERR_PARSE;
+    }
+  if (graph->status & SHELL_DEP_STATUS_TRUNCATED)
+    return SG_ERR_TRUNC;
+  if (!gate->effect_plan) {
+    out->status = SG_EFFECT_NO_MATCH;
+    return SG_OK;
+  }
+  return sg_effect_eval(gate->effect_plan, graph, out);
+}
+
+/* A graph-wide finding floors each declared output. Existing command
+ * evidence remains separate, including ties and the legacy argv stop mode. */
+static SHELL_NONNULL(1) void sg_effect_apply(sg_result_t *out) {
+  if (out->effect.status != SG_EFFECT_MATCH &&
+      out->effect.status != SG_EFFECT_UNKNOWN)
+    return;
+  sg_verdict_t verdict = out->effect.verdict;
+  int rank = sg_verdict_rank(verdict);
+  if (rank > sg_verdict_rank(out->verdict)) {
+    out->verdict = verdict;
+    out->deciding_user_data = NULL;
+  }
+  for (uint32_t i = 0; i < out->output_count; ++i)
+    if (rank > sg_verdict_rank(out->outputs[i].verdict))
+      out->outputs[i] = (sg_output_t){.verdict = verdict, .policy = UINT32_MAX};
 }
 
 /* The user pointer behind the scalar verdict of `outputs`, `count` of them,
@@ -3044,6 +3103,18 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
     free(owned_type_seq);
     return evaluation_error;
   }
+  if (gate->effect_plan && !out->truncated) {
+    sg_error_t status =
+        sg_gate_evaluate_effects(gate, &graph, derr, &out->effect);
+    if (shell_source_work_exhausted())
+      status = SG_ERR_TRUNC;
+    if (status != SG_OK) {
+      free(owned_cmd_seq);
+      free(owned_type_seq);
+      out->truncated = status == SG_ERR_TRUNC;
+      return sg_fail_undetermined(out, status);
+    }
+  }
   if (out->subcommand_count == 0 && !has_unpolicyable_io_only_command) {
     /* Truncation that leaves no subcommands means nothing was evaluated at all.
      * Reporting ALLOW/SG_OK would fail open on input the gate never inspected,
@@ -3058,6 +3129,7 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
         (out->unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_ARITHMETIC)
             ? SG_VERDICT_UNDETERMINED
             : SG_VERDICT_ALLOW;
+    sg_effect_apply(out);
     /* Stages without a policy command, such as `time`, are still learned. */
     sg_error_t status =
         sg_anomaly_learn(gate, out, owned_cmd_seq, cmd_seq_length, type_seq,
@@ -3080,6 +3152,7 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
                       sg_verdict_rank(out->verdict))
       out->verdict = out->outputs[k].verdict;
   }
+  sg_effect_apply(out);
   out->deciding_user_data =
       sg_scalar_user_data(out->outputs, out->output_count, out->verdict);
   if (has_unpolicyable_io_only_command &&
