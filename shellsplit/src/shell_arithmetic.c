@@ -310,12 +310,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return known(0);
     /* Preserve the original value or status fact through an identity,
      * not through a reassociation which could overflow. */
-    if (right.known && truth_known(left) &&
+    if (right.known && evaluation_defined(left) &&
         ((right.value == 0 &&
           (op == OP_ADD || op == OP_SUB || op == OP_BITOR || op == OP_XOR)) ||
          (right.value == 1 && (op == OP_MUL || op == OP_DIV))))
       return left;
-    if (left.known && truth_known(right) &&
+    if (left.known && evaluation_defined(right) &&
         ((left.value == 0 &&
           (op == OP_ADD || op == OP_BITOR || op == OP_XOR)) ||
          (left.value == 1 && op == OP_MUL)))
