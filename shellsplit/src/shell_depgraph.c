@@ -11894,6 +11894,25 @@ static SHELL_NONNULL(1) bool dep_builtin_no_operands(
   return true;
 }
 
+/* A definite -v with at most a simple identifier and no format returns
+ * usage status before printf can bind an output value. */
+static SHELL_NONNULL(1) bool dep_printf_target_without_format(
+    const dep_token_list_t *tokens, uint32_t command) {
+  unsigned phase = 0;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (phase == 0   ? !dep_token_static_equals(word, "-v")
+        : phase == 1 ? (!shell_source_work_charge(word->len) ||
+                        !dep_logical_env_name_valid(word->start, word->len))
+                     : phase != 2 || !dep_token_static_equals(word, "--"))
+      return false;
+    ++phase;
+  }
+  return phase != 0;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -33268,6 +33287,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "printf") &&
           (dep_builtin_no_operands(tokens, effective_command) ||
+           dep_printf_target_without_format(tokens, effective_command) ||
            dep_bad_short_options(tokens, effective_command, "v", false, "v")))
         outcomes = DEP_STATUS_MAY_FAIL;
       /* The empty direct wrapper returns without looking up any target. */

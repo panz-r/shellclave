@@ -1293,6 +1293,7 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd /tmp{part} && pwd", "/home/user", "/tmp{part}"},
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
+      {"printf -v name && cd /tmp; printf x", "/home/user", "/home/user"},
       {"builtin -Z printf && cd /tmp; printf x", "/home/user", "/home/user"},
       {"getopts -Z a opt && cd /tmp; printf x", "/home/user", "/home/user"},
       {"umask -S -- 008 && cd /tmp; printf x", "/home/user", "/home/user"},
@@ -1350,6 +1351,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "printf -v name \"%s\" \"$value\" && cd \"$destination\"; printf x",
       "builtin printf \"$format\" && cd \"$destination\"; printf x",
       "getopts -- a opt && cd \"$destination\"; printf x",
       "umask -S -- 0022 && cd \"$destination\"; printf x",
