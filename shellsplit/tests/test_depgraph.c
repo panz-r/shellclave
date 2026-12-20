@@ -37178,7 +37178,7 @@ TEST(case_complement_exact_negated_ascii_affixes) {
   ASSERT(parse("case xé in !(x)[!ab]) cat <one ;; *) cat <two ;; esac",
                &graph) == SHELL_DEP_EPARSE);
   ASSERT(!graph.node_count && !graph.edge_count);
-  ASSERT(parse("case zz in [![:alpha:]]!(x)) cat <one ;; *) cat <two ;; esac",
+  ASSERT(parse("case :z in [![:alpha:]]!(x)) cat <one ;; *) cat <two ;; esac",
                &graph) == SHELL_DEP_EPARSE);
   ASSERT(!graph.node_count && !graph.edge_count);
   pass_count++;
@@ -37207,6 +37207,16 @@ TEST(case_extglob_protected_control_set) {
                        "*) cat <unreachable ;; esac");
   case25_expect_chosen("case $'z\\177' in @(z[$'\\177'])) cat <chosen ;; "
                        "*) cat <unreachable ;; esac");
+  pass_count++;
+}
+
+TEST(case_complement_negated_class_affix) {
+  case25_expect_chosen("case 5z in [![:alpha:]]!(x)) cat <chosen ;; "
+                       "*) cat <unreachable ;; esac");
+  case25_expect_chosen("case az in [![:alpha:]]!(x)) cat <unreachable ;; "
+                       "*) cat <chosen ;; esac");
+  case25_expect_chosen("case 5z in [![:alnum:]]!(x)) cat <unreachable ;; "
+                       "*) cat <chosen ;; esac");
   pass_count++;
 }
 
@@ -39424,6 +39434,7 @@ int main(int argc, char **argv) {
   RUN(case_complement_disproves_uncertain_affix_branch);
   RUN(case_complement_exact_negated_ascii_affixes);
   RUN(case_extglob_protected_control_set);
+  RUN(case_complement_negated_class_affix);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);
