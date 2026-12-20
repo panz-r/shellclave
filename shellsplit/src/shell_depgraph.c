@@ -37736,14 +37736,18 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_path_spelling(const char *word,
       continue;
     if (j == length)
       return false;
-    if (word[j] == 'x' && length - j >= 4u) {
+    bool hex = word[j] == 'x' && length - j >= 4u &&
+               shell_ascii_xdigit(word[j + 1u]) &&
+               shell_ascii_xdigit(word[j + 2u]);
+    bool octal = length - j >= 4u && word[j] >= '0' && word[j] <= '3' &&
+                 word[j + 1u] >= '0' && word[j + 1u] <= '7' &&
+                 word[j + 2u] >= '0' && word[j + 2u] <= '7';
+    if (hex || octal) {
       /* Only the scanner's ANSI-C frame gives these bytes meaning. */
       while (!done && frame.after <= j - 1u)
         done = !shell_source_next_word_fragment(word, length, &scan, &frame);
       if (done || frame.kind != SHELL_WORD_FRAGMENT_ANSI_C ||
-          frame.start > j - 1u || frame.after - j < 4u ||
-          !shell_ascii_xdigit(word[j + 1u]) ||
-          !shell_ascii_xdigit(word[j + 2u]))
+          frame.start > j - 1u || frame.after - j < 4u)
         return false;
       SHELL_SOURCE_WORD_SCAN(3u);
       if (shell_source_work_exhausted())
