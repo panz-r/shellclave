@@ -246,6 +246,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
           (op == OP_ADD || op == OP_BITOR || op == OP_XOR)) ||
          (left.value == 1 && op == OP_MUL)))
       return right;
+    /* A proved nonzero divisor makes zero division and remainder exact. */
+    if ((op == OP_DIV || op == OP_MOD) && left.known && left.value == 0 &&
+        truth_nonzero(right))
+      return known(0);
     /* Bash defines the signed-minimum remainder modulo -1. Thus
      * both unit divisors give zero for any defined dividend. */
     if (op == OP_MOD && truth_known(left) && right.known &&
