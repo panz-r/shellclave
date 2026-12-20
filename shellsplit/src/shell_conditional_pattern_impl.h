@@ -3441,14 +3441,11 @@ static SHELL_NONNULL(1, 5, 6) bool case_proof_negative_parts(
       !shell_source_work_charge(2))
     return false;
   *list = opener + 2;
-  size_t word = *list;
-  for (size_t i = word; i < end; ++i) {
+  for (size_t i = *list; i < end; ++i) {
     if (!shell_source_work_charge(1))
       return false;
     unsigned char byte = (unsigned char)source[i];
     if (byte == ')' || byte == '|') {
-      if (i == word)
-        return false;
       if (byte == ')') {
         *close = i;
         for (++i; i < end;) {
@@ -3458,7 +3455,6 @@ static SHELL_NONNULL(1, 5, 6) bool case_proof_negative_parts(
         }
         return true;
       }
-      word = i + 1;
     } else if (nested &&
                (byte == '@' || byte == '?' || byte == '*' || byte == '+') &&
                end - i > 1 && source[i + 1] == '(') {
@@ -3509,12 +3505,13 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
       !case_proof_fixed_covers(source, a_end + 1, other_end, b_end + 1, end,
                                true))
     return false;
-  while (a < a_end) {
+  /* Include a final empty alternative in the reverse inclusion check. */
+  while (a <= a_end) {
     size_t stop;
     if (!case_proof_choice_delimiter(source, a, a_end + 1, &stop))
       return false;
     bool present = false;
-    for (size_t word = b; word < b_end && !present;) {
+    for (size_t word = b; word <= b_end && !present;) {
       size_t next;
       if (!case_proof_choice_delimiter(source, word, b_end + 1, &next))
         return false;
