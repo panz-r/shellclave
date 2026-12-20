@@ -14608,8 +14608,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
 /* Certify the shape before graph compaction can erase an execution stage.
  * Consumers may then combine the two arm statuses using the retained edges,
  * without recovering source syntax or equating connectors with execution. */
-static SHELL_NONNULL(1, 3) void dep_if_status_counts(
-    const dep_parse_context_t *context, uint32_t i, uint8_t counts[3]) {
+static SHELL_NONNULL(1, 2) void dep_if_status_lists(
+    shell_dep_graph_t *graph, const dep_parse_context_t *context, uint32_t i) {
   const shell_parse_result_t *fast = context->fast;
   const shell_group_t *group = &fast->groups[i];
   const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
@@ -14623,38 +14623,57 @@ static SHELL_NONNULL(1, 3) void dep_if_status_counts(
       pipeline->group_successor[i] == SHELL_TYPE_BACKGROUND)
     return;
 
-  _Static_assert(SHELL_MAX_SUBCOMMANDS <= UINT8_MAX, "if status counts");
-  uint8_t sizes[3] = {0};
-  uint8_t previous = 0;
+  uint8_t entries[SHELL_MAX_SUBCOMMANDS] = {0};
+  uint8_t section = SHELL_DEP_IF_LIST_NONE, arm = 0;
   for (uint32_t j = 0; j < group->command_count; ++j) {
     uint32_t range = group->first_command + j;
     const shell_range_t *command = &fast->cmds[range];
-    uint8_t section;
-    switch (command->role) {
-    case SHELL_RANGE_ROLE_CONDITION:
-      section = 0;
-      break;
-    case SHELL_RANGE_ROLE_THEN:
-      section = 1;
-      break;
-    case SHELL_RANGE_ROLE_ELSE:
-      section = 2;
-      break;
-    default:
-      return;
-    }
-    if (section < previous || command->arm != (section == 2) ||
-        command->group_depth != 1 || command->kind != SHELL_COMMAND_SIMPLE ||
+    if (command->group_depth != 1 || command->kind != SHELL_COMMAND_SIMPLE ||
         context->execution->owner[range] != range ||
         !context->execution->stage[range] ||
         context->range_node[range] == UINT32_MAX ||
         pipeline->range_connector[range] == SHELL_TYPE_PIPELINE)
       return;
-    previous = section;
-    ++sizes[section];
+    uint8_t next;
+    switch (command->role) {
+    case SHELL_RANGE_ROLE_CONDITION:
+      next = SHELL_DEP_IF_LIST_CONDITION;
+      break;
+    case SHELL_RANGE_ROLE_THEN:
+      next = SHELL_DEP_IF_LIST_THEN;
+      break;
+    case SHELL_RANGE_ROLE_ELSE:
+      next = SHELL_DEP_IF_LIST_ELSE;
+      break;
+    default:
+      return;
+    }
+    if (next == section && command->arm == arm)
+      continue;
+    if (section == SHELL_DEP_IF_LIST_NONE) {
+      if (next != SHELL_DEP_IF_LIST_CONDITION || command->arm)
+        return;
+    } else if (section == SHELL_DEP_IF_LIST_CONDITION) {
+      if (next != SHELL_DEP_IF_LIST_THEN || command->arm != arm)
+        return;
+    } else if (section == SHELL_DEP_IF_LIST_THEN) {
+      if ((next != SHELL_DEP_IF_LIST_CONDITION &&
+           next != SHELL_DEP_IF_LIST_ELSE) ||
+          command->arm != (unsigned)arm + 1u)
+        return;
+    } else
+      return;
+    entries[j] = section = next;
+    arm = command->arm;
   }
-  if (sizes[0] && sizes[1])
-    memcpy(counts, sizes, sizeof sizes);
+  if (section != SHELL_DEP_IF_LIST_THEN && section != SHELL_DEP_IF_LIST_ELSE)
+    return;
+
+  for (uint32_t j = 0; j < group->command_count; ++j)
+    if (entries[j])
+      graph->nodes[context->range_node[group->first_command + j]]
+          .cmd.if_status_entry = entries[j];
+  graph->nodes[context->group_node[i]].group.if_status_lists = true;
 }
 
 static SHELL_NONNULL(1, 2) void dep_execution_control_edges(
@@ -20415,6 +20434,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       /* Imported or lowered commands do not expose launch proofs from their
        * private analysis units through the enclosing graph. */
       memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
+      node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       if (node_offset) {
         if (node->cmd.pipeline_time_id != 0)
           node->cmd.pipeline_time_id += node_offset;
@@ -20432,8 +20452,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       cwd_offset = &node->doc.cwd_offset;
     } else if (node->type == SHELL_NODE_GROUP) {
       /* Imported or lowered units do not certify outer status routing. */
-      memset(node->group.if_status_counts, 0,
-             sizeof node->group.if_status_counts);
+      node->group.if_status_lists = false;
       if (node_offset && node->group.pipeline_time_id != 0)
         node->group.pipeline_time_id += node_offset;
       if (node_offset && node->group.parent != UINT32_MAX)
@@ -34173,6 +34192,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->execution_ordinal = 0;
     node->cmd.kind = range->kind;
     memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
+    node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
     node->cmd.arithmetic_expression = NULL;
     node->cmd.arithmetic_expression_length = 0;
     node->cmd.arithmetic_truth = SHELL_ARITHMETIC_UNKNOWN;
@@ -35820,9 +35840,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   dep_execution_control_edges(out, &parse_context, max_edges);
   if (!depth)
     for (uint32_t group = 0; group < fast->group_count; ++group)
-      dep_if_status_counts(
-          &parse_context, group,
-          out->nodes[group_node[group]].group.if_status_counts);
+      dep_if_status_lists(out, &parse_context, group);
 
   streams->status = parse_context.snapshot->cwd_initialized
                         ? parse_context.snapshot->cwd_scope[0].mask

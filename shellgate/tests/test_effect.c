@@ -765,12 +765,40 @@ static void test_prior_success(void) {
         "if probe; then verify a; elif inspect; then verify b; fi && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
 
+  const char guarded_elif[] =
+      "if probe; then verify a; elif inspect; then verify b; "
+      "else verify a && inspect; fi && deploy";
+  check(gate, guarded_elif, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check(gate,
+        "if probe; then verify a; elif inspect; then inspect; "
+        "else verify b; fi && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate,
+        "if verify a; then inspect; elif verify b; then inspect; "
+        "fi || deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then inspect; elif inspect && verify b; then deploy; "
+        "else inspect; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then inspect; elif inspect || verify b; then deploy; "
+        "else inspect; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate,
+        "if probe; then verify a; elif inspect; then verify b; "
+        "elif probe; then verify a; else verify b; fi && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
   st_policy_t *only_a = command_policy("verify a");
   rule.second.owner_policy = only_a;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "verify a || verify b && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 121);
   check(gate, both_arms, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, guarded_elif, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   rule.second.owner_policy = target;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
@@ -948,6 +976,72 @@ static void test_prior_success_if_list_table(sg_gate_t *gate) {
       if (unguarded)
         CHECK(effect.verdict == SG_VERDICT_DENY && effect.rule_id == 123);
     }
+    CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
+    st_policy_free(verify);
+  }
+  st_policy_free(target);
+}
+
+static bool oracle_elif(unsigned connector, unsigned guards, bool has_else) {
+  for (unsigned outcomes = 0; outcomes < 32; ++outcomes) {
+    unsigned reached = 1u;
+    unsigned selected = 0;
+    if (outcomes & 1u)
+      selected = 2u;
+    else {
+      reached |= 4u;
+      if (outcomes & 4u)
+        selected = 8u;
+      else if (has_else)
+        selected = 16u;
+    }
+    bool status = !selected || (outcomes & selected) != 0;
+    bool verified = (outcomes & guards & (reached | selected)) != 0;
+    if (oracle_runs(connector, status) && !verified)
+      return true;
+  }
+  return false;
+}
+
+static void test_prior_success_elif_table(sg_gate_t *gate) {
+  static const char *names[] = {"stage_a", "stage_b", "stage_c", "stage_d",
+                                "stage_e"};
+  static const char *operators[] = {";", "&&", "||"};
+  static const unsigned masks[] = {0, 26, 10, 5};
+  st_policy_t *target = command_policy("deploy");
+  for (size_t g = 0; g < sizeof masks / sizeof masks[0]; ++g) {
+    st_policy_t *verify = command_policy("irrelevant");
+    for (unsigned i = 0; i < 5; ++i)
+      if (masks[g] & (1u << i))
+        add_command_pattern(verify, names[i]);
+    sg_effect_rule_t rule = {
+        .id = 124,
+        .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = target},
+        .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = verify},
+        .outcome = SG_VERDICT_DENY,
+        .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+    };
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    for (unsigned has_else = 0; has_else < 2; ++has_else)
+      for (unsigned op = 0; op < 3; ++op) {
+        char source[128];
+        int len =
+            snprintf(source, sizeof source,
+                     "if stage_a; then stage_b; elif stage_c; then stage_d; "
+                     "%sfi %s deploy",
+                     has_else ? "else stage_e; " : "", operators[op]);
+        CHECK(len > 0 && (size_t)len < sizeof source);
+        CHECK(shell_dep_graph_parse(source, (size_t)len, "/project", NULL,
+                                    &graph) == SHELL_DEP_OK);
+        sg_effect_result_t effect;
+        CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
+              SG_OK);
+        bool unguarded = oracle_elif(op, masks[g], has_else != 0);
+        CHECK(effect.status ==
+              (unguarded ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH));
+        if (unguarded)
+          CHECK(effect.verdict == SG_VERDICT_DENY && effect.rule_id == 124);
+      }
     CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
     st_policy_free(verify);
   }
@@ -1136,6 +1230,7 @@ int main(void) {
   test_prior_success();
   test_prior_success_status_table(gate);
   test_prior_success_if_list_table(gate);
+  test_prior_success_elif_table(gate);
   test_scope_join(gate);
   test_reduction(gate);
   test_many_rules(gate);

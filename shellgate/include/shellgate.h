@@ -254,8 +254,8 @@ typedef enum {
    * the verifier policy on every modeled route to that target. The first
    * implementation proves this for foreground lists joined by sequence,
    * &&, or ||. Stages are direct simple commands or top-level if commands
-   * with a condition list, a then list, and an optional else list of such
-   * commands. Pipes, wrappers, redirects, timing, inversion, elif, and
+   * with if/elif condition and then lists and an optional else list of
+   * such commands. Pipes, wrappers, redirects, timing, inversion, and
    * nested compounds are outside this proof. A missing proof contributes
    * the configured outcome with UNKNOWN status. No applicable target
    * contributes nothing. This is a static condition on reaching the target,

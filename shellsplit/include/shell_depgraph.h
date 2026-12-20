@@ -534,6 +534,13 @@ typedef enum {
   SHELL_DEP_STDIN_CODE_UNKNOWN,
 } shell_dep_stdin_code_t;
 
+typedef enum {
+  SHELL_DEP_IF_LIST_NONE = 0,
+  SHELL_DEP_IF_LIST_CONDITION,
+  SHELL_DEP_IF_LIST_THEN,
+  SHELL_DEP_IF_LIST_ELSE,
+} shell_dep_if_list_entry_t;
+
 typedef struct {
   shell_command_kind_t kind;
   /* Borrowed CONDITIONAL spans in source/expansion order, separate from argv.
@@ -710,6 +717,9 @@ typedef struct {
    * Entries do not include close-on-exec saves or describe process startup
    * outside the executor contract. The first implementation covers fd 3–9. */
   uint16_t launch_files[SHELL_DEP_LAUNCH_FD_COUNT];
+  /* In an if_status_lists group, a SHELL_DEP_IF_LIST_* entry marker for
+   * the first command of a status list; zero for other commands. */
+  uint8_t if_status_entry;
   /* Effective fd-0 and fd-1 pipeline endpoint pairs after redirects and
    * descriptor copies. Both fields in a pair are UINT32_MAX when that stream
    * does not carry a pipe. Group endpoints remain intact rather than
@@ -754,15 +764,10 @@ typedef struct {
   /* Joining completions discarded a known directory or exceeded the route
    * correlation bound. The graph retains conservative effects. */
   bool case_join_imprecise;
-  /* Certified foreground if status composition. Counts of retained direct
-   * member stages in condition, then, and optional else, in source order.
-   * Each section is a list of simple commands. No nested compound, elif,
-   * group redirect, timing, inversion, or pipeline is certified. Zero
-   * condition count means no proof; zero else count in a certified group
-   * means a false condition with no selected arm returns success. On
-   * return from a selected arm its list supplies the group's status.
-   * This describes how statuses compose, not which commands will run. */
-  uint8_t if_status_counts[3];
+  /* A foreground if/elif chain of direct simple-command lists with an
+   * optional else. The member list-entry markers and control edges describe
+   * status composition. False means this shape is not certified. */
+  bool if_status_lists;
 } shell_dep_group_t;
 
 /**
