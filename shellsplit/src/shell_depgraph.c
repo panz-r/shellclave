@@ -12962,6 +12962,10 @@ static SHELL_NONNULL(1) dep_cwd_state_t
     pending &= pending - 1;
     fallback = found ? dep_cwd_join(fallback, flow->state[i]) : flow->state[i];
     found = true;
+    /* Once absolute provenance is lost, later joins cannot change
+     * the first path's diagnostic offset or make it known again. */
+    if (!fallback.known && !fallback.absolute)
+      break;
   }
   return fallback;
 }
