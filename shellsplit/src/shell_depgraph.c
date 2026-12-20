@@ -11822,6 +11822,34 @@ static SHELL_NONNULL(1) bool dep_builtin_no_operands(
   return true;
 }
 
+static SHELL_NONNULL(3) bool dep_dirs_sign_byte(unsigned char byte,
+                                                size_t position,
+                                                void *context) {
+  bool *sign = context;
+  if (position == 0)
+    *sign = byte == '-' || byte == '+';
+  return true;
+}
+
+/* Before its option terminator, dirs accepts only options or signed index
+ * words. A plain first operand is rejected before directory-stack changes. */
+static SHELL_NONNULL(1) bool dep_dirs_invalid_first(
+    const dep_token_list_t *tokens, uint32_t command) {
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (shell_source_argument_has_dynamic_syntax(word->start, word->len))
+      return false;
+    bool sign = false;
+    size_t length;
+    return shell_word_visit_static_value(word->start, word->len,
+                                         dep_dirs_sign_byte, &sign, &length) &&
+           !sign;
+  }
+  return false;
+}
+
 /* Clearing with the sole -c option returns before querying or printing the
  * stack. Redirect and word-expansion failures are composed by the caller. */
 static SHELL_NONNULL(1) bool dep_dirs_clear_only(const dep_token_list_t *tokens,
@@ -32887,9 +32915,12 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             dep_bad_short_options(tokens, effective_command, "dms"))))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "dirs") &&
-          dep_dirs_clear_only(tokens, effective_command))
-        outcomes = DEP_STATUS_MAY_SUCCEED;
+          dep_token_static_equals(effective_builtin, "dirs")) {
+        if (dep_dirs_invalid_first(tokens, effective_command))
+          outcomes = DEP_STATUS_MAY_FAIL;
+        else if (dep_dirs_clear_only(tokens, effective_command))
+          outcomes = DEP_STATUS_MAY_SUCCEED;
+      }
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "type") &&
           dep_builtin_no_operands(tokens, effective_command))
