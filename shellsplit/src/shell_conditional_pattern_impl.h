@@ -2192,7 +2192,8 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
       present |= !present &&
                  (case_proof_star_covers(source, word, next, a, stop) ||
                   case_proof_fixed_covers(source, word, next, a, stop, true) ||
-                  case_proof_aligned_star(source, word, next, a, stop));
+                  case_proof_aligned_star(source, word, next, a, stop) ||
+                  case_proof_islands_cover(source, word, next, a, stop));
       word = next + 1;
     }
     if (!present)
