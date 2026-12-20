@@ -478,6 +478,21 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                   .upper_two = true,
                                   .parity = parity(bound)};
     }
+    /* A Boolean times either signed two is even and stays within
+     * the corresponding small interval. */
+    if (op == OP_MUL && ((left.boolean && right.known &&
+                          (right.value == 2 || right.value == -2)) ||
+                         (right.boolean && left.known &&
+                          (left.value == 2 || left.value == -2)))) {
+      arithmetic_value_t bit = left.boolean ? left : right;
+      int64_t scale = left.boolean ? right.value : left.value;
+      if (truth_nonzero(bit))
+        return known(scale);
+      return (arithmetic_value_t){.defined = true,
+                                  .upper_two = scale > 0,
+                                  .lower_two = scale < 0,
+                                  .parity = PARITY_EVEN};
+    }
     /* Multiplication by either zero or one cannot overflow. */
     if (op == OP_MUL) {
       if (left.boolean && right.boolean)
