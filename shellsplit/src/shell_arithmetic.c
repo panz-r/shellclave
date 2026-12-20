@@ -293,7 +293,7 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         (truth_known(right) && truth_nonzero(right) == is_or))
       return known(is_or);
     if (!truth_known(left) || !truth_known(right))
-      return (arithmetic_value_t){.defined = true};
+      return (arithmetic_value_t){.defined = true, .boolean = true};
     return known(op == OP_OR ? truth_nonzero(left) || truth_nonzero(right)
                              : truth_nonzero(left) && truth_nonzero(right));
   }
