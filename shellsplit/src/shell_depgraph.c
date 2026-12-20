@@ -27873,6 +27873,12 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     return true;
   }
   if (*state == DEP_PRINTF_LEFT_WIDTH_START) {
+    /* Left alignment may precede an explicit sign on the same field. */
+    if (byte == '+' || byte == ' ') {
+      *modifier = byte;
+      *state = DEP_PRINTF_SIGNED_SIGN;
+      return true;
+    }
     if (byte == 's' || byte == 'c') {
       *state = DEP_PRINTF_TEXT;
       return true;
