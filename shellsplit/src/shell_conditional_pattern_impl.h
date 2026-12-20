@@ -3135,6 +3135,37 @@ static SHELL_NONNULL(1, 4) bool case_proof_repetition_finite_covers(
     const char *source, size_t start, size_t stop,
     const case_proof_repetition_t *outer);
 
+static SHELL_NONNULL(1, 3) bool case_proof_repetition_empty_visit(
+    const char *word, size_t length, const void *data) {
+  (void)word;
+  bool *empty = *(bool *const *)data;
+  *empty |= length == 0;
+  return true;
+}
+
+/* A positive repetition is nullable if any supported generator has an
+ * exact empty value. Use the same bounded finite enumeration as factoring. */
+static SHELL_NONNULL(1, 2) bool case_proof_repetition_has_empty(
+    const char *source, const case_proof_repetition_t *parts) {
+  if (parts->nullable)
+    return true;
+  if (!parts->structured)
+    return false;
+  for (size_t word = parts->list; word < parts->close;) {
+    size_t stop = case_proof_generator_end(source, word, parts->close);
+    bool empty = false;
+    bool *result = &empty;
+    if (case_proof_each_nested_word(
+            source, word, stop, case_proof_repetition_empty_visit, &result) &&
+        empty)
+      return true;
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+    word = stop + 1;
+  }
+  return false;
+}
+
 /* Each occurrence of a narrower generator can use the same generator in
  * the missed group. No arbitrary repetition or language equivalence test. */
 static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
@@ -3165,6 +3196,8 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
   if (!case_proof_fixed_covers(source, outer.close + 1, other_end,
                                before_suffix, end, true))
     return false;
+  if (inner.nullable || inner.structured)
+    outer.nullable = case_proof_repetition_has_empty(source, &outer);
   /* Either proven nonempty affix factor witnesses a positive repetition. */
   bool leading = after_prefix != inner.list - 2;
   bool trailing = before_suffix != inner.close + 1;
