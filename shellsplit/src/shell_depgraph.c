@@ -12144,6 +12144,41 @@ static SHELL_NONNULL(1) bool dep_caller_bad_frame(
   return false;
 }
 
+typedef struct {
+  dep_caller_frame_t frame;
+  bool first_seen;
+  bool positive;
+} dep_dirs_index_t;
+
+static SHELL_NONNULL(2) bool dep_dirs_index_byte(unsigned char byte,
+                                                 void *context) {
+  dep_dirs_index_t *index = context;
+  if (!index->first_seen) {
+    index->first_seen = true;
+    index->positive = byte == '+';
+    return true;
+  }
+  return dep_caller_frame_byte(byte, &index->frame);
+}
+
+/* A static first +index must have a decimal payload. */
+static SHELL_NONNULL(1) bool dep_dirs_bad_positive_index(
+    const dep_token_list_t *tokens, uint32_t command) {
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    dep_dirs_index_t index = {0};
+    return shell_source_visit_static_argument(word->start, word->len,
+                                              dep_dirs_index_byte, &index) &&
+           index.positive &&
+           (index.frame.invalid_prefix ||
+            (!index.frame.outside_ascii &&
+             (index.frame.invalid || !index.frame.digits)));
+  }
+  return false;
+}
+
 /* The clear option returns before printing the stack even with presentation
  * options. The option terminator prevents any later word reaching the scan. */
 static SHELL_NONNULL(1) bool dep_dirs_clear_only(const dep_token_list_t *tokens,
@@ -33380,7 +33415,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "dirs")) {
-        if (dep_dirs_invalid_first(tokens, effective_command))
+        if (dep_dirs_invalid_first(tokens, effective_command) ||
+            dep_dirs_bad_positive_index(tokens, effective_command))
           outcomes = DEP_STATUS_MAY_FAIL;
         else if (dep_dirs_clear_only(tokens, effective_command))
           outcomes = DEP_STATUS_MAY_SUCCEED;
