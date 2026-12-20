@@ -812,12 +812,14 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_domain_store(
   shell_fd_partition_refine(&refined);
   bool changed = false;
   for (uint32_t part = 0; part < SHELL_FD_PARTS; part++) {
-    uint32_t prior = dep_route_state_snapshot(
-        &prepared, journal, dep_fd_numeric(part), DEP_FD_ACCESS_PROCESS_DOMAIN);
+    uint32_t prior =
+        dep_route_state_count(&prepared) == 1
+            ? dep_route_state_snapshot(&prepared, journal, dep_fd_numeric(part),
+                                       DEP_FD_ACCESS_PROCESS_DOMAIN)
+            : 0;
     if (shell_source_resource_error() != SHELL_OK)
       return false;
-    if (dep_route_state_count(&prepared) == 1 && prior &&
-        journal->arena->snapshots[prior - 1].count) {
+    if (prior && journal->arena->snapshots[prior - 1].count) {
       shell_fd_occupancy_t stored =
           dep_domain_value(&journal->arena->snapshots[prior - 1]);
       if (stored.may_free == refined.part[part].may_free &&
