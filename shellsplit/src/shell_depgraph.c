@@ -37611,9 +37611,18 @@ static SHELL_NONNULL(1) bool dep_loop_literal_path_operand(
 
 /* The filename-only call site may accept literal path bytes in an
  * operator operand; general conditional subjects retain their grammar. */
+/* Conditional string operands are not ordinary argv. Permit a
+ * bounded transformation only when the scalar planner can project the
+ * entire unsplit value. Other operand roles retain their own gates. */
+static SHELL_NONNULL(1) bool dep_loop_string_subject_transform(
+    const dep_loop_parameter_t *choice) {
+  return (choice->op == '#' || choice->op == '%') &&
+         (choice->literal_trim || dep_loop_literal_path_operand(choice));
+}
+
 static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
     const char *text, size_t length, bool allow_literals, bool path_literals,
-    const dep_loop_variable_view_t *empty_variables) {
+    bool value_transforms, const dep_loop_variable_view_t *empty_variables) {
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment;
   size_t cursor = 0, count = 0;
@@ -37680,6 +37689,7 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
                                             &choice) &&
           (choice.op == 'L' ||
            (path_literals && dep_loop_path_transform(&choice)) ||
+           (value_transforms && dep_loop_string_subject_transform(&choice)) ||
            ((choice.op == '-' || choice.op == 'D') &&
             (path_literals ? dep_loop_literal_path_operand(&choice)
                            : dep_loop_literal_default(&choice))) ||
@@ -37739,7 +37749,7 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
 static SHELL_NONNULL(1) bool dep_loop_plain_subject(
     const char *text, size_t length, bool allow_literals,
     const dep_loop_variable_view_t *empty_variables) {
-  return dep_loop_plain_subject_mode(text, length, allow_literals, false,
+  return dep_loop_plain_subject_mode(text, length, allow_literals, false, false,
                                      empty_variables);
 }
 
@@ -37915,9 +37925,10 @@ static SHELL_NONNULL(1, 3) shell_conditional_value_t
   if (path.known || length > UINT32_MAX)
     return path;
   bool plain = dep_loop_plain_subject(word, length, false, NULL);
-  if (!plain && (!dep_loop_comparison_path_spelling(word, length) ||
-                 !dep_loop_plain_subject_mode(word, length, true, true, NULL) ||
-                 !dep_loop_comparison_plain_fragments(word, length)))
+  if (!plain &&
+      (!dep_loop_comparison_path_spelling(word, length) ||
+       !dep_loop_plain_subject_mode(word, length, true, true, false, NULL) ||
+       !dep_loop_comparison_plain_fragments(word, length)))
     return path;
   dep_token_t token = {word, (uint32_t)length};
   const shell_dep_word_value_t *value;
@@ -38042,7 +38053,10 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                 primary->predicate == SHELL_CONDITIONAL_TERMINAL ||
                 primary->predicate == SHELL_CONDITIONAL_OPTION_SET ||
                 numeric) &&
-               dep_loop_plain_subject(word.start, word.len, true, NULL)) {
+               dep_loop_plain_subject_mode(word.start, word.len, true, false,
+                                           unary_string || binary_string_left ||
+                                               ordered_string_right,
+                                           NULL)) {
       /* This is one conditional operand, not cached ordinary argv. */
       shell_dep_error_t status = dep_for_resolve_composed_argument(
           &word, loop->variables, true, NULL, true,

@@ -89,6 +89,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {"-f ${x}${x}", "", false, true, 2},
       {"-e $''${x}", "", false, true, 1},
       {"-e ${x:-}", nullptr, false, true},
+      {R"(${x#src/} == 'one two')", "src/one two", true, true},
+      {R"(${x%.txt} == 'one two')", "one two.txt", true, true},
       {"-e ${x:-note}", nullptr, false, false},
       {"-e ${x+note}", nullptr, false, true},
       {"-e ${x:+}", nullptr, false, true, 1, SHELL_DEP_SCALAR_NONEMPTY},
