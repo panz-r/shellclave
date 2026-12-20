@@ -1285,6 +1285,10 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"dirs -c '+-2' || cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"command dirs '-+2' -c || cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
       {"getopts a \"bad=name\" -a && cd \"$destination\"; printf x",
        "/home/user", "/home/user"},
       {"builtin getopts >report -- a \"bad name\" -a && cd \"$destination\"; "

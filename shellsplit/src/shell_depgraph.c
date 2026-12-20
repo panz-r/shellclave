@@ -13235,15 +13235,15 @@ static SHELL_NONNULL(2) bool dep_dirs_small_index_byte(unsigned char byte,
 }
 
 /* The direction sign is separate from the decimal payload Bash parses.
- * Nine digits fit the index representation; clear does not need its value. */
+ * A second sign belongs to the decimal payload. Nine digits fit, and
+ * clear runs before stack bounds can affect the exit status. */
 static SHELL_NONNULL(1) bool dep_dirs_small_valid_index(
     const dep_token_t *word) {
   dep_dirs_small_index_t index = {0};
   return shell_source_visit_static_argument(
              word->start, word->len, dep_dirs_small_index_byte, &index) &&
-         index.signed_index && !index.payload.sign &&
-         !index.payload.outside_ascii && !index.payload.invalid &&
-         index.payload.digits && index.digits <= 9;
+         index.signed_index && !index.payload.outside_ascii &&
+         !index.payload.invalid && index.payload.digits && index.digits <= 9;
 }
 
 typedef struct {
