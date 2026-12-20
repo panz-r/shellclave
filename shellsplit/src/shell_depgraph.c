@@ -12458,6 +12458,9 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_numeric_amount(
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    if (phase == 0 && (dep_token_static_equals(word, "-S") ||
+                       dep_token_static_equals(word, "-H")))
+      continue;
     if (phase == 0 && (dep_token_static_equals(word, "-f") ||
                        dep_token_static_equals(word, "-n"))) {
       phase = 1;
