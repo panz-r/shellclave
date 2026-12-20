@@ -21919,13 +21919,19 @@ TEST(lowered_loop_printf_escape_punctuation) {
   ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in x; do printf '\\?%n' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
-  ASSERT(parse("for i in x; do printf '\\?\\c%s' \"$i\"; done", &graph) ==
-         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do printf '\\?\\c%s' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in sample; do printf '\\7%s\\77!' \"$i\" >out; done",
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in sample; do printf '\\/%s\\:' \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in sample; do printf '\\c%s\\c' \"$i\" >out; done",
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);

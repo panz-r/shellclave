@@ -28737,9 +28737,9 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     *state = DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_ESCAPE) {
-    if (byte == '%' || shell_ascii_in(" /:=_-.,", byte)) {
-      /* Bash emits a backslash for these unrecognized escapes, then
-       * processes the following byte as ordinary format syntax. */
+    if (byte == '%' || shell_ascii_in(" /:=_-.,c", byte)) {
+      /* Bash emits the backslash and scans the following byte again.
+       * The c escape ends output only in %b data, not in the format. */
       *state = DEP_PRINTF_TEXT;
       goto format_text;
     }
