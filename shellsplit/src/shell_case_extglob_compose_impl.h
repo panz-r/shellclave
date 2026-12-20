@@ -140,8 +140,11 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
     }
     bool interior_hyphen =
         c == '-' && i != start && !case_nfa_active(n, i + 1, ']');
+    bool nested = c == '[' && (case_nfa_active(n, i + 1, ':') ||
+                               case_nfa_active(n, i + 1, '.') ||
+                               case_nfa_active(n, i + 1, '='));
     if (c < 32 || c >= 127 ||
-        (!n->word->quoted[i] && (c == '[' || interior_hyphen)))
+        (!n->word->quoted[i] && (nested || interior_hyphen)))
       return false;
     set.bits[c / 64u] |= UINT64_C(1) << (c % 64u);
   }
