@@ -999,7 +999,27 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
         p->bytes[at + 1u] == '.' && !p->quoted[at + 1u]) {
       unsigned char member;
       size_t after = conditional_symbol_end(p, at, '.', &member);
-      if (!after || after > end)
+      if (!after) {
+        size_t scalar = at + 2u;
+        if (scalar >= end || p->quoted[scalar] || p->bytes[scalar] < 128u)
+          return SHELL_CASE_UNSUPPORTED_PATTERN;
+        size_t width = conditional_utf8_literal_width(p, scalar);
+        size_t tail = scalar + width;
+        if (!width || tail > end || end - tail < 2u || p->bytes[tail] != '.' ||
+            p->bytes[tail + 1u] != ']' || p->quoted[tail] ||
+            p->quoted[tail + 1u] || conditional_range_follows(p, tail + 2u))
+          return SHELL_CASE_UNSUPPORTED_PATTERN;
+        if (!shell_source_work_charge(width))
+          return SHELL_CASE_MATCH_LIMIT;
+        size_t affix = left + p->length - right;
+        utf8_witness |= subject && subject_length >= affix &&
+                        subject_length - affix == width &&
+                        !memcmp(subject + left, p->bytes + scalar, width);
+        has_class = true;
+        at = tail + 2u;
+        continue;
+      }
+      if (after > end)
         return SHELL_CASE_UNSUPPORTED_PATTERN;
       if (conditional_range_follows(p, after)) {
         size_t rhs = after + 1u;

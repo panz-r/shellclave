@@ -24862,6 +24862,20 @@ TEST(composed_unequal_raw_to_named_ranges) {
   pass_count++;
 }
 
+TEST(ordinary_wide_collating_singleton_witness) {
+  shell_dep_graph_t graph;
+  static const char *const scripts[] = {
+      "case é in [[.é.]]|?\?) cat <p/yes;; *) cat <p/no;; esac",
+      "case é in [![.é.]]) cat <p/no;; *) cat <p/yes;; esac",
+  };
+  for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
+    ASSERT(parse(scripts[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  pass_count++;
+}
+
 TEST(case_ordinary_portable_digit_class) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -35190,6 +35204,7 @@ int main(int argc, char **argv) {
   RUN(composed_wide_collating_byte_exclusion);
   RUN(ordinary_single_point_ranges_with_named_classes);
   RUN(composed_unequal_raw_to_named_ranges);
+  RUN(ordinary_wide_collating_singleton_witness);
   RUN(case_ordinary_portable_digit_class);
   RUN(case_set_compound_digit_class);
   RUN(case_utf8_members_with_ascii_selector);
