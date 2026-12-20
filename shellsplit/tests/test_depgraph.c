@@ -20705,7 +20705,7 @@ TEST(lowered_loop_caller_without_operands) {
   ASSERT(parse("for i in x y; do caller >out; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);
-  ASSERT(parse("for i in x; do caller 0 >out; done", &graph) ==
+  ASSERT(parse("for i in x; do caller 1 >out; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do caller \"$i\" >out; done", &graph) ==
          SHELL_DEP_EUNMODELED);
@@ -20724,6 +20724,16 @@ TEST(lowered_loop_float_literal_fields) {
   ASSERT(parse("for i in x; do printf '%*.2f' 3 \"$i\" >out; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do printf '%2.1025g' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
+TEST(lowered_loop_caller_top_frame) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in x y; do caller 0 >out; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x; do caller 0 1 >out; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
 }
@@ -36986,6 +36996,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_plain_float_output);
   RUN(lowered_loop_caller_without_operands);
   RUN(lowered_loop_float_literal_fields);
+  RUN(lowered_loop_caller_top_frame);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_printf_left_aligned_precision_only);
