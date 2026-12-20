@@ -4954,6 +4954,31 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
           if (zero)
             lengths |= 1u;
         }
+        /* Compose independent sibling groups through complete witnesses
+         * for both factors; unknown lengths never contribute. */
+        if (end - (stop + 1) >= 3 && source[stop + 2] == '(') {
+          uint32_t suffix = 0, product = 0;
+          unsigned suffix_tail = 33, product_tail = 33;
+          if (!case_proof_length_piece(source, stop + 1, end, &suffix,
+                                       &suffix_tail, depth + 1))
+            return false;
+          for (uint32_t bits = lengths; bits; bits &= bits - 1) {
+            if (!shell_source_work_charge(1))
+              return false;
+            unsigned n = (unsigned)shell_ctz32(bits);
+            product |= suffix << n;
+            if (n + suffix_tail < product_tail)
+              product_tail = n + suffix_tail;
+          }
+          if (suffix && tail + (unsigned)shell_ctz32(suffix) < product_tail)
+            product_tail = tail + (unsigned)shell_ctz32(suffix);
+          if (tail + suffix_tail < product_tail)
+            product_tail = tail + suffix_tail;
+          *exact |= product;
+          if (product_tail < *threshold)
+            *threshold = product_tail;
+          return true;
+        }
         /* A raw fixed number of question atoms shifts all witnessed
          * lengths. A suffix star also extends the smallest such length. */
         unsigned shift = 0;
