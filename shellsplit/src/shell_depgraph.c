@@ -35003,13 +35003,27 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
   return variable && !variable->value->word.first_length;
 }
 
+/* Empty quotes contribute no bytes and leave adjacent expansion syntax inert.
+ * The quote pair must fit wholly in the gap between parameter fragments. */
+static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
+                                                         size_t limit,
+                                                         size_t *cursor) {
+  unsigned char byte = text[*cursor];
+  if (shell_ascii_alnum(byte) || byte == '_' || byte == '-' || byte == '.') {
+    ++*cursor;
+    return true;
+  }
+  if ((byte == '\'' || byte == '"') && limit - *cursor >= 2 &&
+      text[*cursor + 1] == (char)byte) {
+    *cursor += 2;
+    return true;
+  }
+  return false;
+}
+
 /* Conditional subjects have no field splitting or pathname expansion.
  * This recognizer admits adjacent plain scalars and, when requested,
  * inert literal bytes around them. */
-static bool dep_loop_inert_subject_byte(unsigned char byte) {
-  return shell_ascii_alnum(byte) || byte == '_' || byte == '-' || byte == '.';
-}
-
 static SHELL_NONNULL(1) bool dep_loop_plain_subject(
     const char *text, size_t length, bool allow_literals,
     const dep_loop_variable_view_t *empty_variables) {
@@ -35018,8 +35032,9 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
   size_t cursor = 0, count = 0;
   bool literal = false;
   while (shell_source_next_word_fragment(text, length, &scan, &fragment)) {
-    for (; cursor < fragment.start; ++cursor) {
-      if (!allow_literals || !dep_loop_inert_subject_byte(text[cursor]))
+    while (cursor < fragment.start) {
+      if (!allow_literals ||
+          !dep_loop_subject_literal(text, fragment.start, &cursor))
         return false;
       literal = true;
     }
@@ -35039,8 +35054,8 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
     cursor = fragment.after;
     ++count;
   }
-  for (; cursor < length; ++cursor) {
-    if (!allow_literals || !dep_loop_inert_subject_byte(text[cursor]))
+  while (cursor < length) {
+    if (!allow_literals || !dep_loop_subject_literal(text, length, &cursor))
       return false;
     literal = true;
   }

@@ -19,6 +19,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {"! -n $x", "", true, true},
       {"-t $x", "", false, true},
       {"-o $x", "", false, true},
+      {R"(pre""${x}''post == "preone twopost")", "one two", true, true},
+      {R"(-z ${x}""${x})", "", true, true, 2},
       {"-f ${x}${x}", "", false, true, 2},
       {"! -d ${x}${x}", "", true, true, 2},
       {"-f ${x}${x}", "ordinary", false, false},
