@@ -6113,6 +6113,11 @@ static void source_composed_pattern_members(void) {
       {"[[ F == @([[:xdigit:]]|z) ]]", true, true},
       {"[[ ' ' == @([![:space:]]|z) ]]", true, false},
       {"[[ g == @([[:xdigit:]]|z) ]]", false, false},
+      {"[[ key=1 == @(key=1|key=2) ]]", true, true},
+      {"[[ tag:2 == @(tag:1|tag:2) ]]", true, true},
+      {"[[ a,b != @(a,b|c,d) ]]", true, false},
+      {"[[ 40% == @(30%|50%) ]]", true, false},
+      {"[[ flag=yes == flag=!(no) ]]", true, true},
       /* end of extended bracket and affix cases */
   };
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
