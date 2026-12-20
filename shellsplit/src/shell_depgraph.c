@@ -13373,11 +13373,12 @@ static SHELL_NONNULL(1) bool dep_history_bad_position(
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
-    /* After its required -d operand, -- or a literal non-option ends
-     * scanning. Later operands cannot select an earlier action. */
+    /* After its required -d operand, -- or a literal non-option (including -)
+     * ends scanning. Later operands cannot select an earlier action. */
     if (phase == 2) {
       dep_shopt_query_name_t tail = {0};
       if (dep_token_static_equals(word, "--") ||
+          dep_token_static_equals(word, "-") ||
           (shell_source_visit_static_argument(
                word->start, word->len, dep_shopt_query_name_byte, &tail) &&
            !tail.dash))
@@ -13437,6 +13438,7 @@ static SHELL_NONNULL(1) bool dep_history_bad_attached_position(
       const dep_token_t *tail_word = &tokens->tokens[j];
       dep_shopt_query_name_t tail = {0};
       if (!dep_token_static_equals(tail_word, "--") &&
+          !dep_token_static_equals(tail_word, "-") &&
           (!shell_source_visit_static_argument(tail_word->start, tail_word->len,
                                                dep_shopt_query_name_byte,
                                                &tail) ||
