@@ -36654,17 +36654,15 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
         (dep_loop_comparison_empty(source + primary->operands[0],
                                    primary->operand_lengths[0], variables,
                                    &left_empty) ||
-         (condition.operand_count == 2 &&
-          dep_loop_exact_comparison_path(source + primary->operands[0],
-                                         primary->operand_lengths[0],
-                                         variables))) &&
+         dep_loop_exact_comparison_path(source + primary->operands[0],
+                                        primary->operand_lengths[0],
+                                        variables)) &&
         (dep_loop_comparison_empty(source + primary->operands[1],
                                    primary->operand_lengths[1], variables,
                                    &right_empty) ||
-         (condition.operand_count == 2 &&
-          dep_loop_exact_comparison_path(source + primary->operands[1],
-                                         primary->operand_lengths[1],
-                                         variables))) &&
+         dep_loop_exact_comparison_path(source + primary->operands[1],
+                                        primary->operand_lengths[1],
+                                        variables)) &&
         (primary->predicate == SHELL_CONDITIONAL_FILE_NEWER ? left_empty
          : primary->predicate == SHELL_CONDITIONAL_FILE_OLDER
              ? right_empty
