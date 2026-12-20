@@ -204,6 +204,10 @@ typedef enum {
    * does not claim that the descriptor is a terminal or that bytes are
    * read. Missing evidence is not proof of an explicit input source. */
   SG_EFFECT_INHERITED_STDIN,
+  /* REQUIRE only. A selected command must name the configured absolute
+   * lexical identity in its declared operand. This checks a requested
+   * path, not filesystem containment, archive contents or real I/O. */
+  SG_EFFECT_COMMAND_FILE_IS,
 } sg_effect_kind_t;
 
 typedef struct {

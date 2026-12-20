@@ -23,7 +23,8 @@ struct sg_effect_plan {
 static bool file_operand_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_REQUEST_BODY_FILE ||
          kind == SG_EFFECT_PERMISSION_TARGET ||
-         kind == SG_EFFECT_COMMAND_FILE_OPERAND;
+         kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+         kind == SG_EFFECT_COMMAND_FILE_IS;
 }
 
 static bool destination_kind(sg_effect_kind_t kind) {
@@ -54,7 +55,8 @@ bool sg_effect_needs_launch_fds(const sg_effect_plan_t *plan) {
 
 static bool total_property(sg_effect_kind_t kind) {
   return cwd_kind(kind) || launch_file_kind(kind) ||
-         kind == SG_EFFECT_ASYNC_COMMAND || destination_kind(kind);
+         kind == SG_EFFECT_ASYNC_COMMAND || destination_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_FILE_IS;
 }
 
 static bool node_kind(sg_effect_kind_t kind) {
@@ -131,7 +133,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !c->operand_model->no_file.length &&
            valid_operand_bytes((sg_effect_operand_bytes_t){
                c->destination, c->destination_length});
-  if (c->kind == SG_EFFECT_COMMAND_FILE_OPERAND)
+  if (c->kind == SG_EFFECT_COMMAND_FILE_IS && !c->path)
+    return false;
+  if (c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+      c->kind == SG_EFFECT_COMMAND_FILE_IS)
     return c->owner_policy && !c->operand_model->no_file.length &&
            (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
   if (cwd_kind(c->kind) || launch_file_kind(c->kind))
@@ -155,7 +160,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   }
   if (!valid_clause(&r->first) || destination_kind(r->second.kind) ||
-      (destination_kind(r->first.kind) && r->action != SG_EFFECT_REQUIRE))
+      r->second.kind == SG_EFFECT_COMMAND_FILE_IS ||
+      ((destination_kind(r->first.kind) ||
+        r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
+       r->action != SG_EFFECT_REQUIRE))
     return false;
   bool first_operand = r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   bool second_operand = r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
@@ -598,7 +606,8 @@ static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
         (effect_fact_t){.owner = e->to, .document = doc, .certainty = FACT_YES};
     return true;
   }
-  if (file_operand_kind(clause->kind))
+  if (file_operand_kind(clause->kind) &&
+      clause->kind != SG_EFFECT_COMMAND_FILE_IS)
     return project_operand(g, i, clause->operand_model,
                            clause->kind == SG_EFFECT_COMMAND_FILE_OPERAND, out,
                            storage, error);
@@ -678,6 +687,27 @@ static fact_truth_t destination_requirement(const shell_dep_node_t *node,
   return known && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
 }
 
+static fact_truth_t file_requirement(const shell_dep_graph_t *g,
+                                     const sg_effect_clause_t *c,
+                                     uint32_t owner, operand_storage_t *storage,
+                                     sg_error_t *error) {
+  effect_fact_t fact;
+  if (!project_operand(g, owner, c->operand_model, true, &fact, storage, error))
+    return FACT_NO; /* The command name is definitely outside the model. */
+  fact_truth_t path = path_test(g, fact.document, c);
+  if (path == FACT_YES)
+    return FACT_NO;
+  const shell_dep_node_t *node = &g->nodes[owner];
+  if (*error != SG_OK || !node->cmd.effective_command_known ||
+      node->cmd.effective_command_token ||
+      node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+    return FACT_UNKNOWN;
+  fact_truth_t subject = command_test(node, c->owner_policy, error);
+  if (subject == FACT_NO)
+    return FACT_NO;
+  return path == FACT_NO && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
+}
+
 /* Violation of subject -> predicate. An unknown subject can't produce a
  * proven violation, and cannot matter when the predicate already holds. */
 static fact_truth_t requirement_test(const shell_dep_graph_t *g,
@@ -686,6 +716,8 @@ static fact_truth_t requirement_test(const shell_dep_graph_t *g,
                                      sg_error_t *error) {
   if (destination_kind(c->kind))
     return destination_requirement(&g->nodes[owner], c, storage, error);
+  if (c->kind == SG_EFFECT_COMMAND_FILE_IS)
+    return file_requirement(g, c, owner, storage, error);
   fact_truth_t predicate = property_test(g, c, owner);
   if (predicate == FACT_YES)
     return FACT_NO;
@@ -1371,7 +1403,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (step->rank < rank ||
         (step->rank == rank && best.status == SG_EFFECT_MATCH))
       break;
-    bool destination = destination_kind(step->rule.first.kind);
+    bool destination = destination_kind(step->rule.first.kind) ||
+                       step->rule.first.kind == SG_EFFECT_COMMAND_FILE_IS;
     bool prior = step->rule.action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
     bool cleanup = step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
     bool budget = step->rule.action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;

@@ -1071,6 +1071,59 @@ static void test_fresh_file_policy(void) {
   st_policy_free(commands);
 }
 
+static void test_requested_staging_path(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("archive_tool unpack *");
+  add_command_pattern(commands, "archive_tool unpack");
+  add_command_pattern(commands, "archive_tool list *");
+  add_command_pattern(commands, "exit 0");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *scope = command_policy("archive_tool unpack *");
+  add_command_pattern(scope, "archive_tool unpack");
+  st_policy_t *shape = command_policy("archive_tool unpack *");
+  const sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("archive_tool"),
+      .operand_prefix = OPERAND_TEXT("--output="),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 151,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_IS,
+                .path = "/project/stage",
+                .path_length = sizeof("/project/stage") - 1,
+                .owner_policy = scope,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "archive_tool unpack --output=./stage", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "archive_tool unpack --output=/project/stage", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "archive_tool list --output=elsewhere", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "exit 0; archive_tool unpack --output=elsewhere",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "archive_tool unpack --output=elsewhere", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 151);
+  check(gate, "archive_tool unpack", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 151);
+  check(gate, "archive_tool unpack --output=\"$out\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 151);
+  check(gate, "archive_tool unpack positional", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 151);
+
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(scope);
+  st_policy_free(commands);
+}
+
 static void test_aux_fd_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -2514,6 +2567,7 @@ int main(void) {
   test_pipe_descriptor_routes();
   test_inherited_stdin();
   test_fresh_file_policy();
+  test_requested_staging_path();
   test_child_environment_prefix();
   test_prior_success();
   test_prior_success_pair_reuse();
