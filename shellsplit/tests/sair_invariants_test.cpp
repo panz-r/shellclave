@@ -77,6 +77,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {R"("pre *"${x} == "pre *one two")", "one two", true, true},
       {R"(pre${x:-two words} == 'pretwo words')", "", true, true},
       {R"(pre${x:-$other} == 'pretwo words')", "", false, false},
+      {R"(tag%${x}^ == 'tag%one two^')", "one two", true, true},
+      {R"(tag%${other}^ == 'tag%one two^')", "one two", false, false},
       {R"(-e ${x}""${x})", "", false, true, 2},
       {R"(! -d "${x}"''${x})", "", true, true, 2},
       {R"(-e ${x}""${x})", "ordinary", false, false},
