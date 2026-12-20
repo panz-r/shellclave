@@ -2604,6 +2604,18 @@ static void case_graph_dispatch(void) {
       "case va in @(v[[:digit:]_]|latest)) cat <yes ;; *) cat <no ;; esac");
   CHECK(case_input_deliveries("no") == 1 && case_input_deliveries("yes") == 0);
 
+  source_parse(
+      "case backup.bak in !(*.bak|*.tmp)) cat <no ;; *) cat <yes ;; esac");
+  CHECK(case_input_deliveries("yes") == 1 && case_input_deliveries("no") == 0);
+
+  source_parse(
+      "case notes.txt in !(*.bak|*.tmp)) cat <yes ;; *) cat <no ;; esac");
+  CHECK(case_input_deliveries("yes") == 1 && case_input_deliveries("no") == 0);
+
+  source_parse("case notes.txt in !(@(draft|temp).txt|*.tmp)) cat <yes ;; *) "
+               "cat <no ;; esac");
+  CHECK(case_input_deliveries("yes") == 1 && case_input_deliveries("no") == 0);
+
   source_parse("case v1 in v?) cat <selected ;; *) cat <fallback ;; esac");
   CHECK(case_input_deliveries("selected") == 1 &&
         case_input_deliveries("fallback") == 0);

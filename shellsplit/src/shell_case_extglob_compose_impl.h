@@ -315,7 +315,17 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     machine.utf8 = !subject || mode == 1;
     machine.valid = true;
     machine.saw_group = false;
-    case_nfa_fragment_t program = case_nfa_sequence(&machine, 0);
+    /* A whole-pattern negative group consumes the whole subject. Compile
+     * its positive language and complement its acceptance in each mode. */
+    bool negate =
+        case_nfa_active(&machine, 0, '!') && case_nfa_active(&machine, 1, '(');
+    case_nfa_fragment_t program;
+    if (negate) {
+      machine.saw_group = true;
+      machine.cursor = 2;
+      program = case_nfa_group(&machine, 1, '@');
+    } else
+      program = case_nfa_sequence(&machine, 0);
     if (!machine.valid || !machine.saw_group || machine.cursor != word.count)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     if (!subject)
@@ -324,7 +334,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
         case_nfa_execute(&machine, program, subject, subject_length);
     if (matched == SHELL_CASE_MATCH_LIMIT)
       return matched;
-    if (matched == SHELL_CASE_MATCH)
+    if ((matched == SHELL_CASE_MATCH) != negate)
       evidence |= mode ? CASE_MATCH_UTF8_MODE : CASE_MATCH_BYTE_MODE;
   }
   *modes |= evidence;
