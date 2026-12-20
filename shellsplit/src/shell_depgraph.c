@@ -12251,6 +12251,28 @@ static SHELL_NONNULL(1) bool dep_help_summary(const dep_token_list_t *tokens,
   return true;
 }
 
+/* Exact %n and a simple invalid identifier cannot bind an output. */
+static SHELL_NONNULL(1) bool dep_printf_bad_count_name(
+    const dep_token_list_t *tokens, uint32_t command) {
+  bool format = false;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (!format) {
+      if (!dep_token_static_equals(word, "%n"))
+        return false;
+      format = true;
+      continue;
+    }
+    dep_help_plain_topic_t name = {0};
+    return shell_source_visit_static_argument(
+               word->start, word->len, dep_help_plain_topic_byte, &name) &&
+           name.slash && !name.pattern;
+  }
+  return false;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -33850,6 +33872,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_token_static_equals(effective_builtin, "help") &&
           dep_help_summary(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_SUCCEED;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "printf") &&
+          dep_printf_bad_count_name(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED
