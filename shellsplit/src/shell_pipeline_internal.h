@@ -690,20 +690,17 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_execution_map_build(
         tail.has_pipeline || background;
     map->pipeline.local_background[i] = background;
     map->end[i] = end;
-    for (uint32_t member = i + 1;
-         member < limit && parsed->cmds[member].start < end; member++) {
+    uint32_t member = i + 1;
+    for (; member < limit && parsed->cmds[member].start < end; member++) {
       SHELL_PIPELINE_WORK();
       map->owner[member] = i;
       map->pipeline.local_background[member] = background;
     }
+    /* The final lexical fragment owns the outgoing list connector. */
+    if (member > i + 1)
+      map->pipeline.range_successor[i] =
+          map->pipeline.range_successor[member - 1];
   }
-  /* The final lexical fragment owns the stage's outgoing list connector.
-   * Compounds remain stages in their parent's list, not aliases for their
-   * first body range; the lexical scope sweep records that distinction. */
-  for (uint32_t i = 0; i < parsed->count; i++)
-    if (map->owner[i] != i)
-      map->pipeline.range_successor[map->owner[i]] =
-          map->pipeline.range_successor[i];
 }
 
 static SHELL_NONNULL(1, 2) inline shell_range_t
