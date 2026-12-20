@@ -12571,10 +12571,11 @@ static SHELL_NONNULL(2) bool dep_wait_name_byte(unsigned char byte,
 }
 
 /* If every explicit operand is invalid, none can wait or replace the
- * failure with a valid process or job status. */
+ * failure with a valid process or job status. A malformed numeric
+ * operand returns immediately under a terminated option list. */
 static SHELL_NONNULL(1) bool dep_wait_all_bad_names(
     const dep_token_list_t *tokens, uint32_t command) {
-  bool end_options = false, consumed = false;
+  bool end_options = false, consumed = false, bad_pid = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -12583,11 +12584,17 @@ static SHELL_NONNULL(1) bool dep_wait_all_bad_names(
       end_options = true;
       continue;
     }
+    if (bad_pid) {
+      if (!dep_word_is_single_argument(word))
+        return false;
+      continue;
+    }
     dep_wait_name_t name = {0};
     if (!shell_source_visit_static_argument(word->start, word->len,
                                             dep_wait_name_byte, &name) ||
         !name.invalid)
       return false;
+    bad_pid = end_options && name.numeric;
     consumed = true;
   }
   return consumed;
