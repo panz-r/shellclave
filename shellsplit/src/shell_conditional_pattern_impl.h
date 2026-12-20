@@ -1487,6 +1487,80 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
                               leading, trailing);
 }
 
+/* The explicit-list compiler proved the term grammar. Find the raw
+ * close without interpreting any protected byte as a separator. */
+static SHELL_NONNULL(1) size_t
+    case_star_pair_end(const conditional_set_pattern_t *p, size_t open,
+                       bool negate) {
+  if (open >= p->length || p->quoted[open] || p->bytes[open] != '[')
+    return 0;
+  size_t first = open + 1u + negate;
+  for (size_t i = first; i < p->length;) {
+    if (!shell_source_work_charge(1u))
+      return 0;
+    if (i != first && !p->quoted[i] && p->bytes[i] == ']')
+      return i;
+    if (!p->quoted[i] && p->bytes[i] == '[' && i + 1u < p->length &&
+        !p->quoted[i + 1u]) {
+      if (case_explicit_digit_class(p, i)) {
+        i += sizeof("[:digit:]") - 1u;
+        continue;
+      }
+      if (p->bytes[i + 1u] == '.') {
+        unsigned char symbol;
+        size_t width, after = conditional_symbol_end(p, i, '.', &symbol);
+        if (!after)
+          after = case_wide_collating_end(p, i, &width);
+        if (!after || !shell_source_work_charge(after - i))
+          return 0;
+        i = after;
+        continue;
+      }
+    }
+    ++i;
+  }
+  return 0;
+}
+
+static SHELL_NONNULL(1, 2, 5) shell_case_match_t
+    case_two_star_lists(const conditional_set_pattern_t *p, const char *subject,
+                        size_t length, size_t scalar_count, unsigned *modes) {
+  if (p->count != 3u || p->atoms[0].kind != '[' || p->atoms[1].kind != '*' ||
+      p->atoms[2].kind != '[')
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  const shell_scalar_pattern_atom_t *first = &p->atoms[0],
+                                    *second = &p->atoms[2];
+  size_t close = case_star_pair_end(p, 0, first->negate);
+  if (!close || close + 2u >= p->length || p->quoted[close + 1u] ||
+      p->bytes[close + 1u] != '*')
+    return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
+                                         : SHELL_CASE_UNSUPPORTED_PATTERN;
+  size_t open = close + 2u, last = case_star_pair_end(p, open, second->negate);
+  if (!last || last + 1u != p->length)
+    return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
+                                         : SHELL_CASE_UNSUPPORTED_PATTERN;
+  unsigned first_modes = 0, second_modes = 0;
+  shell_case_match_t a =
+      case_star_list_match(p, 1u + first->negate, close, first, subject, length,
+                           &first_modes, 0, 0, 0, 0, 0, false, true);
+  if (a == SHELL_CASE_MATCH_LIMIT || a == SHELL_CASE_UNSUPPORTED_PATTERN)
+    return a;
+  shell_case_match_t b =
+      case_star_list_match(p, open + 1u + second->negate, last, second, subject,
+                           length, &second_modes, 0, 0, 0, 0, 0, true, false);
+  if (b == SHELL_CASE_MATCH_LIMIT || b == SHELL_CASE_UNSUPPORTED_PATTERN)
+    return b;
+  unsigned both = first_modes & second_modes;
+  if (length < 2u)
+    both &= ~(unsigned)CASE_MATCH_BYTE_MODE;
+  if (scalar_count < 2u)
+    both &= ~(unsigned)CASE_MATCH_UTF8_MODE;
+  *modes |= both;
+  return both == CASE_MATCH_BOTH_MODES ? SHELL_CASE_MATCH
+         : both                        ? SHELL_CASE_MAY_MATCH
+                                       : SHELL_CASE_NO_MATCH;
+}
+
 static SHELL_NONNULL(1, 5) shell_case_match_t
     case_explicit_set_match(const char *word, size_t length,
                             const char *subject, size_t subject_length,
@@ -1512,6 +1586,10 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   if (pattern.has_nonascii_set && bounds.prefix != subject_length) {
     shell_case_match_t extended =
         case_affixed_star_list(&pattern, subject, subject_length, modes);
+    if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
+      return extended;
+    extended = case_two_star_lists(&pattern, subject, subject_length,
+                                   bounds.lower, modes);
     if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
       return extended;
     /* A single wide collating symbol has no byte-mode member. In
