@@ -36,7 +36,9 @@ typedef struct {
 
 /* Build a policy-independent, conservative flow graph from an unchanged
  * Shellsplit dependency graph. This tier owns no source data; owner IDs
- * refer to that graph's node indices. Storage must not overlap graph.
+ * refer to that graph's node indices. Other than ENTRY_ID, point IDs and
+ * routing points belong to this particular build, not the source contract.
+ * Storage must not overlap graph.
  *
  * The domain is foreground direct simple commands and certified nested
  * if/elif and brace lists over sequence, && and ||. Both command

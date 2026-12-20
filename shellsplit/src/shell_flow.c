@@ -206,15 +206,6 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
          (!has_groups || visited == model->stage_count);
 }
 
-enum {
-  FLOW_IN_SUCCESS,
-  FLOW_IN_FAILURE,
-  FLOW_STAGE,
-  FLOW_INVOKE,
-  FLOW_RAW_SUCCESS,
-  FLOW_RAW_FAILURE,
-};
-
 _Static_assert(SHELL_FLOW_MAX_POINTS <= UINT16_MAX, "flow point IDs");
 _Static_assert(SHELL_DEP_MAX_NODES < SHELL_FLOW_NO_OWNER, "flow owner IDs");
 
@@ -224,6 +215,13 @@ typedef struct {
   const control_shape_t *shape;
   uint16_t base[SHELL_DEP_MAX_NODES];
 } control_builder_t;
+
+/* A conditional stage has one bypass point, immediately before its entry.
+ * The other incoming status always enters the stage. Sequence stages and
+ * list heads need no status router. */
+static bool control_conditional(uint8_t connector) {
+  return connector == SHELL_EDGE_AND || connector == SHELL_EDGE_OR;
+}
 
 static SHELL_NONNULL(1) void control_link(shell_flow_graph_t *g, uint16_t from,
                                           uint16_t to) {
@@ -253,18 +251,21 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
     control_list_job_t job = work[--count];
     for (uint8_t id = job.head; id; id = shape->next[id - 1u]) {
       uint32_t i = id - 1u;
-      uint16_t base = b->base[i], stage = base + FLOW_STAGE;
+      uint16_t stage = b->base[i];
       uint8_t next = shape->next[i];
-      uint16_t success =
-          next ? b->base[next - 1u] + FLOW_IN_SUCCESS : job.on_success;
-      uint16_t failure =
-          next ? b->base[next - 1u] + FLOW_IN_FAILURE : job.on_failure;
+      uint16_t success = job.on_success, failure = job.on_failure;
+      if (next) {
+        uint8_t n = next - 1u, connector = shape->connector[n];
+        uint16_t entry = b->base[n];
+        success = entry - (connector == SHELL_EDGE_OR);
+        failure = entry - (connector == SHELL_EDGE_AND);
+      }
       if (++emitted > shape->stage_count)
         return false;
-      control_link(out, base + FLOW_IN_SUCCESS,
-                   shape->connector[i] == SHELL_EDGE_OR ? success : stage);
-      control_link(out, base + FLOW_IN_FAILURE,
-                   shape->connector[i] == SHELL_EDGE_AND ? failure : stage);
+      uint8_t connector = shape->connector[i];
+      if (control_conditional(connector))
+        control_link(out, stage - 1u,
+                     connector == SHELL_EDGE_AND ? failure : success);
 
       const shell_dep_node_t *node = &b->dep->nodes[i];
       bool compound = node->type == SHELL_NODE_GROUP;
@@ -276,19 +277,21 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         failure = swap;
       }
       if (!compound) {
-        control_link(out, stage, base + FLOW_INVOKE);
-        if (node->cmd.status_file_redirections)
+        uint16_t invoke = stage;
+        if (node->cmd.status_file_redirections) {
+          control_link(out, stage, ++invoke);
           control_link(out, stage, failure);
-        control_link(out, base + FLOW_INVOKE, base + FLOW_RAW_SUCCESS);
-        control_link(out, base + FLOW_INVOKE, base + FLOW_RAW_FAILURE);
-        control_link(out, base + FLOW_RAW_SUCCESS, success);
-        control_link(out, base + FLOW_RAW_FAILURE, failure);
+        }
+        control_link(out, invoke, invoke + 1u);
+        control_link(out, invoke, invoke + 2u);
+        control_link(out, invoke + 1u, success);
+        control_link(out, invoke + 2u, failure);
         continue;
       }
       uint8_t body = shape->body[i];
       if (!body)
         return false;
-      control_link(out, stage, b->base[body - 1u] + FLOW_STAGE);
+      control_link(out, stage, b->base[body - 1u]);
       if (node->group.kind == SHELL_GROUP_BRACE) {
         if (node->group.status_file_redirections)
           control_link(out, stage, failure);
@@ -302,11 +305,11 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         uint8_t tail = shape->tail[condition - 1u];
         uint8_t yes = shape->yes[tail - 1u], no = shape->no[tail - 1u];
         /* A false final condition without else completes successfully. */
-        uint16_t otherwise = no ? b->base[no - 1u] + FLOW_STAGE : success;
+        uint16_t otherwise = no ? b->base[no - 1u] : success;
         if ((scheduled += 2) > shape->stage_count)
           return false;
-        work[count++] = (control_list_job_t){b->base[yes - 1u] + FLOW_STAGE,
-                                             otherwise, condition};
+        work[count++] =
+            (control_list_job_t){b->base[yes - 1u], otherwise, condition};
         work[count++] = (control_list_job_t){success, failure, yes};
         if (!no)
           break;
@@ -340,23 +343,25 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
   out->points[EXIT_FAILURE] = (shell_flow_point_t){
       .kind = SHELL_FLOW_EXIT_FAILURE, .owner = SHELL_FLOW_NO_OWNER};
   for (uint32_t i = 0; i < graph->node_count; ++i) {
-    shell_dep_node_type_t type = graph->nodes[i].type;
-    if (type != SHELL_NODE_CMD && type != SHELL_NODE_GROUP)
+    const shell_dep_node_t *node = &graph->nodes[i];
+    if (node->type != SHELL_NODE_CMD && node->type != SHELL_NODE_GROUP)
       continue;
+    if (control_conditional(shape.connector[i]))
+      out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
     build.base[i] = used;
-    uint16_t count = type == SHELL_NODE_CMD ? 6 : 3;
-    for (uint16_t j = 0; j < count; ++j)
-      out->points[used + j] = (shell_flow_point_t){.owner = (uint8_t)i};
-    if (type == SHELL_NODE_CMD) {
-      out->points[used + FLOW_INVOKE].kind = SHELL_FLOW_INVOKE;
-      out->points[used + FLOW_RAW_SUCCESS].kind = SHELL_FLOW_RETURN_SUCCESS;
-      out->points[used + FLOW_RAW_FAILURE].kind = SHELL_FLOW_RETURN_FAILURE;
+    if (node->type == SHELL_NODE_GROUP || node->cmd.status_file_redirections)
+      out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
+    if (node->type == SHELL_NODE_CMD) {
+      out->points[used++] =
+          (shell_flow_point_t){.owner = (uint8_t)i, .kind = SHELL_FLOW_INVOKE};
+      out->points[used++] = (shell_flow_point_t){
+          .owner = (uint8_t)i, .kind = SHELL_FLOW_RETURN_SUCCESS};
+      out->points[used++] = (shell_flow_point_t){
+          .owner = (uint8_t)i, .kind = SHELL_FLOW_RETURN_FAILURE};
     }
-    used += count;
   }
   control_link(out, SHELL_FLOW_ENTRY_ID,
-               shape.head ? build.base[shape.head - 1u] + FLOW_STAGE
-                          : EXIT_SUCCESS);
+               shape.head ? build.base[shape.head - 1u] : EXIT_SUCCESS);
   if (!control_lists(&build, EXIT_SUCCESS, EXIT_FAILURE))
     return false;
   out->point_count = used;

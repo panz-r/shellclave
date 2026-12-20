@@ -193,6 +193,35 @@ static void script_flows(void) {
   }
 }
 
+/* Count only the graph emitted for a source shape, not its storage bound.
+ * Raw command outcomes stay explicit; only status-neutral routing shrinks. */
+static void compact_routes(void) {
+  static const struct {
+    const char *script;
+    unsigned points, edges;
+  } cases[] = {
+      {"verify; deploy", 9, 9},
+      {"verify && deploy", 10, 10},
+      {"verify || inspect && deploy", 14, 15},
+      {"! verify <config || deploy", 11, 12},
+      {"{ verify; } && deploy", 11, 11},
+      {"{ verify; } >log && deploy", 11, 12},
+  };
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t flow;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *src = cases[i].script;
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    CHECK(flow.point_count == cases[i].points);
+    unsigned edges = 0;
+    for (uint16_t v = 0; v < flow.point_count; ++v)
+      edges += flow.points[v].successor_count;
+    CHECK(edges == cases[i].edges);
+  }
+}
+
 static void uncertified_compounds(void) {
   static const char *scripts[] = {
       "! { verify; } >log && deploy",
@@ -223,6 +252,7 @@ int main(void) {
   all_four_point_graphs();
   larger_graphs();
   script_flows();
+  compact_routes();
   uncertified_compounds();
   puts("58,564 exhaustive rooted graphs, 2,000 larger graphs, a capacity "
        "graph, 14 script flows, and 5 unsupported shapes passed");
