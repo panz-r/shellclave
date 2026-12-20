@@ -935,14 +935,14 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     }
     if (item == '[' && !p->quoted[at] && at + 1u < end &&
         p->bytes[at + 1u] == '=' && !p->quoted[at + 1u]) {
-      size_t after = conditional_single_symbol_end(p->bytes, p->quoted,
-                                                   p->length, at, '=');
+      unsigned char member;
+      size_t after = conditional_symbol_end(p, at, '=', &member);
       if (!after || after > end || conditional_range_follows(p, after))
         return SHELL_CASE_UNSUPPORTED_PATTERN;
       /* Bash charcmp and charcmp_wc accept identical values before
        * consulting collation. A different byte might
        * collate equally in the executor's locale, so cannot prove absence. */
-      witness |= byte == p->bytes[at + 2u];
+      witness |= byte == member;
       excluded = false;
       has_class = true;
       at = after;
