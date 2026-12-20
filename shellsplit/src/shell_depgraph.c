@@ -12128,7 +12128,7 @@ static SHELL_NONNULL(2) bool dep_shopt_query_name_byte(unsigned char byte,
 /* Only an explicit query with a terminated option list is proved here. */
 static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
     const dep_token_list_t *tokens, uint32_t command) {
-  bool query = false, end_options = false, seen_name = false, slash = false;
+  bool query = false, end_options = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -12144,13 +12144,15 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
       query |= (flags & (UINT32_C(1) << ('q' - 'a'))) != 0;
       continue;
     }
-    if (seen_name ||
-        !shell_source_visit_static_argument(word->start, word->len,
-                                            dep_shopt_query_name_byte, &slash))
-      return false;
-    seen_name = true;
+    /* Both quiet query paths retain failure after any unknown option name. */
+    bool slash = false;
+    if (query &&
+        shell_source_visit_static_argument(word->start, word->len,
+                                           dep_shopt_query_name_byte, &slash) &&
+        slash)
+      return true;
   }
-  return query && seen_name && slash;
+  return false;
 }
 
 typedef struct {
