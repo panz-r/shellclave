@@ -12881,7 +12881,7 @@ static SHELL_NONNULL(2) bool dep_wait_name_byte(unsigned char byte,
     name->numeric = shell_ascii_digit(byte) != 0;
     /* Plain wait dispatches only digit-leading PIDs and percent jobspecs.
      * These punctuation prefixes cannot enter either path. */
-    name->invalid = shell_ascii_alpha(byte) || shell_ascii_in("./_:+", byte);
+    name->invalid = shell_ascii_alpha(byte) || shell_ascii_in("./_:+!@=", byte);
   } else if (name->numeric &&
              (shell_ascii_alpha(byte) || shell_ascii_in("/+-", byte))) {
     name->invalid = true;

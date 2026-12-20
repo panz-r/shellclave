@@ -1285,6 +1285,10 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"wait -- '!worker' && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin wait >report -- '@worker' && cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
       {"dirs -c '+-2' || cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
       {"command dirs '-+2' -c || cd \"$destination\"; printf x", "/home/user",
