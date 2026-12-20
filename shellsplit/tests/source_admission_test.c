@@ -6143,6 +6143,12 @@ static void source_composed_pattern_members(void) {
       {"[[ bsy == !(a)s?? ]]", true, false},
       {"[[ '' == !(a)? ]]", true, false},
       {"[[ éé == !(é)? ]]", false, false},
+      {"[[ xa == ?!(a) ]]", true, false},
+      {"[[ xb == ?!(a) ]]", true, true},
+      {"[[ xyb == ?\?!(a) ]]", true, true},
+      {"[[ xkbs == ?k!(a)s? ]]", true, false},
+      {"[[ xkbsz == ?k!(a)s? ]]", true, true},
+      {"[[ éé == ?!(é) ]]", false, false},
       /* end of extended bracket and affix cases */
   };
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {

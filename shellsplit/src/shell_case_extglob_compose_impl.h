@@ -477,7 +477,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
                                              &word, true) ||
       (subject && !shell_scalar_valid_literal_utf8(subject, subject_length)))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
-  /* If the first group is a complement, literal affixes and trailing
+  /* If the first group is a complement, literal affixes and outer
    * single-character wildcards force a unique span in each mode.
    * Variable-width wildcard affixes remain unsupported. */
   size_t negative_open = 0;
@@ -493,9 +493,15 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     break;
   }
   size_t prefix = negate ? negative_open - 1 : 0;
+  size_t prefix_start = 0;
+  if (negate && (features & CASE_NFA_QUESTION))
+    while (prefix_start < prefix && !word.quoted[prefix_start] &&
+           word.bytes[prefix_start] == '?')
+      ++prefix_start;
   if (negate && (!(features & CASE_NFA_COMPLEMENT) ||
-                 !case_extglob_run(&word, 0, prefix)))
+                 !case_extglob_run(&word, prefix_start, prefix)))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
+  size_t prefix_bytes = prefix - prefix_start;
   case_nfa_t machine;
   unsigned evidence = 0;
   for (unsigned mode = 0; mode < (subject ? 2u : 1u); ++mode) {
@@ -541,26 +547,35 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
         break;
       }
     }
-    if ((!subject_length && suffix_end < word.count) || hi == SIZE_MAX ||
-        hi < prefix + suffix)
+    if ((!subject_length && suffix_end < word.count) || hi == SIZE_MAX)
       continue;
-    if (!shell_source_work_charge(prefix + suffix))
+    size_t lo = 0, consumed = 0;
+    for (; consumed < prefix_start && lo < hi; ++consumed) {
+      if (!shell_source_work_charge(1))
+        return SHELL_CASE_MATCH_LIMIT;
+      lo += machine.utf8 ? shell_scalar_utf8_width(subject + lo, hi - lo) : 1;
+    }
+    if (consumed != prefix_start || hi - lo < prefix_bytes + suffix)
+      continue;
+    if (!shell_source_work_charge(prefix_bytes + suffix))
       return SHELL_CASE_MATCH_LIMIT;
-    if ((prefix && memcmp(word.bytes, subject, prefix)) ||
+    if ((prefix_bytes &&
+         memcmp(word.bytes + prefix_start, subject + lo, prefix_bytes)) ||
         (suffix &&
          memcmp(word.bytes + machine.cursor, subject + hi - suffix, suffix)))
       continue;
-    size_t span = hi - prefix - suffix;
+    lo += prefix_bytes;
+    size_t span = hi - lo - suffix;
     /* Definite transitions underapproximate the language. A second pass
      * only after a failed proof overapproximates it. If they disagree, no
      * exact mode result may enter the caller's evidence mask. */
     shell_case_match_t matched =
-        case_nfa_execute(&machine, program, subject + prefix, span, false);
+        case_nfa_execute(&machine, program, subject + lo, span, false);
     if (matched == SHELL_CASE_MATCH_LIMIT)
       return matched;
     if (matched == SHELL_CASE_NO_MATCH && machine.uncertain_set) {
       shell_case_match_t upper =
-          case_nfa_execute(&machine, program, subject + prefix, span, true);
+          case_nfa_execute(&machine, program, subject + lo, span, true);
       if (upper == SHELL_CASE_MATCH_LIMIT)
         return upper;
       if (upper != matched)
