@@ -490,8 +490,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       if (left.value == 0)
         return (arithmetic_value_t){.defined = true, .boolean = true};
       if (multiply(left.value, left.value, &square))
-        return left.value == -1 ? signed_magnitude(1)
-                                : (arithmetic_value_t){.nonzero = true};
+        return left.value == -1
+                   ? signed_magnitude(1)
+                   : (arithmetic_value_t){.nonzero = true,
+                                          .parity = parity(left) == PARITY_ODD
+                                                        ? PARITY_ODD
+                                                        : PARITY_UNKNOWN};
     }
     /* Zero and one are unchanged by every positive power. All
      * multiplications, including the executor's squarings, stay in range. */
