@@ -217,8 +217,15 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
         return false;
       /* Bash's raw rangecmp breaks collation ties by code point.
        * Equal endpoints therefore define an exact singleton. */
-      if (c == n->word->bytes[i + 2u]) {
-        set.bits[c / 64u] |= UINT64_C(1) << (c % 64u);
+      unsigned char last = n->word->bytes[i + 2u];
+      if (c == last || !n->utf8) {
+        /* LC_ALL=C/POSIX makes ASCII endpoint order byte order.
+         * A reversed interval contributes no members. */
+        for (unsigned ch = c; ch <= last; ++ch) {
+          if (!shell_source_work_charge(1))
+            return false;
+          set.bits[ch / 64u] |= UINT64_C(1) << (ch % 64u);
+        }
       } else {
         set.excluded = 0;
         set.uncertain = n->uncertain_set = true;
