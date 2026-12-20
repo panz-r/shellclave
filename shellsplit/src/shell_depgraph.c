@@ -30526,19 +30526,21 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     group_redirects->event_next[event] = group_event_head[group];
     group_event_head[group] = event;
   }
-  for (uint32_t edge = out->edge_count; edge-- > 0;) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GROUP_EVENTS);
-    const shell_dep_edge_t *item = &out->edges[edge];
-    uint32_t group = node_group[item->from], document = item->to;
-    if (group == UINT32_MAX) {
-      group = node_group[item->to];
-      document = item->from;
+  if (fast->group_count) {
+    for (uint32_t edge = out->edge_count; edge-- > 0;) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GROUP_EVENTS);
+      const shell_dep_edge_t *item = &out->edges[edge];
+      uint32_t group = node_group[item->from], document = item->to;
+      if (group == UINT32_MAX) {
+        group = node_group[item->to];
+        document = item->from;
+      }
+      if (group == UINT32_MAX || out->nodes[document].type != SHELL_NODE_DOC ||
+          out->nodes[document].doc.kind != SHELL_DOC_FILE)
+        continue;
+      group_redirects->file_next[edge] = group_file_head[group];
+      group_file_head[group] = edge;
     }
-    if (group == UINT32_MAX || out->nodes[document].type != SHELL_NODE_DOC ||
-        out->nodes[document].doc.kind != SHELL_DOC_FILE)
-      continue;
-    group_redirects->file_next[edge] = group_file_head[group];
-    group_file_head[group] = edge;
   }
   uint32_t group_entry_cursor = 0;
   locals->cwd_offset = cwd_offset;
