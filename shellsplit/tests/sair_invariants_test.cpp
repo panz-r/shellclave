@@ -100,6 +100,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {R"(${x/a?/zz} == 'zz cd')", "ab cd", true, true},
       {R"(${x/?/X} == 'X note')", "é note", false, false},
       {R"(! -t ${x#fd=})", "fd=not a number", true, true},
+      {R"('<'${x}'>' == '<one two>')", "one two", true, true},
+      {R"("a|${x}&b" == 'a|one two&b')", "one two", true, true},
       {R"('('${x}')' == '(one two)')", "one two", true, true},
       {R"("{${x}}" == '{one two}')", "one two", true, true},
       {R"('pre!'${x} == 'pre!one two')", "one two", true, true},
