@@ -2121,8 +2121,7 @@ static SHELL_NONNULL(1, 2, 3) bool case_proof_finite_covered(
     if (!atom || complement || atom == UINT64_MAX)
       return false;
     unsigned choices = (unsigned)shell_popcount64(atom);
-    if ((combinations != 1 && choices != 1) ||
-        choices > MAX_WORDS / combinations)
+    if (choices > MAX_WORDS / combinations)
       return false;
     combinations *= choices;
     domains[width++] = atom;
