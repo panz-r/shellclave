@@ -37716,7 +37716,8 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
         ++end;
         continue;
       }
-      if (interior < 0x80 && interior != '\t' && !shell_ascii_alnum(interior) &&
+      if (interior < 0x80 && interior != '\t' && interior != '\n' &&
+          !shell_ascii_alnum(interior) &&
           !shell_ascii_in(" _.-+/@:,?*[]=;#&|<>(){}!~^%", interior))
         return false;
     }
@@ -37764,11 +37765,11 @@ static SHELL_NONNULL(1) bool dep_loop_literal_default(
   return true;
 }
 
-/* A quoted literal run has no expansion, newline or escape spelling. */
+/* A quoted literal run has no active expansion or escape spelling. */
 static bool dep_loop_subject_quoted_byte(unsigned char byte) {
   return byte >= 0x80 || shell_ascii_alnum(byte) ||
          shell_ascii_in(" _.-+/@:,?*[]=;#&|<>(){}!~^%", byte) || byte == '\t' ||
-         byte == '\'';
+         byte == '\n' || byte == '\'';
 }
 
 /* Forward gaps may contain a protected quote rather than a delimiter.
@@ -37794,14 +37795,12 @@ static SHELL_NONNULL(1) size_t
     dep_loop_subject_quoted_backstep(const char *text, size_t begin,
                                      size_t end) {
   unsigned char byte = text[end - 1];
-  if (dep_loop_subject_quoted_byte(byte))
-    return 1;
   if ((byte == '"' || byte == '$' || byte == '\\' || byte == '`' ||
        byte == '\n') &&
       end - begin >= 2 && text[end - 2] == '\\' &&
       (end - begin == 2 || text[end - 3] != '\\'))
     return 2;
-  return 0;
+  return dep_loop_subject_quoted_byte(byte) ? 1u : 0u;
 }
 
 static SHELL_NONNULL(1) bool dep_loop_literal_path_operand(
