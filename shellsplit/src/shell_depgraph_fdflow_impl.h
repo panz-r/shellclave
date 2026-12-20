@@ -2244,6 +2244,10 @@ static SHELL_NONNULL(1) bool dep_scratch_possible(const dep_route_set_t *fact) {
  * no incoming alternative. Keep that information alongside possible saves. */
 static SHELL_NONNULL(1, 2) bool dep_scratch_join(dep_route_set_t *out,
                                                  const dep_route_set_t *other) {
+  if (!out->count && !other->count && !out->truncated && !other->truncated) {
+    out->ready = true;
+    return true;
+  }
   bool ordinary = !dep_scratch_definite(out) || !dep_scratch_definite(other);
   out->truncated |= other->truncated;
   for (uint32_t i = 0; i < other->count; ++i)
