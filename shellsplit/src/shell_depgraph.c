@@ -11906,28 +11906,53 @@ static SHELL_NONNULL(1) bool dep_hash_missing_names(
   return required;
 }
 
+typedef struct {
+  const char *allowed;
+  uint32_t bits;
+  bool started;
+} dep_static_short_flags_t;
+
+static SHELL_NONNULL(2) bool dep_static_short_flag_byte(unsigned char byte,
+                                                        void *context) {
+  dep_static_short_flags_t *flags = context;
+  if (!flags->started) {
+    flags->started = true;
+    return byte == '-';
+  }
+  if (byte < 'a' || byte > 'z' || !shell_ascii_in(flags->allowed, byte))
+    return false;
+  flags->bits |= UINT32_C(1) << (byte - 'a');
+  return true;
+}
+
+/* Return the bit set for a complete static cluster of known
+ * argument-free lowercase options, or zero when it is not such a cluster. */
+static SHELL_NONNULL(1, 2) uint32_t
+    dep_static_short_flags(const dep_token_t *word, const char *allowed) {
+  dep_static_short_flags_t flags = {.allowed = allowed};
+  return shell_source_visit_static_argument(word->start, word->len,
+                                            dep_static_short_flag_byte, &flags)
+             ? flags.bits
+             : 0;
+}
+
 /* Distinct history file modes conflict before history or file effects. */
 static SHELL_NONNULL(1) bool dep_history_file_conflict(
     const dep_token_list_t *tokens, uint32_t command) {
-  unsigned mode = 0;
+  uint32_t mode = 0;
+  const uint32_t files =
+      (UINT32_C(1) << ('a' - 'a')) | (UINT32_C(1) << ('n' - 'a')) |
+      (UINT32_C(1) << ('r' - 'a')) | (UINT32_C(1) << ('w' - 'a'));
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
-    const dep_token_t *word = &tokens->tokens[i];
-    unsigned next = dep_token_static_equals(word, "-a")   ? 1u
-                    : dep_token_static_equals(word, "-n") ? 2u
-                    : dep_token_static_equals(word, "-r") ? 3u
-                    : dep_token_static_equals(word, "-w") ? 4u
-                                                          : 0u;
-    if (next) {
-      if (mode && mode != next)
-        return true;
-      mode = next;
-    } else if (!dep_token_static_equals(word, "-c") &&
-               !dep_token_static_equals(word, "-s") &&
-               !dep_token_static_equals(word, "-p")) {
+    /* -d owns an argument; do not treat its attached bytes as flags. */
+    uint32_t flags = dep_static_short_flags(&tokens->tokens[i], "acnpsrw");
+    if (!flags)
       return false;
-    }
+    mode |= flags & files;
+    if (mode && (mode & (mode - 1)))
+      return true;
   }
   return false;
 }
