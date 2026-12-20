@@ -1439,19 +1439,26 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   while (hi > lo && !p->atoms[hi - 1u].kind)
     --hi;
   size_t prefix = lo, suffix = p->count - hi;
-  bool leading_question = lo < hi && p->atoms[lo].kind == '?';
-  if (leading_question) {
+  size_t leading_question = 0, trailing_question = 0;
+  while (lo < hi && p->atoms[lo].kind == '?') {
+    if (!shell_source_work_charge(1u))
+      return SHELL_CASE_MATCH_LIMIT;
     if (p->quoted[lo] || p->bytes[lo] != '?')
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     ++lo;
+    ++leading_question;
   }
-  bool trailing_question = lo < hi && p->atoms[hi - 1u].kind == '?';
-  if (trailing_question) {
-    size_t raw = p->length - suffix - 1u;
+  while (lo < hi && p->atoms[hi - 1u].kind == '?') {
+    size_t raw = p->length - suffix - trailing_question - 1u;
+    if (!shell_source_work_charge(1u))
+      return SHELL_CASE_MATCH_LIMIT;
     if (p->quoted[raw] || p->bytes[raw] != '?')
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     --hi;
+    ++trailing_question;
   }
+  if (leading_question > 8u || trailing_question > 8u)
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (hi - lo < 2u)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   bool leading = p->atoms[lo].kind == '*';
@@ -1486,23 +1493,32 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
       memcmp(p->bytes + p->length - suffix, subject + length - suffix, suffix))
     return SHELL_CASE_NO_MATCH;
   size_t middle = length - prefix - suffix;
-  size_t wide_skip =
-      leading_question ? shell_scalar_utf8_width(subject + prefix, middle) : 0u;
-  if (leading_question && (!wide_skip || !shell_source_work_charge(wide_skip)))
-    return wide_skip ? SHELL_CASE_MATCH_LIMIT : SHELL_CASE_NO_MATCH;
-  size_t wide_trim = 0;
-  if (trailing_question) {
-    size_t at = length - suffix - 1u;
+  size_t wide_skip = 0, wide_trim = 0;
+  if (((unsigned char)subject[prefix] & 0xc0u) == 0x80u ||
+      (suffix && ((unsigned char)subject[length - suffix] & 0xc0u) == 0x80u))
+    wide_skip = wide_trim = middle;
+  for (size_t j = 0; j < leading_question && wide_skip < middle; ++j) {
+    size_t width = shell_scalar_utf8_width(subject + prefix + wide_skip,
+                                           middle - wide_skip);
+    if (!width)
+      break;
+    if (!shell_source_work_charge(width))
+      return SHELL_CASE_MATCH_LIMIT;
+    wide_skip += width;
+  }
+  for (size_t j = 0; j < trailing_question && wide_trim < middle; ++j) {
+    size_t end_at = length - suffix - wide_trim;
+    size_t at = end_at - 1u;
     while (((unsigned char)subject[at] & 0xc0u) == 0x80u)
       --at;
-    wide_trim = length - suffix - at;
-    if (!shell_source_work_charge(wide_trim))
+    if (!shell_source_work_charge(end_at - at))
       return SHELL_CASE_MATCH_LIMIT;
+    wide_trim += end_at - at;
   }
-  return case_star_list_match(p, inner, end, &p->atoms[slot], subject + prefix,
-                              middle, modes, leading_question, wide_skip,
-                              trailing_question, wide_trim, post_length,
-                              leading, trailing);
+  return case_star_list_match(
+      p, inner, end, &p->atoms[slot], subject + prefix, middle, modes,
+      leading_question < middle ? leading_question : middle, wide_skip,
+      trailing_question, wide_trim, post_length, leading, trailing);
 }
 
 /* The explicit-list compiler proved the term grammar. Find the raw

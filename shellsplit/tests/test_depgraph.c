@@ -26420,6 +26420,9 @@ TEST(ordinary_two_anchored_pairs_around_elastic_middle) {
 TEST(ordinary_mixed_bridge_with_one_fixed_outer_edge) {
   shell_dep_graph_t graph;
   static const char *const scripts[] = {
+      "case zabécdw in z??*[é]*??w) cat <p/yes ;; *) cat <p/no ;; esac",
+      "case zécdw in z??*[é]*??w) cat <p/no ;; *) cat <p/yes ;; esac",
+      "case zabéw in z??*[é]*??w) cat <p/no ;; *) cat <p/yes ;; esac",
       "case xλaYqz in [x]λa?[éq]*) cat <p/yes ;; *) cat <p/no ;; esac",
       "case zxλaYqz in [x]λa?[éq]*) cat <p/no ;; *) cat <p/yes ;; esac",
       "case zxλaYq in *[x]λa?[éq]) cat <p/yes ;; *) cat <p/no ;; esac",
