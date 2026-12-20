@@ -25982,6 +25982,21 @@ TEST(ordinary_three_exact_suffix_lists) {
   pass_count++;
 }
 
+TEST(ordinary_ordered_floating_lists) {
+  shell_dep_graph_t graph;
+  static const char *const scripts[] = {
+      "case xébaλy in *[é]*[λ]*) cat <p/yes ;; *) cat <p/no ;; esac",
+      "case xλbaéy in *[é]*[λ]*) cat <p/no ;; *) cat <p/yes ;; esac",
+      "case xéy in *[é]*[é]*|??\?) cat <p/yes ;; *) cat <p/no ;; esac",
+  };
+  for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
+    ASSERT(parse(scripts[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  pass_count++;
+}
+
 TEST(case_ordinary_portable_digit_class) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -37374,6 +37389,7 @@ int main(int argc, char **argv) {
   RUN(ordinary_suffix_lists_with_single_unit_gap);
   RUN(ordinary_floating_lists_with_single_unit_gap);
   RUN(ordinary_three_exact_suffix_lists);
+  RUN(ordinary_ordered_floating_lists);
   RUN(case_ordinary_portable_digit_class);
   RUN(case_set_compound_digit_class);
   RUN(case_utf8_members_with_ascii_selector);
