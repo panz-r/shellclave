@@ -168,8 +168,9 @@ bool shell_visit_static_word(const char *text, size_t length,
       length != 0 && (first == length || text[first] != '#') &&
       shell_source_bytes_status(text, length) == SHELL_SOURCE_COMPLETE &&
       shell_source_skip_complete_shell_word(text, length, 0, &after) &&
-      after == length &&
-      shell_word_visit_static_value(text, length, NULL, NULL, decoded_length);
+      after == length && !shell_source_complete_word_is_dynamic(text, length) &&
+      shell_process_visit_word_value(text, length, NULL, NULL,
+                                     decoded_length) == SHELL_PROCESS_OK;
   /* A successful prefix is meaningful only after establishing that the
    * complete static value exists. The low-level decoder deliberately permits
    * early termination before a later unsupported ANSI-C escape. */
