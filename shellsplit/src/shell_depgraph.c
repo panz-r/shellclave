@@ -23200,6 +23200,16 @@ static SHELL_NONNULL(1, 3) bool dep_pattern_anchor_disjoint(
     const shell_scalar_pattern_atom_t *a = &atoms[prefix ? j : count - j - 1];
     if (a->kind == '*')
       break;
+    if (a->kind == '?') {
+      size_t stop = j + 1;
+      while (stop < count && stop < run &&
+             atoms[prefix ? stop : count - stop - 1].kind == '?')
+        ++stop;
+      if (!shell_source_work_charge(stop - j))
+        return false;
+      j = stop - 1;
+      continue;
+    }
     if (!shell_source_work_charge(a->set_length + 1u))
       return false;
     if (!shell_scalar_pattern_atom_matches(
