@@ -1551,6 +1551,36 @@ static SHELL_NONNULL(1) bool case_proof_fixed_covers(const char *source,
          after == end;
 }
 
+static SHELL_NONNULL(1, 4) bool case_proof_fixed_width(const char *source,
+                                                       size_t start, size_t end,
+                                                       size_t *width) {
+  *width = 0;
+  while (start < end) {
+    bool complement;
+    if (!case_proof_fixed_atom(source, end, &start, true, &complement))
+      return false;
+    ++*width;
+  }
+  return true;
+}
+
+static SHELL_NONNULL(1) bool case_proof_fixed_suffix(const char *source,
+                                                     size_t other,
+                                                     size_t other_end,
+                                                     size_t start, size_t end) {
+  size_t outer_width, inner_width;
+  if (!case_proof_fixed_width(source, other, other_end, &outer_width) ||
+      !case_proof_fixed_width(source, start, end, &inner_width) ||
+      inner_width < outer_width)
+    return false;
+  for (size_t skip = inner_width - outer_width; skip; --skip) {
+    bool complement;
+    if (!case_proof_fixed_atom(source, end, &start, true, &complement))
+      return false;
+  }
+  return case_proof_fixed_covers(source, other, other_end, start, end, true);
+}
+
 static SHELL_NONNULL(1) size_t
     case_proof_first_star(const char *source, size_t start, size_t end) {
   for (size_t i = start; i < end; i++) {
@@ -1582,8 +1612,7 @@ static SHELL_NONNULL(1) bool case_proof_aligned_star(const char *source,
     if (!case_proof_fixed_atom(source, inner, &after, true, &complement))
       return false;
   }
-  return case_proof_fixed_covers(source, outer + 1, other_end, inner + 1, end,
-                                 true);
+  return case_proof_fixed_suffix(source, outer + 1, other_end, inner + 1, end);
 }
 
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
