@@ -34213,6 +34213,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_token_static_equals(effective_builtin, "printf") &&
           dep_printf_bad_assignment_name(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
+      /* Getopt rejects unknown wait options before examining jobs. */
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "wait") &&
+          dep_bad_short_options(tokens, effective_command, "fnp", false, "p"))
+        outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED
