@@ -336,6 +336,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         break;
       }
     }
+    /* Values with different low bits cannot be equal. Equal low
+     * bits alone do not prove equality. */
+    if (op == OP_EQ || op == OP_NE) {
+      int a = parity(left), b = parity(right);
+      if (a != PARITY_UNKNOWN && b != PARITY_UNKNOWN && a != b)
+        return known(op == OP_NE);
+    }
     /* A status-only nonzero value is unequal to zero, regardless of
      * integer width. No comparison follows from an error-valued unknown. */
     if ((op == OP_EQ || op == OP_NE) && truth_known(left) &&
