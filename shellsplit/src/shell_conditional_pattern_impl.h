@@ -848,6 +848,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   static const struct {
     const char *term, *members;
   } classes[] = {
+      {"[:blank:]", " \t"},
       {"[:space:]", " \t\n\v\f\r"},
       {"[:xdigit:]", "0123456789ABCDEFabcdef"},
   };

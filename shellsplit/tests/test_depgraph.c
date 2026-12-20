@@ -22858,6 +22858,22 @@ TEST(case_ordinary_required_space) {
   pass_count++;
 }
 
+TEST(case_ordinary_required_blank) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const char *selected[] = {
+      "case ' ' in [[:blank:]]) cat <p/yes;; *) cat <p/no;; esac",
+      "case ' ' in [![:blank:]]) cat <p/no;; *) cat <p/yes;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(selected) / sizeof(*selected); ++i) {
+    ASSERT(shell_dep_graph_parse(selected[i], strlen(selected[i]), "/tmp",
+                                 &limits, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  pass_count++;
+}
+
 TEST(case_ordinary_portable_digit_class) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -31664,6 +31680,7 @@ int main(int argc, char **argv) {
   RUN(case_ordinary_negated_explicit_sets);
   RUN(case_ordinary_required_xdigit);
   RUN(case_ordinary_required_space);
+  RUN(case_ordinary_required_blank);
   RUN(case_ordinary_portable_digit_class);
   RUN(case_set_compound_digit_class);
   RUN(case_utf8_members_with_ascii_selector);
