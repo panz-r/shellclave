@@ -36817,7 +36817,8 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
             (path_literals ? dep_loop_literal_path_operand(&choice)
                            : dep_loop_literal_default(&choice))) ||
            ((choice.op == '+' || choice.op == 'A') &&
-            dep_loop_literal_default(&choice)))) {
+            (path_literals ? dep_loop_literal_path_operand(&choice)
+                           : dep_loop_literal_default(&choice))))) {
         transform = true;
         literal = true;
       }
@@ -36962,11 +36963,9 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_plain_fragments(
       return false;
     if (choice.op == 'L')
       continue; /* The planner requires a length shared by both modes. */
-    if (choice.op == '-' || choice.op == 'D') {
-      if (!dep_loop_literal_path_operand(&choice))
-        return false;
-    } else if ((choice.op != '+' && choice.op != 'A') ||
-               !dep_loop_literal_default(&choice))
+    if ((choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
+         choice.op != 'A') ||
+        !dep_loop_literal_path_operand(&choice))
       return false;
   }
   return shell_source_resource_error() == SHELL_OK;
