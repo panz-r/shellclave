@@ -5521,6 +5521,8 @@ static SHELL_NONNULL(1) inline bool shell_source_glob_scan_step(
   SHELL_SOURCE_WORD_SCAN(1);
   if (shell_source_work_exhausted())
     return false;
+  if (!scan->states && !scan->anchored_states && (literal || byte != '['))
+    return false;
   if (scan->anchored_states)
     scan->anchored_complete |= shell_source_glob_state_step(
         &scan->anchored_states, byte, literal, false);
