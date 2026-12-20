@@ -38101,8 +38101,10 @@ static SHELL_NONNULL(1) size_t
   unsigned char byte = text[end - 1];
   if (byte == '\\' && end - begin >= 2 && text[end - 2] == '\\')
     return 2;
-  if ((byte == '"' || byte == '$' || byte == '`' || byte == '\n') &&
-      end - begin >= 2 && text[end - 2] == '\\') {
+  const bool protected =
+      byte == '"' || byte == '$' || byte == '`' || byte == '\n';
+  const bool literal = dep_loop_subject_quoted_byte(byte);
+  if ((protected || literal) && end - begin >= 2 && text[end - 2] == '\\') {
     size_t slash = end - 2;
     while (slash > begin && text[slash - 1] == '\\') {
       SHELL_SOURCE_WORD_SCAN(1);
@@ -38110,8 +38112,9 @@ static SHELL_NONNULL(1) size_t
         return 0;
       --slash;
     }
-    /* A pair contributes a literal backslash. Only an odd run shields
-     * the following quote-sensitive byte. */
+    /* An even run leaves complete pairs. In an odd run, the final
+     * backslash belongs with this byte, whether it shields syntax or is
+     * itself literal before an ordinary quoted byte. */
     if ((end - 1 - slash) % 2u)
       return 2;
   }
