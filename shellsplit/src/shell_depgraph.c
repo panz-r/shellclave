@@ -12727,6 +12727,33 @@ static SHELL_NONNULL(1) bool dep_getopts_missing_operand(
   return true;
 }
 
+/* A slash-bearing plain name cannot receive the result of getopts.
+ * Keep OPTIND/OPTARG effects: Bash may update them before rejecting it. */
+static SHELL_NONNULL(1) bool dep_getopts_bad_destination(
+    const dep_token_list_t *tokens, uint32_t command) {
+  unsigned operand = 0;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (operand == 0) {
+      if (!dep_token_static_equals(word, "--"))
+        return false;
+    } else if (operand == 1) {
+      if (!dep_word_is_single_argument(word) ||
+          !shell_builtin_word_guarantees_argument(word->start, word->len))
+        return false;
+    } else {
+      dep_help_plain_topic_t name = {0};
+      return shell_source_visit_static_argument(
+                 word->start, word->len, dep_help_plain_topic_byte, &name) &&
+             name.slash && !name.pattern;
+    }
+    ++operand;
+  }
+  return false;
+}
+
 /* command accepts these static options without consuming operands. With
  * no target or query subject it returns before search or execution. */
 static SHELL_NONNULL(1) bool dep_command_without_subject(
@@ -34506,6 +34533,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "getopts") &&
           (dep_getopts_missing_operand(tokens, effective_command) ||
+           dep_getopts_bad_destination(tokens, effective_command) ||
            dep_bad_short_options(tokens, effective_command, "", false, NULL)))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (command < tokens->count &&

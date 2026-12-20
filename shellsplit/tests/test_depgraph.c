@@ -1285,6 +1285,8 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"getopts -- a bad/name -a && cd /tmp; printf x", "/home/user",
+       "/home/user"},
       {"printf -- && cd /tmp; printf x", "/home/user", "/home/user"},
       {"command -pv -- || cd /tmp; printf x", "/home/user", "/home/user"},
       {"cd \"$OPTIONS\" - extra; pwd", "/home/user", "/home/user"},
@@ -1470,6 +1472,7 @@ TEST(cwd_decoded_operand_matrix) {
       "shopt -- extglob nocaseglob && cd \"$destination\"; printf x",
       "cd \"$OPTIONS\" -; pwd",
       "command -pv -- \"$name\" || cd \"$destination\"; printf x",
+      "getopts -- a opt -a && cd \"$destination\"; printf x",
       "printf -- \"$format\" && cd \"$destination\"; printf x",
       "umask -S -- ug=rw && cd \"$destination\"; printf x",
       "wait -- unknown 123 && cd \"$destination\"; printf x",
