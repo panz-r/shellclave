@@ -1096,10 +1096,13 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_named_allocation_choices(
   }
   /* A closed private allocation above the searched range keeps its slot
    * available to a later search that passes fd 63. */
+  if (!low_free || !(choices->slots[0].tail_domain.may_free ||
+                     choices->slots[0].tail_domain.may_occupied))
+    return choices->slots[0].count || choices->slots[1].count;
   dep_route_set_t available =
       dep_fd_raw_fact(state, journal, dep_fd_numeric(SHELL_DEP_FD_NONE),
                       DEP_FD_ACCESS_AVAILABLE);
-  if (available.truncated && low_free &&
+  if (available.truncated &&
       shell_fd_occupancy_feasible(&choices->slots[0].tail_domain))
     return false;
   for (uint32_t candidate = 0; candidate < available.count; candidate++)
@@ -1109,9 +1112,6 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_named_allocation_choices(
                          dep_fd_numeric(available.routes[candidate].value),
                          DEP_FD_ACCESS_SELECTOR)
              .count &&
-        low_free &&
-        (choices->slots[0].tail_domain.may_free ||
-         choices->slots[0].tail_domain.may_occupied) &&
         !dep_allocation_choice_add(&choices->slots[0],
                                    available.routes[candidate],
                                    choices->slots[0].tail_domain, -1))
