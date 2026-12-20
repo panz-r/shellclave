@@ -853,6 +853,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       {"[:blank:]", " \t"},
       {"[:space:]", " \t\n\v\f\r"},
       {"[:lower:]", "abcdefghijklmnopqrstuvwxyz"},
+      {"[:upper:]", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"},
       {"[:xdigit:]", "0123456789ABCDEFabcdef"},
   };
   if (p->length < 4 || p->bytes[0] != '[' || p->bytes[p->length - 1] != ']')
