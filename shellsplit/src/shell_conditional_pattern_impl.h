@@ -1610,7 +1610,7 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   if (p->atoms[anchor].kind != '[')
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t slot = anchor + 1u;
-  bool question = !suffix && p->atoms[slot].kind == '?';
+  bool question = p->atoms[slot].kind == '?';
   if (question)
     ++slot;
   while (!question && slot < p->count && !p->atoms[slot].kind) {
@@ -1646,13 +1646,20 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
       return SHELL_CASE_MATCH_LIMIT;
     size_t bcut = length > 1u + bridge ? length - 1u - bridge : 0u;
     size_t wcut = tail > bridge ? tail - bridge : 0u;
-    if (bcut) {
+    if (question && tail) {
+      wcut = tail - 1u;
+      while (((unsigned char)subject[wcut] & 0xc0u) == 0x80u)
+        --wcut;
+      if (!shell_source_work_charge(tail - wcut))
+        return SHELL_CASE_MATCH_LIMIT;
+    }
+    if (!question && bcut) {
       if (!shell_source_work_charge(bridge))
         return SHELL_CASE_MATCH_LIMIT;
       if (memcmp(subject + bcut, p->bytes + close + 1u, bridge))
         bcut = 0;
     }
-    if (wcut) {
+    if (!question && wcut) {
       if (!shell_source_work_charge(bridge))
         return SHELL_CASE_MATCH_LIMIT;
       if (((unsigned char)subject[wcut] & 0xc0u) == 0x80u ||
