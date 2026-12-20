@@ -789,11 +789,22 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
             /* Neither a byte of a UTF-8 member nor its code point can
              * equal an ASCII selector unit. Keep this proof ASCII-only. */
             size_t width = conditional_utf8_literal_width(p, i);
-            if (!width || !shell_source_work_charge(width) ||
-                conditional_range_follows(p, i + width))
+            if (!width || !shell_source_work_charge(width))
               return false;
+            size_t stop = i + width;
+            if (conditional_range_follows(p, stop)) {
+              size_t rhs = stop + 1u;
+              if (conditional_utf8_literal_width(p, rhs) != width ||
+                  memcmp(p->bytes + i, p->bytes + rhs, width) ||
+                  !shell_source_work_charge(width + 1u))
+                return false;
+              for (size_t j = 0; j < width; ++j)
+                if (p->quoted[i + j] || p->quoted[rhs + j])
+                  return false;
+              stop = rhs + width;
+            }
             p->has_nonascii_set = true;
-            i += width - 1u;
+            i = stop - 1u;
             continue;
           }
           if (byte == '[' && case_explicit_digit_class(p, i)) {
@@ -1334,6 +1345,18 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
             return SHELL_CASE_MATCH_LIMIT;
           member |= next == width &&
                     !memcmp(pattern.bytes + end, value + matched, width);
+          if (current >= 128u &&
+              conditional_range_follows(&pattern, end + width)) {
+            size_t rhs = end + width + 1u;
+            /* The compiled set proved equal raw endpoints in UTF-8.
+             * A still-live byte path requires a separate range proof. */
+            if (rhs >= stop || width > stop - rhs || byte_hit)
+              return SHELL_CASE_UNSUPPORTED_PATTERN;
+            if (!shell_source_work_charge(width + 1u))
+              return SHELL_CASE_MATCH_LIMIT;
+            end = rhs + width;
+            continue;
+          }
           if (byte_hit) {
             if (!shell_source_work_charge(width))
               return SHELL_CASE_MATCH_LIMIT;
