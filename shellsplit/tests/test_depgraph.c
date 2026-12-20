@@ -20814,6 +20814,18 @@ TEST(lowered_loop_open_file_limit_query_with_selection) {
   pass_count++;
 }
 
+TEST(lowered_loop_nullglob_query) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in x y; do shopt -q nullglob; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for i in x; do shopt -s nullglob; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do shopt -q \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_printf_escape_data) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do printf '%b' \"$i\\\\n\" >out; done", &graph) ==
@@ -37473,6 +37485,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_open_file_limit_query);
   RUN(lowered_loop_hexadecimal_float_output);
   RUN(lowered_loop_open_file_limit_query_with_selection);
+  RUN(lowered_loop_nullglob_query);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_printf_left_aligned_precision_only);
