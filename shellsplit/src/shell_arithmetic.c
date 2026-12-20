@@ -429,6 +429,17 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return nonzero_magnitude(a ^ b);
       }
     }
+    if (op == OP_RIGHT && left.upper_two) {
+      if (right.boolean)
+        return (arithmetic_value_t){.defined = true, .upper_two = true};
+      if (right.known && right.value >= 0 && right.value < 64) {
+        if (right.value == 0)
+          return left;
+        if (right.value == 1)
+          return (arithmetic_value_t){.defined = true, .boolean = true};
+        return known(0);
+      }
+    }
     /* Shifting zero or one by zero or one always stays in range.
      * A right shift also preserves the Boolean result interval. */
     if (left.boolean && right.boolean && (op == OP_LEFT || op == OP_RIGHT))
