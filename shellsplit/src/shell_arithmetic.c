@@ -402,6 +402,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return known(-1);
     /* The only bit a Boolean can set is already set in an odd mask. */
     if (op == OP_BITOR) {
+      /* Only bit zero can differ from an all-ones value. */
+      if (left.lower_two && truth_nonzero(left) && right.known)
+        return parity(right) == PARITY_ODD ? known(-1) : left;
+      if (right.lower_two && truth_nonzero(right) && left.known)
+        return parity(left) == PARITY_ODD ? known(-1) : right;
       if (left.boolean && parity(right) == PARITY_ODD)
         return right;
       if (right.boolean && parity(left) == PARITY_ODD)
