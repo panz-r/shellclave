@@ -37860,7 +37860,7 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
     return true;
   }
   if (byte == '\\' && limit - *cursor >= 2 &&
-      (shell_ascii_in("*?[] \t;|&<>()$`\\\"'", text[*cursor + 1]) ||
+      (shell_ascii_in("*?[] \t\n;|&<>()$`\\\"'", text[*cursor + 1]) ||
        (path_literals && dep_loop_path_escaped_byte(text[*cursor + 1])))) {
     *cursor += 2;
     return true;
