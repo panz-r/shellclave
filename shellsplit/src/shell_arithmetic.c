@@ -425,7 +425,7 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       if (op == OP_RIGHT)
         return known(0);
       if (right.value < 63)
-        return (arithmetic_value_t){.defined = true};
+        return (arithmetic_value_t){.defined = true, .parity = PARITY_EVEN};
     }
     /* Both Boolean shift counts are valid. Keep left shifts within
      * the signed range even for the larger possible count. */
@@ -835,8 +835,10 @@ static SHELL_NONNULL(1) arithmetic_value_t
       else if (value.defined && c == '-')
         value = (arithmetic_value_t){.defined = value.boolean};
       else if (value.defined) {
-        if (c == '!' || c == '~')
+        if (c == '!' || c == '~') {
           value.boolean = c == '!';
+          value.parity = PARITY_UNKNOWN;
+        }
       } else if (c == '~' && parity(value) == PARITY_EVEN)
         value = nonzero_magnitude(1);
       else if (c == '~' || (c == '-' && !value.magnitude_known))
