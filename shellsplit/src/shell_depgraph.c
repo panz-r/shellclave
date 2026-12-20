@@ -45523,12 +45523,6 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
       ++case_capacity;
     observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION;
-    bool value_ok =
-        op->value_kind == SHELL_SAIR_VALUE_NONE ? !op->value && !op->value_len
-        : op->value_kind == SHELL_SAIR_VALUE_EXACT
-            ? op->value &&
-                  dep_validate_scalar_span(scalars, op->value, op->value_len)
-            : !op->value && !op->value_len;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
         op->kind > SHELL_SAIR_LOOP_TRANSFER || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
@@ -45536,12 +45530,20 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
         !op->source_length || op->source_offset >= graph->sair_source_len ||
         op->source_length > graph->sair_source_len - op->source_offset ||
-        op->value_kind > SHELL_SAIR_VALUE_NONEMPTY ||
-        (op->kind == SHELL_SAIR_SCALAR_READ
-             ? op->value_kind != SHELL_SAIR_VALUE_NONE || !op->value ||
-                   !op->value_len ||
-                   !dep_logical_env_name_valid(op->value, op->value_len)
-             : !value_ok)) {
+        op->value_kind > SHELL_SAIR_VALUE_NONEMPTY) {
+      dep_validation_error(result, "invalid SAIR operation %u", i);
+      goto finish;
+    }
+    bool value_ok =
+        op->kind == SHELL_SAIR_SCALAR_READ
+            ? op->value_kind == SHELL_SAIR_VALUE_NONE && op->value &&
+                  op->value_len &&
+                  dep_logical_env_name_valid(op->value, op->value_len)
+        : op->value_kind == SHELL_SAIR_VALUE_EXACT
+            ? op->value &&
+                  dep_validate_scalar_span(scalars, op->value, op->value_len)
+            : !op->value && !op->value_len;
+    if (!value_ok) {
       dep_validation_error(result, "invalid SAIR operation %u", i);
       goto finish;
     }
