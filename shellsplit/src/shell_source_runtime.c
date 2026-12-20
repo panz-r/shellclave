@@ -244,8 +244,30 @@ static SHELL_NONNULL(1) shell_error_t
    * the bracket index must preserve the ordinary temporary scratch capacity.
    * Raw quoted/data markers may overreserve without changing admission. */
   bool document = false, grouped = false, conditional = false;
-  size_t brackets = 0;
+  size_t brackets = 0, checked_end = 0;
   for (size_t i = 0; i < length; i++) {
+    /* Only these four bytes can affect sizing. Inspect one bounded word
+     * per chunk, but retain the same byte-based charge. */
+    if (i >= checked_end && length - i >= sizeof(uint64_t) &&
+        shell_source_work_probe_limit(sizeof(uint64_t)) == sizeof(uint64_t)) {
+      uint64_t word;
+      memcpy(&word, input + i, sizeof(word));
+      checked_end = i + sizeof(word);
+      const uint64_t ones = UINT64_C(0x0101010101010101);
+      const uint64_t highs = UINT64_C(0x8080808080808080);
+      uint64_t bracket = word ^ (ones * (unsigned char)'[');
+      uint64_t left = word ^ (ones * (unsigned char)'<');
+      uint64_t right = word ^ (ones * (unsigned char)'>');
+      uint64_t dollar = word ^ (ones * (unsigned char)'$');
+      if (!((((bracket - ones) & ~bracket) | ((left - ones) & ~left) |
+             ((right - ones) & ~right) | ((dollar - ones) & ~dollar)) &
+            highs)) {
+        if (!shell_source_word_scan_ok(sizeof(word)))
+          goto work_exhausted;
+        i = checked_end - 1;
+        continue;
+      }
+    }
     if (!shell_source_word_scan_ok(1))
       goto work_exhausted;
     char byte = input[i];
