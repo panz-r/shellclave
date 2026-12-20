@@ -490,8 +490,22 @@ static SHELL_NONNULL(1, 3, 4, 6, 7, 8) inline bool shell_pipeline_next(
   if (!tail.has_pipeline)
     return false;
   stage->pipe_input_mode = tail.pipe_mode;
-  while (*cursor < limit && parsed->cmds[*cursor].start < tail.next_stage)
+  /* Most stages follow immediately; seek only across a longer gap. */
+  for (uint32_t skipped = 0; skipped < 3 && *cursor < limit &&
+                             parsed->cmds[*cursor].start < tail.next_stage;
+       skipped++)
     (*cursor)++;
+  if (*cursor < limit && parsed->cmds[*cursor].start < tail.next_stage) {
+    uint32_t first = *cursor + 1, last = limit;
+    while (first < last) {
+      uint32_t mid = first + (last - first) / 2;
+      if (parsed->cmds[mid].start < tail.next_stage)
+        first = mid + 1;
+      else
+        last = mid;
+    }
+    *cursor = first;
+  }
   /* The pipe can lead straight to a compound with no flattened range. Its
    * lexical connector still identifies it as a stage in the outer list. */
   uint32_t low = 0, high = parsed->group_count;
