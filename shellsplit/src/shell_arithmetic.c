@@ -2052,7 +2052,10 @@ static SHELL_NONNULL(1) arithmetic_value_t parse_comma(arithmetic_parser_t *p) {
               frame->yes.value <= 0)) &&
             (value.lower_two ||
              (value.known && value.value >= -2 && value.value <= 0));
-        if (frame->yes.known && value.known && frame->yes.value == value.value)
+        if (frame->yes.boundary_quotient && value.boundary_quotient)
+          value = frame->yes;
+        else if (frame->yes.known && value.known &&
+                 frame->yes.value == value.value)
           value = frame->yes;
         else if (truth_nonzero(frame->yes) && truth_nonzero(value)) {
           if (magnitude_known(frame->yes) && magnitude_known(value) &&
