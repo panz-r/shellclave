@@ -5153,7 +5153,7 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
     for (size_t i = start + 2; i < end; ++i) {
       if (!shell_source_work_charge(1))
         return false;
-      if (!width && !star && !grouped && end - i >= 3u &&
+      if (width < 32u && !star && !grouped && end - i >= 3u &&
           (source[i] == '@' || source[i] == '?' || source[i] == '+') &&
           source[i + 1u] == '(') {
         size_t after;
@@ -5162,7 +5162,7 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
         if (!case_proof_exact_length_group(source, i, end, &after, &group,
                                            &group_tail))
           return shell_source_resource_error() == SHELL_OK;
-        unsigned shift = 0;
+        unsigned shift = width;
         while (after < end && source[after] == '?') {
           if (!shell_source_work_charge(1))
             return false;
