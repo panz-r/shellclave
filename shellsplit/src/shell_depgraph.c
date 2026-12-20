@@ -29547,18 +29547,23 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
       goto failed;
     }
     uint32_t command_word = 0;
-    if (classify_redirect(&tokens.tokens[0]) != DEP_REDIRECT_NONE) {
+    while (command_word < tokens.count &&
+           classify_redirect(&tokens.tokens[command_word]) !=
+               DEP_REDIRECT_NONE) {
       if (!redirects || partial || transfer != DEP_LOOP_TRANSFER_NONE ||
-          tokens.count < 3 ||
-          !dep_loop_redirect(tokens.tokens, tokens.tokens + 1) ||
-          classify_redirect(&tokens.tokens[1]) != DEP_REDIRECT_NONE ||
-          dep_loop_is_test_command(&tokens.tokens[2]) ||
+          command_word + 2 >= tokens.count ||
+          !dep_loop_redirect(&tokens.tokens[command_word],
+                             &tokens.tokens[command_word + 1]) ||
+          classify_redirect(&tokens.tokens[command_word + 1]) !=
+              DEP_REDIRECT_NONE ||
           range->type == SHELL_TYPE_PIPELINE ||
           (i + 1 < plan->body.count &&
            plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE))
         goto failed;
-      command_word = 2;
+      command_word += 2;
     }
+    if (command_word && dep_loop_is_test_command(&tokens.tokens[command_word]))
+      goto failed;
     bool require_data = false;
     if (transfer != DEP_LOOP_TRANSFER_NONE && i + 1 == plan->body.count) {
       if (range->type == SHELL_TYPE_PIPELINE ||
