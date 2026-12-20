@@ -1597,6 +1597,62 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
                                        : SHELL_CASE_NO_MATCH;
 }
 
+/* An anchored pair with a literal bridge must match the second
+ * list immediately after the first mode-specific unit and the bridge. */
+static SHELL_NONNULL(1, 2, 4) shell_case_match_t
+    case_bridged_star_lists(const conditional_set_pattern_t *p,
+                            const char *subject, size_t length,
+                            unsigned *modes) {
+  if (p->count < 4u || p->atoms[0].kind != '[')
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  size_t slot = 1u;
+  while (slot < p->count && !p->atoms[slot].kind) {
+    if (!shell_source_work_charge(1u))
+      return SHELL_CASE_MATCH_LIMIT;
+    ++slot;
+  }
+  if (slot < 2u || slot + 2u != p->count || p->atoms[slot].kind != '[' ||
+      p->atoms[slot + 1u].kind != '*')
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  size_t bridge = slot - 1u;
+  const shell_scalar_pattern_atom_t *first = &p->atoms[0],
+                                    *second = &p->atoms[slot];
+  size_t close = case_star_pair_end(p, 0, first->negate);
+  if (!close || close + 1u + bridge >= p->length)
+    return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
+                                         : SHELL_CASE_UNSUPPORTED_PATTERN;
+  size_t open = close + 1u + bridge;
+  size_t last = case_star_pair_end(p, open, second->negate);
+  if (!last || last + 2u != p->length || p->quoted[last + 1u] ||
+      p->bytes[last + 1u] != '*')
+    return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
+                                         : SHELL_CASE_UNSUPPORTED_PATTERN;
+  unsigned first_modes = 0, second_modes = 0;
+  shell_case_match_t a =
+      case_star_list_match(p, 1u + first->negate, close, first, subject, length,
+                           &first_modes, 0, 0, 0, 0, bridge, false, true);
+  if (a == SHELL_CASE_MATCH_LIMIT || a == SHELL_CASE_UNSUPPORTED_PATTERN ||
+      a == SHELL_CASE_NO_MATCH)
+    return a;
+  size_t wide_first = shell_scalar_utf8_width(subject, length);
+  if (!wide_first)
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  if (!shell_source_work_charge(wide_first))
+    return SHELL_CASE_MATCH_LIMIT;
+  size_t byte_skip = 1u + bridge, wide_skip = wide_first + bridge;
+  shell_case_match_t b = case_star_list_match(
+      p, open + 1u + second->negate, last, second, subject, length,
+      &second_modes, byte_skip < length ? byte_skip : length,
+      wide_skip < length ? wide_skip : length, 0, 0, 0, false, true);
+  if (b == SHELL_CASE_MATCH_LIMIT || b == SHELL_CASE_UNSUPPORTED_PATTERN)
+    return b;
+  unsigned both = first_modes & second_modes;
+  *modes |= both;
+  return both == CASE_MATCH_BOTH_MODES ? SHELL_CASE_MATCH
+         : both                        ? SHELL_CASE_MAY_MATCH
+                                       : SHELL_CASE_NO_MATCH;
+}
+
 static SHELL_NONNULL(1, 5) shell_case_match_t
     case_explicit_set_match(const char *word, size_t length,
                             const char *subject, size_t subject_length,
@@ -1626,6 +1682,10 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       return extended;
     extended = case_two_star_lists(&pattern, subject, subject_length,
                                    bounds.lower, modes);
+    if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
+      return extended;
+    extended =
+        case_bridged_star_lists(&pattern, subject, subject_length, modes);
     if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
       return extended;
     /* A single wide collating symbol has no byte-mode member. In
