@@ -31212,20 +31212,25 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       /* cd's arguments and redirects expand before it changes directory.
        * Compute the next state now, but build any graph-visible effects with
        * the incoming state below. */
-      if (cd_physical && cd_target_kind != DEP_CD_INVALID)
+      if (cd_physical && cd_target_kind != DEP_CD_INVALID &&
+          cd_target_kind != DEP_CD_OPERAND)
         cd_target_kind = DEP_CD_DYNAMIC;
       /* A relative runtime HOME can also select CDPATH and print the chosen
        * directory. Reporting may fail after chdir, just as with cd - or a
        * dynamic operand. Share this phase fact with PWD/OLDPWD effects. */
       range_cd_failure_writes[si] =
-          cd_target_kind == DEP_CD_DYNAMIC || cd_target_kind == DEP_CD_HOME;
+          cd_target_kind == DEP_CD_DYNAMIC || cd_target_kind == DEP_CD_HOME ||
+          (cd_physical && cd_target_kind == DEP_CD_OPERAND);
       if (cd_target_kind == DEP_CD_OPERAND && !cwd_isolated) {
         shell_source_stack_mark_t word_mark = shell_source_stack_mark();
         size_t mark = shell_source_scratch_mark();
         const char *arg_buf = decode_static_cwd_operand(cd_operand);
         if (shell_source_allocation_failed())
           return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
-        if (!arg_buf) {
+        /* Physical resolution can follow symlinks in any non-root path.
+         * The single slash has no component to resolve. Preserve the
+         * existing conservative failure effects for physical cd. */
+        if (!arg_buf || (cd_physical && strcmp(arg_buf, "/") != 0)) {
           cd_next_cwd_known = false;
           range_cd_failure_writes[si] = true;
         } else if (cwd_operand_uses_cdpath(arg_buf) ||

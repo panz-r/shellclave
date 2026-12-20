@@ -1294,6 +1294,8 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
       {"cd -PL /tmp && pwd", "/home/user", "/tmp"},
+      {"cd -P / && pwd", "/home/user", "/"},
+      {"cd -Pe '/' && pwd", "/home/user", "/"},
       {"cd /tmp > log && pwd", "/home/user", "/tmp"},
       {"cd /tmp >&log && pwd", "/home/user", "/tmp"},
       {"command cd /tmp && pwd", "/home/user", "/tmp"},
