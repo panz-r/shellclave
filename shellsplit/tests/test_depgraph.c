@@ -1506,6 +1506,10 @@ TEST(cwd_decoded_operand_matrix) {
        "/home/user"},
       {"builtin history >report -- -- 3x && cd \"$destination\"; printf x",
        "/home/user", "/home/user"},
+      {"history -ss -- sample || cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"command history -s -s sample || cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
       {"cd -PL /tmp && pwd", "/home/user", "/tmp"},
       {"cd -P / && pwd", "/home/user", "/"},
       {"cd -P /./../. && pwd", "/home/user", "/"},
@@ -1535,6 +1539,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "history -ss \"$maybe\" -Z || cd \"$destination\"; printf x",
       "getopts a _2name -a && cd \"$destination\"; printf x",
       "history -- -- 3 && cd \"$destination\"; printf x",
       "history \"$count\" && cd \"$destination\"; printf x",
