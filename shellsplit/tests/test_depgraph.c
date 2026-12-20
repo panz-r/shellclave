@@ -20704,6 +20704,22 @@ TEST(lowered_loop_caller_without_operands) {
   pass_count++;
 }
 
+TEST(lowered_loop_float_literal_fields) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in 1.25 2.5; do printf '[%8.2f][%-10.3g]' \"$i\" \"$i\" "
+               ">out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x; do printf '%8.2Lf' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do printf '%*.2f' 3 \"$i\" >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do printf '%2.1025g' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_printf_escape_data) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do printf '%b' \"$i\\\\n\" >out; done", &graph) ==
@@ -36802,6 +36818,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_help_static_short_topics_after_terminator);
   RUN(lowered_loop_plain_float_output);
   RUN(lowered_loop_caller_without_operands);
+  RUN(lowered_loop_float_literal_fields);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_printf_left_aligned_precision_only);
