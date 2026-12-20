@@ -2708,7 +2708,13 @@ static SHELL_NONNULL(1, 4) bool case_proof_repetition_parts(
         return true;
       }
       word = i + 1;
-    } else if (!case_proof_ascii_member(c))
+    } else if (c == '[') {
+      size_t after = i;
+      bool complement;
+      if (!case_proof_fixed_atom(source, end, &after, true, &complement))
+        return false;
+      i = after - 1;
+    } else if (c != '?' && !case_proof_ascii_member(c))
       return false;
   }
   return false;
@@ -2787,8 +2793,9 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
     for (size_t earlier = outer.list; earlier < outer.close && !found;) {
       size_t next = case_proof_generator_end(source, earlier, outer.close);
       size_t length = stop - word;
-      found = length == next - earlier && shell_source_work_charge(length) &&
-              !memcmp(source + earlier, source + word, length);
+      found = (length == next - earlier && shell_source_work_charge(length) &&
+               !memcmp(source + earlier, source + word, length)) ||
+              case_proof_fixed_covers(source, earlier, next, word, stop, true);
       earlier = next + 1;
     }
     if (!found && !case_proof_repetition_word(source, word, stop, &outer))
