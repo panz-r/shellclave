@@ -12158,6 +12158,8 @@ static SHELL_NONNULL(1) bool dep_help_impossible_topic(
       phase = 1;
       continue;
     }
+    if (phase == 0 && dep_static_short_flags(word, "dms"))
+      continue;
     dep_help_plain_topic_t topic = {0};
     if (!shell_source_visit_static_argument(
             word->start, word->len, dep_help_plain_topic_byte, &topic) ||
