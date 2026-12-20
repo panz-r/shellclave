@@ -13061,10 +13061,14 @@ typedef struct {
 static SHELL_NONNULL(2) bool dep_getopts_plain_name_byte(unsigned char byte,
                                                          void *context) {
   dep_getopts_plain_name_t *name = context;
-  name->invalid |= (!name->nonempty && byte >= '0' && byte <= '9') ||
-                   shell_ascii_in("/.-=+ :", byte);
+  /* A bracket-bearing word may require a separate subscript analysis.
+   * Other printable ASCII punctuation cannot be part of an identifier. */
+  if (byte < ' ' || byte > '~' || byte == '[' || byte == ']')
+    return false;
+  name->invalid |= (!name->nonempty && shell_ascii_digit(byte)) ||
+                   !(shell_ascii_alnum(byte) || byte == '_');
   name->nonempty = true;
-  return shell_ascii_alnum(byte) || shell_ascii_in("_/.-=+ :", byte);
+  return true;
 }
 
 /* Empty, digit-leading or punctuation-bearing plain names fail Bash's
