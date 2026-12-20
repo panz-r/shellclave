@@ -392,6 +392,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     /* One minus either possible Boolean is another Boolean. */
     if (op == OP_SUB && left.known && left.value == 1 && right.boolean)
       return right;
+    /* Reflect the interval around 1 without widening it. */
+    if (op == OP_SUB && left.known && left.value == 2 &&
+        (right.upper_two || right.boolean))
+      return (arithmetic_value_t){.defined = true,
+                                  .upper_two = true,
+                                  .nonzero = right.boolean,
+                                  .parity = parity(right)};
     /* Evaluate the two possible endpoints of an arithmetic
      * offset. Neither operation may cross the signed 64-bit bounds. */
     if ((op == OP_ADD || op == OP_SUB) &&
