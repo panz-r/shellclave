@@ -20992,7 +20992,11 @@ TEST(lowered_loop_printf_locale_character_data) {
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);
-  ASSERT(parse("for i in x; do printf '%8S' \"$i\"; done", &graph) ==
+  ASSERT(parse("for i in x; do printf '%8S' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x; do printf '%1025S' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do printf '%.*C' 1 \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
