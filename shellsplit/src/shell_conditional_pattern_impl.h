@@ -3882,6 +3882,30 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers_choice(
                                                 0);
 }
 
+/* A whole product of at least two adjacent groups needs no containing
+ * target repetition. The same factor checker proves each complete group. */
+static SHELL_NONNULL(1) bool case_proof_repetition_covers_product(
+    const char *source, size_t other, size_t other_end, size_t start,
+    size_t end) {
+  if (end - start < 6 || (source[start] != '*' && source[start] != '+') ||
+      source[start + 1] != '(' || !shell_source_work_charge(2))
+    return false;
+  size_t second = start + 2;
+  do {
+    if (!case_proof_choice_delimiter(source, second, end, &second))
+      return false;
+  } while (source[second++] == '|');
+  if (end - second < 3 || (source[second] != '*' && source[second] != '+') ||
+      source[second + 1] != '(')
+    return false;
+  case_proof_repetition_t outer;
+  if (!case_proof_repetition_parts(source, other, other_end, true, &outer) ||
+      outer.list != other + 2 || outer.close + 1 != other_end)
+    return false;
+  outer.nullable = case_proof_repetition_has_empty(source, &outer);
+  return case_proof_repetition_generators_cover(source, start, end, &outer, 0);
+}
+
 static SHELL_NONNULL(1) bool case_proof_projected_repetition_covers(
     const char *source, size_t other, size_t other_end, size_t start,
     size_t end) {
@@ -3937,6 +3961,8 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
                                            end) ||
         case_proof_repetition_covers_choice(source, other, other_end, start,
                                             end) ||
+        case_proof_repetition_covers_product(source, other, other_end, start,
+                                             end) ||
         case_proof_projected_repetition_covers(source, other, other_end, start,
                                                end))
       return true;
