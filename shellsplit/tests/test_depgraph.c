@@ -1285,6 +1285,11 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"ulimit -SH -s unbounded && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin ulimit -HS >report -d ordinary && cd \"$destination\"; printf "
+       "x",
+       "/home/user", "/home/user"},
       {"help -- 123 && cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
       {"builtin help -dm >report 2worker && cd \"$destination\"; printf x",
@@ -1645,6 +1650,8 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "ulimit -SH -s soft && cd \"$destination\"; printf x",
+      "ulimit -SH -s \"$limit\" && cd \"$destination\"; printf x",
       "help -- '1[ab]' && cd \"$destination\"; printf x",
       "help \"$topic\" 123 && cd \"$destination\"; printf x",
       "dirs +00000000000012 || cd \"$destination\"; printf x",

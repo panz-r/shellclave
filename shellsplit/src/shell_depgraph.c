@@ -12717,9 +12717,11 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_default_value(
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    dep_short_options_t mode = {.allowed = "SH"};
     if (!resource && !seen &&
-        (dep_token_static_equals(word, "-S") ||
-         dep_token_static_equals(word, "-H")))
+        shell_source_visit_static_argument(word->start, word->len,
+                                           dep_short_option_byte, &mode) &&
+        mode.phase == 2 && !mode.bad)
       continue;
     if (!resource && !seen &&
         (dep_token_static_equals(word, "-c") ||
