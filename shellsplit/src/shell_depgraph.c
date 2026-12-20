@@ -12753,6 +12753,13 @@ static SHELL_NONNULL(1) bool dep_getopts_missing_operand(
   return true;
 }
 
+/* Narrow static optstrings that cannot be mistaken for an option or --
+ * by the builtin's own no-options parser. */
+static bool dep_getopts_plain_spec_byte(unsigned char byte, void *unused) {
+  (void)unused;
+  return shell_ascii_alnum(byte) || byte == ':';
+}
+
 /* A slash-bearing plain name cannot receive the result of getopts.
  * Keep OPTIND/OPTARG effects: Bash may update them before rejecting it. */
 static SHELL_NONNULL(1) bool dep_getopts_bad_destination(
@@ -12763,8 +12770,12 @@ static SHELL_NONNULL(1) bool dep_getopts_bad_destination(
       continue;
     const dep_token_t *word = &tokens->tokens[i];
     if (operand == 0) {
-      if (!dep_token_static_equals(word, "--"))
-        return false;
+      if (!dep_token_static_equals(word, "--")) {
+        if (!shell_source_visit_static_argument(
+                word->start, word->len, dep_getopts_plain_spec_byte, NULL))
+          return false;
+        ++operand;
+      }
     } else if (operand == 1) {
       if (!dep_word_is_single_argument(word) ||
           !shell_builtin_word_guarantees_argument(word->start, word->len))
