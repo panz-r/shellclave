@@ -182,9 +182,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                        arithmetic_value_t right) {
   /* The executor has one integer width, so these two quotients
    * coincide even when neither has a portable exact value. */
-  if ((op == OP_SUB || op == OP_XOR) && left.boundary_quotient &&
-      right.boundary_quotient)
-    return known(0);
+  if (left.boundary_quotient && right.boundary_quotient) {
+    /* The shared value is nonzero, making self-division exact. */
+    if (op == OP_DIV)
+      return known(1);
+    if (op == OP_SUB || op == OP_XOR || op == OP_MOD)
+      return known(0);
+  }
   if (op == OP_MOD && left.boundary_quotient && right.known) {
     /* Either sign of 2^63 is divisible by every representable power
      * of two. Take the divisor's magnitude without negating INT64_MIN. */
