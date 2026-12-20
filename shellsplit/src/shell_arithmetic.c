@@ -835,8 +835,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
           (parity(left) == PARITY_EVEN || parity(right) == PARITY_EVEN))
         return (arithmetic_value_t){.defined = true, .parity = PARITY_EVEN};
       if (OP_XOR == op &&
-          (parity(left) == PARITY_EVEN && parity(right) == PARITY_EVEN))
-        return (arithmetic_value_t){.defined = true, .parity = PARITY_EVEN};
+          (parity(left) == PARITY_EVEN && parity(right) == PARITY_EVEN)) {
+        bool small_left = left.upper_two || (left.known && left.value == 2);
+        bool small_right = right.upper_two || (right.known && right.value == 2);
+        return (arithmetic_value_t){.defined = true,
+                                    .parity = PARITY_EVEN,
+                                    .upper_two = small_left && small_right};
+      }
       if (OP_BITOR == op &&
           (parity(left) == PARITY_EVEN && parity(right) == PARITY_EVEN))
         return (arithmetic_value_t){.defined = true,
