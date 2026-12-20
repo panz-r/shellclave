@@ -576,9 +576,12 @@ static SHELL_NONNULL(3) bool case_pattern_byte(unsigned char byte, bool quoted,
                                                void *context) {
   SHELL_SOURCE_WORD_SCAN(1);
   case_pattern_builder_t *builder = context;
-  if (shell_source_work_exhausted() ||
-      !static_pattern_byte_supported(&builder->brackets, byte, quoted))
+  if (shell_source_work_exhausted())
     return false;
+  if (!static_pattern_byte_supported(&builder->brackets, byte, quoted)) {
+    builder->needs_extended = !quoted && byte == ']';
+    return false;
+  }
   if (!quoted && byte == '?') {
     builder->needs_extended = true;
     return false;
@@ -691,6 +694,82 @@ enum {
   CASE_MATCH_BOTH_MODES = CASE_MATCH_BYTE_MODE | CASE_MATCH_UTF8_MODE,
 };
 
+/* Ordinary case uses only explicit, locale-independent ASCII members.
+ * Do not inherit ranges, classes or locale approximations from [[ ]]. */
+static SHELL_NONNULL(1) bool case_compile_explicit_sets(
+    conditional_set_pattern_t *p) {
+  size_t members = 0;
+  bool has_set = false;
+  for (size_t i = 0; i < p->length; ++i) {
+    unsigned char byte = p->bytes[i];
+    shell_scalar_pattern_atom_t atom = {.literal = byte};
+    if (byte >= 128)
+      return false;
+    if (!p->quoted[i]) {
+      if (byte == '(' || byte == ')')
+        return false;
+      if (byte == '*' || byte == '?')
+        atom.kind = byte;
+      else if (byte == '[') {
+        size_t first = members;
+        if (++i == p->length ||
+            (!p->quoted[i] && (p->bytes[i] == '!' || p->bytes[i] == '^')))
+          return false;
+        for (; i < p->length; ++i) {
+          byte = p->bytes[i];
+          if (!p->quoted[i] && byte == ']')
+            break;
+          if (byte < 33 || byte > 126 || strchr("[]-\\", byte))
+            return false;
+          p->members[members++] = byte;
+        }
+        if (i == p->length || members == first)
+          return false;
+        atom.kind = '[';
+        atom.set = (const char *)p->members + first;
+        atom.set_length = members - first;
+        has_set = true;
+      }
+    }
+    p->atoms[p->count++] = atom;
+  }
+  return has_set;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static SHELL_NONNULL(1, 5) shell_case_match_t
+    case_explicit_set_match(const char *word, size_t length,
+                            const char *subject, size_t subject_length,
+                            unsigned *modes) {
+  conditional_set_pattern_t pattern = {0};
+  if (!shell_source_visit_quoted_word_policy(word, length, conditional_set_byte,
+                                             &pattern, true) ||
+      !case_compile_explicit_sets(&pattern))
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  if (!subject)
+    return SHELL_CASE_MAY_MATCH;
+  if (!shell_scalar_valid_literal_utf8(subject, subject_length))
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  const char *rest = subject;
+  size_t remaining = subject_length;
+  bool bytes, characters;
+  if (!shell_scalar_pattern_match(pattern.atoms, pattern.count, true, true,
+                                  false, &rest, &remaining, &bytes))
+    return SHELL_CASE_MATCH_LIMIT;
+  rest = subject;
+  remaining = subject_length;
+  if (!shell_scalar_pattern_match(pattern.atoms, pattern.count, true, true,
+                                  true, &rest, &remaining, &characters))
+    return SHELL_CASE_MATCH_LIMIT;
+  *modes |= (bytes ? CASE_MATCH_BYTE_MODE : 0u) |
+            (characters ? CASE_MATCH_UTF8_MODE : 0u);
+  if (bytes != characters)
+    return SHELL_CASE_MAY_MATCH;
+  return bytes ? SHELL_CASE_MATCH : SHELL_CASE_NO_MATCH;
+}
+
 /* Keep the larger matching frame off the ordinary single-star path. Only an
  * evaluated alternative can add mode-specific evidence. */
 #if defined(__GNUC__) || defined(__clang__)
@@ -704,6 +783,13 @@ static SHELL_NONNULL(1, 5) bool case_extended_match(const char *word,
   if (shell_source_word_has_dynamic_syntax_in_context(word, length,
                                                       SHELL_SOURCE_WORD_CASE))
     return false;
+  if (length <= SHELL_CASE_LOCAL_BYTES && memchr(word, '[', length)) {
+    shell_case_match_t sets =
+        case_explicit_set_match(word, length, subject, subject_length, modes);
+    if (sets != SHELL_CASE_UNSUPPORTED_PATTERN ||
+        shell_source_resource_error() != SHELL_OK)
+      return sets != SHELL_CASE_MATCH_LIMIT;
+  }
   /* Bound the projected units, not quote and continuation syntax. The
    * source scanner still charges the original input bytes. */
   pattern_unit_t units[SHELL_CASE_LOCAL_BYTES];

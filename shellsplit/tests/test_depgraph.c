@@ -22728,6 +22728,54 @@ TEST(case_dispatch_decisive_patterns) {
   pass_count++;
 }
 
+static unsigned case_ordinary_read_paths(const shell_dep_graph_t *graph) {
+  unsigned paths = 0;
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    const shell_dep_node_t *from = &graph->nodes[edge->from];
+    if (edge->type != SHELL_EDGE_READ || from->type != SHELL_NODE_DOC ||
+        from->doc.kind != SHELL_DOC_FILE)
+      continue;
+    if (from->doc.path_len == 5 && !memcmp(from->doc.path, "p/yes", 5))
+      paths |= 1u;
+    if (from->doc.path_len == 4 && !memcmp(from->doc.path, "p/no", 4))
+      paths |= 2u;
+  }
+  return paths;
+}
+
+/* Ordinary case uses explicit positive ASCII sets without locale ranges. */
+TEST(case_ordinary_explicit_ascii_sets) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const char *selected[] = {
+      "case b in [ab]) cat <p/yes;; *) cat <p/no;; esac",
+      "case z in [ab]) cat <p/no;; *) cat <p/yes;; esac",
+      "case axcz in a[xy]*[bc]?) cat <p/yes;; *) cat <p/no;; esac",
+      "case aéz in [ab]*z) cat <p/yes;; *) cat <p/no;; esac",
+      "case '[ab]' in '[ab]') cat <p/yes;; *) cat <p/no;; esac"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(selected) / sizeof(*selected); ++i) {
+    ASSERT(shell_dep_graph_parse(selected[i], strlen(selected[i]), "/tmp",
+                                 &limits, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  const char unknown[] =
+      "case \"$selector\" in [ab]) cat <p/yes;; *) cat <p/no;; esac";
+  ASSERT(shell_dep_graph_parse(unknown, sizeof(unknown) - 1, "/tmp", &limits,
+                               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(case_ordinary_read_paths(&graph) == 3u);
+  const char varying[] = "case bé in [ab]?) cat <p/yes;; *) cat <p/no;; esac";
+  ASSERT(shell_dep_graph_parse(varying, sizeof(varying) - 1, "/tmp", &limits,
+                               &graph) == SHELL_DEP_EPARSE);
+  const char range[] = "case b in [a-z]) cat <p/yes;; *) cat <p/no;; esac";
+  ASSERT(shell_dep_graph_parse(range, sizeof(range) - 1, "/tmp", &limits,
+                               &graph) == SHELL_DEP_EPARSE);
+  pass_count++;
+}
+
 /* Field admission allows high bytes, but does not prove a locale-independent
  * character census. A preceding unquoted expansion must not change the
  * meaning of a later transform or make its branch falsely decisive. */
@@ -31206,6 +31254,7 @@ int main(int argc, char **argv) {
   RUN(validation_avoids_unused_inert_scans);
   RUN(case_selector_early_inert_rejection_work);
   RUN(case_dispatch_decisive_patterns);
+  RUN(case_ordinary_explicit_ascii_sets);
   RUN(sair_inert_utf8_is_not_ascii);
   RUN(sair_validation_reclaims_operand_scratch);
   RUN(sair_constant_arithmetic_parameter_operands);

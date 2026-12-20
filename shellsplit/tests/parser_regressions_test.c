@@ -11182,13 +11182,13 @@ static bool case_pattern_child_grammar(void) {
  * tokenizer's fallback walk must still inspect the last received header. */
 static bool received_case_fallback_child_grammar(void) {
   static const char *const invalid[] = {
-      "echo $(case x in [xy]) :;; $(|)", "echo $(case x in [xy]) :;; $(|))",
-      "echo $(case x in [xy]) :;; $(echo hi; |",
-      "echo $(case x in [xy]) :;; y) case $(|)",
-      "echo $(case x in [xy]) :;; y) case $(echo hi; |"};
+      "echo $(case x in [a-z]) :;; $(|)", "echo $(case x in [a-z]) :;; $(|))",
+      "echo $(case x in [a-z]) :;; $(echo hi; |",
+      "echo $(case x in [a-z]) :;; y) case $(|)",
+      "echo $(case x in [a-z]) :;; y) case $(echo hi; |"};
   static const char *const tolerated[] = {
-      "echo $(case x in [xy]) :;; $(echo hi)",
-      "echo $(case x in [xy]) :;; y) case $(echo hi"};
+      "echo $(case x in [a-z]) :;; $(echo hi)",
+      "echo $(case x in [a-z]) :;; y) case $(echo hi"};
   for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
     shell_command_t *commands = NULL;
     size_t count = 0;
@@ -11228,11 +11228,11 @@ static bool case_recovery_rejects_later_invalid_header(void) {
  * must inspect received array elements without treating comments as words. */
 static bool received_array_fallback_child_grammar(void) {
   static const char *const invalid[] = {
-      "echo $(case x in [xy]) :;; esac; a=( $(|)",
-      "echo $(case x in [xy]) :;; esac; a=( $(|"};
+      "echo $(case x in [a-z]) :;; esac; a=( $(|)",
+      "echo $(case x in [a-z]) :;; esac; a=( $(|"};
   static const char *const retained[] = {
-      "echo $(case x in [xy]) :;; esac; a=( $(echo x)",
-      "echo $(case x in [xy]) :;; esac; a=( # $(|)\nx"};
+      "echo $(case x in [a-z]) :;; esac; a=( $(echo x)",
+      "echo $(case x in [a-z]) :;; esac; a=( # $(|)\nx"};
   bool rejected = diagnostic_status_cases(
       invalid, sizeof(invalid) / sizeof(*invalid), SHELL_TOKENIZE_EPARSE);
   return diagnostic_status_cases(retained, sizeof(retained) / sizeof(*retained),
@@ -13002,7 +13002,7 @@ static bool round7_conditional_bracket_pattern(void) {
                              SHELL_FEAT_EXTGLOB));
   source = "case x in [.:=]) :;; esac";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
-        SHELL_SOURCE_UNSUPPORTED);
+        SHELL_SOURCE_COMPLETE);
   const char *const printable_members[] = {
       "[[ '/' == [/@%+,#~] ]]",    "[[ ' ' == [' '] ]]",
       "[[ '\\' == [\\\\] ]]",      "[[ '$' == ['$('] ]]",
@@ -13047,7 +13047,7 @@ static bool round7_conditional_bracket_pattern(void) {
         SHELL_SOURCE_INCOMPLETE);
   source = "case x in [/@%]) :;; esac";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
-        SHELL_SOURCE_UNSUPPORTED);
+        SHELL_SOURCE_COMPLETE);
   /* Conditional admission does not broaden the separate case subset. */
   source = "case x in [[]) :;; esac";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
@@ -13057,7 +13057,7 @@ static bool round7_conditional_bracket_pattern(void) {
         SHELL_SOURCE_UNSUPPORTED);
   source = "case x in [*?]) :;; esac";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
-        SHELL_SOURCE_UNSUPPORTED);
+        SHELL_SOURCE_COMPLETE);
   return true;
 }
 
@@ -14446,13 +14446,13 @@ static bool case_recovery_preserves_operator_grammar(void) {
 static bool received_raw_process_unsupported_prefix(void) {
   static const char *const invalid[] = {
       "echo $(echo \"${x:-<(a=(x); |", "echo $(echo \"${x:-<(f() { :; }; |",
-      "echo $(echo \"${x:-<(case x in [xy]) :;; esac; |",
+      "echo $(echo \"${x:-<(case x in [a-z]) :;; esac; |",
       "echo $(echo ${x[<(a=(x); : && |",
       "echo $(echo ${x:<(a=(x); if :; then |"};
   static const char *const retained[] = {
       "echo $(echo \"${x:-<(a=(x); echo hi",
       "echo $(echo \"${x:-<(f() { :; }; echo hi",
-      "echo $(echo \"${x:-<(case x in [xy]) :;; esac; echo hi"};
+      "echo $(echo \"${x:-<(case x in [a-z]) :;; esac; echo hi"};
   bool ok = diagnostic_status_cases(invalid, sizeof(invalid) / sizeof(*invalid),
                                     SHELL_TOKENIZE_EPARSE);
   for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
@@ -14872,7 +14872,7 @@ static bool for_header_rejects_mixed_body_forms(void) {
       "for x; { :; }; do :; done", "for x in a; { :; }; do :; done",
       "for ((;;)); { :; }; do :; done",
       "echo $(for x in a; { :; }; do :; done)",
-      "echo $(case x in [xy]) :;; esac; for x in a; { :; }; do :; done"};
+      "echo $(case x in [a-z]) :;; esac; for x in a; { :; }; do :; done"};
   static const char *const retained[] = {"for x; do { :; }; done",
                                          "for x in a; do { :; }; done",
                                          "for ((;;)); do { :; }; done"};
