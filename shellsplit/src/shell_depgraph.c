@@ -12672,19 +12672,21 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
         event < SHELL_MAX_GROUPS
             ? pipeline->group_connector[event]
             : pipeline->range_connector[event - SHELL_MAX_GROUPS];
+    uint32_t prior = previous[index];
+    bool inherits_pipeline =
+        source_connector == SHELL_TYPE_PIPELINE && prior != UINT32_MAX;
     shell_dep_edge_type_t connector =
-        dep_snapshot_connector_type(source_connector);
+        inherits_pipeline ? stream->entry_connector[prior]
+                          : dep_snapshot_connector_type(source_connector);
     uint8_t incoming;
-    if (source_connector == SHELL_TYPE_PIPELINE &&
-        previous[index] != UINT32_MAX) {
+    if (inherits_pipeline) {
       /* A pipeline member inherits the status and list guard from the
        * beginning of its pipeline. Its neighbor's completion belongs to a
        * different interpreter, even when both members are compounds. */
-      incoming = stream->entry_status[previous[index]];
-      connector = stream->entry_connector[previous[index]];
-    } else if (previous[index] != UINT32_MAX) {
-      incoming = dep_control_completed_status(
-          context, stream, events[previous[index]].owner, previous[index]);
+      incoming = stream->entry_status[prior];
+    } else if (prior != UINT32_MAX) {
+      incoming = dep_control_completed_status(context, stream,
+                                              events[prior].owner, prior);
     } else if (scope < 0) {
       incoming = DEP_STATUS_EITHER;
     } else {
