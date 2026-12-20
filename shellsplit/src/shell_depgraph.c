@@ -35047,16 +35047,19 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
   size_t cursor = 0, count = 0;
   bool literal = false;
   while (shell_source_next_word_fragment(text, length, &scan, &fragment)) {
-    while (cursor < fragment.start) {
-      if (!allow_literals ||
-          !dep_loop_subject_literal(text, fragment.start, &cursor))
+    bool singly_quoted = fragment.quote == '"' && fragment.start > cursor &&
+                         text[fragment.start - 1] == '"' &&
+                         fragment.after < length && text[fragment.after] == '"';
+    size_t start = fragment.start - (size_t)singly_quoted;
+    while (cursor < start) {
+      if (!allow_literals || !dep_loop_subject_literal(text, start, &cursor))
         return false;
       literal = true;
     }
     const char *name;
     size_t raw, logical;
-    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER || fragment.quote ||
-        fragment.start != cursor ||
+    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+        (fragment.quote && !singly_quoted) || start != cursor ||
         !dep_for_plain_parameter_name(text + fragment.start,
                                       fragment.after - fragment.start, &name,
                                       &raw, &logical))
@@ -35066,7 +35069,7 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
                                    fragment.after - fragment.start,
                                    empty_variables))
       return false;
-    cursor = fragment.after;
+    cursor = fragment.after + (size_t)singly_quoted;
     ++count;
   }
   while (cursor < length) {
