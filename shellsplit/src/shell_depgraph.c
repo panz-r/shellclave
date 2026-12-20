@@ -36846,8 +36846,8 @@ static SHELL_NONNULL(1, 3) shell_conditional_value_t
   return (shell_conditional_value_t){path, path_length, true};
 }
 
-/* Only plain scalar references enter the affix projection; the separate
- * simple path proof owns parameter operators. */
+/* The composition planner handles exact binding values; restrict
+ * this pathname projection to simple scalar fragment forms. */
 static SHELL_NONNULL(1) bool dep_loop_comparison_plain_fragments(
     const char *word, size_t length) {
   shell_word_fragment_scan_t scan = {0};
@@ -36855,10 +36855,16 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_plain_fragments(
   while (shell_source_next_word_fragment(word, length, &scan, &fragment)) {
     const char *name;
     size_t raw, logical;
-    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-        !dep_for_plain_parameter_name(word + fragment.start,
-                                      fragment.after - fragment.start, &name,
-                                      &raw, &logical))
+    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER)
+      return false;
+    const char *part = word + fragment.start;
+    size_t width = fragment.after - fragment.start;
+    if (dep_for_plain_parameter_name(part, width, &name, &raw, &logical))
+      continue;
+    dep_loop_parameter_t choice;
+    if (!dep_for_parse_parameter_expansion(part, width, &choice) ||
+        (choice.op != '-' && choice.op != 'D') ||
+        !dep_loop_literal_default(&choice))
       return false;
   }
   return shell_source_resource_error() == SHELL_OK;
