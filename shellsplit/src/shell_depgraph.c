@@ -26867,8 +26867,8 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
       *state = DEP_PRINTF_HEX_FIRST;
       return true;
     }
-    /* Start a bounded octal byte escape. Short escapes are accepted
-     * only when another format byte establishes the boundary. */
+    /* Start a bounded octal byte escape. Another format byte or the end
+     * of the format establishes the boundary of a short escape. */
     if (byte >= '0' && byte <= '3') {
       *state = DEP_PRINTF_OCTAL_SECOND;
       return true;
@@ -26917,7 +26917,9 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
   if (!shell_word_visit_static_value(word->start, word->len,
                                      dep_loop_printf_format_byte, &format,
                                      &decoded) ||
-      format.state != DEP_PRINTF_TEXT)
+      (format.state != DEP_PRINTF_TEXT &&
+       format.state != DEP_PRINTF_OCTAL_SECOND &&
+       format.state != DEP_PRINTF_OCTAL_THIRD))
     return DEP_PRINTF_INVALID_FORMAT;
   if (after_options || !format.leading_dash)
     return DEP_PRINTF_DATA_FORMAT;
