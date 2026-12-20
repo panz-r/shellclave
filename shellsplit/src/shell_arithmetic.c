@@ -980,6 +980,8 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                   .lower_two = left.lower_two,
                                   .upper_two = left.upper_two};
     }
+    if (op == OP_MOD && left.boolean && truth_nonzero(right))
+      return (arithmetic_value_t){.defined = true, .boolean = true};
     /* A remainder has the dividend's sign and no greater magnitude. */
     if (op == OP_MOD && truth_nonzero(right) &&
         (left.lower_two || left.upper_two))
