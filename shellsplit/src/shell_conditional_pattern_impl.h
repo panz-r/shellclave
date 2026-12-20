@@ -5160,9 +5160,24 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
         uint32_t group;
         unsigned group_tail;
         if (!case_proof_exact_length_group(source, i, end, &after, &group,
-                                           &group_tail) ||
-            after == end || (source[after] != '|' && source[after] != ')'))
+                                           &group_tail))
           return shell_source_resource_error() == SHELL_OK;
+        unsigned shift = 0;
+        while (after < end && source[after] == '?') {
+          if (!shell_source_work_charge(1))
+            return false;
+          if (++shift >= 32u)
+            return true;
+          ++after;
+        }
+        /* Losing a high exact bit could create a false complement witness. */
+        if (after == end || (source[after] != '|' && source[after] != ')') ||
+            group > (UINT32_MAX >> shift) ||
+            (group_tail < 33u && group_tail + shift >= 33u))
+          return true;
+        group <<= shift;
+        if (group_tail < 33u)
+          group_tail += shift;
         excluded |= group;
         if (group && highest < 63u - shell_clz64((uint64_t)group))
           highest = 63u - shell_clz64((uint64_t)group);
