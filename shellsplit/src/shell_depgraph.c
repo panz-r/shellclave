@@ -28091,8 +28091,9 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
   }
   if (*state == DEP_PRINTF_PRECISION_START) {
     /* An explicit dot without digits means zero precision. */
-    *state = !*modifier && shell_ascii_in("sdiouxX", byte) ? DEP_PRINTF_TEXT
-                                                           : DEP_PRINTF_BAD;
+    *state = !*modifier && shell_ascii_in("sdiouxXfFeEgGaA", byte)
+                 ? DEP_PRINTF_TEXT
+                 : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT) {
