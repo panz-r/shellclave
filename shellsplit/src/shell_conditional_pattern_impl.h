@@ -4150,6 +4150,10 @@ static SHELL_NONNULL(1) bool case_proof_projected_repetition_covers(
                                       SHELL_CASE_LOCAL_BYTES + b.length);
 }
 
+static SHELL_NONNULL(1) bool case_proof_negative_longer_anchors(
+    const char *source, size_t other, size_t other_end, size_t start,
+    size_t end);
+
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
     const char *source, const shell_case_clause_t *prior, size_t start,
     size_t end) {
@@ -4175,6 +4179,8 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
                                           end) ||
         case_proof_islands_cover(source, other, other_end, start, end) ||
         case_proof_negative_covers(source, other, other_end, start, end) ||
+        case_proof_negative_longer_anchors(source, other, other_end, start,
+                                           end) ||
         case_proof_projected_negative_covers(source, other, other_end, start,
                                              end) ||
         case_proof_repetition_covers(source, other, other_end, start, end) ||
@@ -4311,6 +4317,65 @@ static SHELL_NONNULL(1) bool case_proof_negative_finite_union(
                                      case_proof_exclusion_matches, &list) ||
          case_proof_each_nested_word(source, start, end,
                                      case_proof_exclusion_matches, &list);
+}
+
+typedef struct {
+  case_proof_exclusion_list_t list;
+  const char *head, *tail;
+  size_t head_length, tail_length;
+} case_proof_negative_trim_t;
+
+static SHELL_NONNULL(1, 3) bool case_proof_negative_trimmed_word(
+    const char *word, size_t length, const void *context) {
+  const case_proof_negative_trim_t *trim = context;
+  size_t count = trim->head_length + trim->tail_length;
+  if (length < count)
+    return true;
+  if (!shell_source_work_charge(count))
+    return false;
+  if (memcmp(word, trim->head, trim->head_length) ||
+      memcmp(word + length - trim->tail_length, trim->tail, trim->tail_length))
+    return true; /* Cannot overlap the longer anchored target. */
+  return case_proof_exclusion_matches(word + trim->head_length, length - count,
+                                      &trim->list);
+}
+
+/* The extra literal affixes are part of the earlier excluded middle.
+ * Each earlier finite exclusion either cannot have those affixes or its
+ * trimmed middle must be explicitly excluded by the later pattern. */
+static SHELL_NONNULL(1) bool case_proof_negative_longer_anchors(
+    const char *source, size_t other, size_t other_end, size_t start,
+    size_t end) {
+  size_t a, a_end, b, b_end;
+  if (!case_proof_negative_parts(source, other, other_end, true, &a, &a_end) ||
+      !case_proof_negative_parts(source, start, end, true, &b, &b_end))
+    return false;
+  size_t head = a - 2 - other, tail = other_end - a_end - 1;
+  size_t later_head = b - 2 - start, later_tail = end - b_end - 1;
+  if (head > later_head || tail > later_tail ||
+      (head == later_head && tail == later_tail) ||
+      !case_proof_repetition_literal(source, start, b - 2) ||
+      !case_proof_repetition_literal(source, b_end + 1, end) ||
+      !shell_source_work_charge(head + tail) ||
+      memcmp(source + other, source + start, head) ||
+      memcmp(source + a_end + 1, source + end - tail, tail))
+    return false;
+  const case_proof_negative_trim_t context = {{source, b, b_end + 1},
+                                              source + start + head,
+                                              source + b_end + 1,
+                                              later_head - head,
+                                              later_tail - tail};
+  for (size_t at = a; at <= a_end;) {
+    size_t stop;
+    if (!case_proof_choice_delimiter(source, at, a_end + 1, &stop) ||
+        (!case_proof_each_finite_word(
+             source, at, stop, case_proof_negative_trimmed_word, &context) &&
+         !case_proof_each_nested_word(
+             source, at, stop, case_proof_negative_trimmed_word, &context)))
+      return false;
+    at = stop + 1;
+  }
+  return true;
 }
 
 typedef struct {
