@@ -734,7 +734,7 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
         return false;
       if (byte == '*' || byte == '?')
         atom.kind = byte;
-      else if (byte == '[' && i < p->after_last_close) {
+      else if (byte == '[' && !conditional_unclosed_opener(p, i)) {
         size_t first = members;
         ++i;
         if (i < p->length && !p->quoted[i] &&
