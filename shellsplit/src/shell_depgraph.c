@@ -12125,10 +12125,10 @@ static SHELL_NONNULL(2) bool dep_shopt_query_name_byte(unsigned char byte,
   return true;
 }
 
-/* Only an explicit query with a terminated option list is proved here. */
+/* Only a read-only query with a terminated option list is proved here. */
 static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
     const dep_token_list_t *tokens, uint32_t command) {
-  bool query = false, end_options = false;
+  bool end_options = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -12141,13 +12141,12 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
       uint32_t flags = dep_static_short_flags(word, "qo");
       if (!flags)
         return false;
-      query |= (flags & (UINT32_C(1) << ('q' - 'a'))) != 0;
       continue;
     }
-    /* Both quiet query paths retain failure after any unknown option name. */
+    /* Both read-only query paths retain failure after any unknown option name.
+     */
     bool slash = false;
-    if (query &&
-        shell_source_visit_static_argument(word->start, word->len,
+    if (shell_source_visit_static_argument(word->start, word->len,
                                            dep_shopt_query_name_byte, &slash) &&
         slash)
       return true;
