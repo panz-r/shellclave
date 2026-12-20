@@ -37598,6 +37598,19 @@ TEST(case_complement_two_stars_empty_witness) {
   pass_count++;
 }
 
+TEST(case_complement_two_stars_middle_window) {
+  expect_case_chosen_read("case preabsuf in pre*!(|ab|a)*suf) cat <chosen ;; "
+                          "*) cat <unreachable ;; esac");
+  expect_case_chosen_read("case preabsuf in pre*!(|ab|a|b)*suf) "
+                          "cat <unreachable ;; *) cat <chosen ;; esac");
+  shell_dep_graph_t graph;
+  ASSERT(parse("case pre:suf in pre*!(|[[:alpha:]])*suf) "
+               "cat <one ;; *) cat <two ;; esac",
+               &graph) == SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -39826,6 +39839,7 @@ int main(int argc, char **argv) {
   RUN(case_complement_adjacent_prefix_star);
   RUN(case_complement_adjacent_suffix_star);
   RUN(case_complement_two_stars_empty_witness);
+  RUN(case_complement_two_stars_middle_window);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);

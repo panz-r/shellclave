@@ -943,6 +943,36 @@ static SHELL_NONNULL(1, 3) shell_case_match_t
   }
 }
 
+/* With a star on each side, a nonempty middle window may be the only
+ * witness. Both endpoints advance at byte or UTF-8 character boundaries;
+ * each NFA run consumes the ordinary parser work budget. */
+static SHELL_NONNULL(1, 3) shell_case_match_t
+    case_nfa_complement_both_stars(const case_nfa_t *n,
+                                   case_nfa_fragment_t program,
+                                   const char *subject, size_t length) {
+  shell_case_match_t empty = case_nfa_complement_body(n, program, subject, 0);
+  if (empty != SHELL_CASE_NO_MATCH || !length)
+    return empty;
+  bool uncertain = false;
+  size_t from = 0;
+  while (from < length) {
+    size_t first_width =
+        n->utf8 ? shell_scalar_utf8_width(subject + from, length - from) : 1u;
+    size_t end = from;
+    do {
+      end +=
+          n->utf8 ? shell_scalar_utf8_width(subject + end, length - end) : 1u;
+      shell_case_match_t match =
+          case_nfa_complement_body(n, program, subject + from, end - from);
+      if (match == SHELL_CASE_MATCH || match == SHELL_CASE_MATCH_LIMIT)
+        return match;
+      uncertain |= match == SHELL_CASE_MAY_MATCH;
+    } while (end < length);
+    from += first_width;
+  }
+  return uncertain ? SHELL_CASE_MAY_MATCH : SHELL_CASE_NO_MATCH;
+}
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
@@ -1030,18 +1060,15 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     uncertain_affix |= affix == SHELL_CASE_MAY_MATCH;
     if (prefix_star || suffix_star) {
       shell_case_match_t match;
-      if (prefix_star && suffix_star) {
-        /* Either star can absorb the isolated span if the complement
-         * accepts the empty string. Otherwise leave the window unknown. */
-        match = case_nfa_complement_body(&machine, program, subject + lo, 0);
-        if (match == SHELL_CASE_NO_MATCH && hi)
-          match = SHELL_CASE_MAY_MATCH;
-      } else {
-        match = prefix_star ? case_nfa_complement_prefix_star(&machine, program,
-                                                              subject + lo, hi)
-                            : case_nfa_complement_suffix_star(&machine, program,
-                                                              subject + lo, hi);
-      }
+      if (prefix_star && suffix_star)
+        match =
+            case_nfa_complement_both_stars(&machine, program, subject + lo, hi);
+      else if (prefix_star)
+        match = case_nfa_complement_prefix_star(&machine, program, subject + lo,
+                                                hi);
+      else
+        match = case_nfa_complement_suffix_star(&machine, program, subject + lo,
+                                                hi);
       if (match == SHELL_CASE_MATCH_LIMIT)
         return match;
       if (match == SHELL_CASE_NO_MATCH)
