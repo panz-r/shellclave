@@ -108,21 +108,45 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       i += digits - 1u;
       continue;
     }
-    static const char alpha[] = "[:alpha:]";
-    size_t letters = sizeof(alpha) - 1u;
-    if (c == '[' && letters <= n->word->count - i &&
-        !memcmp(n->word->bytes + i, alpha, letters)) {
-      if (!shell_source_work_charge(letters))
-        return false;
-      for (size_t j = 0; j < letters; ++j)
-        if (n->word->quoted[i + j])
+    /* These classes have required witnesses in both executor modes.
+     * Their other characters remain possible, not guaranteed. */
+    if (case_nfa_active(n, i, '[') && case_nfa_active(n, i + 1, ':')) {
+      static const struct {
+        char spelling[11];
+        unsigned char members;
+      } classes[] = {
+          {"[:alpha:]", 3u},
+          {"[:alnum:]", 7u},
+          {"[:upper:]", 1u},
+          {"[:lower:]", 2u},
+      };
+      enum { CLASS_NAME_BYTES = 9 };
+      bool recognized = false;
+      for (size_t k = 0; k < sizeof classes / sizeof *classes; ++k) {
+        size_t bytes = CLASS_NAME_BYTES;
+        if (bytes > n->word->count - i ||
+            memcmp(n->word->bytes + i, classes[k].spelling, bytes))
+          continue;
+        if (!shell_source_work_charge(bytes - 1))
           return false;
-      for (unsigned char ch = 'A'; ch <= 'z'; ++ch)
-        if (ch <= 'Z' || ch >= 'a')
-          set.bits[ch / 64u] |= UINT64_C(1) << (ch % 64u);
-      set.uncertain = n->uncertain_set = true;
-      i += letters - 1u;
-      continue;
+        for (size_t j = 1; j < bytes; ++j)
+          if (n->word->quoted[i + j])
+            return false;
+        for (unsigned char ch = '0'; ch <= 'z'; ++ch) {
+          unsigned witness = ch >= 'A' && ch <= 'Z'   ? 1u
+                             : ch >= 'a' && ch <= 'z' ? 2u
+                             : ch <= '9'              ? 4u
+                                                      : 0u;
+          if (witness & classes[k].members)
+            set.bits[ch / 64u] |= UINT64_C(1) << (ch % 64u);
+        }
+        set.uncertain = n->uncertain_set = true;
+        i += bytes - 1u;
+        recognized = true;
+        break;
+      }
+      if (recognized)
+        continue;
     }
     if (case_nfa_active(n, i, '[') && case_nfa_active(n, i + 1, '.')) {
       unsigned char member;
