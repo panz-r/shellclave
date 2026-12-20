@@ -33296,6 +33296,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                 "aSHPRTbcdefiklmnpqrstuvwx", false,
                                 "PRTbcdefiklmnpqrstuvwx"))
         outcomes = DEP_STATUS_MAY_FAIL;
+      if (command < tokens->count &&
+          dep_token_static_equals(&tokens->tokens[command], "builtin") &&
+          dep_bad_short_options(tokens, command, "", false, NULL))
+        outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED
