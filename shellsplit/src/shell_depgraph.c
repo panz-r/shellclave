@@ -11842,27 +11842,29 @@ static SHELL_NONNULL(1) dep_group_completion_t
   uint8_t added = context->event_static_status[group] & DEP_STATUS_STOP;
   if (context->group_exec[group].setup_can_fail)
     added |= DEP_STATUS_MAY_FAIL;
-  dep_group_completion_t result = {0};
-  for (unsigned i = 0; i < 5; i++) {
-    uint8_t outcome = (uint8_t)(1u << i);
-    if (context->group_exec[group].isolated) {
-      if (outcome == DEP_STATUS_TERMINAL_SUCCESS)
-        outcome = DEP_STATUS_MAY_SUCCEED;
-      else if (outcome &
-               (DEP_STATUS_TERMINAL_FAILURE | DEP_STATUS_ABORT_FAILURE))
-        outcome = DEP_STATUS_MAY_FAIL;
-    }
-    /* In the current shell, setup runs outside this compound's negation and
-     * negation only inverts body returns. A pipeline stage runs in a child
-     * whose failed setup is its exit status, so the pipeline's `!` inverts
-     * it. An enclosing compound may still negate a returned setup failure. */
-    bool negated = group_is_pipeline_negated(descriptor);
-    uint8_t returned = negated ? dep_status_negate(outcome) : outcome;
-    if (added & (1u << i))
-      result.added |=
-          context->group_exec[group].pipeline_member ? returned : outcome;
-    result.outcome[i] = returned;
-  }
+  bool isolated = context->group_exec[group].isolated;
+  bool negated = group_is_pipeline_negated(descriptor);
+  uint8_t success = negated ? DEP_STATUS_MAY_FAIL : DEP_STATUS_MAY_SUCCEED;
+  uint8_t failure = negated ? DEP_STATUS_MAY_SUCCEED : DEP_STATUS_MAY_FAIL;
+  /* A child returns stopped outcomes; an in-shell body keeps them. */
+  dep_group_completion_t result = {
+      .outcome = {success, failure,
+                  isolated ? success : DEP_STATUS_TERMINAL_SUCCESS,
+                  isolated ? failure : DEP_STATUS_TERMINAL_FAILURE,
+                  isolated ? failure : DEP_STATUS_ABORT_FAILURE}};
+  /* Only a pipeline member's failed setup is part of the child's status. */
+  if (context->group_exec[group].pipeline_member) {
+    for (unsigned pending = added; pending; pending &= pending - 1u)
+      result.added |= result.outcome[(unsigned)shell_ctz32(pending)];
+  } else if (isolated) {
+    result.added =
+        (added & DEP_STATUS_EITHER) |
+        ((added & DEP_STATUS_TERMINAL_SUCCESS) ? DEP_STATUS_MAY_SUCCEED : 0) |
+        ((added & (DEP_STATUS_TERMINAL_FAILURE | DEP_STATUS_ABORT_FAILURE))
+             ? DEP_STATUS_MAY_FAIL
+             : 0);
+  } else
+    result.added = added;
   if (dep_group_setup_stopped(context, group))
     memset(result.outcome, 0, sizeof(result.outcome));
   return result;
