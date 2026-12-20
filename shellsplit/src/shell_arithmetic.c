@@ -681,6 +681,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return (arithmetic_value_t){.defined = true,
                                   .boolean = left.boolean,
                                   .upper_two = left.upper_two};
+    /* Either sign of a unit divisor gives zero, including Bash's
+     * defined native signed-minimum remainder modulo -1. */
+    if (op == OP_MOD && right.magnitude_known && right.value == 1 &&
+        evaluation_defined(left))
+      return known(0);
     /* Bounded dividend magnitudes avoid the native minimum/-1 case.
      * Signs can change a nonzero result, but not its magnitude. */
     if ((op == OP_DIV || op == OP_MOD) && magnitude_known(left) &&
