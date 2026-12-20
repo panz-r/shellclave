@@ -3486,13 +3486,16 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
                  : DEP_CD_INVALID;
     bool dynamic_word =
         shell_source_argument_has_dynamic_syntax(token->start, token->len);
+    /* Once a static pathname is known, any following word guaranteed to
+     * emit an argument makes the invocation invalid. Without that proof,
+     * retain both outcomes, e.g. for an empty positional-argument list. */
+    if (found) {
+      bool second_argument =
+          !dynamic_word ||
+          shell_builtin_word_guarantees_argument(token->start, token->len);
+      return !ambiguous && second_argument ? DEP_CD_INVALID : DEP_CD_DYNAMIC;
+    }
     ambiguous = ambiguous || dynamic_word;
-    /* Bash option parsing does not resume after a pathname. Any further
-     * static word is a second argument, including `--` or `-P`; cd then
-     * fails without changing directory. An expansion can still affect the
-     * argument count, so retain the unknown state in that case. */
-    if (found)
-      return ambiguous ? DEP_CD_DYNAMIC : DEP_CD_INVALID;
     if (!dynamic_word && dep_token_static_equals(token, ""))
       return DEP_CD_INVALID; /* An empty pathname cannot change directory. */
     if (!end_options && dep_token_static_equals(token, "--")) {
