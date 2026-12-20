@@ -23,6 +23,10 @@ static SHELL_NONNULL(3) bool case_extglob_collect(unsigned char byte,
 static SHELL_NONNULL(1) bool case_extglob_literal(
     const case_extglob_word_t *word, size_t i) {
   unsigned char byte = word->bytes[i];
+  /* Quote removal marks delimiters and wildcard bytes from literal
+   * fragments; only unprotected spelling can frame the group. */
+  if (word->quoted[i] && byte >= 32 && byte < 127)
+    return true;
   return shell_ascii_alnum(byte) || byte == '_' || byte == '-' || byte == '.' ||
          byte == '/';
 }

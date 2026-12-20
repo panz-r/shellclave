@@ -2513,6 +2513,15 @@ static void case_graph_dispatch(void) {
   CHECK(case_input_deliveries("package") == 0 &&
         case_input_deliveries("fallback") == 1);
 
+  source_parse("case 'a|b' in @('a|b'|c)) cat <quoted ;; "
+               "*) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("quoted") == 1 &&
+        case_input_deliveries("fallback") == 0);
+  source_parse("case 'a*b)' in @('a*b)'|c)) cat <quoted ;; "
+               "*) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("quoted") == 1 &&
+        case_input_deliveries("fallback") == 0);
+
   source_parse("case v1 in v?) cat <selected ;; *) cat <fallback ;; esac");
   CHECK(case_input_deliveries("selected") == 1 &&
         case_input_deliveries("fallback") == 0);
