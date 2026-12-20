@@ -26841,26 +26841,30 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
     *state = DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_HEX_FIRST || *state == DEP_PRINTF_HEX_SECOND) {
-    unsigned nibble;
+    unsigned nibble = 16u;
     if (digit)
       nibble = (unsigned)(byte - '0');
     else if (byte >= 'a' && byte <= 'f')
       nibble = (unsigned)(byte - 'a') + 10u;
     else if (byte >= 'A' && byte <= 'F')
       nibble = (unsigned)(byte - 'A') + 10u;
-    else {
+    if (nibble < 16u) {
+      if (*state == DEP_PRINTF_HEX_FIRST) {
+        *field = nibble;
+        *state = DEP_PRINTF_HEX_SECOND;
+        return true;
+      }
+      /* Leave NUL and escaped percent outside this bounded subset. */
+      unsigned emitted = *field * 16u + nibble;
+      *state = emitted && emitted != '%' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      return *state == DEP_PRINTF_TEXT;
+    }
+    if (*state == DEP_PRINTF_HEX_FIRST || !*field) {
       *state = DEP_PRINTF_BAD;
       return false;
     }
-    if (*state == DEP_PRINTF_HEX_FIRST) {
-      *field = nibble;
-      *state = DEP_PRINTF_HEX_SECOND;
-      return true;
-    }
-    /* Leave NUL and escaped percent outside this bounded subset. */
-    unsigned emitted = *field * 16u + nibble;
-    *state = emitted && emitted != '%' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
-    return *state == DEP_PRINTF_TEXT;
+    /* A non-hex byte ends the short escape; classify it as format text. */
+    *state = DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_ESCAPE) {
     if (byte == 'x') {
