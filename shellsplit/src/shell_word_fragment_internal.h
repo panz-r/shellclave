@@ -14,17 +14,17 @@
 static inline SHELL_NONNULL(4) bool shell_source_skip_ansi_c_quote_body(
     const char *input, size_t length, size_t position, size_t *after) {
   while (position < length) {
-    if (length - position >= 32u) {
-      size_t limit = shell_source_work_probe_limit(length - position);
-      size_t run = 0;
-      while (run < limit && input[position + run] != '\\' &&
-             input[position + run] != '\'')
-        ++run;
-      if (run) {
-        SHELL_SOURCE_WORD_SCAN(run);
+    if (length - position >= 16u && input[position] != '\\' &&
+        input[position] != '\'') {
+      size_t end = position;
+      size_t stop = position + shell_source_work_probe_limit(length - position);
+      while (end < stop && input[end] != '\\' && input[end] != '\'')
+        ++end;
+      if (end != position) {
+        SHELL_SOURCE_WORD_SCAN(end - position);
         if (shell_source_work_exhausted())
           return false;
-        position += run;
+        position = end;
         continue;
       }
     }
