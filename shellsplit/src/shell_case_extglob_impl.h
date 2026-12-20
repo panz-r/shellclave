@@ -32,7 +32,7 @@ static SHELL_NONNULL(1) bool case_extglob_literal(
   return shell_ascii_alnum(byte) || byte == '_' || byte == '-' || byte == '.' ||
          byte == '/' || byte == '=' || byte == ':' || byte == ',' ||
          byte == '%' || byte == '@' || byte == '+' || byte == '!' ||
-         byte == '^' || byte == '#';
+         byte == '^' || byte == '#' || byte == ']';
 }
 
 /* A valid UTF-8 literal matches as the same byte sequence in either mode.
