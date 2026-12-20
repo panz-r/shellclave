@@ -13378,10 +13378,7 @@ static SHELL_NONNULL(1) bool dep_history_bad_position(
       return false;
     }
     /* Delete is processed before file modes, but not before -c/-s/-p. */
-    if (phase == 0 && (dep_token_static_equals(word, "-a") ||
-                       dep_token_static_equals(word, "-n") ||
-                       dep_token_static_equals(word, "-r") ||
-                       dep_token_static_equals(word, "-w")))
+    if (phase == 0 && dep_static_short_flags(word, "anrw"))
       continue;
     if (phase == 0 ? !dep_token_static_equals(word, "-d")
                    : phase != 1 || !shell_source_visit_static_argument(

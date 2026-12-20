@@ -1285,6 +1285,11 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"history -rr -d '1-q' && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin history -nn >report -d '1-q' marker && cd \"$destination\"; "
+       "printf x",
+       "/home/user", "/home/user"},
       {"history -d1-q marker -s && cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
       {"builtin history -r >report '-d1-q' marker \"$next\" && cd "
@@ -1692,6 +1697,8 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "history -rr -d '1-2' && cd \"$destination\"; printf x",
+      "history -rs -d '1-q' marker && cd \"$destination\"; printf x",
       "history -d1-q -s marker && cd \"$destination\"; printf x",
       "history -d1-2 marker -s && cd \"$destination\"; printf x",
       "history -d '1-2' marker -s && cd \"$destination\"; printf x",
