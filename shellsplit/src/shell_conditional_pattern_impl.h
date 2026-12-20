@@ -1702,6 +1702,18 @@ static SHELL_NONNULL(1, 3, 5) uint64_t
     c = (unsigned char)source[(*at)++];
     if (c == ']')
       return members;
+    static const char digit_suffix[] = ":digit:]";
+    size_t digit_bytes = sizeof(digit_suffix) - 1;
+    if (c == '[' && digit_bytes <= end - *at &&
+        shell_source_work_charge(digit_bytes) &&
+        !memcmp(source + *at, digit_suffix, digit_bytes)) {
+      /* This is the explicitly modeled portable digit class, not a
+       * general locale-defined character class. */
+      for (unsigned char digit = '0'; digit <= '9'; ++digit)
+        members |= case_proof_ascii_member(digit);
+      *at += digit_bytes;
+      continue;
+    }
     uint64_t bit = case_proof_ascii_member(c);
     if (!bit)
       return 0;
