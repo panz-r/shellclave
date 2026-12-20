@@ -1293,6 +1293,7 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd /tmp{part} && pwd", "/home/user", "/tmp{part}"},
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
+      {"history -d12x && cd /tmp; printf x", "/home/user", "/home/user"},
       {"hash -lp/tmp/tool && cd /tmp; printf x", "/home/user", "/home/user"},
       {"dirs -c -12x && cd /tmp; printf x", "/home/user", "/home/user"},
       {"help -d -- docs/topic && cd /tmp; printf x", "/home/user",
@@ -1372,6 +1373,8 @@ TEST(cwd_decoded_operand_matrix) {
       {"builtin cd /tmp && pwd", "/home/user", "/tmp"},
       {"command builtin cd /tmp && pwd", "/home/user", "/tmp"},
       {"CDPREFIX=1 command cd /tmp && pwd", "/home/user", "/tmp"},
+      {"history -dZ && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
   };
   for (size_t i = 0; i < sizeof(static_cases) / sizeof(static_cases[0]); i++) {
     shell_dep_graph_t graph;
@@ -1386,6 +1389,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "history -d12 && cd \"$destination\"; printf x",
       "hash -lp/tmp/tool tool && cd \"$destination\"; printf x",
       "dirs -l -1 && cd \"$destination\"; printf x",
       "help -d -- cd && cd \"$destination\"; printf x",
@@ -1431,7 +1435,6 @@ TEST(cwd_decoded_operand_matrix) {
       "command -v \"$name\" || cd \"$destination\"; printf x",
       "builtin printf \"$format\" || cd \"$destination\"; printf x",
       "printf %s && cd \"$destination\"; printf x",
-      "history -dZ && cd \"$destination\"; printf x",
       "hash -pZ printf && cd \"$destination\"; printf x",
       "times -- -Z && cd \"$destination\"; printf x",
       "jobs -p && cd \"$destination\"; printf x",
