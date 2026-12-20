@@ -941,9 +941,21 @@ static SHELL_NONNULL(1) arithmetic_value_t parse_comma(arithmetic_parser_t *p) {
       continue;
     case ARITHMETIC_NO:
       p->evaluating = frame->evaluating;
-      value = !truth_known(frame->left)    ? (arithmetic_value_t){0}
-              : truth_nonzero(frame->left) ? frame->yes
-                                           : value;
+      if (truth_known(frame->left)) {
+        if (truth_nonzero(frame->left))
+          value = frame->yes;
+      } else if (frame->left.defined && evaluation_defined(frame->yes) &&
+                 evaluation_defined(value)) {
+        /* Either arm can run; retain only facts shared by both. */
+        if (frame->yes.known && value.known && frame->yes.value == value.value)
+          value = frame->yes;
+        else if (truth_nonzero(frame->yes) && truth_nonzero(value))
+          value = (arithmetic_value_t){.nonzero = true};
+        else
+          value = (arithmetic_value_t){.defined = true};
+      } else {
+        value = (arithmetic_value_t){0};
+      }
       break;
     case ARITHMETIC_COMMA_RIGHT:
       /* The left expression must evaluate successfully, but comma does
