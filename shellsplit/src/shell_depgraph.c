@@ -28147,6 +28147,12 @@ static const char *dep_printf_length_conversions(unsigned char modifier,
                                                                : "diouxX";
 }
 
+/* Short Unicode escapes enter only when their value is printable ASCII.
+ * Exclude percent consistently with the complete Unicode escape subset. */
+static bool dep_printf_short_unicode_value(unsigned value) {
+  return value >= 32u && value <= 126u && value != '%';
+}
+
 static dep_printf_state_t dep_printf_integer_length(unsigned char byte) {
   if (byte == 'h')
     return DEP_PRINTF_SHORT_LENGTH;
@@ -28632,8 +28638,16 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     else if (byte >= 'A' && byte <= 'F')
       nibble = (unsigned)(byte - 'A') + 10u;
     if (*state == DEP_PRINTF_UNICODE_ASCII) {
-      /* Only fixed-length escapes for ordinary ASCII data enter this model. */
-      if (nibble == 16u || (*field = *field * 16u + nibble) > 127u) {
+      if (nibble == 16u) {
+        if (!dep_printf_short_unicode_value(*field)) {
+          *state = DEP_PRINTF_BAD;
+          return false;
+        }
+        /* The first non-hex byte still needs normal format dispatch. */
+        *state = DEP_PRINTF_TEXT;
+        goto format_text;
+      }
+      if ((*field = *field * 16u + nibble) > 127u) {
         *state = DEP_PRINTF_BAD;
         return false;
       }
@@ -28688,6 +28702,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
                  : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
+format_text:
   if (byte == '%') {
     *state = DEP_PRINTF_PERCENT;
     *modifier = 0;
@@ -28735,7 +28750,9 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
       (format.state != DEP_PRINTF_TEXT &&
        format.state != DEP_PRINTF_OCTAL_SECOND &&
        format.state != DEP_PRINTF_OCTAL_THIRD &&
-       !(format.state == DEP_PRINTF_HEX_SECOND && format.field)))
+       !(format.state == DEP_PRINTF_HEX_SECOND && format.field) &&
+       !(format.state == DEP_PRINTF_UNICODE_ASCII &&
+         dep_printf_short_unicode_value(format.field))))
     return DEP_PRINTF_INVALID_FORMAT;
   if (after_options || !format.leading_dash)
     return DEP_PRINTF_DATA_FORMAT;
