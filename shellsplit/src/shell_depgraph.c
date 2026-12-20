@@ -29443,6 +29443,11 @@ static SHELL_NONNULL(1,
    * prefix writes stderr and the remaining spellings write stdout. */
   if (op->len == 1 && (*op->start == '<' || *op->start == '>'))
     return 1u << (*op->start == '<' ? 0 : 1);
+  if (op->len == 2 && !memcmp(op->start, "0<", 2))
+    return 1u << 0;
+  if ((op->len == 2 && !memcmp(op->start, "1>", 2)) ||
+      (op->len == 3 && !memcmp(op->start, "1>>", 3)))
+    return 1u << 1;
   if ((op->len == 2 &&
        (!memcmp(op->start, ">>", 2) || !memcmp(op->start, "2>", 2))) ||
       (op->len == 3 && !memcmp(op->start, "2>>", 3)))
