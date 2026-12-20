@@ -2106,7 +2106,8 @@ static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
 }
 
 static SHELL_NONNULL(1, 4, 5) bool case_proof_negative_parts(
-    const char *source, size_t start, size_t end, size_t *list, size_t *close) {
+    const char *source, size_t start, size_t end, size_t *list, size_t *close,
+    bool stars) {
   size_t opener = start;
   while (opener < end &&
          case_proof_ascii_member((unsigned char)source[opener])) {
@@ -2135,7 +2136,7 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_negative_parts(
         return true;
       }
       word = i + 1;
-    } else if (!case_proof_ascii_member(byte))
+    } else if (!case_proof_ascii_member(byte) && (!stars || byte != '*'))
       return false;
   }
   return false;
@@ -2149,8 +2150,8 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
                                                         size_t start,
                                                         size_t end) {
   size_t a, a_end, b, b_end;
-  if (!case_proof_negative_parts(source, other, other_end, &a, &a_end) ||
-      !case_proof_negative_parts(source, start, end, &b, &b_end))
+  if (!case_proof_negative_parts(source, other, other_end, &a, &a_end, false) ||
+      !case_proof_negative_parts(source, start, end, &b, &b_end, true))
     return false;
   size_t prefix = a - other - 2, suffix = other_end - a_end - 1;
   if (prefix != b - start - 2 || suffix != end - b_end - 1 ||
@@ -2176,6 +2177,10 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
       size_t length = stop - a;
       present = length == next - word && shell_source_work_charge(length) &&
                 !memcmp(source + a, source + word, length);
+      /* Inclusion reverses at the negative group: a new exclusion may
+       * cover the earlier literal via a star rather than exact spelling. */
+      present |=
+          !present && case_proof_star_covers(source, word, next, a, stop);
       word = next + 1;
     }
     if (!present)
