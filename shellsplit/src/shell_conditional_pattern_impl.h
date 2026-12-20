@@ -1530,19 +1530,26 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
   bool contains = p->count == 4u && p->atoms[0].kind == '[' &&
                   p->atoms[1].kind == '*' && p->atoms[2].kind == '[' &&
                   p->atoms[3].kind == '*';
-  if (p->count == 4u && !contains)
+  bool right_contains = p->count == 4u && p->atoms[0].kind == '*' &&
+                        p->atoms[1].kind == '[' && p->atoms[2].kind == '*' &&
+                        p->atoms[3].kind == '[' && p->bytes[0] == '*' &&
+                        !p->quoted[0];
+  if (p->count == 4u && !contains && !right_contains)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   bool prefix = p->atoms[0].kind == '[' && p->atoms[1].kind == '[' &&
                 p->atoms[2].kind == '*';
   bool suffix = p->atoms[0].kind == '*' && p->atoms[1].kind == '[' &&
                 p->atoms[2].kind == '[' && p->bytes[0] == '*' && !p->quoted[0];
-  if (!prefix && !suffix &&
+  if (!prefix && !suffix && !right_contains &&
       (p->atoms[0].kind != '[' || p->atoms[1].kind != '*' ||
        p->atoms[2].kind != '['))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
-  const shell_scalar_pattern_atom_t *first = &p->atoms[suffix];
-  const shell_scalar_pattern_atom_t *second = &p->atoms[prefix ? 1u : 2u];
-  size_t close = case_star_pair_end(p, suffix, first->negate);
+  bool leading = suffix || right_contains;
+  const shell_scalar_pattern_atom_t *first = &p->atoms[leading];
+  const shell_scalar_pattern_atom_t *second = &p->atoms[right_contains ? 3u
+                                                        : prefix       ? 1u
+                                                                       : 2u];
+  size_t close = case_star_pair_end(p, leading, first->negate);
   if (!close || (!prefix && !suffix &&
                  (close + 2u >= p->length || p->quoted[close + 1u] ||
                   p->bytes[close + 1u] != '*')))
@@ -1557,7 +1564,7 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
                                          : SHELL_CASE_UNSUPPORTED_PATTERN;
   unsigned first_modes = 0, second_modes = 0;
   size_t wide_trim = 0;
-  if (suffix) {
+  if (leading) {
     size_t at = length - 1u;
     while (((unsigned char)subject[at] & 0xc0u) == 0x80u)
       --at;
@@ -1566,8 +1573,8 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
       return SHELL_CASE_MATCH_LIMIT;
   }
   shell_case_match_t a = case_star_list_match(
-      p, 1u + suffix + first->negate, close, first, subject, length,
-      &first_modes, 0, 0, suffix, wide_trim, 0, suffix, !suffix);
+      p, 1u + leading + first->negate, close, first, subject, length,
+      &first_modes, 0, 0, leading, wide_trim, 0, leading, !suffix);
   if (a == SHELL_CASE_MATCH_LIMIT || a == SHELL_CASE_UNSUPPORTED_PATTERN)
     return a;
   bool skip_first = prefix || contains;
