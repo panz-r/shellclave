@@ -149,7 +149,50 @@ typedef enum {
   SG_EFFECT_FILE_OUTPUT,
   SG_EFFECT_FILE_OUTPUT_NONAPPEND,
   SG_EFFECT_PIPE,
+  /* Roles declared by policy, not observed network or filesystem effects.
+   * Each requires an operand model. The same utility can have multiple
+   * supported forms; the library does not assign roles to any utility. */
+  SG_EFFECT_REQUEST_BODY_FILE,
+  SG_EFFECT_PERMISSION_TARGET,
 } sg_effect_kind_t;
+
+typedef struct {
+  const char *data;
+  size_t length;
+} sg_effect_operand_bytes_t;
+
+/* A policy-supplied interpretation of one file operand. The caller must
+ * choose a shape policy that matches only argv forms for which this
+ * interpretation is correct, and bind actual executables separately.
+ * Scope is one exact decoded command name, not a basename search. A scope
+ * hit without a proved shape is unknown. A shape never grants allowance;
+ * the usual command gate independently makes that decision.
+ *
+ * argument is a zero-based argv index, including argv[0]; with from_end it
+ * is a zero-based distance from the last word. argv[0] cannot be a file.
+ * The file prefix, if present, must match and is stripped. A different
+ * prefix or a whole-word no_file value proves no file role in this shape.
+ * A matching unresolved_prefix leaves the interpretation unknown
+ * (e.g. ambiguous option spellings); it is tested before extraction.
+ *
+ * All byte spans are copied at installation, at most
+ * SG_EFFECT_MAX_OPERAND_TEXT bytes each, with no embedded NUL. Empty
+ * optional spans use NULL and zero. The nonempty command and shape policy
+ * are required. The latter is borrowed under the command-policy lifetime
+ * contract. Only direct static argv is projected; a known wrapped scope
+ * hit and unresolved argv are unknown. No promise of runtime reachability
+ * or successful I/O follows from a matched operand. */
+#define SG_EFFECT_MAX_OPERAND_TEXT 256u
+
+typedef struct {
+  const st_policy_t *shape_policy;
+  sg_effect_operand_bytes_t command;
+  sg_effect_operand_bytes_t file_prefix;
+  sg_effect_operand_bytes_t no_file;
+  sg_effect_operand_bytes_t unresolved_prefix;
+  uint32_t argument;
+  bool from_end;
+} sg_effect_operand_model_t;
 
 typedef struct {
   sg_effect_kind_t kind;
@@ -163,6 +206,8 @@ typedef struct {
    * non-command endpoints or unresolved argv make the predicate undecidable. */
   const st_policy_t *owner_policy;
   const st_policy_t *peer_policy;
+  /* Required only for operand roles, otherwise NULL. Copied at install. */
+  const sg_effect_operand_model_t *operand_model;
 } sg_effect_clause_t;
 
 typedef enum {
@@ -174,7 +219,7 @@ typedef enum {
 typedef struct {
   uint64_t id;
   sg_effect_clause_t first, second;
-  /* A second clause requires a keyed join between distinct edges.
+  /* A second clause requires a keyed join between distinct witnesses.
    * OWNER joins both owners;
    * FILE joins lexical FILE identities; PEER_TO_OWNER joins first pipe
    * consumer to the second owner. Flags are conjunctive. */
@@ -190,18 +235,21 @@ typedef struct {
 typedef enum {
   SG_EFFECT_NOT_EVALUATED = 0,
   SG_EFFECT_NO_MATCH,
-  SG_EFFECT_MATCH,
-  SG_EFFECT_UNKNOWN,
+  SG_EFFECT_MATCH,   /* Established in the static model, not must execute. */
+  SG_EFFECT_UNKNOWN, /* Possible; not enough information to establish it. */
 } sg_effect_status_t;
 
 typedef struct {
   sg_effect_status_t status;
   sg_verdict_t verdict; /* Meaningful only for MATCH or UNKNOWN. */
   uint64_t rule_id;
-  /* Witness indices in the evaluated graph, not in diagnostic output. A
-   * missing second edge is UINT32_MAX. Source evaluation borrows its graph
-   * internally; there the indices are diagnostic only. */
+  /* Witness indices in the evaluated graph. For operand effects the owner
+   * identifies the command and its edge index is UINT32_MAX. An absent
+   * second clause has both second indices set to UINT32_MAX. Indices are
+   * meaningful only for MATCH or UNKNOWN; source evaluation's graph is
+   * internal, so its indices are diagnostic only. */
   uint32_t first_edge, second_edge;
+  uint32_t first_owner, second_owner;
 } sg_effect_result_t;
 
 /* How evaluation stops early. The modes act on each subcommand's scalar
@@ -456,7 +504,8 @@ sg_error_t sg_gate_set_effect_rules(sg_gate_t *gate,
  * evaluated result and returns a gate error. Keep source/workspace borrows
  * live through this call. For graph requirements read the supplied graph
  * separately. Output must not overlap graph storage. Exceeding the reference
- * plan's 2^22 edge-visit limit returns SG_ERR_TRUNC, not NO_MATCH. */
+ * plan's 2^22 graph-candidate visit limit returns SG_ERR_TRUNC, not NO_MATCH.
+ */
 sg_error_t sg_gate_evaluate_effects(const sg_gate_t *gate,
                                     const shell_dep_graph_t *graph,
                                     shell_dep_error_t analysis_status,

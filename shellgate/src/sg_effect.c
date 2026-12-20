@@ -16,9 +16,14 @@ struct sg_effect_plan {
   sg_effect_step_t steps[];
 };
 
+static bool operand_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_REQUEST_BODY_FILE ||
+         kind == SG_EFFECT_PERMISSION_TARGET;
+}
+
 static bool file_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_FILE_READ || kind == SG_EFFECT_FILE_OUTPUT ||
-         kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND;
+         kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND || operand_kind(kind);
 }
 
 /* Paths in the plan are lexical keys, not shell words or filesystem paths
@@ -39,7 +44,25 @@ static bool valid_path(const char *p, size_t n) {
   return true;
 }
 
+static bool valid_operand_bytes(sg_effect_operand_bytes_t span) {
+  return span.length ? span.data && span.length <= SG_EFFECT_MAX_OPERAND_TEXT &&
+                           !memchr(span.data, 0, span.length)
+                     : !span.data;
+}
+
+static bool valid_operand_model(const sg_effect_operand_model_t *m) {
+  return m && m->shape_policy && m->command.length &&
+         (m->from_end || m->argument) && m->argument < SHELL_DEP_MAX_TOKENS &&
+         valid_operand_bytes(m->command) &&
+         valid_operand_bytes(m->file_prefix) &&
+         valid_operand_bytes(m->no_file) &&
+         valid_operand_bytes(m->unresolved_prefix);
+}
+
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (operand_kind(c->kind) ? !valid_operand_model(c->operand_model)
+                            : c->operand_model != NULL)
+    return false;
   if (c->kind == SG_EFFECT_PIPE)
     return !c->path && !c->path_length;
   if (!file_kind(c->kind) || c->peer_policy)
@@ -61,7 +84,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   if (r->second.kind == SG_EFFECT_NONE)
     return !r->join && !r->second.path && !r->second.path_length &&
-           !r->second.owner_policy && !r->second.peer_policy;
+           !r->second.owner_policy && !r->second.peer_policy &&
+           !r->second.operand_model;
   if (!valid_clause(&r->second) || !r->join ||
       (r->join & ~(SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE |
                    SG_EFFECT_JOIN_PEER_TO_OWNER)))
@@ -83,6 +107,27 @@ static int step_cmp(const void *pa, const void *pb) {
   return a->rank == b->rank ? id_cmp(pa, pb) : b->rank - a->rank;
 }
 
+/* Keep the model pool after the sortable steps. Sorting moves references,
+ * not the compiled model objects they reference. */
+_Static_assert(_Alignof(sg_effect_step_t) >=
+                   _Alignof(sg_effect_operand_model_t),
+               "model pool alignment");
+_Static_assert(offsetof(sg_effect_plan_t, steps) == sizeof(sg_effect_plan_t),
+               "plan header has no padding after its flexible array offset");
+
+static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
+  return m->command.length + m->file_prefix.length + m->no_file.length +
+         m->unresolved_prefix.length;
+}
+
+static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
+  if (span->length) {
+    memcpy(*dst, span->data, span->length);
+    span->data = *dst;
+    *dst += span->length;
+  }
+}
+
 sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                              sg_effect_plan_t **out) {
   *out = NULL;
@@ -92,10 +137,19 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       count > (SIZE_MAX - sizeof(sg_effect_plan_t)) / sizeof(sg_effect_step_t))
     return SG_ERR_INVALID;
   size_t bytes = sizeof(sg_effect_plan_t) + count * sizeof(sg_effect_step_t);
+  size_t models = 0;
   for (size_t i = 0; i < count; ++i) {
     if (!valid_rule(&rules[i]))
       return SG_ERR_INVALID;
     size_t n = rules[i].first.path_length + rules[i].second.path_length;
+    const sg_effect_operand_model_t *decl[] = {rules[i].first.operand_model,
+                                               rules[i].second.operand_model};
+    for (size_t j = 0; j < 2; ++j) {
+      if (decl[j]) {
+        ++models;
+        n += sizeof(*decl[j]) + operand_text_bytes(decl[j]);
+      }
+    }
     if (n > SIZE_MAX - bytes)
       return SG_ERR_INVALID;
     bytes += n;
@@ -104,7 +158,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   if (!plan)
     return SG_ERR_MEMORY;
   plan->count = count;
-  char *paths = (char *)(plan->steps + count);
+  sg_effect_operand_model_t *model =
+      (sg_effect_operand_model_t *)(plan->steps + count);
+  char *paths = (char *)(model + models);
   for (size_t i = 0; i < count; ++i) {
     sg_effect_step_t *step = &plan->steps[i];
     step->rule = rules[i];
@@ -112,11 +168,19 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     sg_effect_clause_t *clauses[] = {&step->rule.first, &step->rule.second};
     for (size_t k = 0; k < 2; ++k) {
       sg_effect_clause_t *c = clauses[k];
-      if (!c->path)
-        continue;
-      memcpy(paths, c->path, c->path_length);
-      c->path = paths;
-      paths += c->path_length;
+      if (c->operand_model) {
+        *model = *c->operand_model;
+        copy_operand_bytes(&model->command, &paths);
+        copy_operand_bytes(&model->file_prefix, &paths);
+        copy_operand_bytes(&model->no_file, &paths);
+        copy_operand_bytes(&model->unresolved_prefix, &paths);
+        c->operand_model = model++;
+      }
+      if (c->path) {
+        memcpy(paths, c->path, c->path_length);
+        c->path = paths;
+        paths += c->path_length;
+      }
     }
   }
   qsort(plan->steps, count, sizeof(plan->steps[0]), id_cmp);
@@ -136,7 +200,13 @@ typedef enum { FACT_NO, FACT_UNKNOWN, FACT_YES } fact_truth_t;
 typedef struct {
   uint32_t owner, peer;
   const shell_dep_doc_t *file;
+  fact_truth_t certainty;
 } effect_fact_t;
+
+typedef struct {
+  char data[SG_EFFECT_MAX_PATH + 1]; /* accommodates curl's leading @ */
+  shell_dep_doc_t file;
+} operand_storage_t;
 
 /* A direct graph projection, including reached setup-only output opens. An
  * ARG edge is not a read or a write. Descriptor duplication is not an open.
@@ -147,7 +217,8 @@ static bool project(const shell_dep_graph_t *g, uint32_t i,
   if (kind == SG_EFFECT_PIPE) {
     if (e->type != SHELL_EDGE_PIPE)
       return false;
-    *out = (effect_fact_t){.owner = e->from, .peer = e->to};
+    *out =
+        (effect_fact_t){.owner = e->from, .peer = e->to, .certainty = FACT_YES};
     return true;
   }
   bool read = kind == SG_EFFECT_FILE_READ;
@@ -167,7 +238,9 @@ static bool project(const shell_dep_graph_t *g, uint32_t i,
   if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_FILE ||
       (node->doc.flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED))
     return false;
-  *out = (effect_fact_t){.owner = read ? e->to : e->from, .file = &node->doc};
+  *out = (effect_fact_t){.owner = read ? e->to : e->from,
+                         .file = &node->doc,
+                         .certainty = FACT_YES};
   return true;
 }
 
@@ -176,6 +249,8 @@ static fact_truth_t path_test(const shell_dep_graph_t *g,
                               const sg_effect_clause_t *c) {
   if (!c->path)
     return FACT_YES;
+  if (!doc)
+    return FACT_UNKNOWN;
   char path[SG_EFFECT_MAX_PATH + 1];
   shell_dep_file_identity_t identity;
   if (!shell_dep_doc_file_identity_write(g, doc, path, sizeof(path),
@@ -195,6 +270,8 @@ static fact_truth_t join_test(const shell_dep_graph_t *g, uint32_t join,
     return FACT_NO;
   if (!(join & SG_EFFECT_JOIN_FILE))
     return FACT_YES;
+  if (!a->file || !b->file)
+    return FACT_UNKNOWN;
   char pa[SG_EFFECT_MAX_PATH + 1], pb[SG_EFFECT_MAX_PATH + 1];
   shell_dep_file_identity_t ia, ib;
   if (!shell_dep_doc_file_identity_write(g, a->file, pa, sizeof(pa), &ia) ||
@@ -206,21 +283,40 @@ static fact_truth_t join_test(const shell_dep_graph_t *g, uint32_t join,
                                                                   : FACT_NO;
 }
 
-/* For v1 use Shellsplit's static-word contract only. Do not use the literal
+/* Use Shellsplit's static-word contract only. Do not use the literal
  * spelling as a substitute for dynamic argv, nor expand assignment-context
  * tilde locally. The two graph entry paths have the same contract. */
 typedef struct {
-  unsigned char data[8192];
-  size_t length;
-} effect_argv_t;
+  char *data;
+  size_t length, capacity;
+  bool incomplete;
+} effect_word_t;
 
 static bool write_word_byte(unsigned char byte, size_t offset, void *context) {
   (void)offset;
-  effect_argv_t *word = context;
-  if (word->length == sizeof(word->data))
+  effect_word_t *word = context;
+  if (word->length == word->capacity || byte == 0) {
+    word->incomplete = true;
     return false;
-  word->data[word->length++] = byte;
+  }
+  word->data[word->length++] = (char)byte;
   return true;
+}
+
+/* Return only established single argv words, not dynamic expressions or
+ * erased source words. Apply the same context guard as command policies. */
+static bool decode_arg(const shell_dep_cmd_t *cmd, uint32_t i, char *out,
+                       size_t cap, size_t *len) {
+  const char *token = cmd->tokens[i];
+  size_t n = cmd->token_lens[i];
+  if (n > 8192 || (memchr(token, '=', n) && memchr(token, '~', n)))
+    return false;
+  effect_word_t word = {.data = out, .capacity = cap};
+  if (!shell_visit_static_word(token, n, write_word_byte, &word, len) ||
+      word.incomplete || *len != word.length)
+    return false;
+  return *len ||
+         (n == 2 && (!memcmp(token, "''", 2) || !memcmp(token, "\"\"", 2)));
 }
 
 static fact_truth_t command_test(const shell_dep_node_t *node,
@@ -233,21 +329,13 @@ static fact_truth_t command_test(const shell_dep_node_t *node,
   const shell_dep_cmd_t *cmd = &node->cmd;
   unsigned char argv[8192];
   size_t used = 0;
-  effect_argv_t word;
+  char word[8192];
   for (uint32_t i = 0; i < cmd->token_count; ++i) {
-    const char *token = cmd->tokens[i];
-    size_t n = cmd->token_lens[i];
-    if (n > sizeof(word.data) ||
-        (memchr(token, '=', n) && memchr(token, '~', n)))
-      return FACT_UNKNOWN;
-    size_t decoded = 0, encoded = 0;
-    word.length = 0;
-    if (!shell_visit_static_word(token, n, write_word_byte, &word, &decoded) ||
-        decoded != word.length ||
-        (!decoded &&
-         !(n == 2 && (!memcmp(token, "''", 2) || !memcmp(token, "\"\"", 2)))) ||
-        shell_netstring_write(argv + used, sizeof(argv) - used, word.data,
-                              decoded, &encoded) != SHELL_NETSTRING_OK)
+    size_t decoded, encoded;
+    if (!decode_arg(cmd, i, word, sizeof(word), &decoded) ||
+        shell_netstring_write(argv + used, sizeof(argv) - used,
+                              (const unsigned char *)word, decoded,
+                              &encoded) != SHELL_NETSTRING_OK)
       return FACT_UNKNOWN;
     used += encoded;
   }
@@ -264,11 +352,92 @@ static fact_truth_t command_test(const shell_dep_node_t *node,
   return matches ? FACT_YES : FACT_NO;
 }
 
+static bool same_operand_word(const char *p, size_t n,
+                              sg_effect_operand_bytes_t word) {
+  return word.length && word.length == n && !memcmp(p, word.data, n);
+}
+
+static bool operand_prefix(const char *p, size_t n,
+                           sg_effect_operand_bytes_t prefix) {
+  return prefix.length && prefix.length <= n &&
+         !memcmp(p, prefix.data, prefix.length);
+}
+
+/* Scope limits uncertainty to the policy's command. Only the borrowed
+ * command policy knows the admitted invocation shape. No options, tool
+ * names, or operand conventions are encoded here. */
+static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
+                            const sg_effect_operand_model_t *model,
+                            effect_fact_t *out, operand_storage_t *storage,
+                            sg_error_t *error) {
+  const shell_dep_node_t *node = &g->nodes[i];
+  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+      !node->cmd.token_count)
+    return false;
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  uint32_t head =
+      cmd->effective_command_known ? cmd->effective_command_token : 0;
+  size_t len;
+  *out = (effect_fact_t){.owner = i, .certainty = FACT_UNKNOWN};
+  if (!decode_arg(cmd, head, storage->data, sizeof(storage->data), &len))
+    return true;
+  if (!cmd->effective_command_known)
+    return true;
+  if (!same_operand_word(storage->data, len, model->command))
+    return false;
+  if (head || cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+      command_test(node, model->shape_policy, error) != FACT_YES)
+    return true;
+  if (model->argument >= cmd->token_count)
+    return true;
+  uint32_t index = model->from_end ? cmd->token_count - 1 - model->argument
+                                   : model->argument;
+  if (!index ||
+      !decode_arg(cmd, index, storage->data, sizeof(storage->data), &len))
+    return true;
+  const char *word = storage->data;
+  if (same_operand_word(word, len, model->no_file))
+    return false;
+  if (operand_prefix(word, len, model->unresolved_prefix))
+    return true;
+  size_t skip = model->file_prefix.length;
+  if (skip && !operand_prefix(word, len, model->file_prefix))
+    return false;
+  if (len == skip)
+    return true;
+
+  const char *value = word + skip;
+  uint32_t length = (uint32_t)(len - skip);
+  /* A transient resolved FILE document, never inserted into the graph. */
+  storage->file = (shell_dep_doc_t){.kind = SHELL_DOC_FILE,
+                                    .path = value,
+                                    .path_len = length,
+                                    .cwd_offset = cmd->cwd_offset,
+                                    .cwd_known = cmd->cwd_known,
+                                    .cwd_absolute = cmd->cwd_absolute,
+                                    .value = value,
+                                    .value_len = length,
+                                    .flags = SHELL_DEP_DOC_FLAG_RESOLVED_PATH};
+  out->file = &storage->file;
+  out->certainty = FACT_YES;
+  return true;
+}
+
+static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
+                           const sg_effect_clause_t *clause, effect_fact_t *out,
+                           operand_storage_t *storage, sg_error_t *error) {
+  return clause->operand_model
+             ? project_operand(g, i, clause->operand_model, out, storage, error)
+             : project(g, i, clause->kind, out);
+}
+
 /* False dominates an unknown in a conjunction. */
 static fact_truth_t clause_test(const shell_dep_graph_t *g,
                                 const sg_effect_clause_t *c,
                                 const effect_fact_t *fact, sg_error_t *error) {
   fact_truth_t result = path_test(g, fact->file, c);
+  if (fact->certainty < result)
+    result = fact->certainty;
   if (result != FACT_NO && c->owner_policy) {
     fact_truth_t cond =
         command_test(&g->nodes[fact->owner], c->owner_policy, error);
@@ -286,12 +455,14 @@ static fact_truth_t clause_test(const shell_dep_graph_t *g,
 
 /* Enumeration is the initial plan strategy. Count visits independently of
  * Shellsplit's source-size budget so borrowed and source evaluation have
- * the same policy-plan limit. Check the limit before visiting any candidate. */
+ * the same policy-plan limit. Check the limit before visiting any graph edge or
+ * node candidate. */
 #define SG_EFFECT_MAX_VISITS (UINT32_C(1) << 22)
 
 static void consider(sg_effect_result_t *best, int *rank,
                      const sg_effect_step_t *step, fact_truth_t truth,
-                     uint32_t first, uint32_t second) {
+                     uint32_t first, uint32_t second, uint32_t first_owner,
+                     uint32_t second_owner) {
   if (truth == FACT_NO)
     return;
   sg_verdict_t verdict =
@@ -306,7 +477,9 @@ static void consider(sg_effect_result_t *best, int *rank,
                                .verdict = verdict,
                                .rule_id = step->rule.id,
                                .first_edge = first,
-                               .second_edge = second};
+                               .second_edge = second,
+                               .first_owner = first_owner,
+                               .second_owner = second_owner};
 }
 
 sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
@@ -321,28 +494,47 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (step->rank < rank ||
         (step->rank == rank && best.status == SG_EFFECT_MATCH))
       break;
-    for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    bool first_operand = operand_kind(step->rule.first.kind);
+    bool second_operand = operand_kind(step->rule.second.kind);
+    uint32_t first_count =
+        first_operand ? graph->node_count : graph->edge_count;
+    uint32_t second_count =
+        second_operand ? graph->node_count : graph->edge_count;
+    operand_storage_t first_storage, second_storage;
+    for (uint32_t i = 0; i < first_count; ++i) {
       if (++visits > SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
       effect_fact_t a;
-      if (!project(graph, i, step->rule.first.kind, &a))
+      bool projected = project_clause(graph, i, &step->rule.first, &a,
+                                      &first_storage, &error);
+      if (error != SG_OK)
+        return error;
+      if (!projected)
         continue;
       fact_truth_t first = clause_test(graph, &step->rule.first, &a, &error);
       if (error != SG_OK)
         return error;
       if (first == FACT_NO)
         continue;
+      uint32_t first_edge = first_operand ? UINT32_MAX : i;
       if (step->rule.second.kind == SG_EFFECT_NONE) {
-        consider(&best, &rank, step, first, i, UINT32_MAX);
+        consider(&best, &rank, step, first, first_edge, UINT32_MAX, a.owner,
+                 UINT32_MAX);
         if (first == FACT_YES)
           goto done; /* No later rule can contribute a stronger outcome. */
         continue;
       }
-      for (uint32_t j = 0; j < graph->edge_count; ++j) {
+      for (uint32_t j = 0; j < second_count; ++j) {
         if (++visits > SG_EFFECT_MAX_VISITS)
           return SG_ERR_TRUNC;
         effect_fact_t b;
-        if (j == i || !project(graph, j, step->rule.second.kind, &b))
+        if (j == i && first_operand == second_operand)
+          continue;
+        projected = project_clause(graph, j, &step->rule.second, &b,
+                                   &second_storage, &error);
+        if (error != SG_OK)
+          return error;
+        if (!projected)
           continue;
         fact_truth_t joined = join_test(graph, step->rule.join, &a, &b);
         if (joined == FACT_NO)
@@ -354,7 +546,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         fact_truth_t truth = joined < second ? joined : second;
         if (first < truth)
           truth = first;
-        consider(&best, &rank, step, truth, i, j);
+        consider(&best, &rank, step, truth, first_edge,
+                 second_operand ? UINT32_MAX : j, a.owner, b.owner);
         if (truth == FACT_YES)
           goto done;
       }
