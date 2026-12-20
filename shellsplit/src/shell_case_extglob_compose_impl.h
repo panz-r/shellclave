@@ -230,8 +230,9 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
            !case_nfa_active(n, after + 1, ']')) ||
           !shell_source_work_charge(after - i - 1))
         return false;
-      /* The portable name is valid, but equivalence is locale-defined.
-       * Even the representative is not used as a membership witness. */
+      /* Bash compares an identical representative equal before querying
+       * executor collation. Other members remain unknown. */
+      set.bits[representative / 64u] |= UINT64_C(1) << (representative % 64u);
       set.excluded = 0;
       set.uncertain = n->uncertain_set = true;
       i = after - 1u;
