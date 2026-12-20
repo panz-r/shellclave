@@ -378,6 +378,25 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
                                              &word, true) ||
       (subject && !shell_scalar_valid_literal_utf8(subject, subject_length)))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
+  /* If the first group is a complement, literal affixes force a
+   * unique subject span. An active wildcard outside the group would
+   * require considering multiple splits and remains unsupported. */
+  size_t negative_open = 0;
+  bool negate = false;
+  for (size_t i = 0; i < word.count; ++i) {
+    if (!shell_source_work_charge(1))
+      return SHELL_CASE_MATCH_LIMIT;
+    if (word.quoted[i] || word.bytes[i] != '(')
+      continue;
+    negate = i && !word.quoted[i - 1] && word.bytes[i - 1] == '!';
+    if (negate)
+      negative_open = i;
+    break;
+  }
+  size_t prefix = negate ? negative_open - 1 : 0;
+  if (negate && (!(features & CASE_NFA_COMPLEMENT) ||
+                 !case_extglob_run(&word, 0, prefix)))
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
   case_nfa_t machine;
   unsigned evidence = 0;
   for (unsigned mode = 0; mode < (subject ? 2u : 1u); ++mode) {
@@ -389,25 +408,31 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     machine.valid = true;
     machine.groups = 0;
     machine.features = features;
-    /* A whole-pattern negative group consumes the whole subject. Compile
-     * its positive language and complement its acceptance in each mode. */
-    bool negate =
-        case_nfa_active(&machine, 0, '!') && case_nfa_active(&machine, 1, '(');
     case_nfa_fragment_t program;
     if (negate) {
-      if (!(features & CASE_NFA_COMPLEMENT))
-        return SHELL_CASE_UNSUPPORTED_PATTERN;
       machine.groups = 1;
-      machine.cursor = 2;
+      machine.cursor = negative_open + 1;
       program = case_nfa_group(&machine, 1, '@');
     } else
       program = case_nfa_sequence(&machine, 0);
-    if (!machine.valid || !machine.groups || machine.cursor != word.count)
+    if (!machine.valid || !machine.groups)
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+    size_t suffix = word.count - machine.cursor;
+    if (suffix &&
+        (!negate || !case_extglob_run(&word, machine.cursor, word.count)))
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     if (!subject)
       return SHELL_CASE_MAY_MATCH;
-    shell_case_match_t matched =
-        case_nfa_execute(&machine, program, subject, subject_length);
+    if (subject_length < prefix + suffix)
+      return SHELL_CASE_NO_MATCH;
+    if (!shell_source_work_charge(prefix + suffix))
+      return SHELL_CASE_MATCH_LIMIT;
+    if ((prefix && memcmp(word.bytes, subject, prefix)) ||
+        (suffix && memcmp(word.bytes + machine.cursor,
+                          subject + subject_length - suffix, suffix)))
+      return SHELL_CASE_NO_MATCH;
+    shell_case_match_t matched = case_nfa_execute(
+        &machine, program, subject + prefix, subject_length - prefix - suffix);
     if (matched == SHELL_CASE_MATCH_LIMIT)
       return matched;
     if ((matched == SHELL_CASE_MATCH) != negate)
