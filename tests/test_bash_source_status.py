@@ -231,6 +231,8 @@ class SourceStatusContract(unittest.TestCase):
             (b"case x in [xy]) :;; esac", 0),
             (b"case x in [a-z]) :;; esac", 4),
             (b"case x in x) :;& *) :;; esac", 0),
+            (b"case x in x) :;;& *) :;; esac", 0),
+            ("case 字a版 in 字[ab]版) :;; esac".encode(), 0),
             (b"f() { :; }", 4),
             (b"foo.bar() { :; }", 4),
             (b"foo-bar() { :; }", 4),

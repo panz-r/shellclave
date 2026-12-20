@@ -709,8 +709,8 @@ static SHELL_NONNULL(1) bool case_explicit_digit_class(
   return true;
 }
 
-/* Ordinary case uses ASCII members and the portable digit class.
- * Do not inherit ranges or locale approximations from [[ ]]. */
+/* Sets use ASCII members or the portable digit class; literal runs outside
+ * sets can include UTF-8. Do not inherit locale approximations from [[ ]]. */
 static SHELL_NONNULL(1) bool case_compile_explicit_sets(
     conditional_set_pattern_t *p) {
   size_t members = 0;
@@ -718,8 +718,6 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
   for (size_t i = 0; i < p->length; ++i) {
     unsigned char byte = p->bytes[i];
     shell_scalar_pattern_atom_t atom = {.literal = byte};
-    if (byte >= 128)
-      return false;
     if (!p->quoted[i]) {
       if (byte == '(' || byte == ')')
         return false;
@@ -767,7 +765,32 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
     }
     p->atoms[p->count++] = atom;
   }
-  return has_set;
+  if (!has_set)
+    return false;
+  /* Scalar matching groups a high literal's bytes only within a run.
+   * Check each code point even when only admitting an unknown selector. */
+  for (size_t i = 0; i < p->count;) {
+    const shell_scalar_pattern_atom_t *a = &p->atoms[i];
+    if (!shell_source_work_charge(1))
+      return false;
+    if (a->kind || a->literal < 128) {
+      ++i;
+      continue;
+    }
+    char utf8[4];
+    size_t n = 0;
+    while (n < sizeof(utf8) && n < p->count - i && !a[n].kind) {
+      utf8[n] = (char)a[n].literal;
+      ++n;
+    }
+    if (!shell_source_work_charge(n))
+      return false;
+    size_t width = shell_scalar_utf8_width(utf8, n);
+    if (!width)
+      return false;
+    i += width;
+  }
+  return true;
 }
 
 #if defined(__GNUC__) || defined(__clang__)

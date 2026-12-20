@@ -8582,13 +8582,13 @@ bool case_language_proofs(arena &workspace) {
   if (parse(source) == SHELL_DEP_OK || !empty())
     return fail("case language state cap", source);
   shell_dep_entry_analysis_t analysis;
-  /* The ordinary source-only grammar does not admit extended bracket
-   * patterns. The fallback must fail closed rather than publish an exact
-   * graph. A simple-star union can use the existing source-only model. */
+  /* Ordinary case now admits these sets; ambiguity permits source-only
+   * fallback but must never publish an exact SAIR graph. */
   if (shell_dep_graph_parse_abstract_entry_or_source(
           uncertain[0].data(), uncertain[0].size(), "/workspace", &limits,
-          nullptr, 0, &graph, &analysis) == SHELL_DEP_OK ||
-      analysis != SHELL_DEP_ENTRY_NONE || !empty())
+          nullptr, 0, &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operations ||
+      graph.entry_scalars || !shell_dep_graph_validate(&graph).valid)
     return fail("ambiguous extended union fallback", uncertain[0]);
   source = "case \"${X-}\" in a*|b*) cat p/yes;; *) cat p/no;; esac";
   if (shell_dep_graph_parse_abstract_entry_or_source(

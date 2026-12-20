@@ -536,6 +536,10 @@ static void case_static_patterns(void) {
       {"*needle*)", "éneedleé", SHELL_CASE_MATCH},
       {"*é*日本*)", "xéy日本z", SHELL_CASE_MATCH},
       {"*é*日本*)", "日本é", SHELL_CASE_NO_MATCH},
+      {"*é[ab]日本*)", "xéa日本z", SHELL_CASE_MATCH},
+      {"*é[ab]日本*)", "xéc日本z", SHELL_CASE_NO_MATCH},
+      {"*é[ab]日本*)", NULL, SHELL_CASE_MAY_MATCH},
+      {"*\xc3[ab]\xa9*)", NULL, SHELL_CASE_UNSUPPORTED_PATTERN},
       {"*log[*csv)", "system-log[2026.csv", SHELL_CASE_MATCH},
       {"entry?[)", "entry1[", SHELL_CASE_MATCH},
       {"entry?[)", "entry1{", SHELL_CASE_NO_MATCH},
@@ -560,7 +564,7 @@ static void case_static_patterns(void) {
       {"?|?\?)", "é", SHELL_CASE_MATCH},
       {"??|?)", "é", SHELL_CASE_MATCH},
       {"?|???|???\?)", "é", SHELL_CASE_MAY_MATCH},
-      {"?|??|[[:digit:]])", "é", SHELL_CASE_UNSUPPORTED_PATTERN},
+      {"?|??|[[:xdigit:]])", "é", SHELL_CASE_UNSUPPORTED_PATTERN},
       {"'?'?)", "?a", SHELL_CASE_MATCH},
       {"'?'?)", "aa", SHELL_CASE_NO_MATCH},
       {"a*b*$name)", NULL, SHELL_CASE_UNSUPPORTED_PATTERN},
@@ -1100,7 +1104,7 @@ static void case_draft_projection(void) {
       {"[[ x == [ab]$'\\xff' ]]", SHELL_SOURCE_UNSUPPORTED},
       {"[[ x == $'\\u00e9'[ab] ]]", SHELL_SOURCE_UNSUPPORTED},
       {"[[ x == é[ab]$value ]]", SHELL_SOURCE_UNSUPPORTED},
-      {"case x in é[ab]) :;; esac", SHELL_SOURCE_UNSUPPORTED},
+      {"case x in é[ab]) :;; esac", SHELL_SOURCE_COMPLETE},
       {"[[ x == [$'\\xc3'] ]]", SHELL_SOURCE_UNSUPPORTED},
       {"[[ x == [$'\\u00e9'] ]]", SHELL_SOURCE_UNSUPPORTED},
       {"case x in [é]) :;; esac", SHELL_SOURCE_UNSUPPORTED},
@@ -2456,6 +2460,11 @@ static void case_graph_dispatch(void) {
         case_input_deliveries("unicode") == 1 &&
         case_input_deliveries("fallback") == 0);
   source_parse("case 日本-x-é in 日本?x?é) cat <unicode ;; "
+               "*) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("unicode") == 1 &&
+        case_input_deliveries("fallback") == 0);
+
+  source_parse("case 字a版 in 字[ab]版) cat <unicode ;; "
                "*) cat <fallback ;; esac");
   CHECK(case_input_deliveries("unicode") == 1 &&
         case_input_deliveries("fallback") == 0);
