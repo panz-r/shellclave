@@ -964,7 +964,10 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
        * portable space character in graph. Other bytes stay unknown. */
       excluded &=
           (!strcmp(classes[i].term, "[:space:]") && shell_ascii_alnum(byte)) ||
-          (!strcmp(classes[i].term, "[:graph:]") && byte == ' ');
+          (!strcmp(classes[i].term, "[:graph:]") && byte == ' ') ||
+          (!strcmp(classes[i].term, "[:alpha:]") &&
+           (shell_ascii_digit(byte) || byte == ' ')) ||
+          (!strcmp(classes[i].term, "[:alnum:]") && byte == ' ');
       at += width;
       break;
     }

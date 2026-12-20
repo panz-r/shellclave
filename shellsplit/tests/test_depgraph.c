@@ -23490,6 +23490,24 @@ TEST(case_ordinary_class_with_utf8_member) {
   pass_count++;
 }
 
+TEST(case_ordinary_class_alpha_alnum_portable_exclusions) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const char *selected[] = {
+      "case 3 in [[:alpha:]]) cat <p/no;; *) cat <p/yes;; esac",
+      "case ' ' in [![:alnum:]]) cat <p/yes;; *) cat <p/no;; esac",
+      "case 3 in [3[:alpha:]]) cat <p/yes;; *) cat <p/no;; esac",
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(selected) / sizeof(*selected); ++i) {
+    ASSERT(shell_dep_graph_parse(selected[i], strlen(selected[i]), "/tmp",
+                                 &limits, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  pass_count++;
+}
+
 TEST(case_ordinary_portable_digit_class) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -32605,6 +32623,7 @@ int main(int argc, char **argv) {
   RUN(case_ordinary_class_protected_literal_affixes);
   RUN(case_ordinary_class_with_collating_member);
   RUN(case_ordinary_class_with_utf8_member);
+  RUN(case_ordinary_class_alpha_alnum_portable_exclusions);
   RUN(case_ordinary_portable_digit_class);
   RUN(case_set_compound_digit_class);
   RUN(case_utf8_members_with_ascii_selector);
