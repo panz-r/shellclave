@@ -3298,7 +3298,8 @@ static SHELL_NONNULL(1, 5) bool case_proof_repetition_parts(
                (source[i + 1] == ')' || source[i + 1] == '|')) {
       /* A complete star generator is all strings, including empty. */
       universal = nullable = true;
-    } else if (c != '*' && c != '?' && !case_proof_ascii_member(c))
+    } else if (c != '*' && c != '?' && !case_proof_ascii_member(c) &&
+               !shell_ascii_in(".-/:", c))
       return false;
   }
   return false;
@@ -3325,6 +3326,19 @@ static SHELL_NONNULL(1) size_t
       ++start;
   }
   return start;
+}
+
+static SHELL_NONNULL(1) bool case_proof_repetition_literal(const char *source,
+                                                           size_t start,
+                                                           size_t end) {
+  while (start < end) {
+    if (!shell_source_work_charge(1))
+      return false;
+    unsigned char c = (unsigned char)source[start++];
+    if (!case_proof_ascii_member(c) && !shell_ascii_in(".-/:", c))
+      return false;
+  }
+  return true;
 }
 
 /* A narrower generator may be a concatenation of earlier generators.
@@ -3373,6 +3387,14 @@ static SHELL_NONNULL(1, 2, 6) bool case_proof_repetition_word_mode(
         if (after == stop)
           return true;
         reached[after - start] = true;
+      } else if (next != word && next - word <= size - i &&
+                 case_proof_repetition_literal(source, word, next) &&
+                 shell_source_work_charge(next - word) &&
+                 !memcmp(source + word, target + start + i, next - word)) {
+        size_t after_literal = i + next - word;
+        if (after_literal == size)
+          return true;
+        reached[after_literal] = true;
       } else if (concrete && outer->structured && next != word) {
         bool witnessed[SHELL_CASE_LOCAL_BYTES + 1];
         if (!shell_source_work_charge(size + 1))
