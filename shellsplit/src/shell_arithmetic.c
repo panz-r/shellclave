@@ -364,6 +364,23 @@ static SHELL_NONNULL(1) arithmetic_value_t
       value.value = !value.value;
     else if (c == '~')
       value.value = signed_bits(~(uint64_t)value.value);
+    else if (i > start && p->source[i - 1] != '-' && p->source[i - 1] != '!' &&
+             p->source[i - 1] != '~') {
+      /* Charge the same bytes, through the first refused byte if the work
+       * budget ends inside a run. No arithmetic operator is skipped. */
+      size_t stop = i - shell_source_work_probe_limit(i - start);
+      size_t next = i;
+      do {
+        --next;
+      } while (next > stop && p->source[next - 1] != '-' &&
+               p->source[next - 1] != '!' && p->source[next - 1] != '~');
+      SHELL_SOURCE_WORD_SCAN(i - next);
+      if (shell_source_resource_error() != SHELL_OK) {
+        p->valid = false;
+        return (arithmetic_value_t){0};
+      }
+      i = next;
+    }
   }
   return value;
 }
