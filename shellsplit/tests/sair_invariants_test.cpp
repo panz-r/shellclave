@@ -4582,6 +4582,11 @@ bool dynamic_empty_file_guards(arena &workspace) {
       {R"(-e "$x")", "", false, true},
       {R"(-f "$x")", "", false, true},
       {R"(! -d "$x")", "", true, true},
+      {"-e $x", "", false, true},
+      {"-f ${x}", "", false, true},
+      {"! -d $x", "", true, true},
+      {"-f $x", "fixture", false, false},
+      {"-e $unknown", "", false, false},
       {R"(-f "$x")", "fixture", false, false},
       {R"(! -d "$x")", "fixture", false, false},
   };

@@ -34861,6 +34861,26 @@ static SHELL_NONNULL(2, 5, 6) bool dep_walk_conditional_reachability(
     unsigned index, bool *reachable, bool *truth, bool *total,
     dep_loop_condition_t *loop);
 
+/* Keep this admission local to a single exact scalar. An
+ * unevaluated operand with an unknown value must not expand the subset. */
+static bool dep_loop_exact_empty_path(const char *word, size_t length,
+                                      const dep_loop_variable_view_t *vars) {
+  const char *name;
+  size_t raw_length, logical_length;
+  if (length >= 2 && word[0] == '"' && word[length - 1] == '"') {
+    ++word;
+    length -= 2;
+  }
+  if (!dep_for_plain_parameter_name(word, length, &name, &raw_length,
+                                    &logical_length))
+    return false;
+  const dep_loop_variable_t *variable =
+      dep_for_find_bound_parameter(vars, name, raw_length, logical_length);
+  return variable && variable->kind == SHELL_DEP_SCALAR_EXACT &&
+         variable->value && variable->value->word.first &&
+         !variable->value->word.first_length;
+}
+
 /* Visit primaries in evaluation order. Only reached expansions enter the
  * argument view, in source order, with at most two operands per primary. */
 static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
@@ -34885,33 +34905,31 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     }
     shell_analysis_argument_t *entry = &loop->entries[loop->count++];
     entry->word = word.start;
-    shell_dep_error_t status = dep_for_resolve_argument_field(
-        &word, loop->variables, true, loop->cache, &entry->value);
-    if (status != SHELL_DEP_OK)
-      return status == SHELL_DEP_EPARSE ? SHELL_DEP_EUNMODELED : status;
+    if (shell_conditional_file(primary->predicate) && word.len &&
+        word.start[0] == '$' &&
+        dep_loop_exact_empty_path(word.start, word.len, loop->variables)) {
+      /* A bare empty expansion is still one operand inside [[ ]]. */
+      static const char framed_empty[] = "0:,";
+      static const shell_dep_word_value_t empty = {.netargv = framed_empty,
+                                                   .length =
+                                                       sizeof(framed_empty) - 1,
+                                                   .count = 1,
+                                                   .first = framed_empty + 2,
+                                                   .resolved = true,
+                                                   .dynamic = true};
+      entry->value = &empty;
+    } else {
+      shell_dep_error_t status = dep_for_resolve_argument_field(
+          &word, loop->variables, true, loop->cache, &entry->value);
+      if (status != SHELL_DEP_OK)
+        return status == SHELL_DEP_EPARSE ? SHELL_DEP_EUNMODELED : status;
+    }
     const shell_dep_word_value_t *v = entry->value;
     values[k] = (shell_conditional_value_t){v->first, v->first_length, true};
   }
   return shell_conditional_evaluate(loop->source, primary, values, truth)
              ? SHELL_DEP_OK
              : dep_composition_status(SHELL_DEP_EUNMODELED);
-}
-
-/* Keep this admission local to a single quoted, exact scalar. An
- * unevaluated operand with an unknown value must not expand the subset. */
-static bool dep_loop_exact_empty_path(const char *word, size_t length,
-                                      const dep_loop_variable_view_t *vars) {
-  const char *name;
-  size_t raw_length, logical_length;
-  if (length < 4 || word[0] != '"' || word[length - 1] != '"' ||
-      !dep_for_plain_parameter_name(word + 1, length - 2, &name, &raw_length,
-                                    &logical_length))
-    return false;
-  const dep_loop_variable_t *variable =
-      dep_for_find_bound_parameter(vars, name, raw_length, logical_length);
-  return variable && variable->kind == SHELL_DEP_SCALAR_EXACT &&
-         variable->value && variable->value->word.first &&
-         !variable->value->word.first_length;
 }
 
 static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
