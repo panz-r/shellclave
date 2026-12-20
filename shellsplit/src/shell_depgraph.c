@@ -29555,10 +29555,7 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
           !dep_loop_redirect(&tokens.tokens[command_word],
                              &tokens.tokens[command_word + 1]) ||
           classify_redirect(&tokens.tokens[command_word + 1]) !=
-              DEP_REDIRECT_NONE ||
-          range->type == SHELL_TYPE_PIPELINE ||
-          (i + 1 < plan->body.count &&
-           plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE))
+              DEP_REDIRECT_NONE)
         goto failed;
       command_word += 2;
     }
