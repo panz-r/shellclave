@@ -35028,6 +35028,11 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
     *cursor += 2;
     return true;
   }
+  if (byte == '\\' && limit - *cursor >= 2 &&
+      shell_ascii_in("*?[]", text[*cursor + 1])) {
+    *cursor += 2;
+    return true;
+  }
   return false;
 }
 
