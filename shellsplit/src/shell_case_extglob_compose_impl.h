@@ -180,6 +180,22 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       i += 2;
       continue;
     }
+    if (case_nfa_active(n, i, '[') && case_nfa_active(n, i + 1, '=')) {
+      unsigned char representative;
+      size_t after =
+          conditional_symbol_span_end(n->word->bytes, n->word->quoted,
+                                      n->word->count, i, '=', &representative);
+      if (!after ||
+          (case_nfa_active(n, after, '-') &&
+           !case_nfa_active(n, after + 1, ']')) ||
+          !shell_source_work_charge(after - i - 1))
+        return false;
+      /* The portable name is valid, but equivalence is locale-defined.
+       * Even the representative is not used as a membership witness. */
+      set.uncertain = n->uncertain_set = true;
+      i = after - 1u;
+      continue;
+    }
     if (c >= 128) {
       size_t width = shell_scalar_utf8_width((const char *)n->word->bytes + i,
                                              n->word->count - i);
