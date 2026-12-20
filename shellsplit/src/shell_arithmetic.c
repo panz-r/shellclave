@@ -621,6 +621,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return (arithmetic_value_t){.defined = true, .boolean = true};
     /* The executor defines signed-minimum division and remainder
      * modulo -1. A proved nonzero divisor therefore rules out failure. */
+    /* Subtracting a multiple of an even divisor preserves the low bit. */
+    if (op == OP_MOD && truth_nonzero(right) && parity(right) == PARITY_EVEN &&
+        parity(left) != PARITY_UNKNOWN)
+      return parity(left) == PARITY_ODD
+                 ? nonzero_magnitude(1)
+                 : (arithmetic_value_t){.defined = true, .parity = PARITY_EVEN};
     if ((op == OP_DIV || op == OP_MOD) && evaluation_defined(left) &&
         truth_nonzero(right))
       return (arithmetic_value_t){.defined = true};
