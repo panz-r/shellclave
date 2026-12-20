@@ -1779,6 +1779,10 @@ static uint32_t redirect_fd(const dep_token_t *tok, dep_redirect_t redirect) {
              : 1;
 }
 
+static bool dep_process_redirect_maybe_start(const dep_token_t *target) {
+  return target->len && (target->start[0] == '<' || target->start[0] == '>');
+}
+
 static bool
 dep_redirect_target_is_process_substitution(const dep_token_t *target) {
   return target &&
@@ -30702,6 +30706,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           goto group_process_complete;
         }
         if (event->kind == DEP_GROUP_EVENT_REDIRECT) {
+          if (!dep_process_redirect_maybe_start(&event->target)) {
+            handled = false;
+            event_error = SHELL_DEP_OK;
+            goto group_process_complete;
+          }
           operation_mark = shell_source_stack_mark();
           operation = shell_source_stack_push(sizeof(*operation),
                                               _Alignof(dep_nested_operation_t));
@@ -31931,37 +31940,40 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         if (ti < tokens->count) {
           const dep_token_t *target = &tokens->tokens[ti];
           bool handled_process = false;
-          shell_source_stack_mark_t process_mark = shell_source_stack_mark();
-          dep_nested_operation_t *process_operation = shell_source_stack_push(
-              sizeof(*process_operation), _Alignof(dep_nested_operation_t));
-          if (!process_operation)
-            return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
-          bool process_yielded = false;
-          shell_dep_error_t process_error =
-              dep_process_redirect_operation_begin(
-                  &process_operation->process_redirect, out, max_nodes,
-                  max_edges, streams, tok, redir, target,
-                  out->cwd_buf.data + *range_cwd_offset, &locals->parse_context,
-                  cmd_node_idx, &handled_process, &process_yielded);
-          if (process_error == SHELL_DEP_OK && process_yielded) {
-            command_resume->token = ti;
-            command_resume->document_cursor = document_cursor;
-            command_resume->readonly_assignment = readonly_assignment;
-            command_resume->export_state = export_state;
-            command_resume->saw_argv_word = saw_argv_word;
-            locals->resume = DEP_GRAPH_RESUME_COMMAND_PROCESS_REDIRECT;
-            locals->resume_si = si;
-            locals->resume_group_cursor = group_entry_cursor;
-            locals->cwd_offset = cwd_offset;
-            locals->cwd_known = cwd_known;
-            locals->cwd_absolute = cwd_absolute;
-            locals->pending_operation = process_operation;
-            locals->pending_child = &process_operation->process_redirect.child;
-            locals->pending_mark = process_mark;
-            locals->pending_status = SHELL_DEP_OK;
-            return DEP_GRAPH_PENDING;
+          shell_dep_error_t process_error = SHELL_DEP_OK;
+          if (dep_process_redirect_maybe_start(target)) {
+            shell_source_stack_mark_t process_mark = shell_source_stack_mark();
+            dep_nested_operation_t *process_operation = shell_source_stack_push(
+                sizeof(*process_operation), _Alignof(dep_nested_operation_t));
+            if (!process_operation)
+              return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+            bool process_yielded = false;
+            process_error = dep_process_redirect_operation_begin(
+                &process_operation->process_redirect, out, max_nodes, max_edges,
+                streams, tok, redir, target,
+                out->cwd_buf.data + *range_cwd_offset, &locals->parse_context,
+                cmd_node_idx, &handled_process, &process_yielded);
+            if (process_error == SHELL_DEP_OK && process_yielded) {
+              command_resume->token = ti;
+              command_resume->document_cursor = document_cursor;
+              command_resume->readonly_assignment = readonly_assignment;
+              command_resume->export_state = export_state;
+              command_resume->saw_argv_word = saw_argv_word;
+              locals->resume = DEP_GRAPH_RESUME_COMMAND_PROCESS_REDIRECT;
+              locals->resume_si = si;
+              locals->resume_group_cursor = group_entry_cursor;
+              locals->cwd_offset = cwd_offset;
+              locals->cwd_known = cwd_known;
+              locals->cwd_absolute = cwd_absolute;
+              locals->pending_operation = process_operation;
+              locals->pending_child =
+                  &process_operation->process_redirect.child;
+              locals->pending_mark = process_mark;
+              locals->pending_status = SHELL_DEP_OK;
+              return DEP_GRAPH_PENDING;
+            }
+            shell_source_stack_rewind(process_mark);
           }
-          shell_source_stack_rewind(process_mark);
           if (process_error != SHELL_DEP_OK)
             return dep_stop_graph_construction(out, process_error);
           command_resume->token = ti;
