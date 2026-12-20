@@ -505,7 +505,10 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
     build.base[i] = used;
     if (node->type == SHELL_NODE_GROUP) {
-      out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
+      out->points[used++] = (shell_flow_point_t){
+          .owner = (uint8_t)i,
+          .kind = node->group.status_file_redirections ? SHELL_FLOW_FILE_SETUP
+                                                       : SHELL_FLOW_ROUTE};
       unsigned outcomes = node->group.status_case_ordered
                               ? 1u
                               : (unsigned)node->group.status_case_body_count +
@@ -518,7 +521,8 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
       if (outcomes > 1 && node->group.status_file_redirections)
         out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
     } else if (node->cmd.status_file_redirections) {
-      out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
+      out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i,
+                                                 .kind = SHELL_FLOW_FILE_SETUP};
     }
     if (node->type == SHELL_NODE_CMD) {
       out->points[used++] =

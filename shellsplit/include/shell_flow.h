@@ -24,6 +24,9 @@ typedef enum {
   SHELL_FLOW_RETURN_SUCCESS,
   SHELL_FLOW_RETURN_FAILURE,
   SHELL_FLOW_EXIT_TERMINATED, /* Modeled end or replacement, without status. */
+  /* Ordinary file setup of this owner, before the invocation or dispatch.
+   * Neither successor establishes that any particular open took effect. */
+  SHELL_FLOW_FILE_SETUP,
 } shell_flow_point_kind_t;
 
 typedef struct {

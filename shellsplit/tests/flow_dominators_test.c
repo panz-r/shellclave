@@ -782,7 +782,7 @@ static void negated_file_setup(void) {
     CHECK(shell_flow_graph_build(&dep, &flow));
     const shell_flow_point_t *setup =
         &flow.points[flow.points[SHELL_FLOW_ENTRY_ID].successor[0]];
-    CHECK(setup->kind == SHELL_FLOW_ROUTE && setup->successor_count == 2);
+    CHECK(setup->kind == SHELL_FLOW_FILE_SETUP && setup->successor_count == 2);
     setup_flow_probe_t failed = {0};
     CHECK(shell_flow_walk(&flow, setup->successor[1], probe_normal_compound,
                           &failed));
