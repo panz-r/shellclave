@@ -668,6 +668,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if ((op == OP_EQ || op == OP_NE) && truth_known(left) &&
         truth_known(right) && truth_nonzero(left) != truth_nonzero(right))
       return known(op == OP_NE);
+    /* XOR can be zero only when both inputs are equal. */
+    if (op == OP_XOR &&
+        ((left.upper_two && right.known &&
+          (right.value < 0 || right.value > 2)) ||
+         (right.upper_two && left.known && (left.value < 0 || left.value > 2))))
+      return (arithmetic_value_t){.nonzero = true};
     if (op == OP_XOR &&
         ((left.boolean && right.known && !boolean_range(right)) ||
          (right.boolean && left.known && !boolean_range(left))))
