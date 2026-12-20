@@ -948,7 +948,8 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     size_t end = pattern.length - 1u;
     for (; i < end;) {
       if (shell_ascii_alnum(pattern.bytes[i]) ||
-          shell_ascii_in("_.,:+/@%", pattern.bytes[i])) {
+          shell_ascii_in("_.,:+/@%", pattern.bytes[i]) ||
+          (pattern.bytes[i] < 128u && pattern.quoted[i])) {
         if (!shell_source_work_charge(1))
           return SHELL_CASE_MATCH_LIMIT;
         /* An ASCII member cannot equal this non-ASCII selector. */
