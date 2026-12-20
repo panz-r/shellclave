@@ -36865,9 +36865,12 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
   dep_loop_parameter_t choice;
   if (!dep_for_parse_parameter_expansion(word, length, &choice))
     return false;
-  bool erases = (choice.op == '#' || choice.op == '%') &&
-                choice.operand_length == 1u && choice.operand[0] == '*' &&
-                dep_for_pattern_trims_entire_value(&choice);
+  bool erases =
+      (choice.op == '#' || choice.op == '%') &&
+      ((choice.operand_length == 1u && choice.operand[0] == '*') ||
+       (choice.operand_length == 2u && (!memcmp(choice.operand, "?*", 2u) ||
+                                        !memcmp(choice.operand, "*?", 2u)))) &&
+      dep_for_pattern_trims_entire_value(&choice);
   if (!erases && choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
       choice.op != 'A')
     return false;
