@@ -12080,8 +12080,18 @@ static SHELL_NONNULL(1) uint8_t
   return DEP_STATUS_EITHER;
 }
 
+/* Only an optional terminator may follow a signal selector in this proof. */
+static SHELL_NONNULL(1) bool dep_kill_selector_tail(
+    const dep_token_list_t *tokens, uint32_t selector) {
+  for (uint32_t i = selector + 1; i < tokens->count; ++i)
+    if (!dep_skip_nonargument(tokens, &i))
+      return dep_token_static_equals(&tokens->tokens[i], "--") &&
+             dep_builtin_no_operands(tokens, i);
+  return true;
+}
+
 /* Kill's first argument can return usage before signal handling. Missing
- * targets also fail after a terminator or one separate signal selector. */
+ * targets also fail after a terminator or a separate or attached selector. */
 static SHELL_NONNULL(1) bool dep_kill_no_target(const dep_token_list_t *tokens,
                                                 uint32_t command) {
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
@@ -12094,8 +12104,14 @@ static SHELL_NONNULL(1) bool dep_kill_no_target(const dep_token_list_t *tokens,
     if (dep_token_static_equals(word, "--"))
       return dep_builtin_no_operands(tokens, i);
     if (!dep_token_static_equals(word, "-s") &&
-        !dep_token_static_equals(word, "-n"))
-      return false;
+        !dep_token_static_equals(word, "-n")) {
+      dep_static_word_t option;
+      return dep_static_word(word, &option) && option.length > 2 &&
+             option.head[0] == '-' &&
+             ((option.head[1] == 's' && shell_ascii_alpha(option.head[2])) ||
+              (option.head[1] == 'n' && shell_ascii_digit(option.head[2]))) &&
+             dep_kill_selector_tail(tokens, i);
+    }
     for (++i; i < tokens->count; ++i)
       if (!dep_skip_nonargument(tokens, &i))
         break;
@@ -12105,11 +12121,7 @@ static SHELL_NONNULL(1) bool dep_kill_no_target(const dep_token_list_t *tokens,
     if (!dep_word_is_single_argument(selector) ||
         !shell_builtin_word_guarantees_argument(selector->start, selector->len))
       return false;
-    for (++i; i < tokens->count; ++i)
-      if (!dep_skip_nonargument(tokens, &i))
-        return dep_token_static_equals(&tokens->tokens[i], "--") &&
-               dep_builtin_no_operands(tokens, i);
-    return true;
+    return dep_kill_selector_tail(tokens, i);
   }
   return true;
 }
