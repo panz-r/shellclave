@@ -1342,14 +1342,24 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
   return false;
 }
 
-static SHELL_NONNULL(1, 2, 3) bool case_clause_covered(
-    const char *source, const shell_case_clause_t *prior,
-    const shell_case_clause_t *clause) {
+static SHELL_NONNULL(1, 2, 3, 5) bool case_clause_covered(
+    const char *source, const shell_parse_result_t *parsed,
+    const uint16_t *misses, uint16_t count, const shell_case_clause_t *clause) {
   size_t cursor = clause->patterns_start;
   while (cursor < clause->body_start) {
     size_t start = cursor, end;
-    if (!case_proof_alternative(source, clause->body_start, &cursor, &end) ||
-        !case_alternative_covered(source, prior, start, end))
+    if (!case_proof_alternative(source, clause->body_start, &cursor, &end))
+      return false;
+    bool covered = false;
+    for (uint16_t i = count; i > 0 && !covered; --i) {
+      if (!shell_source_work_charge(1))
+        return false;
+      covered = case_alternative_covered(
+          source, &parsed->case_clauses[misses[i - 1]], start, end);
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
+    }
+    if (!covered)
       return false;
   }
   return true;
@@ -1358,17 +1368,16 @@ static SHELL_NONNULL(1, 2, 3) bool case_clause_covered(
 static SHELL_NONNULL(1, 2, 3, 5) bool case_pattern_previously_missed(
     const char *source, const shell_parse_result_t *parsed,
     const uint16_t *misses, uint16_t count, const shell_case_clause_t *clause) {
-  while (count) {
+  for (uint16_t i = count; i; --i) {
     if (!shell_source_work_charge(1))
       return false;
-    const shell_case_clause_t *prior = &parsed->case_clauses[misses[--count]];
-    if (case_same_pattern_spelling(source, prior, clause) ||
-        case_clause_covered(source, prior, clause))
+    const shell_case_clause_t *prior = &parsed->case_clauses[misses[i - 1]];
+    if (case_same_pattern_spelling(source, prior, clause))
       return true;
     if (shell_source_resource_error() != SHELL_OK)
       return false;
   }
-  return false;
+  return count && case_clause_covered(source, parsed, misses, count, clause);
 }
 
 shell_error_t shell_case_select_arms(const char *source,

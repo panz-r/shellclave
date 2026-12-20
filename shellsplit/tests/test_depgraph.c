@@ -31237,6 +31237,28 @@ TEST(case_break_miss_covers_reordered_subset) {
   pass_count++;
 }
 
+TEST(case_break_misses_cover_alternative_union) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case \"$mode\" in x|y) : ;; z|q) : ;; z|x) cat <unused ;& w) "
+               "cat <input ;; esac",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int input = find_file_doc(&graph, "input");
+  int unused = find_file_doc(&graph, "unused");
+  bool reads_input = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_READ) {
+      ASSERT(unused < 0 || graph.edges[i].from != (uint32_t)unused);
+      reads_input |= input >= 0 && graph.edges[i].from == (uint32_t)input;
+    }
+  ASSERT(reads_input);
+  ASSERT(parse("case \"$mode\" in x|y) : ;; z|q) : ;; z|r) cat <unused ;& w) "
+               "cat <input ;; esac",
+               &graph) == SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -33215,6 +33237,7 @@ int main(int argc, char **argv) {
   RUN(case_identical_empty_fallthrough_chain_converges);
   RUN(case_empty_fallthrough_can_force_proved_miss);
   RUN(case_break_miss_covers_reordered_subset);
+  RUN(case_break_misses_cover_alternative_union);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);
