@@ -529,6 +529,16 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
      * multiplications, including the executor's squarings, stay in range. */
     if (op == OP_POWER && left.boolean && right.known && right.value > 0)
       return left;
+    /* The largest square for a base in [0,2] and an exponent at most
+     * 31 is 2^32, including the final square Bash does not use. */
+    if (op == OP_POWER && left.upper_two && right.known && right.value > 0 &&
+        right.value <= 31) {
+      if (right.value == 1)
+        return left;
+      bool nonzero = truth_nonzero(left);
+      return (arithmetic_value_t){
+          .defined = !nonzero, .nonzero = nonzero, .parity = parity(left)};
+    }
     /* A base of either sign with magnitude one can be squared
      * safely. A positive odd power preserves that same base. */
     if (op == OP_POWER && left.magnitude_known && left.value == 1 &&
