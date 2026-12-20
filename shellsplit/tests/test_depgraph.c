@@ -1518,6 +1518,10 @@ TEST(cwd_decoded_operand_matrix) {
        "/home/user"},
       {"builtin wait >report _worker && cd \"$destination\"; printf x",
        "/home/user", "/home/user"},
+      {"shopt -q -- bad.name && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin shopt >report -po bad.name && cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
       {"cd -PL /tmp && pwd", "/home/user", "/tmp"},
       {"cd -P / && pwd", "/home/user", "/"},
       {"cd -P /./../. && pwd", "/home/user", "/"},
@@ -1548,6 +1552,7 @@ TEST(cwd_decoded_operand_matrix) {
 
   static const char *const dynamic_cases[] = {
       "wait -n ./worker && cd \"$destination\"; printf x",
+      "shopt -q -- extglob && cd \"$destination\"; printf x",
       "wait -- \"12 \" && cd \"$destination\"; printf x",
       "history -ss \"$maybe\" -Z || cd \"$destination\"; printf x",
       "getopts a _2name -a && cd \"$destination\"; printf x",

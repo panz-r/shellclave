@@ -12250,7 +12250,7 @@ static SHELL_NONNULL(1) bool dep_history_missing_position(
 
 typedef struct {
   bool seen;
-  bool slash;
+  bool impossible;
   bool dash;
 } dep_shopt_query_name_t;
 
@@ -12260,7 +12260,7 @@ static SHELL_NONNULL(2) bool dep_shopt_query_name_byte(unsigned char byte,
   if (!name->seen)
     name->dash = byte == '-';
   name->seen = true;
-  name->slash |= byte == '/';
+  name->impossible |= byte == '/' || byte == '.';
   return true;
 }
 
@@ -12289,7 +12289,7 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
         return false;
       end_options = true;
     }
-    if (known && (!name.seen || name.slash))
+    if (known && (!name.seen || name.impossible))
       return true;
   }
   return false;
