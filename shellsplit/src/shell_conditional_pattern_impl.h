@@ -1049,16 +1049,31 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
      * Non-ASCII selectors still need the separate dual-mode proof. */
     if (item >= 128u) {
       size_t width = conditional_utf8_literal_width(p, at);
-      if (!width || width > end - at ||
-          conditional_range_follows(p, at + width))
+      if (!width || width > end - at)
         return SHELL_CASE_UNSUPPORTED_PATTERN;
+      size_t stop = at + width;
+      if (conditional_range_follows(p, stop)) {
+        size_t rhs = stop + 1u;
+        if (rhs >= end || width > end - rhs ||
+            conditional_utf8_literal_width(p, rhs) != width ||
+            memcmp(p->bytes + at, p->bytes + rhs, width))
+          return SHELL_CASE_UNSUPPORTED_PATTERN;
+        for (size_t j = 0; j < width; ++j)
+          if (p->quoted[at + j] || p->quoted[rhs + j])
+            return SHELL_CASE_UNSUPPORTED_PATTERN;
+        if (!shell_source_work_charge(width + 1u))
+          return SHELL_CASE_MATCH_LIMIT;
+        stop = rhs + width;
+        has_class = true;
+        has_wide_symbol = true;
+      }
       if (!shell_source_work_charge(width))
         return SHELL_CASE_MATCH_LIMIT;
       size_t affix = left + p->length - right;
       utf8_witness |= subject && subject_length >= affix &&
                       subject_length - affix == width &&
                       !memcmp(subject + left, p->bytes + at, width);
-      at += width;
+      at = stop;
       continue;
     }
     bool known_class = false;
