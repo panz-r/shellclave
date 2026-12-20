@@ -347,9 +347,9 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return known(-1);
     /* The only bit a Boolean can set is already set in an odd mask. */
     if (op == OP_BITOR) {
-      if (left.boolean && right.known && ((uint64_t)right.value & 1))
+      if (left.boolean && parity(right) == PARITY_ODD)
         return right;
-      if (right.boolean && left.known && ((uint64_t)left.value & 1))
+      if (right.boolean && parity(left) == PARITY_ODD)
         return left;
     }
     /* OR cannot clear a set bit, but both inputs must be defined. */
