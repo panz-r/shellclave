@@ -3467,6 +3467,7 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
   bool end_options = false;
   bool dynamic = false;
   bool ambiguous = false;
+  bool maybe_extra = false;
   const dep_token_t *found = NULL;
 
   *operand = NULL;
@@ -3476,34 +3477,25 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
       continue;
 
     const dep_token_t *token = &tokens->tokens[i];
-    /* `cd -` takes no further argument. A following word only proves the
-     * failure if it must survive expansion; an unquoted expansion or a
-     * quoted list selector can disappear and leave a valid `cd -`. */
-    if (dynamic)
-      return ambiguous || !shell_builtin_word_guarantees_argument(token->start,
-                                                                  token->len)
-                 ? DEP_CD_DYNAMIC
-                 : DEP_CD_INVALID;
+    /* Once the first operand is known, any later word that must emit an
+     * argument proves failure. An intervening optional word does not stop
+     * this proof: it either disappears or adds another excess argument. */
+    if (dynamic || found) {
+      if (!maybe_extra && ambiguous &&
+          !(found && ((found->len >= 2 && found->start[0] == '"' &&
+                       found->start[1] == '/') ||
+                      (end_options && shell_builtin_word_guarantees_argument(
+                                          found->start, found->len)))))
+        return DEP_CD_DYNAMIC;
+      if ((!dynamic && !shell_source_argument_has_dynamic_syntax(token->start,
+                                                                 token->len)) ||
+          shell_builtin_word_guarantees_argument(token->start, token->len))
+        return DEP_CD_INVALID;
+      maybe_extra = true;
+      continue;
+    }
     bool dynamic_word =
         shell_source_argument_has_dynamic_syntax(token->start, token->len);
-    /* Once a static pathname is known, any following word guaranteed to
-     * emit an argument makes the invocation invalid. Without that proof,
-     * retain both outcomes, e.g. for an empty positional-argument list. */
-    if (found) {
-      bool second_argument =
-          !dynamic_word ||
-          shell_builtin_word_guarantees_argument(token->start, token->len);
-      /* After --, a guaranteed first word is an operand even when its
-       * value was produced by expansion. A quoted leading slash also
-       * provides a nonempty first field that cannot start with a dash. */
-      bool first_operand =
-          !ambiguous ||
-          (found->len >= 2 && found->start[0] == '"' &&
-           found->start[1] == '/') ||
-          (end_options &&
-           shell_builtin_word_guarantees_argument(found->start, found->len));
-      return first_operand && second_argument ? DEP_CD_INVALID : DEP_CD_DYNAMIC;
-    }
     ambiguous = ambiguous || dynamic_word;
     if (!dynamic_word && dep_token_static_equals(token, ""))
       return DEP_CD_INVALID; /* An empty pathname cannot change directory. */
@@ -3533,7 +3525,7 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
     found = token;
   }
 
-  if (dynamic)
+  if (dynamic || maybe_extra)
     return DEP_CD_DYNAMIC;
   if (!found)
     return DEP_CD_HOME;
