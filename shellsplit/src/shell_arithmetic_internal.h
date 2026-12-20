@@ -33,6 +33,13 @@ shell_arithmetic_result_t shell_arithmetic_analyze(const char *source,
  */
 typedef void (*shell_arithmetic_reference_fn)(const char *name, size_t length,
                                               void *context);
+typedef enum {
+  SHELL_ARITHMETIC_NO_INTERVAL,
+  SHELL_ARITHMETIC_BOOLEAN_INTERVAL,     /* [0, 1] */
+  SHELL_ARITHMETIC_NONNEGATIVE_INTERVAL, /* [0, 2] */
+  SHELL_ARITHMETIC_NONPOSITIVE_INTERVAL, /* [-2, 0] */
+} shell_arithmetic_small_interval_t;
+
 typedef struct {
   shell_arithmetic_result_t result;
   bool references;
@@ -42,6 +49,8 @@ typedef struct {
    * shell_arithmetic_analyze_scalar() analyzes decoded text and leaves it
    * false. */
   bool unresolved;
+  /* Pure, defined scalar arithmetic with no exact value or name reads. */
+  shell_arithmetic_small_interval_t small_interval;
 } shell_arithmetic_scalar_result_t;
 shell_arithmetic_scalar_result_t
 shell_arithmetic_analyze_scalar(const char *source, size_t length,

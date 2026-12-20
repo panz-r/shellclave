@@ -50254,19 +50254,19 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                   n->cmd.conditional_operands[side],
                   n->cmd.conditional_operand_lengths[side]))
             unprovable_literal = true;
-        bool zero_truth;
-        bool zero_proof = proved && unprovable_literal &&
-                          shell_conditional_zero_comparison(
-                              n->cmd.conditional_predicate, operands,
-                              n->cmd.conditional_negated, &zero_truth) &&
-                          !shell_conditional_word_dynamic(
-                              n->cmd.conditional_operands[0],
-                              n->cmd.conditional_operand_lengths[0]) &&
-                          !shell_conditional_word_dynamic(
-                              n->cmd.conditional_operands[1],
-                              n->cmd.conditional_operand_lengths[1]);
+        bool partial_truth;
+        bool partial_proof = proved && unprovable_literal &&
+                             shell_conditional_partial_comparison(
+                                 n->cmd.conditional_predicate, operands,
+                                 n->cmd.conditional_negated, &partial_truth) &&
+                             !shell_conditional_word_dynamic(
+                                 n->cmd.conditional_operands[0],
+                                 n->cmd.conditional_operand_lengths[0]) &&
+                             !shell_conditional_word_dynamic(
+                                 n->cmd.conditional_operands[1],
+                                 n->cmd.conditional_operand_lengths[1]);
         bool literal_proof =
-            zero_proof ||
+            partial_proof ||
             (proved && operands[0].result.known && operands[1].result.known &&
              !operands[0].references && !operands[1].references &&
              !operands[0].unresolved && !operands[1].unresolved);
@@ -50278,11 +50278,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                                  i);
         } else if (n->cmd.conditional_truth == SHELL_CONDITIONAL_UNKNOWN) {
           /* An unreached primary need not retain a definite result. */
-        } else if (zero_proof) {
-          if (n->cmd.conditional_truth !=
-              (zero_truth ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE))
+        } else if (partial_proof) {
+          if (n->cmd.conditional_truth != (partial_truth
+                                               ? SHELL_CONDITIONAL_TRUE
+                                               : SHELL_CONDITIONAL_FALSE))
             dep_validation_error(
-                &r, "CMD node %u: inconsistent zero comparison", i);
+                &r, "CMD node %u: inconsistent bounded numeric truth", i);
         } else if (unprovable_literal) {
           dep_validation_error(&r, "CMD node %u: unproven numeric truth", i);
         } else if (operands[0].result.known && operands[1].result.known) {

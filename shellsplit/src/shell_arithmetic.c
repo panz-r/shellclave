@@ -1815,12 +1815,21 @@ static SHELL_NONNULL(1) shell_arithmetic_scalar_result_t
                    shell_source_resource_error() == SHELL_OK;
   bool proved = supported && value.known && !p.uncertain_expansion &&
                 (!p.references || lookup);
+  bool pure = supported && !proved && !p.uncertain_expansion && !p.references;
+  shell_arithmetic_small_interval_t interval = SHELL_ARITHMETIC_NO_INTERVAL;
+  if (pure && evaluation_defined(value)) {
+    if (value.boolean)
+      interval = SHELL_ARITHMETIC_BOOLEAN_INTERVAL;
+    else if (value.upper_two)
+      interval = SHELL_ARITHMETIC_NONNEGATIVE_INTERVAL;
+    else if (value.lower_two)
+      interval = SHELL_ARITHMETIC_NONPOSITIVE_INTERVAL;
+  }
   return (shell_arithmetic_scalar_result_t){
+      .small_interval = interval,
       .result = {.supported = supported,
                  .known = proved,
-                 .nonzero_without_value = supported && !proved &&
-                                          !p.uncertain_expansion &&
-                                          !p.references && truth_nonzero(value),
+                 .nonzero_without_value = pure && truth_nonzero(value),
                  .value = proved ? value.value : 0},
       .references = p.references,
       .mutation = p.mutation};

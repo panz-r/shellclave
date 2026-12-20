@@ -1939,6 +1939,39 @@ static void conditional_check_numeric_zero_comparison(void) {
   }
 }
 
+static void conditional_check_numeric_interval_comparison(void) {
+  static const struct {
+    const char *expression;
+    shell_conditional_truth_t truth;
+  } cases[] = {
+      {"'((-9223372036854775807 - 1) / -1) < 0' -le 1", SHELL_CONDITIONAL_TRUE},
+      {"1 -lt '((-9223372036854775807 - 1) / -1) < 0'",
+       SHELL_CONDITIONAL_FALSE},
+      {"'-(((-9223372036854775807 - 1) / -1) < 0)' -gt 0",
+       SHELL_CONDITIONAL_FALSE},
+      {"! '2 - (((-9223372036854775807 - 1) / -1) < 0)' -lt 0",
+       SHELL_CONDITIONAL_TRUE},
+      {"'((-9223372036854775807 - 1) / -1) < 0' -gt 0",
+       SHELL_CONDITIONAL_UNKNOWN},
+      {"'2 - (((-9223372036854775807 - 1) / -1) < 0)' -eq 1",
+       SHELL_CONDITIONAL_UNKNOWN},
+      {"'1 / 0' -lt 1", SHELL_CONDITIONAL_UNKNOWN},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    char text[256];
+    snprintf(text, sizeof(text),
+             "if [[ %s ]]; then cat <left; else cat <right; fi",
+             cases[i].expression);
+    conditional_parse(text);
+    const shell_dep_cmd_t *condition =
+        &graph->nodes[conditional_condition_node()].cmd;
+    CHECK(condition->conditional_truth == cases[i].truth);
+    CHECK(reads_file("left") == (cases[i].truth != SHELL_CONDITIONAL_FALSE));
+    CHECK(reads_file("right") == (cases[i].truth != SHELL_CONDITIONAL_TRUE));
+    CHECK(shell_dep_graph_validate(graph).valid);
+  }
+}
+
 static void conditional_check_numeric_conditional_contract(void) {
   static const struct {
     const char *source;
@@ -6482,6 +6515,7 @@ static int run_conditional(int argc, char **argv) {
   conditional_check_arithmetic_mutation_rejection();
   conditional_check_numeric_conditional_contract();
   conditional_check_numeric_zero_comparison();
+  conditional_check_numeric_interval_comparison();
   conditional_check_builtin_argument_read_phase();
   conditional_check_builtin_integer_comparisons();
   conditional_check_nested_arithmetic_coverage();
