@@ -27821,7 +27821,8 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       *modifier = '+';
       *state = DEP_PRINTF_WIDTH;
     } else {
-      *state = byte == 'd' || byte == 'i' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      *state =
+          shell_ascii_in("difFeEgG", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
       return *state == DEP_PRINTF_TEXT;
     }
   }
@@ -27874,7 +27875,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       return true;
     } else if (*state == DEP_PRINTF_WIDTH) {
       if (*modifier) {
-        const char *conversions = *modifier == '+' ? "di" : "oxX";
+        const char *conversions = *modifier == '+' ? "difFeEgG" : "oxX";
         *state = shell_ascii_in(conversions, byte) ? DEP_PRINTF_TEXT
                                                    : DEP_PRINTF_BAD;
         return *state == DEP_PRINTF_TEXT;
@@ -27900,7 +27901,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
   if (*state == DEP_PRINTF_WIDTH || *state == DEP_PRINTF_PRECISION) {
     if (!digit) {
       if (*modifier) {
-        const char *conversions = *modifier == '+' ? "di" : "oxX";
+        const char *conversions = *modifier == '+' ? "difFeEgG" : "oxX";
         *state = shell_ascii_in(conversions, byte) ? DEP_PRINTF_TEXT
                                                    : DEP_PRINTF_BAD;
         return *state == DEP_PRINTF_TEXT;
