@@ -36815,8 +36815,9 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
       dep_loop_literal_default(&choice))
     return true; /* Neither absent nor empty selects the literal alternate. */
   if (variable && variable->kind == SHELL_DEP_SCALAR_PRESENT &&
-      choice.op == '+' && !choice.operand_length)
-    return true; /* A set binding selects the empty non-colon alternate. */
+      (choice.op == '+' || choice.op == 'A') && !choice.operand_length)
+    return true; /* Selection or elision of an empty alternate gives no bytes.
+                  */
   if (!variable || variable->kind != SHELL_DEP_SCALAR_EXACT ||
       !variable->value || !variable->value->word.first)
     return false;
