@@ -29,7 +29,7 @@ typedef struct {
 typedef struct {
   uint64_t bits[2], high_bytes[2];
   uint8_t wide_begin, wide_count, excluded;
-  bool negate, uncertain;
+  bool negate, uncertain, symbolic;
 } case_nfa_set_t;
 
 typedef struct {
@@ -195,6 +195,7 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
         continue;
     }
     if (case_nfa_active(n, i, '[') && case_nfa_active(n, i + 1, '.')) {
+      set.symbolic = true;
       unsigned char member;
       size_t after = conditional_symbol_span_end(
           n->word->bytes, n->word->quoted, n->word->count, i, '.', &member);
@@ -345,6 +346,7 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       continue;
     }
     if (case_nfa_active(n, i, '[') && case_nfa_active(n, i + 1, '=')) {
+      set.symbolic = true;
       unsigned char representative;
       size_t after =
           conditional_symbol_span_end(n->word->bytes, n->word->quoted,
@@ -757,7 +759,7 @@ static SHELL_NONNULL(1,
       const case_nfa_set_t *set = &n->sets[n->set_count - 1u];
       /* A set consumes one character even when its membership depends on
        * the locale. The affix matcher accepts only definite outcomes. */
-      if (set->wide_count)
+      if (set->wide_count && (set->symbolic || set->uncertain))
         return false;
       atom.set = (uint8_t)(n->set_count - 1u);
     } else if (c >= 128) {
@@ -801,7 +803,8 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_case_match_t
       const case_nfa_set_t *set = &n->sets[atom->set];
       /* Bound a negated set only on ASCII atoms.
        * Keep its non-ASCII interpretation out of the affix proof. */
-      if (set->negate && (unsigned char)subject[pos] >= 128)
+      if ((set->negate || set->wide_count) &&
+          (unsigned char)subject[pos] >= 128)
         return SHELL_CASE_UNSUPPORTED_PATTERN;
       shell_case_match_t matched =
           case_nfa_set_atom(n, set, subject + pos, width);
