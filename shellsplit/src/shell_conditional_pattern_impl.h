@@ -1048,7 +1048,7 @@ shell_error_t shell_case_select_arms(const char *source,
         has_successor && clause->terminator == SHELL_CASE_END_TEST_NEXT;
     /* An empty retest arm does not consume any selector alternatives.
      * Still admit its pattern before continuing. */
-    bool empty_retest = group->end && !subject && !forced && retest &&
+    bool empty_retest = group->end && !forced && retest &&
                         !clause->command_count && !clause->group_count;
     const char *value = remaining && !forced ? subject : NULL;
     shell_case_match_t match = shell_case_clause_match(
@@ -1059,7 +1059,7 @@ shell_error_t shell_case_select_arms(const char *source,
     /* A resolved selector must have an exact dispatch. The ordinary graph
      * only carries approximate selection for unresolved selectors. */
     if (match == SHELL_CASE_UNSUPPORTED_PATTERN ||
-        (value && match == SHELL_CASE_MAY_MATCH))
+        (value && match == SHELL_CASE_MAY_MATCH && !empty_retest))
       return SHELL_EPARSE;
     if (require_universal && match != SHELL_CASE_MATCH) {
       if (!fallthrough || clause->command_count || clause->group_count)
@@ -1068,13 +1068,15 @@ shell_error_t shell_case_select_arms(const char *source,
       continue;
     }
     require_universal = false;
-    if (empty_retest || (group->end && !subject && !forced && remaining &&
-                         fallthrough && match == SHELL_CASE_MAY_MATCH &&
-                         !clause->command_count && !clause->group_count)) {
+    bool skip_empty_retest =
+        empty_retest && (!subject || match == SHELL_CASE_MAY_MATCH);
+    if (skip_empty_retest || (group->end && !subject && !forced && remaining &&
+                              fallthrough && match == SHELL_CASE_MAY_MATCH &&
+                              !clause->command_count && !clause->group_count)) {
       /* A matching empty fallthrough and an unmatched pattern both arrive
        * at the next body if its pattern covers all selectors. Nothing in
        * this empty arm changes cwd, descriptors or completion status. */
-      require_universal = !empty_retest;
+      require_universal = !skip_empty_retest;
       if (empty_retest && result.sequential && ran_body && remaining) {
         /* A possibly selected empty retest changes only returning status.
          * A later certain arm overwrites it; a stopping path is unaffected. */
