@@ -5014,6 +5014,13 @@ static SHELL_NONNULL(1, 4, 5, 6) bool case_proof_exact_length_group(
       }
       if (c == ')') {
         if (source[start] == '+' || source[start] == '*') {
+          /* Repeating an exact empty language member remains empty text. */
+          if (lengths == UINT32_C(1) && tail == 33u) {
+            *after = i + 1u;
+            *exact = lengths;
+            *threshold = tail;
+            return true;
+          }
           /* A universal unit generator covers every positive length.
            * Without it, a repetition may have holes beyond the bitset. */
           if (!(lengths & UINT32_C(2)) && tail > 1u)
