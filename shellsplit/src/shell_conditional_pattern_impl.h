@@ -901,10 +901,10 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     i += width;
   }
-  for (size_t i = left; i < right; ++i)
-    if (p->quoted[i])
-      return SHELL_CASE_UNSUPPORTED_PATTERN;
-  bool negate = p->bytes[left + 1u] == '!' || p->bytes[left + 1u] == '^';
+  if (p->quoted[left] || p->quoted[right - 1u])
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  bool negate = !p->quoted[left + 1u] &&
+                (p->bytes[left + 1u] == '!' || p->bytes[left + 1u] == '^');
   size_t first = left + 1u + negate;
   size_t end = right - 1u;
   bool has_class = false, witness = false;
@@ -915,7 +915,8 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   for (size_t at = first; at < end;) {
     unsigned char item = p->bytes[at];
     if (shell_ascii_alnum(item) || shell_ascii_in("_.:/", item) ||
-        (item == '-' && (at == first || at + 1u == end))) {
+        (item == '-' && (at == first || at + 1u == end)) ||
+        (p->quoted[at] && shell_ascii_in("[]-!^ \t", item))) {
       witness |= byte == item;
       ++at;
       continue;
@@ -925,6 +926,9 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       size_t width = strlen(classes[i].term);
       if (width > end - at || memcmp(p->bytes + at, classes[i].term, width))
         continue;
+      for (size_t j = 0; j < width; ++j)
+        if (p->quoted[at + j])
+          return SHELL_CASE_UNSUPPORTED_PATTERN;
       known_class = true;
       /* Leave pure digit sets to the existing exact matcher, including
        * nonmembership proofs for arbitrary selectors. */
