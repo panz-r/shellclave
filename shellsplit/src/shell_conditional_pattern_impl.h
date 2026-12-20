@@ -1646,20 +1646,25 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
     case_three_separated_lists(const conditional_set_pattern_t *p,
                                const char *subject, size_t length,
                                unsigned *modes) {
-  if (p->count < 5u)
+  if (p->count < 4u || p->count > 7u)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   bool leading = p->atoms[0].kind == '*';
   bool trailing = p->atoms[p->count - 1u].kind == '*';
-  if (p->count != 5u + leading + trailing ||
-      (leading && (p->quoted[0] || p->bytes[0] != '*')))
+  if (leading && (p->quoted[0] || p->bytes[0] != '*'))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
-  size_t open[3], close[3], at = leading;
+  size_t open[3], close[3], slot[3], at = leading, index = leading;
+  bool separated[2];
   for (size_t j = 0; j < 3u; ++j) {
-    const shell_scalar_pattern_atom_t *atom = &p->atoms[leading + 2u * j];
-    bool star = j < 2u || trailing;
-    if (atom->kind != '[' ||
-        (star && p->atoms[leading + 2u * j + 1u].kind != '*'))
+    if (index >= p->count || p->atoms[index].kind != '[')
       return SHELL_CASE_UNSUPPORTED_PATTERN;
+    const shell_scalar_pattern_atom_t *atom = &p->atoms[index];
+    slot[j] = index++;
+    bool star = index < p->count && p->atoms[index].kind == '*';
+    if (j < 2u)
+      separated[j] = star;
+    else if (star != trailing)
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+    index += star;
     open[j] = at;
     close[j] = case_star_pair_end(p, at, atom->negate);
     if (!close[j] ||
@@ -1669,18 +1674,31 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
                                            : SHELL_CASE_UNSUPPORTED_PATTERN;
     at = close[j] + 1u + star;
   }
-  if (at != p->length)
+  if (at != p->length || index != p->count ||
+      (!separated[0] && (leading || !separated[1])) ||
+      (!separated[1] && (trailing || !separated[0])))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
+  size_t tail_width = 0;
+  if (!separated[1]) {
+    size_t tail = length - 1u;
+    while (((unsigned char)subject[tail] & 0xc0u) == 0x80u)
+      --tail;
+    tail_width = length - tail;
+    if (!shell_source_work_charge(tail_width))
+      return SHELL_CASE_MATCH_LIMIT;
+  }
   size_t starts[2] = {0, 0};
   unsigned both = CASE_MATCH_BOTH_MODES;
   for (size_t j = 0; j < 3u && both; ++j) {
-    const shell_scalar_pattern_atom_t *atom = &p->atoms[leading + 2u * j];
+    const shell_scalar_pattern_atom_t *atom = &p->atoms[slot[j]];
     size_t ends[2] = {length, length};
     unsigned here = 0;
     shell_case_match_t next = case_star_list_match_ends(
         p, open[j] + 1u + atom->negate, close[j], atom, subject, length, &here,
-        starts[0], starts[1], 0, 0, 0, leading || j != 0, trailing || j != 2u,
-        ends);
+        starts[0], starts[1], j == 1u && !separated[1],
+        j == 1u ? tail_width : 0u, 0,
+        leading || (j != 0 && (j != 1u || separated[0])),
+        trailing || (j != 2u && (j != 1u || separated[1])), ends);
     if (next == SHELL_CASE_UNSUPPORTED_PATTERN ||
         next == SHELL_CASE_MATCH_LIMIT)
       return next;

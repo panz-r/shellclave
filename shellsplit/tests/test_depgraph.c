@@ -26280,6 +26280,22 @@ TEST(ordinary_anchors_around_ordered_disjoint_literals) {
   pass_count++;
 }
 
+TEST(ordinary_three_sets_with_anchored_adjacent_pair) {
+  shell_dep_graph_t graph;
+  static const char *const scripts[] = {
+      "case xéaλ in [x][é]*[λ]) cat <p/yes ;; *) cat <p/no ;; esac",
+      "case xaéλ in [x][é]*[λ]) cat <p/no ;; *) cat <p/yes ;; esac",
+      "case xaqλ in [x]*[éq][λ]|????\?) cat <p/yes ;; *) cat <p/no ;; esac",
+      "case xaqbλ in [x]*[éq][λ]) cat <p/no ;; *) cat <p/yes ;; esac",
+  };
+  for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
+    ASSERT(parse(scripts[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  pass_count++;
+}
+
 TEST(case_ordinary_portable_digit_class) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -37948,6 +37964,7 @@ int main(int argc, char **argv) {
   RUN(ordinary_anchors_around_mixed_literal_question_core);
   RUN(ordinary_floating_pair_required_edge_runs);
   RUN(ordinary_anchors_around_ordered_disjoint_literals);
+  RUN(ordinary_three_sets_with_anchored_adjacent_pair);
   RUN(case_ordinary_portable_digit_class);
   RUN(case_set_compound_digit_class);
   RUN(case_utf8_members_with_ascii_selector);
