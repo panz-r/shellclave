@@ -914,7 +914,8 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           : 0;
   for (size_t at = first; at < end;) {
     unsigned char item = p->bytes[at];
-    if (shell_ascii_alnum(item) || shell_ascii_in("_.:/", item)) {
+    if (shell_ascii_alnum(item) || shell_ascii_in("_.:/", item) ||
+        (item == '-' && (at == first || at + 1u == end))) {
       witness |= byte == item;
       ++at;
       continue;
