@@ -203,6 +203,8 @@ bool lowered_compound_file_guards(arena &workspace) {
       {"$x -nt ''", 3, false, 1, "dir/note"},
       {R"('' -nt "$x")", 1, false, 1, "dir/my note", "dir/my note"},
       {"'' -nt $x", 1, false, 1, "dir/my note", "dir/my note"},
+      {R"('' -nt "$x")", 1, false, 1, "dir/file[1]*", "dir/file[1]*"},
+      {R"("$x" -nt '')", 3, false, 1, "dir/file[1]*"},
       {R"(x && '' -nt "$x")", 1, false, 1, "dir/my note", "dir/my note"},
       {R"(x || '' -nt "$x")", 0, true, 0, "dir/my note"},
       {R"(x && "$x" -nt '')", 3, false, 1, "dir/my note"},
