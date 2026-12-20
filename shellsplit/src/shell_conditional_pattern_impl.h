@@ -1267,6 +1267,16 @@ static SHELL_NONNULL(1, 4, 5, 7) shell_case_match_t
   }
   for (size_t pos = inner; pos < end;) {
     unsigned char ch = p->bytes[pos];
+    if (ch == '[' && case_explicit_digit_class(p, pos)) {
+      size_t width = sizeof("[:digit:]") - 1u;
+      if (width > end - pos)
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
+      if (!shell_source_work_charge(width))
+        return SHELL_CASE_MATCH_LIMIT;
+      /* ASCII digits are already present in the compiled member list. */
+      pos += width;
+      continue;
+    }
     if (ch == '[' && !p->quoted[pos] && pos + 1u < end &&
         !p->quoted[pos + 1u] && shell_ascii_in(".:=", p->bytes[pos + 1u]))
       return SHELL_CASE_UNSUPPORTED_PATTERN;
