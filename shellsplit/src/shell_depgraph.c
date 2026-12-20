@@ -27932,6 +27932,10 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     }
   }
   if (*state == DEP_PRINTF_SIGNED_SIGN) {
+    if (byte == 'L') {
+      *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
+      return true;
+    }
     if (digit || byte == '.') {
       *state = DEP_PRINTF_WIDTH;
     } else {
@@ -27972,6 +27976,10 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     return true;
   }
   if (*state == DEP_PRINTF_ALT_FORM) {
+    if (byte == 'L') {
+      *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
+      return true;
+    }
     if (digit || byte == '.') {
       *modifier = '#';
       *state = DEP_PRINTF_WIDTH;
@@ -28025,6 +28033,10 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       *field = 0;
       return true;
     } else if (*state == DEP_PRINTF_WIDTH) {
+      if (byte == 'L' && *modifier && *modifier != '\'') {
+        *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
+        return true;
+      }
       if (*modifier) {
         const char *conversions = *modifier == '#'    ? "oxXfFeEgGaA"
                                   : *modifier == '\'' ? "diufFgG"
@@ -28058,6 +28070,10 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     *state = DEP_PRINTF_PRECISION;
   if (*state == DEP_PRINTF_WIDTH || *state == DEP_PRINTF_PRECISION) {
     if (!digit) {
+      if (byte == 'L' && *modifier && *modifier != '\'') {
+        *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
+        return true;
+      }
       if (*modifier) {
         const char *conversions = *modifier == '#'    ? "oxXfFeEgGaA"
                                   : *modifier == '\'' ? "diufFgG"
