@@ -17915,7 +17915,8 @@ static SHELL_NONNULL(1, 2, 4) void dep_collect_capture_endpoints(
           streams->capture_use_count, dep_capture_resource_compare,
           streams->capture_uses, use, &match);
       scratch->capture_resource[i] = match - 1;
-      scratch->capture_outermost[match - 1] = UINT32_MAX;
+      if (match == i + 1)
+        scratch->capture_outermost[match - 1] = UINT32_MAX;
       scratch->capture_next_use[i] = scratch->capture_first_use[use->owner];
       scratch->capture_first_use[use->owner] = i;
     }
