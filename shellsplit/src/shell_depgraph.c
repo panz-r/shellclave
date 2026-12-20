@@ -41957,7 +41957,10 @@ static bool dep_command_ancestry(const shell_dep_graph_t *g,
   *kinds = 0;
   *backgrounded = false;
   uint32_t group = index->command_group[command];
-  uint32_t chain[SHELL_DEP_MAX_NODES], count = 0;
+  _Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX + 1u,
+                 "validation ancestry node IDs must fit");
+  uint8_t chain[SHELL_DEP_MAX_NODES];
+  uint32_t count = 0;
   dep_group_ancestry_t summary = {0};
   while (group) {
     uint32_t node = group - 1;
@@ -41972,7 +41975,7 @@ static bool dep_command_ancestry(const shell_dep_graph_t *g,
       break;
     }
     DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_GROUP_ANCESTRY_STEP);
-    chain[count++] = node;
+    chain[count++] = (uint8_t)node;
     ++*depth;
     *backgrounded |= (index->list_outgoing_connector_mask[node] &
                       (1u << (SHELL_EDGE_BACKGROUND - SHELL_EDGE_SEQ))) != 0;
