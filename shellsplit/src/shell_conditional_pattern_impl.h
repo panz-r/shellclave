@@ -937,6 +937,17 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           : 0;
   for (size_t at = first; at < end;) {
     unsigned char item = p->bytes[at];
+    if (at + 2u < end && conditional_range_follows(p, at + 1u) &&
+        p->bytes[at + 2u] == item &&
+        (shell_ascii_alnum(item) || shell_ascii_in("_.:/", item) ||
+         (p->quoted[at] && p->quoted[at + 2u] &&
+          shell_ascii_in("+@?*", item)))) {
+      if (!shell_source_work_charge(2u))
+        return SHELL_CASE_MATCH_LIMIT;
+      witness |= byte == item;
+      at += 3u;
+      continue;
+    }
     bool plain_open = item == '[' && !shell_ascii_in(":.=", p->bytes[at + 1u]);
     if (shell_ascii_alnum(item) || shell_ascii_in("_.:/*?", item) ||
         plain_open || (!p->quoted[at] && item == ']' && at == first) ||
