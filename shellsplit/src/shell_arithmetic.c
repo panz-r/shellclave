@@ -381,6 +381,9 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     /* The sum is in [0,2] and the difference in [-1,1]. */
     if ((op == OP_ADD || op == OP_SUB) && left.boolean && right.boolean)
       return (arithmetic_value_t){.defined = true};
+    /* One minus either possible Boolean is another Boolean. */
+    if (op == OP_SUB && left.known && left.value == 1 && right.boolean)
+      return right;
     /* Evaluate the two possible endpoints of an arithmetic
      * offset. Neither operation may cross the signed 64-bit bounds. */
     if ((op == OP_ADD || op == OP_SUB) &&
