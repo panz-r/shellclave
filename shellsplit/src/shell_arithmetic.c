@@ -607,6 +607,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         ((left.boolean && right.known && !boolean_range(right)) ||
          (right.boolean && left.known && !boolean_range(left))))
       return (arithmetic_value_t){.nonzero = true};
+    if (op == OP_XOR && ((left.boolean && magnitude_known(right) &&
+                          defined_magnitude(right) > 1) ||
+                         (right.boolean && magnitude_known(left) &&
+                          defined_magnitude(left) > 1)))
+      return (arithmetic_value_t){.nonzero = true};
     /* Opposite low bits make the XOR result odd and nonzero. */
     if (op == OP_XOR &&
         ((parity(left) == PARITY_ODD && parity(right) == PARITY_EVEN) ||
