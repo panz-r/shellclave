@@ -12154,15 +12154,19 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
 }
 
 typedef struct {
-  bool percent, other, invalid_conversion;
+  bool percent, other, invalid_conversion, precision;
 } dep_printf_bare_percent_t;
 
 static SHELL_NONNULL(2) bool dep_printf_bare_percent_byte(unsigned char byte,
                                                           void *context) {
   dep_printf_bare_percent_t *format = context;
-  /* A decimal field width does not own another argv word. */
-  if (format->percent && !format->other && shell_ascii_digit(byte))
+  /* Literal width and precision do not own argv words. Dynamic * fields
+   * and repeated precision markers are outside the proof. */
+  if (format->percent && !format->other &&
+      (shell_ascii_digit(byte) || (byte == '.' && !format->precision))) {
+    format->precision |= byte == '.';
     return true;
+  }
   if (format->percent && !format->other && byte == 'Z')
     format->invalid_conversion = true;
   format->other |= format->percent || byte == '\\' || byte < ' ' || byte > '~';
