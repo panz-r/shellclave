@@ -520,6 +520,26 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_SUB && left.upper_two && right.known && right.value == 2)
       return (arithmetic_value_t){
           .defined = true, .lower_two = true, .parity = parity(left)};
+    if (op == OP_SUB && left.upper_two && right.known && right.value == -1) {
+      /* Adding one to [0,2] cannot overflow or give zero. */
+      int bit = parity(left);
+      return (arithmetic_value_t){.nonzero = true,
+                                  .parity = bit == PARITY_EVEN ? PARITY_ODD
+                                            : bit == PARITY_ODD
+                                                ? PARITY_EVEN
+                                                : PARITY_UNKNOWN};
+    }
+    if (((op == OP_ADD || op == OP_SUB) && left.lower_two && right.known &&
+         right.value == (op == OP_ADD ? -1 : 1)) ||
+        (op == OP_ADD && right.lower_two && left.known && left.value == -1)) {
+      /* Shifting [-2,0] down by one excludes zero. */
+      int bit = parity(left.lower_two ? left : right);
+      return (arithmetic_value_t){.nonzero = true,
+                                  .parity = bit == PARITY_EVEN ? PARITY_ODD
+                                            : bit == PARITY_ODD
+                                                ? PARITY_EVEN
+                                                : PARITY_UNKNOWN};
+    }
     /* With either sign, two small operands combine within [-4,4]. */
     if ((op == OP_ADD || op == OP_SUB) && (left.lower_two || right.lower_two) &&
         (left.boolean || left.upper_two || left.lower_two) &&
