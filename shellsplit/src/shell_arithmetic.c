@@ -1058,6 +1058,19 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                          (right.lower_two && truth_nonzero(right) &&
                           left.known && left.value == -1)))
       return (arithmetic_value_t){.defined = true, .boolean = true};
+    /* Opposite small intervals share only zero. XOR cannot cancel
+     * the operands if at least one of them is known to be nonzero. */
+    if (op == OP_XOR &&
+        ((left.lower_two && (right.boolean || right.upper_two)) ||
+         (right.lower_two && (left.boolean || left.upper_two))) &&
+        (truth_nonzero(left) || truth_nonzero(right))) {
+      int a = parity(left), b = parity(right);
+      return (arithmetic_value_t){
+          .nonzero = true,
+          .parity = a == PARITY_UNKNOWN || b == PARITY_UNKNOWN ? PARITY_UNKNOWN
+                    : a == b                                   ? PARITY_EVEN
+                                                               : PARITY_ODD};
+    }
     /* Opposite low bits make the XOR result odd and nonzero. */
     if (op == OP_XOR &&
         ((parity(left) == PARITY_ODD && parity(right) == PARITY_EVEN) ||
