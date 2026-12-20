@@ -30046,10 +30046,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   memset(event_body_status, DEP_STATUS_EITHER,
          sizeof(locals->event_body_status));
   dep_expansion_status_t *expansion_status = locals->expansion_status;
-  memset(expansion_status, 0, sizeof(locals->expansion_status));
+  dep_expansion_status_t initial_expansion = {0};
+  memset(initial_expansion.phase, DEP_EXPANSION_INCOMING,
+         sizeof(initial_expansion.phase));
   for (uint32_t event = 0; event < DEP_EXECUTION_EVENT_CAPACITY; event++)
-    memset(expansion_status[event].phase, DEP_EXPANSION_INCOMING,
-           sizeof(expansion_status[event].phase));
+    expansion_status[event] = initial_expansion;
   /* Active ranges and retained owner slots bound these local tables. */
   bool *range_cd_writes = locals->range_cd_writes;
   memset(range_cd_writes, 0, fast->count * sizeof(*range_cd_writes));
