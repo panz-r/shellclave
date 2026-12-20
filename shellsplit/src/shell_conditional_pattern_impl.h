@@ -859,6 +859,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     const char *term, *members;
   } classes[] = {
       {"[:blank:]", " \t"},
+      {"[:digit:]", "0123456789"},
       {"[:space:]", " \t\n\v\f\r"},
       {"[:lower:]", "abcdefghijklmnopqrstuvwxyz"},
       {"[:upper:]", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"},
@@ -924,7 +925,9 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       if (width > end - at || memcmp(p->bytes + at, classes[i].term, width))
         continue;
       known_class = true;
-      has_class = true;
+      /* Leave pure digit sets to the existing exact matcher, including
+       * nonmembership proofs for arbitrary selectors. */
+      has_class |= strcmp(classes[i].term, "[:digit:]") != 0;
       witness |= byte && strchr(classes[i].members, byte);
       at += width;
       break;
