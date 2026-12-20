@@ -12421,13 +12421,19 @@ static SHELL_NONNULL(2) bool dep_dirs_index_byte(unsigned char byte,
   return dep_caller_frame_byte(byte, &index->frame);
 }
 
-/* A static first +index must have a decimal payload. */
+/* Presentation and clear flags do not consume operands. A malformed
+ * +index after such flags is rejected before the stack can be cleared. */
 static SHELL_NONNULL(1) bool dep_dirs_bad_positive_index(
     const dep_token_list_t *tokens, uint32_t command) {
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    if (dep_token_static_equals(word, "-c") ||
+        dep_token_static_equals(word, "-l") ||
+        dep_token_static_equals(word, "-p") ||
+        dep_token_static_equals(word, "-v"))
+      continue;
     dep_dirs_index_t index = {0};
     return shell_source_visit_static_argument(word->start, word->len,
                                               dep_dirs_index_byte, &index) &&
