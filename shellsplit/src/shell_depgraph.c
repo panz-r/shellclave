@@ -35009,7 +35009,7 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
                                                          size_t limit,
                                                          size_t *cursor) {
   unsigned char byte = text[*cursor];
-  if (shell_ascii_alnum(byte) || byte == '_' || byte == '-' || byte == '.') {
+  if (shell_ascii_alnum(byte) || shell_ascii_in("_.-+/@:,", byte)) {
     ++*cursor;
     return true;
   }
