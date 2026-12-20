@@ -481,6 +481,8 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_MOD && evaluation_defined(left) && right.known &&
         (right.value == 1 || right.value == -1))
       return known(0);
+    if (op == OP_POWER && left.boolean && right.boolean)
+      return (arithmetic_value_t){.defined = true, .boolean = true};
     /* Exponent zero gives one. Exponent one gives the base, but
      * Bash still squares it once within ipow. */
     if (op == OP_POWER && left.known && right.boolean) {
