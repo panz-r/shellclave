@@ -20129,6 +20129,19 @@ TEST(lowered_loop_redirect_before_transfer) {
   pass_count++;
 }
 
+TEST(lowered_loop_timed_command_before_transfer) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in x y; do time -p echo \"$i\"; break; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned timers = 0;
+  for (uint32_t j = 0; j < graph.node_count; ++j)
+    timers += graph.nodes[j].type == SHELL_NODE_TIME;
+  ASSERT(timers == 1);
+  ASSERT(parse("for i in x; do time break; done", &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_loop_adjacent_duplication_and_logical_fd) {
   static const struct {
     const char *source, *file;
@@ -33146,6 +33159,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_lowered_bridge);
   RUN(lowered_loop_prefix_and_combined_file_routes);
   RUN(lowered_loop_redirect_before_transfer);
+  RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
   RUN(lowered_loop_file_routes);
   RUN(validation_rejects_backgrounded_lowered_stage);

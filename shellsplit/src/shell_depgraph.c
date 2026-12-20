@@ -29569,12 +29569,13 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
         goto failed;
       continue;
     }
+    bool terminal_transfer =
+        transfer != DEP_LOOP_TRANSFER_NONE && i + 1 == plan->body.count;
     if (range->kind != SHELL_COMMAND_SIMPLE ||
         (range->modifiers &
          ~(SHELL_CMD_MOD_PIPE_NEGATED | SHELL_CMD_MOD_PIPE_TIMED)) ||
         (range->pipeline_time_mode != SHELL_PIPE_TIME_NONE &&
-         (transfer != DEP_LOOP_TRANSFER_NONE ||
-          range->type == SHELL_TYPE_PIPELINE ||
+         (terminal_transfer || range->type == SHELL_TYPE_PIPELINE ||
           (i + 1 < plan->body.count &&
            plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE))) ||
         (range->type != SHELL_TYPE_SIMPLE &&
@@ -29617,7 +29618,7 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
     if (command_word && dep_loop_is_test_command(&tokens.tokens[command_word]))
       goto failed;
     bool require_data = false;
-    if (transfer != DEP_LOOP_TRANSFER_NONE && i + 1 == plan->body.count) {
+    if (terminal_transfer) {
       if (range->type == SHELL_TYPE_PIPELINE ||
           range->pipeline_negation_count ||
           (tokens.count != 1 &&
