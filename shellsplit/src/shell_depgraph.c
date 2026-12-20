@@ -12425,18 +12425,18 @@ static SHELL_NONNULL(2) bool dep_dirs_small_index_byte(unsigned char byte,
   if (index->position == 0)
     index->valid = byte == '+' || byte == '-';
   else
-    index->valid &= index->position == 1 && byte >= '0' && byte <= '9';
+    index->valid &= byte >= '0' && byte <= '9';
   ++index->position;
   return true;
 }
 
-/* Clear happens before indexing. Bound this proof to one-digit indices. */
+/* Clear precedes indexing. Nine decimal digits fit a signed 32-bit index. */
 static SHELL_NONNULL(1) bool dep_dirs_small_valid_index(
     const dep_token_t *word) {
   dep_dirs_small_index_t index = {0};
   return shell_source_visit_static_argument(
              word->start, word->len, dep_dirs_small_index_byte, &index) &&
-         index.valid && index.position == 2;
+         index.valid && index.position >= 2 && index.position <= 10;
 }
 
 typedef struct {
