@@ -1110,10 +1110,10 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       size_t cursor = 0, matched = 0, selectors = 0;
       bool hit = true;
       for (size_t atom = 0; atom < 2u; ++atom) {
-        if (cursor >= pattern.length || pattern.bytes[cursor] != '[' ||
-            pattern.atoms[atom].negate)
+        if (cursor >= pattern.length || pattern.bytes[cursor] != '[')
           return SHELL_CASE_UNSUPPORTED_PATTERN;
-        size_t first = cursor + 1u;
+        bool negate = pattern.atoms[atom].negate;
+        size_t first = cursor + 1u + negate;
         if (first >= pattern.length || pattern.bytes[first] < 128u)
           return SHELL_CASE_UNSUPPORTED_PATTERN;
         size_t width = conditional_utf8_literal_width(&pattern, first);
@@ -1128,8 +1128,9 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
                           ? shell_scalar_utf8_width(subject + matched,
                                                     subject_length - matched)
                           : 0u;
-        hit &= next == width &&
-               !memcmp(pattern.bytes + first, subject + matched, width);
+        bool member = next == width &&
+                      !memcmp(pattern.bytes + first, subject + matched, width);
+        hit &= member != negate;
         matched += next;
         selectors += next != 0;
       }
