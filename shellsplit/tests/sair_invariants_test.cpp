@@ -9,6 +9,7 @@ bool dynamic_terminal_option_guards(arena &workspace) {
     const char *expression;
     const char *value;
     bool enters, modeled;
+    unsigned reads = 1;
   } cases[] = {
       {R"(-t "$x")", "not-a-fd", false, true},
       {R"(-o "$x")", "shellclave_no_such_option", false, true},
@@ -37,6 +38,10 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {R"(! "one two" > $x)", "one two", true, true},
       {R"("one two" < $x)", "other words", false, false},
       {"'' > $x", "", false, true},
+      {R"(${x}${x} == 'one twoone two')", "one two", true, true, 2},
+      {"-z ${x}${x}", "", true, true, 2},
+      {R"(${x}${x} == '**')", "*", true, true, 2},
+      {R"(${x}${unknown} == 'one two')", "one two", false, false},
       {R"(-t "$x")", "0", false, false},
       {R"(-o "$x")", "nounset", false, false},
   };
@@ -63,7 +68,7 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       continue;
     }
     if (status != SHELL_DEP_OK || !shell_dep_graph_validate(&graph).valid ||
-        graph.sair_operation_count != 5)
+        graph.sair_operation_count != 4 + fixture.reads)
       return fail("conditional graph must validate", source);
     unsigned reads = 0, guards = 0, arms = 0;
     for (uint32_t i = 0; i < graph.edge_count; ++i) {
@@ -92,7 +97,7 @@ bool dynamic_terminal_option_guards(arena &workspace) {
         return fail("unexpected conditional arm retained", source);
       }
     }
-    if (reads != 1 || guards != 1 || arms != 1)
+    if (reads != fixture.reads || guards != 1 || arms != 1)
       return fail("incorrect resolved conditional dependencies", source);
   }
   return true;

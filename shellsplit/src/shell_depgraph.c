@@ -34940,6 +34940,29 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
   return variable && !variable->value->word.first_length;
 }
 
+/* Conditional subjects have no field splitting or pathname expansion.
+ * This recognizer admits only adjacent plain scalar expansions. */
+static SHELL_NONNULL(1) bool dep_loop_plain_subject(const char *text,
+                                                    size_t length) {
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  size_t cursor = 0, count = 0;
+  while (shell_source_next_word_fragment(text, length, &scan, &fragment)) {
+    const char *name;
+    size_t raw, logical;
+    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER || fragment.quote ||
+        fragment.start != cursor ||
+        !dep_for_plain_parameter_name(text + fragment.start,
+                                      fragment.after - fragment.start, &name,
+                                      &raw, &logical))
+      return false;
+    cursor = fragment.after;
+    ++count;
+  }
+  return cursor == length && count > 1 &&
+         shell_source_resource_error() == SHELL_OK;
+}
+
 /* For binary file comparisons, an exact scalar reference can contribute
  * an empty operand, without inferring any property of a nonempty path. */
 static SHELL_NONNULL(1, 3, 4) bool dep_loop_comparison_empty(
@@ -35034,6 +35057,14 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
         return status;
       memcpy(bytes, scalar->value->word.first, length);
       entry->value = one;
+    } else if ((unary_string || binary_string_left) &&
+               dep_loop_plain_subject(word.start, word.len)) {
+      /* This is one conditional operand, not cached ordinary argv. */
+      shell_dep_error_t status = dep_for_resolve_composed_argument(
+          &word, loop->variables, true, NULL, true,
+          SHELL_SOURCE_WORD_ASSIGNMENT, &entry->value);
+      if (status != SHELL_DEP_OK)
+        return status == SHELL_DEP_EPARSE ? SHELL_DEP_EUNMODELED : status;
     } else {
       shell_dep_error_t status = dep_for_resolve_argument_field(
           &word, loop->variables, true, loop->cache, &entry->value);
