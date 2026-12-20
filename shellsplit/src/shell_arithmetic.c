@@ -794,6 +794,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return (arithmetic_value_t){
           .defined = !nonzero, .nonzero = nonzero, .parity = PARITY_EVEN};
     }
+    /* A positive count in [1,2] shifts [0,2] into [0,1]. */
+    if (op == OP_RIGHT && (left.boolean || left.upper_two) && right.upper_two &&
+        truth_nonzero(right))
+      return left.boolean
+                 ? known(0)
+                 : (arithmetic_value_t){.defined = true, .boolean = true};
     if (op == OP_RIGHT && left.upper_two) {
       if (right.boolean)
         return (arithmetic_value_t){.defined = true, .upper_two = true};
