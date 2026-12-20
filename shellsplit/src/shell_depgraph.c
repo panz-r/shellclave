@@ -12449,6 +12449,24 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_numeric_amount(
   return phase == 2 && value.numeric && value.invalid;
 }
 
+/* An explicit empty format, unlike a missing format, returns success
+ * before output. Do not include -v, whose binding can fail. */
+static SHELL_NONNULL(1) bool dep_printf_empty_format(
+    const dep_token_list_t *tokens, uint32_t command) {
+  bool end_options = false;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (!end_options && dep_token_static_equals(word, "--")) {
+      end_options = true;
+      continue;
+    }
+    return dep_token_static_equals(word, "");
+  }
+  return false;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -34160,6 +34178,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_token_static_equals(effective_builtin, "ulimit") &&
           dep_ulimit_bad_numeric_amount(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "printf") &&
+          dep_printf_empty_format(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_SUCCEED;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED
