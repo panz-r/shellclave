@@ -908,13 +908,15 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   for (size_t i = 0; i < sizeof(classes) / sizeof(*classes); ++i) {
     size_t width = strlen(classes[i].term);
     size_t term = first;
-    while (term < right - 1u && shell_ascii_alnum(p->bytes[term]))
+    while (term < right - 1u && (shell_ascii_alnum(p->bytes[term]) ||
+                                 shell_ascii_in("_.:/", p->bytes[term])))
       ++term;
     if (width > right - 1u - term ||
         memcmp(p->bytes + term, classes[i].term, width))
       continue;
     size_t after = term + width, end = right - 1u;
-    while (after < end && shell_ascii_alnum(p->bytes[after]))
+    while (after < end && (shell_ascii_alnum(p->bytes[after]) ||
+                           shell_ascii_in("_.:/", p->bytes[after])))
       ++after;
     if (after != end)
       continue;
