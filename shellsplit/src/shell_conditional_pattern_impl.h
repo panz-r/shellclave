@@ -2155,8 +2155,6 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_finite_covered(
     combinations *= choices;
     domains[width++] = atom;
   }
-  if (combinations == 1)
-    return false;
   char word[SHELL_CASE_LOCAL_BYTES];
   for (unsigned rank = 0; rank < combinations; ++rank) {
     unsigned code = rank;
