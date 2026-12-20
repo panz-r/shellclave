@@ -36801,12 +36801,18 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
     length -= 2;
   }
   dep_loop_parameter_t choice;
-  if (!dep_for_parse_parameter_expansion(word, length, &choice) ||
-      (choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
-       choice.op != 'A'))
+  if (!dep_for_parse_parameter_expansion(word, length, &choice))
+    return false;
+  bool erases = (choice.op == '#' || choice.op == '%') &&
+                choice.operand_length == 1u && choice.operand[0] == '*' &&
+                dep_for_pattern_trims_entire_value(&choice);
+  if (!erases && choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
+      choice.op != 'A')
     return false;
   variable = dep_for_find_bound_parameter(vars, choice.name, choice.name_length,
                                           choice.name_logical_length);
+  if (erases)
+    return variable && variable->kind == SHELL_DEP_SCALAR_PRESENT;
   if (variable && variable->kind == SHELL_DEP_SCALAR_NULLISH &&
       (choice.op == 'D' || choice.op == '-') && !choice.operand_length)
     return true; /* Either the selected default or the retained value is empty.
