@@ -12016,6 +12016,23 @@ static SHELL_NONNULL(1) bool dep_shopt_option_conflict(
   return false;
 }
 
+/* -p consumes a path, not the name of the hash-table entry. */
+static SHELL_NONNULL(1) bool dep_hash_path_without_name(
+    const dep_token_list_t *tokens, uint32_t command) {
+  unsigned phase = 0;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (phase == 0   ? !dep_token_static_equals(word, "-p")
+        : phase == 1 ? !dep_word_is_single_argument(word)
+                     : phase != 2 || !dep_token_static_equals(word, "--"))
+      return false;
+    ++phase;
+  }
+  return phase >= 2;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -33474,6 +33491,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "history") &&
           dep_history_file_conflict(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_FAIL;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "hash") &&
+          dep_hash_path_without_name(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
