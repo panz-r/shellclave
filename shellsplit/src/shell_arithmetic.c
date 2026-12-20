@@ -584,6 +584,18 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
           .boolean = truth_nonzero(left.lower_two ? left : right),
           .upper_two = !truth_nonzero(left.lower_two ? left : right),
           .parity = parity(left.lower_two ? left : right)};
+    /* Translating either small interval by its width preserves its
+     * low bit and places it on the opposite side of zero. */
+    if ((op == OP_ADD &&
+         ((left.upper_two && right.known && right.value == -2) ||
+          (right.upper_two && left.known && left.value == -2)))) {
+      arithmetic_value_t bound = left.upper_two ? left : right;
+      return (arithmetic_value_t){
+          .defined = true, .lower_two = true, .parity = parity(bound)};
+    }
+    if (op == OP_SUB && left.lower_two && right.known && right.value == -2)
+      return (arithmetic_value_t){
+          .defined = true, .upper_two = true, .parity = parity(left)};
     /* An even member of [0,2] is zero or two. Subtracting it from
      * one, or subtracting one from it, yields exactly magnitude one. */
     if (op == OP_SUB && ((left.upper_two && parity(left) == PARITY_EVEN &&
