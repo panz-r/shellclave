@@ -27816,6 +27816,21 @@ static SHELL_NONNULL(1) bool dep_loop_help_topic(const dep_token_t *topic) {
 }
 
 /* These option words print the current mask without setting it. */
+/* dir printing options do not change the directory stack. */
+static SHELL_NONNULL(1) bool dep_loop_dirs_display_option(
+    const dep_token_t *option) {
+  return dep_token_static_equals(option, "-p") ||
+         dep_token_static_equals(option, "-v");
+}
+
+static SHELL_NONNULL(1, 2) bool dep_loop_dirs_display_pair(
+    const dep_token_t *first, const dep_token_t *second) {
+  return (dep_token_static_equals(first, "-l") &&
+          dep_loop_dirs_display_option(second)) ||
+         (dep_loop_dirs_display_option(first) &&
+          dep_token_static_equals(second, "-l"));
+}
+
 static SHELL_NONNULL(1) bool dep_loop_umask_query_option(
     const dep_token_t *option) {
   return dep_token_static_equals(option, "-S") ||
@@ -31084,9 +31099,15 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "dirs")) {
         uint32_t flag = dep_loop_next_operand(&tokens, first);
-        if (flag == tokens.count ||
-            !dep_token_static_equals(&tokens.tokens[flag], "-l") ||
-            dep_loop_next_operand(&tokens, flag + 1) != tokens.count)
+        if (flag == tokens.count)
+          goto failed;
+        uint32_t other = dep_loop_next_operand(&tokens, flag + 1);
+        if (other == tokens.count) {
+          if (!dep_token_static_equals(&tokens.tokens[flag], "-l"))
+            goto failed;
+        } else if (!dep_loop_dirs_display_pair(&tokens.tokens[flag],
+                                               &tokens.tokens[other]) ||
+                   dep_loop_next_operand(&tokens, other + 1) != tokens.count)
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "ulimit")) {
@@ -46808,10 +46829,16 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     return flag.start && flag.len && dep_token_static_equals(&flag, "1");
   }
   if (dep_token_static_equals(&target, "dirs")) {
-    if (cmd->token_count != 2)
+    if (cmd->token_count < 2 || cmd->token_count > 3)
       return false;
     dep_token_t flag = {cmd->tokens[1], cmd->token_lens[1]};
-    return flag.start && flag.len && dep_token_static_equals(&flag, "-l");
+    if (!flag.start || !flag.len)
+      return false;
+    if (cmd->token_count == 2)
+      return dep_token_static_equals(&flag, "-l");
+    dep_token_t other = {cmd->tokens[2], cmd->token_lens[2]};
+    return other.start && other.len &&
+           dep_loop_dirs_display_pair(&flag, &other);
   }
   if (dep_token_static_equals(&target, "ulimit")) {
     if (cmd->token_count < 2 || cmd->token_count > 3)

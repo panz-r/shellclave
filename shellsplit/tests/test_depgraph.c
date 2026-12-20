@@ -20879,6 +20879,22 @@ TEST(lowered_loop_readonly_history) {
   pass_count++;
 }
 
+TEST(lowered_loop_two_dirs_display_options) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in x y; do dirs -l >out -p; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x y; do dirs -v -l >out; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for i in x; do dirs -l -c; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do dirs -l -v +0; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_readonly_dirs) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do dirs -l >out; done", &graph) == SHELL_DEP_OK);
@@ -37860,6 +37876,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_nullglob_query);
   RUN(lowered_loop_readonly_hash_listing);
   RUN(lowered_loop_readonly_history);
+  RUN(lowered_loop_two_dirs_display_options);
   RUN(lowered_loop_readonly_dirs);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
