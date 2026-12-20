@@ -12978,6 +12978,10 @@ static SHELL_NONNULL(1) bool dep_history_bad_attached_position(
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    /* File modes do not displace -d; exclude history clear, append and
+     * expansion options, which can take an earlier branch. */
+    if (dep_static_short_flags(word, "anrw"))
+      continue;
     dep_history_attached_t value = {0};
     if (!shell_source_visit_static_argument(
             word->start, word->len, dep_history_attached_byte, &value) ||
