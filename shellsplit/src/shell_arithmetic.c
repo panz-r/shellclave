@@ -246,6 +246,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
           (op == OP_ADD || op == OP_BITOR || op == OP_XOR)) ||
          (left.value == 1 && op == OP_MUL)))
       return right;
+    /* Bash defines the signed-minimum remainder modulo -1. Thus
+     * both unit divisors give zero for any defined dividend. */
+    if (op == OP_MOD && truth_known(left) && right.known &&
+        (right.value == 1 || right.value == -1))
+      return known(0);
     /* One executor width fixes both quotient values. */
     if (left.boundary_quotient && right.boundary_quotient) {
       switch (op) {
