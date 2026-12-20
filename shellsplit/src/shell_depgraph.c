@@ -11913,6 +11913,31 @@ static SHELL_NONNULL(1) bool dep_printf_target_without_format(
   return phase != 0;
 }
 
+/* Conflicting -s/-u flags return before selecting or changing options. */
+static SHELL_NONNULL(1) bool dep_shopt_option_conflict(
+    const dep_token_list_t *tokens, uint32_t command) {
+  unsigned seen = 0;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (dep_token_static_equals(word, "-s"))
+      seen |= 1u;
+    else if (dep_token_static_equals(word, "-u"))
+      seen |= 2u;
+    else if (dep_token_static_equals(word, "-su") ||
+             dep_token_static_equals(word, "-us"))
+      return true;
+    else if (!dep_token_static_equals(word, "-p") &&
+             !dep_token_static_equals(word, "-q") &&
+             !dep_token_static_equals(word, "-o"))
+      return false;
+    if (seen == 3u)
+      return true;
+  }
+  return false;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -33265,8 +33290,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             dep_bad_short_options(tokens, effective_command, "acdnpsrw", false,
                                   "d")) ||
            (dep_token_static_equals(effective_builtin, "shopt") &&
-            dep_bad_short_options(tokens, effective_command, "psuoq", false,
-                                  NULL))))
+            (dep_bad_short_options(tokens, effective_command, "psuoq", false,
+                                   NULL) ||
+             dep_shopt_option_conflict(tokens, effective_command)))))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "dirs")) {
