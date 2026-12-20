@@ -198,8 +198,35 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       unsigned char member;
       size_t after = conditional_symbol_span_end(
           n->word->bytes, n->word->quoted, n->word->count, i, '.', &member);
-      if (!after)
-        return false;
+      if (!after) {
+        size_t scalar = i + 2u;
+        if (scalar >= n->word->count || n->word->quoted[scalar] ||
+            n->word->bytes[scalar] < 128u)
+          return false;
+        size_t width = shell_scalar_utf8_width(
+            (const char *)n->word->bytes + scalar, n->word->count - scalar);
+        size_t tail = scalar + width;
+        if (!width || !case_nfa_active(n, tail, '.') ||
+            !case_nfa_active(n, tail + 1u, ']') ||
+            (case_nfa_active(n, tail + 2u, '-') &&
+             !case_nfa_active(n, tail + 3u, ']')) ||
+            !shell_source_work_charge(width + 3u))
+          return false;
+        for (size_t j = 1; j < width; ++j)
+          if (n->word->quoted[scalar + j])
+            return false;
+        if (n->utf8) {
+          if (n->wide_count >= sizeof n->wide_positions)
+            return false;
+          n->wide_positions[n->wide_count++] = (uint8_t)scalar;
+          ++set.wide_count;
+        } else {
+          set.excluded = 0;
+          set.uncertain = n->uncertain_set = true;
+        }
+        i = tail + 1u;
+        continue;
+      }
       if (case_nfa_active(n, after, '-') &&
           !case_nfa_active(n, after + 1u, ']')) {
         size_t rhs = after + 1u;
