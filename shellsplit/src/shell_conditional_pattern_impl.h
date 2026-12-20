@@ -5410,8 +5410,8 @@ static SHELL_NONNULL(1, 2) bool case_proof_universal_length_arm(
 }
 
 typedef struct {
-  const char *prefix, *suffix;
-  size_t prefix_length, suffix_length;
+  const char *prefix, *suffix, *middle;
+  size_t prefix_length, suffix_length, middle_length;
 } case_selector_affixes_t;
 
 static bool case_selector_literal_byte(unsigned char byte) {
@@ -5452,6 +5452,7 @@ static case_selector_affixes_t case_selector_affixes(const char *word,
     return none;
   size_t limit = length - 1;
   size_t cursor = 1, prefix_end = 0, suffix = 1;
+  size_t middle = 1, middle_length = 0;
   unsigned holes = 0;
   while (cursor < limit) {
     unsigned char byte = (unsigned char)word[cursor];
@@ -5463,6 +5464,10 @@ static case_selector_affixes_t case_selector_affixes(const char *word,
       return none;
     if (!holes)
       prefix_end = cursor;
+    else {
+      middle = suffix;
+      middle_length = cursor - suffix;
+    }
     if (!case_selector_skip_scalar(word, limit, &cursor))
       return none;
     suffix = cursor;
@@ -5470,8 +5475,9 @@ static case_selector_affixes_t case_selector_affixes(const char *word,
   }
   if (!holes)
     return none;
-  return (case_selector_affixes_t){word + 1, word + suffix, prefix_end - 1,
-                                   limit - suffix};
+  return (case_selector_affixes_t){word + 1,       word + suffix,
+                                   word + middle,  prefix_end - 1,
+                                   limit - suffix, middle_length};
 }
 
 /* The original dispatch covers continuations and status joins. This local
@@ -5522,6 +5528,8 @@ static SHELL_NONNULL(1, 2, 3) shell_case_match_t
                               const shell_case_clause_t *clause,
                               const case_selector_affixes_t *affixes) {
   size_t cursor = clause->patterns_start;
+  size_t minimum =
+      affixes->prefix_length + affixes->suffix_length + affixes->middle_length;
   bool maybe = false;
   while (cursor < clause->body_start) {
     size_t start = cursor, end;
@@ -5535,16 +5543,13 @@ static SHELL_NONNULL(1, 2, 3) shell_case_match_t
     }
     if (!shell_case_pattern_compile(source + start, end - start, storage,
                                     &pattern)) {
-      size_t minimum = affixes->prefix_length + affixes->suffix_length;
       if (!case_affix_fixed_pattern_too_short(source + start, end - start,
                                               minimum))
         maybe = true;
       continue;
     }
-    /* The selector anchors are disjoint, even for an empty expansion.
-     * A shorter literal cannot match by overlapping them. */
-    if (!pattern.has_star &&
-        pattern.prefix_length < affixes->prefix_length + affixes->suffix_length)
+    /* The selector literal runs cannot overlap, even for empty expansions. */
+    if (!pattern.has_star && pattern.prefix_length < minimum)
       continue;
     size_t overlap = pattern.prefix_length < affixes->prefix_length
                          ? pattern.prefix_length
@@ -5588,7 +5593,8 @@ shell_error_t shell_case_select_arms(const char *source,
     return SHELL_ETRUNC;
   case_selector_affixes_t affixes =
       case_selector_affixes(unresolved_word, unresolved_length);
-  bool use_affixes = (affixes.prefix_length || affixes.suffix_length) &&
+  bool use_affixes = (affixes.prefix_length || affixes.suffix_length ||
+                      affixes.middle_length) &&
                      case_selector_ordinary_arms(parsed, group);
   bool remaining = true;
   bool forced = false, ran_body = false, uncertain = false;
