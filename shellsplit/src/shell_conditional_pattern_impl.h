@@ -5087,8 +5087,7 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
     }
     return true;
   }
-  if (end - start >= 3 && source[start] == '!' && source[start + 1] == '(' &&
-      source[end - 1] == ')') {
+  if (end - start >= 3 && source[start] == '!' && source[start + 1] == '(') {
     /* Raw question/star alternatives exclude precisely a union of
      * singleton lengths and tails. A tail cannot provide a finite
      * complement threshold, but lengths below it can remain exact. */
@@ -5097,10 +5096,11 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
     uint32_t excluded = 0;
     unsigned width = 0, highest = 0, tail = 33;
     bool star = false;
-    for (size_t i = start + 2; i <= end - 1; ++i) {
-      if (i != end - 1 && !shell_source_work_charge(1))
+    size_t close = end;
+    for (size_t i = start + 2; i < end; ++i) {
+      if (!shell_source_work_charge(1))
         return false;
-      if (i == end - 1 || source[i] == '|') {
+      if (source[i] == ')' || source[i] == '|') {
         if (star) {
           if (tail > width)
             tail = width;
@@ -5111,12 +5111,16 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
           if (highest < width)
             highest = width;
         }
+        if (source[i] == ')') {
+          close = i;
+          break;
+        }
         width = 0;
         star = false;
       } else {
         /* Only exact empty quotes survive this proof. A literal byte
          * would make the exclusion depend on content, not just length. */
-        size_t empty = case_proof_empty_quote_width(source + i, end - 1u - i);
+        size_t empty = case_proof_empty_quote_width(source + i, end - i);
         if (empty) {
           if (!shell_source_work_charge(empty - 1u))
             return false;
@@ -5127,11 +5131,23 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
           return true;
       }
     }
+    if (close == end)
+      return true;
     uint32_t below = tail >= 32u ? UINT32_MAX : (UINT32_C(1) << tail) - 1u;
-    *exact |= ~excluded & below;
-    if (tail == 33u && *threshold > highest + 1u)
-      *threshold = highest + 1u;
-    return true;
+    uint32_t lengths = ~excluded & below;
+    unsigned body_tail = tail == 33u ? highest + 1u : 33u;
+    if (close + 1u == end) {
+      *exact |= lengths;
+      if (*threshold > body_tail)
+        *threshold = body_tail;
+      return true;
+    }
+    uint32_t suffix = 0;
+    unsigned suffix_tail = 33;
+    return case_proof_length_piece(source, close + 1u, end, &suffix,
+                                   &suffix_tail, depth + 1) &&
+           case_proof_length_product(lengths, body_tail, suffix, suffix_tail,
+                                     exact, threshold);
   }
   unsigned length = 0;
   bool tail = false;

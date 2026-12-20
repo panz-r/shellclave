@@ -37931,6 +37931,42 @@ TEST(case_length_empty_quotes_in_exclusion) {
   pass_count++;
 }
 
+TEST(case_length_trailing_wildcards_after_complement) {
+  expect_case_chosen_read("case \"$mode\" in !(?)*) "
+                          "cat <chosen ;; *) cat <unreachable ;; esac");
+  expect_case_chosen_read("case \"$mode\" in ''|!(?*)*?) "
+                          "cat <chosen ;; *) cat <unreachable ;; esac");
+  static const char *const uncertain[] = {
+      "case \"$mode\" in ?"
+      "?*|!('x'*)) "
+      "cat <chosen ;; *) cat <unreachable ;; esac",
+      "case \"$mode\" in ''|?"
+      "?|?!(?"
+      "?)) "
+      "cat <chosen ;; *) cat <unreachable ;; esac",
+      "case \"$mode\" in ''|!(?*)*?"
+      "?) "
+      "cat <chosen ;; *) cat <unreachable ;; esac",
+  };
+  for (size_t j = 0; j < sizeof uncertain / sizeof *uncertain; ++j) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(uncertain[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int chosen = find_file_doc(&graph, "chosen");
+    int fallback = find_file_doc(&graph, "unreachable");
+    bool reads_chosen = false, reads_fallback = false;
+    for (uint32_t i = 0; i < graph.edge_count; ++i) {
+      if (graph.edges[i].type != SHELL_EDGE_READ)
+        continue;
+      reads_chosen |= chosen >= 0 && graph.edges[i].from == (uint32_t)chosen;
+      reads_fallback |=
+          fallback >= 0 && graph.edges[i].from == (uint32_t)fallback;
+    }
+    ASSERT(reads_chosen && reads_fallback);
+  }
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -40167,6 +40203,7 @@ int main(int argc, char **argv) {
   RUN(case_length_wildcards_between_groups);
   RUN(case_length_leading_wildcards_before_complement);
   RUN(case_length_empty_quotes_in_exclusion);
+  RUN(case_length_trailing_wildcards_after_complement);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);
