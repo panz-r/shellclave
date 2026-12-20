@@ -5049,7 +5049,12 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
         for (size_t i = stop + 1; i < end; ++i) {
           if (!shell_source_work_charge(1))
             return false;
-          if (source[i] == '?') {
+          size_t empty = case_proof_empty_quote_width(source + i, end - i);
+          if (empty) {
+            if (!shell_source_work_charge(empty - 1u))
+              return false;
+            i += empty - 1u;
+          } else if (source[i] == '?') {
             if (++shift > 32)
               return true;
           } else if (source[i] == '*')
@@ -5114,7 +5119,12 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
     }
     if (!shell_source_work_charge(1))
       return false;
-    if (source[i] == '?')
+    size_t empty = case_proof_empty_quote_width(source + i, end - i);
+    if (empty) {
+      if (!shell_source_work_charge(empty - 1u))
+        return false;
+      i += empty - 1u;
+    } else if (source[i] == '?')
       ++length;
     else if (source[i] == '*')
       tail = true;
