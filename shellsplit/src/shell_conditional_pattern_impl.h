@@ -2934,6 +2934,12 @@ static SHELL_NONNULL(1) bool case_proof_nested_walk(
         return false;
       static const char values[] =
           "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+      if (!(members & (members - 1))) {
+        if (!shell_source_work_charge(1))
+          return false;
+        proof->word[length++] = values[shell_ctz64(members)];
+        continue;
+      }
       for (; members; members &= members - 1) {
         if (!shell_source_work_charge(1))
           return false;
