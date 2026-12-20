@@ -44928,12 +44928,21 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       }
       continue;
     }
-    /* Find the next command without consuming its observation prefix yet. */
+    /* A partial guard can advance the ordinal below. Remember the
+     * prefix's ordinal now, and compare it with the final one there. */
     uint32_t k = r->cursor;
-    while (k < r->graph->sair_operation_count &&
-           (r->graph->sair_operations[k].kind == SHELL_SAIR_SCALAR_READ ||
-            r->graph->sair_operations[k].kind == SHELL_SAIR_VALUE_COMPOSITION))
+    uint32_t prefix_ordinal = 0;
+    while (k < r->graph->sair_operation_count) {
+      const shell_sair_operation_t *op = &r->graph->sair_operations[k];
+      if (op->kind != SHELL_SAIR_SCALAR_READ &&
+          op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+        break;
+      if (k == r->cursor)
+        prefix_ordinal = op->before_ordinal;
+      else if (op->before_ordinal != prefix_ordinal)
+        return false;
       ++k;
+    }
     if (k == r->graph->sair_operation_count)
       return false;
     const shell_sair_operation_t *candidate = &r->graph->sair_operations[k];
@@ -45018,10 +45027,13 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
           cmd->token_lens[t] != tokens.tokens[t].len)
         return false;
     const dep_token_t *tail = &tokens.tokens[tokens.count - 1];
-    last =
-        dep_sair_journal_take(r, SHELL_SAIR_COMMAND_OCCURRENCE,
-                              (size_t)(tokens.tokens[0].start - source),
-                              (size_t)(tail->start - source) + tail->len, true);
+    if (k != r->cursor && prefix_ordinal != r->ordinal)
+      return false;
+    r->cursor = k;
+    last = dep_sair_journal_take(r, SHELL_SAIR_COMMAND_OCCURRENCE,
+                                 (size_t)(tokens.tokens[0].start - source),
+                                 (size_t)(tail->start - source) + tail->len,
+                                 false);
     if (!last)
       return false;
   }
