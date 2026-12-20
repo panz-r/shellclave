@@ -3628,7 +3628,9 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_retire_operation(
     return true;
   if (journal->arena->allocations[undo_key - SHELL_DEP_FD_MAX - 1].role ==
       DEP_ALLOCATION_BINDING)
-    return dep_fd_discard_undo(state, journal, undo_key);
+    return dep_route_state_store_access(
+        state, journal, dep_fd_numeric(undo_key),
+        DEP_FD_ACCESS_ALLOCATION_SLOTS, (dep_route_set_t){.ready = true});
   dep_route_set_t undo = dep_fd_raw_fact(
       source, journal, dep_fd_numeric(undo_key), DEP_FD_ACCESS_SAVED);
   if (undo.truncated)
