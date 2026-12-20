@@ -35901,7 +35901,7 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
         continue;
       }
       if (interior < 0x80 && !shell_ascii_alnum(interior) &&
-          !shell_ascii_in(" _.-+/@:,?*[]", interior))
+          !shell_ascii_in(" _.-+/@:,?*[]=;#", interior))
         return false;
     }
     if (end == limit)
