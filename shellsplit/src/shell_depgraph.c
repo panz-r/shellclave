@@ -28133,6 +28133,11 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       *state = DEP_PRINTF_SIGNED_SIGN;
       return true;
     }
+    if (byte == 'h' || byte == 'j' || byte == 'z' || byte == 't') {
+      *state =
+          byte == 'h' ? DEP_PRINTF_SHORT_LENGTH : DEP_PRINTF_INTEGER_LENGTH;
+      return true;
+    }
     if (byte == 'l' || byte == 'L') {
       *state =
           byte == 'l' ? DEP_PRINTF_LONG_LENGTH : DEP_PRINTF_LONG_DOUBLE_LENGTH;
