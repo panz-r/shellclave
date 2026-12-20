@@ -3144,7 +3144,7 @@ static SHELL_NONNULL(1) bool case_proof_projected_negative_covers(
 
 typedef struct {
   size_t list, close;
-  bool nullable, structured;
+  bool nullable, structured, universal;
 } case_proof_repetition_t;
 
 typedef bool (*case_proof_word_visitor_t)(const char *word, size_t length,
@@ -3173,7 +3173,7 @@ static SHELL_NONNULL(1, 5) bool case_proof_repetition_parts(
     return false;
   size_t word = opener + 2;
   bool nullable = source[opener] == '*';
-  bool structured = false;
+  bool structured = false, universal = false;
   for (size_t i = word; i < end; ++i) {
     if (!shell_source_work_charge(1))
       return false;
@@ -3181,7 +3181,8 @@ static SHELL_NONNULL(1, 5) bool case_proof_repetition_parts(
     if (c == ')' || c == '|') {
       nullable |= i == word;
       if (c == ')') {
-        *parts = (case_proof_repetition_t){opener + 2, i, nullable, structured};
+        *parts = (case_proof_repetition_t){opener + 2, i, nullable, structured,
+                                           universal};
         for (++i; i < end;) {
           bool complement;
           if (!case_proof_fixed_atom(source, end, &i, true, &complement))
@@ -3207,6 +3208,10 @@ static SHELL_NONNULL(1, 5) bool case_proof_repetition_parts(
       if (!case_proof_fixed_atom(source, end, &after, true, &complement))
         return false;
       i = after - 1;
+    } else if (c == '*' && i == word && end - i > 1 &&
+               (source[i + 1] == ')' || source[i + 1] == '|')) {
+      /* A complete star generator is all strings, including empty. */
+      universal = nullable = true;
     } else if (c != '?' && !case_proof_ascii_member(c))
       return false;
   }
@@ -3432,6 +3437,10 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
     return false;
   if (inner.nullable || inner.structured)
     outer.nullable = case_proof_repetition_has_empty(source, &outer);
+  if (outer.universal)
+    return true; /* Both fixed affixes were already proved. */
+  if (inner.universal)
+    return false;
   /* Either proven nonempty affix factor witnesses a positive repetition. */
   bool leading = after_prefix != inner.list - 2;
   bool trailing = before_suffix != inner.close + 1;
