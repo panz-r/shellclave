@@ -37705,7 +37705,7 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
     }
     while (cursor < start) {
       if (!dep_loop_subject_gap(text, start, &cursor, allow_literals,
-                                path_literals))
+                                path_literals || value_transforms))
         return false;
       literal = true;
     }
@@ -37782,7 +37782,7 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
     return false;
   while (cursor < length) {
     if (!dep_loop_subject_gap(text, length, &cursor, allow_literals,
-                              path_literals))
+                              path_literals || value_transforms))
       return false;
     literal = true;
   }

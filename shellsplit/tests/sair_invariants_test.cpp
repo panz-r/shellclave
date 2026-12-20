@@ -105,6 +105,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {R"(! -o ${x/x/no})", "x option", true, true},
       {R"(-o ${x#name=})", "name=nounset", false, false},
       {R"(! -o ${x#name=})", "name=bad option", true, true},
+      {R"(dir\/${x}\+v == 'dir/one two+v')", "one two", true, true},
+      {R"(name\=${x}\:v != 'name=one two:v')", "one two", false, true},
       {"-e ${x:-note}", nullptr, false, false},
       {"-e ${x+note}", nullptr, false, true},
       {"-e ${x:+}", nullptr, false, true, 1, SHELL_DEP_SCALAR_NONEMPTY},
