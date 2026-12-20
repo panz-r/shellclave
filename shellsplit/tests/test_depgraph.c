@@ -21846,6 +21846,10 @@ TEST(lowered_loop_printf_wide_modifier) {
 
 TEST(lowered_loop_printf_escape_punctuation) {
   shell_dep_graph_t graph;
+  ASSERT(parse("for i in sample; do printf '\\%%%s' \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in x y; do printf '\\?\\\"%s' \"$i\" >out; done",
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
