@@ -617,6 +617,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     /* Values with different low bits cannot be equal. Equal low
      * bits alone do not prove equality. */
     if (op == OP_EQ || op == OP_NE) {
+      if ((left.upper_two && right.known &&
+           (right.value < 0 || right.value > 2)) ||
+          (right.upper_two && left.known && (left.value < 0 || left.value > 2)))
+        return known(op == OP_NE);
       if ((left.boolean && magnitude_known(right) &&
            defined_magnitude(right) > 1) ||
           (right.boolean && magnitude_known(left) &&
