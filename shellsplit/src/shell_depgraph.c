@@ -28129,6 +28129,8 @@ typedef enum {
   DEP_PRINTF_ESCAPE,
   DEP_PRINTF_OCTAL_SECOND,
   DEP_PRINTF_OCTAL_THIRD,
+  DEP_PRINTF_HIGH_OCTAL_SECOND,
+  DEP_PRINTF_HIGH_OCTAL_THIRD,
   DEP_PRINTF_HEX_FIRST,
   DEP_PRINTF_HEX_SECOND,
   DEP_PRINTF_UNICODE_ASCII,
@@ -28595,6 +28597,21 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
                  : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
+  if (*state == DEP_PRINTF_HIGH_OCTAL_SECOND ||
+      *state == DEP_PRINTF_HIGH_OCTAL_THIRD) {
+    if (byte < '0' || byte > '7') {
+      *state = DEP_PRINTF_BAD;
+      return false;
+    }
+    *field = *field * 8u + (unsigned)(byte - '0');
+    if (*state == DEP_PRINTF_HIGH_OCTAL_SECOND) {
+      *state = DEP_PRINTF_HIGH_OCTAL_THIRD;
+      return true;
+    }
+    /* Bash emits the low byte. Leave wrapped NUL outside this subset. */
+    *state = (*field & 0xffu) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+    return *state == DEP_PRINTF_TEXT;
+  }
   if (*state == DEP_PRINTF_OCTAL_SECOND || *state == DEP_PRINTF_OCTAL_THIRD) {
     if (byte >= '0' && byte <= '7') {
       *state = *state == DEP_PRINTF_OCTAL_SECOND ? DEP_PRINTF_OCTAL_THIRD
@@ -28658,6 +28675,11 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
      * of the format establishes the boundary of a short escape. */
     if (byte >= '0' && byte <= '3') {
       *state = DEP_PRINTF_OCTAL_SECOND;
+      return true;
+    }
+    if (byte >= '4' && byte <= '7') {
+      *field = (unsigned)(byte - '0');
+      *state = DEP_PRINTF_HIGH_OCTAL_SECOND;
       return true;
     }
     *state = shell_ascii_in("abefnrtvE\\", byte) || shell_ascii_in("'\"?", byte)

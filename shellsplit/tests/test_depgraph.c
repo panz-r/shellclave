@@ -21187,6 +21187,10 @@ TEST(lowered_loop_printf_single_byte_format_escapes) {
 
 TEST(lowered_loop_printf_octal_format_byte) {
   shell_dep_graph_t graph;
+  ASSERT(parse("for i in x; do printf '\\440%s\\777' \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in text; do printf '\\045%s\\1012' \"$i\" >out; done",
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
