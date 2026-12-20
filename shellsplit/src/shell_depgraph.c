@@ -12476,6 +12476,9 @@ typedef struct {
   bool seen;
   bool numeric;
   bool invalid;
+  bool sign;
+  bool signed_digits;
+  bool suffix_seen;
 } dep_ulimit_numeric_t;
 
 static SHELL_NONNULL(2) bool dep_ulimit_numeric_byte(unsigned char byte,
@@ -12484,6 +12487,11 @@ static SHELL_NONNULL(2) bool dep_ulimit_numeric_byte(unsigned char byte,
   if (!value->seen) {
     value->seen = true;
     value->numeric = shell_ascii_digit(byte) != 0;
+    value->sign = byte == '+' || byte == '-';
+    value->signed_digits = true;
+  } else {
+    value->suffix_seen = true;
+    value->signed_digits &= shell_ascii_digit(byte) != 0;
   }
   value->invalid |= !shell_ascii_digit(byte);
   return true;
@@ -12494,16 +12502,23 @@ static SHELL_NONNULL(2) bool dep_ulimit_numeric_byte(unsigned char byte,
 static SHELL_NONNULL(1) bool dep_ulimit_bad_numeric_amount(
     const dep_token_list_t *tokens, uint32_t command) {
   unsigned phase = 0;
+  bool end_options = false;
   dep_ulimit_numeric_t value = {0};
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
-    if (phase == 0 && (dep_token_static_equals(word, "-S") ||
-                       dep_token_static_equals(word, "-H")))
+    if (phase == 0 && !end_options && dep_token_static_equals(word, "--")) {
+      end_options = true;
       continue;
-    if (phase == 0 && (dep_token_static_equals(word, "-f") ||
-                       dep_token_static_equals(word, "-n"))) {
+    }
+    if (phase == 0 && !end_options &&
+        (dep_token_static_equals(word, "-S") ||
+         dep_token_static_equals(word, "-H")))
+      continue;
+    if (phase == 0 && !end_options &&
+        (dep_token_static_equals(word, "-f") ||
+         dep_token_static_equals(word, "-n"))) {
       phase = 1;
       continue;
     }
@@ -12513,7 +12528,10 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_numeric_amount(
       return false;
     phase = 2;
   }
-  return phase == 2 && value.numeric && value.invalid;
+  /* A signed amount is not a decimal value after the option terminator. */
+  return phase == 2 && ((value.numeric && value.invalid) ||
+                        (end_options && value.sign && value.suffix_seen &&
+                         value.signed_digits));
 }
 
 /* An explicit empty format, unlike a missing format, returns success
