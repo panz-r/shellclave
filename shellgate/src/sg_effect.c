@@ -162,6 +162,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            valid_clause(&r->second) && r->first.path && r->second.path &&
            r->first.path_length == r->second.path_length &&
            !memcmp(r->first.path, r->second.path, r->first.path_length);
+  if (r->join & SG_EFFECT_JOIN_OPERANDS)
+    return r->action == SG_EFFECT_DENY_IF && first_operand && second_operand &&
+           valid_clause(&r->second) &&
+           !(r->join & ~(SG_EFFECT_JOIN_OPERANDS | SG_EFFECT_JOIN_FILE));
   switch (r->action) {
   case SG_EFFECT_RESTRICT_ON_MATCH:
   case SG_EFFECT_DENY_IF:
@@ -299,7 +303,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
 typedef enum { FACT_NO, FACT_UNKNOWN, FACT_YES } fact_truth_t;
 
 typedef struct {
-  uint32_t owner, peer;
+  uint32_t owner, peer, operand_slot;
   const shell_dep_doc_t *document;
   fact_truth_t certainty;
 } effect_fact_t;
@@ -470,7 +474,7 @@ static bool operand_prefix(const char *p, size_t n,
 static bool read_modeled_operand(const shell_dep_node_t *node,
                                  const sg_effect_operand_model_t *model,
                                  char *word, size_t capacity, size_t *length,
-                                 sg_error_t *error) {
+                                 uint32_t *slot, sg_error_t *error) {
   *length = SIZE_MAX;
   const shell_dep_cmd_t *cmd = &node->cmd;
   uint32_t head =
@@ -488,8 +492,11 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
     return true;
   uint32_t index = model->from_end ? cmd->token_count - 1 - model->argument
                                    : model->argument;
-  if (index && decode_arg(cmd, index, word, capacity, &len))
+  if (index && decode_arg(cmd, index, word, capacity, &len)) {
     *length = len;
+    if (slot)
+      *slot = index;
+  }
   return true;
 }
 
@@ -502,10 +509,10 @@ static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
       !node->cmd.token_count)
     return false;
   size_t len;
-  if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
-                            &len, error))
-    return false;
   *out = (effect_fact_t){.owner = i, .certainty = FACT_UNKNOWN};
+  if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
+                            &len, &out->operand_slot, error))
+    return false;
   if (len == SIZE_MAX)
     return true;
   const shell_dep_cmd_t *cmd = &node->cmd;
@@ -633,7 +640,7 @@ static fact_truth_t destination_requirement(const shell_dep_node_t *node,
   const char *word = storage->data;
   size_t len;
   if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
-                            &len, error))
+                            &len, NULL, error))
     return FACT_NO;
   size_t skip = model->operand_prefix.length;
   bool known = len != SIZE_MAX && len > skip &&
@@ -794,6 +801,46 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
     consider(best, rank, step, truth, a_node ? UINT32_MAX : left.index,
              b_node ? UINT32_MAX : i, left.owner, fact.owner);
     if (truth == FACT_YES) {
+      *decided = true;
+      return SG_OK;
+    }
+  }
+  return SG_OK;
+}
+
+/* Both operand projections are owned by the current invocation. Check
+ * the actual decoded slots, not the declaration's direction or address. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
+    eval_operand_pair(const sg_effect_step_t *step,
+                      const shell_dep_graph_t *graph, uint32_t *visits,
+                      sg_effect_result_t *best, int *rank, bool *decided) {
+  operand_storage_t first, second;
+  sg_error_t error = SG_OK;
+  for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    effect_fact_t a, b;
+    bool projected =
+        project_clause(graph, owner, &step->rule.first, &a, &first, &error);
+    if (error != SG_OK)
+      return error;
+    if (!projected || a.certainty != FACT_YES)
+      continue;
+    projected =
+        project_clause(graph, owner, &step->rule.second, &b, &second, &error);
+    if (error != SG_OK)
+      return error;
+    if (!projected || b.certainty != FACT_YES ||
+        a.operand_slot == b.operand_slot ||
+        join_test(graph, step->rule.join, &a, &b) != FACT_YES)
+      continue;
+    fact_truth_t match = clause_test(graph, &step->rule.first, &a, &error);
+    if (match == FACT_YES)
+      match = clause_test(graph, &step->rule.second, &b, &error);
+    if (error != SG_OK)
+      return error;
+    if (match == FACT_YES) {
+      consider(best, rank, step, match, UINT32_MAX, UINT32_MAX, owner, owner);
       *decided = true;
       return SG_OK;
     }
@@ -1231,6 +1278,15 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                                &reach.points, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
+      continue;
+    }
+    if (step->rule.join & SG_EFFECT_JOIN_OPERANDS) {
+      bool decided = false;
+      error = eval_operand_pair(step, graph, &visits, &best, &rank, &decided);
+      if (error != SG_OK)
+        return error;
+      if (decided)
+        break;
       continue;
     }
     if (step->rule.join == SG_EFFECT_JOIN_SCOPE) {

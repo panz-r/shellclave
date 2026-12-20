@@ -274,6 +274,10 @@ typedef enum {
   /* Two represented occurrences anywhere in this graph. Not a claim that
    * they share a feasible runtime path. Exclusive of the keyed join flags. */
   SG_EFFECT_JOIN_SCOPE = 1u << 3,
+  /* DENY_IF only, with two COMMAND_FILE_OPERAND clauses. Join distinct
+   * resolved argv slots of the same invocation in one command census.
+   * May be combined with JOIN_FILE to match equal lexical identities. */
+  SG_EFFECT_JOIN_OPERANDS = 1u << 4,
 } sg_effect_join_t;
 
 typedef enum {

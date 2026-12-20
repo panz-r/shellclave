@@ -857,6 +857,59 @@ static void test_protected_declared_operand(void) {
   st_policy_free(commands);
 }
 
+static void test_same_command_operand_pair(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *move = command_policy("swap_file * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, move, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t src = {
+      .shape_policy = move,
+      .command = OPERAND_TEXT("swap_file"),
+      .argument = 1,
+  };
+  sg_effect_operand_model_t dst = {
+      .shape_policy = move,
+      .command = OPERAND_TEXT("swap_file"),
+      .from_end = true,
+  };
+  sg_effect_rule_t rule = {
+      .id = 147,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = move,
+                .operand_model = &src},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = move,
+                 .operand_model = &dst},
+      .join = SG_EFFECT_JOIN_OPERANDS | SG_EFFECT_JOIN_FILE,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t got = check(gate, "swap_file stage ./stage",
+                                 SG_EFFECT_MATCH, SG_VERDICT_DENY, 147);
+  CHECK(got.first_owner == got.second_owner && got.second_edge == UINT32_MAX);
+  check(gate, "swap_file stage live; swap_file live stage", SG_EFFECT_NO_MATCH,
+        0, 0);
+  dst.argument = 1; /* argv[1], expressed by a distinct model from the end. */
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "swap_file stage stage", SG_EFFECT_NO_MATCH, 0, 0);
+
+  dst.argument = 0;
+  rule.join = SG_EFFECT_JOIN_OPERANDS;
+  rule.first.path = "/project/unvetted";
+  rule.first.path_length = sizeof("/project/unvetted") - 1;
+  rule.second.path = "/project/live";
+  rule.second.path_length = sizeof("/project/live") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "swap_file unvetted live", SG_EFFECT_MATCH, SG_VERDICT_DENY, 147);
+  check(gate, "swap_file unvetted other; swap_file stage live",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(move);
+}
+
 static void test_aux_fd_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -2296,6 +2349,7 @@ int main(void) {
   test_cleanup_attempt();
   test_single_file_budget();
   test_protected_declared_operand();
+  test_same_command_operand_pair();
   test_child_environment_prefix();
   test_prior_success();
   test_prior_success_pair_reuse();
