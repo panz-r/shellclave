@@ -1620,6 +1620,42 @@ static SHELL_NONNULL(1) bool case_proof_aligned_star(const char *source,
                                  end);
 }
 
+static SHELL_NONNULL(1) bool case_proof_ascii_span(const unsigned char *bytes,
+                                                   size_t length) {
+  for (size_t i = 0; i < length; ++i)
+    if (!shell_source_work_charge(1) || bytes[i] >= 128)
+      return false;
+  return true;
+}
+
+static SHELL_NONNULL(1) bool case_proof_projected_star(const char *source,
+                                                       size_t other,
+                                                       size_t other_end,
+                                                       size_t start,
+                                                       size_t end) {
+  size_t outer_length = other_end - other, inner_length = end - start;
+  if (outer_length > SHELL_CASE_LOCAL_BYTES ||
+      inner_length > SHELL_CASE_LOCAL_BYTES)
+    return false;
+  unsigned char outer[SHELL_CASE_LOCAL_BYTES], inner[SHELL_CASE_LOCAL_BYTES];
+  case_pattern_builder_t a = {.bytes = outer, .capacity = outer_length};
+  case_pattern_builder_t b = {.bytes = inner, .capacity = inner_length};
+  if (!case_pattern_project(source + other, outer_length, &a) || !a.has_star ||
+      !case_pattern_project(source + start, inner_length, &b) ||
+      !case_proof_ascii_span(outer, a.length) ||
+      !case_proof_ascii_span(inner, b.length))
+    return false;
+  size_t left = a.prefix_length, right = a.length - left;
+  /* ASCII decoded anchors have the same boundaries in both modeled
+   * locales. Protected stars are literals in the projection. */
+  bool fits = b.has_star ? left <= b.prefix_length &&
+                               right <= b.length - b.prefix_length
+                         : left + right <= b.length;
+  return fits && shell_source_work_charge(left + right) &&
+         !memcmp(outer, inner, left) &&
+         !memcmp(outer + left, inner + b.length - right, right);
+}
+
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
     const char *source, const shell_case_clause_t *prior, size_t start,
     size_t end) {
@@ -1635,7 +1671,8 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
     if (case_proof_star_covers(source, other, other_end, start, end) ||
         case_proof_literal_equal(source, other, other_end, start, end) ||
         case_proof_fixed_covers(source, other, other_end, start, end, true) ||
-        case_proof_aligned_star(source, other, other_end, start, end))
+        case_proof_aligned_star(source, other, other_end, start, end) ||
+        case_proof_projected_star(source, other, other_end, start, end))
       return true;
     if (shell_source_resource_error() != SHELL_OK)
       return false;
