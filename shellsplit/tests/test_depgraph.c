@@ -21066,7 +21066,16 @@ TEST(lowered_loop_printf_explicit_decimal_sign) {
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);
-  ASSERT(parse("for i in 1; do printf '%+8d' \"$i\"; done", &graph) ==
+  ASSERT(parse("for i in 1; do printf '%+8d|%+.2i|%s' \"$i\" \"$i\" \"$i\" "
+               ">out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in 1; do printf '%+*d' 8 \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%+1025d' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%+.2n' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in 1; do printf '%+u' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);

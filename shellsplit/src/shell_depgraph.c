@@ -27784,19 +27784,22 @@ typedef enum {
   DEP_PRINTF_BAD,
 } dep_printf_state_t;
 
-static SHELL_NONNULL(2, 3,
-                     4) bool dep_loop_printf_byte(unsigned char byte,
-                                                  dep_printf_state_t *state,
-                                                  unsigned *field,
-                                                  unsigned *escape_left) {
+static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
+    unsigned char byte, dep_printf_state_t *state, unsigned *field,
+    unsigned *escape_left, unsigned char *modifier) {
   bool digit = byte >= '0' && byte <= '9';
   if (*state == DEP_PRINTF_PERCENT && byte == '+') {
     *state = DEP_PRINTF_SIGNED_SIGN;
     return true;
   }
   if (*state == DEP_PRINTF_SIGNED_SIGN) {
-    *state = byte == 'd' || byte == 'i' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
-    return *state == DEP_PRINTF_TEXT;
+    if (digit || byte == '.') {
+      *modifier = '+';
+      *state = DEP_PRINTF_WIDTH;
+    } else {
+      *state = byte == 'd' || byte == 'i' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      return *state == DEP_PRINTF_TEXT;
+    }
   }
   if (*state == DEP_PRINTF_PERCENT && byte == 'l') {
     *state = DEP_PRINTF_WIDE_LENGTH;
@@ -27841,6 +27844,10 @@ static SHELL_NONNULL(2, 3,
       *field = 0;
       return true;
     } else if (*state == DEP_PRINTF_WIDTH) {
+      if (*modifier == '+') {
+        *state = shell_ascii_in("di", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+        return *state == DEP_PRINTF_TEXT;
+      }
       if (byte == 'l') {
         *state = DEP_PRINTF_WIDE_LENGTH;
         return true;
@@ -27861,6 +27868,10 @@ static SHELL_NONNULL(2, 3,
     *state = DEP_PRINTF_PRECISION;
   if (*state == DEP_PRINTF_WIDTH || *state == DEP_PRINTF_PRECISION) {
     if (!digit) {
+      if (*modifier == '+') {
+        *state = shell_ascii_in("di", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+        return *state == DEP_PRINTF_TEXT;
+      }
       if (*state == DEP_PRINTF_PRECISION && byte == 'l') {
         *state = DEP_PRINTF_WIDE_LENGTH;
         return true;
@@ -27885,7 +27896,7 @@ static SHELL_NONNULL(2, 3,
   }
   if (*state == DEP_PRINTF_PRECISION_START) {
     /* For %s, an omitted precision value is literal zero. */
-    *state = byte == 's' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+    *state = !*modifier && byte == 's' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT) {
@@ -27973,6 +27984,7 @@ static SHELL_NONNULL(2, 3,
   }
   if (byte == '%') {
     *state = DEP_PRINTF_PERCENT;
+    *modifier = 0;
     *field = 0;
   } else if (byte == '\\') {
     *state = DEP_PRINTF_ESCAPE;
@@ -27985,6 +27997,7 @@ static SHELL_NONNULL(2, 3,
 typedef struct {
   dep_printf_state_t state;
   unsigned field, escape_left;
+  unsigned char modifier;
   bool leading_dash, only_dashes;
 } dep_printf_format_t;
 
@@ -27996,7 +28009,7 @@ static SHELL_NONNULL(3) bool dep_loop_printf_format_byte(unsigned char byte,
     format->leading_dash = byte == '-';
   format->only_dashes &= byte == '-';
   return dep_loop_printf_byte(byte, &format->state, &format->field,
-                              &format->escape_left);
+                              &format->escape_left, &format->modifier);
 }
 
 typedef enum {
