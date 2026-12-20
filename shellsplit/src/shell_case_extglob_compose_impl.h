@@ -1000,8 +1000,6 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     bool suffix_star = negate && (features & CASE_NFA_STAR) &&
                        case_nfa_active(&machine, machine.cursor, '*');
-    if (prefix_star && suffix_star)
-      return SHELL_CASE_UNSUPPORTED_PATTERN;
     size_t suffix = machine.cursor + suffix_star;
     case_nfa_affix_t prefix_atoms, suffix_atoms = {.count = 0};
     if (!case_nfa_affix_compile(&machine, 0, prefix, &prefix_atoms) ||
@@ -1031,11 +1029,19 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     uncertain_affix |= affix == SHELL_CASE_MAY_MATCH;
     if (prefix_star || suffix_star) {
-      shell_case_match_t match =
-          prefix_star ? case_nfa_complement_prefix_star(&machine, program,
-                                                        subject + lo, hi)
-                      : case_nfa_complement_suffix_star(&machine, program,
-                                                        subject + lo, hi);
+      shell_case_match_t match;
+      if (prefix_star && suffix_star) {
+        /* Either star can absorb the isolated span if the complement
+         * accepts the empty string. Otherwise leave the window unknown. */
+        match = case_nfa_complement_body(&machine, program, subject + lo, 0);
+        if (match == SHELL_CASE_NO_MATCH && hi)
+          match = SHELL_CASE_MAY_MATCH;
+      } else {
+        match = prefix_star ? case_nfa_complement_prefix_star(&machine, program,
+                                                              subject + lo, hi)
+                            : case_nfa_complement_suffix_star(&machine, program,
+                                                              subject + lo, hi);
+      }
       if (match == SHELL_CASE_MATCH_LIMIT)
         return match;
       if (match == SHELL_CASE_NO_MATCH)
