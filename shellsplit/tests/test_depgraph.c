@@ -20488,7 +20488,7 @@ TEST(lowered_loop_printf_signed_decimal_data) {
   ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in text; do printf '%*d' 2 \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
-  ASSERT(parse("for i in text; do printf '%5.2i' \"$i\"; done", &graph) ==
+  ASSERT(parse("for i in text; do printf '%5.*i' 2 \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
 }
@@ -20541,6 +20541,20 @@ TEST(lowered_loop_printf_signed_decimal_literal_width) {
   ASSERT(parse("for i in text; do printf '%*d' 2 \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in text; do printf '%1025d' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
+TEST(lowered_loop_printf_signed_decimal_literal_precision) {
+  shell_dep_graph_t graph;
+  ASSERT(
+      parse("for i in 1 2; do printf '[%8.3d][%.2i]' \"$i\" \"$i\" >out; done",
+            &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in 1; do printf '[%8.1025d]' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '[%8.3n]' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
 }
@@ -36010,6 +36024,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_printf_unsigned_data);
   RUN(lowered_loop_help_static_short_topic);
   RUN(lowered_loop_printf_signed_decimal_literal_width);
+  RUN(lowered_loop_printf_signed_decimal_literal_precision);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_printf_left_aligned_precision_only);

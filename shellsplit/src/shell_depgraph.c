@@ -27244,10 +27244,12 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
     *state = DEP_PRINTF_PRECISION;
   if (*state == DEP_PRINTF_WIDTH || *state == DEP_PRINTF_PRECISION) {
     if (!digit) {
-      *state = byte == 's' || byte == 'b' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      *state = byte == 's' || byte == 'b' || byte == 'd' || byte == 'i'
+                   ? DEP_PRINTF_TEXT
+                   : DEP_PRINTF_BAD;
       return *state == DEP_PRINTF_TEXT;
     }
-    /* A literal string field cannot fetch another argument for its size.
+    /* A literal field cannot fetch another argument for its size.
      * Keep each numeric field bounded before accumulating another digit. */
     *field = *field * 10u + (unsigned)(byte - '0');
     if (*field <= 1024u)
