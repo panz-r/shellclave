@@ -954,6 +954,22 @@ static void test_prior_success(void) {
   check(gate, both_case_arms, SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(result.verdict == SG_VERDICT_ALLOW);
   check(gate,
+        "case \"$mode\" in build) verify a;; release) verify b;; *) verify a;; "
+        "esac && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "case \"$mode\" in build) verify a;; release) verify b;; debug) verify "
+        "a;; esac && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate,
+        "case \"$mode\" in build) verify a;; release) inspect;; *) verify b;; "
+        "esac && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate,
+        "case \"$mode\" in build) ! verify a;; release) ! verify b;; debug) ! "
+        "verify a;; esac || deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
         "case \"$mode\" in build) { verify a; };; *) verify b && inspect;; "
         "esac && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);

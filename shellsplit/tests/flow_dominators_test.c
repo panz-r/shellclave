@@ -232,6 +232,12 @@ static void compact_routes(void) {
        15, 18},
       {"case \"$mode\" in skip) ;; build) verify;; *) inspect;; esac && deploy",
        15, 18},
+      {"case \"$mode\" in build) verify;; release) probe;; *) inspect;; esac "
+       "&& deploy",
+       18, 22},
+      {"case \"$mode\" in build) verify;; release) probe;; debug) inspect;; "
+       "esac && deploy",
+       19, 24},
       {"case build in build) verify;; other) { inspect; };; esac && deploy", 11,
        11},
       {"case release in build) if probe; then { deploy; }; fi;; esac", 4, 2},
@@ -363,6 +369,55 @@ static void excluded_case_commands(void) {
   CHECK(commands == 3 && groups == 2);
 }
 
+/* Route depth grows logarithmically while each arm still gets one leaf. */
+static void wide_case_routes(void) {
+  enum { ARMS = 16, OUTCOMES = ARMS + 1 };
+  char source[512] = "case \"$mode\" in ";
+  size_t used = strlen(source);
+  for (unsigned i = 0; i < ARMS; ++i) {
+    int length =
+        snprintf(source + used, sizeof source - used, "arm%u) probe;; ", i);
+    CHECK(length > 0 && (size_t)length < sizeof source - used);
+    used += (size_t)length;
+  }
+  memcpy(source + used, "esac", sizeof "esac");
+  used += sizeof "esac" - 1;
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t flow;
+  shell_flow_dominators_t index;
+  CHECK(shellsplit_test_dep_graph_parse(source, used, "/project", NULL, &dep) ==
+        SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  CHECK(flow.point_count == 3 + ARMS * 3 + OUTCOMES - 1);
+  check_index(&flow, SHELL_FLOW_ENTRY_ID);
+  shell_flow_dominators_build(&flow, SHELL_FLOW_ENTRY_ID, &index);
+  unsigned depth[SHELL_FLOW_MAX_POINTS] = {0};
+  uint16_t root = flow.points[SHELL_FLOW_ENTRY_ID].successor[0];
+  unsigned operands = 0, shortest = 6, longest = 0;
+  for (uint16_t i = root; i < root + OUTCOMES - 1; ++i) {
+    const shell_flow_point_t *point = &flow.points[i];
+    CHECK(point->kind == SHELL_FLOW_ROUTE && point->successor_count == 2);
+    for (unsigned slot = 0; slot < 2; ++slot) {
+      uint16_t to = point->successor[slot];
+      if (to >= root && to < root + OUTCOMES - 1) {
+        CHECK(to > i);
+        depth[to] = depth[i] + 1;
+      } else {
+        CHECK(flow.points[to].kind == SHELL_FLOW_INVOKE ||
+              flow.points[to].kind == SHELL_FLOW_EXIT_SUCCESS);
+        CHECK(shell_flow_reachable(&index, to));
+        ++operands;
+        if (depth[i] + 1 < shortest)
+          shortest = depth[i] + 1;
+        if (depth[i] + 1 > longest)
+          longest = depth[i] + 1;
+      }
+    }
+  }
+  CHECK(operands == OUTCOMES && shortest == 4 && longest == 5);
+}
+
 static void uncertified_compounds(void) {
   static const char *scripts[] = {
       "! { verify; } >log 2>&1 && deploy",
@@ -377,8 +432,6 @@ static void uncertified_compounds(void) {
       "{ verify; } <<<data && deploy",
       "! if verify; then inspect; fi >\"$DEST\" && deploy",
       "if verify; then inspect; fi 2>&1 && deploy",
-      ("case \"$mode\" in build) verify;; release) probe;; "
-       "*) inspect;; esac && deploy"),
       "case \"${mode:-build}\" in build) verify;; esac && deploy",
       "case build in build) verify;; other) (inspect);; esac && deploy",
       "case build in build) verify;; esac >log && deploy",
@@ -403,6 +456,7 @@ int main(void) {
   resumed_compound_setup();
   negated_file_setup();
   excluded_case_commands();
+  wide_case_routes();
   uncertified_compounds();
   puts("58,564 exhaustive rooted graphs, 2,000 larger graphs, a capacity "
        "graph, and parser-derived flow checks passed");

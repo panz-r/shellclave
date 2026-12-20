@@ -7,7 +7,7 @@ typedef struct {
   uint8_t head, stage_count;
   uint8_t next[SHELL_DEP_MAX_NODES];
   uint8_t connector[SHELL_DEP_MAX_NODES];
-  uint8_t body[SHELL_DEP_MAX_NODES], second_body[SHELL_DEP_MAX_NODES];
+  uint8_t body[SHELL_DEP_MAX_NODES], case_next_body[SHELL_DEP_MAX_NODES];
   uint8_t yes[SHELL_DEP_MAX_NODES], no[SHELL_DEP_MAX_NODES];
   uint8_t tail[SHELL_DEP_MAX_NODES];
 } control_shape_t;
@@ -184,6 +184,7 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
    * and attach branch bridges to condition tails. This does not depend on
    * publication order (compound nodes are emitted before command nodes). */
   unsigned visited = 0;
+  uint8_t case_tail[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t i = 0; i < g->node_count; ++i) {
     if (stage[i] != CONTROL_STAGE) {
       if (stage[i] == CONTROL_CASE_EXCLUDED && !parent[i])
@@ -212,16 +213,20 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
       if (!entry && incoming[i])
         continue;
       uint8_t gidx = parent[i] - 1u;
-      if (g->nodes[gidx].group.kind != SHELL_GROUP_IF) {
+      uint8_t kind = g->nodes[gidx].group.kind;
+      if (kind == SHELL_GROUP_CASE) {
         if (entry)
           return false;
-        if (!model->body[gidx])
-          model->body[gidx] = id;
-        else if (g->nodes[gidx].group.status_case_two_bodies &&
-                 !model->second_body[gidx])
-          model->second_body[gidx] = id;
+        uint8_t previous = case_tail[gidx];
+        if (previous)
+          model->case_next_body[previous - 1u] = id;
         else
+          model->body[gidx] = id;
+        case_tail[gidx] = id;
+      } else if (kind != SHELL_GROUP_IF) {
+        if (entry || model->body[gidx])
           return false;
+        model->body[gidx] = id;
       } else {
         if (!entry)
           return false;
@@ -335,20 +340,35 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         continue;
       }
       uint8_t body = shape->body[i];
-      if (node->group.status_case_empty) {
-        control_link(out, stage, success);
-        /* Only the three-way dispatch needs a second routing point. The
-         * empty result never enters either body. */
-        if (node->group.status_case_two_bodies) {
-          control_link(out, stage, stage + 1u);
-          ++stage;
+      if (node->group.kind == SHELL_GROUP_CASE) {
+        unsigned remaining = node->group.status_case_body_count;
+        unsigned outcomes = remaining + node->group.status_case_empty;
+        unsigned internal = outcomes - 1u, leaf = internal;
+        /* Binary heap numbering gives a balanced choice using exactly k-1
+         * routers for k outcomes (one entry for the singleton). Only the
+         * internal points are stored here; leaves are existing continuations.
+         */
+        if (node->group.status_case_empty) {
+          control_link(out, stage + (leaf ? (leaf - 1u) / 2u : 0u), success);
+          ++leaf;
         }
-      }
-      if (!body) {
-        if (!node->group.status_case_empty)
+        for (; body; body = shape->case_next_body[body - 1u]) {
+          if (!remaining || ++scheduled > shape->stage_count)
+            return false;
+          --remaining;
+          control_link(out, stage + (leaf ? (leaf - 1u) / 2u : 0u),
+                       b->base[body - 1u]);
+          ++leaf;
+          work[count++] = (control_list_job_t){success, failure, body};
+        }
+        if (remaining)
           return false;
+        for (unsigned child = 1; child < internal; ++child)
+          control_link(out, stage + (child - 1u) / 2u, stage + child);
         continue;
       }
+      if (!body)
+        return false;
       control_link(out, stage, b->base[body - 1u]);
       /* Setup precedes both branch selection and brace body execution.
        * Failure is not the successful no-arm result of a conditional. */
@@ -357,15 +377,6 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       if (node->group.kind != SHELL_GROUP_IF) {
         if (++scheduled > shape->stage_count)
           return false;
-        /* Ordinary case arms are alternatives, not successive lists. A
-         * certified two-body dispatch uses the existing second successor. */
-        if (node->group.status_case_two_bodies) {
-          uint8_t second = shape->second_body[i];
-          if (!second || ++scheduled > shape->stage_count)
-            return false;
-          control_link(out, stage, b->base[second - 1u]);
-          work[count++] = (control_list_job_t){success, failure, second};
-        }
         work[count++] = (control_list_job_t){success, failure, body};
         continue;
       }
@@ -421,7 +432,12 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
     build.base[i] = used;
     if (node->type == SHELL_NODE_GROUP) {
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
-      if (node->group.status_case_empty && node->group.status_case_two_bodies)
+      unsigned outcomes =
+          node->group.status_case_body_count + node->group.status_case_empty;
+      /* Each extra route is backed by a distinct nonempty direct body.
+       * Bodies belong to only one group, so this stays within the point bound.
+       */
+      for (unsigned routed = 2; routed < outcomes; ++routed)
         out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
     } else if (node->cmd.status_file_redirections) {
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};

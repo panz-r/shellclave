@@ -14653,11 +14653,10 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
   bool any = false;
   for (uint32_t i = 0; i < fast->group_count; ++i) {
     const shell_group_t *group = &fast->groups[i];
-    const shell_case_dispatch_t *dispatch = &context->cases->group[i];
-    bool supported_case =
-        group->kind == SHELL_GROUP_CASE && context->cases->status_selector[i] &&
-        !context->cases->group[i].sequential && dispatch->body_choices <= 2 &&
-        !context->group_exec[i].status_file_setup;
+    bool supported_case = group->kind == SHELL_GROUP_CASE &&
+                          context->cases->status_selector[i] &&
+                          !context->cases->group[i].sequential &&
+                          !context->group_exec[i].status_file_setup;
     eligible[i] = context->group_node[i] != UINT32_MAX &&
                   (dep_status_group_supported(group->kind) || supported_case) &&
                   group->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
@@ -14811,8 +14810,8 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
       shell_dep_group_t *group = &graph->nodes[context->group_node[i]].group;
       group->status_stage_count = count[i];
       group->status_case_empty = empty_case;
-      group->status_case_two_bodies =
-          kind == SHELL_GROUP_CASE && dispatch->body_choices == 2;
+      group->status_case_body_count =
+          kind == SHELL_GROUP_CASE ? dispatch->body_choices : 0;
       group->status_file_redirections =
           context->group_exec[i].status_file_setup;
     }
@@ -20613,7 +20612,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       /* Imported or lowered units do not certify outer status routing. */
       node->group.status_stage_count = 0;
       node->group.status_case_empty = false;
-      node->group.status_case_two_bodies = false;
+      node->group.status_case_body_count = 0;
       node->group.status_file_redirections = false;
       node->group.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       if (node_offset && node->group.pipeline_time_id != 0)
