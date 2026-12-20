@@ -1346,6 +1346,16 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
             return SHELL_CASE_MATCH_LIMIT;
           member |= next == width &&
                     !memcmp(pattern.bytes + end, value + matched, width);
+          if (current < 128u && stop - end > 2u &&
+              conditional_range_follows(&pattern, end + 1u) &&
+              pattern.bytes[end + 2u] == current) {
+            /* The compiler accepted this equal ASCII range as one member. */
+            if (!shell_source_work_charge(2u))
+              return SHELL_CASE_MATCH_LIMIT;
+            byte_member |= byte_hit && (unsigned char)subject[atom] == current;
+            end += 3u;
+            continue;
+          }
           if (current >= 128u &&
               conditional_range_follows(&pattern, end + width)) {
             size_t rhs = end + width + 1u;
