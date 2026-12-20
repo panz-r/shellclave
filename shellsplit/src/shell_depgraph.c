@@ -11882,6 +11882,27 @@ static SHELL_NONNULL(1) bool dep_builtin_no_operands(
   return true;
 }
 
+/* command accepts these static options without consuming operands. With
+ * no target or query subject it returns before search or execution. */
+static SHELL_NONNULL(1) bool dep_command_without_subject(
+    const dep_token_list_t *tokens, uint32_t command) {
+  bool end_options = false;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (end_options)
+      return false;
+    if (dep_token_static_equals(word, "--"))
+      end_options = true;
+    else if (!dep_token_static_equals(word, "-v") &&
+             !dep_token_static_equals(word, "-V") &&
+             !dep_token_static_equals(word, "-p"))
+      return false;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(3) bool dep_dirs_sign_byte(unsigned char byte,
                                                 size_t position,
                                                 void *context) {
@@ -33126,6 +33147,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (command < tokens->count &&
           dep_token_static_equals(&tokens->tokens[command], "builtin") &&
           dep_builtin_no_operands(tokens, command))
+        outcomes = DEP_STATUS_MAY_SUCCEED;
+      if (command < tokens->count &&
+          dep_token_static_equals(&tokens->tokens[command], "command") &&
+          dep_command_without_subject(tokens, command))
         outcomes = DEP_STATUS_MAY_SUCCEED;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
