@@ -21220,9 +21220,9 @@ TEST(lowered_loop_printf_static_string_fields) {
 
 TEST(lowered_loop_printf_single_byte_format_escapes) {
   shell_dep_graph_t graph;
-  ASSERT(
-      parse("for i in text; do printf '\\a%s\\b\\e\\E\\f\\v' \"$i\" >out; done",
-            &graph) == SHELL_DEP_OK);
+  ASSERT(parse("for i in text; do printf '\\4\\a%s\\b\\e\\E\\f\\v' \"$i\" "
+               ">out; done",
+               &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   int file = find_file_doc(&graph, "out");
   ASSERT(file >= 0);
@@ -21233,7 +21233,7 @@ TEST(lowered_loop_printf_single_byte_format_escapes) {
               e->source_fd == 1;
   }
   ASSERT(writes == 1);
-  ASSERT(parse("for i in text; do printf '\\4' \"$i\"; done", &graph) ==
+  ASSERT(parse("for i in text; do printf '\\400' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
 }
@@ -21862,6 +21862,10 @@ TEST(lowered_loop_printf_escape_punctuation) {
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do printf '\\?\\c%s' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in sample; do printf '\\7%s\\77!' \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   pass_count++;
 }
 

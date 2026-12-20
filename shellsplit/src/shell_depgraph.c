@@ -28636,8 +28636,10 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
   if (*state == DEP_PRINTF_HIGH_OCTAL_SECOND ||
       *state == DEP_PRINTF_HIGH_OCTAL_THIRD) {
     if (byte < '0' || byte > '7') {
-      *state = DEP_PRINTF_BAD;
-      return false;
+      /* A one- or two-digit upper octal escape cannot emit a zero byte.
+       * The first non-octal byte remains part of the format. */
+      *state = DEP_PRINTF_TEXT;
+      goto format_text;
     }
     *field = *field * 8u + (unsigned)(byte - '0');
     if (*state == DEP_PRINTF_HIGH_OCTAL_SECOND) {
@@ -28786,6 +28788,8 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
       (format.state != DEP_PRINTF_TEXT &&
        format.state != DEP_PRINTF_OCTAL_SECOND &&
        format.state != DEP_PRINTF_OCTAL_THIRD &&
+       format.state != DEP_PRINTF_HIGH_OCTAL_SECOND &&
+       format.state != DEP_PRINTF_HIGH_OCTAL_THIRD &&
        !(format.state == DEP_PRINTF_HEX_SECOND && format.field) &&
        !(format.state == DEP_PRINTF_UNICODE_ASCII &&
          dep_printf_short_unicode_value(format.field))))
