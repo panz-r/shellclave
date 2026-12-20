@@ -24582,6 +24582,21 @@ TEST(composed_raw_punctuation_range_endpoints) {
   pass_count++;
 }
 
+TEST(ordinary_equal_ascii_range_exactness) {
+  shell_dep_graph_t graph;
+  static const char *const scripts[] = {
+      "case b in [a-a]) cat <p/no;; *) cat <p/yes;; esac",
+      "case a in [a-a]) cat <p/yes;; *) cat <p/no;; esac",
+      "case 4 in [!3-3]) cat <p/yes;; *) cat <p/no;; esac",
+  };
+  for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
+    ASSERT(parse(scripts[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  pass_count++;
+}
+
 TEST(case_ordinary_portable_digit_class) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -34634,6 +34649,7 @@ int main(int argc, char **argv) {
   RUN(case_ordinary_composed_range_quoted_punctuation_endpoints);
   RUN(case_ordinary_composed_equal_unicode_range_endpoints);
   RUN(composed_raw_punctuation_range_endpoints);
+  RUN(ordinary_equal_ascii_range_exactness);
   RUN(case_ordinary_portable_digit_class);
   RUN(case_set_compound_digit_class);
   RUN(case_utf8_members_with_ascii_selector);

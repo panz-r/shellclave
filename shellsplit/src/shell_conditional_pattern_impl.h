@@ -794,6 +794,16 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
             i = after - 1u;
             continue;
           }
+          /* Equal raw ASCII endpoints define a singleton in both modes. */
+          if (!p->quoted[i] && shell_ascii_alnum(byte) &&
+              conditional_range_follows(p, i + 1u) && !p->quoted[i + 2u] &&
+              p->bytes[i + 2u] == byte) {
+            if (members == sizeof p->members || !shell_source_work_charge(2u))
+              return false;
+            p->members[members++] = byte;
+            i += 2u;
+            continue;
+          }
           /* A first closing bracket and edge hyphens are literal members.
            * Do not interpret an interior hyphen as a locale range. */
           bool edge_hyphen =
