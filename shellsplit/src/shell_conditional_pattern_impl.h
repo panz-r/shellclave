@@ -2901,8 +2901,9 @@ static SHELL_NONNULL(1) bool case_proof_nested_walk(
         return false;
       for (size_t arm = first; arm < close;) {
         size_t stop;
+        /* An empty alternative contributes precisely the empty
+         * fragment, and still needs coverage of the completed word. */
         if (!case_proof_choice_delimiter(pattern, arm, close, &stop) ||
-            stop == arm ||
             !case_proof_nested_walk(proof, arm, stop, &resume, length,
                                     depth + 1))
           return false;
