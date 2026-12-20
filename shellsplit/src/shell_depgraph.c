@@ -37088,6 +37088,24 @@ static SHELL_NONNULL(1) bool dep_loop_literal_default(
 static SHELL_NONNULL(1) bool dep_loop_literal_path_operand(
     const dep_loop_parameter_t *choice);
 
+/* Verify the first greedy match at the only start from which an
+ * unanchored deletion can erase the entire value. Fixed ASCII makes
+ * the byte and character boundaries identical. */
+static SHELL_NONNULL(1, 2) bool dep_loop_wildcard_erases_exact(
+    const shell_scalar_replacement_t *replacement, const char *path,
+    size_t size) {
+  if (!dep_for_value_is_ascii(path, size) ||
+      !dep_for_value_is_ascii(replacement->pattern,
+                              replacement->pattern_length))
+    return false;
+  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  size_t count = shell_scalar_pattern_atoms(replacement->pattern,
+                                            replacement->pattern_length, atoms);
+  return shell_scalar_pattern_match(atoms, count, true, true, false, &path,
+                                    &size, NULL) &&
+         !size;
+}
+
 static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
     const char *word, size_t length, const dep_loop_variable_view_t *vars) {
   const dep_loop_variable_t *variable =
@@ -37131,6 +37149,13 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
       variable->kind == SHELL_DEP_SCALAR_EXACT && variable->value &&
       variable->value->word.first && !variable->value->word.first_length)
     return true;
+  if (deletion && choice.replacement.wildcard &&
+      choice.replacement.mode == SHELL_SCALAR_REPLACE_FIRST && variable &&
+      variable->kind == SHELL_DEP_SCALAR_EXACT && variable->value &&
+      variable->value->word.first)
+    return dep_loop_wildcard_erases_exact(&choice.replacement,
+                                          variable->value->word.first,
+                                          variable->value->word.first_length);
   if (literal_replace && deletion) {
     if (!variable || variable->kind != SHELL_DEP_SCALAR_EXACT ||
         !variable->value || !variable->value->word.first)
