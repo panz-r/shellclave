@@ -1293,6 +1293,7 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd /tmp{part} && pwd", "/home/user", "/tmp{part}"},
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
+      {"type -path -a -- || cd /tmp; printf x", "/home/user", "/home/user"},
       {"history -r -w && cd /tmp; printf x", "/home/user", "/home/user"},
       {"hash -l -t && cd /tmp; printf x", "/home/user", "/home/user"},
       {"shopt -su && cd /tmp; printf x", "/home/user", "/home/user"},
@@ -1354,6 +1355,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "type -path \"$name\" || cd \"$destination\"; printf x",
       "history -n && cd \"$destination\"; printf x",
       "hash -t printf && cd \"$destination\"; printf x",
       "shopt -q extglob && cd \"$destination\"; printf x",

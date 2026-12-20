@@ -11932,6 +11932,36 @@ static SHELL_NONNULL(1) bool dep_history_file_conflict(
   return false;
 }
 
+/* Known argument-free options do not supply a command name to look up. */
+static SHELL_NONNULL(1) bool dep_type_without_names(
+    const dep_token_list_t *tokens, uint32_t command) {
+  bool end_options = false;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (end_options)
+      return false;
+    if (dep_token_static_equals(word, "--")) {
+      end_options = true;
+      continue;
+    }
+    if (dep_token_static_equals(word, "-type") ||
+        dep_token_static_equals(word, "--type") ||
+        dep_token_static_equals(word, "-path") ||
+        dep_token_static_equals(word, "--path") ||
+        dep_token_static_equals(word, "-all") ||
+        dep_token_static_equals(word, "--all"))
+      continue;
+    dep_short_options_t option = {.allowed = "afptP"};
+    if (!shell_source_visit_static_argument(word->start, word->len,
+                                            dep_short_option_byte, &option) ||
+        option.phase != 2 || option.bad)
+      return false;
+  }
+  return true;
+}
+
 /* A proved empty argument list has no names for type to query; Bash returns
  * success before performing name lookup or printing a result. */
 static SHELL_NONNULL(1) bool dep_builtin_no_operands(
@@ -33357,7 +33387,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       }
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "type") &&
-          dep_builtin_no_operands(tokens, effective_command))
+          dep_type_without_names(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_SUCCEED;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "caller") &&
