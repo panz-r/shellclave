@@ -26722,6 +26722,8 @@ typedef enum {
   DEP_PRINTF_ESCAPE,
   DEP_PRINTF_OCTAL_SECOND,
   DEP_PRINTF_OCTAL_THIRD,
+  DEP_PRINTF_HEX_FIRST,
+  DEP_PRINTF_HEX_SECOND,
   DEP_PRINTF_BAD,
 } dep_printf_state_t;
 
@@ -26793,7 +26795,33 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
                                                : DEP_PRINTF_TEXT;
     return true;
   }
+  if (*state == DEP_PRINTF_HEX_FIRST || *state == DEP_PRINTF_HEX_SECOND) {
+    unsigned nibble;
+    if (digit)
+      nibble = (unsigned)(byte - '0');
+    else if (byte >= 'a' && byte <= 'f')
+      nibble = (unsigned)(byte - 'a') + 10u;
+    else if (byte >= 'A' && byte <= 'F')
+      nibble = (unsigned)(byte - 'A') + 10u;
+    else {
+      *state = DEP_PRINTF_BAD;
+      return false;
+    }
+    if (*state == DEP_PRINTF_HEX_FIRST) {
+      *field = nibble;
+      *state = DEP_PRINTF_HEX_SECOND;
+      return true;
+    }
+    /* Leave NUL and escaped percent outside this bounded subset. */
+    unsigned emitted = *field * 16u + nibble;
+    *state = emitted && emitted != '%' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+    return *state == DEP_PRINTF_TEXT;
+  }
   if (*state == DEP_PRINTF_ESCAPE) {
+    if (byte == 'x') {
+      *state = DEP_PRINTF_HEX_FIRST;
+      return true;
+    }
     /* Accept only full-width octal byte escapes. After three digits Bash
      * resumes interpreting the format, not the emitted byte. */
     if (byte >= '0' && byte <= '3') {
