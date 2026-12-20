@@ -188,6 +188,10 @@ typedef enum {
    * Shellsplit's certified flow prunes unreachable invocations when
    * available; otherwise retained command occurrences are considered. */
   SG_EFFECT_COMMAND_DESTINATION_IS,
+  /* REQUIRE_CLEANUP_ATTEMPT only. A declared lexical file operand, not an
+   * observed file effect. Both clauses must name the same absolute lexical
+   * path, with an owner policy and operand model each. */
+  SG_EFFECT_COMMAND_FILE_OPERAND,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -290,6 +294,15 @@ typedef enum {
    * contributes nothing. This is a static condition on reaching the target,
    * not a runtime guarantee or executable identity check. */
   SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+  /* first describes creation, second cleanup; join must be JOIN_FILE.
+   * After a matched creator's successful return, every route to a modeled
+   * exit must encounter an invocation matching the cleanup clause. The
+   * owner policies select relevant forms; the shape policies certify the
+   * operands. An unknown creator, unsupported flow, or possible bypass
+   * contributes UNKNOWN and the configured outcome. This tests an attempt
+   * for an exact lexical path, not deletion success, filesystem identity,
+   * cleanup after a failed creator, or unmodeled runtime termination. */
+  SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
 } sg_effect_action_t;
 
 typedef struct {

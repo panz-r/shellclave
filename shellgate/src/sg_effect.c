@@ -20,7 +20,8 @@ struct sg_effect_plan {
 
 static bool file_operand_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_REQUEST_BODY_FILE ||
-         kind == SG_EFFECT_PERMISSION_TARGET;
+         kind == SG_EFFECT_PERMISSION_TARGET ||
+         kind == SG_EFFECT_COMMAND_FILE_OPERAND;
 }
 
 static bool destination_kind(sg_effect_kind_t kind) {
@@ -123,6 +124,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !c->operand_model->no_file.length &&
            valid_operand_bytes((sg_effect_operand_bytes_t){
                c->destination, c->destination_length});
+  if (c->kind == SG_EFFECT_COMMAND_FILE_OPERAND)
+    return c->owner_policy && c->path && valid_path(c->path, c->path_length) &&
+           !c->operand_model->no_file.length;
   if (cwd_kind(c->kind) || launch_file_kind(c->kind))
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
@@ -144,6 +148,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (!valid_clause(&r->first) || destination_kind(r->second.kind) ||
       (destination_kind(r->first.kind) && r->action != SG_EFFECT_REQUIRE))
     return false;
+  bool first_operand = r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
+  bool second_operand = r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
+  if (first_operand || second_operand ||
+      r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
+    return r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT && first_operand &&
+           second_operand && r->join == SG_EFFECT_JOIN_FILE &&
+           valid_clause(&r->second) &&
+           r->first.path_length == r->second.path_length &&
+           !memcmp(r->first.path, r->second.path, r->first.path_length);
   switch (r->action) {
   case SG_EFFECT_RESTRICT_ON_MATCH:
   case SG_EFFECT_DENY_IF:
@@ -477,8 +490,8 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
 
 static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
                             const sg_effect_operand_model_t *model,
-                            effect_fact_t *out, operand_storage_t *storage,
-                            sg_error_t *error) {
+                            bool require_proof, effect_fact_t *out,
+                            operand_storage_t *storage, sg_error_t *error) {
   const shell_dep_node_t *node = &g->nodes[i];
   if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
       !node->cmd.token_count)
@@ -498,7 +511,7 @@ static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
     return true;
   size_t skip = model->file_prefix.length;
   if (skip && !operand_prefix(word, len, model->file_prefix))
-    return false;
+    return require_proof;
   if (len == skip)
     return true;
 
@@ -555,7 +568,8 @@ static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
     return true;
   }
   if (file_operand_kind(clause->kind))
-    return project_operand(g, i, clause->operand_model, out, storage, error);
+    return project_operand(g, i, clause->operand_model, false, out, storage,
+                           error);
   if (!node_kind(clause->kind))
     return project(g, i, clause->kind, out);
   const shell_dep_node_t *node = &g->nodes[i];
@@ -933,14 +947,127 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   return SG_OK;
 }
 
+/* An unresolved in-scope command cannot prove a cleanup cut. Keep it
+ * unknown for creation, including opaque wrappers whose argv is not modeled. */
+static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
+    cleanup_operand(const shell_dep_graph_t *graph, uint8_t owner,
+                    const sg_effect_clause_t *clause,
+                    operand_storage_t *storage, sg_error_t *error) {
+  effect_fact_t fact;
+  if (!project_operand(graph, owner, clause->operand_model, true, &fact,
+                       storage, error))
+    return FACT_NO;
+  if (*error != SG_OK)
+    return FACT_UNKNOWN;
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  if (!node->cmd.effective_command_known || node->cmd.effective_command_token ||
+      node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+    return FACT_UNKNOWN;
+  fact_truth_t path = path_test(graph, fact.document, clause);
+  if (path == FACT_NO)
+    return FACT_NO;
+  if (fact.document &&
+      clause->owner_policy == clause->operand_model->shape_policy)
+    return path; /* Projection already matched this exact borrowed policy. */
+  fact_truth_t subject = command_test(node, clause->owner_policy, error);
+  return subject < path ? subject : path;
+}
+
+/* A NULL flow selects the conservative retained-occurrence fallback, which
+ * does not read reached or the reverse index. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
+    eval_cleanup(const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+                 const shell_flow_graph_t *flow,
+                 const shell_flow_point_set_t *reached,
+                 shell_flow_reverse_t *reverse, bool *reversed,
+                 uint32_t *visits, sg_effect_result_t *best, int *rank) {
+  const sg_effect_clause_t *create = &step->rule.first,
+                           *clean = &step->rule.second;
+  unsigned size = flow ? flow->point_count : graph->node_count;
+  /* Charge the graph census, even when it yields no operand candidates. */
+  if (size > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += size;
+  sg_error_t error = SG_OK;
+  operand_storage_t storage;
+  bool creators[SHELL_DEP_MAX_NODES] = {0}, any = false;
+  shell_flow_point_set_t cuts = {0};
+  uint8_t witness = SHELL_FLOW_NO_OWNER;
+  for (uint16_t i = 0; i < size; ++i) {
+    if (flow && (flow->points[i].kind != SHELL_FLOW_INVOKE ||
+                 !shell_flow_point_contains(reached, i)))
+      continue;
+    uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
+    fact_truth_t creation =
+        cleanup_operand(graph, owner, create, &storage, &error);
+    if (error != SG_OK)
+      return error;
+    if (creation == FACT_UNKNOWN || (creation == FACT_YES && !flow)) {
+      witness = owner;
+      break;
+    }
+    if (!flow)
+      continue;
+    if (creation == FACT_YES) {
+      creators[owner] = true;
+      any = true;
+    }
+  }
+  if (witness == SHELL_FLOW_NO_OWNER && any) {
+    if (size > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += size;
+    for (uint16_t i = 0; i < flow->point_count; ++i) {
+      const shell_flow_point_t *point = &flow->points[i];
+      if (point->kind != SHELL_FLOW_INVOKE ||
+          !shell_flow_point_contains(reached, i))
+        continue;
+      fact_truth_t cleanup =
+          cleanup_operand(graph, point->owner, clean, &storage, &error);
+      if (error != SG_OK)
+        return error;
+      if (cleanup == FACT_YES)
+        shell_flow_point_insert(&cuts, i);
+    }
+    if (!*reversed) {
+      shell_flow_reverse_build(flow, reverse);
+      *reversed = true;
+    }
+    uint16_t roots[] = {SHELL_FLOW_EXIT_SUCCESS_ID, SHELL_FLOW_EXIT_FAILURE_ID,
+                        shell_flow_termination_point(flow)};
+    shell_flow_point_set_t bypass;
+    shell_flow_reverse_cut_index(flow, reverse, roots,
+                                 roots[2] == SHELL_FLOW_NO_POINT ? 2 : 3, &cuts,
+                                 &bypass);
+    for (uint16_t i = 0; i < flow->point_count; ++i) {
+      const shell_flow_point_t *point = &flow->points[i];
+      if (point->kind == SHELL_FLOW_RETURN_SUCCESS && creators[point->owner] &&
+          shell_flow_point_contains(reached, i) &&
+          shell_flow_point_contains(&bypass, i)) {
+        witness = point->owner;
+        break;
+      }
+    }
+  }
+  if (witness != SHELL_FLOW_NO_OWNER)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+             UINT32_MAX);
+  return SG_OK;
+}
+
+typedef struct {
+  bool owners[SHELL_DEP_MAX_NODES];
+  shell_flow_point_set_t points;
+} effect_reach_t;
+
 /* Collect reachable command IDs once, independently of any policy. */
 static SHELL_NONNULL(2, 3) shell_flow_visit_t
     collect_invocations(uint16_t id, const shell_flow_point_t *point,
                         void *data) {
-  (void)id;
-  bool *owners = data;
+  effect_reach_t *reach = data;
+  shell_flow_point_insert(&reach->points, id);
   if (point->kind == SHELL_FLOW_INVOKE)
-    owners[point->owner] = true;
+    reach->owners[point->owner] = true;
   return SHELL_FLOW_FOLLOW;
 }
 
@@ -956,8 +1083,9 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   trace.verifier = NULL;
   prior_success_result_t memo = {.target = NULL};
   bool model_checked = false, modeled = false;
-  bool invocation_indexed = false;
-  bool invocation_reachable[SHELL_DEP_MAX_NODES];
+  bool invocation_indexed = false, reversed = false;
+  effect_reach_t reach;
+  shell_flow_reverse_t reverse;
   for (size_t p = 0; p < plan->count; ++p) {
     const sg_effect_step_t *step = &plan->steps[p];
     if (step->rank < rank ||
@@ -965,7 +1093,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       break;
     bool destination = destination_kind(step->rule.first.kind);
     bool prior = step->rule.action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
-    if ((destination || prior) && !model_checked) {
+    bool cleanup = step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
+    if ((destination || prior || cleanup) && !model_checked) {
       modeled = shell_flow_graph_build(graph, &flow);
       model_checked = true;
     }
@@ -976,12 +1105,17 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         return error;
       continue;
     }
-    if (destination && modeled && !invocation_indexed) {
-      memset(invocation_reachable, 0,
-             graph->node_count * sizeof(*invocation_reachable));
-      shell_flow_walk(&flow, SHELL_FLOW_ENTRY_ID, collect_invocations,
-                      invocation_reachable);
+    if ((destination || cleanup) && modeled && !invocation_indexed) {
+      memset(&reach, 0, sizeof(reach));
+      shell_flow_walk(&flow, SHELL_FLOW_ENTRY_ID, collect_invocations, &reach);
       invocation_indexed = true;
+    }
+    if (cleanup) {
+      error = eval_cleanup(step, graph, modeled ? &flow : NULL, &reach.points,
+                           &reverse, &reversed, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
     }
     if (step->rule.join == SG_EFFECT_JOIN_SCOPE) {
       bool decided = false;
@@ -1000,7 +1134,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     for (uint32_t i = 0; i < first_count; ++i) {
       if (++visits > SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
-      if (destination && modeled && !invocation_reachable[i])
+      if (destination && modeled && !reach.owners[i])
         continue;
       effect_fact_t a;
       bool projected = project_clause(graph, i, &step->rule.first, &a,

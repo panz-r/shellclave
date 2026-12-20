@@ -666,6 +666,93 @@ static void test_explicit_destination(void) {
   st_policy_free(commands);
 }
 
+static void test_cleanup_attempt(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("make_token *");
+  add_command_pattern(commands, "clear_token *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 0");
+  add_command_pattern(commands, "exec /app/worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *create = command_policy("make_token *");
+  st_policy_t *clean = command_policy("clear_token *");
+  const sg_effect_operand_model_t creator = {.shape_policy = create,
+                                             .command =
+                                                 OPERAND_TEXT("make_token"),
+                                             .argument = 1};
+  const sg_effect_operand_model_t cleanup = {.shape_policy = clean,
+                                             .command =
+                                                 OPERAND_TEXT("clear_token"),
+                                             .argument = 1};
+  sg_effect_rule_t rule = {
+      .id = 142,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .path = "/project/scratch",
+                .path_length = sizeof("/project/scratch") - 1,
+                .owner_policy = create,
+                .operand_model = &creator},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .path = "/project/scratch",
+                 .path_length = sizeof("/project/scratch") - 1,
+                 .owner_policy = clean,
+                 .operand_model = &cleanup},
+      .join = SG_EFFECT_JOIN_FILE,
+      .action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char *const covered[] = {
+      "clear_token scratch",
+      "make_token other",
+      "make_token scratch && clear_token ./scratch",
+      ("make_token scratch && { if probe; then clear_token scratch; "
+       "else clear_token /project/scratch; fi; }"),
+      "make_token scratch && { clear_token scratch; exit 0; }",
+      "make_token scratch && ! clear_token scratch",
+      "exit 0; make_token scratch",
+  };
+  for (size_t i = 0; i < sizeof(covered) / sizeof(*covered); ++i)
+    check(gate, covered[i], SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char *const unproved[] = {
+      "make_token scratch",
+      "make_token scratch && clear_token other",
+      "make_token scratch && clear_token \"$token_path\"",
+      "make_token \"$token_path\" && clear_token scratch",
+      "clear_token scratch; make_token scratch",
+      "make_token scratch && { if probe; then clear_token scratch; fi; }",
+      "make_token scratch && clear_token scratch <config",
+      ("make_token scratch && { if probe; then exit 0; "
+       "else clear_token scratch; fi; }"),
+      "make_token scratch && exec /app/worker || clear_token scratch",
+      "make_token scratch | clear_token scratch",
+  };
+  for (size_t i = 0; i < sizeof(unproved) / sizeof(*unproved); ++i) {
+    sg_effect_result_t got =
+        check(gate, unproved[i], SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
+    CHECK(graph.nodes[got.first_owner].cmd.token_lens[0] == 10);
+    CHECK(
+        !memcmp(graph.nodes[got.first_owner].cmd.tokens[0], "make_token", 10));
+    CHECK(sg_result_deciding_policy(&result).effect_rule_id == 142);
+  }
+
+  rule.second.path = "/project/mismatch";
+  rule.second.path_length = sizeof("/project/mismatch") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.second.path = rule.first.path;
+  rule.second.path_length = rule.first.path_length;
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  check(gate, unproved[0], SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
+  sg_gate_free(gate);
+  st_policy_free(clean);
+  st_policy_free(create);
+  st_policy_free(commands);
+}
+
 static void test_aux_fd_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -2102,6 +2189,7 @@ int main(void) {
   test_context_opcodes();
   test_aux_fd_handoff();
   test_explicit_destination();
+  test_cleanup_attempt();
   test_child_environment_prefix();
   test_prior_success();
   test_prior_success_pair_reuse();
