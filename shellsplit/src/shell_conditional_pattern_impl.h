@@ -2494,8 +2494,8 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_finite_covered(
 
 typedef struct {
   uint16_t offset, length;
-  uint16_t list, list_end;
-  unsigned char member;
+  uint16_t list, list_end, second, second_end;
+  unsigned char member, second_member;
 } case_proof_word_piece_t;
 
 typedef struct {
@@ -2512,7 +2512,9 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
   enum { MAX_WORDS = 32 };
   if (end - start > SHELL_CASE_LOCAL_BYTES)
     return false;
-  case_proof_word_piece_t pieces[SHELL_CASE_LOCAL_BYTES];
+  /* Each axis emits at most MAX_WORDS pieces and consumes a source byte.
+   * Keep a separate bounded piece budget for expanded alternatives. */
+  case_proof_word_piece_t pieces[2 * SHELL_CASE_LOCAL_BYTES];
   case_proof_word_axis_t axes[SHELL_CASE_LOCAL_BYTES];
   uint16_t piece_count = 0, axis_count = 0;
   unsigned combinations = 1, groups = 0;
@@ -2521,6 +2523,8 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
       return false;
     size_t begin = i;
     uint16_t first = piece_count;
+    if (sizeof(pieces) / sizeof(*pieces) - piece_count < MAX_WORDS)
+      return false;
     if (case_proof_ascii_member((unsigned char)pattern[i])) {
       do {
         ++i;
@@ -2554,8 +2558,8 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
       if (op == '?')
         pieces[piece_count++] = (case_proof_word_piece_t){0};
       i += 2;
-      size_t word = i, list = 0, list_end = 0;
-      uint64_t list_members = 0;
+      size_t word = i, list = 0, list_end = 0, second = 0, second_end = 0;
+      uint64_t list_members = 0, second_members = 0;
       for (;; ++i) {
         if (i == end || !shell_source_work_charge(1))
           return false;
@@ -2564,34 +2568,50 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
             return false;
           case_proof_word_piece_t piece = {.offset = (uint16_t)(word - start),
                                            .length = (uint16_t)(i - word)};
+          if (piece_count - first == MAX_WORDS)
+            return false;
           if (list_end) {
             piece.list = (uint16_t)(list - start);
             piece.list_end = (uint16_t)(list_end - start);
             static const unsigned char values[] =
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
                 "_";
+            piece.second = second_end ? (uint16_t)(second - start) : 0;
+            piece.second_end = second_end ? (uint16_t)(second_end - start) : 0;
+            uint64_t right_choices = second_end ? second_members : 1;
             for (uint64_t left = list_members; left; left &= left - 1) {
-              if (!shell_source_work_charge(1))
-                return false;
               piece.member = values[shell_ctz64(left)];
-              pieces[piece_count++] = piece;
+              for (uint64_t right = right_choices; right; right &= right - 1) {
+                if (piece_count - first == MAX_WORDS ||
+                    !shell_source_work_charge(1))
+                  return false;
+                piece.second_member = values[shell_ctz64(right)];
+                pieces[piece_count++] = piece;
+              }
             }
           } else
             pieces[piece_count++] = piece;
           if (pattern[i++] == ')')
             break;
           word = i;
-          list_end = 0;
+          list_end = second_end = 0;
           --i;
-        } else if (pattern[i] == '[' && !list_end) {
-          list = i;
+        } else if (pattern[i] == '[' && !second_end) {
           size_t after = i;
           bool complement;
-          list_members =
+          uint64_t members =
               case_proof_fixed_atom(pattern, end, &after, true, &complement);
-          if (!list_members || complement)
+          if (!members || complement)
             return false;
-          list_end = after;
+          if (list_end) {
+            second = i;
+            second_end = after;
+            second_members = members;
+          } else {
+            list = i;
+            list_end = after;
+            list_members = members;
+          }
           i = after - 1;
         } else if (!case_proof_ascii_member((unsigned char)pattern[i]))
           return false;
@@ -2617,14 +2637,22 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
       code /= axis.count;
       if (piece.list_end) {
         size_t left = piece.list - piece.offset;
-        size_t right = piece.offset + piece.length - piece.list_end;
-        if (!shell_source_work_charge(2 + left + right))
+        size_t middle = piece.second_end ? piece.second - piece.list_end : 0;
+        size_t right_at = piece.second_end ? piece.second_end : piece.list_end;
+        size_t right = piece.offset + piece.length - right_at;
+        if (!shell_source_work_charge(2 + left + middle + right +
+                                      (piece.second_end != 0)))
           return false;
         memcpy(word + length, pattern + start + piece.offset, left);
         word[length + left] = (char)piece.member;
-        memcpy(word + length + left + 1, pattern + start + piece.list_end,
-               right);
-        length += left + 1 + right;
+        length += left + 1;
+        if (piece.second_end) {
+          memcpy(word + length, pattern + start + piece.list_end, middle);
+          word[length + middle] = (char)piece.second_member;
+          length += middle + 1;
+        }
+        memcpy(word + length, pattern + start + right_at, right);
+        length += right;
       } else {
         if (!shell_source_work_charge(1 + piece.length))
           return false;
