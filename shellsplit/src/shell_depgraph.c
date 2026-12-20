@@ -12131,7 +12131,6 @@ static SHELL_NONNULL(2) bool dep_help_plain_topic_byte(unsigned char byte,
 static SHELL_NONNULL(1) bool dep_help_impossible_topic(
     const dep_token_list_t *tokens, uint32_t command) {
   unsigned phase = 0;
-  dep_help_plain_topic_t topic = {0};
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -12140,13 +12139,14 @@ static SHELL_NONNULL(1) bool dep_help_impossible_topic(
       phase = 1;
       continue;
     }
-    if (phase == 2 ||
-        !shell_source_visit_static_argument(word->start, word->len,
-                                            dep_help_plain_topic_byte, &topic))
+    dep_help_plain_topic_t topic = {0};
+    if (!shell_source_visit_static_argument(
+            word->start, word->len, dep_help_plain_topic_byte, &topic) ||
+        !topic.slash || topic.pattern)
       return false;
     phase = 2;
   }
-  return phase == 2 && topic.slash && !topic.pattern;
+  return phase == 2;
 }
 
 typedef struct {
