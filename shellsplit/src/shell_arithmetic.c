@@ -239,9 +239,8 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (right.value < 0)
       magnitude = UINT64_C(0) - magnitude;
     if (magnitude) {
-      if ((magnitude & (magnitude - 1)) == 0)
-        return known(0);
-      return (arithmetic_value_t){.nonzero = true};
+      uint64_t remainder = (UINT64_C(1) << 63) % magnitude;
+      return remainder ? nonzero_magnitude(remainder) : known(0);
     }
   }
   /* The quotient has only bit 63 set: at width 64 it is the
