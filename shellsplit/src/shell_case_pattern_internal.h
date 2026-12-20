@@ -47,8 +47,9 @@ typedef enum {
 /* Test the alternatives of one preframed arm. The immutable source contains
  * the pattern list from start through its closing ')' at end - 1. NULL
  * subject means an unknown selector, with subject_length zero. Known-value
- * matching uses scratch for one alternative at a time. Every alternative is
- * admitted, including alternatives after an earlier match. */
+ * matching uses scratch for one alternative at a time. Separated stars use
+ * bounded ASCII literal runs and require a valid UTF-8 subject if matched.
+ * Every alternative is admitted, including those after an earlier match. */
 shell_case_match_t shell_case_clause_match(const char *source, size_t start,
                                            size_t end, const char *subject,
                                            size_t subject_length)

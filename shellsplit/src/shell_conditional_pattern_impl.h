@@ -569,7 +569,7 @@ typedef struct {
   unsigned char *bytes;
   size_t length, prefix_length, capacity;
   shell_source_glob_scan_t brackets;
-  bool has_star, previous_star;
+  bool has_star, previous_star, separated_stars;
 } case_pattern_builder_t;
 
 static SHELL_NONNULL(3) bool case_pattern_byte(unsigned char byte, bool quoted,
@@ -582,8 +582,10 @@ static SHELL_NONNULL(3) bool case_pattern_byte(unsigned char byte, bool quoted,
   if (!quoted && byte == '*') {
     if (builder->previous_star)
       return true;
-    if (builder->has_star)
+    if (builder->has_star) {
+      builder->separated_stars = true;
       return false;
+    }
     builder->has_star = builder->previous_star = true;
     builder->prefix_length = builder->length;
   } else {
@@ -646,6 +648,56 @@ bool shell_case_pattern_matches(const shell_case_pattern_t *pattern,
                                    subject + length - pattern->suffix_length));
 }
 
+static SHELL_NONNULL(1, 7) bool match_pattern(const pattern_unit_t *units,
+                                              size_t count, size_t first,
+                                              size_t last_star,
+                                              const char *data, size_t length,
+                                              size_t *prefix);
+
+static SHELL_NONNULL(3) bool case_multi_star_byte(unsigned char byte,
+                                                  bool quoted, void *context) {
+  /* Do not project character-sensitive patterns or active bracket syntax to
+   * literal runs. Quoted and escaped wildcard bytes remain literal. */
+  return byte && byte < 128 &&
+         (quoted ||
+          (byte != '?' && byte != '[' && byte != '(' && byte != ')')) &&
+         pattern_byte(byte, quoted, context);
+}
+
+/* Keep the larger matching frame off the ordinary single-star path. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static SHELL_NONNULL(1, 5) bool case_multiple_stars(const char *word,
+                                                    size_t length,
+                                                    const char *subject,
+                                                    size_t subject_length,
+                                                    bool *matched) {
+  if (length > SHELL_CASE_LOCAL_BYTES ||
+      shell_source_word_has_dynamic_syntax_in_context(word, length,
+                                                      SHELL_SOURCE_WORD_CASE))
+    return false;
+  pattern_unit_t units[SHELL_CASE_LOCAL_BYTES];
+  pattern_builder_t builder = {.units = subject ? units : NULL,
+                               .capacity = length};
+  if (!shell_source_visit_quoted_word_policy(word, length, case_multi_star_byte,
+                                             &builder, true) ||
+      builder.stars < 2)
+    return false;
+  if (subject) {
+    /* In strict UTF-8 no ASCII byte occurs inside a multibyte character.
+     * Each ASCII literal anchors at a character boundary in either executor
+     * mode, and a star can consume any intervening whole characters. */
+    if (!shell_scalar_valid_literal_utf8(subject, subject_length))
+      return false;
+    size_t prefix[SHELL_CASE_LOCAL_BYTES];
+    *matched =
+        match_pattern(units, builder.length, builder.first_star,
+                      builder.last_star, subject, subject_length, prefix);
+  }
+  return shell_source_resource_error() == SHELL_OK;
+}
+
 shell_case_match_t shell_case_clause_match(const char *source, size_t start,
                                            size_t end, const char *subject,
                                            size_t subject_length) {
@@ -677,6 +729,11 @@ shell_case_match_t shell_case_clause_match(const char *source, size_t start,
       shell_case_pattern_t pattern = {storage, prefix, builder.length - prefix,
                                       builder.has_star};
       matched = shell_case_pattern_matches(&pattern, subject, subject_length);
+    } else if (builder.separated_stars &&
+               shell_source_resource_error() == SHELL_OK) {
+      const char *value = matched ? NULL : subject;
+      supported = case_multiple_stars(source + start, length, value,
+                                      value ? subject_length : 0, &matched);
     }
     shell_source_scratch_release(mark);
     if (shell_source_resource_error() != SHELL_OK)

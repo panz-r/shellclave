@@ -1827,7 +1827,7 @@ static int test_fixed_oracles(void) {
   static const char *const unsupported_surrounding[] = {
       "echo before; for item in one; do :; done; echo after | cat",
       "echo before; while :; do :; done; echo after | cat",
-      "echo before; case value in *value*) : ;; esac; echo after | cat",
+      "echo before; case value in *value?*) : ;; esac; echo after | cat",
       "echo before; items=(one); echo after | cat",
       "echo before; eval echo hidden; echo after | cat",
       "echo before; foo() { :; }\necho after | cat",
@@ -4096,7 +4096,7 @@ static int test_fixed_oracles(void) {
   static const char *const continued_control_cases[] = {
       "whi\\\nle true; do :; done",
       "unt\\\nil true; do :; done",
-      "ca\\\nse value in *value*) :;; esac",
+      "ca\\\nse value in *value[a-z]*) :;; esac",
   };
   for (const char *input : continued_control_cases) {
     shell_processed_commands_t processed = {};

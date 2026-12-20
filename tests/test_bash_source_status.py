@@ -226,7 +226,7 @@ class SourceStatusContract(unittest.TestCase):
             (b"echo $(cat <<'END'; case x\n) esac ;;\nEND\nin x) :;; esac)", 0),
             (b'case "$@" in *) :;; esac', 4),
             (b'case "${#@}" in *) :;; esac', 0),
-            (b"case x in *x*) :;; esac", 4),
+            (b"case x in *x*) :;; esac", 0),
             (b"case x in [xy]) :;; esac", 4),
             (b"case x in x) :;& *) :;; esac", 4),
             (b"f() { :; }", 4),

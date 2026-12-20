@@ -4812,7 +4812,7 @@ static void tokenizer_test_canonical_control_compounds_rejected(void) {
        SHELL_PROCESS_EUNMODELED},
       {"while read line; do echo \"$line\"; done", SHELL_PROCESS_EUNMODELED},
       {"until test -f file; do sleep 1; done", SHELL_PROCESS_EUNMODELED},
-      {"case value in *value*) echo yes;; esac", SHELL_PROCESS_EPARSE},
+      {"case value in *value?*) echo yes;; esac", SHELL_PROCESS_EPARSE},
       {"function example { echo yes; }", SHELL_PROCESS_EPARSE},
       {"example() { echo yes; }", SHELL_PROCESS_EPARSE},
       {"example() ( echo yes )", SHELL_PROCESS_EPARSE},
@@ -4829,7 +4829,7 @@ static void tokenizer_test_canonical_control_compounds_rejected(void) {
       {"f\\\nor item in \"$items\"; d\\\no :; do\\\nne",
        SHELL_PROCESS_EUNMODELED},
       {"sele\\\nct item in one; d\\\no :; do\\\nne", SHELL_PROCESS_EPARSE},
-      {"ca\\\nse item i\\\nn *item*) :;; esa\\\nc", SHELL_PROCESS_EPARSE},
+      {"ca\\\nse item i\\\nn *item?*) :;; esa\\\nc", SHELL_PROCESS_EPARSE},
       {"cop\\\nroc :", SHELL_PROCESS_EPARSE},
       {"fun\\\nction example { :; }", SHELL_PROCESS_EPARSE},
   };

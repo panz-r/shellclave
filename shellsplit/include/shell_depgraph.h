@@ -1161,25 +1161,25 @@ typedef struct {
  *
  * The graph models simple-command lists, pipelines, and brace, subshell,
  * `if`, and `case` groups. Case dispatch tests static patterns in source
- * order. Each alternative accepts literals and at most one active star
- * after adjacent stars are merged. A selected arm exits the case at `;;`
- * regardless of its status. A no-match continuation succeeds. Active
- * dynamic patterns, wider glob patterns, `;&`, and `;;&` are unsupported.
- * The CASE group reports unresolved selectors, uncertain selection, and
- * precision lost at completion joins. Retained lexical commands remain
- * available independently of their effects.
- * Bash's reserved `time` prefix produces one TIME node and structural TIME
- * edge to the measured pipeline root. `report_fd` identifies the shell-owned
- * timing report descriptor; a distinct WRITE, APPEND, PIPE, or substitution
- * edge records a concrete report route. Path-dependent routes use
- * SHELL_TIME_REPORT_MULTIPLE without discarding alternatives. The TIME edge
- * itself does not claim byte flow.
- * Proven unreachable stages retain syntax and structural relationships, but
- * have no effective assignment, descriptor setup, byte-flow, or substitution
- * effects. Runtime-unknown branches retain possible effects; this is not
- * runtime execution or general builtin evaluation. Unreachable timing nodes
- * retain their TIME topology with an unavailable report route. Malformed and
- * unsupported syntax is rejected even in unreachable stages.
+ * order. Alternatives accept literals and an active star. Patterns with
+ * separated stars are limited to 256 source bytes and ASCII literals; a known
+ * selector must then be valid UTF-8 (including ASCII). A selected arm exits
+ * at `;;` regardless of its status. A no-match continuation succeeds.
+ * Dynamic patterns, other active glob operators, `;&`, and `;;&` are
+ * unsupported. The CASE group reports unresolved selectors, uncertain
+ * selection, and precision lost at completion joins. Retained lexical commands
+ * remain available independently of their effects. Bash's reserved `time`
+ * prefix produces one TIME node and structural TIME edge to the measured
+ * pipeline root. `report_fd` identifies the shell-owned timing report
+ * descriptor; a distinct WRITE, APPEND, PIPE, or substitution edge records a
+ * concrete report route. Path-dependent routes use SHELL_TIME_REPORT_MULTIPLE
+ * without discarding alternatives. The TIME edge itself does not claim byte
+ * flow. Proven unreachable stages retain syntax and structural relationships,
+ * but have no effective assignment, descriptor setup, byte-flow, or
+ * substitution effects. Runtime-unknown branches retain possible effects; this
+ * is not runtime execution or general builtin evaluation. Unreachable timing
+ * nodes retain their TIME topology with an unavailable report route. Malformed
+ * and unsupported syntax is rejected even in unreachable stages.
  * Runtime-dependent redirect setup adds possible failure to a proved command
  * or compound outcome, never success before negation. A statically known
  * descriptor failure (including a statically empty filename) preserves

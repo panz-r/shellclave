@@ -511,8 +511,61 @@ static void case_static_patterns(void) {
   CHECK(shell_case_clause_match(clause, 0, sizeof(clause) - 1, "other", 5) ==
         SHELL_CASE_NO_MATCH);
   CHECK(shell_case_clause_match("x|**)", 0, 5, NULL, 0) == SHELL_CASE_MATCH);
-  CHECK(shell_case_clause_match("*|a*b*c)", 0, 8, NULL, 0) ==
+  /* The single-star compiler remains unchanged. Clause matching additionally
+   * handles separated stars without treating protected metacharacters as
+   * active. */
+  static const struct {
+    const char *clause, *subject;
+    shell_case_match_t result;
+  } multiple[] = {
+      {"*|a*b*c)", NULL, SHELL_CASE_MATCH},
+      {"a*b*c)", NULL, SHELL_CASE_MAY_MATCH},
+      {"a*b*c)", "abc", SHELL_CASE_MATCH},
+      {"a*b*c)", "axbyc", SHELL_CASE_MATCH},
+      {"a*b*c)", "axbycx", SHELL_CASE_NO_MATCH},
+      {"a*b*a)", "aba", SHELL_CASE_MATCH},
+      {"a*b*a)", "ab", SHELL_CASE_NO_MATCH},
+      {"*aaaab*)", "aaaaaaaab", SHELL_CASE_MATCH},
+      {"*ab*bc*)", "abc", SHELL_CASE_NO_MATCH},
+      {"*ab*bc*)", "abbc", SHELL_CASE_MATCH},
+      {"*a*'?'*b*)", "a?b", SHELL_CASE_MATCH},
+      {"*a*'?'*b*)", "axb", SHELL_CASE_NO_MATCH},
+      {"*a*\\**b*)", "a*b", SHELL_CASE_MATCH},
+      {"a*''*b*c)", "abc", SHELL_CASE_MATCH},
+      {"*needle*)", "éneedleé", SHELL_CASE_MATCH},
+      {"*needle*)", "\xffneedle", SHELL_CASE_UNSUPPORTED_PATTERN},
+      {"*|a*b*[cd])", "abc", SHELL_CASE_UNSUPPORTED_PATTERN},
+      {"a*b*?)", NULL, SHELL_CASE_UNSUPPORTED_PATTERN},
+      {"a*b*$name)", NULL, SHELL_CASE_UNSUPPORTED_PATTERN},
+  };
+  for (size_t i = 0; i < sizeof(multiple) / sizeof(*multiple); ++i) {
+    const char *input = multiple[i].clause, *subject = multiple[i].subject;
+    CHECK(shell_case_clause_match(input, 0, strlen(input), subject,
+                                  subject ? strlen(subject) : 0) ==
+          multiple[i].result);
+  }
+  char overlong[SHELL_CASE_LOCAL_BYTES + 2];
+  memset(overlong, 'a', sizeof(overlong));
+  overlong[0] = overlong[2] = '*';
+  overlong[sizeof(overlong) - 1] = ')';
+  CHECK(shell_case_clause_match(overlong, 0, sizeof(overlong), NULL, 0) ==
         SHELL_CASE_UNSUPPORTED_PATTERN);
+  const char cutoff[] = "*needle*)";
+  bool complete = false;
+  for (size_t budget = 0; budget < 512; ++budget) {
+    shell_source_operation_begin(cutoff, sizeof(cutoff) - 1);
+    shell_source_work_limit(budget);
+    shell_case_match_t result = shell_case_clause_match(
+        cutoff, 0, sizeof(cutoff) - 1, "prefix-needle-suffix",
+        sizeof("prefix-needle-suffix") - 1);
+    complete = result == SHELL_CASE_MATCH;
+    CHECK(complete ||
+          (result == SHELL_CASE_MATCH_LIMIT && shell_source_work_exhausted()));
+    shell_source_operation_end();
+    if (complete)
+      break;
+  }
+  CHECK(complete);
 
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   char subject[8192];
@@ -1250,7 +1303,7 @@ static void case_draft_projection(void) {
       {"[[ x == ? || ( x ) ]]", SHELL_SOURCE_COMPLETE},
       {"case x in ?) : ;; esac", SHELL_SOURCE_UNSUPPORTED},
       {"case x in ?*) : ;; esac", SHELL_SOURCE_UNSUPPORTED},
-      {"case x in *x*) : ;; esac", SHELL_SOURCE_UNSUPPORTED},
+      {"case x in *x*) : ;; esac", SHELL_SOURCE_COMPLETE},
       {"case x in \"$pattern\") : ;; esac", SHELL_SOURCE_UNSUPPORTED},
       {"case \"$@\" in *) : ;; esac", SHELL_SOURCE_UNSUPPORTED},
       {"case \"${a[0]}\" in *) : ;; esac", SHELL_SOURCE_UNSUPPORTED},
@@ -2328,6 +2381,26 @@ static void case_graph_dispatch(void) {
   CHECK(case_input_deliveries("literal") == 1);
   source_parse(": < <(case 'x[' in x[) cat <literal ;; esac)");
   CHECK(case_input_deliveries("literal") == 1);
+
+  source_parse("case release-x-linux-y in *linux*) cat <selected ;; "
+               "release-*) cat <shadowed ;; *) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("selected") == 1 &&
+        case_input_deliveries("shadowed") == 0 &&
+        case_input_deliveries("fallback") == 0);
+  source_parse("case release-x-bsd-y in *linux*) cat <selected ;; "
+               "release-*) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("selected") == 0 &&
+        case_input_deliveries("fallback") == 1);
+  source_parse("case \"$mode\" in *linux*) cat <selected ;; "
+               "*) cat <fallback ;; esac");
+  CHECK(source_graph.nodes[0].group.case_selector_unresolved &&
+        source_graph.nodes[0].group.case_selection_approximate &&
+        case_input_deliveries("selected") == 1 &&
+        case_input_deliveries("fallback") == 1);
+  source_parse(": \"$(case release-linux in *linux*) cat <selected ;; "
+               "*) cat <fallback ;; esac)\"");
+  CHECK(case_input_deliveries("selected") == 1 &&
+        case_input_deliveries("fallback") == 0);
 
   source_parse("true | case x in esac");
   source_parse("! true | case x in esac || cat <failure");
