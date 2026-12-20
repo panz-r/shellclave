@@ -37998,7 +37998,9 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(
   if (byte >= 0x80 || shell_ascii_alnum(byte) ||
       shell_ascii_in("_.-+/@:,=%^", byte) ||
       (value_transforms &&
-       (shell_ascii_in("*?[]{}", byte) || (byte == '#' && *cursor != 0u)))) {
+       (shell_ascii_in("*?[]{}", byte) || (byte == '#' && *cursor != 0u) ||
+        (byte == '~' && *cursor != 0u &&
+         shell_ascii_alnum((unsigned char)text[*cursor - 1]))))) {
     ++*cursor;
     return true;
   }
