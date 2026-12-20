@@ -104,7 +104,10 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       i += digits - 1u;
       continue;
     }
-    if (c < 32 || c >= 127 || (!n->word->quoted[i] && (c == '[' || c == '-')))
+    bool interior_hyphen =
+        c == '-' && i != start && !case_nfa_active(n, i + 1, ']');
+    if (c < 32 || c >= 127 ||
+        (!n->word->quoted[i] && (c == '[' || interior_hyphen)))
       return false;
     set.bits[c / 64u] |= UINT64_C(1) << (c % 64u);
   }

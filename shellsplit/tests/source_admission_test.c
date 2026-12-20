@@ -6058,6 +6058,10 @@ static void source_composed_pattern_members(void) {
       {"[[ ']' == @([]a]|x) ]]", true, true},
       {"[[ a != @([!]]|z) ]]", true, false},
       {"[[ ']' == @([!]]|z) ]]", true, false},
+      {"[[ '-' == @([-ab]|z) ]]", true, true},
+      {"[[ '-' == @([ab-]|z) ]]", true, true},
+      {"[[ a == @([!-]|z) ]]", true, true},
+      {"[[ b == @([ab-]|z) ]]", true, true},
       /* end of extended bracket and affix cases */
   };
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
