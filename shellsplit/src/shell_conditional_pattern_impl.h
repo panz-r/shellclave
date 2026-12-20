@@ -4871,6 +4871,31 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_pattern_previously_missed(
   return count && case_clause_covered(source, parsed, misses, count, clause);
 }
 
+/* Every admitted alternative must exclude a complete bare star.
+ * This only proves the pattern cannot match; a forced entry remains live. */
+static SHELL_NONNULL(1, 2) bool case_proof_empty_negative_arm(
+    const char *source, const shell_case_clause_t *clause) {
+  size_t cursor = clause->patterns_start;
+  while (cursor < clause->body_start) {
+    size_t start = cursor, end, list, close;
+    if (source[start] != '!' ||
+        !case_proof_alternative(source, clause->body_start, &cursor, &end) ||
+        !case_proof_negative_parts(source, start, end, true, &list, &close))
+      return false;
+    bool universal = false;
+    for (size_t at = list; at <= close && !universal;) {
+      size_t stop;
+      if (!case_proof_choice_delimiter(source, at, close + 1, &stop))
+        return false;
+      universal = stop == at + 1 && source[at] == '*';
+      at = stop + 1;
+    }
+    if (!universal)
+      return false;
+  }
+  return true;
+}
+
 shell_error_t shell_case_select_arms(const char *source,
                                      const shell_parse_result_t *parsed,
                                      const shell_group_t *group,
@@ -4944,7 +4969,11 @@ shell_error_t shell_case_select_arms(const char *source,
     shell_case_match_t match = shell_case_clause_match(
         source, clause->patterns_start, clause->body_start, value,
         value ? subject_length : 0);
-    if (match == SHELL_CASE_MATCH_LIMIT)
+    if (match == SHELL_CASE_MAY_MATCH && !value && !forced &&
+        case_proof_empty_negative_arm(source, clause))
+      match = SHELL_CASE_NO_MATCH;
+    if (match == SHELL_CASE_MATCH_LIMIT ||
+        shell_source_resource_error() != SHELL_OK)
       return SHELL_ETRUNC;
     if (prove_missing_suffix) {
       /* A possible empty fallthrough can force the next body even when
