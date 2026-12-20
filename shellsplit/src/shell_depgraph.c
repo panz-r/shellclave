@@ -31016,6 +31016,13 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
             dep_loop_next_operand(&tokens, name + 1) != tokens.count)
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
+                                         "hash")) {
+        uint32_t flag = dep_loop_next_operand(&tokens, first);
+        if (flag == tokens.count ||
+            !dep_token_static_equals(&tokens.tokens[flag], "-l") ||
+            dep_loop_next_operand(&tokens, flag + 1) != tokens.count)
+          goto failed;
+      } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "ulimit")) {
         uint32_t option = dep_loop_next_operand(&tokens, first);
         if (option == tokens.count)
@@ -46699,6 +46706,12 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
            dep_token_static_equals(&flag, "-q") &&
            dep_token_static_equals(&name, "nullglob");
   }
+  if (dep_token_static_equals(&target, "hash")) {
+    if (cmd->token_count != 2)
+      return false;
+    dep_token_t flag = {cmd->tokens[1], cmd->token_lens[1]};
+    return flag.start && flag.len && dep_token_static_equals(&flag, "-l");
+  }
   if (dep_token_static_equals(&target, "ulimit")) {
     if (cmd->token_count < 2 || cmd->token_count > 3)
       return false;
@@ -49796,6 +49809,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                        dep_token_static_equals(&word, "times") ||
                        dep_token_static_equals(&word, "caller") ||
                        dep_token_static_equals(&word, "ulimit") ||
+                       dep_token_static_equals(&word, "hash") ||
                        dep_token_static_equals(&word, "shopt") ||
                        dep_token_static_equals(&word, "help") ||
                        dep_token_static_equals(&word, "umask");
