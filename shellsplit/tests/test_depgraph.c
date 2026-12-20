@@ -20112,6 +20112,8 @@ TEST(lowered_loop_adjacent_duplication_and_logical_fd) {
     unsigned routes;
   } cases[] = {
       {"for i in x; do >out 2>&1 echo text; done", "out", 6},
+      {"for i in x; do echo text | cat >out 2>&1; done", "out", 6},
+      {"for i in x; do echo text | 2>log >&2 cat; done", "log", 6},
       {"for i in x; do echo text >out 2>&01; done", "out", 6},
       {"for i in x; do echo text 2>log >&\"02\"; done", "log", 6},
       {"for i in x; do echo text >out 002>&1; done", "out", 6},
@@ -20129,8 +20131,11 @@ TEST(lowered_loop_adjacent_duplication_and_logical_fd) {
     int target = find_file_doc(&graph, cases[i].file);
     ASSERT(target >= 0);
     unsigned routes = 0;
+    bool pipe = false;
     for (uint32_t j = 0; j < graph.edge_count; ++j) {
       const shell_dep_edge_t *e = &graph.edges[j];
+      pipe |=
+          e->type == SHELL_EDGE_PIPE && e->source_fd == 1 && e->target_fd == 0;
       if (e->type == SHELL_EDGE_READ && e->from == (uint32_t)target &&
           e->target_fd == 0)
         routes |= 1;
@@ -20143,6 +20148,7 @@ TEST(lowered_loop_adjacent_duplication_and_logical_fd) {
       }
     }
     ASSERT(routes == cases[i].routes);
+    ASSERT(pipe == (strchr(cases[i].source, '|') != NULL));
   }
   ASSERT(parse("for i in x; do >out 2>&1 echo text | cat; done", &graph) ==
          SHELL_DEP_EUNMODELED);

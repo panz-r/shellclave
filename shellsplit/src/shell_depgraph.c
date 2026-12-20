@@ -29631,7 +29631,7 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
                            ? dep_loop_duplicate_file(&tokens.tokens[word - 2])
                            : 0;
         if (dup) {
-          if (pipe_in || pipe_out || (redirected & dup))
+          if (pipe_out || (redirected & dup))
             goto failed;
           redirected |= dup;
           ++word;
