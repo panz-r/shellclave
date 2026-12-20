@@ -38069,9 +38069,19 @@ static SHELL_NONNULL(1) size_t
   if (byte == '\\' && end - begin >= 2 && text[end - 2] == '\\')
     return 2;
   if ((byte == '"' || byte == '$' || byte == '`' || byte == '\n') &&
-      end - begin >= 2 && text[end - 2] == '\\' &&
-      (end - begin == 2 || text[end - 3] != '\\'))
-    return 2;
+      end - begin >= 2 && text[end - 2] == '\\') {
+    size_t slash = end - 2;
+    while (slash > begin && text[slash - 1] == '\\') {
+      SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted())
+        return 0;
+      --slash;
+    }
+    /* A pair contributes a literal backslash. Only an odd run shields
+     * the following quote-sensitive byte. */
+    if ((end - 1 - slash) % 2u)
+      return 2;
+  }
   return dep_loop_subject_quoted_byte(byte) ? 1u : 0u;
 }
 
