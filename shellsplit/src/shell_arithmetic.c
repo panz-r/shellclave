@@ -358,6 +358,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return right;
       if (right.upper_two && left.known && ((uint64_t)left.value & 3u) == 3u)
         return left;
+      /* An even member of that interval can only set bit one. */
+      if (left.upper_two && parity(left) == PARITY_EVEN && right.known &&
+          ((uint64_t)right.value & 2u))
+        return right;
+      if (right.upper_two && parity(right) == PARITY_EVEN && left.known &&
+          ((uint64_t)left.value & 2u))
+        return left;
     }
     /* OR cannot clear a set bit, but both inputs must be defined. */
     if (op == OP_BITOR && evaluation_defined(left) &&
