@@ -154,6 +154,16 @@ typedef enum {
    * supported forms; the library does not assign roles to any utility. */
   SG_EFFECT_REQUEST_BODY_FILE,
   SG_EFFECT_PERMISSION_TARGET,
+  /* COMMAND is a represented simple invocation. ASYNC_COMMAND tests the
+   * retained background marker of a CMD (including inherited async scope).
+   * Lexical CMD nodes may be retained even in an unreachable branch.
+   * Neither kind asserts runtime reachability or process lifetime. */
+  SG_EFFECT_COMMAND,
+  SG_EFFECT_ASYNC_COMMAND,
+  /* Compare the command's known absolute lexical CWD to path, exactly.
+   * An unknown or relative initial CWD is unknown, not a mismatch. */
+  SG_EFFECT_CWD_IS,
+  SG_EFFECT_CWD_IS_NOT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -196,7 +206,8 @@ typedef struct {
 
 typedef struct {
   sg_effect_kind_t kind;
-  /* Optional absolute lexical FILE identity, excluding the terminating NUL.
+  /* Absolute lexical identity without terminating NUL. Optional for file
+   * effects, required for the CWD predicates and prohibited otherwise.
    * Neither comparison nor normalization consults the filesystem. */
   const char *path;
   size_t path_length;
@@ -214,19 +225,34 @@ typedef enum {
   SG_EFFECT_JOIN_OWNER = 1u << 0,
   SG_EFFECT_JOIN_FILE = 1u << 1,
   SG_EFFECT_JOIN_PEER_TO_OWNER = 1u << 2,
+  /* Two represented occurrences anywhere in this graph. Not a claim that
+   * they share a feasible runtime path. Exclusive of the keyed join flags. */
+  SG_EFFECT_JOIN_SCOPE = 1u << 3,
 } sg_effect_join_t;
+
+typedef enum {
+  SG_EFFECT_RESTRICT_ON_MATCH = 0, /* Legacy: unknown contributes REVIEW. */
+  SG_EFFECT_DENY_IF,               /* Apply outcome only on proven match. */
+  /* For one total command property (CWD or async) selected by owner_policy:
+   * require a proven predicate for each represented applicable command.
+   * An unresolved selection can violate it unless the predicate is proven.
+   * Unknown carries the configured outcome, not the legacy REVIEW fallback.
+   * A requirement does not fail for lack of applicable commands. */
+  SG_EFFECT_REQUIRE,
+} sg_effect_action_t;
 
 typedef struct {
   uint64_t id;
   sg_effect_clause_t first, second;
-  /* A second clause requires a keyed join between distinct witnesses.
-   * OWNER joins both owners;
-   * FILE joins lexical FILE identities; PEER_TO_OWNER joins first pipe
-   * consumer to the second owner. Flags are conjunctive. */
+  /* A second clause requires a join between distinct witnesses. OWNER joins
+   * both owners; FILE joins lexical FILE identities; PEER_TO_OWNER joins
+   * the first pipe consumer to the second owner. Keyed flags are conjunctive.
+   * SCOPE checks representation in one graph without a common key. */
   uint32_t join;
   /* A non-promoting floor: REVIEW, NEEDS_REASON, DENY, or DENY_ESCALATE.
-   * An otherwise applicable candidate with unknown facts contributes REVIEW. */
+   * The action states how predicate truth contributes that floor. */
   sg_verdict_t outcome;
+  sg_effect_action_t action;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_RULES 8192u
@@ -235,7 +261,7 @@ typedef struct {
 typedef enum {
   SG_EFFECT_NOT_EVALUATED = 0,
   SG_EFFECT_NO_MATCH,
-  SG_EFFECT_MATCH,   /* Established in the static model, not must execute. */
+  SG_EFFECT_MATCH,   /* Proven finding, not a must-execute assertion. */
   SG_EFFECT_UNKNOWN, /* Possible; not enough information to establish it. */
 } sg_effect_status_t;
 
@@ -243,7 +269,7 @@ typedef struct {
   sg_effect_status_t status;
   sg_verdict_t verdict; /* Meaningful only for MATCH or UNKNOWN. */
   uint64_t rule_id;
-  /* Witness indices in the evaluated graph. For operand effects the owner
+  /* Witness indices in the evaluated graph. For node predicates the owner
    * identifies the command and its edge index is UINT32_MAX. An absent
    * second clause has both second indices set to UINT32_MAX. Indices are
    * meaningful only for MATCH or UNKNOWN; source evaluation's graph is

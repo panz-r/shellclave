@@ -414,6 +414,112 @@ static void test_policy_defined_utility(void) {
   st_policy_free(shape);
 }
 
+static void test_context_opcodes(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *clean = command_policy("clean");
+  st_policy_t *cd = command_policy("cd /elsewhere");
+  CHECK(sg_gate_add_policy_borrowed(gate, clean, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, cd, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 111,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_CWD_IS_NOT,
+                .path = "/project",
+                .path_length = sizeof("/project") - 1,
+                .owner_policy = clean},
+      .action = SG_EFFECT_DENY_IF,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "clean", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  check(gate, "cd /elsewhere && clean", SG_EFFECT_MATCH, SG_VERDICT_DENY, 111);
+  check(gate, "cd /elsewhere; clean", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+
+  rule.first.kind = SG_EFFECT_CWD_IS;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "clean", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  check(gate, "cd /elsewhere && clean", SG_EFFECT_MATCH, SG_VERDICT_DENY, 111);
+  check(gate, "cd /elsewhere; clean", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 111);
+  check(gate, "cd /elsewhere && true", SG_EFFECT_NO_MATCH, 0, 0);
+
+  rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  rule.first.kind = SG_EFFECT_CWD_IS_NOT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd /elsewhere; clean", SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW,
+        111);
+
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_FILE_READ};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.action = SG_EFFECT_DENY_IF;
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_ASYNC_COMMAND,
+                                    .owner_policy = clean};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "clean; true", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "clean &", SG_EFFECT_MATCH, SG_VERDICT_DENY, 111);
+  check(gate, "{ clean; } & true", SG_EFFECT_MATCH, SG_VERDICT_DENY, 111);
+  check(gate, "true & clean", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(cd);
+  st_policy_free(clean);
+}
+
+static void test_scope_join(sg_gate_t *gate) {
+  st_policy_t *extension = command_policy("extension");
+  sg_effect_rule_t rule = {
+      .id = 112,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_FILE_READ,
+                .path = "/project/private",
+                .path_length = sizeof("/project/private") - 1},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = extension},
+      .join = SG_EFFECT_JOIN_SCOPE,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cat <private; extension", SG_EFFECT_MATCH, SG_VERDICT_DENY, 112);
+  check(gate, "extension; cat <private", SG_EFFECT_MATCH, SG_VERDICT_DENY, 112);
+  check(gate, "if probe; then cat <private; else extension; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 112);
+  /* Scope is intentionally about represented facts. The graph preserves
+   * lexical CMD nodes even in a proven dead branch; no byte route is
+   * invented for a dead read. */
+  check(gate, "if true; then cat <private; else extension; fi", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 112);
+  check(gate, "if false; then cat <private; else extension; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cat <public; extension", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cat <private; echo extension", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cat <\"$input\"; extension", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_REVIEW, 112);
+
+  rule.join |= SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.join = SG_EFFECT_JOIN_SCOPE;
+  rule.first = rule.second;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "extension", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t pair = check(gate, "extension; extension", SG_EFFECT_MATCH,
+                                  SG_VERDICT_DENY, 112);
+  CHECK(pair.first_owner != pair.second_owner &&
+        pair.first_edge == UINT32_MAX && pair.second_edge == UINT32_MAX);
+
+  st_policy_t *either = command_policy("extension");
+  add_command_pattern(either, "renderer");
+  rule.first.owner_policy = either;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "extension; renderer", SG_EFFECT_MATCH, SG_VERDICT_DENY, 112);
+  check(gate, "renderer; extension", SG_EFFECT_MATCH, SG_VERDICT_DENY, 112);
+  CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
+  st_policy_free(either);
+  st_policy_free(extension);
+}
+
 static int strength(sg_effect_result_t effect) {
   if (effect.status == SG_EFFECT_NO_MATCH)
     return 0;
@@ -566,6 +672,8 @@ int main(void) {
   test_operand_roles(gate);
   test_five_policies(gate);
   test_policy_defined_utility();
+  test_context_opcodes();
+  test_scope_join(gate);
   test_reduction(gate);
   test_many_rules(gate);
   test_effect_outside_argv_stop(gate);

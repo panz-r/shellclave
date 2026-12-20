@@ -21,6 +21,19 @@ static bool operand_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_PERMISSION_TARGET;
 }
 
+static bool cwd_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_CWD_IS || kind == SG_EFFECT_CWD_IS_NOT;
+}
+
+static bool total_property(sg_effect_kind_t kind) {
+  return cwd_kind(kind) || kind == SG_EFFECT_ASYNC_COMMAND;
+}
+
+static bool node_kind(sg_effect_kind_t kind) {
+  return operand_kind(kind) || total_property(kind) ||
+         kind == SG_EFFECT_COMMAND;
+}
+
 static bool file_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_FILE_READ || kind == SG_EFFECT_FILE_OUTPUT ||
          kind == SG_EFFECT_FILE_OUTPUT_NONAPPEND || operand_kind(kind);
@@ -65,9 +78,14 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return false;
   if (c->kind == SG_EFFECT_PIPE)
     return !c->path && !c->path_length;
-  if (!file_kind(c->kind) || c->peer_policy)
+  if (c->peer_policy)
     return false;
-  return c->path ? valid_path(c->path, c->path_length) : !c->path_length;
+  if (cwd_kind(c->kind))
+    return c->path && valid_path(c->path, c->path_length);
+  if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
+    return !c->path && !c->path_length;
+  return file_kind(c->kind) &&
+         (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
@@ -82,13 +100,27 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   }
   if (!valid_clause(&r->first))
     return false;
+  switch (r->action) {
+  case SG_EFFECT_RESTRICT_ON_MATCH:
+  case SG_EFFECT_DENY_IF:
+    break;
+  case SG_EFFECT_REQUIRE:
+    if (!total_property(r->first.kind) || r->second.kind != SG_EFFECT_NONE)
+      return false;
+    break;
+  default:
+    return false;
+  }
   if (r->second.kind == SG_EFFECT_NONE)
     return !r->join && !r->second.path && !r->second.path_length &&
            !r->second.owner_policy && !r->second.peer_policy &&
            !r->second.operand_model;
-  if (!valid_clause(&r->second) || !r->join ||
-      (r->join & ~(SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE |
-                   SG_EFFECT_JOIN_PEER_TO_OWNER)))
+  if (!valid_clause(&r->second) || !r->join)
+    return false;
+  if (r->join == SG_EFFECT_JOIN_SCOPE)
+    return true;
+  if (r->join & ~(SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE |
+                  SG_EFFECT_JOIN_PEER_TO_OWNER))
     return false;
   if ((r->join & SG_EFFECT_JOIN_FILE) &&
       (!file_kind(r->first.kind) || !file_kind(r->second.kind)))
@@ -426,16 +458,53 @@ static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
 static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
                            const sg_effect_clause_t *clause, effect_fact_t *out,
                            operand_storage_t *storage, sg_error_t *error) {
-  return clause->operand_model
-             ? project_operand(g, i, clause->operand_model, out, storage, error)
-             : project(g, i, clause->kind, out);
+  if (clause->operand_model)
+    return project_operand(g, i, clause->operand_model, out, storage, error);
+  if (!node_kind(clause->kind))
+    return project(g, i, clause->kind, out);
+  const shell_dep_node_t *node = &g->nodes[i];
+  if (node->type != SHELL_NODE_CMD ||
+      (clause->kind != SG_EFFECT_ASYNC_COMMAND &&
+       (node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)))
+    return false;
+  *out = (effect_fact_t){.owner = i, .certainty = FACT_YES};
+  return true;
+}
+
+static fact_truth_t property_test(const shell_dep_graph_t *g,
+                                  const sg_effect_clause_t *c, uint32_t owner) {
+  const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
+  if (c->kind == SG_EFFECT_ASYNC_COMMAND)
+    return cmd->backgrounded ? FACT_YES : FACT_NO;
+  if (!cmd->cwd_known || !cmd->cwd_absolute)
+    return FACT_UNKNOWN;
+  const char *path = g->cwd_buf.data + cmd->cwd_offset;
+  bool same =
+      strlen(path) == c->path_length && !memcmp(path, c->path, c->path_length);
+  return (same != (c->kind == SG_EFFECT_CWD_IS_NOT)) ? FACT_YES : FACT_NO;
+}
+
+/* Violation of subject -> predicate. An unknown subject can't produce a
+ * proven violation, and cannot matter when the predicate already holds. */
+static fact_truth_t requirement_test(const shell_dep_graph_t *g,
+                                     const sg_effect_clause_t *c,
+                                     uint32_t owner, sg_error_t *error) {
+  fact_truth_t predicate = property_test(g, c, owner);
+  if (predicate == FACT_YES)
+    return FACT_NO;
+  fact_truth_t subject = command_test(&g->nodes[owner], c->owner_policy, error);
+  if (subject == FACT_NO)
+    return FACT_NO;
+  return subject == FACT_YES && predicate == FACT_NO ? FACT_YES : FACT_UNKNOWN;
 }
 
 /* False dominates an unknown in a conjunction. */
 static fact_truth_t clause_test(const shell_dep_graph_t *g,
                                 const sg_effect_clause_t *c,
                                 const effect_fact_t *fact, sg_error_t *error) {
-  fact_truth_t result = path_test(g, fact->file, c);
+  fact_truth_t result = total_property(c->kind)
+                            ? property_test(g, c, fact->owner)
+                            : path_test(g, fact->file, c);
   if (fact->certainty < result)
     result = fact->certainty;
   if (result != FACT_NO && c->owner_policy) {
@@ -463,10 +532,13 @@ static void consider(sg_effect_result_t *best, int *rank,
                      const sg_effect_step_t *step, fact_truth_t truth,
                      uint32_t first, uint32_t second, uint32_t first_owner,
                      uint32_t second_owner) {
-  if (truth == FACT_NO)
+  if (truth == FACT_NO ||
+      (truth == FACT_UNKNOWN && step->rule.action == SG_EFFECT_DENY_IF))
     return;
   sg_verdict_t verdict =
-      truth == FACT_YES ? step->rule.outcome : SG_VERDICT_REVIEW;
+      truth == FACT_UNKNOWN && step->rule.action == SG_EFFECT_RESTRICT_ON_MATCH
+          ? SG_VERDICT_REVIEW
+          : step->rule.outcome;
   int next = sg_verdict_rank(verdict);
   if (next < *rank || (next == *rank && !(truth == FACT_YES &&
                                           best->status == SG_EFFECT_UNKNOWN)))
@@ -482,6 +554,80 @@ static void consider(sg_effect_result_t *best, int *rank,
                                .second_owner = second_owner};
 }
 
+typedef struct {
+  uint32_t index, owner;
+  fact_truth_t truth;
+} scope_witness_t;
+
+/* A scope join has no pairwise predicate except distinct occurrence. The
+ * strongest two first-side witnesses suffice: only one can conflict with
+ * any given second-side candidate. At most one pass over each domain. */
+static sg_error_t eval_scope(const sg_effect_step_t *step,
+                             const shell_dep_graph_t *graph, uint32_t *visits,
+                             sg_effect_result_t *best, int *rank,
+                             bool *decided) {
+  const sg_effect_clause_t *a = &step->rule.first, *b = &step->rule.second;
+  bool a_node = node_kind(a->kind), b_node = node_kind(b->kind);
+  uint32_t a_count = a_node ? graph->node_count : graph->edge_count;
+  uint32_t b_count = b_node ? graph->node_count : graph->edge_count;
+  scope_witness_t top = {0}, runner_up = {0};
+  operand_storage_t storage;
+  sg_error_t error = SG_OK;
+  for (uint32_t i = 0; i < a_count; ++i) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    effect_fact_t fact;
+    bool projected = project_clause(graph, i, a, &fact, &storage, &error);
+    if (error != SG_OK)
+      return error;
+    if (!projected)
+      continue;
+    fact_truth_t truth = clause_test(graph, a, &fact, &error);
+    if (error != SG_OK)
+      return error;
+    if (truth == FACT_UNKNOWN && step->rule.action == SG_EFFECT_DENY_IF)
+      continue;
+    scope_witness_t candidate = {i, fact.owner, truth};
+    if (truth > top.truth) {
+      runner_up = top;
+      top = candidate;
+    } else if (truth > runner_up.truth) {
+      runner_up = candidate;
+    }
+    if (top.truth == FACT_YES &&
+        (a_node != b_node || runner_up.truth == FACT_YES))
+      break;
+  }
+  if (top.truth == FACT_NO)
+    return SG_OK;
+  for (uint32_t i = 0; i < b_count; ++i) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    scope_witness_t left =
+        (a_node == b_node && top.index == i) ? runner_up : top;
+    if (left.truth == FACT_NO)
+      continue;
+    effect_fact_t fact;
+    bool projected = project_clause(graph, i, b, &fact, &storage, &error);
+    if (error != SG_OK)
+      return error;
+    if (!projected)
+      continue;
+    fact_truth_t truth = clause_test(graph, b, &fact, &error);
+    if (error != SG_OK)
+      return error;
+    if (left.truth < truth)
+      truth = left.truth;
+    consider(best, rank, step, truth, a_node ? UINT32_MAX : left.index,
+             b_node ? UINT32_MAX : i, left.owner, fact.owner);
+    if (truth == FACT_YES) {
+      *decided = true;
+      return SG_OK;
+    }
+  }
+  return SG_OK;
+}
+
 sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                           const shell_dep_graph_t *graph,
                           sg_effect_result_t *out) {
@@ -494,12 +640,19 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (step->rank < rank ||
         (step->rank == rank && best.status == SG_EFFECT_MATCH))
       break;
-    bool first_operand = operand_kind(step->rule.first.kind);
-    bool second_operand = operand_kind(step->rule.second.kind);
-    uint32_t first_count =
-        first_operand ? graph->node_count : graph->edge_count;
-    uint32_t second_count =
-        second_operand ? graph->node_count : graph->edge_count;
+    if (step->rule.join == SG_EFFECT_JOIN_SCOPE) {
+      bool decided = false;
+      error = eval_scope(step, graph, &visits, &best, &rank, &decided);
+      if (error != SG_OK)
+        return error;
+      if (decided)
+        break;
+      continue;
+    }
+    bool first_node = node_kind(step->rule.first.kind);
+    bool second_node = node_kind(step->rule.second.kind);
+    uint32_t first_count = first_node ? graph->node_count : graph->edge_count;
+    uint32_t second_count = second_node ? graph->node_count : graph->edge_count;
     operand_storage_t first_storage, second_storage;
     for (uint32_t i = 0; i < first_count; ++i) {
       if (++visits > SG_EFFECT_MAX_VISITS)
@@ -511,12 +664,16 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         return error;
       if (!projected)
         continue;
-      fact_truth_t first = clause_test(graph, &step->rule.first, &a, &error);
+      fact_truth_t first =
+          step->rule.action == SG_EFFECT_REQUIRE
+              ? requirement_test(graph, &step->rule.first, a.owner, &error)
+              : clause_test(graph, &step->rule.first, &a, &error);
       if (error != SG_OK)
         return error;
-      if (first == FACT_NO)
+      if (first == FACT_NO ||
+          (first == FACT_UNKNOWN && step->rule.action == SG_EFFECT_DENY_IF))
         continue;
-      uint32_t first_edge = first_operand ? UINT32_MAX : i;
+      uint32_t first_edge = first_node ? UINT32_MAX : i;
       if (step->rule.second.kind == SG_EFFECT_NONE) {
         consider(&best, &rank, step, first, first_edge, UINT32_MAX, a.owner,
                  UINT32_MAX);
@@ -528,7 +685,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         if (++visits > SG_EFFECT_MAX_VISITS)
           return SG_ERR_TRUNC;
         effect_fact_t b;
-        if (j == i && first_operand == second_operand)
+        if (j == i && first_node == second_node)
           continue;
         projected = project_clause(graph, j, &step->rule.second, &b,
                                    &second_storage, &error);
@@ -547,7 +704,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         if (first < truth)
           truth = first;
         consider(&best, &rank, step, truth, first_edge,
-                 second_operand ? UINT32_MAX : j, a.owner, b.owner);
+                 second_node ? UINT32_MAX : j, a.owner, b.owner);
         if (truth == FACT_YES)
           goto done;
       }
