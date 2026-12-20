@@ -11847,11 +11847,12 @@ static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
     if (!shell_source_visit_static_argument(word->start, word->len,
                                             dep_short_option_byte, &option))
       return false;
-    /* pwd has no long options. Bash treats any longer double-dash
-     * word as an invalid option here; bare -- still ends the scan. */
+    /* These option parsers reject longer double-dash words. Bare --
+     * still ends the scan. */
     if (option.bad ||
         (option.double_dash && option.position > 2 &&
-         dep_token_static_equals(&tokens->tokens[command], "pwd")))
+         (dep_token_static_equals(&tokens->tokens[command], "pwd") ||
+          dep_token_static_equals(&tokens->tokens[command], "times"))))
       return true;
     if (option.phase != 2)
       return false;

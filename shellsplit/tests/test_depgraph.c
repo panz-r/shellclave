@@ -1285,6 +1285,10 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"times --process && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin times >report '--system' && cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
       {"dirs --help && cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
       {"builtin dirs -c --help && cd \"$destination\"; printf x", "/home/user",
@@ -1633,6 +1637,8 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "times -- --process && cd \"$destination\"; printf x",
+      "times \"$option\" --process && cd \"$destination\"; printf x",
       "dirs -- --help && cd \"$destination\"; printf x",
       "dirs \"$option\" --help && cd \"$destination\"; printf x",
       "shift -- +01 && cd \"$destination\"; printf x",
