@@ -5529,44 +5529,55 @@ static SHELL_NONNULL(1) bool case_affix_fixed_pattern_too_short(
          width < minimum;
 }
 
-/* Two ordinary stars align with the two unknown spans. The literal
- * island must fit wholly inside the selector's guaranteed middle run. */
+/* Match mandatory pattern islands left to right inside mandatory selector
+ * islands. Stars consume all gaps, and one byte never serves two islands. */
 static SHELL_NONNULL(1, 3) bool case_affix_middle_cover(
     const char *word, size_t length, const case_selector_affixes_t *affixes) {
-  if (!affixes->middle_length[0] || !shell_source_work_charge(length))
+  if ((!affixes->middle_length[0] && !affixes->middle_length[1]) ||
+      !shell_source_work_charge(length))
     return false;
-  size_t first = length, second = length;
+  size_t stars[CASE_SELECTOR_MAX_HOLES];
+  unsigned count = 0;
   for (size_t i = 0; i < length; ++i) {
     unsigned char byte = (unsigned char)word[i];
     if (byte == '*') {
-      if (first == length)
-        first = i;
-      else if (second == length)
-        second = i;
-      else
+      if (count && i == stars[count - 1] + 1)
         return false;
+      if (count == CASE_SELECTOR_MAX_HOLES)
+        return false;
+      stars[count++] = i;
     } else if (!shell_ascii_alnum(byte) && !shell_ascii_in("-./:_=", byte)) {
       return false;
     }
   }
-  if (second == length || second - first <= 1 ||
-      first > affixes->prefix_length ||
-      length - second - 1 > affixes->suffix_length ||
-      !shell_source_work_charge(first + length - second - 1))
+  if (count < 2)
     return false;
-  if (memcmp(word, affixes->prefix, first) ||
-      memcmp(word + second + 1,
-             affixes->suffix + affixes->suffix_length - (length - second - 1),
-             length - second - 1))
+  size_t prefix = stars[0], suffix = length - stars[count - 1] - 1;
+  if (prefix > affixes->prefix_length || suffix > affixes->suffix_length ||
+      !shell_source_work_charge(prefix + suffix) ||
+      memcmp(word, affixes->prefix, prefix) ||
+      memcmp(word + length - suffix,
+             affixes->suffix + affixes->suffix_length - suffix, suffix))
     return false;
-  size_t island = second - first - 1;
-  for (size_t i = 0; i + island <= affixes->middle_length[0]; ++i) {
-    if (!shell_source_work_charge(island))
-      return false;
-    if (!memcmp(word + first + 1, affixes->middle[0] + i, island))
-      return true;
+  size_t run = 0, offset = 0;
+  for (unsigned j = 1; j < count; ++j) {
+    size_t width = stars[j] - stars[j - 1] - 1;
+    for (; run < CASE_SELECTOR_MAX_HOLES - 1; ++run, offset = 0) {
+      size_t limit = affixes->middle_length[run];
+      while (offset + width <= limit) {
+        if (!shell_source_work_charge(width))
+          return false;
+        if (!memcmp(word + stars[j - 1] + 1, affixes->middle[run] + offset,
+                    width))
+          goto found;
+        ++offset;
+      }
+    }
+    return false;
+  found:
+    offset += width;
   }
-  return false;
+  return true;
 }
 
 /* Return a refinement only after ordinary admission has accepted all of

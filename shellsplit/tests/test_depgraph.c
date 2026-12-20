@@ -38964,6 +38964,24 @@ TEST(case_affix_three_scalar_holes) {
   pass_count++;
 }
 
+TEST(case_affix_ordered_islands) {
+  expect_case_affix_reads(
+      "case \"cache-${mode}-release-${build}-stable-${label}.json\" in "
+      "cache-*release*stable*.json) cat <first ;; "
+      "*) cat <second ;; esac",
+      1);
+  expect_case_affix_reads(
+      "case \"cache-${mode}-release-${build}-stable-${label}.json\" in "
+      "cache-*stable*release*.json) cat <first ;; "
+      "*) cat <second ;; esac",
+      3);
+  expect_case_affix_reads(
+      "case \"x${mode}release${build}z\" in x*release*release*z) cat <first ;; "
+      "*) cat <second ;; esac",
+      3);
+  pass_count++;
+}
+
 TEST(case_length_wildcards_between_groups) {
   expect_case_chosen_read("case \"$mode\" in ''|?|?"
                           "?|@(?)?@(?*)) "
@@ -41288,6 +41306,7 @@ int main(int argc, char **argv) {
   RUN(case_affix_finite_bracket_width);
   RUN(case_affix_two_star_middle_cover);
   RUN(case_affix_three_scalar_holes);
+  RUN(case_affix_ordered_islands);
   RUN(case_length_wildcards_between_groups);
   RUN(case_length_leading_wildcards_before_complement);
   RUN(case_length_empty_quotes_in_exclusion);
