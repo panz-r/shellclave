@@ -464,6 +464,52 @@ static SHELL_NONNULL(1, 3) shell_case_match_t
   }
 }
 
+/* Literal and single-character atoms have a unique consumed span in
+ * either executor mode. Validate before matching even for unknown subjects. */
+static SHELL_NONNULL(1) bool case_nfa_affix(const case_extglob_word_t *word,
+                                            size_t begin, size_t end,
+                                            unsigned features) {
+  size_t start = begin;
+  for (size_t i = begin; (features & CASE_NFA_QUESTION) && i < end; ++i) {
+    if (word->quoted[i] || word->bytes[i] != '?')
+      continue;
+    if (!case_extglob_run(word, start, i) || !shell_source_work_charge(1))
+      return false;
+    start = i + 1;
+  }
+  return case_extglob_run(word, start, end);
+}
+
+/* Both the subject and admitted literal spans have complete UTF-8 units.
+ * In byte mode every byte, including a wildcard's match, has width one. */
+static SHELL_NONNULL(1, 4, 6) shell_case_match_t
+    case_nfa_match_prefix(const case_nfa_t *n, size_t begin, size_t end,
+                          const char *subject, size_t subject_length,
+                          size_t *consumed) {
+  size_t pos = 0;
+  for (size_t i = begin; i < end;) {
+    if (pos == subject_length)
+      return SHELL_CASE_NO_MATCH;
+    size_t sw =
+        n->utf8 ? shell_scalar_utf8_width(subject + pos, subject_length - pos)
+                : 1;
+    bool wildcard = case_nfa_active(n, i, '?');
+    size_t pw =
+        n->utf8 && !wildcard
+            ? shell_scalar_utf8_width((const char *)n->word->bytes + i, end - i)
+            : 1;
+    if (!shell_source_work_charge(sw))
+      return SHELL_CASE_MATCH_LIMIT;
+    if (!wildcard &&
+        (pw != sw || memcmp(n->word->bytes + i, subject + pos, sw)))
+      return SHELL_CASE_NO_MATCH;
+    i += pw;
+    pos += sw;
+  }
+  *consumed = pos;
+  return SHELL_CASE_MATCH;
+}
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
@@ -493,15 +539,9 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     break;
   }
   size_t prefix = negate ? negative_open - 1 : 0;
-  size_t prefix_start = 0;
-  if (negate && (features & CASE_NFA_QUESTION))
-    while (prefix_start < prefix && !word.quoted[prefix_start] &&
-           word.bytes[prefix_start] == '?')
-      ++prefix_start;
   if (negate && (!(features & CASE_NFA_COMPLEMENT) ||
-                 !case_extglob_run(&word, prefix_start, prefix)))
+                 !case_nfa_affix(&word, 0, prefix, features)))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
-  size_t prefix_bytes = prefix - prefix_start;
   case_nfa_t machine;
   unsigned evidence = 0;
   for (unsigned mode = 0; mode < (subject ? 2u : 1u); ++mode) {
@@ -549,22 +589,18 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     }
     if ((!subject_length && suffix_end < word.count) || hi == SIZE_MAX)
       continue;
-    size_t lo = 0, consumed = 0;
-    for (; consumed < prefix_start && lo < hi; ++consumed) {
-      if (!shell_source_work_charge(1))
-        return SHELL_CASE_MATCH_LIMIT;
-      lo += machine.utf8 ? shell_scalar_utf8_width(subject + lo, hi - lo) : 1;
-    }
-    if (consumed != prefix_start || hi - lo < prefix_bytes + suffix)
+    size_t lo;
+    shell_case_match_t affix =
+        case_nfa_match_prefix(&machine, 0, prefix, subject, hi, &lo);
+    if (affix == SHELL_CASE_MATCH_LIMIT)
+      return affix;
+    if (affix != SHELL_CASE_MATCH || suffix > hi - lo)
       continue;
-    if (!shell_source_work_charge(prefix_bytes + suffix))
+    if (!shell_source_work_charge(suffix))
       return SHELL_CASE_MATCH_LIMIT;
-    if ((prefix_bytes &&
-         memcmp(word.bytes + prefix_start, subject + lo, prefix_bytes)) ||
-        (suffix &&
-         memcmp(word.bytes + machine.cursor, subject + hi - suffix, suffix)))
+    if (suffix &&
+        memcmp(word.bytes + machine.cursor, subject + hi - suffix, suffix))
       continue;
-    lo += prefix_bytes;
     size_t span = hi - lo - suffix;
     /* Definite transitions underapproximate the language. A second pass
      * only after a failed proof overapproximates it. If they disagree, no
