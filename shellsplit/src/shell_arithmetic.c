@@ -829,6 +829,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                     .parity = PARITY_EVEN,
                                     .upper_two = right.value == 1};
     }
+    /* Shifting by either one or two can only decrease an exact
+     * nonnegative value. For values below four the result is Boolean. */
+    if (op == OP_RIGHT && left.known && left.value >= 0 && left.value < 4 &&
+        right.upper_two && truth_nonzero(right))
+      return left.value < 2
+                 ? known(0)
+                 : (arithmetic_value_t){.defined = true, .boolean = true};
     /* A small nonnegative shift count is at most two. Preserve the
      * defined result only when the largest possible result fits. */
     if (right.upper_two) {
