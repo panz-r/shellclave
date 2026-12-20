@@ -15,6 +15,9 @@
 typedef struct {
   bool supported;
   bool known;
+  /* A defined command outcome without a portable exact integer. Only
+   * arithmetic source analysis publishes this status-only fact. */
+  bool nonzero_without_value;
   int64_t value;
 } shell_arithmetic_result_t;
 

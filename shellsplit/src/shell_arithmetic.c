@@ -14,7 +14,7 @@ typedef struct {
 } arithmetic_parser_t;
 
 typedef struct {
-  bool known;
+  bool known, nonzero_without_value;
   int64_t value;
 } arithmetic_value_t;
 
@@ -111,7 +111,7 @@ static SHELL_NONNULL(1, 2) bool match(arithmetic_parser_t *p,
 }
 
 static arithmetic_value_t known(int64_t value) {
-  return (arithmetic_value_t){true, value};
+  return (arithmetic_value_t){.known = true, .value = value};
 }
 
 static int64_t signed_bits(uint64_t bits) {
@@ -159,7 +159,7 @@ static SHELL_NONNULL(1) arithmetic_value_t number(arithmetic_parser_t *p) {
       fits = false;
   }
   p->position = literal.after;
-  return (arithmetic_value_t){fits, fits ? value : 0};
+  return (arithmetic_value_t){.known = fits, .value = fits ? value : 0};
 }
 
 static SHELL_NONNULL(3) bool multiply(int64_t a, int64_t b, int64_t *out) {
@@ -211,10 +211,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
   case OP_MOD:
     if (!b)
       break;
-    /* Bash defines INTMAX_MIN % -1 as zero. A wider intmax_t also
-     * yields zero here. Division is width-sensitive; leave it unknown. */
+    /* Bash guards INTMAX_MIN / -1 by replacing the divisor with 1,
+     * and returns zero for the analogous remainder. Wider intmax_t
+     * evaluates this division normally. Both quotients are nonzero. */
     if (a == INT64_MIN && b == -1)
-      return op == OP_MOD ? known(0) : (arithmetic_value_t){0};
+      return op == OP_MOD ? known(0)
+                          : (arithmetic_value_t){.nonzero_without_value = true};
     return known(op == OP_DIV ? a / b : a % b);
   case OP_LEFT:
   case OP_RIGHT:
@@ -356,13 +358,21 @@ static SHELL_NONNULL(1) arithmetic_value_t
                 arithmetic_value_t value) {
   /* Visit unary source backwards once; physical continuations contain no
    * operator bytes. This preserves exact operator order without a stack. */
-  for (size_t i = end; value.known && i > start;) {
+  for (size_t i = end;
+       (value.known || value.nonzero_without_value) && i > start;) {
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_resource_error() != SHELL_OK) {
       p->valid = false;
       return (arithmetic_value_t){0};
     }
     char c = p->source[--i];
+    if (value.nonzero_without_value) {
+      if (c == '!')
+        value = known(0);
+      else if (c == '-' || c == '~')
+        value = (arithmetic_value_t){0};
+      continue;
+    }
     if (c == '-') {
       if (value.value == INT64_MIN)
         value.known = false;
@@ -636,10 +646,14 @@ shell_arithmetic_result_t shell_arithmetic_analyze(const char *source,
   skip_space(&p);
   bool supported = p.valid && p.position == length &&
                    shell_source_resource_error() == SHELL_OK;
-  value.known = value.known && !p.uncertain_expansion;
-  return (shell_arithmetic_result_t){supported, supported && value.known,
-                                     supported && value.known ? value.value
-                                                              : 0};
+  bool exact = supported && !p.uncertain_expansion && value.known;
+  return (shell_arithmetic_result_t){
+      .supported = supported,
+      .known = exact,
+      .nonzero_without_value =
+          supported && !p.uncertain_expansion && value.nonzero_without_value,
+      .value = exact ? value.value : 0,
+  };
 }
 
 static SHELL_NONNULL(1) shell_arithmetic_scalar_result_t
@@ -689,7 +703,9 @@ static SHELL_NONNULL(1) shell_arithmetic_scalar_result_t
   bool proved = supported && value.known && !p.uncertain_expansion &&
                 (!p.references || lookup);
   return (shell_arithmetic_scalar_result_t){
-      .result = {supported, proved, proved ? value.value : 0},
+      .result = {.supported = supported,
+                 .known = proved,
+                 .value = proved ? value.value : 0},
       .references = p.references,
       .mutation = p.mutation};
 }

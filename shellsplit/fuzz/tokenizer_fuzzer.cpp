@@ -9930,9 +9930,9 @@ static void run_fixed_oracles() {
         !shell_dep_graph_validate(&graph).valid ||
         graph.nodes[0].cmd.kind != SHELL_COMMAND_ARITHMETIC ||
         graph.nodes[0].cmd.arithmetic_truth !=
-            (fixture.truth < 0 ? SHELL_ARITHMETIC_UNKNOWN
-             : fixture.truth   ? SHELL_ARITHMETIC_NONZERO
-                               : SHELL_ARITHMETIC_ZERO)) {
+            (fixture.truth == -1 ? SHELL_ARITHMETIC_UNKNOWN
+             : fixture.truth     ? SHELL_ARITHMETIC_NONZERO
+                                 : SHELL_ARITHMETIC_ZERO)) {
       fprintf(stderr, "arithmetic command oracle failed: %s\n", source.c_str());
       abort();
     }

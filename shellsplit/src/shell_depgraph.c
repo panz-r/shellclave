@@ -31316,9 +31316,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       node->cmd.arithmetic_expression = cmd + arithmetic_content;
       node->cmd.arithmetic_expression_length =
           (uint32_t)(arithmetic_end - arithmetic_content);
-      node->cmd.arithmetic_truth = !arithmetic.known  ? SHELL_ARITHMETIC_UNKNOWN
-                                   : arithmetic.value ? SHELL_ARITHMETIC_NONZERO
-                                                      : SHELL_ARITHMETIC_ZERO;
+      node->cmd.arithmetic_truth =
+          arithmetic.nonzero_without_value || arithmetic.value
+              ? SHELL_ARITHMETIC_NONZERO
+          : arithmetic.known ? SHELL_ARITHMETIC_ZERO
+                             : SHELL_ARITHMETIC_UNKNOWN;
     }
     node->cmd.pipe_stdin_source = UINT32_MAX;
     node->cmd.pipe_stdin_target = UINT32_MAX;
@@ -32595,9 +32597,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin)
         outcomes = dep_static_command_status(effective_builtin);
       if (arithmetic_command)
-        outcomes = !arithmetic.known  ? DEP_STATUS_EITHER
-                   : arithmetic.value ? DEP_STATUS_MAY_SUCCEED
-                                      : DEP_STATUS_MAY_FAIL;
+        outcomes = arithmetic.nonzero_without_value || arithmetic.value
+                       ? DEP_STATUS_MAY_SUCCEED
+                   : arithmetic.known ? DEP_STATUS_MAY_FAIL
+                                      : DEP_STATUS_EITHER;
       if (conditional_command)
         outcomes = node->cmd.conditional_truth == SHELL_CONDITIONAL_UNKNOWN
                        ? DEP_STATUS_EITHER
@@ -46971,9 +46974,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             n->cmd.arithmetic_expression, n->cmd.arithmetic_expression_length);
         if (!arithmetic.supported ||
             n->cmd.arithmetic_truth !=
-                (!arithmetic.known  ? SHELL_ARITHMETIC_UNKNOWN
-                 : arithmetic.value ? SHELL_ARITHMETIC_NONZERO
-                                    : SHELL_ARITHMETIC_ZERO))
+                (arithmetic.nonzero_without_value || arithmetic.value
+                     ? SHELL_ARITHMETIC_NONZERO
+                 : arithmetic.known ? SHELL_ARITHMETIC_ZERO
+                                    : SHELL_ARITHMETIC_UNKNOWN))
           dep_validation_error(&r, "CMD node %u: inconsistent arithmetic truth",
                                i);
       }

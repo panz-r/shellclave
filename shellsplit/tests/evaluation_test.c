@@ -286,6 +286,7 @@ static int run_arithmetic(int argc, char **argv) {
         shell_arithmetic_analyze(expression, strlen(expression));
     int truth = shellsplit_arithmetic_cases[c].truth;
     CHECK(fact.supported && fact.known == (truth >= 0));
+    CHECK(fact.nonzero_without_value == (truth == -2));
     if (fact.known)
       CHECK((fact.value != 0) == (truth != 0));
     char source[512];
@@ -308,9 +309,9 @@ static int run_arithmetic(int argc, char **argv) {
           graph->nodes[0].cmd.arithmetic_expression_length ==
               strlen(expression));
     CHECK(graph->nodes[0].cmd.arithmetic_truth ==
-          (truth < 0 ? SHELL_ARITHMETIC_UNKNOWN
-           : truth   ? SHELL_ARITHMETIC_NONZERO
-                     : SHELL_ARITHMETIC_ZERO));
+          (truth == -1 ? SHELL_ARITHMETIC_UNKNOWN
+           : truth     ? SHELL_ARITHMETIC_NONZERO
+                       : SHELL_ARITHMETIC_ZERO));
     for (uint32_t e = 0; e < graph->edge_count; ++e) {
       CHECK(graph->edges[e].type != SHELL_EDGE_READ);
       if (graph->edges[e].type == SHELL_EDGE_WRITE)
