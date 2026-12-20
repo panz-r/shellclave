@@ -4871,7 +4871,7 @@ static SHELL_NONNULL(1) unsigned dep_read_value_class(
   if (facts->truncated)
     return 3u;
   unsigned value = 0;
-  for (uint32_t i = 0; i < facts->count; i++) {
+  for (uint32_t i = 0; i < facts->count && value != 3u; i++) {
     dep_route_kind_t kind = facts->routes[i].kind;
     value |= kind == DEP_ROUTE_ABSENT || kind == DEP_ROUTE_UNAVAILABLE ? 1u
              : kind == DEP_ROUTE_ALIAS || kind == DEP_ROUTE_INHERITED ||
