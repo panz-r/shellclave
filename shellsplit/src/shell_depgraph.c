@@ -3452,12 +3452,13 @@ static SHELL_NONNULL(3) bool dep_cd_option_byte(unsigned char byte,
   return true;
 }
 
-/* A quoted slash or dot-directory prefix survives splitting and makes
- * the first field an operand even when expansion supplies the suffix. */
+/* A quoted literal pathname prefix survives splitting, so its first
+ * field cannot become an option even when expansion supplies the suffix. */
 static SHELL_NONNULL(1) bool cd_quoted_path_prefix(const dep_token_t *word) {
   if (word->len < 2 || word->start[0] != '"')
     return false;
-  if (word->start[1] == '/')
+  if (word->start[1] == '/' || word->start[1] == '_' ||
+      shell_ascii_alnum((unsigned char)word->start[1]))
     return true;
   return word->start[1] == '.' && word->len >= 3 &&
          (word->start[2] == '/' ||
