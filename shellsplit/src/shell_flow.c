@@ -614,6 +614,18 @@ static inline SHELL_NONNULL(1, 2, 3) void flow_push_unseen(uint8_t *seen,
   }
 }
 
+void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
+                              shell_flow_point_set_t *out) {
+  memset(out->bits, 0, (graph->point_count + 7u) / 8u);
+  uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
+  flow_push_unseen(out->bits, pending, &count, start);
+  while (count) {
+    const shell_flow_point_t *point = &graph->points[pending[--count]];
+    for (uint8_t e = 0; e < point->successor_count; ++e)
+      flow_push_unseen(out->bits, pending, &count, point->successor[e]);
+  }
+}
+
 bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,
                              const shell_flow_reverse_t *index,
                              const uint16_t *roots, uint16_t root_count,

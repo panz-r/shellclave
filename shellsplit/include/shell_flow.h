@@ -140,6 +140,14 @@ static inline SHELL_NONNULL(1) bool shell_flow_point_contains(
   return (set->bits[id / 8u] & (1u << (id % 8u))) != 0;
 }
 
+/* Compute entry reachability for the chosen start, without a callback.
+ * start is a valid point in a graph with valid successor IDs and at most
+ * SHELL_FLOW_MAX_POINTS points. out replaces its previous contents and
+ * must not overlap graph. Only IDs in the graph are defined in the result.
+ * O(reached edges + points) time, no heap allocation. */
+void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
+                              shell_flow_point_set_t *out) SHELL_NONNULL(1, 3);
+
 /* Index points from which a root is reachable after removing every point in
  * cuts (including any roots in cuts). out replaces its previous contents.
  * graph, index and roots have the same topology and root preconditions as

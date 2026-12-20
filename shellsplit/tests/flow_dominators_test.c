@@ -42,9 +42,13 @@ static void check_index(const shell_flow_graph_t *g, uint16_t start) {
   shell_flow_dominators_t index;
   bool reachable[SHELL_FLOW_MAX_POINTS], without[SHELL_FLOW_MAX_POINTS];
   closure(g, start, SHELL_FLOW_NO_POINT, reachable);
+  shell_flow_point_set_t reached;
+  memset(&reached, 0xff, sizeof(reached)); /* An index replaces prior bits. */
+  shell_flow_forward_index(g, start, &reached);
   shell_flow_dominators_build(g, start, &index);
   for (uint16_t a = 0; a < g->point_count; ++a) {
     CHECK(shell_flow_reachable(&index, a) == reachable[a]);
+    CHECK(shell_flow_point_contains(&reached, a) == reachable[a]);
     if (reachable[a])
       closure(g, start, a, without);
     for (uint16_t b = 0; b < g->point_count; ++b)
