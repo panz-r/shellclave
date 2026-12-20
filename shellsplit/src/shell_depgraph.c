@@ -36817,6 +36817,24 @@ static SHELL_NONNULL(1, 3) shell_conditional_value_t
   return (shell_conditional_value_t){path, path_length, true};
 }
 
+/* Only plain scalar references enter the affix projection; the separate
+ * simple path proof owns parameter operators. */
+static SHELL_NONNULL(1) bool dep_loop_comparison_plain_fragments(
+    const char *word, size_t length) {
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  while (shell_source_next_word_fragment(word, length, &scan, &fragment)) {
+    const char *name;
+    size_t raw, logical;
+    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+        !dep_for_plain_parameter_name(word + fragment.start,
+                                      fragment.after - fragment.start, &name,
+                                      &raw, &logical))
+      return false;
+  }
+  return shell_source_resource_error() == SHELL_OK;
+}
+
 /* A composition's borrowed field lasts for the active analysis operation.
  * Its caller either copies it for publication or verifies the published bytes.
  */
@@ -36825,8 +36843,14 @@ static SHELL_NONNULL(1, 3) shell_conditional_value_t
                                    const dep_loop_variable_view_t *variables) {
   shell_conditional_value_t path =
       dep_loop_simple_comparison_path(word, length, variables);
-  if (path.known || length > UINT32_MAX ||
-      !dep_loop_plain_subject(word, length, false, NULL))
+  if (path.known || length > UINT32_MAX)
+    return path;
+  bool plain = dep_loop_plain_subject(word, length, false, NULL);
+  if (!plain &&
+      (!shell_source_work_charge(length) || memchr(word, '"', length) ||
+       memchr(word, '\'', length) || memchr(word, '\\', length) ||
+       !dep_loop_plain_subject(word, length, true, NULL) ||
+       !dep_loop_comparison_plain_fragments(word, length)))
     return path;
   dep_token_t token = {word, (uint32_t)length};
   const shell_dep_word_value_t *value;
