@@ -1103,14 +1103,15 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   if (!bounds.utf8_valid)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (pattern.has_nonascii_set && bounds.prefix != subject_length) {
-    /* A pair of singleton UTF-8 lists consumes two units. In this
-     * branch a longer byte selector cannot match in C/POSIX. */
-    if (pattern.count == 2u && pattern.atoms[0].kind == '[' &&
-        pattern.atoms[1].kind == '[' && subject_length > 2u) {
+    /* A fixed sequence of singleton UTF-8 lists consumes one unit per
+     * atom. A longer byte selector cannot match in C/POSIX. */
+    if (pattern.count >= 2u && pattern.atoms[0].kind == '[' &&
+        subject_length > pattern.count) {
       size_t cursor = 0, matched = 0, selectors = 0;
       bool hit = true;
-      for (size_t atom = 0; atom < 2u; ++atom) {
-        if (cursor >= pattern.length || pattern.bytes[cursor] != '[')
+      for (size_t atom = 0; atom < pattern.count; ++atom) {
+        if (pattern.atoms[atom].kind != '[' || cursor >= pattern.length ||
+            pattern.bytes[cursor] != '[')
           return SHELL_CASE_UNSUPPORTED_PATTERN;
         bool negate = pattern.atoms[atom].negate;
         size_t first = cursor + 1u + negate;
@@ -1136,7 +1137,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       }
       if (cursor != pattern.length)
         return SHELL_CASE_UNSUPPORTED_PATTERN;
-      if (hit && selectors == 2u && matched == subject_length) {
+      if (hit && selectors == pattern.count && matched == subject_length) {
         *modes |= CASE_MATCH_UTF8_MODE;
         return SHELL_CASE_MAY_MATCH;
       }
