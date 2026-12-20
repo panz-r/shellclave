@@ -4881,9 +4881,35 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_pattern_previously_missed(
 /* Pure question runs exclude every word of one length. If a contiguous
  * run also has a star, it excludes every word at or above that length.
  * Length is interpreted independently in each admitted executor mode. */
-static SHELL_NONNULL(1, 4, 5) bool case_proof_negative_length_piece(
+static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
     const char *source, size_t start, size_t end, uint32_t *exact,
-    unsigned *threshold) {
+    unsigned *threshold, unsigned depth) {
+  if (depth == 8)
+    return true; /* No witness beyond the bounded proof. */
+  if (end - start >= 3 && (source[start] == '@' || source[start] == '?') &&
+      source[start + 1] == '(') {
+    if (!shell_source_work_charge(2))
+      return false;
+    unsigned tail = 33;
+    uint32_t lengths = source[start] == '?' ? 1u : 0u;
+    for (size_t at = start + 2; at < end;) {
+      size_t stop;
+      if (!case_proof_choice_delimiter(source, at, end, &stop) ||
+          !case_proof_length_piece(source, at, stop, &lengths, &tail,
+                                   depth + 1))
+        return false;
+      if (source[stop] == ')') {
+        if (stop + 1 == end) {
+          *exact |= lengths;
+          if (tail < *threshold)
+            *threshold = tail;
+        }
+        return true;
+      }
+      at = stop + 1;
+    }
+    return true;
+  }
   unsigned length = 0;
   bool tail = false;
   for (size_t i = start; i < end; ++i) {
@@ -4919,8 +4945,7 @@ static SHELL_NONNULL(1, 2) bool case_proof_empty_negative_arm(
     for (size_t at = list; at <= close && threshold;) {
       size_t stop;
       if (!case_proof_choice_delimiter(source, at, close + 1, &stop) ||
-          !case_proof_negative_length_piece(source, at, stop, &exact,
-                                            &threshold))
+          !case_proof_length_piece(source, at, stop, &exact, &threshold, 0))
         return false;
       at = stop + 1;
     }
@@ -4949,8 +4974,8 @@ static SHELL_NONNULL(1, 2) bool case_proof_universal_length_arm(
       if (!shell_source_work_charge(2))
         return false;
       exact |= 1u;
-    } else if (!case_proof_negative_length_piece(source, start, end, &exact,
-                                                 &threshold))
+    } else if (!case_proof_length_piece(source, start, end, &exact, &threshold,
+                                        0))
       return false;
   }
   if (threshold > 32)
