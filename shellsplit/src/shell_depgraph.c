@@ -1392,7 +1392,7 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
         uint32_t target;
         if (!current[0])
           break;
-        if (!parents)
+        if (!parents || (current[0] == '/' && current[1] == '\0'))
           return current_offset;
         if (parents == 1 ? dep_cwd_single_parent(&g->cwd_buf, index,
                                                  current_offset, effective_size,
