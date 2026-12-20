@@ -20978,6 +20978,21 @@ TEST(lowered_loop_printf_locale_character_data) {
   pass_count++;
 }
 
+TEST(lowered_loop_printf_explicit_decimal_sign) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in 1 2; do printf '%+d %+i' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in 1; do printf '%+8d' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%+u' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%+n' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_printf_escape_data) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do printf '%b' \"$i\\\\n\" >out; done", &graph) ==
@@ -38263,6 +38278,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_printf_alternate_unsigned);
   RUN(lowered_loop_printf_ascii_unicode_escapes);
   RUN(lowered_loop_printf_locale_character_data);
+  RUN(lowered_loop_printf_explicit_decimal_sign);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_printf_left_aligned_precision_only);
