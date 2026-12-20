@@ -1179,7 +1179,7 @@ static SHELL_NONNULL(1) bool literal_dynamic_rhs(const char *word,
  * executor's extglob option. Admission still excludes dynamic patterns. */
 enum {
   CONDITIONAL_EXTGLOB_FEATURES =
-      CASE_NFA_OPTIONAL | CASE_NFA_REPEAT | CASE_NFA_SEQUENCE
+      CASE_NFA_OPTIONAL | CASE_NFA_REPEAT | CASE_NFA_SEQUENCE | CASE_NFA_NEST
 };
 
 static SHELL_NONNULL(1, 5) bool comparison_rhs(
