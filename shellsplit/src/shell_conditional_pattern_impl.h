@@ -1008,9 +1008,13 @@ shell_error_t shell_case_select_arms(const char *source,
         has_successor && clause->terminator == SHELL_CASE_END_FALLTHROUGH;
     bool retest =
         has_successor && clause->terminator == SHELL_CASE_END_TEST_NEXT;
-    if ((fallthrough || retest) && !subject)
+    /* An empty retest arm does not consume any selector alternatives.
+     * Still admit its pattern before continuing. */
+    bool empty_retest = group->end && !subject && !forced && retest &&
+                        !clause->command_count && !clause->group_count;
+    if ((fallthrough || (retest && !empty_retest)) && !subject)
       return SHELL_EPARSE;
-    result.sequential |= fallthrough || retest;
+    result.sequential |= fallthrough || (retest && !empty_retest);
     const char *value = remaining && !forced ? subject : NULL;
     shell_case_match_t match = shell_case_clause_match(
         source, clause->patterns_start, clause->body_start, value,
@@ -1022,6 +1026,10 @@ shell_error_t shell_case_select_arms(const char *source,
     if (match == SHELL_CASE_UNSUPPORTED_PATTERN ||
         (value && match == SHELL_CASE_MAY_MATCH))
       return SHELL_EPARSE;
+    if (empty_retest) {
+      selected[arm] = false;
+      continue;
+    }
     selected[arm] = forced || (remaining && match != SHELL_CASE_NO_MATCH);
     if (selected[arm]) {
       bool has_body = clause->command_count != 0 || clause->group_count != 0;

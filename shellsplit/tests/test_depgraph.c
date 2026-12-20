@@ -29620,6 +29620,20 @@ TEST(case_fallthrough_carries_returning_state) {
   pass_count++;
 }
 
+TEST(case_empty_retest_does_not_consume_unknown_selector) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case \"$mode\" in x) ;;& x) cat <first ;; "
+               "*) cat <other ;; esac",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "first") >= 0 &&
+         find_file_doc(&graph, "other") >= 0);
+  ASSERT(parse("case \"$mode\" in x) cat <first ;;& *) cat <other ;; esac",
+               &graph) == SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
 TEST(case_retest_carries_state_past_unmatched_arms) {
   shell_dep_graph_t graph;
   ASSERT(parse("case x in x) exec 3<input ;;& y) cat <skipped ;; "
@@ -31549,6 +31563,7 @@ int main(int argc, char **argv) {
   RUN(case_exact_selector_memo_and_validation);
   RUN(case_final_nonbreaking_terminator_needs_no_selector_proof);
   RUN(case_fallthrough_carries_returning_state);
+  RUN(case_empty_retest_does_not_consume_unknown_selector);
   RUN(case_retest_carries_state_past_unmatched_arms);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
