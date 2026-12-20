@@ -5113,10 +5113,19 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
         }
         width = 0;
         star = false;
-      } else if (source[i] == '*')
-        star = true;
-      else if (source[i] != '?' || ++width > 32u)
-        return true;
+      } else {
+        /* Only exact empty quotes survive this proof. A literal byte
+         * would make the exclusion depend on content, not just length. */
+        size_t empty = case_proof_empty_quote_width(source + i, end - 1u - i);
+        if (empty) {
+          if (!shell_source_work_charge(empty - 1u))
+            return false;
+          i += empty - 1u;
+        } else if (source[i] == '*')
+          star = true;
+        else if (source[i] != '?' || ++width > 32u)
+          return true;
+      }
     }
     uint32_t below = tail >= 32u ? UINT32_MAX : (UINT32_C(1) << tail) - 1u;
     *exact |= ~excluded & below;
