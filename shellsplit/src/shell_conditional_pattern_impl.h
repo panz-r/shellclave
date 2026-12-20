@@ -1177,7 +1177,7 @@ static SHELL_NONNULL(1) bool literal_dynamic_rhs(const char *word,
 
 /* Conditional RHS matching uses extglob semantics without requiring the
  * executor's extglob option. Admission still excludes dynamic patterns. */
-enum { CONDITIONAL_EXTGLOB_FEATURES = CASE_NFA_OPTIONAL };
+enum { CONDITIONAL_EXTGLOB_FEATURES = CASE_NFA_OPTIONAL | CASE_NFA_REPEAT };
 
 static SHELL_NONNULL(1, 5) bool comparison_rhs(
     const char *s, size_t n, size_t p, size_t end,

@@ -2645,6 +2645,15 @@ static void case_graph_dispatch(void) {
   CHECK(case_input_deliveries("chosen") == 0 &&
         case_input_deliveries("fallback") == 1);
 
+  source_parse("if [[ abba == +(a|b) ]]; then cat <chosen; "
+               "else cat <fallback; fi");
+  CHECK(case_input_deliveries("chosen") == 1 &&
+        case_input_deliveries("fallback") == 0);
+  source_parse("if [[ abbc == *(a|b) ]]; then cat <chosen; "
+               "else cat <fallback; fi");
+  CHECK(case_input_deliveries("chosen") == 0 &&
+        case_input_deliveries("fallback") == 1);
+
   source_parse("case v1 in v?) cat <selected ;; *) cat <fallback ;; esac");
   CHECK(case_input_deliveries("selected") == 1 &&
         case_input_deliveries("fallback") == 0);
