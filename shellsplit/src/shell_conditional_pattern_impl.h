@@ -869,6 +869,8 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"},
       {"[:print:]",
        " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"},
+      {"[:word:]",
+       "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"},
       {"[:xdigit:]", "0123456789ABCDEFabcdef"},
   };
   if (p->length < 4 || p->bytes[0] != '[' || p->bytes[p->length - 1] != ']')
