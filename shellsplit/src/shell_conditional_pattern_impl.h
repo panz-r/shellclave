@@ -2789,8 +2789,13 @@ typedef struct {
   bool nullable;
 } case_proof_repetition_t;
 
-static SHELL_NONNULL(1, 4) bool case_proof_repetition_parts(
-    const char *source, size_t start, size_t end,
+static SHELL_NONNULL(1, 4) bool case_proof_choice_delimiter(const char *pattern,
+                                                            size_t i,
+                                                            size_t end,
+                                                            size_t *at);
+
+static SHELL_NONNULL(1, 5) bool case_proof_repetition_parts(
+    const char *source, size_t start, size_t end, bool nested,
     case_proof_repetition_t *parts) {
   size_t opener = start;
   while (opener < end && source[opener] != '*' && source[opener] != '+') {
@@ -2819,6 +2824,16 @@ static SHELL_NONNULL(1, 4) bool case_proof_repetition_parts(
         return true;
       }
       word = i + 1;
+    } else if (nested && (c == '@' || c == '?') && end - i > 1 &&
+               source[i + 1] == '(') {
+      size_t delimiter = i + 2;
+      if (!shell_source_work_charge(1))
+        return false;
+      do {
+        if (!case_proof_choice_delimiter(source, delimiter, end, &delimiter))
+          return false;
+      } while (source[delimiter++] == '|');
+      i = delimiter - 1;
     } else if (c == '[') {
       size_t after = i;
       bool complement;
@@ -2838,7 +2853,17 @@ static SHELL_NONNULL(1) size_t
       return end;
     if (source[start] == '|')
       break;
-    ++start;
+    if ((source[start] == '@' || source[start] == '?') && end - start > 1 &&
+        source[start + 1] == '(') {
+      if (!shell_source_work_charge(1))
+        return end;
+      start += 2;
+      do {
+        if (!case_proof_choice_delimiter(source, start, end, &start))
+          return end;
+      } while (source[start++] == '|');
+    } else
+      ++start;
   }
   return start;
 }
@@ -2890,8 +2915,8 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
                                                           size_t start,
                                                           size_t end) {
   case_proof_repetition_t outer, inner;
-  if (!case_proof_repetition_parts(source, other, other_end, &outer) ||
-      !case_proof_repetition_parts(source, start, end, &inner))
+  if (!case_proof_repetition_parts(source, other, other_end, false, &outer) ||
+      !case_proof_repetition_parts(source, start, end, true, &inner))
     return false;
   size_t after_prefix;
   if (!case_proof_fixed_prefix(source, other, outer.list - 2, start,
@@ -3066,6 +3091,10 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_each_finite_word(
   return true;
 }
 
+static SHELL_NONNULL(1, 4, 5) bool case_proof_each_nested_word(
+    const char *pattern, size_t start, size_t end,
+    case_proof_word_visitor_t visit, const void *context);
+
 typedef struct {
   const char *source;
   const case_proof_repetition_t *outer;
@@ -3074,6 +3103,8 @@ typedef struct {
 static SHELL_NONNULL(1, 3) bool case_proof_repetition_word_visit(
     const char *word, size_t length, const void *data) {
   const case_proof_repetition_words_t *context = data;
+  if (!length)
+    return context->outer->nullable;
   return case_proof_repetition_word(context->source, word, 0, length,
                                     context->outer);
 }
@@ -3083,7 +3114,9 @@ static SHELL_NONNULL(1, 4) bool case_proof_repetition_finite_covers(
     const case_proof_repetition_t *outer) {
   case_proof_repetition_words_t context = {source, outer};
   return case_proof_each_finite_word(
-      source, start, stop, case_proof_repetition_word_visit, &context);
+             source, start, stop, case_proof_repetition_word_visit, &context) ||
+         case_proof_each_nested_word(
+             source, start, stop, case_proof_repetition_word_visit, &context);
 }
 
 typedef struct {
@@ -3328,8 +3361,9 @@ typedef struct case_proof_tail {
 } case_proof_tail_t;
 
 typedef struct {
-  case_proof_missed_words_t misses;
   const char *pattern;
+  case_proof_word_visitor_t visit;
+  const void *context;
   char word[SHELL_CASE_LOCAL_BYTES];
   unsigned words;
 } case_proof_nested_t;
@@ -3465,18 +3499,26 @@ static SHELL_NONNULL(1) bool case_proof_nested_walk(
   if (proof->words == MAX_WORDS)
     return false;
   ++proof->words;
-  return case_proof_missed_word_visit(proof->word, length, &proof->misses);
+  return proof->visit(proof->word, length, proof->context);
+}
+
+static SHELL_NONNULL(1, 4, 5) bool case_proof_each_nested_word(
+    const char *pattern, size_t start, size_t end,
+    case_proof_word_visitor_t visit, const void *context) {
+  if (end - start > SHELL_CASE_LOCAL_BYTES)
+    return false;
+  case_proof_nested_t proof = {
+      .pattern = pattern, .visit = visit, .context = context};
+  return case_proof_nested_walk(&proof, start, end, NULL, 0, 0);
 }
 
 static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_nested_covered(
     const char *source, const shell_parse_result_t *parsed,
     const uint16_t *misses, uint16_t count, const char *pattern, size_t start,
     size_t end) {
-  if (end - start > SHELL_CASE_LOCAL_BYTES)
-    return false;
-  case_proof_nested_t proof = {.misses = {source, parsed, misses, count},
-                               .pattern = pattern};
-  return case_proof_nested_walk(&proof, start, end, NULL, 0, 0);
+  const case_proof_missed_words_t context = {source, parsed, misses, count};
+  return case_proof_each_nested_word(pattern, start, end,
+                                     case_proof_missed_word_visit, &context);
 }
 
 static SHELL_NONNULL(1, 2, 3, 5) bool case_clause_covered(
