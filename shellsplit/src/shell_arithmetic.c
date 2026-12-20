@@ -228,6 +228,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                              : truth_nonzero(left) && truth_nonzero(right));
   }
   if (!left.known || !right.known) {
+    /* Both operands must evaluate successfully even if zero
+     * annihilates the result of the operation. */
+    if ((op == OP_MUL || op == OP_BITAND) &&
+        ((left.known && left.value == 0 && truth_known(right)) ||
+         (right.known && right.value == 0 && truth_known(left))))
+      return known(0);
     /* One executor width fixes both quotient values. */
     if (left.boundary_quotient && right.boundary_quotient) {
       switch (op) {
