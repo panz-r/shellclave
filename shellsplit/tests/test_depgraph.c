@@ -20441,6 +20441,19 @@ TEST(lowered_loop_printf_terminal_short_hex) {
   pass_count++;
 }
 
+TEST(lowered_loop_printf_escape_data_literal_field) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in text; do printf '[%-7.3b]' \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in text; do printf '%*b' 2 \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in text; do printf '%1025b' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_printf_escape_data) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do printf '%b' \"$i\\\\n\" >out; done", &graph) ==
@@ -35439,6 +35452,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_printf_terminated_short_hex);
   RUN(lowered_loop_printf_character_literal_width);
   RUN(lowered_loop_printf_terminal_short_hex);
+  RUN(lowered_loop_printf_escape_data_literal_field);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_printf_left_aligned_precision_only);
