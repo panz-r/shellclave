@@ -1115,9 +1115,11 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           return SHELL_CASE_UNSUPPORTED_PATTERN;
         bool negate = pattern.atoms[atom].negate;
         size_t first = cursor + 1u + negate;
-        if (first >= pattern.length || pattern.bytes[first] < 128u)
+        if (first >= pattern.length)
           return SHELL_CASE_UNSUPPORTED_PATTERN;
-        size_t width = conditional_utf8_literal_width(&pattern, first);
+        size_t width = pattern.bytes[first] < 128u
+                           ? 1u
+                           : conditional_utf8_literal_width(&pattern, first);
         size_t end = first + width;
         if (!width || end >= pattern.length || pattern.bytes[end] != ']' ||
             pattern.quoted[end])
