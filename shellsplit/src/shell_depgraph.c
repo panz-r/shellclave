@@ -45730,6 +45730,10 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
   uint32_t last_command_op = UINT32_MAX;
   uint64_t last_dynamic_tokens = 0;
   bool seen_case = false, seen_abstract_case = false;
+  struct {
+    uint32_t source_offset;
+    size_t owner_plus_one;
+  } case_owners[4] = {0};
   uint64_t active_case_path[SHELL_MAX_GROUPS] = {0};
   dep_sair_case_record_t *case_paths = NULL;
   uint32_t case_path_count = 0;
@@ -46145,10 +46149,21 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
       break;
     case SHELL_SAIR_CASE_SELECTION: {
       seen_case = true;
-      size_t owner = 0;
-      while (owner < span_count && (spans[owner].kind != SHELL_LOOP_CASE ||
-                                    spans[owner].start != op->source_offset))
-        ++owner;
+      size_t slot = (op->source_offset ^ (op->source_offset >> 4)) & 3u;
+      size_t owner;
+      if (case_owners[slot].owner_plus_one &&
+          case_owners[slot].source_offset == op->source_offset) {
+        owner = case_owners[slot].owner_plus_one - 1;
+      } else {
+        owner = 0;
+        while (owner < span_count && (spans[owner].kind != SHELL_LOOP_CASE ||
+                                      spans[owner].start != op->source_offset))
+          ++owner;
+        if (owner < span_count) {
+          case_owners[slot].source_offset = op->source_offset;
+          case_owners[slot].owner_plus_one = owner + 1;
+        }
+      }
       if (!case_graph || owner == span_count || !i ||
           i + 1 >= graph->sair_operation_count ||
           spans[owner].end - spans[owner].start != op->source_length ||
