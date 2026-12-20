@@ -108,6 +108,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     if (!total_property(r->first.kind) || r->second.kind != SG_EFFECT_NONE)
       return false;
     break;
+  case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+           !r->join && valid_clause(&r->second);
   default:
     return false;
   }
@@ -628,6 +632,106 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
   return SG_OK;
 }
 
+/* Only a complete, unlowered flat list qualifies. ARG edges retain
+ * pathname operands, not additional executions. The remaining admitted
+ * edges must connect exactly the consecutive graph commands. */
+static bool success_chain(const shell_dep_graph_t *g, uint8_t *connector) {
+  if (g->sair_source || g->status != SHELL_DEP_STATUS_OK)
+    return false;
+  uint32_t previous = UINT32_MAX;
+  uint32_t preceding[SHELL_DEP_MAX_NODES];
+  for (uint32_t i = 0; i < g->node_count; ++i) {
+    const shell_dep_node_t *node = &g->nodes[i];
+    if ((node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE) ||
+        (node->type == SHELL_NODE_FD && node->fd.number <= 2u))
+      continue;
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        !node->cmd.effective_command_known ||
+        node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+        node->cmd.backgrounded || node->cmd.group_depth ||
+        node->cmd.pipeline_negation_count ||
+        node->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+        node->cmd.has_redirections || node->execution_ordinal)
+      return false;
+    preceding[i] = previous;
+    previous = i;
+  }
+  for (uint32_t i = 0; i < g->edge_count; ++i) {
+    const shell_dep_edge_t *edge = &g->edges[i];
+    const shell_dep_node_t *from = &g->nodes[edge->from];
+    const shell_dep_node_t *to = &g->nodes[edge->to];
+    if (edge->type == SHELL_EDGE_ARG ||
+        (edge->type == SHELL_EDGE_READ && from->type == SHELL_NODE_FD &&
+         to->type == SHELL_NODE_CMD && from->fd.number == 0 &&
+         edge->target_fd == 0) ||
+        (edge->type == SHELL_EDGE_WRITE && to->type == SHELL_NODE_FD &&
+         from->type == SHELL_NODE_CMD && to->fd.number > 0 &&
+         edge->source_fd == to->fd.number))
+      continue;
+    if ((edge->type != SHELL_EDGE_SEQ && edge->type != SHELL_EDGE_AND &&
+         edge->type != SHELL_EDGE_OR) ||
+        from->type != SHELL_NODE_CMD || to->type != SHELL_NODE_CMD ||
+        preceding[edge->to] != edge->from || connector[edge->to])
+      return false;
+    connector[edge->to] = (uint8_t)edge->type;
+  }
+  for (uint32_t i = 0; i < g->node_count; ++i)
+    if (g->nodes[i].type == SHELL_NODE_CMD && preceding[i] != UINT32_MAX &&
+        !connector[i])
+      return false;
+  return true;
+}
+
+/* Track only paths with no definite successful verifier yet. Each
+ * unmodeled simple command may return either status. A skipped command
+ * carries the list status, never its own. This overapproximation can
+ * prove a prerequisite, but a surviving path is not a runtime witness. */
+static sg_error_t eval_prior_success(const sg_effect_step_t *step,
+                                     const shell_dep_graph_t *g,
+                                     const uint8_t *connector, bool flat,
+                                     uint32_t *visits, sg_effect_result_t *best,
+                                     int *rank) {
+  enum { SUCCESS = 1u, FAILURE = 2u, EITHER = SUCCESS | FAILURE };
+  unsigned unguarded = EITHER;
+  sg_error_t error = SG_OK;
+  for (uint32_t i = 0; i < g->node_count; ++i) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    const shell_dep_node_t *node = &g->nodes[i];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    unsigned required = flat && connector[i] == SHELL_EDGE_AND  ? SUCCESS
+                        : flat && connector[i] == SHELL_EDGE_OR ? FAILURE
+                                                                : EITHER;
+    if (!(unguarded & required))
+      continue;
+
+    fact_truth_t target =
+        command_test(node, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (target != FACT_NO) {
+      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, i,
+               UINT32_MAX);
+      /* The first unresolved target already reaches this rule's rank.
+       * Other rules can still supply a confirmed witness of equal rank. */
+      return SG_OK;
+    }
+
+    if (flat) {
+      fact_truth_t guard =
+          command_test(node, step->rule.second.owner_policy, &error);
+      if (error != SG_OK)
+        return error;
+      unguarded =
+          (unguarded & ~required) | (guard == FACT_YES ? FAILURE : EITHER);
+    }
+  }
+  return SG_OK;
+}
+
 sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                           const shell_dep_graph_t *graph,
                           sg_effect_result_t *out) {
@@ -635,11 +739,24 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   int rank = -1;
   uint32_t visits = 0;
   sg_error_t error = SG_OK;
+  uint8_t connector[SHELL_DEP_MAX_NODES] = {0};
+  bool chain_checked = false, flat = false;
   for (size_t p = 0; p < plan->count; ++p) {
     const sg_effect_step_t *step = &plan->steps[p];
     if (step->rank < rank ||
         (step->rank == rank && best.status == SG_EFFECT_MATCH))
       break;
+    if (step->rule.action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS) {
+      if (!chain_checked) {
+        flat = success_chain(graph, connector);
+        chain_checked = true;
+      }
+      error = eval_prior_success(step, graph, connector, flat, &visits, &best,
+                                 &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
     if (step->rule.join == SG_EFFECT_JOIN_SCOPE) {
       bool decided = false;
       error = eval_scope(step, graph, &visits, &best, &rank, &decided);

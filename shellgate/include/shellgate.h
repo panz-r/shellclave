@@ -239,6 +239,17 @@ typedef enum {
    * Unknown carries the configured outcome, not the legacy REVIEW fallback.
    * A requirement does not fail for lack of applicable commands. */
   SG_EFFECT_REQUIRE,
+  /* first/second are COMMAND clauses with borrowed owner policies for the
+   * target and verifier respectively; join must be zero. Before any
+   * represented target, require a prior successful invocation matching
+   * the verifier policy on every modeled route to that target. The first
+   * implementation proves this only for flat, foreground lists of direct
+   * simple commands connected by sequence, &&, or || (no pipes, groups,
+   * wrappers, redirects, or status inversion). A missing proof contributes
+   * the configured outcome with UNKNOWN status. No applicable target
+   * contributes nothing. This is a static condition on reaching the target,
+   * not a runtime guarantee or executable identity check. */
+  SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
 } sg_effect_action_t;
 
 typedef struct {
@@ -247,7 +258,8 @@ typedef struct {
   /* A second clause requires a join between distinct witnesses. OWNER joins
    * both owners; FILE joins lexical FILE identities; PEER_TO_OWNER joins
    * the first pipe consumer to the second owner. Keyed flags are conjunctive.
-   * SCOPE checks representation in one graph without a common key. */
+   * SCOPE checks representation in one graph without a common key.
+   * REQUIRE_PRIOR_SUCCESS uses the second clause as a verifier, not a join. */
   uint32_t join;
   /* A non-promoting floor: REVIEW, NEEDS_REASON, DENY, or DENY_ESCALATE.
    * The action states how predicate truth contributes that floor. */

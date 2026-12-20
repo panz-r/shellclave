@@ -572,6 +572,134 @@ static void test_reduction(sg_gate_t *gate) {
   }
 }
 
+static void test_prior_success(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("verify a");
+  add_command_pattern(commands, "verify b");
+  add_command_pattern(commands, "deploy");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "inspect");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *verifier = command_policy("verify a");
+  add_command_pattern(verifier, "verify b");
+  st_policy_t *target = command_policy("deploy");
+  sg_effect_rule_t rule = {
+      .id = 121,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = target},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = verifier},
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify a && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  check(gate, "verify a && inspect && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify a || verify b && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "verify a || verify b && deploy; inspect", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "inspect", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "verify a; deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "verify a || deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "probe || verify a && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        121);
+  check(gate, "verify a && inspect; deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        121);
+  check(gate, "verify a | inspect && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate, "! verify a && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "verify a >log && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        121);
+  check(gate, "if probe; then verify a; else verify b; fi && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+
+  st_policy_t *only_a = command_policy("verify a");
+  rule.second.owner_policy = only_a;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "verify a || verify b && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  rule.second.owner_policy = target;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+
+  rule.join = SG_EFFECT_JOIN_SCOPE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.join = 0;
+  rule.second.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  check(gate, "deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  sg_gate_free(gate);
+  st_policy_free(only_a);
+  st_policy_free(target);
+  st_policy_free(verifier);
+  st_policy_free(commands);
+}
+
+/* A concrete status table for the bounded abstract model, independent of
+ * the compiled evaluator's propagation of unguarded list statuses. */
+static bool oracle_unguarded(const unsigned connector[3], unsigned guards) {
+  for (unsigned outcomes = 0; outcomes < 8; ++outcomes) {
+    bool verified = false, succeeded = (outcomes & 1u) != 0;
+    verified |= succeeded && (guards & 1u);
+    for (unsigned i = 0; i < 3; ++i) {
+      bool runs = connector[i] == 0 || (connector[i] == 1) == succeeded;
+      if (i == 2) {
+        if (runs && !verified)
+          return true;
+      } else if (runs) {
+        unsigned bit = 2u << i;
+        succeeded = (outcomes & bit) != 0;
+        verified |= succeeded && (guards & bit);
+      }
+    }
+  }
+  return false;
+}
+
+static void test_prior_success_status_table(sg_gate_t *gate) {
+  static const char *names[] = {"stage_a", "stage_b", "stage_c"};
+  static const char *operators[] = {";", "&&", "||"};
+  st_policy_t *target = command_policy("deploy");
+  for (unsigned guards = 0; guards < 8; ++guards) {
+    st_policy_t *verify = command_policy("irrelevant");
+    for (unsigned i = 0; i < 3; ++i)
+      if (guards & (1u << i))
+        add_command_pattern(verify, names[i]);
+    sg_effect_rule_t rule = {
+        .id = 122,
+        .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = target},
+        .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = verify},
+        .outcome = SG_VERDICT_DENY,
+        .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+    };
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    for (unsigned op = 0; op < 27; ++op) {
+      unsigned c[3] = {op % 3, (op / 3) % 3, op / 9};
+      char source[80];
+      int len = snprintf(source, sizeof source, "%s %s %s %s %s %s deploy",
+                         names[0], operators[c[0]], names[1], operators[c[1]],
+                         names[2], operators[c[2]]);
+      CHECK(len > 0 && (size_t)len < sizeof source);
+      CHECK(shell_dep_graph_parse(source, (size_t)len, "/project", NULL,
+                                  &graph) == SHELL_DEP_OK);
+      sg_effect_result_t effect;
+      CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
+            SG_OK);
+      bool unguarded = oracle_unguarded(c, guards);
+      CHECK(effect.status ==
+            (unguarded ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH));
+      if (unguarded)
+        CHECK(effect.verdict == SG_VERDICT_DENY && effect.rule_id == 122);
+    }
+    CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
+    st_policy_free(verify);
+  }
+  st_policy_free(target);
+}
+
 static void test_many_rules(sg_gate_t *gate) {
   static sg_effect_rule_t rules[5000];
   for (size_t i = 0; i < sizeof(rules) / sizeof(*rules); ++i)
@@ -673,6 +801,8 @@ int main(void) {
   test_five_policies(gate);
   test_policy_defined_utility();
   test_context_opcodes();
+  test_prior_success();
+  test_prior_success_status_table(gate);
   test_scope_join(gate);
   test_reduction(gate);
   test_many_rules(gate);
