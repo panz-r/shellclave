@@ -331,6 +331,18 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
           (op == OP_ADD || op == OP_BITOR || op == OP_XOR)) ||
          (left.value == 1 && op == OP_MUL)))
       return right;
+    if (op == OP_BITAND && left.lower_two && right.lower_two) {
+      /* All nonzero members of [-2,0] share every high set bit. */
+      bool nonzero = truth_nonzero(left) && truth_nonzero(right);
+      int a = parity(left), b = parity(right);
+      return (arithmetic_value_t){
+          .defined = !nonzero,
+          .nonzero = nonzero,
+          .lower_two = true,
+          .parity = a == PARITY_EVEN || b == PARITY_EVEN ? PARITY_EVEN
+                    : a == PARITY_ODD && b == PARITY_ODD ? PARITY_ODD
+                                                         : PARITY_UNKNOWN};
+    }
     /* Odd operands share a set low bit. Keep this after exact masks
      * and identities so stronger facts are not replaced. */
     if (op == OP_BITAND && parity(left) == PARITY_ODD &&
