@@ -208,22 +208,43 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
         size_t tail = scalar + width;
         if (!width || !case_nfa_active(n, tail, '.') ||
             !case_nfa_active(n, tail + 1u, ']') ||
-            (case_nfa_active(n, tail + 2u, '-') &&
-             !case_nfa_active(n, tail + 3u, ']')) ||
             !shell_source_work_charge(width + 3u))
           return false;
         for (size_t j = 1; j < width; ++j)
           if (n->word->quoted[scalar + j])
             return false;
+        size_t stop = tail + 2u;
+        bool range = false;
+        if (case_nfa_active(n, stop, '-') &&
+            !case_nfa_active(n, stop + 1u, ']')) {
+          size_t rhs = stop + 3u;
+          if (!case_nfa_active(n, stop + 1u, '[') ||
+              !case_nfa_active(n, stop + 2u, '.') || rhs >= n->word->count ||
+              width > n->word->count - rhs ||
+              memcmp(n->word->bytes + scalar, n->word->bytes + rhs, width) ||
+              !case_nfa_active(n, rhs + width, '.') ||
+              !case_nfa_active(n, rhs + width + 1u, ']') ||
+              !shell_source_work_charge(width + 4u))
+            return false;
+          for (size_t j = 0; j < width; ++j)
+            if (n->word->quoted[rhs + j])
+              return false;
+          stop = rhs + width + 2u;
+          range = true;
+        }
         if (n->utf8) {
           if (n->wide_count >= sizeof n->wide_positions)
             return false;
           n->wide_positions[n->wide_count++] = (uint8_t)scalar;
           ++set.wide_count;
+          if (range) {
+            set.excluded = 0;
+            set.uncertain = n->uncertain_set = true;
+          }
         }
-        /* The byte matcher cannot resolve a multi-byte symbol spelling
-         * here. Its invalid sentinel is not a byte in a strict selector. */
-        i = tail + 1u;
+        /* A standalone wide name or two identical wide names resolve only
+         * to the byte-mode invalid sentinel, outside a strict selector. */
+        i = stop - 1u;
         continue;
       }
       if (case_nfa_active(n, after, '-') &&
