@@ -13050,17 +13050,22 @@ static SHELL_NONNULL(1) void dep_cwd_branch_finish(
         if (entry->mask & (1u << outcome))
           dep_case_cwd_add(exit, 0, entry->state[outcome], imprecise);
   } else {
-    for (unsigned pending = flow->mask & 0x1fu; pending;
-         pending &= pending - 1u) {
-      unsigned outcome = (unsigned)shell_ctz32(pending);
-      dep_cwd_add(exit, outcome, flow->state[outcome]);
-    }
+    /* With no prior branch exits, the current list is already the join. */
+    if (!exit->mask)
+      exit = flow;
+    else
+      for (unsigned pending = flow->mask & 0x1fu; pending;
+           pending &= pending - 1u) {
+        unsigned outcome = (unsigned)shell_ctz32(pending);
+        dep_cwd_add(exit, outcome, flow->state[outcome]);
+      }
     if (frame->cwd_if_section[group][0] == SHELL_RANGE_ROLE_THEN &&
         (frame->cwd_if_failure[group].mask & DEP_STATUS_MAY_FAIL))
       dep_cwd_add(exit, 0, frame->cwd_if_failure[group].state[1]);
   }
-  *flow = *exit;
-  *exit = (dep_cwd_flow_t){0};
+  if (flow != exit)
+    *flow = *exit;
+  frame->cwd_if_exit[group] = (dep_cwd_flow_t){0};
   frame->cwd_if_failure[group] = (dep_cwd_flow_t){0};
   frame->cwd_if_section[group][0] = frame->cwd_if_section[group][1] = 0;
 }
