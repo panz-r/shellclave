@@ -827,6 +827,8 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   return bytes ? SHELL_CASE_MATCH : SHELL_CASE_NO_MATCH;
 }
 
+#include "shell_case_extglob_impl.h"
+
 /* Keep the larger matching frame off the ordinary single-star path. Only an
  * evaluated alternative can add mode-specific evidence. */
 #if defined(__GNUC__) || defined(__clang__)
@@ -840,6 +842,14 @@ static SHELL_NONNULL(1, 5) bool case_extended_match(const char *word,
   if (shell_source_word_has_dynamic_syntax_in_context(word, length,
                                                       SHELL_SOURCE_WORD_CASE))
     return false;
+  if (case_extglob_candidate(word, length)) {
+    shell_case_match_t group =
+        case_extglob_match(word, length, subject, subject_length);
+    if (group == SHELL_CASE_MATCH)
+      *modes = CASE_MATCH_BOTH_MODES;
+    if (group != SHELL_CASE_UNSUPPORTED_PATTERN)
+      return group != SHELL_CASE_MATCH_LIMIT;
+  }
   if (length <= SHELL_CASE_LOCAL_BYTES && memchr(word, '[', length)) {
     shell_case_match_t sets =
         case_explicit_set_match(word, length, subject, subject_length, modes);
@@ -926,7 +936,8 @@ shell_case_match_t shell_case_clause_match(const char *source, size_t start,
                                       builder.has_star};
       if (shell_case_pattern_matches(&pattern, subject, subject_length))
         modes = CASE_MATCH_BOTH_MODES;
-    } else if (builder.needs_extended &&
+    } else if ((builder.needs_extended ||
+                case_extglob_candidate(source + start, length)) &&
                shell_source_resource_error() == SHELL_OK) {
       const char *value = modes == CASE_MATCH_BOTH_MODES ? NULL : subject;
       supported = case_extended_match(source + start, length, value,
