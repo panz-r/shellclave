@@ -1419,6 +1419,18 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
     return current_offset;
   }
   size_t length = prefix_len + rel_len;
+  if (rel[0] == '/' && length >= sizeof(temp_path)) {
+    /* The backward normalizer can read a disjoint absolute operand
+     * directly; there is no CWD prefix to materialize. */
+    size_t norm_len = dep_normalize_long_cwd(rel, rel_len, temp_path,
+                                             SHELL_DEP_CWD_BUF_SIZE, true);
+    uint32_t offset;
+    if (norm_len == SIZE_MAX ||
+        !dep_cwd_intern(&g->cwd_buf, index, effective_size, temp_path,
+                        norm_len + 1, &offset))
+      goto truncated;
+    return offset;
+  }
   char *combined = length < sizeof(temp_path)
                        ? temp_path
                        : shell_source_scratch_take(length + 1);
