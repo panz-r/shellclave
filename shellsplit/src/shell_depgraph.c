@@ -35118,7 +35118,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       entry->value = one;
     } else if ((unary_string || binary_string_left || ordered_string_right ||
                 primary->predicate == SHELL_CONDITIONAL_TERMINAL ||
-                primary->predicate == SHELL_CONDITIONAL_OPTION_SET) &&
+                primary->predicate == SHELL_CONDITIONAL_OPTION_SET ||
+                numeric) &&
                dep_loop_plain_subject(word.start, word.len, true, NULL)) {
       /* This is one conditional operand, not cached ordinary argv. */
       shell_dep_error_t status = dep_for_resolve_composed_argument(
