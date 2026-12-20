@@ -428,6 +428,19 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                   .upper_two = true,
                                   .nonzero = right.boolean,
                                   .parity = parity(right)};
+    /* Both operations fit with small nonnegative operands. The
+     * difference is in [-2,2] and the sum is in [0,4]. */
+    if ((op == OP_ADD || op == OP_SUB) && (left.boolean || left.upper_two) &&
+        (right.boolean || right.upper_two)) {
+      int a = parity(left), b = parity(right);
+      bool odd = a != PARITY_UNKNOWN && b != PARITY_UNKNOWN && a != b;
+      return (arithmetic_value_t){
+          .defined = !odd,
+          .nonzero = odd,
+          .parity = a == PARITY_UNKNOWN || b == PARITY_UNKNOWN ? PARITY_UNKNOWN
+                    : odd                                      ? PARITY_ODD
+                                                               : PARITY_EVEN};
+    }
     /* Evaluate the two possible endpoints of an arithmetic
      * offset. Neither operation may cross the signed 64-bit bounds. */
     if ((op == OP_ADD || op == OP_SUB) &&
