@@ -1827,7 +1827,7 @@ static int test_fixed_oracles(void) {
   static const char *const unsupported_surrounding[] = {
       "echo before; for item in one; do :; done; echo after | cat",
       "echo before; while :; do :; done; echo after | cat",
-      "echo before; case value in *value?*) : ;; esac; echo after | cat",
+      "echo before; case value in *value[xy]*) : ;; esac; echo after | cat",
       "echo before; items=(one); echo after | cat",
       "echo before; eval echo hidden; echo after | cat",
       "echo before; foo() { :; }\necho after | cat",

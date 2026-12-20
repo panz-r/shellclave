@@ -84,19 +84,20 @@ static void suppressed_process_child_grammar(void) {
                                         "echo $(echo ${x[<(|)]})",
                                         "echo ${x[<\\\n(|)]}",
                                         "echo \"${x:>(|)}\""};
-  static const char *const valid[] = {"echo ${x[<(echo x)]}",
-                                      "echo \"${x:-<(echo x)}\"",
-                                      "echo ${x[\"<(|)\"]}",
-                                      "echo ${x['<(|)']}",
-                                      "echo \"${x:-'<(|)'}\"",
-                                      "echo \"${x:-\\<(|)}\"",
-                                      "echo \"<(|)\"",
-                                      "echo $((<(|)))",
-                                      "echo \"${x:-<(case x in ?) :;; esac)}\"",
-                                      "echo \"${x:-<(f() { :; })}\"",
-                                      "echo \"${x:-<(a=(x))}\"",
-                                      "echo $(( ${x[<(|)]} ))",
-                                      "cat <<E\n${x[<(|)]}\nE\n"};
+  static const char *const valid[] = {
+      "echo ${x[<(echo x)]}",
+      "echo \"${x:-<(echo x)}\"",
+      "echo ${x[\"<(|)\"]}",
+      "echo ${x['<(|)']}",
+      "echo \"${x:-'<(|)'}\"",
+      "echo \"${x:-\\<(|)}\"",
+      "echo \"<(|)\"",
+      "echo $((<(|)))",
+      "echo \"${x:-<(case x in [xy]) :;; esac)}\"",
+      "echo \"${x:-<(f() { :; })}\"",
+      "echo \"${x:-<(a=(x))}\"",
+      "echo $(( ${x[<(|)]} ))",
+      "cat <<E\n${x[<(|)]}\nE\n"};
   bool ok = true;
   shell_limits_t strict = SHELL_LIMITS_DEFAULT;
   strict.strict_mode = true;
@@ -535,7 +536,23 @@ static void case_static_patterns(void) {
       {"*needle*)", "éneedleé", SHELL_CASE_MATCH},
       {"*needle*)", "\xffneedle", SHELL_CASE_UNSUPPORTED_PATTERN},
       {"*|a*b*[cd])", "abc", SHELL_CASE_UNSUPPORTED_PATTERN},
-      {"a*b*?)", NULL, SHELL_CASE_UNSUPPORTED_PATTERN},
+      {"a*b*?)", NULL, SHELL_CASE_MAY_MATCH},
+      {"a?c)", "abc", SHELL_CASE_MATCH},
+      {"a?c)", "ac", SHELL_CASE_NO_MATCH},
+      {"a?c)", "abbc", SHELL_CASE_NO_MATCH},
+      {"a*b*?)", "abc", SHELL_CASE_MATCH},
+      {"a*b*?)", "ab", SHELL_CASE_NO_MATCH},
+      {"?)", "é", SHELL_CASE_MAY_MATCH},
+      {"??"
+       ")",
+       "é", SHELL_CASE_MAY_MATCH},
+      {"???"
+       ")",
+       "é", SHELL_CASE_NO_MATCH},
+      {"?*)", "é", SHELL_CASE_MATCH},
+      {"?|é)", "é", SHELL_CASE_MATCH},
+      {"'?'?)", "?a", SHELL_CASE_MATCH},
+      {"'?'?)", "aa", SHELL_CASE_NO_MATCH},
       {"a*b*$name)", NULL, SHELL_CASE_UNSUPPORTED_PATTERN},
   };
   for (size_t i = 0; i < sizeof(multiple) / sizeof(*multiple); ++i) {
@@ -1301,8 +1318,8 @@ static void case_draft_projection(void) {
       {"case x in [!ab]) : ;; esac", SHELL_SOURCE_UNSUPPORTED},
       {"case x in ['!']) : ;; esac", SHELL_SOURCE_UNSUPPORTED},
       {"[[ x == ? || ( x ) ]]", SHELL_SOURCE_COMPLETE},
-      {"case x in ?) : ;; esac", SHELL_SOURCE_UNSUPPORTED},
-      {"case x in ?*) : ;; esac", SHELL_SOURCE_UNSUPPORTED},
+      {"case x in ?) : ;; esac", SHELL_SOURCE_COMPLETE},
+      {"case x in ?*) : ;; esac", SHELL_SOURCE_COMPLETE},
       {"case x in *x*) : ;; esac", SHELL_SOURCE_COMPLETE},
       {"case x in \"$pattern\") : ;; esac", SHELL_SOURCE_UNSUPPORTED},
       {"case \"$@\" in *) : ;; esac", SHELL_SOURCE_UNSUPPORTED},
@@ -2400,6 +2417,25 @@ static void case_graph_dispatch(void) {
   source_parse(": \"$(case release-linux in *linux*) cat <selected ;; "
                "*) cat <fallback ;; esac)\"");
   CHECK(case_input_deliveries("selected") == 1 &&
+        case_input_deliveries("fallback") == 0);
+
+  source_parse("case v1 in v?) cat <selected ;; *) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("selected") == 1 &&
+        case_input_deliveries("fallback") == 0);
+  const char locale_sensitive[] = "case é in ?) cat <character ;; ??"
+                                  ") cat <bytes ;; *) cat <later ;; esac";
+  CHECK(shell_dep_graph_parse(locale_sensitive, sizeof(locale_sensitive) - 1,
+                              "/workspace", &limits,
+                              &source_graph) == SHELL_DEP_EPARSE &&
+        source_graph.node_count == 0 && source_graph.edge_count == 0);
+  source_parse("case \"$mode\" in ?) cat <single ;; *) cat <fallback ;; esac");
+  CHECK(source_graph.nodes[0].group.case_selector_unresolved &&
+        source_graph.nodes[0].group.case_selection_approximate &&
+        case_input_deliveries("single") == 1 &&
+        case_input_deliveries("fallback") == 1);
+  source_parse("case é in ?*) cat <selected ;; *) cat <fallback ;; esac");
+  CHECK(!source_graph.nodes[0].group.case_selection_approximate &&
+        case_input_deliveries("selected") == 1 &&
         case_input_deliveries("fallback") == 0);
 
   source_parse("true | case x in esac");

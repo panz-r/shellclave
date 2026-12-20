@@ -569,21 +569,25 @@ typedef struct {
   unsigned char *bytes;
   size_t length, prefix_length, capacity;
   shell_source_glob_scan_t brackets;
-  bool has_star, previous_star, separated_stars;
+  bool has_star, previous_star, needs_extended;
 } case_pattern_builder_t;
 
 static SHELL_NONNULL(3) bool case_pattern_byte(unsigned char byte, bool quoted,
                                                void *context) {
   SHELL_SOURCE_WORD_SCAN(1);
   case_pattern_builder_t *builder = context;
-  if (shell_source_work_exhausted() || (!quoted && byte == '?') ||
+  if (shell_source_work_exhausted() ||
       !static_pattern_byte_supported(&builder->brackets, byte, quoted))
     return false;
+  if (!quoted && byte == '?') {
+    builder->needs_extended = true;
+    return false;
+  }
   if (!quoted && byte == '*') {
     if (builder->previous_star)
       return true;
     if (builder->has_star) {
-      builder->separated_stars = true;
+      builder->needs_extended = true;
       return false;
     }
     builder->has_star = builder->previous_star = true;
@@ -654,13 +658,17 @@ static SHELL_NONNULL(1, 7) bool match_pattern(const pattern_unit_t *units,
                                               const char *data, size_t length,
                                               size_t *prefix);
 
-static SHELL_NONNULL(3) bool case_multi_star_byte(unsigned char byte,
-                                                  bool quoted, void *context) {
-  /* Do not project character-sensitive patterns or active bracket syntax to
-   * literal runs. Quoted and escaped wildcard bytes remain literal. */
+static SHELL_NONNULL(1) bool match_questions(const pattern_unit_t *units,
+                                             size_t count, size_t first,
+                                             size_t last, const char *data,
+                                             size_t length, bool utf8);
+
+static SHELL_NONNULL(3) bool case_extended_byte(unsigned char byte, bool quoted,
+                                                void *context) {
+  /* Do not project active bracket syntax to literal runs. Quoted and escaped
+   * wildcard bytes remain literal. */
   return byte && byte < 128 &&
-         (quoted ||
-          (byte != '?' && byte != '[' && byte != '(' && byte != ')')) &&
+         (quoted || (byte != '[' && byte != '(' && byte != ')')) &&
          pattern_byte(byte, quoted, context);
 }
 
@@ -668,40 +676,53 @@ static SHELL_NONNULL(3) bool case_multi_star_byte(unsigned char byte,
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
-static SHELL_NONNULL(1, 5) bool case_multiple_stars(const char *word,
-                                                    size_t length,
-                                                    const char *subject,
-                                                    size_t subject_length,
-                                                    bool *matched) {
+static SHELL_NONNULL(1) shell_case_match_t
+    case_extended_match(const char *word, size_t length, const char *subject,
+                        size_t subject_length) {
   if (length > SHELL_CASE_LOCAL_BYTES ||
       shell_source_word_has_dynamic_syntax_in_context(word, length,
                                                       SHELL_SOURCE_WORD_CASE))
-    return false;
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
   pattern_unit_t units[SHELL_CASE_LOCAL_BYTES];
   pattern_builder_t builder = {.units = subject ? units : NULL,
                                .capacity = length};
-  if (!shell_source_visit_quoted_word_policy(word, length, case_multi_star_byte,
+  if (!shell_source_visit_quoted_word_policy(word, length, case_extended_byte,
                                              &builder, true) ||
-      builder.stars < 2)
-    return false;
-  if (subject) {
-    /* In strict UTF-8 no ASCII byte occurs inside a multibyte character.
-     * Each ASCII literal anchors at a character boundary in either executor
-     * mode, and a star can consume any intervening whole characters. */
-    if (!shell_scalar_valid_literal_utf8(subject, subject_length))
-      return false;
+      (!builder.has_question && builder.stars < 2))
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  if (!subject)
+    return SHELL_CASE_MAY_MATCH;
+
+  /* ASCII literal bytes are character boundaries in strict UTF-8. Stars can
+   * span whole characters, but a question matches one byte in C/POSIX and one
+   * character in UTF-8. A disagreement cannot exclude either branch. */
+  shell_scalar_character_bounds_t bounds;
+  if (!shell_scalar_character_bounds(subject, subject_length, &bounds) ||
+      !bounds.utf8_valid)
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  bool matched;
+  if (builder.has_question) {
+    size_t first = builder.stars ? builder.first_star : builder.length;
+    size_t last = builder.stars ? builder.last_star : builder.length;
+    matched = match_questions(units, builder.length, first, last, subject,
+                              subject_length, false);
+    if (bounds.prefix != subject_length &&
+        shell_source_resource_error() == SHELL_OK &&
+        match_questions(units, builder.length, first, last, subject,
+                        subject_length, true) != matched)
+      return SHELL_CASE_MAY_MATCH;
+  } else {
     size_t prefix[SHELL_CASE_LOCAL_BYTES];
-    *matched =
-        match_pattern(units, builder.length, builder.first_star,
-                      builder.last_star, subject, subject_length, prefix);
+    matched = match_pattern(units, builder.length, builder.first_star,
+                            builder.last_star, subject, subject_length, prefix);
   }
-  return shell_source_resource_error() == SHELL_OK;
+  return matched ? SHELL_CASE_MATCH : SHELL_CASE_NO_MATCH;
 }
 
 shell_case_match_t shell_case_clause_match(const char *source, size_t start,
                                            size_t end, const char *subject,
                                            size_t subject_length) {
-  bool matched = false;
+  bool matched = false, maybe = !subject;
   unsigned char local[SHELL_CASE_LOCAL_BYTES];
   for (;;) {
     if (shell_source_resource_error() != SHELL_OK)
@@ -729,11 +750,14 @@ shell_case_match_t shell_case_clause_match(const char *source, size_t start,
       shell_case_pattern_t pattern = {storage, prefix, builder.length - prefix,
                                       builder.has_star};
       matched = shell_case_pattern_matches(&pattern, subject, subject_length);
-    } else if (builder.separated_stars &&
+    } else if (builder.needs_extended &&
                shell_source_resource_error() == SHELL_OK) {
       const char *value = matched ? NULL : subject;
-      supported = case_multiple_stars(source + start, length, value,
-                                      value ? subject_length : 0, &matched);
+      shell_case_match_t result = case_extended_match(
+          source + start, length, value, value ? subject_length : 0);
+      supported = result != SHELL_CASE_UNSUPPORTED_PATTERN;
+      matched |= result == SHELL_CASE_MATCH;
+      maybe |= result == SHELL_CASE_MAY_MATCH;
     }
     shell_source_scratch_release(mark);
     if (shell_source_resource_error() != SHELL_OK)
@@ -745,9 +769,9 @@ shell_case_match_t shell_case_clause_match(const char *source, size_t start,
                                                 &separator))
       return SHELL_CASE_MATCH_LIMIT;
     if (source[separator] == ')')
-      return matched   ? SHELL_CASE_MATCH
-             : subject ? SHELL_CASE_NO_MATCH
-                       : SHELL_CASE_MAY_MATCH;
+      return matched ? SHELL_CASE_MATCH
+             : maybe ? SHELL_CASE_MAY_MATCH
+                     : SHELL_CASE_NO_MATCH;
     if (!shell_source_scan_inline_continuations(source, end, separator + 1,
                                                 &start))
       return SHELL_CASE_MATCH_LIMIT;
@@ -780,7 +804,10 @@ shell_error_t shell_case_select_arms(const char *source,
         value ? subject_length : 0);
     if (match == SHELL_CASE_MATCH_LIMIT)
       return SHELL_ETRUNC;
-    if (match == SHELL_CASE_UNSUPPORTED_PATTERN)
+    /* A resolved selector must have an exact dispatch. The ordinary graph
+     * only carries approximate selection for unresolved selectors. */
+    if (match == SHELL_CASE_UNSUPPORTED_PATTERN ||
+        (value && match == SHELL_CASE_MAY_MATCH))
       return SHELL_EPARSE;
     selected[arm] = remaining && match != SHELL_CASE_NO_MATCH;
     if (selected[arm]) {

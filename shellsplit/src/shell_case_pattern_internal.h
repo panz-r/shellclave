@@ -47,9 +47,10 @@ typedef enum {
 /* Test the alternatives of one preframed arm. The immutable source contains
  * the pattern list from start through its closing ')' at end - 1. NULL
  * subject means an unknown selector, with subject_length zero. Known-value
- * matching uses scratch for one alternative at a time. Separated stars use
- * bounded ASCII literal runs and require a valid UTF-8 subject if matched.
- * Every alternative is admitted, including those after an earlier match. */
+ * matching uses scratch for one alternative at a time. Separated stars and
+ * active question marks use bounded ASCII patterns; an evaluated known
+ * subject must be valid UTF-8. C/POSIX and UTF-8 matching disagreement
+ * yields MAY_MATCH. Every alternative is admitted, even after a match. */
 shell_case_match_t shell_case_clause_match(const char *source, size_t start,
                                            size_t end, const char *subject,
                                            size_t subject_length)
@@ -63,8 +64,9 @@ typedef struct {
 /* Plan dispatch for a case group in an unchanged parse of source. possible
  * has room for case_clause_count entries in source order. subject is NULL for
  * unknown, as above. Large patterns use operation-local scratch for
- * known-value matching. ETRUNC reports exhaustion and EPARSE reports
- * unsupported case syntax. On failure possible and dispatch are unchanged. */
+ * known-value matching. ETRUNC reports exhaustion; EPARSE reports unsupported
+ * case syntax or locale-sensitive dispatch of a known value. On failure,
+ * possible and dispatch are unchanged. */
 shell_error_t
 shell_case_select_arms(const char *source, const shell_parse_result_t *parsed,
                        const shell_group_t *group, const char *subject,

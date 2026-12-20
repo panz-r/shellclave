@@ -1162,9 +1162,11 @@ typedef struct {
  * The graph models simple-command lists, pipelines, and brace, subshell,
  * `if`, and `case` groups. Case dispatch tests static patterns in source
  * order. Alternatives accept literals and an active star. Patterns with
- * separated stars are limited to 256 source bytes and ASCII literals; a known
- * selector must then be valid UTF-8 (including ASCII). A selected arm exits
- * at `;;` regardless of its status. A no-match continuation succeeds.
+ * separated stars or active question marks are limited to 256 source bytes
+ * and ASCII literals. For those patterns a known selector must be valid UTF-8
+ * and dispatch must agree in C/POSIX and UTF-8 modes. Unknown selectors keep
+ * possible arms. A selected arm exits at `;;` regardless of status.
+ * No match succeeds.
  * Dynamic patterns, other active glob operators, `;&`, and `;;&` are
  * unsupported. The CASE group reports unresolved selectors, uncertain
  * selection, and precision lost at completion joins. Retained lexical commands
