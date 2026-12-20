@@ -11775,6 +11775,7 @@ typedef struct {
   const char *allowed;
   size_t position;
   unsigned phase;
+  unsigned char takes_operand;
   bool bad;
 } dep_short_options_t;
 
@@ -11786,19 +11787,20 @@ static SHELL_NONNULL(2) bool dep_short_option_byte(unsigned char byte,
     option->phase = byte == '-';
   else if (position == 1 && option->phase == 1 && byte == '-')
     option->phase = 0; /* Long forms and -- do not prove failure here. */
-  else if (option->phase) {
+  else if (option->phase && option->phase != 3) {
     option->phase = 2;
     option->bad |= !shell_ascii_in(option->allowed, byte);
+    if (option->takes_operand && byte == option->takes_operand)
+      option->phase = 3; /* Remaining bytes or the next word are its operand. */
   }
   return true;
 }
 
-/* Static option errors and help status for these no-argument short options.
- * Stop at dynamic words, a non-option or --, because later words need not
- * be parsed as options. */
+/* Static option errors and help status. Stop at dynamic words, a non-option,
+ * --, or an option owning an operand: later bytes need not be options. */
 static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
     const dep_token_list_t *tokens, uint32_t command, const char *allowed,
-    bool type_compat) {
+    bool type_compat, unsigned char takes_operand) {
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -11815,13 +11817,15 @@ static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
      * EX_USAGE, before reading operands or applying builtin effects. */
     if (dep_token_static_equals(word, "--help"))
       return true;
-    dep_short_options_t option = {.allowed = allowed};
+    dep_short_options_t option = {.allowed = allowed,
+                                  .takes_operand = takes_operand};
     if (!shell_source_visit_static_argument(word->start, word->len,
-                                            dep_short_option_byte, &option) ||
-        option.phase != 2)
+                                            dep_short_option_byte, &option))
       return false;
     if (option.bad)
       return true;
+    if (option.phase != 2)
+      return false;
   }
   return false;
 }
@@ -33032,19 +33036,24 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = dep_static_command_status(effective_builtin);
       if (effective_builtin &&
           ((dep_token_static_equals(effective_builtin, "pwd") &&
-            dep_bad_short_options(tokens, effective_command, "LP", false)) ||
+            dep_bad_short_options(tokens, effective_command, "LP", false, 0)) ||
            (dep_token_static_equals(effective_builtin, "umask") &&
-            (dep_bad_short_options(tokens, effective_command, "Sp", false) ||
+            (dep_bad_short_options(tokens, effective_command, "Sp", false, 0) ||
              dep_umask_bad_number(tokens, effective_command))) ||
            (dep_token_static_equals(effective_builtin, "help") &&
-            dep_bad_short_options(tokens, effective_command, "dms", false)) ||
+            dep_bad_short_options(tokens, effective_command, "dms", false,
+                                  0)) ||
            (dep_token_static_equals(effective_builtin, "type") &&
-            dep_bad_short_options(tokens, effective_command, "afptP", true)) ||
+            dep_bad_short_options(tokens, effective_command, "afptP", true,
+                                  0)) ||
            (dep_token_static_equals(effective_builtin, "jobs") &&
-            dep_bad_short_options(tokens, effective_command, "lpnxrs",
-                                  false)) ||
+            dep_bad_short_options(tokens, effective_command, "lpnxrs", false,
+                                  0)) ||
            (dep_token_static_equals(effective_builtin, "times") &&
-            dep_bad_short_options(tokens, effective_command, "", false))))
+            dep_bad_short_options(tokens, effective_command, "", false, 0)) ||
+           (dep_token_static_equals(effective_builtin, "hash") &&
+            dep_bad_short_options(tokens, effective_command, "dlprt", false,
+                                  'p'))))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "dirs")) {
