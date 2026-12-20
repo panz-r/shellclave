@@ -1432,6 +1432,9 @@ shell_error_t shell_case_select_arms(const char *source,
     if (ordinary_test && !fallthrough && !retest) {
       previous_break = clause;
       older_break = prior_break;
+    } else if (ordinary_test && match == SHELL_CASE_NO_MATCH) {
+      previous_break = prior_break;
+      older_break = prior_older;
     }
     selected[arm] = forced || (remaining && match != SHELL_CASE_NO_MATCH);
     if (selected[arm]) {
