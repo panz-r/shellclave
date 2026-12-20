@@ -185,6 +185,8 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
   /* The executor has one integer width, so these two quotients
    * coincide even when neither has a portable exact value. */
   if (left.boundary_quotient && right.boundary_quotient) {
+    if (op == OP_BITAND || op == OP_BITOR)
+      return left;
     /* The shared value is nonzero, making self-division exact. */
     if (op == OP_DIV)
       return known(1);
