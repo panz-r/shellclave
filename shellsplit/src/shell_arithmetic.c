@@ -857,6 +857,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return (arithmetic_value_t){.defined = true,
                                   .boolean = left.boolean,
                                   .upper_two = left.upper_two};
+    /* Either admissible divisor magnitude (one or two) truncates an
+     * exact unit dividend to zero or one in magnitude. */
+    if (op == OP_DIV && left.known && (left.value == 1 || left.value == -1) &&
+        (right.upper_two || right.lower_two) && truth_nonzero(right)) {
+      bool nonnegative = (left.value == 1) == right.upper_two;
+      return (arithmetic_value_t){
+          .defined = true, .boolean = nonnegative, .lower_two = !nonnegative};
+    }
     /* A sign-ambiguous unit divisor preserves both zero/nonzero
      * and parity for small inputs, none of which is a signed minimum. */
     if (op == OP_DIV && right.magnitude_known && right.value == 1 &&
