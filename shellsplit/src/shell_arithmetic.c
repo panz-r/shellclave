@@ -575,6 +575,15 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                          (right.lower_two && parity(right) == PARITY_EVEN &&
                           left.known && left.value == -1)))
       return signed_magnitude(1);
+    /* Reflecting the strict negative pair {-2,-1} about -1
+     * produces a Boolean and flips its low bit. */
+    if (op == OP_SUB && left.known && left.value == -1 && right.lower_two &&
+        truth_nonzero(right)) {
+      int bit = parity(right);
+      if (bit != PARITY_UNKNOWN)
+        return known(bit == PARITY_EVEN);
+      return (arithmetic_value_t){.defined = true, .boolean = true};
+    }
     /* Reflect the interval around 1 without widening it. */
     if (op == OP_SUB && left.known && left.value == 2 &&
         (right.upper_two || right.boolean))
