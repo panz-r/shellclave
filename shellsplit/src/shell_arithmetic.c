@@ -917,10 +917,23 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
      * modulo -1. A proved nonzero divisor therefore rules out failure. */
     /* Subtracting a multiple of an even divisor preserves the low bit. */
     if (op == OP_MOD && truth_nonzero(right) && parity(right) == PARITY_EVEN &&
-        parity(left) != PARITY_UNKNOWN)
-      return parity(left) == PARITY_ODD
-                 ? nonzero_magnitude(1)
-                 : (arithmetic_value_t){.defined = true, .parity = PARITY_EVEN};
+        parity(left) != PARITY_UNKNOWN) {
+      if (parity(left) == PARITY_ODD) {
+        if (left.lower_two || left.upper_two)
+          return known(left.lower_two ? -1 : 1);
+        return nonzero_magnitude(1);
+      }
+      return (arithmetic_value_t){.defined = true,
+                                  .parity = PARITY_EVEN,
+                                  .lower_two = left.lower_two,
+                                  .upper_two = left.upper_two};
+    }
+    /* A remainder has the dividend's sign and no greater magnitude. */
+    if (op == OP_MOD && truth_nonzero(right) &&
+        (left.lower_two || left.upper_two))
+      return (arithmetic_value_t){.defined = true,
+                                  .lower_two = left.lower_two,
+                                  .upper_two = left.upper_two};
     /* Division by -1 negates a value except for Bash's native minimum
      * boundary. Either behavior preserves the input's low bit. */
     if (op == OP_DIV && right.known && right.value == -1 &&
