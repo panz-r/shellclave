@@ -37641,7 +37641,7 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
         continue;
       }
       if (interior < 0x80 && interior != '\t' && !shell_ascii_alnum(interior) &&
-          !shell_ascii_in(" _.-+/@:,?*[]=;#", interior))
+          !shell_ascii_in(" _.-+/@:,?*[]=;#!", interior))
         return false;
     }
     if (end == limit)
@@ -37691,7 +37691,7 @@ static SHELL_NONNULL(1) bool dep_loop_literal_default(
 /* A quoted literal run has no expansion, newline or escape spelling. */
 static bool dep_loop_subject_quoted_byte(unsigned char byte) {
   return byte >= 0x80 || shell_ascii_alnum(byte) ||
-         shell_ascii_in(" _.-+/@:,?*[]=;#", byte) || byte == '\t' ||
+         shell_ascii_in(" _.-+/@:,?*[]=;#!", byte) || byte == '\t' ||
          byte == '\'';
 }
 
