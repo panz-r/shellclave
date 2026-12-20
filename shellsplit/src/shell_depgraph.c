@@ -11796,11 +11796,20 @@ static SHELL_NONNULL(2) bool dep_short_option_byte(unsigned char byte,
 /* Static short options with no argument operands. Stop at dynamic words,
  * a non-option or --, because later words need not be parsed as options. */
 static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
-    const dep_token_list_t *tokens, uint32_t command, const char *allowed) {
+    const dep_token_list_t *tokens, uint32_t command, const char *allowed,
+    bool type_compat) {
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    /* type normalizes these obsolete spellings before running getopt. */
+    if (type_compat && (dep_token_static_equals(word, "-type") ||
+                        dep_token_static_equals(word, "--type") ||
+                        dep_token_static_equals(word, "-path") ||
+                        dep_token_static_equals(word, "--path") ||
+                        dep_token_static_equals(word, "-all") ||
+                        dep_token_static_equals(word, "--all")))
+      continue;
     dep_short_options_t option = {.allowed = allowed};
     if (!shell_source_visit_static_argument(word->start, word->len,
                                             dep_short_option_byte, &option) ||
@@ -32932,11 +32941,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = dep_static_command_status(effective_builtin);
       if (effective_builtin &&
           ((dep_token_static_equals(effective_builtin, "pwd") &&
-            dep_bad_short_options(tokens, effective_command, "LP")) ||
+            dep_bad_short_options(tokens, effective_command, "LP", false)) ||
            (dep_token_static_equals(effective_builtin, "umask") &&
-            dep_bad_short_options(tokens, effective_command, "Sp")) ||
+            dep_bad_short_options(tokens, effective_command, "Sp", false)) ||
            (dep_token_static_equals(effective_builtin, "help") &&
-            dep_bad_short_options(tokens, effective_command, "dms"))))
+            dep_bad_short_options(tokens, effective_command, "dms", false)) ||
+           (dep_token_static_equals(effective_builtin, "type") &&
+            dep_bad_short_options(tokens, effective_command, "afptP", true))))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "dirs")) {
