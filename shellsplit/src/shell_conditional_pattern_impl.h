@@ -1031,6 +1031,7 @@ shell_error_t shell_case_select_arms(const char *source,
   bool remaining = true;
   bool forced = false, ran_body = false, uncertain = false;
   bool require_universal = false, last_empty = false;
+  bool pending_empty_result = false;
   bool selected[SHELL_MAX_CASE_CLAUSES];
   shell_case_dispatch_t result = {.first_body = UINT16_MAX};
   uint16_t next = group->case_first_clause;
@@ -1075,12 +1076,14 @@ shell_error_t shell_case_select_arms(const char *source,
        * this empty arm changes cwd, descriptors or completion status. */
       require_universal = !empty_retest;
       if (empty_retest && result.sequential && ran_body && remaining) {
-        /* Before the first body an empty retest is transparent. After a
-         * body it can replace that body's status even when no later
-         * patterns match, so require a definite answer. */
-        if (match != SHELL_CASE_MATCH)
-          return SHELL_EPARSE;
-        last_empty = true;
+        /* A possibly selected empty retest changes only returning status.
+         * A later certain arm overwrites it; a stopping path is unaffected. */
+        if (match == SHELL_CASE_MATCH) {
+          last_empty = true;
+          pending_empty_result = false;
+        } else if (match == SHELL_CASE_MAY_MATCH && !last_empty) {
+          pending_empty_result = true;
+        }
       }
       selected[arm] = false;
       continue;
@@ -1098,6 +1101,7 @@ shell_error_t shell_case_select_arms(const char *source,
       if (has_body && !ran_body)
         result.first_body = arm;
       last_empty = !has_body;
+      pending_empty_result = false;
       ran_body |= has_body;
       if (!forced)
         result.choices++;
@@ -1109,7 +1113,7 @@ shell_error_t shell_case_select_arms(const char *source,
     if (selected[arm] && retest)
       remaining = true;
   }
-  if (result.sequential && uncertain)
+  if ((result.sequential && uncertain) || pending_empty_result)
     return SHELL_EPARSE;
   result.trailing_empty = result.sequential && ran_body && last_empty;
   result.choices = result.sequential ? 1 : result.choices + remaining;
