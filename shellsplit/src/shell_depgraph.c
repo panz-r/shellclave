@@ -34656,6 +34656,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
            dep_token_static_equals(effective_builtin, "bg")) &&
           dep_bad_short_options(tokens, effective_command, "", false, NULL))
         outcomes = DEP_STATUS_MAY_FAIL;
+      /* disown accepts only -a, -h and -r before any job operand. */
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "disown") &&
+          dep_bad_short_options(tokens, effective_command, "ahr", false, NULL))
+        outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED
