@@ -5172,7 +5172,7 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
         /* Exact products retain the earliest tail and all lengths below
          * it. Beyond the bitset a finite product cannot be truncated.
          * Bound the number of flat factors independently of proof depth. */
-        for (unsigned factor = 1; factor < 3u; ++factor) {
+        for (unsigned factor = 1; factor < 4u; ++factor) {
           size_t sibling = after;
           unsigned separation = 0;
           bool separator_star = false;
