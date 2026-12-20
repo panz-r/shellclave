@@ -34735,6 +34735,28 @@ TEST(case_repetition_generator_can_compose_fixed_atoms) {
   pass_count++;
 }
 
+TEST(case_repetition_finite_atom_can_use_distinct_decompositions) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case \"$mode\" in +(ac|bc)) : ;; +([ab]c)) cat <unused ;& w) "
+               "cat <input ;; esac",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int input = find_file_doc(&graph, "input");
+  int unused = find_file_doc(&graph, "unused");
+  bool reads_input = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_READ) {
+      ASSERT(unused < 0 || graph.edges[i].from != (uint32_t)unused);
+      reads_input |= input >= 0 && graph.edges[i].from == (uint32_t)input;
+    }
+  ASSERT(reads_input);
+  ASSERT(parse("case \"$mode\" in +(ac|bc)) : ;; +([ax]c)) cat <unused ;& w) "
+               "cat <input ;; esac",
+               &graph) == SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -36859,6 +36881,7 @@ int main(int argc, char **argv) {
   RUN(case_repeated_generator_can_be_exact_concatenation);
   RUN(case_repetition_generator_can_be_narrower_fixed_pattern);
   RUN(case_repetition_generator_can_compose_fixed_atoms);
+  RUN(case_repetition_finite_atom_can_use_distinct_decompositions);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);

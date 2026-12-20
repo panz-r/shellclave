@@ -2774,6 +2774,10 @@ static SHELL_NONNULL(1, 2, 5) bool case_proof_repetition_word(
   return false;
 }
 
+static SHELL_NONNULL(1, 4) bool case_proof_repetition_finite_covers(
+    const char *source, size_t start, size_t stop,
+    const case_proof_repetition_t *outer);
+
 /* Each occurrence of a narrower generator can use the same generator in
  * the missed group. No arbitrary repetition or language equivalence test. */
 static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
@@ -2808,7 +2812,8 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
       earlier = next + 1;
     }
     if (!found &&
-        !case_proof_repetition_word(source, source, word, stop, &outer))
+        !case_proof_repetition_word(source, source, word, stop, &outer) &&
+        !case_proof_repetition_finite_covers(source, word, stop, &outer))
       return false;
     word = stop + 1;
   }
@@ -2923,6 +2928,26 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_each_finite_word(
       return false;
   }
   return true;
+}
+
+typedef struct {
+  const char *source;
+  const case_proof_repetition_t *outer;
+} case_proof_repetition_words_t;
+
+static SHELL_NONNULL(1, 3) bool case_proof_repetition_word_visit(
+    const char *word, size_t length, const void *data) {
+  const case_proof_repetition_words_t *context = data;
+  return case_proof_repetition_word(context->source, word, 0, length,
+                                    context->outer);
+}
+
+static SHELL_NONNULL(1, 4) bool case_proof_repetition_finite_covers(
+    const char *source, size_t start, size_t stop,
+    const case_proof_repetition_t *outer) {
+  case_proof_repetition_words_t context = {source, outer};
+  return case_proof_each_finite_word(
+      source, start, stop, case_proof_repetition_word_visit, &context);
 }
 
 typedef struct {
