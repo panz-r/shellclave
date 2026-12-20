@@ -35543,8 +35543,18 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
       return false;
     double_quote |= opens_quote;
     cursor = fragment.after;
-    if (double_quote && cursor < length && text[cursor] == '"') {
-      ++cursor;
+    size_t quote_end = cursor;
+    if (allow_literals && double_quote) {
+      while (quote_end < length &&
+             dep_loop_subject_quoted_byte(text[quote_end])) {
+        SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted())
+          return false;
+        ++quote_end;
+      }
+    }
+    if (double_quote && quote_end < length && text[quote_end] == '"') {
+      cursor = quote_end + 1;
       double_quote = false;
     }
     ++count;
