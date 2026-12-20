@@ -12419,10 +12419,18 @@ static SHELL_NONNULL(2) bool dep_umask_symbolic_byte(unsigned char byte,
  * copy operands and separators. No mode is installed after an error. */
 static SHELL_NONNULL(1) bool dep_umask_bad_symbolic_mode(
     const dep_token_list_t *tokens, uint32_t command) {
+  bool end_options = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    if (!end_options && dep_token_static_equals(word, "--")) {
+      end_options = true;
+      continue;
+    }
+    if (!end_options && (dep_token_static_equals(word, "-S") ||
+                         dep_token_static_equals(word, "-p")))
+      continue;
     dep_umask_symbolic_t mode = {0};
     return shell_source_visit_static_argument(word->start, word->len,
                                               dep_umask_symbolic_byte, &mode) &&
