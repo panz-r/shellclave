@@ -29471,12 +29471,19 @@ static SHELL_NONNULL(1,
 static SHELL_NONNULL(1) bool dep_loop_duplicate_file(
     const dep_token_t *tokens) {
   const dep_token_t *op = &tokens[2], *number = &tokens[3];
-  if (op->len != 3 || memcmp(op->start + 1, ">&", 2) || number->len != 1)
+  if (number->len != 1 || classify_redirect(op) != DEP_REDIRECT_DUP)
+    return false;
+  unsigned target;
+  if (op->len == 2 && !memcmp(op->start, ">&", 2))
+    target = 1;
+  else if (op->len == 3 && (op->start[0] == '1' || op->start[0] == '2') &&
+           !memcmp(op->start + 1, ">&", 2))
+    target = (unsigned)(op->start[0] - '0');
+  else
     return false;
   unsigned file = dep_loop_redirect(tokens, tokens + 1);
-  return (file == (1u << 1) && op->start[0] == '2' &&
-          number->start[0] == '1') ||
-         (file == (1u << 2) && op->start[0] == '1' && number->start[0] == '2');
+  return (file == (1u << 1) && target == 2 && number->start[0] == '1') ||
+         (file == (1u << 2) && target == 1 && number->start[0] == '2');
 }
 
 static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
