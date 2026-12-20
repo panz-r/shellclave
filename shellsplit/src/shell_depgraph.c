@@ -36558,9 +36558,11 @@ static SHELL_NONNULL(1, 3) const dep_loop_variable_t
     return NULL;
   const dep_loop_variable_t *variable =
       dep_loop_exact_scalar(word, length, variables);
-  if (!variable && !quoted) {
+  if (!variable) {
     dep_loop_parameter_t choice;
-    if (!dep_for_parse_parameter_expansion(word, length, &choice) ||
+    size_t quote = quoted;
+    if (!dep_for_parse_parameter_expansion(word + quote, length - 2u * quote,
+                                           &choice) ||
         (choice.op != '-' && choice.op != 'D') ||
         !dep_loop_literal_default(&choice))
       return NULL;
