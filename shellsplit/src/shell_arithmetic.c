@@ -298,8 +298,8 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     /* Both operands must evaluate successfully even if zero
      * annihilates the result of the operation. */
     if ((op == OP_MUL || op == OP_BITAND) &&
-        ((left.known && left.value == 0 && truth_known(right)) ||
-         (right.known && right.value == 0 && truth_known(left))))
+        ((left.known && left.value == 0 && evaluation_defined(right)) ||
+         (right.known && right.value == 0 && evaluation_defined(left))))
       return known(0);
     /* Preserve the original value or status fact through an identity,
      * not through a reassociation which could overflow. */
@@ -385,7 +385,7 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     }
     /* Bash defines the signed-minimum remainder modulo -1. Thus
      * both unit divisors give zero for any defined dividend. */
-    if (op == OP_MOD && truth_known(left) && right.known &&
+    if (op == OP_MOD && evaluation_defined(left) && right.known &&
         (right.value == 1 || right.value == -1))
       return known(0);
     /* A base of either sign with magnitude one can be squared
@@ -409,7 +409,8 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     }
     /* Bash evaluates the base first, then returns one for exponent
      * zero without multiplying. An unresolved base may still fail. */
-    if (op == OP_POWER && truth_known(left) && right.known && right.value == 0)
+    if (op == OP_POWER && evaluation_defined(left) && right.known &&
+        right.value == 0)
       return known(1);
     /* One executor width fixes both quotient values. */
     if (left.boundary_quotient && right.boundary_quotient) {
