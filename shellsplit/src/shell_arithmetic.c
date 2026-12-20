@@ -1183,6 +1183,9 @@ static SHELL_NONNULL(1) arithmetic_value_t
         value = bit == PARITY_UNKNOWN
                     ? (arithmetic_value_t){.defined = true, .boolean = true}
                     : known(bit == PARITY_EVEN);
+      } else if (c == '~' && value.lower_two && parity(value) == PARITY_EVEN) {
+        /* The two possible inputs are -2 and zero, giving one and -1. */
+        value = signed_magnitude(1);
       } else if (value.defined && c == '-')
         value = (arithmetic_value_t){.defined = value.boolean};
       else if (c == '~' && value.defined && parity(value) == PARITY_EVEN)
