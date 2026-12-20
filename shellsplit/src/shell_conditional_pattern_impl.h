@@ -1705,6 +1705,14 @@ static SHELL_NONNULL(1, 3, 5) uint64_t
     uint64_t bit = case_proof_ascii_member(c);
     if (!bit)
       return 0;
+    if (*at < end && source[*at] == '-') {
+      /* Only an equal ASCII endpoint has portable singleton meaning.
+       * Leave ordinary intervals to the modeled locale matcher. */
+      if (end - *at < 2 || !shell_source_work_charge(2) ||
+          (unsigned char)source[*at + 1] != c)
+        return 0;
+      *at += 2;
+    }
     members |= bit;
   }
   return 0;
