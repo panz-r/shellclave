@@ -1514,6 +1514,10 @@ TEST(cwd_decoded_operand_matrix) {
        "/home/user"},
       {"builtin kill >report -n0 && cd \"$destination\"; printf x",
        "/home/user", "/home/user"},
+      {"wait -- ./worker && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin wait >report _worker && cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
       {"cd -PL /tmp && pwd", "/home/user", "/tmp"},
       {"cd -P / && pwd", "/home/user", "/"},
       {"cd -P /./../. && pwd", "/home/user", "/"},
@@ -1543,6 +1547,8 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "wait -n ./worker && cd \"$destination\"; printf x",
+      "wait -- \"12 \" && cd \"$destination\"; printf x",
       "history -ss \"$maybe\" -Z || cd \"$destination\"; printf x",
       "getopts a _2name -a && cd \"$destination\"; printf x",
       "history -- -- 3 && cd \"$destination\"; printf x",
