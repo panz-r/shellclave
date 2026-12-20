@@ -11799,6 +11799,7 @@ typedef struct {
   unsigned phase;
   const char *operand_options;
   bool bad;
+  bool double_dash;
 } dep_short_options_t;
 
 static SHELL_NONNULL(2) bool dep_short_option_byte(unsigned char byte,
@@ -11807,9 +11808,10 @@ static SHELL_NONNULL(2) bool dep_short_option_byte(unsigned char byte,
   size_t position = option->position++;
   if (position == 0)
     option->phase = byte == '-';
-  else if (position == 1 && option->phase == 1 && byte == '-')
-    option->phase = 0; /* Long forms and -- do not prove failure here. */
-  else if (option->phase && option->phase != 3) {
+  else if (position == 1 && option->phase == 1 && byte == '-') {
+    option->double_dash = true;
+    option->phase = 0;
+  } else if (option->phase && option->phase != 3) {
     option->phase = 2;
     option->bad |= !shell_ascii_in(option->allowed, byte);
     if (option->operand_options &&
@@ -11845,7 +11847,11 @@ static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
     if (!shell_source_visit_static_argument(word->start, word->len,
                                             dep_short_option_byte, &option))
       return false;
-    if (option.bad)
+    /* pwd has no long options. Bash treats any longer double-dash
+     * word as an invalid option here; bare -- still ends the scan. */
+    if (option.bad ||
+        (option.double_dash && option.position > 2 &&
+         dep_token_static_equals(&tokens->tokens[command], "pwd")))
       return true;
     if (option.phase != 2)
       return false;
