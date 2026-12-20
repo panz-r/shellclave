@@ -21,6 +21,8 @@ typedef struct {
   bool nonzero;
   /* Optional low-bit proof for a defined, inexact result. Zero means absent. */
   enum { PARITY_UNKNOWN, PARITY_EVEN, PARITY_ODD } parity;
+  /* For a nonzero inexact value, value may hold its positive magnitude. */
+  bool magnitude_known;
   int64_t value;
 } arithmetic_value_t;
 
@@ -187,6 +189,28 @@ static arithmetic_value_t nonzero_magnitude(uint64_t magnitude) {
       .nonzero = true, .parity = (magnitude & 1) ? PARITY_ODD : PARITY_EVEN};
 }
 
+/* Used only for positive magnitudes representable in int64_t. */
+static arithmetic_value_t signed_magnitude(uint64_t magnitude) {
+  arithmetic_value_t result = nonzero_magnitude(magnitude);
+  result.magnitude_known = true;
+  result.value = (int64_t)magnitude;
+  return result;
+}
+
+static uint64_t defined_magnitude(arithmetic_value_t value) {
+  if (value.known) {
+    uint64_t bits = (uint64_t)value.value;
+    return value.value < 0 ? UINT64_C(0) - bits : bits;
+  }
+  if (value.boundary_quotient)
+    return UINT64_C(1) << 63;
+  return (uint64_t)value.value;
+}
+
+static bool magnitude_known(arithmetic_value_t value) {
+  return value.known || value.boundary_quotient || value.magnitude_known;
+}
+
 static int parity(arithmetic_value_t value) {
   if (value.known)
     return ((uint64_t)value.value & 1) ? PARITY_ODD : PARITY_EVEN;
@@ -212,7 +236,7 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
    * one for the equally large numerator (depending on width). */
   if (right.boundary_quotient && left.known) {
     if (op == OP_DIV)
-      return left.value == INT64_MIN ? nonzero_magnitude(1) : known(0);
+      return left.value == INT64_MIN ? signed_magnitude(1) : known(0);
     if (op == OP_MOD)
       return known(left.value == INT64_MIN ? 0 : left.value);
   }
@@ -229,7 +253,7 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       uint64_t magnitude = (uint64_t)right.value;
       if (right.value < 0)
         magnitude = UINT64_C(0) - magnitude;
-      return nonzero_magnitude((UINT64_C(1) << 63) / magnitude);
+      return signed_magnitude((UINT64_C(1) << 63) / magnitude);
     }
   }
   if (op == OP_MOD && left.boundary_quotient && right.known) {
@@ -240,7 +264,7 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       magnitude = UINT64_C(0) - magnitude;
     if (magnitude) {
       uint64_t remainder = (UINT64_C(1) << 63) % magnitude;
-      return remainder ? nonzero_magnitude(remainder) : known(0);
+      return remainder ? signed_magnitude(remainder) : known(0);
     }
   }
   /* The quotient has only bit 63 set: at width 64 it is the
@@ -349,6 +373,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         break;
       }
     }
+    if ((op == OP_EQ || op == OP_NE) && magnitude_known(left) &&
+        magnitude_known(right) &&
+        defined_magnitude(left) != defined_magnitude(right))
+      return known(op == OP_NE);
     /* Values with different low bits cannot be equal. Equal low
      * bits alone do not prove equality. */
     if (op == OP_EQ || op == OP_NE) {
