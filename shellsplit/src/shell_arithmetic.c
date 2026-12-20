@@ -623,7 +623,7 @@ static SHELL_NONNULL(1) arithmetic_value_t
         value = known(0);
       else if (c == '~' && parity(value) == PARITY_EVEN)
         value = nonzero_magnitude(1);
-      else if (c == '-' || c == '~')
+      else if (c == '~' || (c == '-' && !value.magnitude_known))
         value = (arithmetic_value_t){0};
       continue;
     }
