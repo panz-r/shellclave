@@ -36171,6 +36171,11 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
       dep_loop_exact_scalar(word, length, vars);
   if (variable)
     return !variable->value->word.first_length;
+  /* An outer double quote does not change scalar default selection. */
+  if (length >= 2 && word[0] == '"' && word[length - 1] == '"') {
+    ++word;
+    length -= 2;
+  }
   dep_loop_parameter_t choice;
   if (!dep_for_parse_parameter_expansion(word, length, &choice) ||
       (choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
