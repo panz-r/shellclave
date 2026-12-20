@@ -109,14 +109,14 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       continue;
     }
     if (case_nfa_active(n, i, '[') && case_nfa_active(n, i + 1, '.')) {
-      size_t after = conditional_single_symbol_end(
-          n->word->bytes, n->word->quoted, n->word->count, i, '.');
+      unsigned char member;
+      size_t after = conditional_symbol_span_end(
+          n->word->bytes, n->word->quoted, n->word->count, i, '.', &member);
       if (!after ||
           (case_nfa_active(n, after, '-') &&
            !case_nfa_active(n, after + 1, ']')) ||
           !shell_source_work_charge(after - i - 1))
         return false;
-      unsigned char member = n->word->bytes[i + 2];
       set.bits[member / 64u] |= UINT64_C(1) << (member % 64u);
       i = after - 1;
       continue;

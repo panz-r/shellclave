@@ -239,13 +239,14 @@ static SHELL_NONNULL(1, 2) size_t
  * after the matching marker and closing bracket. Only the collating path
  * may project the character into an exact member or range endpoint.
  * The bounded decoded RHS limits the name scan and pool. */
-static SHELL_NONNULL(1, 4) size_t
-    conditional_symbol_end(const conditional_set_pattern_t *p, size_t start,
-                           unsigned char marker, unsigned char *member) {
-  size_t after = conditional_single_symbol_end(p->bytes, p->quoted, p->length,
-                                               start, marker);
+static SHELL_NONNULL(1, 2, 6) size_t
+    conditional_symbol_span_end(const unsigned char *bytes, const bool *quoted,
+                                size_t length, size_t start,
+                                unsigned char marker, unsigned char *member) {
+  size_t after =
+      conditional_single_symbol_end(bytes, quoted, length, start, marker);
   if (after) {
-    *member = p->bytes[start + 2];
+    *member = bytes[start + 2];
     return after;
   }
   /* Keep these in ASCII lexicographic order for binary search. */
@@ -349,20 +350,20 @@ static SHELL_NONNULL(1, 4) size_t
       {"zero", 0x30},
   };
   size_t name = start + 2, i = name;
-  while (i < p->length && !p->quoted[i] &&
-         (shell_ascii_alnum(p->bytes[i]) || p->bytes[i] == '-'))
+  while (i < length && !quoted[i] &&
+         (shell_ascii_alnum(bytes[i]) || bytes[i] == '-'))
     ++i;
-  if (p->length - i < 2 || p->quoted[i] || p->quoted[i + 1] ||
-      p->bytes[i] != marker || p->bytes[i + 1] != ']')
+  if (length - i < 2 || quoted[i] || quoted[i + 1] || bytes[i] != marker ||
+      bytes[i + 1] != ']')
     return 0;
   size_t first = 0, end = sizeof(named) / sizeof(*named);
-  size_t length = i - name;
+  size_t name_len = i - name;
   while (first < end) {
     size_t mid = first + (end - first) / 2;
     const char *key = named[mid].name;
-    int order = strncmp((const char *)p->bytes + name, key, length);
+    int order = strncmp((const char *)bytes + name, key, name_len);
     if (!order) {
-      if (!key[length]) {
+      if (!key[name_len]) {
         *member = named[mid].byte;
         return i + 2;
       }
@@ -374,6 +375,13 @@ static SHELL_NONNULL(1, 4) size_t
       first = mid + 1;
   }
   return 0;
+}
+
+static SHELL_NONNULL(1, 4) size_t
+    conditional_symbol_end(const conditional_set_pattern_t *p, size_t start,
+                           unsigned char marker, unsigned char *member) {
+  return conditional_symbol_span_end(p->bytes, p->quoted, p->length, start,
+                                     marker, member);
 }
 
 /* Admit a nonempty list of non-NUL ASCII or strict UTF-8 members,
