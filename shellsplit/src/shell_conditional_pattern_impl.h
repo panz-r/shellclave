@@ -1319,6 +1319,20 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           atom += width - 1u;
           continue;
         }
+        if (pattern.atoms[atom].kind == '?') {
+          if (cursor >= stop)
+            return SHELL_CASE_UNSUPPORTED_PATTERN;
+          if (!shell_source_work_charge(1u))
+            return SHELL_CASE_MATCH_LIMIT;
+          size_t width =
+              matched < length
+                  ? shell_scalar_utf8_width(value + matched, length - matched)
+                  : 0u;
+          hit &= width != 0;
+          matched += width;
+          ++cursor;
+          continue;
+        }
         if (pattern.atoms[atom].kind != '[' || cursor >= stop ||
             pattern.bytes[cursor] != '[')
           return SHELL_CASE_UNSUPPORTED_PATTERN;
