@@ -35445,10 +35445,10 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
       if (dep_for_parse_parameter_expansion(text + fragment.start,
                                             fragment.after - fragment.start,
                                             &choice) &&
-          (choice.op == 'L' || (!fragment.quote &&
-                                (choice.op == '-' || choice.op == 'D' ||
-                                 choice.op == '+' || choice.op == 'A') &&
-                                dep_loop_literal_default(&choice)))) {
+          (choice.op == 'L' ||
+           ((choice.op == '-' || choice.op == 'D' ||
+             (!fragment.quote && (choice.op == '+' || choice.op == 'A'))) &&
+            dep_loop_literal_default(&choice)))) {
         transform = true;
         literal = true;
       }
