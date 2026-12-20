@@ -12035,21 +12035,61 @@ static SHELL_NONNULL(1) bool dep_shopt_option_conflict(
   return false;
 }
 
-/* -p consumes a path, not the name of the hash-table entry. */
+typedef struct {
+  unsigned phase;
+  bool path;
+  bool attached;
+} dep_hash_options_t;
+
+static SHELL_NONNULL(2) bool dep_hash_option_byte(unsigned char byte,
+                                                  void *context) {
+  dep_hash_options_t *option = context;
+  if (option->phase == 0) {
+    option->phase = 1;
+    return byte == '-';
+  }
+  if (option->path) {
+    option->attached = true;
+    return true;
+  }
+  option->phase = 2;
+  if (byte == 'p') {
+    option->path = true;
+    return true;
+  }
+  return shell_ascii_in("dlrt", byte);
+}
+
+/* -p owns a pathname, whether attached or separate. After options, a name
+ * is still required; an option operand is not a cache-entry name. */
 static SHELL_NONNULL(1) bool dep_hash_path_without_name(
     const dep_token_list_t *tokens, uint32_t command) {
-  unsigned phase = 0;
+  bool path = false, pending = false, end_options = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
-    if (phase == 0   ? !dep_token_static_equals(word, "-p")
-        : phase == 1 ? !dep_word_is_single_argument(word)
-                     : phase != 2 || !dep_token_static_equals(word, "--"))
+    if (pending) {
+      if (!dep_word_is_single_argument(word))
+        return false;
+      pending = false;
+      continue;
+    }
+    if (end_options)
       return false;
-    ++phase;
+    if (dep_token_static_equals(word, "--")) {
+      end_options = true;
+      continue;
+    }
+    dep_hash_options_t option = {0};
+    if (!shell_source_visit_static_argument(word->start, word->len,
+                                            dep_hash_option_byte, &option) ||
+        option.phase != 2)
+      return false;
+    path |= option.path;
+    pending = option.path && !option.attached;
   }
-  return phase >= 2;
+  return path;
 }
 
 /* These preceding literal options take no operands; -d does. */
