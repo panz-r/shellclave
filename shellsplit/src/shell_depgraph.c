@@ -36457,6 +36457,27 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
          shell_source_resource_error() == SHELL_OK;
 }
 
+/* Only the nondecisive peer of an empty comparison uses this literal.
+ * No existence or identity follows from a known pathname spelling. */
+static SHELL_NONNULL(1, 3) const dep_loop_variable_t
+    *dep_loop_exact_comparison_path(const char *word, size_t length,
+                                    const dep_loop_variable_view_t *variables) {
+  if (!length || word[0] != '$')
+    return NULL;
+  const dep_loop_variable_t *variable =
+      dep_loop_exact_scalar(word, length, variables);
+  if (!variable || !variable->value->word.first_length)
+    return NULL;
+  for (size_t j = 0; j < variable->value->word.first_length; ++j) {
+    unsigned char byte = variable->value->word.first[j];
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted() ||
+        !(shell_ascii_alnum(byte) || shell_ascii_in("._/-", byte)))
+      return NULL;
+  }
+  return variable;
+}
+
 /* For binary file comparisons, an exact scalar reference can contribute
  * an empty operand, without inferring any property of a nonempty path. */
 static SHELL_NONNULL(1, 3, 4) bool dep_loop_comparison_empty(
@@ -36516,10 +36537,15 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                        primary->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
                        primary->predicate <= SHELL_CONDITIONAL_FILE_SAME;
     bool numeric = shell_conditional_numeric(primary->predicate);
+    const dep_loop_variable_t *comparison_path =
+        binary_file ? dep_loop_exact_comparison_path(word.start, word.len,
+                                                     loop->variables)
+                    : NULL;
     const dep_loop_variable_t *scalar =
-        ((unary_no_split && primary->operand_count == 1) ||
-         binary_string_left || ordered_string_right || binary_file ||
-         numeric) &&
+        comparison_path ? comparison_path
+        : ((unary_no_split && primary->operand_count == 1) ||
+           binary_string_left || ordered_string_right || binary_file ||
+           numeric) &&
                 word.len && word.start[0] == '$'
             ? dep_loop_exact_scalar(word.start, word.len, loop->variables)
             : NULL;
@@ -36540,8 +36566,9 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                                                    .dynamic = true};
       entry->value = &empty;
     } else if (scalar &&
-               (unary_string || binary_string_left || ordered_string_right ||
-                numeric || primary->predicate == SHELL_CONDITIONAL_TERMINAL ||
+               (comparison_path || unary_string || binary_string_left ||
+                ordered_string_right || numeric ||
+                primary->predicate == SHELL_CONDITIONAL_TERMINAL ||
                 primary->predicate == SHELL_CONDITIONAL_OPTION_SET)) {
       /* A test subject has one value even when its bytes are ordinary
        * argument separators or filename-pattern characters. */
@@ -36622,12 +36649,20 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
          !condition.operand_count) &&
         primary->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
         primary->predicate <= SHELL_CONDITIONAL_FILE_SAME &&
-        dep_loop_comparison_empty(source + primary->operands[0],
-                                  primary->operand_lengths[0], variables,
-                                  &left_empty) &&
-        dep_loop_comparison_empty(source + primary->operands[1],
-                                  primary->operand_lengths[1], variables,
-                                  &right_empty) &&
+        (dep_loop_comparison_empty(source + primary->operands[0],
+                                   primary->operand_lengths[0], variables,
+                                   &left_empty) ||
+         (condition.operand_count == 2 &&
+          dep_loop_exact_comparison_path(source + primary->operands[0],
+                                         primary->operand_lengths[0],
+                                         variables))) &&
+        (dep_loop_comparison_empty(source + primary->operands[1],
+                                   primary->operand_lengths[1], variables,
+                                   &right_empty) ||
+         (condition.operand_count == 2 &&
+          dep_loop_exact_comparison_path(source + primary->operands[1],
+                                         primary->operand_lengths[1],
+                                         variables))) &&
         (primary->predicate == SHELL_CONDITIONAL_FILE_NEWER ? left_empty
          : primary->predicate == SHELL_CONDITIONAL_FILE_OLDER
              ? right_empty
@@ -47471,8 +47506,8 @@ static SHELL_NONNULL(1, 2) bool dep_validate_scalar_span(
 }
 
 /* The prior graph checks bind comparison documents to exact primary
- * operand spans. Recheck their value-level empty bits against the current
- * SAIR binding view, including records from compound guards. */
+ * operand spans. Recheck their empty bits and resolved path bytes against
+ * the current SAIR binding view, including records from compound guards. */
 static SHELL_NONNULL(1, 2, 4) bool dep_sair_comparison_operands_valid(
     const shell_dep_graph_t *graph, const dep_validation_index_t *index,
     uint32_t comparison, const dep_loop_variable_view_t *variables) {
@@ -47481,6 +47516,16 @@ static SHELL_NONNULL(1, 2, 4) bool dep_sair_comparison_operands_valid(
   unsigned bits = 0;
   for (unsigned side = 0; side < 2; ++side) {
     const shell_dep_doc_t *doc = &graph->nodes[operands[side] - 1].doc;
+    const dep_loop_variable_t *path =
+        dep_loop_exact_comparison_path(doc->path, doc->path_len, variables);
+    if (path) {
+      size_t length = path->value->word.first_length;
+      if (!(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) ||
+          doc->value_len != length ||
+          !shell_test_span_equal(doc->value, path->value->word.first, length))
+        return false;
+      continue;
+    }
     bool empty;
     if (!dep_loop_comparison_empty(doc->path, doc->path_len, variables, &empty))
       return false;
@@ -50871,21 +50916,33 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       }
       break;
     case SHELL_EDGE_FILE_LEFT:
-    case SHELL_EDGE_FILE_RIGHT:
+    case SHELL_EDGE_FILE_RIGHT: {
+      unsigned side = e->type == SHELL_EDGE_FILE_LEFT ? 1u : 2u;
+      uint32_t owner = index.comparison_owner_cmd[e->from];
+      /* A lowered nonempty peer may publish its exact resolved path.
+       * The SAIR replay checks the value against that conditional's binding. */
+      bool resolved_peer =
+          ft == SHELL_NODE_FILE_COMPARISON && tt == SHELL_NODE_DOC &&
+          g->nodes[e->to].doc.flags == SHELL_DEP_DOC_FLAG_RESOLVED_PATH &&
+          g->nodes[e->from].file_comparison.empty_operands == (3u ^ side) &&
+          owner && g->nodes[owner - 1].type == SHELL_NODE_CMD &&
+          g->nodes[owner - 1].execution_ordinal &&
+          g->nodes[owner - 1].cmd.kind == SHELL_COMMAND_CONDITIONAL;
       ok = ft == SHELL_NODE_FILE_COMPARISON && tt == SHELL_NODE_DOC &&
            g->nodes[e->from].execution_ordinal ==
                g->nodes[e->to].execution_ordinal &&
            (!lowered_command_count ||
             ((g->nodes[e->to].doc.flags == SHELL_DEP_DOC_FLAG_NONE ||
               (g->nodes[e->to].doc.flags == SHELL_DEP_DOC_FLAG_DYNAMIC_NAME &&
-               (g->nodes[e->from].file_comparison.empty_operands &
-                (e->type == SHELL_EDGE_FILE_LEFT ? 1u : 2u)))) &&
+               (g->nodes[e->from].file_comparison.empty_operands & side)) ||
+              resolved_peer) &&
              index.comparison_operand_count[e->to] == 1 &&
              !index.argument_owner_count[e->to] && !index.doc_opened[e->to])) &&
            g->nodes[e->to].doc.kind == SHELL_DOC_FILE && e->flags == 0 &&
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE;
       break;
+    }
     case SHELL_EDGE_CWD:
       /* The self-edge of a simple command that is a cd. */
       ok = (ft == SHELL_NODE_CMD && tt == SHELL_NODE_CMD) && e->from == e->to &&

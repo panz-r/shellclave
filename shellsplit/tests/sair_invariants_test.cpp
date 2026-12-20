@@ -196,7 +196,11 @@ bool lowered_compound_file_guards(arena &workspace) {
     unsigned compares;
     bool enters;
     unsigned reads = 0;
+    const char *entry_value = "";
+    const char *resolved = nullptr;
   } fixtures[] = {
+      {"'' -nt $x", 1, false, 1, "dir/note", "dir/note"},
+      {"$x -nt ''", 3, false, 1, "dir/note"},
       {"x || '' -ef /left", 0, true},
       {"x && '' -ef /left", 1, false},
       {"'' -nt /left || /right -ot ''", 2, false},
@@ -216,10 +220,16 @@ bool lowered_compound_file_guards(arena &workspace) {
     if (!workspace.limits(source.size(), limits))
       return fail("compound file workspace", source);
     shell_dep_graph_t graph;
-    const shell_dep_entry_scalar_t empty = {
-        "x", "", 1, 0, SHELL_DEP_SCALAR_EXACT, 0, {}};
+    const shell_dep_entry_scalar_t entry = {
+        "x",
+        fixture.entry_value,
+        1,
+        static_cast<uint32_t>(strlen(fixture.entry_value)),
+        SHELL_DEP_SCALAR_EXACT,
+        0,
+        {}};
     auto status = shell_dep_graph_parse_with_entry_scalars(
-        source.data(), source.size(), "/workspace", &limits, &empty, 1, &graph);
+        source.data(), source.size(), "/workspace", &limits, &entry, 1, &graph);
     if (fixture.compares == 3) {
       if (status != SHELL_DEP_EUNMODELED || graph.sair_operation_count)
         return fail("indeterminate compound file guard was lowered", source);
@@ -242,7 +252,15 @@ bool lowered_compound_file_guards(arena &workspace) {
         ++comparisons;
       } else if (node.type == SHELL_NODE_DOC &&
                  node.doc.kind == SHELL_DOC_FILE) {
-        paths += node.doc.path_len && node.doc.path[0] == '/';
+        if (node.doc.flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) {
+          if (!fixture.resolved ||
+              node.doc.value_len != strlen(fixture.resolved) ||
+              memcmp(node.doc.value, fixture.resolved, node.doc.value_len))
+            return fail("wrong exact nonempty comparison pathname", source);
+          ++paths;
+        } else {
+          paths += node.doc.path_len && node.doc.path[0] == '/';
+        }
       } else if (node.type == SHELL_NODE_CMD) {
         if (node.cmd.kind == SHELL_COMMAND_CONDITIONAL &&
             node.cmd.conditional_truth == (fixture.enters
