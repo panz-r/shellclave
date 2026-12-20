@@ -4740,6 +4740,18 @@ static SHELL_NONNULL(1) bool case_proof_choice_opener(const char *pattern,
          pattern[i + 1] == '(';
 }
 
+/* Exact empty quote fragments produce no pattern atoms. The caller
+ * scans only the bounded source span of an already admitted pattern. */
+static SHELL_NONNULL(1) size_t
+    case_proof_empty_quote_width(const char *source, size_t size) {
+  if (size >= 2 && ((source[0] == '\'' && source[1] == '\'') ||
+                    (source[0] == '"' && source[1] == '"')))
+    return 2u;
+  return size >= 3 && source[0] == '$' && source[1] == '\'' && source[2] == '\''
+             ? 3u
+             : 0u;
+}
+
 /* Return the next alternative delimiter at this group's depth. */
 static SHELL_NONNULL(1, 4) bool case_proof_choice_delimiter(const char *pattern,
                                                             size_t i,
@@ -4750,6 +4762,13 @@ static SHELL_NONNULL(1, 4) bool case_proof_choice_delimiter(const char *pattern,
     if (!shell_source_work_charge(1))
       return false;
     char c = pattern[i];
+    size_t empty = case_proof_empty_quote_width(pattern + i, end - i);
+    if (empty) {
+      if (!shell_source_work_charge(empty - 1u))
+        return false;
+      i += empty;
+      continue;
+    }
     if (case_proof_choice_opener(pattern, i, end)) {
       if (!shell_source_work_charge(1))
         return false;
@@ -4956,6 +4975,13 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
     unsigned *threshold, unsigned depth) {
   if (depth == 8)
     return true; /* No witness beyond the bounded proof. */
+  if (case_proof_empty_quote_width(source + start, end - start) ==
+      end - start) {
+    if (!shell_source_work_charge(end - start))
+      return false;
+    *exact |= UINT32_C(1);
+    return true;
+  }
   if (end - start >= 3 &&
       (source[start] == '@' || source[start] == '?' || source[start] == '*' ||
        source[start] == '+') &&
