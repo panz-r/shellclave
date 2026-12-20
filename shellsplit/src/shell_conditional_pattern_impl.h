@@ -1641,6 +1641,50 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
                                        : SHELL_CASE_NO_MATCH;
 }
 
+/* Project the three ordered sets from the earliest available prior end. */
+static SHELL_NONNULL(1, 2, 4) shell_case_match_t
+    case_three_floating_lists(const conditional_set_pattern_t *p,
+                              const char *subject, size_t length,
+                              unsigned *modes) {
+  if (p->count != 7u || p->quoted[0] || p->bytes[0] != '*')
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  size_t open[3], close[3], at = 1u;
+  for (size_t j = 0; j < 3u; ++j) {
+    const shell_scalar_pattern_atom_t *atom = &p->atoms[1u + 2u * j];
+    if (p->atoms[2u * j].kind != '*' || atom->kind != '[')
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+    open[j] = at;
+    close[j] = case_star_pair_end(p, at, atom->negate);
+    if (!close[j] || close[j] + 1u >= p->length || p->quoted[close[j] + 1u] ||
+        p->bytes[close[j] + 1u] != '*')
+      return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
+                                           : SHELL_CASE_UNSUPPORTED_PATTERN;
+    at = close[j] + 2u;
+  }
+  if (at != p->length || p->atoms[6].kind != '*')
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  size_t starts[2] = {0, 0};
+  unsigned both = CASE_MATCH_BOTH_MODES;
+  for (size_t j = 0; j < 3u && both; ++j) {
+    const shell_scalar_pattern_atom_t *atom = &p->atoms[1u + 2u * j];
+    size_t ends[2] = {length, length};
+    unsigned here = 0;
+    shell_case_match_t next = case_star_list_match_ends(
+        p, open[j] + 1u + atom->negate, close[j], atom, subject, length, &here,
+        starts[0], starts[1], 0, 0, 0, true, true, ends);
+    if (next == SHELL_CASE_UNSUPPORTED_PATTERN ||
+        next == SHELL_CASE_MATCH_LIMIT)
+      return next;
+    both &= here;
+    starts[0] = ends[0];
+    starts[1] = ends[1];
+  }
+  *modes |= both;
+  return both == CASE_MATCH_BOTH_MODES ? SHELL_CASE_MATCH
+         : both                        ? SHELL_CASE_MAY_MATCH
+                                       : SHELL_CASE_NO_MATCH;
+}
+
 /* An anchored pair with a literal bridge must match the second
  * list immediately after the first mode-specific unit and the bridge. */
 static SHELL_NONNULL(1, 2, 4) shell_case_match_t
@@ -1946,6 +1990,10 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       return extended;
     extended = case_two_star_lists(&pattern, subject, subject_length,
                                    bounds.lower, modes);
+    if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
+      return extended;
+    extended =
+        case_three_floating_lists(&pattern, subject, subject_length, modes);
     if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
       return extended;
     extended =
