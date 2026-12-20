@@ -12123,25 +12123,29 @@ static SHELL_NONNULL(2) bool dep_shopt_query_name_byte(unsigned char byte,
 /* Only an explicit query with a terminated option list is proved here. */
 static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
     const dep_token_list_t *tokens, uint32_t command) {
-  unsigned phase = 0;
-  bool slash = false, set_options = false;
+  bool query = false, end_options = false, seen_name = false, slash = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
-    if (phase <= 1 && !set_options && dep_token_static_equals(word, "-o")) {
-      set_options = true;
+    if (!end_options) {
+      if (dep_token_static_equals(word, "--")) {
+        end_options = true;
+        continue;
+      }
+      uint32_t flags = dep_static_short_flags(word, "qo");
+      if (!flags)
+        return false;
+      query |= (flags & (UINT32_C(1) << ('q' - 'a'))) != 0;
       continue;
     }
-    if (phase == 0   ? !dep_token_static_equals(word, "-q")
-        : phase == 1 ? !dep_token_static_equals(word, "--")
-                     : phase != 2 || !shell_source_visit_static_argument(
-                                         word->start, word->len,
-                                         dep_shopt_query_name_byte, &slash))
+    if (seen_name ||
+        !shell_source_visit_static_argument(word->start, word->len,
+                                            dep_shopt_query_name_byte, &slash))
       return false;
-    ++phase;
+    seen_name = true;
   }
-  return phase == 3 && slash;
+  return query && seen_name && slash;
 }
 
 typedef struct {
