@@ -34904,7 +34904,14 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
     if (condition.nodes[j].operation != SHELL_CONDITION_PRIMARY)
       continue;
     const shell_conditional_primary_t *primary = &condition.nodes[j].primary;
-    if (!shell_conditional_numeric(primary->predicate) &&
+    bool runtime_unary = primary->predicate == SHELL_CONDITIONAL_TERMINAL ||
+                         primary->predicate == SHELL_CONDITIONAL_OPTION_SET ||
+                         primary->predicate == SHELL_CONDITIONAL_POSITIONAL_SET;
+    bool static_unary =
+        runtime_unary && primary->operand_count == 1 &&
+        !shell_conditional_word_dynamic(source + primary->operands[0],
+                                        primary->operand_lengths[0]);
+    if (!static_unary && !shell_conditional_numeric(primary->predicate) &&
         !shell_conditional_order(primary->predicate) &&
         !(primary->predicate >= SHELL_CONDITIONAL_STRING_NONEMPTY &&
           primary->predicate <= SHELL_CONDITIONAL_PATTERN_NOT_MATCH))
