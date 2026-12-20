@@ -352,6 +352,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                                     parity(right) == PARITY_EVEN
                                                 ? PARITY_EVEN
                                                 : PARITY_UNKNOWN};
+    /* Multiplication by either zero or one cannot overflow. */
+    if (op == OP_MUL) {
+      if (left.boolean && right.boolean)
+        return (arithmetic_value_t){.defined = true, .boolean = true};
+      if ((left.boolean && evaluation_defined(right)) ||
+          (right.boolean && evaluation_defined(left)))
+        return (arithmetic_value_t){.defined = true};
+    }
     /* Both signs of a bounded product fit every supported width. */
     if (op == OP_MUL && magnitude_known(left) && magnitude_known(right)) {
       uint64_t a = defined_magnitude(left), b = defined_magnitude(right);
