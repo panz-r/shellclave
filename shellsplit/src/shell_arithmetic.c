@@ -23,6 +23,8 @@ typedef struct {
   bool defined;
   /* A defined inexact Boolean holds either zero or one. */
   bool boolean;
+  /* A defined inexact value in the nonnegative interval [0,2]. */
+  bool upper_two;
   /* Optional low-bit proof for a defined, inexact result. Zero means absent. */
   enum { PARITY_UNKNOWN, PARITY_EVEN, PARITY_ODD } parity;
   /* For a nonzero inexact value, value may hold its positive magnitude. */
@@ -385,7 +387,7 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     }
     /* The sum is in [0,2] and the difference in [-1,1]. */
     if ((op == OP_ADD || op == OP_SUB) && left.boolean && right.boolean)
-      return (arithmetic_value_t){.defined = true};
+      return (arithmetic_value_t){.defined = true, .upper_two = op == OP_ADD};
     /* One minus either possible Boolean is another Boolean. */
     if (op == OP_SUB && left.known && left.value == 1 && right.boolean)
       return right;
@@ -549,25 +551,27 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     /* Inexact magnitudes bound the value on both sides of zero.
      * An exact operand beyond that interval fixes the ordering. */
     if (op == OP_LT || op == OP_LE || op == OP_GT || op == OP_GE) {
-      if (left.boolean && right.known) {
-        if (op == OP_LT && (right.value <= 0 || right.value > 1))
-          return known(right.value > 1);
-        if (op == OP_LE && (right.value < 0 || right.value >= 1))
-          return known(right.value >= 1);
-        if (op == OP_GT && (right.value < 0 || right.value >= 1))
+      if ((left.boolean || left.upper_two) && right.known) {
+        int hi = left.boolean ? 1 : 2;
+        if (op == OP_LT && (right.value <= 0 || right.value > hi))
+          return known(right.value > hi);
+        if (op == OP_LE && (right.value < 0 || right.value >= hi))
+          return known(right.value >= hi);
+        if (op == OP_GT && (right.value < 0 || right.value >= hi))
           return known(right.value < 0);
-        if (op == OP_GE && (right.value <= 0 || right.value > 1))
+        if (op == OP_GE && (right.value <= 0 || right.value > hi))
           return known(right.value <= 0);
       }
-      if (right.boolean && left.known) {
-        if (op == OP_LT && (left.value < 0 || left.value >= 1))
+      if ((right.boolean || right.upper_two) && left.known) {
+        int hi = right.boolean ? 1 : 2;
+        if (op == OP_LT && (left.value < 0 || left.value >= hi))
           return known(left.value < 0);
-        if (op == OP_LE && (left.value <= 0 || left.value > 1))
+        if (op == OP_LE && (left.value <= 0 || left.value > hi))
           return known(left.value <= 0);
-        if (op == OP_GT && (left.value <= 0 || left.value > 1))
-          return known(left.value > 1);
-        if (op == OP_GE && (left.value < 0 || left.value >= 1))
-          return known(left.value >= 1);
+        if (op == OP_GT && (left.value <= 0 || left.value > hi))
+          return known(left.value > hi);
+        if (op == OP_GE && (left.value < 0 || left.value >= hi))
+          return known(left.value >= hi);
       }
       if (left.magnitude_known && right.known) {
         if (right.value > left.value || right.value < -left.value)
@@ -891,6 +895,7 @@ static SHELL_NONNULL(1) arithmetic_value_t
       else if (value.defined) {
         if (c == '!' || c == '~') {
           value.boolean = c == '!';
+          value.upper_two = false;
           value.parity = PARITY_UNKNOWN;
         }
       } else if (c == '~' && parity(value) == PARITY_EVEN)
