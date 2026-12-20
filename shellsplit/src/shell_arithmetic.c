@@ -440,11 +440,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return known(0);
       if (op == OP_RIGHT && left.value == 1)
         return (arithmetic_value_t){.defined = true, .boolean = true};
-      return (arithmetic_value_t){.nonzero = true,
-                                  .parity = op == OP_LEFT &&
-                                                    parity(left) == PARITY_EVEN
-                                                ? PARITY_EVEN
-                                                : PARITY_UNKNOWN};
+      int low = parity(left);
+      bool same_right_bit =
+          op == OP_RIGHT && ((left.value & 1) == ((left.value >> 1) & 1));
+      return (arithmetic_value_t){
+          .nonzero = true,
+          .parity = same_right_bit                        ? low
+                    : op == OP_LEFT && low == PARITY_EVEN ? PARITY_EVEN
+                                                          : PARITY_UNKNOWN};
     }
     /* Even the larger possible dividend is smaller than the divisor. */
     if ((op == OP_DIV || op == OP_MOD) && left.boolean &&
