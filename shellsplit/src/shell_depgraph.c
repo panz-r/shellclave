@@ -28077,6 +28077,11 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     return true;
   }
   if (*state == DEP_PRINTF_LEFT_WIDTH_START) {
+    if (byte == '\'') {
+      *modifier = byte;
+      *state = DEP_PRINTF_GROUPING;
+      return true;
+    }
     if (byte == '#') {
       *modifier = '#';
       *state = DEP_PRINTF_ALT_FORM;
