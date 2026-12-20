@@ -28128,11 +28128,11 @@ typedef enum {
 /* Presentation flags constrain the conversion even after a length byte. */
 static const char *dep_printf_length_conversions(unsigned char modifier,
                                                  bool wide) {
-  return modifier == '+' || modifier == ' ' ? "di"
-         : modifier == '#'                  ? "oxX"
-         : modifier == '\''                 ? "diu"
-         : wide                             ? "scdiouxX"
-                                            : "diouxX";
+  return modifier == '+' || modifier == ' ' || modifier == 'G' ? "di"
+         : modifier == '#'                                     ? "oxX"
+         : modifier == '\''                                    ? "diu"
+         : wide                                                ? "scdiouxX"
+                                                               : "diouxX";
 }
 
 static dep_printf_state_t dep_printf_integer_length(unsigned char byte) {
@@ -28171,6 +28171,17 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     *modifier = byte;
     return true;
   }
+  if (((*state == DEP_PRINTF_GROUPING || *state == DEP_PRINTF_GROUPING_LEFT) &&
+       *modifier == '\'' && (byte == '+' || byte == ' ')) ||
+      ((*state == DEP_PRINTF_SIGNED_SIGN || *state == DEP_PRINTF_SIGNED_LEFT) &&
+       byte == '\'')) {
+    /* Grouping plus sign is the intersection of the two conversion sets. */
+    const bool left =
+        *state == DEP_PRINTF_GROUPING_LEFT || *state == DEP_PRINTF_SIGNED_LEFT;
+    *modifier = 'G';
+    *state = left ? DEP_PRINTF_GROUPING_LEFT : DEP_PRINTF_GROUPING;
+    return true;
+  }
   if (*state == DEP_PRINTF_GROUPING && byte == '-') {
     /* Use the same grouped conversion set in either flag order. */
     *state = DEP_PRINTF_GROUPING_LEFT;
@@ -28189,8 +28200,9 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     if (digit || byte == '.') {
       *state = DEP_PRINTF_WIDTH;
     } else {
-      *state =
-          shell_ascii_in("diufFgG", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      *state = shell_ascii_in(*modifier == 'G' ? "difFgG" : "diufFgG", byte)
+                   ? DEP_PRINTF_TEXT
+                   : DEP_PRINTF_BAD;
       return *state == DEP_PRINTF_TEXT;
     }
   }
@@ -28252,9 +28264,11 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     return true;
   }
   if (*state == DEP_PRINTF_LONG_DOUBLE_LENGTH) {
-    *state = shell_ascii_in(*modifier == '\'' ? "fFgG" : "fFeEgGaA", byte)
-                 ? DEP_PRINTF_TEXT
-                 : DEP_PRINTF_BAD;
+    *state =
+        shell_ascii_in(
+            (*modifier == '\'' || *modifier == 'G') ? "fFgG" : "fFeEgGaA", byte)
+            ? DEP_PRINTF_TEXT
+            : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT && byte == 'h') {
@@ -28401,8 +28415,8 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
         *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
         return true;
       }
-      if (*modifier == '+' || *modifier == ' ' || *modifier == '#' ||
-          *modifier == '\'') {
+      if (*modifier == '+' || *modifier == ' ' || *modifier == 'G' ||
+          *modifier == '#' || *modifier == '\'') {
         dep_printf_state_t length = dep_printf_integer_length(byte);
         if (length != DEP_PRINTF_BAD) {
           *state = length;
@@ -28412,6 +28426,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       if (*modifier) {
         const char *conversions = *modifier == 'F'    ? "fFeEgGaA"
                                   : *modifier == '#'  ? "oxXfFeEgGaA"
+                                  : *modifier == 'G'  ? "difFgG"
                                   : *modifier == '\'' ? "diufFgG"
                                                       : "difFeEgGaA";
         *state = shell_ascii_in(conversions, byte) ? DEP_PRINTF_TEXT
@@ -28451,8 +28466,8 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
         *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
         return true;
       }
-      if (*modifier == '+' || *modifier == ' ' || *modifier == '#' ||
-          *modifier == '\'') {
+      if (*modifier == '+' || *modifier == ' ' || *modifier == 'G' ||
+          *modifier == '#' || *modifier == '\'') {
         dep_printf_state_t length = dep_printf_integer_length(byte);
         if (length != DEP_PRINTF_BAD) {
           *state = length;
@@ -28462,6 +28477,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       if (*modifier) {
         const char *conversions = *modifier == 'F'    ? "fFeEgGaA"
                                   : *modifier == '#'  ? "oxXfFeEgGaA"
+                                  : *modifier == 'G'  ? "difFgG"
                                   : *modifier == '\'' ? "diufFgG"
                                                       : "difFeEgGaA";
         *state = shell_ascii_in(conversions, byte) ? DEP_PRINTF_TEXT
@@ -28523,6 +28539,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
                               : *modifier == '#' ? "oxXfFeEgGaA"
                               : *modifier == '+' || *modifier == ' '
                                   ? "difFeEgGaA"
+                              : *modifier == 'G'  ? "difFgG"
                               : *modifier == '\'' ? "diufFgG"
                               : !*modifier        ? "bsqQdiouxXfFeEgGaA"
                                                   : "";
