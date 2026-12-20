@@ -13050,13 +13050,6 @@ static SHELL_NONNULL(1) bool dep_getopts_missing_operand(
   return true;
 }
 
-/* Narrow static optstrings that cannot be mistaken for an option or --
- * by the builtin's own no-options parser. */
-static bool dep_getopts_plain_spec_byte(unsigned char byte, void *unused) {
-  (void)unused;
-  return shell_ascii_alnum(byte) || byte == ':' || byte == '_';
-}
-
 typedef struct {
   bool nonempty;
   bool invalid;
@@ -13083,8 +13076,12 @@ static SHELL_NONNULL(1) bool dep_getopts_bad_destination(
     const dep_token_t *word = &tokens->tokens[i];
     if (operand == 0) {
       if (!dep_token_static_equals(word, "--")) {
+        /* Only the first byte can start an option for getopts itself.
+         * All later bytes belong to the optstring, not builtin options. */
+        dep_shopt_query_name_t spec = {0};
         if (!shell_source_visit_static_argument(
-                word->start, word->len, dep_getopts_plain_spec_byte, NULL))
+                word->start, word->len, dep_shopt_query_name_byte, &spec) ||
+            spec.dash)
           return false;
         ++operand;
       }
