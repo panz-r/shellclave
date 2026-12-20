@@ -137,6 +137,7 @@ static SHELL_NONNULL(1) shell_case_match_t
   size_t start = open + 1, arm_count = 0;
   case_extglob_arm_t arms[CASE_EXTGLOB_BYTES / 2];
   bool repeat = op == '*' || op == '+';
+  bool empty_arm = false;
   bool matched = subject && anchors_match && op == '?' && !subject_length;
   for (size_t i = start; i <= close; ++i) {
     if (!shell_source_work_charge(1))
@@ -146,11 +147,14 @@ static SHELL_NONNULL(1) shell_case_match_t
         return SHELL_CASE_UNSUPPORTED_PATTERN;
       continue;
     }
-    if (i == start)
-      return SHELL_CASE_UNSUPPORTED_PATTERN;
     size_t width = i - start;
+    empty_arm |= width == 0;
     if (repeat) {
-      arms[arm_count++] = (case_extglob_arm_t){(uint8_t)start, (uint8_t)width};
+      /* An empty alternative changes nullability but creates no edge in
+       * the byte frontier. This keeps every transition advancing. */
+      if (width)
+        arms[arm_count++] =
+            (case_extglob_arm_t){(uint8_t)start, (uint8_t)width};
     } else if (subject && anchors_match && width == subject_length) {
       if (!shell_source_work_charge(width))
         return SHELL_CASE_MATCH_LIMIT;
@@ -162,7 +166,7 @@ static SHELL_NONNULL(1) shell_case_match_t
     return SHELL_CASE_NO_MATCH;
   if (subject && repeat)
     return case_extglob_repeat(&word, arms, arm_count, subject, subject_length,
-                               op == '*');
+                               op == '*' || empty_arm);
   /* With no suffix, the negated group must consume the entire subject. */
   if (op == '!')
     matched = !matched;
