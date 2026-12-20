@@ -12033,6 +12033,27 @@ static SHELL_NONNULL(1) bool dep_hash_path_without_name(
   return phase >= 2;
 }
 
+/* These preceding literal options take no operands; -d does. */
+static SHELL_NONNULL(1) bool dep_history_missing_position(
+    const dep_token_list_t *tokens, uint32_t command) {
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (dep_token_static_equals(word, "-d"))
+      return dep_builtin_no_operands(tokens, i);
+    if (!dep_token_static_equals(word, "-p") &&
+        !dep_token_static_equals(word, "-s") &&
+        !dep_token_static_equals(word, "-c") &&
+        !dep_token_static_equals(word, "-a") &&
+        !dep_token_static_equals(word, "-r") &&
+        !dep_token_static_equals(word, "-w") &&
+        !dep_token_static_equals(word, "-n"))
+      return false;
+  }
+  return false;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -33495,6 +33516,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "hash") &&
           dep_hash_path_without_name(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_FAIL;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "history") &&
+          dep_history_missing_position(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
