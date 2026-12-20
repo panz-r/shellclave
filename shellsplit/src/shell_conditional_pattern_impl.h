@@ -994,6 +994,7 @@ shell_error_t shell_case_select_arms(const char *source,
     return SHELL_ETRUNC;
   bool remaining = true;
   bool forced = false, ran_body = false, uncertain = false;
+  bool require_universal = false;
   bool selected[SHELL_MAX_CASE_CLAUSES];
   shell_case_dispatch_t result = {.first_body = UINT16_MAX};
   uint16_t next = group->case_first_clause;
@@ -1023,7 +1024,16 @@ shell_error_t shell_case_select_arms(const char *source,
     if (match == SHELL_CASE_UNSUPPORTED_PATTERN ||
         (value && match == SHELL_CASE_MAY_MATCH))
       return SHELL_EPARSE;
-    if (empty_retest) {
+    if (require_universal && match != SHELL_CASE_MATCH)
+      return SHELL_EPARSE;
+    require_universal = false;
+    if (empty_retest || (group->end && !subject && !forced && remaining &&
+                         fallthrough && match == SHELL_CASE_MAY_MATCH &&
+                         !clause->command_count && !clause->group_count)) {
+      /* A matching empty fallthrough and an unmatched pattern both arrive
+       * at the next body if its pattern covers all selectors. Nothing in
+       * this empty arm changes cwd, descriptors or completion status. */
+      require_universal = !empty_retest;
       selected[arm] = false;
       continue;
     }
