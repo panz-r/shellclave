@@ -3497,10 +3497,13 @@ static SHELL_NONNULL(1) bool cd_definite_excess_paths(
       end_options = true;
       continue;
     }
+    /* A parsed --help returns usage status; if option scanning has
+     * already stopped, it instead counts toward excess operands. */
     if ((end_options
              ? shell_builtin_word_guarantees_argument(word->start, word->len)
              : cd_quoted_path_prefix(word) || cd_static_nonoption(word) ||
-                   dep_token_static_equals(word, "-")) &&
+                   dep_token_static_equals(word, "-") ||
+                   dep_token_static_equals(word, "--help")) &&
         ++paths == 2)
       return true;
   }
