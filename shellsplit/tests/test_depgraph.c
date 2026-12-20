@@ -20773,6 +20773,19 @@ TEST(lowered_loop_open_file_limit_query) {
   pass_count++;
 }
 
+TEST(lowered_loop_hexadecimal_float_output) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in 1.25; do printf '%a %A' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x; do printf '%8a' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do printf '%La' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_printf_escape_data) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do printf '%b' \"$i\\\\n\" >out; done", &graph) ==
@@ -37193,6 +37206,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_caller_top_frame);
   RUN(lowered_loop_unsigned_literal_fields);
   RUN(lowered_loop_open_file_limit_query);
+  RUN(lowered_loop_hexadecimal_float_output);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_printf_left_aligned_precision_only);

@@ -27576,7 +27576,7 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
                      byte == 'b' || byte == 'd' || byte == 'i' || byte == 'o' ||
                      byte == 'u' || byte == 'x' || byte == 'X' || byte == '%' ||
                      byte == 'f' || byte == 'F' || byte == 'e' || byte == 'E' ||
-                     byte == 'g' || byte == 'G'
+                     byte == 'g' || byte == 'G' || byte == 'a' || byte == 'A'
                  ? DEP_PRINTF_TEXT
                  : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
