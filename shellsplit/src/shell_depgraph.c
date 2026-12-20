@@ -12366,6 +12366,39 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_default_value(
   return false;
 }
 
+typedef struct {
+  bool seen;
+  bool symbolic_start;
+  bool slash;
+} dep_umask_symbolic_t;
+
+static SHELL_NONNULL(2) bool dep_umask_symbolic_byte(unsigned char byte,
+                                                     void *context) {
+  dep_umask_symbolic_t *mode = context;
+  if (!mode->seen) {
+    mode->seen = true;
+    mode->symbolic_start = shell_ascii_in("ugoa", byte);
+  }
+  mode->slash |= byte == '/';
+  return true;
+}
+
+/* Slash is not a class, operator, permission, copy operand or separator
+ * in symbolic umask syntax. No mode is installed after this error. */
+static SHELL_NONNULL(1) bool dep_umask_bad_symbolic_mode(
+    const dep_token_list_t *tokens, uint32_t command) {
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    dep_umask_symbolic_t mode = {0};
+    return shell_source_visit_static_argument(word->start, word->len,
+                                              dep_umask_symbolic_byte, &mode) &&
+           mode.symbolic_start && mode.slash;
+  }
+  return false;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -34037,6 +34070,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "ulimit") &&
           dep_ulimit_bad_default_value(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_FAIL;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "umask") &&
+          dep_umask_bad_symbolic_mode(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value

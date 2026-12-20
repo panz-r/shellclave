@@ -1293,6 +1293,7 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd /tmp{part} && pwd", "/home/user", "/tmp{part}"},
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
+      {"umask u=r/w && cd /tmp; printf x", "/home/user", "/home/user"},
       {"ulimit indefinite && cd /tmp; printf x", "/home/user", "/home/user"},
       {"dirs -c +0 -12x && cd /tmp; printf x", "/home/user", "/home/user"},
       {"shopt -qo -- bad/name && cd /tmp; printf x", "/home/user",
@@ -1393,6 +1394,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "umask u=rw && cd \"$destination\"; printf x",
       "ulimit soft && cd \"$destination\"; printf x",
       "dirs -l +0 -1 && cd \"$destination\"; printf x",
       "shopt -qo -- errexit && cd \"$destination\"; printf x",
