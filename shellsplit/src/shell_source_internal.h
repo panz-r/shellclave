@@ -5470,6 +5470,16 @@ static SHELL_NONNULL(1) inline bool shell_source_glob_state_step(
     CLOSE_DOT = 1u << 8,
     CLOSE_EQUAL = 1u << 9
   };
+  if (literal) {
+    unsigned states = *state;
+    /* Quoting suppresses delimiters and new candidates. A protected
+     * byte advances candidate heads to body and reopens class closers. */
+    unsigned classes = CLASS_COLON | CLASS_DOT | CLASS_EQUAL;
+    unsigned closes = CLOSE_COLON | CLOSE_DOT | CLOSE_EQUAL;
+    *state = (states & classes) | ((states & closes) >> 3) |
+             ((states & (HEAD | NEGATED | BODY | OPEN)) ? BODY : 0u);
+    return false;
+  }
   if (!literal &&
       (shell_source_space(byte) || shell_ascii_in("|&;<>()", byte))) {
     *state = 0;
