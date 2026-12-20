@@ -283,6 +283,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
           (op == OP_ADD || op == OP_BITOR || op == OP_XOR)) ||
          (left.value == 1 && op == OP_MUL)))
       return right;
+    /* Odd operands share a set low bit. Keep this after exact masks
+     * and identities so stronger facts are not replaced. */
+    if (op == OP_BITAND && parity(left) == PARITY_ODD &&
+        parity(right) == PARITY_ODD && !(left.known && left.value == -1) &&
+        !(right.known && right.value == -1))
+      return nonzero_magnitude(1);
     /* The all-ones mask changes neither the value nor its proof. */
     if (op == OP_BITAND) {
       if (left.known && left.value == -1 && truth_known(right))
