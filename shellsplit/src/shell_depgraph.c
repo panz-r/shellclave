@@ -35239,12 +35239,14 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment;
   size_t cursor = 0, count = 0;
-  bool literal = false;
+  bool literal = false, double_quote = false;
   while (shell_source_next_word_fragment(text, length, &scan, &fragment)) {
-    bool singly_quoted = fragment.quote == '"' && fragment.start > cursor &&
-                         text[fragment.start - 1] == '"' &&
-                         fragment.after < length && text[fragment.after] == '"';
-    size_t start = fragment.start - (size_t)singly_quoted;
+    bool opens_quote = fragment.quote == '"' && !double_quote &&
+                       fragment.start > cursor &&
+                       text[fragment.start - 1] == '"';
+    size_t start = fragment.start - (size_t)opens_quote;
+    if (double_quote && (fragment.quote != '"' || start != cursor))
+      return false;
     while (cursor < start) {
       if (!dep_loop_subject_gap(text, start, &cursor, allow_literals))
         return false;
@@ -35275,7 +35277,7 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
     const char *name;
     size_t raw, logical;
     if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-        (fragment.quote && !singly_quoted) || start != cursor ||
+        (fragment.quote && !(opens_quote || double_quote)) || start != cursor ||
         !dep_for_plain_parameter_name(text + fragment.start,
                                       fragment.after - fragment.start, &name,
                                       &raw, &logical))
@@ -35285,9 +35287,16 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
                                    fragment.after - fragment.start,
                                    empty_variables))
       return false;
-    cursor = fragment.after + (size_t)singly_quoted;
+    double_quote |= opens_quote;
+    cursor = fragment.after;
+    if (double_quote && cursor < length && text[cursor] == '"') {
+      ++cursor;
+      double_quote = false;
+    }
     ++count;
   }
+  if (double_quote)
+    return false;
   while (cursor < length) {
     if (!dep_loop_subject_gap(text, length, &cursor, allow_literals))
       return false;
