@@ -362,14 +362,25 @@ static inline SHELL_NONNULL(1) size_t
     shell_source_skip_escaped_line_endings_cancellable(const char *input,
                                                        size_t length,
                                                        size_t position) {
-  while (position < length && length - position >= 2 &&
-         input[position] == '\\' && input[position + 1] == '\n') {
+  if (position >= length || length - position < 2 || input[position] != '\\' ||
+      input[position + 1] != '\n')
+    return position;
+
+  size_t start = position;
+  size_t limit = shell_source_work_probe_limit(length - position);
+  /* The first refused pair is charged but not consumed. A zero probe
+   * means work was already exhausted when its first pair was seen. */
+  if (!limit) {
     SHELL_SOURCE_PREFIX_SCAN(2);
-    if (shell_source_work_exhausted())
-      break;
-    position += 2;
+    return position;
   }
-  return position;
+  size_t stop = position + limit;
+  do {
+    position += 2;
+  } while (position < stop && length - position >= 2 &&
+           input[position] == '\\' && input[position + 1] == '\n');
+  SHELL_SOURCE_PREFIX_SCAN(position - start);
+  return shell_source_work_exhausted() ? position - 2 : position;
 }
 
 /* Reverse counterpart for source ranges that end immediately after logical
