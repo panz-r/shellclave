@@ -1206,6 +1206,24 @@ static void test_pipe_environment_literal(void) {
   check(gate, "sort_rows | join_rows <fixture", SG_EFFECT_NO_MATCH, 0, 0);
   rule.second.environment_assignment = "SORT_LOCALE=X";
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.action = SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL;
+  rule.first.kind = SG_EFFECT_COMMAND_ENV_PREFIX;
+  rule.first.environment_name = "SORT_LOCALE";
+  rule.first.environment_name_length = sizeof("SORT_LOCALE") - 1;
+  rule.second.kind = SG_EFFECT_COMMAND_ENV_PREFIX;
+  rule.second.environment_name = "SORT_LOCALE";
+  rule.second.environment_name_length = sizeof("SORT_LOCALE") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "SORT_LOCALE=POSIX sort_rows | SORT_LOCALE='POSIX' join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "SORT_LOCALE=C sort_rows | SORT_LOCALE=POSIX join_rows",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 153);
+  check(gate, "SORT_LOCALE= sort_rows | SORT_LOCALE='' join_rows",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 153);
+  check(gate, "SORT_LOCALE=C sort_rows | SORT_LOCALE=$locale join_rows",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 153);
+  rule.second.environment_name = "SORT_OTHERX";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(join);
   st_policy_free(sort);

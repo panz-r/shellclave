@@ -357,6 +357,12 @@ typedef enum {
    * a pipe to exist, infer an inherited value, or compare actual locale
    * semantics. Missing proof carries the configured UNKNOWN outcome. */
   SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL,
+  /* Both clauses are COMMAND_ENV_PREFIX with the same name and no join.
+   * For selected stdout-to-stdin pairs, require equal nonempty literal
+   * prefix values, without prescribing a value. Empty, inherited or
+   * unresolved values do not establish agreement. This compares bytes,
+   * not runtime locale availability or collation behavior. */
+  SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL,
 } sg_effect_action_t;
 
 typedef struct {

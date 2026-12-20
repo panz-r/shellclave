@@ -179,6 +179,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
+  if (r->action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL)
+    return r->first.kind == SG_EFFECT_COMMAND_ENV_PREFIX &&
+           r->second.kind == SG_EFFECT_COMMAND_ENV_PREFIX && !r->join &&
+           valid_clause(&r->second) &&
+           r->first.environment_name_length ==
+               r->second.environment_name_length &&
+           !memcmp(r->first.environment_name, r->second.environment_name,
+                   r->first.environment_name_length);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL)
     return r->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL &&
            r->second.kind == SG_EFFECT_COMMAND_ENV_LITERAL && !r->join &&
@@ -967,6 +975,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
   return SG_OK;
 }
 
+/* Either document may be NULL when that endpoint omits the assignment. */
+static fact_truth_t literal_prefix_equal(const shell_dep_doc_t *a,
+                                         const shell_dep_doc_t *b) {
+  char left[SG_EFFECT_MAX_OPERAND_TEXT], right[SG_EFFECT_MAX_OPERAND_TEXT];
+  size_t na, nb;
+  if (!a || !b ||
+      !shell_dep_doc_write_literal_prefix(a, left, sizeof(left), &na) ||
+      !shell_dep_doc_write_literal_prefix(b, right, sizeof(right), &nb) ||
+      !na || !nb)
+    return FACT_UNKNOWN;
+  return na == nb && !memcmp(left, right, na) ? FACT_YES : FACT_NO;
+}
+
 /* Positive pipe edges already encode the descriptor endpoints. Cache
  * each endpoint test by owner and role; redirects can create fan-out. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
@@ -974,12 +995,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
                   uint32_t *visits, sg_effect_result_t *best, int *rank,
                   bool *decided) {
   enum { UNTESTED = 3 };
-  const char *name = step->rule.first.environment_assignment;
-  const char *equals =
-      memchr(name, '=', step->rule.first.environment_assignment_length);
-  size_t name_length = (size_t)(equals - name);
-  size_t value_length =
-      step->rule.first.environment_assignment_length - name_length - 1u;
+  bool agreement = step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL;
+  const char *name = step->rule.first.environment_name;
+  size_t name_length = step->rule.first.environment_name_length,
+         value_length = 0;
+  const char *value = NULL;
+  if (!agreement) {
+    value = (const char *)memchr(name, '=', name_length) + 1;
+    value_length = name_length - (size_t)(value - name);
+    name_length = (size_t)(value - name) - 1u;
+  }
   const shell_dep_doc_t *latest[SHELL_DEP_MAX_NODES];
   sg_error_t error =
       index_env_prefixes(graph, name, name_length, latest, visits);
@@ -1022,12 +1047,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
     }
     if (scope == FACT_NO)
       continue;
-    for (unsigned j = 0; j < 2; ++j) {
-      if (literal[owner[j]] == UNTESTED)
-        literal[owner[j]] = (uint8_t)literal_prefix_test(
-            latest[owner[j]], equals + 1, value_length);
-      if (literal[owner[j]] < proof)
-        proof = literal[owner[j]];
+    if (agreement) {
+      proof = literal_prefix_equal(latest[owner[0]], latest[owner[1]]);
+    } else {
+      for (unsigned j = 0; j < 2; ++j) {
+        if (literal[owner[j]] == UNTESTED)
+          literal[owner[j]] = (uint8_t)literal_prefix_test(latest[owner[j]],
+                                                           value, value_length);
+        if (literal[owner[j]] < proof)
+          proof = literal[owner[j]];
+      }
     }
     if (proof == FACT_YES)
       continue;
@@ -1635,7 +1664,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         return error;
       continue;
     }
-    if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL) {
+    if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL ||
+        step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL) {
       bool decided = false;
       error = eval_pipe_env(step, graph, &visits, &best, &rank, &decided);
       if (error != SG_OK)
