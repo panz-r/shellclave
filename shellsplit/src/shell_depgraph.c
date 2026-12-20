@@ -12193,6 +12193,17 @@ static SHELL_NONNULL(2) bool dep_help_plain_topic_byte(unsigned char byte,
   return true;
 }
 
+/* In a simple glob only * and ? are special; a slash is still required.
+ * Exclude classes, alternation and escapes from this proof. */
+static SHELL_NONNULL(2) bool dep_help_slash_pattern_byte(unsigned char byte,
+                                                         void *context) {
+  dep_help_plain_topic_t *topic = context;
+  topic->slash |= byte == '/';
+  topic->pattern |=
+      !(shell_ascii_alnum(byte) || shell_ascii_in("_/.-*?", byte));
+  return true;
+}
+
 /* No builtin name contains a slash, including names matched by prefix. */
 static SHELL_NONNULL(1) bool dep_help_impossible_topic(
     const dep_token_list_t *tokens, uint32_t command) {
@@ -12209,7 +12220,7 @@ static SHELL_NONNULL(1) bool dep_help_impossible_topic(
       continue;
     dep_help_plain_topic_t topic = {0};
     if (!shell_source_visit_static_argument(
-            word->start, word->len, dep_help_plain_topic_byte, &topic) ||
+            word->start, word->len, dep_help_slash_pattern_byte, &topic) ||
         !topic.slash || topic.pattern)
       return false;
     phase = 2;
