@@ -1090,9 +1090,14 @@ static SHELL_NONNULL(1) arithmetic_value_t parse_comma(arithmetic_parser_t *p) {
         /* Either arm can run; retain only facts shared by both. */
         if (frame->yes.known && value.known && frame->yes.value == value.value)
           value = frame->yes;
-        else if (truth_nonzero(frame->yes) && truth_nonzero(value))
-          value = (arithmetic_value_t){.nonzero = true};
-        else
+        else if (truth_nonzero(frame->yes) && truth_nonzero(value)) {
+          if (magnitude_known(frame->yes) && magnitude_known(value) &&
+              defined_magnitude(value) <= INT64_MAX &&
+              defined_magnitude(frame->yes) == defined_magnitude(value))
+            value = signed_magnitude(defined_magnitude(value));
+          else
+            value = (arithmetic_value_t){.nonzero = true};
+        } else
           value = (arithmetic_value_t){.defined = true,
                                        .boolean = boolean_range(frame->yes) &&
                                                   boolean_range(value)};
