@@ -1105,6 +1105,15 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
           .nonzero = nonzero,
           .parity = parity(left) == PARITY_ODD ? PARITY_ODD : PARITY_UNKNOWN};
     }
+    /* A Boolean exponent chooses one or a base of fixed nonzero
+     * magnitude. Bash squares the base once for exponent one. */
+    if (op == OP_POWER && left.magnitude_known && right.boolean) {
+      int64_t square;
+      if (multiply(left.value, left.value, &square))
+        return (arithmetic_value_t){
+            .nonzero = true,
+            .parity = parity(left) == PARITY_ODD ? PARITY_ODD : PARITY_UNKNOWN};
+    }
     /* Exponent zero gives one. Exponent one gives the base, but
      * Bash still squares it once within ipow. */
     if (op == OP_POWER && left.known && right.boolean) {
