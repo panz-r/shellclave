@@ -12155,6 +12155,9 @@ typedef struct {
 static SHELL_NONNULL(2) bool dep_printf_bare_percent_byte(unsigned char byte,
                                                           void *context) {
   dep_printf_bare_percent_t *format = context;
+  /* A decimal field width does not own another argv word. */
+  if (format->percent && !format->other && shell_ascii_digit(byte))
+    return true;
   if (format->percent && !format->other && byte == 'Z')
     format->invalid_conversion = true;
   format->other |= format->percent || byte == '\\' || byte < ' ' || byte > '~';

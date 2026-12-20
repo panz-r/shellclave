@@ -1293,6 +1293,7 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd /tmp{part} && pwd", "/home/user", "/tmp{part}"},
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
+      {"printf '%02Z' 3 && cd /tmp; printf x", "/home/user", "/home/user"},
       {"printf -v bad/name '%s' item && cd /tmp; printf x", "/home/user",
        "/home/user"},
       {"printf -- '' ignored || cd /tmp; printf x", "/home/user", "/home/user"},
@@ -1403,6 +1404,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "printf '%02d' 3 && cd \"$destination\"; printf x",
       "printf -v name '%s' item && cd \"$destination\"; printf x",
       "printf \"$format\" || cd \"$destination\"; printf x",
       "ulimit -n 12 && cd \"$destination\"; printf x",
