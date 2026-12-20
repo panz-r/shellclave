@@ -1027,6 +1027,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return (arithmetic_value_t){.defined = true, .boolean = true};
       if (left.value == 1)
         return known(1);
+      /* Only exponent parity can change the sign. */
+      if (left.value == -1) {
+        int bit = parity(right);
+        if (bit != PARITY_UNKNOWN)
+          return known(bit == PARITY_ODD ? -1 : 1);
+        return signed_magnitude(1);
+      }
       int64_t square, fourth;
       if (multiply(left.value, left.value, &square) &&
           multiply(square, square, &fourth))
