@@ -167,6 +167,10 @@ static inline SHELL_NONNULL(1, 2, 3) bool shell_conditional_arithmetic_bounds(
     *lower = -2;
     *upper = nonzero ? -1 : 0;
     return true;
+  case SHELL_ARITHMETIC_SIGNED_UNIT_INTERVAL:
+    *lower = -1;
+    *upper = 1;
+    return true;
   default:
     return false;
   }

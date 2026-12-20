@@ -1944,6 +1944,10 @@ static SHELL_NONNULL(1) shell_arithmetic_scalar_result_t
       interval = SHELL_ARITHMETIC_NONNEGATIVE_INTERVAL;
     else if (value.lower_two)
       interval = SHELL_ARITHMETIC_NONPOSITIVE_INTERVAL;
+    /* The sign may depend on width, but a proved unit magnitude
+     * is safely contained in this interval on either branch. */
+    else if (value.magnitude_known && defined_magnitude(value) == 1)
+      interval = SHELL_ARITHMETIC_SIGNED_UNIT_INTERVAL;
   }
   return (shell_arithmetic_scalar_result_t){
       .small_interval = interval,

@@ -38,6 +38,7 @@ typedef enum {
   SHELL_ARITHMETIC_BOOLEAN_INTERVAL,     /* [0, 1] */
   SHELL_ARITHMETIC_NONNEGATIVE_INTERVAL, /* [0, 2] */
   SHELL_ARITHMETIC_NONPOSITIVE_INTERVAL, /* [-2, 0] */
+  SHELL_ARITHMETIC_SIGNED_UNIT_INTERVAL, /* [-1, 1] */
 } shell_arithmetic_small_interval_t;
 
 typedef struct {
