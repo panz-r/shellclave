@@ -234,6 +234,18 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         ((left.known && left.value == 0 && truth_known(right)) ||
          (right.known && right.value == 0 && truth_known(left))))
       return known(0);
+    /* Preserve the original value or status fact through an identity,
+     * not through a reassociation which could overflow. */
+    if (right.known && truth_known(left) &&
+        ((right.value == 0 &&
+          (op == OP_ADD || op == OP_SUB || op == OP_BITOR || op == OP_XOR)) ||
+         (right.value == 1 && (op == OP_MUL || op == OP_DIV))))
+      return left;
+    if (left.known && truth_known(right) &&
+        ((left.value == 0 &&
+          (op == OP_ADD || op == OP_BITOR || op == OP_XOR)) ||
+         (left.value == 1 && op == OP_MUL)))
+      return right;
     /* One executor width fixes both quotient values. */
     if (left.boundary_quotient && right.boundary_quotient) {
       switch (op) {
