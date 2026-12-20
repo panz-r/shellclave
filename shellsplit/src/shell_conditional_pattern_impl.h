@@ -1281,39 +1281,46 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       bool leading_star = pattern.atoms[0].kind == '*';
       bool trailing_star = pattern.atoms[pattern.count - 1u].kind == '*';
       size_t open = leading_star, stop = pattern.length - trailing_star;
+      bool negate = pattern.atoms[open].negate;
+      size_t inner = open + 1u + negate;
       size_t width;
-      if (stop > open + 4u && !pattern.quoted[open] &&
-          !pattern.quoted[open + 1u] && !pattern.quoted[open + 2u] &&
-          pattern.bytes[open] == '[' && pattern.bytes[open + 1u] == '[' &&
-          pattern.bytes[open + 2u] == '.' &&
-          case_wide_collating_end(&pattern, open + 1u, &width) == stop - 1u &&
+      if (stop > inner + 3u && !pattern.quoted[open] &&
+          !pattern.quoted[inner] && !pattern.quoted[inner + 1u] &&
+          pattern.bytes[open] == '[' && pattern.bytes[inner] == '[' &&
+          pattern.bytes[inner + 1u] == '.' &&
+          case_wide_collating_end(&pattern, inner, &width) == stop - 1u &&
           !pattern.quoted[stop - 1u] && pattern.bytes[stop - 1u] == ']') {
-        if (subject_length < width)
-          return SHELL_CASE_NO_MATCH;
-        if (leading_star && trailing_star) {
-          for (size_t at = 0; at < subject_length;) {
-            size_t unit =
-                shell_scalar_utf8_width(subject + at, subject_length - at);
-            if (!unit)
-              return SHELL_CASE_UNSUPPORTED_PATTERN;
-            if (!shell_source_work_charge(unit))
-              return SHELL_CASE_MATCH_LIMIT;
-            if (unit == width &&
-                !memcmp(subject + at, pattern.bytes + open + 3u, width)) {
-              *modes |= CASE_MATCH_UTF8_MODE;
-              return SHELL_CASE_MAY_MATCH;
-            }
-            at += unit;
-          }
-          return SHELL_CASE_NO_MATCH;
+        size_t member_at = inner + 2u;
+        bool wide_hit = false;
+        size_t at = 0;
+        if (leading_star && !trailing_star) {
+          at = subject_length - 1u;
+          while (((unsigned char)subject[at] & 0xc0u) == 0x80u)
+            --at; /* The selector above was proved strict UTF-8. */
         }
-        if (!shell_source_work_charge(width))
-          return SHELL_CASE_MATCH_LIMIT;
-        size_t at = leading_star ? subject_length - width : 0u;
-        if (memcmp(subject + at, pattern.bytes + open + 3u, width))
-          return SHELL_CASE_NO_MATCH;
-        *modes |= CASE_MATCH_UTF8_MODE;
-        return SHELL_CASE_MAY_MATCH;
+        do {
+          size_t unit =
+              shell_scalar_utf8_width(subject + at, subject_length - at);
+          if (!unit)
+            return SHELL_CASE_UNSUPPORTED_PATTERN;
+          if (!shell_source_work_charge(unit))
+            return SHELL_CASE_MATCH_LIMIT;
+          bool member = unit == width &&
+                        !memcmp(subject + at, pattern.bytes + member_at, width);
+          if (member != negate) {
+            wide_hit = true;
+            break;
+          }
+          at += unit;
+        } while (leading_star && trailing_star && at < subject_length);
+        /* The invalid byte-mode collating name cannot match any byte of
+         * a strict UTF-8 selector. A complement matches every such byte. */
+        bool byte_hit = negate;
+        *modes |= (wide_hit ? CASE_MATCH_UTF8_MODE : 0u) |
+                  (byte_hit ? CASE_MATCH_BYTE_MODE : 0u);
+        return wide_hit == byte_hit
+                   ? (wide_hit ? SHELL_CASE_MATCH : SHELL_CASE_NO_MATCH)
+                   : SHELL_CASE_MAY_MATCH;
       }
     }
     if (subject_length < pattern.count) {
