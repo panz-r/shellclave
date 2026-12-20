@@ -12019,23 +12019,17 @@ static SHELL_NONNULL(1) bool dep_printf_target_without_format(
 /* Conflicting -s/-u flags return before selecting or changing options. */
 static SHELL_NONNULL(1) bool dep_shopt_option_conflict(
     const dep_token_list_t *tokens, uint32_t command) {
-  unsigned seen = 0;
+  uint32_t seen = 0;
+  const uint32_t conflict =
+      (UINT32_C(1) << ('s' - 'a')) | (UINT32_C(1) << ('u' - 'a'));
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
-    const dep_token_t *word = &tokens->tokens[i];
-    if (dep_token_static_equals(word, "-s"))
-      seen |= 1u;
-    else if (dep_token_static_equals(word, "-u"))
-      seen |= 2u;
-    else if (dep_token_static_equals(word, "-su") ||
-             dep_token_static_equals(word, "-us"))
-      return true;
-    else if (!dep_token_static_equals(word, "-p") &&
-             !dep_token_static_equals(word, "-q") &&
-             !dep_token_static_equals(word, "-o"))
+    uint32_t flags = dep_static_short_flags(&tokens->tokens[i], "psuoq");
+    if (!flags)
       return false;
-    if (seen == 3u)
+    seen |= flags;
+    if ((seen & conflict) == conflict)
       return true;
   }
   return false;
