@@ -930,7 +930,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   size_t first = left + 1u + negate;
   size_t end = right - 1u;
   bool has_class = false, witness = false, excluded = true;
-  bool utf8_witness = false;
+  bool utf8_witness = false, wide_symbol_only = false;
   unsigned char byte =
       subject && subject_length == left + p->length - right + 1u
           ? (unsigned char)subject[left]
@@ -1016,6 +1016,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
                         subject_length - affix == width &&
                         !memcmp(subject + left, p->bytes + scalar, width);
         has_class = true;
+        wide_symbol_only = at == first && tail + 2u == end;
         at = tail + 2u;
         continue;
       }
@@ -1118,8 +1119,9 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       if (!shell_scalar_character_bounds(subject, subject_length, &bounds))
         return SHELL_CASE_MATCH_LIMIT;
       /* This witness matches one UTF-8 unit but never one byte. */
-      if (bounds.utf8_valid && bounds.lower == 1u && utf8_witness) {
-        if (negate)
+      if (bounds.utf8_valid && bounds.lower == 1u &&
+          (utf8_witness || wide_symbol_only)) {
+        if (utf8_witness == negate)
           return SHELL_CASE_NO_MATCH;
         *modes |= CASE_MATCH_UTF8_MODE;
         return SHELL_CASE_MAY_MATCH;
