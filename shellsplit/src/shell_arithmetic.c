@@ -25,6 +25,8 @@ typedef struct {
   bool boolean;
   /* A defined inexact value in the nonnegative interval [0,2]. */
   bool upper_two;
+  /* A defined inexact value in the nonpositive interval [-2,0]. */
+  bool lower_two;
   /* Optional low-bit proof for a defined, inexact result. Zero means absent. */
   enum { PARITY_UNKNOWN, PARITY_EVEN, PARITY_ODD } parity;
   /* For a nonzero inexact value, value may hold its positive magnitude. */
@@ -725,6 +727,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     /* Values with different low bits cannot be equal. Equal low
      * bits alone do not prove equality. */
     if (op == OP_EQ || op == OP_NE) {
+      if ((left.lower_two && right.known &&
+           (right.value < -2 || right.value > 0)) ||
+          (right.lower_two && left.known &&
+           (left.value < -2 || left.value > 0)))
+        return known(op == OP_NE);
       if ((left.upper_two && right.known &&
            (right.value < 0 || right.value > 2)) ||
           (right.upper_two && left.known && (left.value < 0 || left.value > 2)))
@@ -1066,10 +1073,13 @@ static SHELL_NONNULL(1) arithmetic_value_t
                                                : low == PARITY_ODD
                                                    ? PARITY_EVEN
                                                    : PARITY_UNKNOWN};
-      } else if (c == '-' && value.upper_two) {
+      } else if (c == '-' && (value.upper_two || value.lower_two)) {
         bool nonzero = truth_nonzero(value);
-        value = (arithmetic_value_t){
-            .defined = !nonzero, .nonzero = nonzero, .parity = parity(value)};
+        value = (arithmetic_value_t){.defined = !nonzero,
+                                     .nonzero = nonzero,
+                                     .parity = parity(value),
+                                     .upper_two = value.lower_two,
+                                     .lower_two = value.upper_two};
       } else if (value.defined && c == '-')
         value = (arithmetic_value_t){.defined = value.boolean};
       else if (c == '~' && value.defined && parity(value) == PARITY_EVEN)
@@ -1080,6 +1090,7 @@ static SHELL_NONNULL(1) arithmetic_value_t
         if (c == '!' || c == '~') {
           value.boolean = c == '!';
           value.upper_two = false;
+          value.lower_two = false;
           value.parity = PARITY_UNKNOWN;
         }
       } else if (c == '~' && parity(value) == PARITY_EVEN)
