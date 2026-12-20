@@ -35116,8 +35116,10 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
             ? dep_loop_exact_scalar(word.start, word.len, loop->variables)
             : NULL;
     if ((scalar && !scalar->value->word.first_length) ||
-        (binary_file && dep_loop_plain_subject(word.start, word.len, false,
-                                               loop->variables))) {
+        ((binary_file || (unary_no_split && primary->operand_count == 1 &&
+                          shell_conditional_file(primary->predicate))) &&
+         dep_loop_plain_subject(word.start, word.len, false,
+                                loop->variables))) {
       /* An exact empty expansion is still one operand inside [[ ]]. */
       static const char framed_empty[] = "0:,";
       static const shell_dep_word_value_t empty = {.netargv = framed_empty,
@@ -35197,14 +35199,12 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
                   !shell_conditional_word_dynamic(source + primary->operands[0],
                                                   primary->operand_lengths[0]));
     bool empty = false;
-    bool empty_file =
-        shell_conditional_file(primary->predicate) &&
-        primary->operand_count == 1 &&
-        (dep_loop_exact_empty_path(source + primary->operands[0],
-                                   primary->operand_lengths[0], variables) ||
-         (shell_conditional_static_empty(source + primary->operands[0],
-                                         primary->operand_lengths[0], &empty) &&
-          empty));
+    bool empty_file = shell_conditional_file(primary->predicate) &&
+                      primary->operand_count == 1 &&
+                      dep_loop_comparison_empty(source + primary->operands[0],
+                                                primary->operand_lengths[0],
+                                                variables, &empty) &&
+                      empty;
     bool left_empty = false, right_empty = false;
     bool empty_file_pair =
         primary->operand_count == 2 &&
