@@ -949,6 +949,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                          (right.lower_two && truth_nonzero(right) &&
                           left.known && left.value == 1)))
       return (arithmetic_value_t){.nonzero = true, .lower_two = true};
+    /* XOR with -1 is complement, mapping -2 and -1 to one and zero. */
+    if (op == OP_XOR && ((left.lower_two && truth_nonzero(left) &&
+                          right.known && right.value == -1) ||
+                         (right.lower_two && truth_nonzero(right) &&
+                          left.known && left.value == -1)))
+      return (arithmetic_value_t){.defined = true, .boolean = true};
     /* Opposite low bits make the XOR result odd and nonzero. */
     if (op == OP_XOR &&
         ((parity(left) == PARITY_ODD && parity(right) == PARITY_EVEN) ||
