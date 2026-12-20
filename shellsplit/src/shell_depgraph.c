@@ -27949,7 +27949,7 @@ typedef enum {
   DEP_PRINTF_SIGNED_SIGN,
   DEP_PRINTF_SIGNED_LEFT,
   DEP_PRINTF_GROUPING,
-  DEP_PRINTF_WIDE_LENGTH,
+  DEP_PRINTF_LONG_LENGTH,
   DEP_PRINTF_INTEGER_LENGTH,
   DEP_PRINTF_SHORT_LENGTH,
   DEP_PRINTF_LONG_DOUBLE_LENGTH,
@@ -28040,11 +28040,17 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT && byte == 'l') {
-    *state = DEP_PRINTF_WIDE_LENGTH;
+    *state = DEP_PRINTF_LONG_LENGTH;
     return true;
   }
-  if (*state == DEP_PRINTF_WIDE_LENGTH) {
-    *state = byte == 's' || byte == 'c' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+  if (*state == DEP_PRINTF_LONG_LENGTH) {
+    /* A second l allows only integer conversions, never wide text. */
+    if (byte == 'l') {
+      *state = DEP_PRINTF_INTEGER_LENGTH;
+      return true;
+    }
+    *state =
+        shell_ascii_in("scdiouxX", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT && byte == '#') {
@@ -28095,7 +28101,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     }
     if (byte == 'l' || byte == 'L') {
       *state =
-          byte == 'l' ? DEP_PRINTF_WIDE_LENGTH : DEP_PRINTF_LONG_DOUBLE_LENGTH;
+          byte == 'l' ? DEP_PRINTF_LONG_LENGTH : DEP_PRINTF_LONG_DOUBLE_LENGTH;
       return true;
     }
     /* An alignment flag without a width cannot add another operand. */
@@ -28142,7 +28148,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
         return true;
       }
       if (byte == 'l' || byte == 'L') {
-        *state = byte == 'l' ? DEP_PRINTF_WIDE_LENGTH
+        *state = byte == 'l' ? DEP_PRINTF_LONG_LENGTH
                              : DEP_PRINTF_LONG_DOUBLE_LENGTH;
         return true;
       }
@@ -28183,7 +28189,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
         return true;
       }
       if (*state == DEP_PRINTF_PRECISION && (byte == 'l' || byte == 'L')) {
-        *state = byte == 'l' ? DEP_PRINTF_WIDE_LENGTH
+        *state = byte == 'l' ? DEP_PRINTF_LONG_LENGTH
                              : DEP_PRINTF_LONG_DOUBLE_LENGTH;
         return true;
       }
