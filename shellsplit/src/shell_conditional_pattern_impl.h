@@ -907,7 +907,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
                 (p->bytes[left + 1u] == '!' || p->bytes[left + 1u] == '^');
   size_t first = left + 1u + negate;
   size_t end = right - 1u;
-  bool has_class = false, witness = false;
+  bool has_class = false, witness = false, excluded = true;
   unsigned char byte =
       subject && subject_length == left + p->length - right + 1u
           ? (unsigned char)subject[left]
@@ -934,6 +934,11 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
        * nonmembership proofs for arbitrary selectors. */
       has_class |= strcmp(classes[i].term, "[:digit:]") != 0;
       witness |= byte && strchr(classes[i].members, byte);
+      /* POSIX LC_CTYPE forbids letters and digits in space, and the
+       * portable space character in graph. Other bytes stay unknown. */
+      excluded &=
+          (!strcmp(classes[i].term, "[:space:]") && shell_ascii_alnum(byte)) ||
+          (!strcmp(classes[i].term, "[:graph:]") && byte == ' ');
       at += width;
       break;
     }
@@ -969,9 +974,9 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
                  ? SHELL_CASE_NO_MATCH
                  : SHELL_CASE_UNSUPPORTED_PATTERN;
     }
-    if (!witness)
+    if (!witness && !excluded)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
-    if (negate)
+    if (witness == negate)
       return SHELL_CASE_NO_MATCH;
     *modes |= CASE_MATCH_BOTH_MODES;
     return SHELL_CASE_MATCH;
