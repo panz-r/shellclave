@@ -12323,7 +12323,9 @@ static SHELL_NONNULL(2) bool dep_shopt_query_name_byte(unsigned char byte,
   if (!name->seen)
     name->dash = byte == '-';
   name->seen = true;
-  name->impossible |= byte == '/' || byte == '.';
+  /* Both shopt's names and set -o's names are bare identifiers. */
+  name->impossible |=
+      shell_ascii_in("/.=", byte) || (byte == '-' && !name->dash);
   return true;
 }
 
