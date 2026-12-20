@@ -1285,6 +1285,10 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"wait 12x 42 && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin wait -f >report 23x \"$pid\" && cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
       {"history -d '1-q' - -s && cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
       {"builtin history >report '-d1-q' - -s && cd \"$destination\"; printf x",
@@ -1710,6 +1714,8 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "wait 12 42 && cd \"$destination\"; printf x",
+      "wait -n 23x 42 && cd \"$destination\"; printf x",
       "history -d '1-2' - -s && cd \"$destination\"; printf x",
       "history -d1-q -s - && cd \"$destination\"; printf x",
       "getopts a 'good_name' -a && cd \"$destination\"; printf x",

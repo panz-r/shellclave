@@ -12988,7 +12988,7 @@ static SHELL_NONNULL(2) bool dep_wait_name_byte(unsigned char byte,
 
 /* If every explicit operand is invalid, none can wait or replace the
  * failure with a valid process or job status. A malformed numeric
- * operand returns immediately under a terminated option list. */
+ * operand returns immediately once option scanning reaches that operand. */
 static SHELL_NONNULL(1) bool dep_wait_all_bad_names(
     const dep_token_list_t *tokens, uint32_t command) {
   bool end_options = false, consumed = false, bad_pid = false;
@@ -13026,7 +13026,9 @@ static SHELL_NONNULL(1) bool dep_wait_all_bad_names(
                                             dep_wait_name_byte, &name) ||
         !name.invalid)
       return false;
-    bad_pid = end_options && name.numeric;
+    /* A digit-leading operand is itself a non-option, so an explicit
+     * terminator is unnecessary to reach the numeric failure branch. */
+    bad_pid = name.numeric;
     consumed = true;
   }
   return consumed;
