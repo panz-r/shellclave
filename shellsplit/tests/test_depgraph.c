@@ -20606,7 +20606,8 @@ TEST(lowered_loop_printf_unsigned_data) {
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);
-  ASSERT(parse("for i in x; do printf '%#x' \"$i\"; done", &graph) ==
+  /* Alternate form never makes a write-count conversion ordinary data. */
+  ASSERT(parse("for i in x; do printf '%#n' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do printf '%*o' 4 \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
@@ -20919,6 +20920,19 @@ TEST(lowered_loop_readonly_dirs) {
   ASSERT(parse("for i in x; do dirs \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do dirs -l -c; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
+TEST(lowered_loop_printf_alternate_unsigned) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in 8 16; do printf '%#x %#o' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in 8; do printf '%#*x' 4 \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 8; do printf '%#s' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
 }
@@ -38048,6 +38062,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_readonly_history);
   RUN(lowered_loop_two_dirs_display_options);
   RUN(lowered_loop_readonly_dirs);
+  RUN(lowered_loop_printf_alternate_unsigned);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_printf_left_aligned_precision_only);
