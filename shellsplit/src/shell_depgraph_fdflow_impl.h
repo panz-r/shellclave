@@ -3636,13 +3636,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_retire_operation(
   /* The save occupies exactly one of its possible places, or none on a
    * no-save path. Disposal replaces a place's facts only when it is the one
    * place; otherwise each place may keep what it held. */
-  uint32_t places = 0;
-  bool unsaved = false;
-  for (uint32_t slot = 0; slot < undo.count; slot++) {
-    places += undo.routes[slot].kind == DEP_ROUTE_ALIAS;
-    unsaved |= undo.routes[slot].kind != DEP_ROUTE_ALIAS;
-  }
-  bool exact = places == 1 && !unsaved;
+  bool exact = undo.count == 1 && undo.routes[0].kind == DEP_ROUTE_ALIAS;
   for (uint32_t slot = 0; slot < undo.count; slot++) {
     if (undo.routes[slot].kind != DEP_ROUTE_ALIAS)
       continue;
