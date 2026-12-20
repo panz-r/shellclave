@@ -1285,6 +1285,7 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"cd \"$OPTIONS\" - extra; pwd", "/home/user", "/home/user"},
       {"cd \"/tmp\" && pwd", "/home/user", "/tmp"},
       {"c'd' '/tmp' && pwd", "/home/user", "/tmp"},
       {"cd /tmp\\ dir && pwd", "/home/user", "/tmp dir"},
@@ -1463,6 +1464,7 @@ TEST(cwd_decoded_operand_matrix) {
       "wait -- unknown 123 && cd \"$destination\"; printf x",
       "history -d12 -- ignored && cd \"$destination\"; printf x",
       "shopt -- extglob nocaseglob && cd \"$destination\"; printf x",
+      "cd \"$OPTIONS\" -; pwd",
       "umask -S -- ug=rw && cd \"$destination\"; printf x",
       "wait -- unknown 123 && cd \"$destination\"; printf x",
       "ulimit -S -n soft && cd \"$destination\"; printf x",

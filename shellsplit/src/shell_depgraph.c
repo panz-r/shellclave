@@ -3499,7 +3499,8 @@ static SHELL_NONNULL(1) bool cd_definite_excess_paths(
     }
     if ((end_options
              ? shell_builtin_word_guarantees_argument(word->start, word->len)
-             : cd_quoted_path_prefix(word) || cd_static_nonoption(word)) &&
+             : cd_quoted_path_prefix(word) || cd_static_nonoption(word) ||
+                   dep_token_static_equals(word, "-")) &&
         ++paths == 2)
       return true;
   }
