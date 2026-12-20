@@ -799,7 +799,8 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
                   !shell_source_work_charge(width + 1u))
                 return false;
               for (size_t j = 0; j < width; ++j)
-                if (p->quoted[i + j] || p->quoted[rhs + j])
+                if (p->quoted[i + j] != p->quoted[i] ||
+                    p->quoted[rhs + j] != p->quoted[rhs])
                   return false;
               stop = rhs + width;
             }
