@@ -28083,6 +28083,7 @@ typedef enum {
   DEP_PRINTF_ALT_LEFT,
   DEP_PRINTF_SIGNED_SIGN,
   DEP_PRINTF_SIGNED_LEFT,
+  DEP_PRINTF_SIGNED_ALT,
   DEP_PRINTF_GROUPING,
   DEP_PRINTF_GROUPING_LEFT,
   DEP_PRINTF_LONG_LENGTH,
@@ -28169,6 +28170,26 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     } else {
       *state =
           shell_ascii_in("diufFgG", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      return *state == DEP_PRINTF_TEXT;
+    }
+  }
+  if ((*state == DEP_PRINTF_ALT_FORM && !*modifier &&
+       (byte == '+' || byte == ' ')) ||
+      (*state == DEP_PRINTF_SIGNED_SIGN && byte == '#')) {
+    /* Sign with alternate form is shared by floating conversions only. */
+    *modifier = 'F';
+    *state = DEP_PRINTF_SIGNED_ALT;
+    return true;
+  }
+  if (*state == DEP_PRINTF_SIGNED_ALT) {
+    if (digit || byte == '.') {
+      *state = DEP_PRINTF_WIDTH;
+    } else if (byte == 'L') {
+      *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
+      return true;
+    } else {
+      *state =
+          shell_ascii_in("fFeEgGaA", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
       return *state == DEP_PRINTF_TEXT;
     }
   }
@@ -28360,7 +28381,8 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
         }
       }
       if (*modifier) {
-        const char *conversions = *modifier == '#'    ? "oxXfFeEgGaA"
+        const char *conversions = *modifier == 'F'    ? "fFeEgGaA"
+                                  : *modifier == '#'  ? "oxXfFeEgGaA"
                                   : *modifier == '\'' ? "diufFgG"
                                                       : "difFeEgGaA";
         *state = shell_ascii_in(conversions, byte) ? DEP_PRINTF_TEXT
@@ -28409,7 +28431,8 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
         }
       }
       if (*modifier) {
-        const char *conversions = *modifier == '#'    ? "oxXfFeEgGaA"
+        const char *conversions = *modifier == 'F'    ? "fFeEgGaA"
+                                  : *modifier == '#'  ? "oxXfFeEgGaA"
                                   : *modifier == '\'' ? "diufFgG"
                                                       : "difFeEgGaA";
         *state = shell_ascii_in(conversions, byte) ? DEP_PRINTF_TEXT
@@ -28454,7 +28477,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
       return true;
     }
-    if (byte == 'l') {
+    if (byte == 'l' && *modifier != 'F') {
       /* Precision is bounded for wide strings, but keep wide characters
        * outside the precision subset. */
       *state = DEP_PRINTF_ZERO_PRECISION_LONG;
@@ -28462,12 +28485,13 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     }
     /* The short and integer-only lengths cannot admit wide text. */
     dep_printf_state_t length = dep_printf_integer_length(byte);
-    if (length == DEP_PRINTF_SHORT_LENGTH ||
-        length == DEP_PRINTF_INTEGER_LENGTH) {
+    if (*modifier != 'F' && (length == DEP_PRINTF_SHORT_LENGTH ||
+                             length == DEP_PRINTF_INTEGER_LENGTH)) {
       *state = length;
       return true;
     }
-    const char *conversions = *modifier == '#' ? "oxXfFeEgGaA"
+    const char *conversions = *modifier == 'F'   ? "fFeEgGaA"
+                              : *modifier == '#' ? "oxXfFeEgGaA"
                               : *modifier == '+' || *modifier == ' '
                                   ? "difFeEgGaA"
                               : *modifier == '\'' ? "diufFgG"
