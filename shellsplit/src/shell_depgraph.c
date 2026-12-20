@@ -13002,9 +13002,9 @@ static SHELL_NONNULL(1) void dep_cwd_branch_enter(
   }
   if (section[0] != SHELL_RANGE_ROLE_NONE) {
     if (role == SHELL_RANGE_ROLE_THEN) {
-      frame->cwd_if_failure[group] = (dep_cwd_flow_t){0};
+      /* The parked state is read only for its active failure bit. */
+      frame->cwd_if_failure[group].mask = flow->mask & DEP_STATUS_MAY_FAIL;
       if (flow->mask & DEP_STATUS_MAY_FAIL) {
-        frame->cwd_if_failure[group].mask = DEP_STATUS_MAY_FAIL;
         frame->cwd_if_failure[group].state[1] = flow->state[1];
         flow->mask &= (uint8_t)~DEP_STATUS_MAY_FAIL;
       }
