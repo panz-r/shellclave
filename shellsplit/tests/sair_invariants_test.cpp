@@ -287,6 +287,8 @@ bool lowered_compound_file_guards(arena &workspace) {
       {R"(x && "$x" -nt '')", 3, false, 1, "dir/my note"},
       {"'' -nt ${x#src/}", 1, false, 1, "src/file", "file"},
       {"'' -nt ${x%.txt}", 1, false, 1, "dir/file.txt", "dir/file"},
+      {"'' -nt ${x##src?}", 1, false, 1, "srcXfile", "file"},
+      {"'' -nt ${x%?}", 3, false, 1, "fileé"},
       {"'' -nt ${x:-fallback}", 1, false, 1, "dir/note", "dir/note"},
       {"'' -nt ${x-fallback}", 1, false, 1, "dir/note", "dir/note"},
       {"'' -nt ${x:-fallback}", 1, false, 1, "", "fallback"},

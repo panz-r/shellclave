@@ -37183,16 +37183,12 @@ static SHELL_NONNULL(1, 2) bool dep_loop_wildcard_erases_exact(
   return !size;
 }
 
-static SHELL_NONNULL(1) bool dep_loop_literal_path_operand(
-    const dep_loop_parameter_t *choice);
-
 /* Only inert transformations can contribute the nondecisive peer path.
  * Admission does not prove a value: the composition planner still needs
  * an exact binding and common result across the modeled character modes. */
 static SHELL_NONNULL(1) bool dep_loop_path_transform(
     const dep_loop_parameter_t *choice) {
-  return (choice->op == '#' || choice->op == '%') &&
-         (choice->literal_trim || dep_loop_literal_path_operand(choice));
+  return choice->op == '#' || choice->op == '%';
 }
 
 static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
