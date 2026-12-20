@@ -363,14 +363,17 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_BITOR && evaluation_defined(left) &&
         evaluation_defined(right) &&
         (truth_nonzero(left) || truth_nonzero(right)))
-      return (arithmetic_value_t){.nonzero = true,
-                                  .parity = parity(left) == PARITY_ODD ||
-                                                    parity(right) == PARITY_ODD
-                                                ? PARITY_ODD
-                                            : parity(left) == PARITY_EVEN &&
-                                                    parity(right) == PARITY_EVEN
-                                                ? PARITY_EVEN
-                                                : PARITY_UNKNOWN};
+      return (arithmetic_value_t){
+          .nonzero = true,
+          .upper_two = left.upper_two && right.upper_two &&
+                       parity(left) == PARITY_EVEN &&
+                       parity(right) == PARITY_EVEN,
+          .parity =
+              parity(left) == PARITY_ODD || parity(right) == PARITY_ODD
+                  ? PARITY_ODD
+              : parity(left) == PARITY_EVEN && parity(right) == PARITY_EVEN
+                  ? PARITY_EVEN
+                  : PARITY_UNKNOWN};
     /* Multiplication by either zero or one cannot overflow. */
     if (op == OP_MUL) {
       if (left.boolean && right.boolean)
@@ -836,7 +839,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return (arithmetic_value_t){.defined = true, .parity = PARITY_EVEN};
       if (OP_BITOR == op &&
           (parity(left) == PARITY_EVEN && parity(right) == PARITY_EVEN))
-        return (arithmetic_value_t){.defined = true, .parity = PARITY_EVEN};
+        return (arithmetic_value_t){.defined = true,
+                                    .parity = PARITY_EVEN,
+                                    .upper_two =
+                                        left.upper_two && right.upper_two};
       return (arithmetic_value_t){.defined = true,
                                   .boolean = boolean_range(left) &&
                                              boolean_range(right)};
