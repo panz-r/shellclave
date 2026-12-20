@@ -243,11 +243,13 @@ static SHELL_NONNULL(1) shell_pipeline_prefix_word_t
 static SHELL_NONNULL(1, 2) void fast_array_context_init(
     fast_array_context_t *context, const char *input, uint32_t length,
     bool allow_initial_time) {
-  *context = (fast_array_context_t){
-      .prefix = shell_pipeline_prefix_state_initial(allow_initial_time),
-      .command_start = true,
-      .prefix_open = true,
-  };
+  /* The tokenizer initializes the leading state separately. The rest of
+   * the fast context is zeroed before setting its live prefix fields. */
+  size_t tail = offsetof(fast_array_context_t, token);
+  memset((unsigned char *)context + tail, 0, sizeof(*context) - tail);
+  context->prefix = shell_pipeline_prefix_state_initial(allow_initial_time);
+  context->command_start = true;
+  context->prefix_open = true;
   shell_tokenizer_init_prechecked(&context->state, input, length);
   if (!allow_initial_time)
     context->state.lexical_prefix &= (uint8_t)~LEXICAL_TIME_MASK;
