@@ -27972,7 +27972,8 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       *state = DEP_PRINTF_SIGNED_SIGN;
       return true;
     }
-    if (byte == 's' || byte == 'c') {
+    /* An alignment flag without a width cannot add another operand. */
+    if (shell_ascii_in("scdiouxXfFeEgGaA", byte)) {
       *state = DEP_PRINTF_TEXT;
       return true;
     }
