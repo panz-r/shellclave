@@ -189,6 +189,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (magnitude && (magnitude & (magnitude - 1)) == 0)
       return known(0);
   }
+  /* Both possible quotients have a zero low 63-bit field. The
+   * negative alternative arises only at the two's-complement minimum. */
+  if (op == OP_BITAND &&
+      ((left.boundary_quotient && right.known && right.value >= 0) ||
+       (right.boundary_quotient && left.known && left.value >= 0)))
+    return known(0);
   if (op == OP_OR || op == OP_AND) {
     if (!truth_known(left) || !truth_known(right))
       return (arithmetic_value_t){0};
