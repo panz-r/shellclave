@@ -34918,10 +34918,10 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
     bool runtime_unary = primary->predicate == SHELL_CONDITIONAL_TERMINAL ||
                          primary->predicate == SHELL_CONDITIONAL_OPTION_SET ||
                          primary->predicate == SHELL_CONDITIONAL_POSITIONAL_SET;
-    bool static_unary =
-        runtime_unary && primary->operand_count == 1 &&
-        !shell_conditional_word_dynamic(source + primary->operands[0],
-                                        primary->operand_lengths[0]);
+    bool unary = runtime_unary && primary->operand_count == 1 &&
+                 (primary->predicate != SHELL_CONDITIONAL_POSITIONAL_SET ||
+                  !shell_conditional_word_dynamic(source + primary->operands[0],
+                                                  primary->operand_lengths[0]));
     bool empty = false;
     bool empty_file =
         shell_conditional_file(primary->predicate) &&
@@ -34929,7 +34929,7 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
         shell_conditional_static_empty(source + primary->operands[0],
                                        primary->operand_lengths[0], &empty) &&
         empty;
-    if (!static_unary && !empty_file &&
+    if (!unary && !empty_file &&
         !shell_conditional_numeric(primary->predicate) &&
         !shell_conditional_order(primary->predicate) &&
         !(primary->predicate >= SHELL_CONDITIONAL_STRING_NONEMPTY &&

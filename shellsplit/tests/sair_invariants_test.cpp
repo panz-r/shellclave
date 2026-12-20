@@ -3,6 +3,77 @@
 namespace {
 using namespace sair_test;
 
+bool dynamic_terminal_option_guards(arena &workspace) {
+  shell_dep_graph_t graph;
+  const struct {
+    const char *expression;
+    const char *value;
+    bool enters, modeled;
+  } cases[] = {
+      {R"(-t "$x")", "not-a-fd", false, true},
+      {R"(-o "$x")", "shellclave_no_such_option", false, true},
+      {R"(! -t "$x")", "not-a-fd", true, true},
+      {R"(-t "$x")", "0", false, false},
+      {R"(-o "$x")", "nounset", false, false},
+  };
+  for (const auto &fixture : cases) {
+    const std::string source = std::string("if [[ ") + fixture.expression +
+                               " ]]; then echo selected; else echo other; fi";
+    shell_dep_limits_t limits;
+    if (!workspace.limits(source.size(), limits))
+      return fail("conditional workspace", source);
+    const shell_dep_entry_scalar_t entry = {
+        "x",
+        fixture.value,
+        1,
+        static_cast<uint32_t>(strlen(fixture.value)),
+        SHELL_DEP_SCALAR_EXACT,
+        0,
+        {}};
+    auto status = shell_dep_graph_parse_with_entry_scalars(
+        source.data(), source.size(), "/workspace", &limits, &entry, 1, &graph);
+    if (!fixture.modeled) {
+      if (status != SHELL_DEP_EUNMODELED || graph.sair_operation_count)
+        return fail("runtime-dependent conditional must stay unmodeled",
+                    source);
+      continue;
+    }
+    if (status != SHELL_DEP_OK || !shell_dep_graph_validate(&graph).valid ||
+        graph.sair_operation_count != 5)
+      return fail("conditional graph must validate", source);
+    unsigned reads = 0, guards = 0, arms = 0;
+    for (uint32_t i = 0; i < graph.edge_count; ++i) {
+      const auto &edge = graph.edges[i];
+      if (edge.type == SHELL_EDGE_FILE_TEST ||
+          edge.type == SHELL_EDGE_FILE_COMPARE)
+        return fail("conditional has unexpected filesystem observation",
+                    source);
+      reads += edge.type == SHELL_EDGE_ENV &&
+               edge.flags == SHELL_DEP_EDGE_FLAG_ENV_READ;
+    }
+    const char *arm = fixture.enters ? "selected" : "other";
+    for (uint32_t i = 0; i < graph.node_count; ++i) {
+      if (graph.nodes[i].type != SHELL_NODE_CMD)
+        continue;
+      const auto &cmd = graph.nodes[i].cmd;
+      if (cmd.kind == SHELL_COMMAND_CONDITIONAL) {
+        if (cmd.conditional_truth !=
+            (fixture.enters ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE))
+          return fail("incorrect resolved conditional truth", source);
+        ++guards;
+      } else if (cmd.token_count == 2 && cmd.token_lens[1] == strlen(arm) &&
+                 !memcmp(cmd.tokens[1], arm, cmd.token_lens[1])) {
+        ++arms;
+      } else {
+        return fail("unexpected conditional arm retained", source);
+      }
+    }
+    if (reads != 1 || guards != 1 || arms != 1)
+      return fail("incorrect resolved conditional dependencies", source);
+  }
+  return true;
+}
+
 bool expect_status(const std::string &source, const shell_dep_limits_t &limits,
                    shell_dep_error_t expected, size_t stages = 0,
                    bool exhaust_work = false) {
@@ -16344,6 +16415,7 @@ int main() {
       !branch_boundaries(workspace) || !entry_boundaries(workspace) ||
       !entry_extensions(workspace) || !abstract_boundaries(workspace) ||
       !entry_partitions() || !signed_and_numeric(workspace) ||
+      !dynamic_terminal_option_guards(workspace) ||
       !fallback_presence(workspace) ||
       !static_predicate_rejections(workspace) || !entry_partition_pairs() ||
       !transformed_entry_guards(workspace) ||
