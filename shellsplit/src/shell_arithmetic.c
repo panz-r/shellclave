@@ -449,6 +449,9 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                   .upper_two = true,
                                   .nonzero = right.boolean,
                                   .parity = parity(right)};
+    if (op == OP_SUB && left.known && left.value == -2 && right.lower_two)
+      return (arithmetic_value_t){
+          .defined = true, .lower_two = true, .parity = parity(right)};
     if (op == OP_SUB && left.upper_two && right.known && right.value == 2)
       return (arithmetic_value_t){
           .defined = true, .lower_two = true, .parity = parity(left)};
