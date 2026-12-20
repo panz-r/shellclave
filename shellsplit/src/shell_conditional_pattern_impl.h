@@ -2502,6 +2502,10 @@ typedef struct {
   uint16_t first, count;
 } case_proof_word_axis_t;
 
+static bool case_proof_word_literal_byte(unsigned char byte) {
+  return case_proof_ascii_member(byte) || shell_ascii_in(".-/:", byte);
+}
+
 /* A flat @() has exactly its ASCII literal alternatives; ?() adds the
  * empty fragment. A sequence of these fragments and fixed ASCII literals
  * admits a bounded exact enumeration, never a guess at a nested glob. */
@@ -2525,14 +2529,14 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
     uint16_t first = piece_count;
     if (sizeof(pieces) / sizeof(*pieces) - piece_count < MAX_WORDS)
       return false;
-    if (case_proof_ascii_member((unsigned char)pattern[i])) {
+    if (case_proof_word_literal_byte((unsigned char)pattern[i])) {
       do {
         ++i;
         if (i == end)
           break;
         if (!shell_source_work_charge(1))
           return false;
-      } while (case_proof_ascii_member((unsigned char)pattern[i]));
+      } while (case_proof_word_literal_byte((unsigned char)pattern[i]));
       pieces[piece_count++] = (case_proof_word_piece_t){
           .offset = (uint16_t)(begin - start), .length = (uint16_t)(i - begin)};
     } else if (pattern[i] == '[') {
@@ -2613,7 +2617,7 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
             list_members = members;
           }
           i = after - 1;
-        } else if (!case_proof_ascii_member((unsigned char)pattern[i]))
+        } else if (!case_proof_word_literal_byte((unsigned char)pattern[i]))
           return false;
       }
     }
