@@ -6062,6 +6062,12 @@ static void source_composed_pattern_members(void) {
       {"[[ '-' == @([ab-]|z) ]]", true, true},
       {"[[ a == @([!-]|z) ]]", true, true},
       {"[[ b == @([ab-]|z) ]]", true, true},
+      {"[[ é == @([aé]|q) ]]", false, false},
+      {"[[ a == @([aé]|q) ]]", true, true},
+      {"[[ ö == @([aé]|q) ]]", true, false},
+      {"[[ é == @([!aé]|q) ]]", true, false},
+      {"[[ é == @([é][é]|q) ]]", false, false},
+      {"[[ é == @([é]|[é][é]) ]]", true, true},
       /* end of extended bracket and affix cases */
   };
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {

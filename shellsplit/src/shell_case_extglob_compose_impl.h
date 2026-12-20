@@ -27,7 +27,8 @@ typedef struct {
 } case_nfa_state_t;
 
 typedef struct {
-  uint64_t bits[2];
+  uint64_t bits[2], high_bytes[2];
+  uint8_t wide_begin, wide_count;
   bool negate;
 } case_nfa_set_t;
 
@@ -35,6 +36,8 @@ typedef struct {
   const case_extglob_word_t *word;
   case_nfa_state_t states[CASE_NFA_STATES];
   case_nfa_set_t sets[CASE_EXTGLOB_BYTES / 2];
+  uint8_t wide_positions[CASE_EXTGLOB_BYTES / 2];
+  uint8_t wide_count;
   uint16_t count, set_count;
   size_t cursor;
   unsigned features, groups;
@@ -73,13 +76,14 @@ static SHELL_NONNULL(1) bool case_nfa_active(const case_nfa_t *n, size_t i,
   return i < n->word->count && !n->word->quoted[i] && n->word->bytes[i] == ch;
 }
 
-/* Only explicit ASCII members. Unprotected hyphens and subbracket
- * forms are not interpreted as literal members of this subset. */
+/* Explicit members, including raw UTF-8. Interior unprotected
+ * hyphens are not interpreted as ranges by this compiler. */
 static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
   if (n->set_count >= CASE_EXTGLOB_BYTES / 2)
     return false;
   size_t i = n->cursor + 1;
-  case_nfa_set_t set = {.negate = case_nfa_active(n, i, '!') ||
+  case_nfa_set_t set = {.wide_begin = n->wide_count,
+                        .negate = case_nfa_active(n, i, '!') ||
                                   case_nfa_active(n, i, '^')};
   i += set.negate;
   size_t start = i;
@@ -102,6 +106,23 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       for (unsigned char digit_byte = '0'; digit_byte <= '9'; ++digit_byte)
         set.bits[digit_byte / 64u] |= UINT64_C(1) << (digit_byte % 64u);
       i += digits - 1u;
+      continue;
+    }
+    if (c >= 128) {
+      size_t width = shell_scalar_utf8_width((const char *)n->word->bytes + i,
+                                             n->word->count - i);
+      if (width <= 1 || n->wide_count >= sizeof n->wide_positions ||
+          !shell_source_work_charge(width - 1))
+        return false;
+      for (size_t j = 0; j < width; ++j) {
+        if (n->word->quoted[i + j])
+          return false;
+        unsigned char high = n->word->bytes[i + j] - 128u;
+        set.high_bytes[high / 64u] |= UINT64_C(1) << (high % 64u);
+      }
+      n->wide_positions[n->wide_count++] = (uint8_t)i;
+      ++set.wide_count;
+      i += width - 1;
       continue;
     }
     bool interior_hyphen =
@@ -295,8 +316,27 @@ static SHELL_NONNULL(1, 3) shell_case_match_t
         if (width) {
           unsigned char c = (unsigned char)subject[pos];
           const case_nfa_set_t *set = &n->sets[state->at];
-          bool member =
-              c < 128 && (set->bits[c / 64u] & (UINT64_C(1) << (c % 64u)));
+          bool member = false;
+          if (c < 128)
+            member = (set->bits[c / 64u] & (UINT64_C(1) << (c % 64u))) != 0;
+          else if (!n->utf8) {
+            unsigned high = c - 128u;
+            member = (set->high_bytes[high / 64u] &
+                      (UINT64_C(1) << (high % 64u))) != 0;
+          } else {
+            for (unsigned j = 0; j < set->wide_count; ++j) {
+              if (!shell_source_work_charge(1))
+                return SHELL_CASE_MATCH_LIMIT;
+              size_t at = n->wide_positions[set->wide_begin + j];
+              const char *literal = (const char *)n->word->bytes + at;
+              if (width ==
+                      shell_scalar_utf8_width(literal, n->word->count - at) &&
+                  !memcmp(subject + pos, literal, width)) {
+                member = true;
+                break;
+              }
+            }
+          }
           if (member != set->negate)
             case_nfa_add(next, state->next);
         }
@@ -343,6 +383,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   for (unsigned mode = 0; mode < (subject ? 2u : 1u); ++mode) {
     machine.word = &word;
     machine.count = machine.set_count = 0;
+    machine.wide_count = 0;
     machine.cursor = 0;
     machine.utf8 = !subject || mode == 1;
     machine.valid = true;
