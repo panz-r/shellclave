@@ -728,6 +728,15 @@ static void test_prior_success(void) {
         SG_VERDICT_DENY, 121);
   check(gate, "if probe; then verify a; else inspect; fi && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "if verify a; then deploy; fi", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check(gate, "if verify a; then inspect; fi || deploy", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "if verify a; then inspect; fi && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate, "if probe; then verify a; fi || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
   check(gate, "if probe; then verify a; fi && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 121);
   check(gate, "if probe; then verify a; else verify b; fi || deploy",
@@ -818,32 +827,34 @@ static void test_prior_success_status_table(sg_gate_t *gate) {
       if (unguarded)
         CHECK(effect.verdict == SG_VERDICT_DENY && effect.rule_id == 122);
     }
-    for (unsigned op = 0; op < 3; ++op) {
-      char source[100];
-      int len = snprintf(source, sizeof source,
-                         "if stage_a; then stage_b; else stage_c; fi %s deploy",
-                         operators[op]);
-      CHECK(len > 0 && (size_t)len < sizeof source);
-      CHECK(shell_dep_graph_parse(source, (size_t)len, "/project", NULL,
-                                  &graph) == SHELL_DEP_OK);
-      bool unguarded = false;
-      for (unsigned outputs = 0; outputs < 8; ++outputs) {
-        bool condition = (outputs & 1u) != 0;
-        unsigned chosen = condition ? 2u : 4u;
-        bool success = (outputs & chosen) != 0;
-        bool checked =
-            (condition && (guards & 1u)) || (success && (guards & chosen));
-        bool runs = op == 0 || (op == 1) == success;
-        unguarded |= runs && !checked;
+    for (unsigned has_else = 0; has_else < 2; ++has_else)
+      for (unsigned op = 0; op < 3; ++op) {
+        char source[100];
+        const char *shape =
+            has_else ? "if stage_a; then stage_b; else stage_c; fi %s deploy"
+                     : "if stage_a; then stage_b; fi %s deploy";
+        int len = snprintf(source, sizeof source, shape, operators[op]);
+        CHECK(len > 0 && (size_t)len < sizeof source);
+        CHECK(shell_dep_graph_parse(source, (size_t)len, "/project", NULL,
+                                    &graph) == SHELL_DEP_OK);
+        bool unguarded = false;
+        for (unsigned outputs = 0; outputs < 8; ++outputs) {
+          bool condition = (outputs & 1u) != 0;
+          unsigned chosen = condition ? 2u : has_else ? 4u : 0u;
+          bool success = !chosen || (outputs & chosen) != 0;
+          bool checked =
+              (condition && (guards & 1u)) || (success && (guards & chosen));
+          bool runs = op == 0 || (op == 1) == success;
+          unguarded |= runs && !checked;
+        }
+        sg_effect_result_t effect;
+        CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
+              SG_OK);
+        CHECK(effect.status ==
+              (unguarded ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH));
+        if (unguarded)
+          CHECK(effect.verdict == SG_VERDICT_DENY && effect.rule_id == 122);
       }
-      sg_effect_result_t effect;
-      CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
-            SG_OK);
-      CHECK(effect.status ==
-            (unguarded ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH));
-      if (unguarded)
-        CHECK(effect.verdict == SG_VERDICT_DENY && effect.rule_id == 122);
-    }
     CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
     st_policy_free(verify);
   }

@@ -754,12 +754,13 @@ typedef struct {
   /* Joining completions discarded a known directory or exceeded the route
    * correlation bound. The graph retains conservative effects. */
   bool case_join_imprecise;
-  /* A foreground if whose condition, then, and else each consist of one
-   * retained simple-command stage, with no compound redirect, timing, or
-   * inversion. Its condition's AND/OR edges lead to the two arm commands;
-   * on return the selected arm supplies the compound's status. This is a
-   * status-composition fact, not a claim that either arm is reached. */
-  bool single_command_status_arms;
+  /* Number of arms (1 or 2) in a foreground if whose condition and each
+   * arm contain one retained simple-command stage, with no compound
+   * redirect, timing, or inversion. Its condition's AND edge leads to
+   * then; if there is an else, the OR edge leads to it. On return an
+   * executed arm supplies the status, or success if no arm was selected.
+   * Zero gives no such shape proof. This does not assert reachability. */
+  uint8_t single_command_status_arms;
 } shell_dep_group_t;
 
 /**

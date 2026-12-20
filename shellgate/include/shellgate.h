@@ -253,10 +253,10 @@ typedef enum {
    * represented target, require a prior successful invocation matching
    * the verifier policy on every modeled route to that target. The first
    * implementation proves this for foreground lists joined by sequence,
-   * &&, or ||. Stages are direct simple commands or top-level if/then/else
-   * with one such command in each section. Pipes, wrappers, redirects,
-   * timing, inversion, and other compound forms are outside this proof.
-   * A missing proof contributes
+   * &&, or ||. Stages are direct simple commands or top-level if commands
+   * with one such command in each section and an optional else. Pipes,
+   * wrappers, redirects, timing, inversion, and other compound forms are
+   * outside this proof. A missing proof contributes
    * the configured outcome with UNKNOWN status. No applicable target
    * contributes nothing. This is a static condition on reaching the target,
    * not a runtime guarantee or executable identity check. */

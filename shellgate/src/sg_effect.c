@@ -764,8 +764,9 @@ static bool success_model_build(const shell_dep_graph_t *g,
   for (uint32_t i = 0; i < g->node_count; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
     if (node->type == SHELL_NODE_GROUP) {
-      if (members[i] != 3 || !model->yes[i] || !model->no[i] ||
-          model->yes[i] == model->no[i] ||
+      uint8_t arms = node->group.single_command_status_arms;
+      if (members[i] != arms + 1u || !model->yes[i] ||
+          (model->no[i] != 0) != (arms == 2) || model->yes[i] == model->no[i] ||
           model->yes[i] == model->condition[i] ||
           model->no[i] == model->condition[i])
         return false;
@@ -870,10 +871,16 @@ static sg_error_t eval_prior_success(const sg_effect_step_t *step,
           return error;
       }
       if (condition & FAILURE) {
-        error = success_step(step, g, model->no[i] - 1u, true, visits, best,
-                             rank, &no, &undecided);
-        if (error != SG_OK || undecided)
-          return error;
+        if (model->no[i]) {
+          error = success_step(step, g, model->no[i] - 1u, true, visits, best,
+                               rank, &no, &undecided);
+          if (error != SG_OK || undecided)
+            return error;
+        } else {
+          /* A false condition with no else returns success, not the
+           * condition's failure. The path is still unverified. */
+          no = SUCCESS;
+        }
       }
       status = yes | no;
     }

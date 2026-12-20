@@ -14608,23 +14608,24 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
 /* Certify the shape before graph compaction can erase an execution stage.
  * Consumers may then combine the two arm statuses using the retained edges,
  * without recovering source syntax or equating connectors with execution. */
-static bool dep_single_command_status_arms(const dep_parse_context_t *context,
-                                           uint32_t i) {
+static uint8_t
+dep_single_command_status_arms(const dep_parse_context_t *context, uint32_t i) {
   const shell_parse_result_t *fast = context->fast;
   const shell_group_t *group = &fast->groups[i];
   const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
-  if (group->kind != SHELL_GROUP_IF || group->command_count != 3 ||
-      group->parent != UINT16_MAX || group_pipeline_negation_count(group) ||
+  if (group->kind != SHELL_GROUP_IF || group->command_count < 2 ||
+      group->command_count > 3 || group->parent != UINT16_MAX ||
+      group_pipeline_negation_count(group) ||
       group->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
       pipeline->group_tail[i].redirect_end > group->end ||
       pipeline->group_connector[i] == SHELL_TYPE_PIPELINE ||
       pipeline->group_successor[i] == SHELL_TYPE_PIPELINE ||
       context->async->unit[i] ||
       pipeline->group_successor[i] == SHELL_TYPE_BACKGROUND)
-    return false;
+    return 0;
   static const uint8_t roles[] = {SHELL_RANGE_ROLE_CONDITION,
                                   SHELL_RANGE_ROLE_THEN, SHELL_RANGE_ROLE_ELSE};
-  for (uint32_t j = 0; j < 3; ++j) {
+  for (uint32_t j = 0; j < group->command_count; ++j) {
     uint32_t range = group->first_command + j;
     const shell_range_t *command = &fast->cmds[range];
     if (command->role != roles[j] || command->group_depth != 1 ||
@@ -14632,9 +14633,9 @@ static bool dep_single_command_status_arms(const dep_parse_context_t *context,
         context->execution->owner[range] != range ||
         !context->execution->stage[range] ||
         context->range_node[range] == UINT32_MAX)
-      return false;
+      return 0;
   }
-  return true;
+  return (uint8_t)(group->command_count - 1);
 }
 
 static SHELL_NONNULL(1, 2) void dep_execution_control_edges(
@@ -20412,7 +20413,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       cwd_offset = &node->doc.cwd_offset;
     } else if (node->type == SHELL_NODE_GROUP) {
       /* Imported or lowered units do not certify outer status routing. */
-      node->group.single_command_status_arms = false;
+      node->group.single_command_status_arms = 0;
       if (node_offset && node->group.pipeline_time_id != 0)
         node->group.pipeline_time_id += node_offset;
       if (node_offset && node->group.parent != UINT32_MAX)
