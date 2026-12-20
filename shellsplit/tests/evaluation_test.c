@@ -1907,7 +1907,7 @@ static void conditional_check_arithmetic_mutation_rejection(void) {
   CHECK(reads == 1);
 }
 
-/* A portable nonzero arithmetic fact can decide only equality to zero. */
+/* The remainder has magnitude two but its sign remains unresolved. */
 static void conditional_check_numeric_zero_comparison(void) {
   static const struct {
     const char *expression;
@@ -1921,6 +1921,8 @@ static void conditional_check_numeric_zero_comparison(void) {
       {"'((-9223372036854775807 - 1) / -1) % 3' -lt 0",
        SHELL_CONDITIONAL_UNKNOWN},
       {"'((-9223372036854775807 - 1) / -1) % 3' -eq 1",
+       SHELL_CONDITIONAL_FALSE},
+      {"'((-9223372036854775807 - 1) / -1) % 3' -eq 2",
        SHELL_CONDITIONAL_UNKNOWN},
       {"'1 / 0' -ne 0", SHELL_CONDITIONAL_UNKNOWN},
   };
@@ -1940,9 +1942,11 @@ static void conditional_check_numeric_zero_comparison(void) {
 }
 
 static void conditional_check_numeric_interval_comparison(void) {
-#define SIGNED_UNIT                                                            \
-  "'(((((-9223372036854775807 - 1) / -1) < 0) + "                              \
-  "(((-9223372036854775807 - 1) / -1) < 0)) & 2) - 1'"
+#define SIGNED_UNIT_BODY                                                       \
+  "(((((-9223372036854775807 - 1) / -1) < 0) + "                               \
+  "(((-9223372036854775807 - 1) / -1) < 0)) & 2) - 1"
+#define SIGNED_UNIT "'" SIGNED_UNIT_BODY "'"
+#define SIGNED_SEVEN "'7 * (" SIGNED_UNIT_BODY ")'"
   static const struct {
     const char *expression;
     shell_conditional_truth_t truth;
@@ -1992,9 +1996,17 @@ static void conditional_check_numeric_interval_comparison(void) {
       {SIGNED_UNIT " -eq 2", SHELL_CONDITIONAL_FALSE},
       {SIGNED_UNIT " -lt 0", SHELL_CONDITIONAL_UNKNOWN},
       {SIGNED_UNIT " -eq -1", SHELL_CONDITIONAL_UNKNOWN},
+      {SIGNED_SEVEN " -le 7", SHELL_CONDITIONAL_TRUE},
+      {"7 -lt " SIGNED_SEVEN, SHELL_CONDITIONAL_FALSE},
+      {SIGNED_SEVEN " -ne 3", SHELL_CONDITIONAL_TRUE},
+      {SIGNED_SEVEN " -eq " SIGNED_UNIT, SHELL_CONDITIONAL_FALSE},
+      {SIGNED_SEVEN " -eq -7", SHELL_CONDITIONAL_UNKNOWN},
+      {SIGNED_SEVEN " -gt 0", SHELL_CONDITIONAL_UNKNOWN},
       {"'1 / 0' -lt 1", SHELL_CONDITIONAL_UNKNOWN},
   };
+#undef SIGNED_SEVEN
 #undef SIGNED_UNIT
+#undef SIGNED_UNIT_BODY
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
     char text[256];
     snprintf(text, sizeof(text),

@@ -38,7 +38,6 @@ typedef enum {
   SHELL_ARITHMETIC_BOOLEAN_INTERVAL,     /* [0, 1] */
   SHELL_ARITHMETIC_NONNEGATIVE_INTERVAL, /* [0, 2] */
   SHELL_ARITHMETIC_NONPOSITIVE_INTERVAL, /* [-2, 0] */
-  SHELL_ARITHMETIC_SIGNED_UNIT_INTERVAL, /* [-1, 1] */
 } shell_arithmetic_small_interval_t;
 
 typedef struct {
@@ -52,6 +51,9 @@ typedef struct {
   bool unresolved;
   /* Pure, defined scalar arithmetic with no exact value or name reads. */
   shell_arithmetic_small_interval_t small_interval;
+  /* Positive fixed magnitude of a pure sign-ambiguous value, or zero when
+   * no such proof exists. The value is either m or -m for this magnitude m. */
+  int64_t fixed_magnitude;
 } shell_arithmetic_scalar_result_t;
 shell_arithmetic_scalar_result_t
 shell_arithmetic_analyze_scalar(const char *source, size_t length,

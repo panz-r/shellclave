@@ -167,18 +167,34 @@ static inline SHELL_NONNULL(1, 2, 3) bool shell_conditional_arithmetic_bounds(
     *lower = -2;
     *upper = nonzero ? -1 : 0;
     return true;
-  case SHELL_ARITHMETIC_SIGNED_UNIT_INTERVAL:
-    *lower = -1;
-    *upper = 1;
-    return true;
   default:
-    return false;
+    if (!operand->fixed_magnitude)
+      return false;
+    *lower = -operand->fixed_magnitude;
+    *upper = operand->fixed_magnitude;
+    return true;
   }
+}
+
+/* One exact value cannot equal a pair of different magnitude. For two
+ * sign-ambiguous pairs, differing magnitudes also make equality impossible. */
+static inline SHELL_NONNULL(1) bool shell_conditional_distinct_magnitudes(
+    const shell_arithmetic_scalar_result_t operands[2]) {
+  const int64_t magnitude[2] = {operands[0].fixed_magnitude,
+                                operands[1].fixed_magnitude};
+  if (magnitude[0] && magnitude[1])
+    return magnitude[0] != magnitude[1];
+  for (unsigned side = 0; side < 2; ++side)
+    if (magnitude[side] && operands[1 - side].result.known) {
+      const int64_t exact = operands[1 - side].result.value;
+      return exact != magnitude[side] && exact != -magnitude[side];
+    }
+  return false;
 }
 
 /* Used only for static operands reproducible from source. For ordering,
  * the two opposite corners bound the comparison over both intervals.
- * Equality needs disjoint intervals or a separate proof that zero is absent. */
+ * Equality needs disjoint intervals or a separate proof excluding equality. */
 static inline SHELL_NONNULL(2, 4) bool shell_conditional_partial_comparison(
     shell_conditional_predicate_t predicate,
     const shell_arithmetic_scalar_result_t operands[2], bool negated,
@@ -190,6 +206,10 @@ static inline SHELL_NONNULL(2, 4) bool shell_conditional_partial_comparison(
   const bool equality = predicate == SHELL_CONDITIONAL_NUMERIC_EQUAL ||
                         predicate == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL;
   if (equality) {
+    if (shell_conditional_distinct_magnitudes(operands)) {
+      *truth = (predicate == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL) != negated;
+      return true;
+    }
     for (unsigned side = 0; side < 2; ++side)
       if (operands[side].result.known && operands[side].result.value == 0 &&
           operands[1 - side].result.nonzero_without_value) {
