@@ -3047,10 +3047,16 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
   /* Either proven nonempty affix factor witnesses a positive repetition. */
   bool leading = after_prefix != inner.list - 2;
   bool trailing = before_suffix != inner.close + 1;
-  if ((leading && !case_proof_repetition_word(source, source, after_prefix,
-                                              inner.list - 2, &outer)) ||
-      (trailing && !case_proof_repetition_word(source, source, inner.close + 1,
-                                               before_suffix, &outer)) ||
+  if ((leading &&
+       !case_proof_repetition_word(source, source, after_prefix, inner.list - 2,
+                                   &outer) &&
+       !case_proof_repetition_finite_covers(source, after_prefix,
+                                            inner.list - 2, &outer)) ||
+      (trailing &&
+       !case_proof_repetition_word(source, source, inner.close + 1,
+                                   before_suffix, &outer) &&
+       !case_proof_repetition_finite_covers(source, inner.close + 1,
+                                            before_suffix, &outer)) ||
       (!leading && !trailing && inner.nullable && !outer.nullable))
     return false;
   for (size_t word = inner.list; word < inner.close;) {
