@@ -44914,6 +44914,9 @@ typedef enum {
   DEP_SAIR_GUARD_SKIPPED
 } dep_sair_guard_state_t;
 
+_Static_assert(DEP_SCRIPT_UNROLL_LIMIT < UINT8_MAX,
+               "journal guard visits include the rejected iteration");
+
 /* The per-operation checks establish values and ownership, not that every
  * reachable lexical occurrence is represented exactly once. Replay only the
  * bounded control/list skeleton, consuming the already checked journal. This
@@ -44928,7 +44931,7 @@ typedef struct {
   uint32_t last_heredoc; /* marked span index plus one */
   const dep_loop_redirects_t *redirects;
   const uint8_t *truth;
-  uint32_t guard_visits[SHELL_MAX_GROUPS];
+  uint8_t guard_visits[SHELL_MAX_GROUPS];
   const dep_sair_case_record_t *case_paths;
   uint32_t case_path_count;
 } dep_sair_journal_t;
