@@ -490,6 +490,16 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                   .upper_two = true,
                                   .parity = parity(bound)};
     }
+    /* Reflect [0,2]; neither sign reaches the signed minimum. */
+    if (op == OP_MUL && ((left.upper_two && right.known && right.value == -1) ||
+                         (right.upper_two && left.known && left.value == -1))) {
+      arithmetic_value_t bound = left.upper_two ? left : right;
+      bool nonzero = truth_nonzero(bound);
+      return (arithmetic_value_t){.defined = !nonzero,
+                                  .nonzero = nonzero,
+                                  .lower_two = true,
+                                  .parity = parity(bound)};
+    }
     /* A Boolean times either signed two is even and stays within
      * the corresponding small interval. */
     if (op == OP_MUL && ((left.boolean && right.known &&
