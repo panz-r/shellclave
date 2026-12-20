@@ -643,6 +643,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return parity(left) == PARITY_ODD
                  ? nonzero_magnitude(1)
                  : (arithmetic_value_t){.defined = true, .parity = PARITY_EVEN};
+    /* Division by -1 negates a value except for Bash's native minimum
+     * boundary. Either behavior preserves the input's low bit. */
+    if (op == OP_DIV && right.known && right.value == -1 &&
+        evaluation_defined(left))
+      return (arithmetic_value_t){.defined = !truth_nonzero(left),
+                                  .nonzero = truth_nonzero(left),
+                                  .parity = parity(left)};
     if ((op == OP_DIV || op == OP_MOD) && evaluation_defined(left) &&
         truth_nonzero(right))
       return (arithmetic_value_t){.defined = true};
