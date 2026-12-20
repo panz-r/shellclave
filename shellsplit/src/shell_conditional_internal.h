@@ -144,11 +144,36 @@ shell_conditional_numeric(shell_conditional_predicate_t predicate) {
          predicate <= SHELL_CONDITIONAL_NUMERIC_GREATER_EQUAL;
 }
 
-/* These partial proofs are used only for static operands reproducible from
- * source. Ordered comparisons are monotone in each operand, so an exact
- * counterpart and agreement at both endpoints suffice. Equality cannot use
- * this endpoint rule: an interval may contain the exact value in its interior.
- */
+/* Static arithmetic facts only. Exact operands are singleton intervals;
+ * these coarse intervals contain every result without imposing a word width. */
+static inline SHELL_NONNULL(1, 2, 3) bool shell_conditional_arithmetic_bounds(
+    const shell_arithmetic_scalar_result_t *operand, int64_t *lower,
+    int64_t *upper) {
+  if (operand->result.known) {
+    *lower = *upper = operand->result.value;
+    return true;
+  }
+  switch (operand->small_interval) {
+  case SHELL_ARITHMETIC_BOOLEAN_INTERVAL:
+    *lower = 0;
+    *upper = 1;
+    return true;
+  case SHELL_ARITHMETIC_NONNEGATIVE_INTERVAL:
+    *lower = 0;
+    *upper = 2;
+    return true;
+  case SHELL_ARITHMETIC_NONPOSITIVE_INTERVAL:
+    *lower = -2;
+    *upper = 0;
+    return true;
+  default:
+    return false;
+  }
+}
+
+/* Used only for static operands reproducible from source. For ordering,
+ * the two opposite corners bound the comparison over both intervals.
+ * Equality needs disjoint intervals or a separate proof that zero is absent. */
 static inline SHELL_NONNULL(2, 4) bool shell_conditional_partial_comparison(
     shell_conditional_predicate_t predicate,
     const shell_arithmetic_scalar_result_t operands[2], bool negated,
@@ -157,48 +182,37 @@ static inline SHELL_NONNULL(2, 4) bool shell_conditional_partial_comparison(
     if (operands[side].references || operands[side].unresolved ||
         !operands[side].result.supported)
       return false;
-  for (unsigned side = 0; side < 2; ++side) {
-    if (!operands[side].result.known)
-      continue;
-    int64_t exact = operands[side].result.value;
-    const shell_arithmetic_scalar_result_t *other = &operands[1 - side];
-    if (predicate == SHELL_CONDITIONAL_NUMERIC_EQUAL ||
-        predicate == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL) {
-      if (exact != 0 || !other->result.nonzero_without_value)
-        continue;
-      *truth = (predicate == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL) != negated;
-      return true;
-    }
-    int64_t lower, upper;
-    switch (other->small_interval) {
-    case SHELL_ARITHMETIC_BOOLEAN_INTERVAL:
-      lower = 0;
-      upper = 1;
-      break;
-    case SHELL_ARITHMETIC_NONNEGATIVE_INTERVAL:
-      lower = 0;
-      upper = 2;
-      break;
-    case SHELL_ARITHMETIC_NONPOSITIVE_INTERVAL:
-      lower = -2;
-      upper = 0;
-      break;
-    default:
-      continue;
-    }
-    shell_numeric_comparison_t comparison =
-        (shell_numeric_comparison_t)(SHELL_NUMERIC_EQUAL + predicate -
-                                     SHELL_CONDITIONAL_NUMERIC_EQUAL);
-    bool at_lower = side ? shell_numeric_compare(comparison, lower, exact)
-                         : shell_numeric_compare(comparison, exact, lower);
-    bool at_upper = side ? shell_numeric_compare(comparison, upper, exact)
-                         : shell_numeric_compare(comparison, exact, upper);
-    if (at_lower == at_upper) {
-      *truth = at_lower != negated;
-      return true;
-    }
+  const bool equality = predicate == SHELL_CONDITIONAL_NUMERIC_EQUAL ||
+                        predicate == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL;
+  if (equality) {
+    for (unsigned side = 0; side < 2; ++side)
+      if (operands[side].result.known && operands[side].result.value == 0 &&
+          operands[1 - side].result.nonzero_without_value) {
+        *truth = (predicate == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL) != negated;
+        return true;
+      }
   }
-  return false;
+
+  int64_t lo[2], hi[2];
+  if (!shell_conditional_arithmetic_bounds(&operands[0], &lo[0], &hi[0]) ||
+      !shell_conditional_arithmetic_bounds(&operands[1], &lo[1], &hi[1]))
+    return false;
+  if (equality) {
+    if (hi[0] >= lo[1] && hi[1] >= lo[0])
+      return false;
+    *truth = (predicate == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL) != negated;
+    return true;
+  }
+
+  const shell_numeric_comparison_t comparison =
+      (shell_numeric_comparison_t)(SHELL_NUMERIC_EQUAL + predicate -
+                                   SHELL_CONDITIONAL_NUMERIC_EQUAL);
+  const bool a = shell_numeric_compare(comparison, lo[0], hi[1]);
+  const bool b = shell_numeric_compare(comparison, hi[0], lo[1]);
+  if (a != b)
+    return false;
+  *truth = a != negated;
+  return true;
 }
 
 /* Obtain one static decoded arithmetic operand or use an already captured

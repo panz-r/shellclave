@@ -1955,6 +1955,21 @@ static void conditional_check_numeric_interval_comparison(void) {
        SHELL_CONDITIONAL_UNKNOWN},
       {"'2 - (((-9223372036854775807 - 1) / -1) < 0)' -eq 1",
        SHELL_CONDITIONAL_UNKNOWN},
+      {"'-(((-9223372036854775807 - 1) / -1) < 0)' -le "
+       "'((-9223372036854775807 - 1) / -1) < 0'",
+       SHELL_CONDITIONAL_TRUE},
+      {"'((-9223372036854775807 - 1) / -1) < 0' -lt "
+       "'-(((-9223372036854775807 - 1) / -1) < 0)'",
+       SHELL_CONDITIONAL_FALSE},
+      {"'-(((-9223372036854775807 - 1) / -1) < 0)' -lt "
+       "'((-9223372036854775807 - 1) / -1) < 0'",
+       SHELL_CONDITIONAL_UNKNOWN},
+      {"'((-9223372036854775807 - 1) / -1) < 0' -ne 2", SHELL_CONDITIONAL_TRUE},
+      {"! -2 -ne '((-9223372036854775807 - 1) / -1) < 0'",
+       SHELL_CONDITIONAL_FALSE},
+      {"'((-9223372036854775807 - 1) / -1) < 0' -eq "
+       "'2 - (((-9223372036854775807 - 1) / -1) < 0)'",
+       SHELL_CONDITIONAL_UNKNOWN},
       {"'1 / 0' -lt 1", SHELL_CONDITIONAL_UNKNOWN},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
