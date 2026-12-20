@@ -2152,6 +2152,10 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_negative_parts(
   return false;
 }
 
+static SHELL_NONNULL(1) bool case_proof_negative_finite_union(
+    const char *source, size_t start, size_t end, size_t target,
+    size_t target_end);
+
 /* On identical placement, excluding more literal alternatives can only
  * narrow a negative group. No nested patterns or empty alternatives. */
 static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
@@ -2196,7 +2200,8 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
                   case_proof_islands_cover(source, word, next, a, stop));
       word = next + 1;
     }
-    if (!present)
+    if (!present &&
+        !case_proof_negative_finite_union(source, a, stop, b, b_end + 1))
       return false;
     a = stop + 1;
   }
@@ -2275,10 +2280,12 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_missed_word(
   return false;
 }
 
-static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_finite_covered(
-    const char *source, const shell_parse_result_t *parsed,
-    const uint16_t *misses, uint16_t count, const char *pattern,
-    size_t start_byte, size_t end_byte) {
+typedef bool (*case_proof_word_visitor_t)(const char *word, size_t length,
+                                          const void *context);
+
+static SHELL_NONNULL(1, 4, 5) bool case_proof_each_finite_word(
+    const char *pattern, size_t start_byte, size_t end_byte,
+    case_proof_word_visitor_t visit, const void *context) {
   enum { MAX_WORDS = 32 };
   static const char members[] =
       "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
@@ -2318,10 +2325,56 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_finite_covered(
     }
     /* Every finite ASCII word needs an exact (both-mode) previous match.
      * Different previous misses may account for different words. */
-    if (!case_proof_missed_word(source, parsed, misses, count, word, width))
+    if (!visit(word, width, context))
       return false;
   }
   return true;
+}
+
+typedef struct {
+  const char *source;
+  size_t start, end;
+} case_proof_exclusion_list_t;
+
+static SHELL_NONNULL(1,
+                     3) bool case_proof_exclusion_matches(const char *word,
+                                                          size_t length,
+                                                          const void *context) {
+  const case_proof_exclusion_list_t *list = context;
+  return shell_case_clause_match(list->source, list->start, list->end, word,
+                                 length) == SHELL_CASE_MATCH;
+}
+
+static SHELL_NONNULL(1) bool case_proof_negative_finite_union(
+    const char *source, size_t start, size_t end, size_t target,
+    size_t target_end) {
+  const case_proof_exclusion_list_t list = {source, target, target_end};
+  return case_proof_each_finite_word(source, start, end,
+                                     case_proof_exclusion_matches, &list);
+}
+
+typedef struct {
+  const char *source;
+  const shell_parse_result_t *parsed;
+  const uint16_t *misses;
+  uint16_t count;
+} case_proof_missed_words_t;
+
+static SHELL_NONNULL(1, 3) bool case_proof_missed_word_visit(const char *word,
+                                                             size_t length,
+                                                             const void *data) {
+  const case_proof_missed_words_t *context = data;
+  return case_proof_missed_word(context->source, context->parsed,
+                                context->misses, context->count, word, length);
+}
+
+static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_finite_covered(
+    const char *source, const shell_parse_result_t *parsed,
+    const uint16_t *misses, uint16_t count, const char *pattern,
+    size_t start_byte, size_t end_byte) {
+  const case_proof_missed_words_t context = {source, parsed, misses, count};
+  return case_proof_each_finite_word(pattern, start_byte, end_byte,
+                                     case_proof_missed_word_visit, &context);
 }
 
 typedef struct {
