@@ -37951,15 +37951,15 @@ static bool dep_loop_path_escaped_byte(unsigned char byte) {
   return shell_ascii_in("._/-+@,:=", byte);
 }
 
-/* Empty quotes contribute no bytes and leave adjacent expansion syntax inert.
- * The quote pair must fit wholly in the gap between parameter fragments. */
-static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
-                                                         size_t limit,
-                                                         size_t *cursor,
-                                                         bool path_literals) {
+/* Literal affixes must fit wholly between parameter fragments. Bare glob
+ * bytes are data in a scalar conditional subject, never a pattern RHS. */
+static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(
+    const char *text, size_t limit, size_t *cursor, bool path_literals,
+    bool value_transforms) {
   unsigned char byte = text[*cursor];
   if (byte >= 0x80 || shell_ascii_alnum(byte) ||
-      shell_ascii_in("_.-+/@:,=%^", byte)) {
+      shell_ascii_in("_.-+/@:,=%^", byte) ||
+      (value_transforms && shell_ascii_in("*?[]", byte))) {
     ++*cursor;
     return true;
   }
@@ -38010,13 +38010,12 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
 /* Conditional subjects have no field splitting or pathname expansion.
  * This recognizer admits adjacent plain scalars and, when requested,
  * inert literal bytes around them. */
-static SHELL_NONNULL(1, 3) bool dep_loop_subject_gap(const char *text,
-                                                     size_t limit,
-                                                     size_t *cursor,
-                                                     bool allow_literals,
-                                                     bool path_literals) {
+static SHELL_NONNULL(1, 3) bool dep_loop_subject_gap(
+    const char *text, size_t limit, size_t *cursor, bool allow_literals,
+    bool path_literals, bool value_transforms) {
   if (allow_literals)
-    return dep_loop_subject_literal(text, limit, cursor, path_literals);
+    return dep_loop_subject_literal(text, limit, cursor, path_literals,
+                                    value_transforms);
   char quote = text[*cursor];
   if ((quote != '\'' && quote != '"') || limit - *cursor < 2 ||
       text[*cursor + 1] != quote)
@@ -38130,7 +38129,8 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
     }
     while (cursor < start) {
       if (!dep_loop_subject_gap(text, start, &cursor, allow_literals,
-                                path_literals || value_transforms))
+                                path_literals || value_transforms,
+                                value_transforms))
         return false;
       literal = true;
     }
@@ -38209,7 +38209,8 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
     return false;
   while (cursor < length) {
     if (!dep_loop_subject_gap(text, length, &cursor, allow_literals,
-                              path_literals || value_transforms))
+                              path_literals || value_transforms,
+                              value_transforms))
       return false;
     literal = true;
   }
