@@ -5410,33 +5410,43 @@ static SHELL_NONNULL(1, 2) bool case_proof_universal_length_arm(
 }
 
 typedef struct {
-  const char *prefix;
-  size_t prefix_length;
+  const char *prefix, *suffix;
+  size_t prefix_length, suffix_length;
 } case_selector_affixes_t;
 
-/* A single quoted scalar expansion can vary the suffix, but cannot change
- * raw literal bytes before it. Give up on other quote or expansion forms. */
+static bool case_selector_literal_byte(unsigned char byte) {
+  return shell_ascii_alnum(byte) || shell_ascii_in("_-./=", byte);
+}
+
+/* A single quoted scalar expansion cannot change the raw literal bytes
+ * surrounding it. Give up on other quote or expansion forms. */
 static case_selector_affixes_t case_selector_affixes(const char *word,
                                                      size_t length) {
   case_selector_affixes_t none = {0};
-  if (length < sizeof("\"a${v}\"") - 1 || length > SHELL_CASE_LOCAL_BYTES ||
+  if (length < sizeof("\"${v}\"") - 1 || length > SHELL_CASE_LOCAL_BYTES ||
       word[0] != '"' || word[length - 1] != '"' ||
       !shell_source_work_charge(length))
     return none;
   size_t hole = 1;
   while (hole < length - 1 &&
-         (shell_ascii_alnum((unsigned char)word[hole]) ||
-          shell_ascii_in("_-./=", (unsigned char)word[hole])))
+         case_selector_literal_byte((unsigned char)word[hole]))
     ++hole;
-  if (hole == 1 || length - hole < 5 || word[hole] != '$' ||
-      word[hole + 1] != '{' || word[length - 2] != '}' ||
+  if (length - hole < 5 || word[hole] != '$' || word[hole + 1] != '{' ||
       !(shell_ascii_alpha((unsigned char)word[hole + 2]) ||
         word[hole + 2] == '_'))
     return none;
-  for (size_t i = hole + 3; i < length - 2; ++i)
-    if (!(shell_ascii_alnum((unsigned char)word[i]) || word[i] == '_'))
+  size_t suffix = hole + 3;
+  while (
+      suffix < length - 1 &&
+      (shell_ascii_alnum((unsigned char)word[suffix]) || word[suffix] == '_'))
+    ++suffix;
+  if (word[suffix++] != '}')
+    return none;
+  for (size_t i = suffix; i < length - 1; ++i)
+    if (!case_selector_literal_byte((unsigned char)word[i]))
       return none;
-  return (case_selector_affixes_t){word + 1, hole - 1};
+  return (case_selector_affixes_t){word + 1, word + suffix, hole - 1,
+                                   length - 1 - suffix};
 }
 
 /* The original dispatch covers continuations and status joins. This local
@@ -5484,6 +5494,19 @@ static SHELL_NONNULL(1, 2, 3) shell_case_match_t
       return SHELL_CASE_MAY_MATCH;
     if (memcmp(pattern.bytes, affixes->prefix, overlap) != 0)
       continue;
+    /* The right anchor of a starless pattern is its whole literal. */
+    const unsigned char *right =
+        pattern.bytes + (pattern.has_star ? pattern.prefix_length : 0);
+    size_t right_length =
+        pattern.has_star ? pattern.suffix_length : pattern.prefix_length;
+    overlap = right_length < affixes->suffix_length ? right_length
+                                                    : affixes->suffix_length;
+    if (!shell_source_work_charge(overlap))
+      return SHELL_CASE_MAY_MATCH;
+    if (memcmp(right + right_length - overlap,
+               affixes->suffix + affixes->suffix_length - overlap,
+               overlap) != 0)
+      continue;
     /* A trailing star accepts every value after a fully known prefix.
      * An anchored suffix or a starless literal still constrains the hole. */
     if (pattern.has_star && !pattern.suffix_length &&
@@ -5505,8 +5528,8 @@ shell_error_t shell_case_select_arms(const char *source,
     return SHELL_ETRUNC;
   case_selector_affixes_t affixes =
       case_selector_affixes(unresolved_word, unresolved_length);
-  bool use_affixes =
-      affixes.prefix_length && case_selector_ordinary_arms(parsed, group);
+  bool use_affixes = (affixes.prefix_length || affixes.suffix_length) &&
+                     case_selector_ordinary_arms(parsed, group);
   bool remaining = true;
   bool forced = false, ran_body = false, uncertain = false;
   bool require_universal = false, last_empty = false;
