@@ -752,6 +752,9 @@ typedef struct {
    * brace list; zero means not certified. Member entry markers and control
    * edges describe status composition for the separate control-flow tier. */
   uint8_t status_stage_count;
+  /* A certified unnegated brace has only static ordinary file opens in
+   * its trailing setup. Failure can skip the body, not undo earlier opens. */
+  bool status_file_redirections;
   uint32_t pipeline_negation_count;
   /* Effective odd-count inversion for this compound pipeline member. */
   bool pipeline_negated;

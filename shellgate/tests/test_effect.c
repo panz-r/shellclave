@@ -857,7 +857,20 @@ static void test_prior_success(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "{ if probe; then verify a; else verify b; fi; } && deploy",
         SG_EFFECT_NO_MATCH, 0, 0);
-  check(gate, "{ verify a; } >log && deploy", SG_EFFECT_UNKNOWN,
+  check(gate, "{ verify a; } >log && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "{ verify a; } >log <config || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate, "{ ! verify a; } || deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  /* The unredirected body's failure would prove raw verifier success.
+   * Open failure must reach deploy without entering the body at all. */
+  check(gate, "{ ! verify a; } <config || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate, "{ verify a; } <config >log && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "{ verify a; } <config >log; deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate, "if { verify a; } <config 2>>log; then deploy; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! { verify a; } >log || deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 121);
   check(gate, "(verify a) && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
 
@@ -1238,12 +1251,14 @@ static void test_prior_success_nested_if(sg_gate_t *gate) {
 /* A concrete status oracle for ordinary brace lists and brace lists used
  * as a conditional branch. Run only on modeled outcomes, not via a shell. */
 static bool oracle_brace(unsigned body_op, unsigned post_op, unsigned guards,
-                         unsigned invert, bool conditional) {
-  for (unsigned raw = 0; raw < 8; ++raw) {
+                         unsigned invert, bool conditional, bool redirected) {
+  for (unsigned raw = 0; raw < (redirected ? 16u : 8u); ++raw) {
     unsigned used = conditional ? 4u : 0u;
     bool status;
     if (conditional && !(raw & 4u)) {
       status = true; /* No arm selected. */
+    } else if (redirected && !(raw & 8u)) {
+      status = false; /* Setup failed; no body command was invoked. */
     } else {
       used |= 1u;
       status = ((raw & 1u) != 0) ^ ((invert & 1u) != 0);
@@ -1279,13 +1294,18 @@ static void test_prior_success_brace(sg_gate_t *gate) {
     for (unsigned body = 0; body < 3; ++body)
       for (unsigned post = 0; post < 3; ++post)
         for (unsigned invert = 0; invert < 4; ++invert)
-          for (unsigned branch = 0; branch < 2; ++branch) {
+          for (unsigned form = 0; form < ((invert & 2u) ? 2u : 6u); ++form) {
+            static const char *redirects[] = {"", " >log <config",
+                                              " <config >log"};
+            bool branch = (form & 1u) != 0;
+            unsigned redirect = form / 2u;
             char source[128];
             int len = snprintf(source, sizeof source,
-                               "%s%s{ %sstage_a %s stage_b; }%s %s deploy",
+                               "%s%s{ %sstage_a %s stage_b; }%s%s %s deploy",
                                branch ? "if stage_c; then " : "",
                                invert & 2u ? "! " : "", invert & 1u ? "! " : "",
-                               ops[body], branch ? "; fi" : "", ops[post]);
+                               ops[body], redirects[redirect],
+                               branch ? "; fi" : "", ops[post]);
             CHECK(len > 0 && (size_t)len < sizeof source);
             CHECK(shell_dep_graph_parse(source, (size_t)len, "/project", NULL,
                                         &graph) == SHELL_DEP_OK);
@@ -1301,7 +1321,7 @@ static void test_prior_success_brace(sg_gate_t *gate) {
             CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK,
                                            &effect) == SG_OK);
             bool unguarded =
-                oracle_brace(body, post, guards, invert, branch != 0);
+                oracle_brace(body, post, guards, invert, branch, redirect != 0);
             CHECK(effect.status ==
                   (unguarded ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH));
             if (unguarded)
@@ -1311,6 +1331,22 @@ static void test_prior_success_brace(sg_gate_t *gate) {
     st_policy_free(verify);
   }
   st_policy_free(target);
+}
+
+static void test_brace_setup_effects(sg_gate_t *gate) {
+  sg_effect_rule_t out = {
+      .id = 127,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_FILE_OUTPUT,
+                .path = "/project/log",
+                .path_length = sizeof "/project/log" - 1},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &out, 1) == SG_OK);
+  check(gate, "{ inspect; } >log <config || recover", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 127);
+  check(gate, "{ inspect; } <config >log || recover", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 127);
+  CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
 }
 
 static void test_many_rules(sg_gate_t *gate) {
@@ -1498,6 +1534,7 @@ int main(void) {
   test_prior_success_elif_table(gate);
   test_prior_success_nested_if(gate);
   test_prior_success_brace(gate);
+  test_brace_setup_effects(gate);
   test_scope_join(gate);
   test_reduction(gate);
   test_many_rules(gate);

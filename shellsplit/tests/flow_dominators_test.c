@@ -143,6 +143,12 @@ static void script_flows(void) {
       {"{ verify; inspect; } && deploy", false},
       {"if { ! verify; }; then inspect; else { deploy; }; fi", true},
       {"{ { verify; } && inspect; } && deploy", true},
+      {"{ verify; } >log && deploy", true},
+      {"{ verify; } >log <config || deploy", false},
+      {"{ ! verify; } <config || deploy", false},
+      {"{ verify; } <config >log && deploy", true},
+      {"{ { verify; } <config; } 2>>log && deploy", true},
+      {"if { verify; } <config 2>>log; then deploy; fi", true},
   };
   static shell_dep_graph_t dep;
   shell_flow_graph_t g;
@@ -189,9 +195,17 @@ static void script_flows(void) {
 
 static void uncertified_compounds(void) {
   static const char *scripts[] = {
-      "{ verify; } >log && deploy", "{ verify; } | inspect && deploy",
-      "{ verify; } & deploy",       "time { verify; } && deploy",
+      "! { verify; } >log && deploy",
+      "{ verify; } | inspect && deploy",
+      "{ verify; } & deploy",
+      "time { verify; } && deploy",
       "(verify) && deploy",
+      "{ verify; } 2>&1 && deploy",
+      "{ verify; } >\"$DEST\" && deploy",
+      "{ verify; } >log 2>&1 && deploy",
+      "{ verify; } 3>log && deploy",
+      "{ verify; } <<<data && deploy",
+      "if verify; then inspect; fi >log && deploy",
   };
   static shell_dep_graph_t dep;
   shell_flow_graph_t flow;

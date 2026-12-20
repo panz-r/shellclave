@@ -14629,8 +14629,9 @@ static bool dep_status_group_supported(uint8_t kind) {
   return kind == SHELL_GROUP_IF || kind == SHELL_GROUP_BRACE;
 }
 
-static SHELL_NONNULL(1, 2) void dep_group_status_lists(
-    shell_dep_graph_t *graph, const dep_parse_context_t *context) {
+static SHELL_NONNULL(1, 2, 3) void dep_group_status_lists(
+    shell_dep_graph_t *graph, const dep_parse_context_t *context,
+    const bool *file_setup) {
   const shell_parse_result_t *fast = context->fast;
   const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
   const dep_snapshot_frame_t *frame = context->snapshot;
@@ -14645,13 +14646,15 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
   bool any = false;
   for (uint32_t i = 0; i < fast->group_count; ++i) {
     const shell_group_t *group = &fast->groups[i];
-    eligible[i] = dep_status_group_supported(group->kind) &&
-                  group->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-                  pipeline->group_tail[i].redirect_end <= group->end &&
-                  pipeline->group_connector[i] != SHELL_TYPE_PIPELINE &&
-                  pipeline->group_successor[i] != SHELL_TYPE_PIPELINE &&
-                  pipeline->group_successor[i] != SHELL_TYPE_BACKGROUND &&
-                  !context->async->unit[i];
+    eligible[i] =
+        context->group_node[i] != UINT32_MAX &&
+        dep_status_group_supported(group->kind) &&
+        group->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+        (pipeline->group_tail[i].redirect_end <= group->end || file_setup[i]) &&
+        pipeline->group_connector[i] != SHELL_TYPE_PIPELINE &&
+        pipeline->group_successor[i] != SHELL_TYPE_PIPELINE &&
+        pipeline->group_successor[i] != SHELL_TYPE_BACKGROUND &&
+        !context->async->unit[i];
     any |= eligible[i];
   }
   if (!any)
@@ -14660,6 +14663,12 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
   /* Even an unretained/nonstage direct range must prevent certification.
    * In particular, do not connect across unknown work that has no owner. */
   for (uint32_t r = 0; r < fast->count; ++r) {
+    uint16_t trailing = pipeline->trailing_group[r];
+    /* A certified trailing redirect range belongs to its compound's setup,
+     * not to the immediately enclosing compound's stage list. */
+    if (trailing != UINT16_MAX && file_setup[trailing] &&
+        !context->execution->stage[r])
+      continue;
     int32_t g = dep_range_group(pipeline, r);
     if (g >= 0 && eligible[g] &&
         (fast->cmds[r].kind != SHELL_COMMAND_SIMPLE ||
@@ -14733,8 +14742,11 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
                   (fast->groups[i].kind == SHELL_GROUP_BRACE ||
                    section[i] == SHELL_DEP_IF_LIST_THEN ||
                    section[i] == SHELL_DEP_IF_LIST_ELSE);
-    if (eligible[i])
-      graph->nodes[context->group_node[i]].group.status_stage_count = count[i];
+    if (eligible[i]) {
+      shell_dep_group_t *group = &graph->nodes[context->group_node[i]].group;
+      group->status_stage_count = count[i];
+      group->status_file_redirections = file_setup[i];
+    }
   }
   for (uint32_t n = 0; n < graph->node_count; ++n) {
     if (!entry[n] || !eligible[scope[n]])
@@ -20525,6 +20537,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
     } else if (node->type == SHELL_NODE_GROUP) {
       /* Imported or lowered units do not certify outer status routing. */
       node->group.status_stage_count = 0;
+      node->group.status_file_redirections = false;
       node->group.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       if (node_offset && node->group.pipeline_time_id != 0)
         node->group.pipeline_time_id += node_offset;
@@ -33300,6 +33313,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
    * body consequently see the same descriptor state Bash installs before
    * entering the group. */
   bool *prebuilt_group_tail = locals->prebuilt_group_tail;
+  bool unsupported_status_setup[SHELL_MAX_GROUPS] = {0};
+  bool status_file_setup[SHELL_MAX_GROUPS] = {0};
   dep_group_redirects_t *group_redirects = NULL;
   if (fast->group_count) {
     memset(prebuilt_group_tail, 0, fast->count * sizeof(*prebuilt_group_tail));
@@ -33336,8 +33351,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
     if (overflow)
       return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
-    if (tokens->count == 0)
+    if (tokens->count == 0) {
+      unsupported_status_setup[group] = true;
       continue;
+    }
 
     bool redirect_only = true;
     for (uint32_t token = 0; token < tokens->count;) {
@@ -33351,8 +33368,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                    ? 2
                    : 1;
     }
-    if (!redirect_only)
+    if (!redirect_only) {
+      unsupported_status_setup[group] = true;
       continue;
+    }
 
     prebuilt_group_tail[si] = true;
     for (uint32_t token = 0; token < tokens->count;) {
@@ -33370,6 +33389,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                                  &tokens->tokens[token + 1]))
         redirect = DEP_REDIRECT_BOTH;
       if (redirect == DEP_REDIRECT_DUP) {
+        unsupported_status_setup[group] = true;
         uint32_t source_fd = redirect_fd(operator_token, redirect);
         uint32_t target_fd = SHELL_DEP_FD_NONE;
         bool self = false;
@@ -33398,6 +33418,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         continue;
       }
       if (!consumes_word || token + 1 >= tokens->count) {
+        unsupported_status_setup[group] = true;
         token++;
         continue;
       }
@@ -33615,7 +33636,23 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   }
   for (uint32_t event = group_event_count; event-- > 0;) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GROUP_EVENTS);
-    uint32_t group = node_group[group_redirects->events[event].owner];
+    const dep_group_redirect_event_t *redirect =
+        &group_redirects->events[event];
+    uint32_t group = node_group[redirect->owner];
+    /* Use the existing setup journal rather than tokenizing the tail again.
+     * A non-file event invalidates the whole list, even if its byte edges
+     * would otherwise look like ordinary file routing. */
+    if (!depth && fast->groups[group].kind == SHELL_GROUP_BRACE &&
+        !out->nodes[redirect->owner].group.pipeline_negated &&
+        !unsupported_status_setup[group]) {
+      bool supported =
+          redirect->kind == DEP_GROUP_EVENT_REDIRECT &&
+          redirect->document != UINT32_MAX &&
+          dep_status_file_redirection(&redirect->redirect_token,
+                                      redirect->redirect, &redirect->target);
+      status_file_setup[group] = supported;
+      unsupported_status_setup[group] = !supported;
+    }
     group_redirects->event_next[event] = group_event_head[group];
     group_event_head[group] = event;
   }
@@ -35931,7 +35968,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
 
   dep_execution_control_edges(out, &parse_context, max_edges);
   if (!depth && fast->group_count)
-    dep_group_status_lists(out, &parse_context);
+    dep_group_status_lists(out, &parse_context, status_file_setup);
 
   streams->status = parse_context.snapshot->cwd_initialized
                         ? parse_context.snapshot->cwd_scope[0].mask

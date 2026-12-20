@@ -35,6 +35,12 @@ static SHELL_NONNULL(1, 2,
           to->fd.number > 0 && edge->source_fd == to->fd.number);
 }
 
+static SHELL_NONNULL(1) bool control_file_owner(const shell_dep_node_t *node) {
+  if (node->type == SHELL_NODE_CMD)
+    return node->cmd.status_file_redirections;
+  return node->type == SHELL_NODE_GROUP && node->group.status_file_redirections;
+}
+
 /* Only the producer can certify the raw setup: a FILE route alone
  * cannot distinguish a direct open from a subsequent descriptor copy. */
 static SHELL_NONNULL(1, 2, 3) bool control_file_io(const shell_dep_edge_t *edge,
@@ -47,13 +53,12 @@ static SHELL_NONNULL(1, 2, 3) bool control_file_io(const shell_dep_edge_t *edge,
     return false;
   if ((setup || edge->type == SHELL_EDGE_READ) &&
       from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_FILE &&
-      to->type == SHELL_NODE_CMD && to->cmd.status_file_redirections &&
-      edge->target_fd == 0)
+      control_file_owner(to) && edge->target_fd == 0)
     return true;
   return (setup || edge->type == SHELL_EDGE_WRITE ||
           edge->type == SHELL_EDGE_APPEND) &&
-         from->type == SHELL_NODE_CMD && from->cmd.status_file_redirections &&
-         to->type == SHELL_NODE_DOC && to->doc.kind == SHELL_DOC_FILE &&
+         control_file_owner(from) && to->type == SHELL_NODE_DOC &&
+         to->doc.kind == SHELL_DOC_FILE &&
          (edge->source_fd == 1 || edge->source_fd == 2);
 }
 
@@ -285,6 +290,8 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         return false;
       control_link(out, stage, b->base[body - 1u] + FLOW_STAGE);
       if (node->group.kind == SHELL_GROUP_BRACE) {
+        if (node->group.status_file_redirections)
+          control_link(out, stage, failure);
         if (++scheduled > shape->stage_count)
           return false;
         work[count++] = (control_list_job_t){success, failure, body};
