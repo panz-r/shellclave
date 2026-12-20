@@ -1094,18 +1094,22 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
         return SHELL_CASE_UNSUPPORTED_PATTERN;
       size_t stop = at + width;
       if (conditional_range_follows(p, stop)) {
-        size_t rhs = stop + 1u;
-        if (rhs >= end || width > end - rhs ||
-            conditional_utf8_literal_width(p, rhs) != width ||
-            memcmp(p->bytes + at, p->bytes + rhs, width))
+        bool named_rhs;
+        size_t rhs =
+            case_wide_range_endpoint(p, stop + 1u, end, width, &named_rhs);
+        if (!rhs || memcmp(p->bytes + at, p->bytes + rhs, width))
           return SHELL_CASE_UNSUPPORTED_PATTERN;
         for (size_t j = 0; j < width; ++j)
           if (p->quoted[at + j] != p->quoted[at] ||
               p->quoted[rhs + j] != p->quoted[rhs])
             return SHELL_CASE_UNSUPPORTED_PATTERN;
-        if (!shell_source_work_charge(width + 1u))
+        if (!shell_source_work_charge(width + (named_rhs ? 5u : 1u)))
           return SHELL_CASE_MATCH_LIMIT;
-        stop = rhs + width;
+        stop = rhs + width + (named_rhs ? 2u : 0u);
+        if (named_rhs) {
+          inexact_member = true;
+          excluded = false;
+        }
         has_class = true;
         has_wide_symbol = true;
       }
