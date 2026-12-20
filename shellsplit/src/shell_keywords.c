@@ -2,8 +2,9 @@
 #include "shell_source_lexical_internal.h"
 
 /* One spelling and classification table for every frontend projection.
- * Keep spellings sorted so recognition visits only candidates with the same
- * initial byte. Ordinary words do not probe every keyword spelling. */
+ * Keep spellings sorted and the first-row dispatch in sync so recognition
+ * visits only candidates with the same initial byte. Ordinary words do not
+ * probe every keyword spelling. */
 static const struct {
   const char *word;
   size_t length;
@@ -40,13 +41,43 @@ const shell_keyword_t *shell_source_keyword(const char *input, size_t end,
   if (shell_source_work_exhausted())
     return NULL;
   unsigned char first = (unsigned char)input[position];
-  size_t low = 0, high = sizeof(keywords) / sizeof(keywords[0]);
-  while (low < high) {
-    size_t middle = low + (high - low) / 2;
-    if ((unsigned char)keywords[middle].word[0] < first)
-      low = middle + 1;
-    else
-      high = middle;
+  size_t low;
+  switch (first) {
+  case '[':
+    low = 0;
+    break;
+  case ']':
+    low = 1;
+    break;
+  case 'c':
+    low = 2;
+    break;
+  case 'd':
+    low = 4;
+    break;
+  case 'e':
+    low = 6;
+    break;
+  case 'f':
+    low = 9;
+    break;
+  case 'i':
+    low = 12;
+    break;
+  case 's':
+    low = 14;
+    break;
+  case 't':
+    low = 15;
+    break;
+  case 'u':
+    low = 16;
+    break;
+  case 'w':
+    low = 17;
+    break;
+  default:
+    return NULL;
   }
   for (size_t i = low; i < sizeof(keywords) / sizeof(keywords[0]) &&
                        (unsigned char)keywords[i].word[0] == first;
