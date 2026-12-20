@@ -37055,14 +37055,33 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_plain_fragments(
  * proof. The existing conditional scanner still owns quote semantics. */
 static SHELL_NONNULL(1) bool dep_loop_comparison_path_spelling(const char *word,
                                                                size_t length) {
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t frame = {0};
+  bool done = false;
   for (size_t j = 0; j < length;) {
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted())
       return false;
     if (word[j++] != '\\')
       continue;
-    if (j == length ||
-        (word[j] != ' ' && word[j] != '\n' && !shell_ascii_in("*?[]", word[j])))
+    if (j == length)
+      return false;
+    if (word[j] == 'x' && length - j >= 4u) {
+      /* Only the scanner's ANSI-C frame gives these bytes meaning. */
+      while (!done && frame.after <= j - 1u)
+        done = !shell_source_next_word_fragment(word, length, &scan, &frame);
+      if (done || frame.kind != SHELL_WORD_FRAGMENT_ANSI_C ||
+          frame.start > j - 1u || frame.after - j < 4u ||
+          !shell_ascii_xdigit(word[j + 1u]) ||
+          !shell_ascii_xdigit(word[j + 2u]))
+        return false;
+      SHELL_SOURCE_WORD_SCAN(3u);
+      if (shell_source_work_exhausted())
+        return false;
+      j += 3u;
+      continue;
+    }
+    if (word[j] != ' ' && word[j] != '\n' && !shell_ascii_in("*?[]", word[j]))
       return false;
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted())
