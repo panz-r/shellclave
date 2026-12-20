@@ -96,6 +96,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
        2},
       {R"("pre\\\"${x}"${other} == 'pre\"one twoone two')", "one two", false,
        false},
+      {R"(\é${x} == 'éone two')", "one two", true, true},
+      {R"(\é${other} == 'éone two')", "one two", false, false},
       {R"(-e ${x}""${x})", "", false, true, 2},
       {R"(! -d "${x}"''${x})", "", true, true, 2},
       {R"(-e ${x}""${x})", "ordinary", false, false},

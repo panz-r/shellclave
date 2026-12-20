@@ -37998,6 +37998,17 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(
     return true;
   }
   if (byte == '\\' && limit - *cursor >= 2 &&
+      (unsigned char)text[*cursor + 1] >= 0x80) {
+    /* Escaping the first byte in C or the whole scalar in UTF-8
+     * preserves the same byte sequence. */
+    size_t width =
+        shell_scalar_utf8_width(text + *cursor + 1, limit - *cursor - 1);
+    if (!width)
+      return false;
+    *cursor += 1 + width;
+    return true;
+  }
+  if (byte == '\\' && limit - *cursor >= 2 &&
       (shell_ascii_alnum((unsigned char)text[*cursor + 1]) ||
        shell_ascii_in("*?[]!~#^%{} \t\n;|&<>()$`\\\"'", text[*cursor + 1]) ||
        (path_literals && dep_loop_path_escaped_byte(text[*cursor + 1])))) {
