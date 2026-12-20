@@ -27945,6 +27945,7 @@ typedef enum {
   DEP_PRINTF_TEXT,
   DEP_PRINTF_PERCENT,
   DEP_PRINTF_ALT_FORM,
+  DEP_PRINTF_ALT_LEFT,
   DEP_PRINTF_SIGNED_SIGN,
   DEP_PRINTF_SIGNED_LEFT,
   DEP_PRINTF_GROUPING,
@@ -28050,7 +28051,13 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     *state = DEP_PRINTF_ALT_FORM;
     return true;
   }
-  if (*state == DEP_PRINTF_ALT_FORM) {
+  if (*state == DEP_PRINTF_ALT_FORM && !*modifier && byte == '-') {
+    /* Alternate form with left alignment is only numeric. */
+    *modifier = '#';
+    *state = DEP_PRINTF_ALT_LEFT;
+    return true;
+  }
+  if (*state == DEP_PRINTF_ALT_FORM || *state == DEP_PRINTF_ALT_LEFT) {
     if (byte == 'L') {
       *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
       return true;
