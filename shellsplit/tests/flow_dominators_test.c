@@ -94,15 +94,19 @@ static void check_four_point_cuts(const shell_flow_graph_t *g,
     if (root_bits & (1u << id))
       roots[count++] = id;
   backward_probe_t probe = {0};
+  shell_flow_point_set_t reachable;
   for (unsigned cut_bits = 0; cut_bits < 16; ++cut_bits) {
+    shell_flow_point_set_t cuts = {0};
     shell_flow_graph_t pruned = {.point_count = 4};
     memset(probe.visited, 0, 4 * sizeof(*probe.visited));
     probe.count = 0;
     for (uint16_t id = 0; id < 4; ++id)
       probe.cuts[id] = (cut_bits & (1u << id)) != 0;
     for (uint16_t id = 0; id < 4; ++id) {
-      if (probe.cuts[id])
+      if (probe.cuts[id]) {
+        shell_flow_point_insert(&cuts, id);
         continue;
+      }
       const shell_flow_point_t *in = &g->points[id];
       shell_flow_point_t *out = &pruned.points[id];
       for (uint8_t e = 0; e < in->successor_count; ++e) {
@@ -113,6 +117,7 @@ static void check_four_point_cuts(const shell_flow_graph_t *g,
     }
     CHECK(shell_flow_walk_reverse(g, &index, roots, count, record_backward,
                                   &probe));
+    shell_flow_reverse_cut_index(g, &index, roots, count, &cuts, &reachable);
     for (uint16_t start = 0; start < 4; ++start) {
       bool reached[4], can_exit = false;
       closure(&pruned, start, SHELL_FLOW_NO_POINT, reached);
@@ -120,6 +125,7 @@ static void check_four_point_cuts(const shell_flow_graph_t *g,
         if (!probe.cuts[start] && !probe.cuts[roots[i]])
           can_exit |= reached[roots[i]];
       CHECK((probe.visited[start] && !probe.cuts[start]) == can_exit);
+      CHECK(shell_flow_point_contains(&reachable, start) == can_exit);
     }
   }
 }
@@ -186,6 +192,20 @@ static void larger_graphs(void) {
   CHECK(!shell_flow_walk_reverse(&g, &reverse, duplicate_roots, 2,
                                  record_backward, &probe));
   CHECK(probe.count == 1 && probe.visited[0]);
+  shell_flow_point_set_t cuts = {0}, reached;
+  uint16_t last = g.point_count - 1u;
+  shell_flow_point_insert(&cuts, last);
+  shell_flow_reverse_cut_index(&g, &reverse, duplicate_roots, 2, &cuts,
+                               &reached);
+  for (uint16_t v = 0; v < g.point_count; ++v)
+    CHECK(shell_flow_point_contains(&reached, v) == (v != last));
+  /* Removing both copies of the only root yields an empty result, even
+   * when reusing an output previously filled almost to capacity. */
+  shell_flow_point_insert(&cuts, 0);
+  shell_flow_reverse_cut_index(&g, &reverse, duplicate_roots, 2, &cuts,
+                               &reached);
+  for (uint16_t v = 0; v < g.point_count; ++v)
+    CHECK(!shell_flow_point_contains(&reached, v));
   shell_flow_dominators_t index;
   shell_flow_dominators_build(&g, 0, &index);
   for (uint16_t v = 0; v < g.point_count; ++v) {
@@ -237,7 +257,7 @@ static void cleanup_normal_exit_paths(void) {
     CHECK(shell_dep_graph_validate(&graph).valid);
     CHECK(shell_flow_graph_build(&graph, &flow));
     shell_flow_reverse_build(&flow, &reverse);
-    backward_probe_t probe = {0};
+    shell_flow_point_set_t cleanup = {0}, bypass;
     uint16_t created = SHELL_FLOW_NO_POINT;
     for (uint16_t id = 0; id < flow.point_count; ++id) {
       const shell_flow_point_t *p = &flow.points[id];
@@ -249,23 +269,21 @@ static void cleanup_normal_exit_paths(void) {
         continue;
       if (p->kind == SHELL_FLOW_INVOKE && cmd->token_lens[0] == 5 &&
           !memcmp(cmd->tokens[0], "clean", 5))
-        probe.cuts[id] = true;
+        shell_flow_point_insert(&cleanup, id);
       if (p->kind == SHELL_FLOW_RETURN_SUCCESS && cmd->token_lens[0] == 6 &&
           !memcmp(cmd->tokens[0], "create", 6))
         created = id;
     }
     CHECK(created != SHELL_FLOW_NO_POINT);
-    CHECK(shell_flow_walk_reverse(&flow, &reverse, exits, 2, record_backward,
-                                  &probe));
-    CHECK(probe.visited[created] == cases[t].misses_cleanup);
+    shell_flow_reverse_cut_index(&flow, &reverse, exits, 2, &cleanup, &bypass);
+    CHECK(shell_flow_point_contains(&bypass, created) ==
+          cases[t].misses_cleanup);
     uint16_t early = shell_flow_termination_point(&flow);
     if (early != SHELL_FLOW_NO_POINT) {
       uint16_t all_exits[] = {exits[0], exits[1], early};
-      memset(probe.visited, 0, sizeof(probe.visited));
-      probe.count = 0;
-      CHECK(shell_flow_walk_reverse(&flow, &reverse, all_exits, 3,
-                                    record_backward, &probe));
-      CHECK(probe.visited[created] ==
+      shell_flow_reverse_cut_index(&flow, &reverse, all_exits, 3, &cleanup,
+                                   &bypass);
+      CHECK(shell_flow_point_contains(&bypass, created) ==
             (cases[t].misses_cleanup || cases[t].early_miss));
     } else {
       CHECK(!cases[t].early_miss);

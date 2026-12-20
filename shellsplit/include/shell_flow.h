@@ -124,6 +124,40 @@ bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,
                              shell_flow_visit_fn visit, void *context)
     SHELL_NONNULL(1, 2, 3, 5);
 
+/* Dense point set for one flow graph. Zero-initialize before inserting IDs.
+ * IDs supplied to these helpers must name points in the corresponding graph. */
+typedef struct {
+  uint8_t bits[(SHELL_FLOW_MAX_POINTS + 7u) / 8u];
+} shell_flow_point_set_t;
+
+static inline SHELL_NONNULL(1) void shell_flow_point_insert(
+    shell_flow_point_set_t *set, uint16_t id) {
+  set->bits[id / 8u] |= (uint8_t)(1u << (id % 8u));
+}
+
+static inline SHELL_NONNULL(1) bool shell_flow_point_contains(
+    const shell_flow_point_set_t *set, uint16_t id) {
+  return (set->bits[id / 8u] & (1u << (id % 8u))) != 0;
+}
+
+/* Index points from which a root is reachable after removing every point in
+ * cuts (including any roots in cuts). out replaces its previous contents.
+ * graph, index and roots have the same topology and root preconditions as
+ * shell_flow_walk_reverse. cuts is an initialized set for this graph. out must
+ * not overlap any input. Only IDs in the graph are defined in the result.
+ *
+ * One backward traversal answers all starting-point queries for this root
+ * and cut set. No allocations or callbacks; time is O(points + reached edges
+ * + root_count). Reachability is in the graph, not from its designated entry
+ * or necessarily at runtime. A root not removed belongs to the result even
+ * with no incoming edge. */
+void shell_flow_reverse_cut_index(const shell_flow_graph_t *graph,
+                                  const shell_flow_reverse_t *index,
+                                  const uint16_t *roots, uint16_t root_count,
+                                  const shell_flow_point_set_t *cuts,
+                                  shell_flow_point_set_t *out)
+    SHELL_NONNULL(1, 2, 3, 5, 6);
+
 typedef struct {
   uint16_t immediate[SHELL_FLOW_MAX_POINTS];
   uint16_t preorder[SHELL_FLOW_MAX_POINTS];
