@@ -11906,6 +11906,32 @@ static SHELL_NONNULL(1) bool dep_hash_missing_names(
   return required;
 }
 
+/* Distinct history file modes conflict before history or file effects. */
+static SHELL_NONNULL(1) bool dep_history_file_conflict(
+    const dep_token_list_t *tokens, uint32_t command) {
+  unsigned mode = 0;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    unsigned next = dep_token_static_equals(word, "-a")   ? 1u
+                    : dep_token_static_equals(word, "-n") ? 2u
+                    : dep_token_static_equals(word, "-r") ? 3u
+                    : dep_token_static_equals(word, "-w") ? 4u
+                                                          : 0u;
+    if (next) {
+      if (mode && mode != next)
+        return true;
+      mode = next;
+    } else if (!dep_token_static_equals(word, "-c") &&
+               !dep_token_static_equals(word, "-s") &&
+               !dep_token_static_equals(word, "-p")) {
+      return false;
+    }
+  }
+  return false;
+}
+
 /* A proved empty argument list has no names for type to query; Bash returns
  * success before performing name lookup or printing a result. */
 static SHELL_NONNULL(1) bool dep_builtin_no_operands(
@@ -33377,6 +33403,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "hash") &&
           dep_hash_missing_names(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_FAIL;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "history") &&
+          dep_history_file_conflict(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
