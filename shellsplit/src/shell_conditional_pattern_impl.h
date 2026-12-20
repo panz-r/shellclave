@@ -2150,7 +2150,7 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
                                                         size_t start,
                                                         size_t end) {
   size_t a, a_end, b, b_end;
-  if (!case_proof_negative_parts(source, other, other_end, &a, &a_end, false) ||
+  if (!case_proof_negative_parts(source, other, other_end, &a, &a_end, true) ||
       !case_proof_negative_parts(source, start, end, &b, &b_end, true))
     return false;
   size_t prefix = a - other - 2, suffix = other_end - a_end - 1;
@@ -2178,7 +2178,7 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
       present = length == next - word && shell_source_work_charge(length) &&
                 !memcmp(source + a, source + word, length);
       /* Inclusion reverses at the negative group: a new exclusion may
-       * cover the earlier literal via a star rather than exact spelling. */
+       * cover the earlier literal or narrower star. */
       present |=
           !present && case_proof_star_covers(source, word, next, a, stop);
       word = next + 1;
