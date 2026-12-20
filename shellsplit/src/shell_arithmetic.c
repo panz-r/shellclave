@@ -218,10 +218,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     return known(op == OP_DIV ? a / b : a % b);
   case OP_LEFT:
   case OP_RIGHT:
-    if (a < 0 || b < 0 || b >= 63)
+    if (a < 0 || b < 0 || b >= 64)
       break;
     if (op == OP_RIGHT)
       return known(a >> (unsigned)b);
+    /* At the highest admitted shift count, only zero has a
+     * representable nonnegative left-shift result. */
+    if (b == 63)
+      return a == 0 ? known(0) : (arithmetic_value_t){0};
     if (a > (INT64_MAX >> (unsigned)b))
       break;
     return known(a << (unsigned)b);
