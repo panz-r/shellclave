@@ -103,15 +103,18 @@ static inline SHELL_NONNULL(1, 3) size_t shell_scalar_pattern_finite_literals(
   /* Reserve the entire bounded emission before changing caller storage. */
   if (!shell_source_work_charge(alternatives * (count + 1u)))
     return 0;
+  /* First atom is the least-significant digit. Advance in the existing
+   * output order without dividing once per output column. */
+  unsigned char digits[SHELL_SCALAR_PATTERN_BYTES] = {0};
   for (size_t i = 0; i < alternatives; ++i) {
-    size_t rank = i;
+    for (size_t j = 0; j < count; ++j)
+      literals[i][j] = choices[j][digits[j]];
+    if (i + 1u == alternatives)
+      break;
     for (size_t j = 0; j < count; ++j) {
-      if (widths[j] == 1) {
-        literals[i][j] = choices[j][0];
-      } else {
-        literals[i][j] = choices[j][rank % widths[j]];
-        rank /= widths[j];
-      }
+      if (++digits[j] < widths[j])
+        break;
+      digits[j] = 0;
     }
   }
   return alternatives;
