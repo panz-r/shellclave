@@ -663,13 +663,22 @@ static SHELL_NONNULL(1) bool match_questions(const pattern_unit_t *units,
                                              size_t last, const char *data,
                                              size_t length, bool utf8);
 
+static SHELL_NONNULL(1) bool question_pattern_valid_utf8(
+    const pattern_unit_t *units, size_t count);
+
+typedef struct {
+  pattern_builder_t pattern;
+  bool non_ascii;
+} case_extended_builder_t;
+
 static SHELL_NONNULL(3) bool case_extended_byte(unsigned char byte, bool quoted,
                                                 void *context) {
   /* Do not project active bracket syntax to literal runs. Quoted and escaped
    * wildcard bytes remain literal. */
-  return byte && byte < 128 &&
-         (quoted || (byte != '[' && byte != '(' && byte != ')')) &&
-         pattern_byte(byte, quoted, context);
+  case_extended_builder_t *builder = context;
+  builder->non_ascii |= byte >= 128;
+  return byte && (quoted || (byte != '[' && byte != '(' && byte != ')')) &&
+         pattern_byte(byte, quoted, &builder->pattern);
 }
 
 /* Keep the larger matching frame off the ordinary single-star path. */
@@ -684,18 +693,22 @@ static SHELL_NONNULL(1) shell_case_match_t
                                                       SHELL_SOURCE_WORD_CASE))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   pattern_unit_t units[SHELL_CASE_LOCAL_BYTES];
-  pattern_builder_t builder = {.units = subject ? units : NULL,
-                               .capacity = length};
+  case_extended_builder_t extended = {
+      .pattern = {.units = units, .capacity = length}};
   if (!shell_source_visit_quoted_word_policy(word, length, case_extended_byte,
-                                             &builder, true) ||
-      (!builder.has_question && builder.stars < 2))
+                                             &extended, true))
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  pattern_builder_t builder = extended.pattern;
+  if ((!builder.has_question && builder.stars < 2) ||
+      (extended.non_ascii &&
+       !question_pattern_valid_utf8(units, builder.length)))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (!subject)
     return SHELL_CASE_MAY_MATCH;
 
-  /* ASCII literal bytes are character boundaries in strict UTF-8. Stars can
-   * span whole characters, but a question matches one byte in C/POSIX and one
-   * character in UTF-8. A disagreement cannot exclude either branch. */
+  /* In valid UTF-8, a complete literal run matches only at character
+   * boundaries. Stars can therefore use byte search, but a question matches
+   * one byte in C/POSIX and one character in UTF-8. */
   shell_scalar_character_bounds_t bounds;
   if (!shell_scalar_character_bounds(subject, subject_length, &bounds) ||
       !bounds.utf8_valid)

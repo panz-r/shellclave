@@ -48,9 +48,10 @@ typedef enum {
  * the pattern list from start through its closing ')' at end - 1. NULL
  * subject means an unknown selector, with subject_length zero. Known-value
  * matching uses scratch for one alternative at a time. Separated stars and
- * active question marks use bounded ASCII patterns; an evaluated known
- * subject must be valid UTF-8. C/POSIX and UTF-8 matching disagreement
- * yields MAY_MATCH. Every alternative is admitted, even after a match. */
+ * active question marks use bounded patterns with valid UTF-8 literal runs; an
+ * evaluated known subject must be valid UTF-8. C/POSIX and UTF-8 matching
+ * disagreement yields MAY_MATCH. Every alternative is admitted, even after a
+ * match. */
 shell_case_match_t shell_case_clause_match(const char *source, size_t start,
                                            size_t end, const char *subject,
                                            size_t subject_length)

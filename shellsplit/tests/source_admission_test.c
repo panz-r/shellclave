@@ -534,6 +534,13 @@ static void case_static_patterns(void) {
       {"*a*\\**b*)", "a*b", SHELL_CASE_MATCH},
       {"a*''*b*c)", "abc", SHELL_CASE_MATCH},
       {"*needle*)", "éneedleé", SHELL_CASE_MATCH},
+      {"*é*日本*)", "xéy日本z", SHELL_CASE_MATCH},
+      {"*é*日本*)", "日本é", SHELL_CASE_NO_MATCH},
+      {"日本?é)", "日本xé", SHELL_CASE_MATCH},
+      {"日本?é)", "日本☀é", SHELL_CASE_MAY_MATCH},
+      {"*'é'*北*)", NULL, SHELL_CASE_MAY_MATCH},
+      {"*\xc3*\xa9*)", NULL, SHELL_CASE_UNSUPPORTED_PATTERN},
+      {"*\xff*)", "é", SHELL_CASE_UNSUPPORTED_PATTERN},
       {"*needle*)", "\xffneedle", SHELL_CASE_UNSUPPORTED_PATTERN},
       {"*|a*b*[cd])", "abc", SHELL_CASE_UNSUPPORTED_PATTERN},
       {"a*b*?)", NULL, SHELL_CASE_MAY_MATCH},
@@ -2417,6 +2424,16 @@ static void case_graph_dispatch(void) {
   source_parse(": \"$(case release-linux in *linux*) cat <selected ;; "
                "*) cat <fallback ;; esac)\"");
   CHECK(case_input_deliveries("selected") == 1 &&
+        case_input_deliveries("fallback") == 0);
+
+  source_parse("case résumé-日本.txt in *é*日本?) cat <unused ;; "
+               "*é*日本*) cat <unicode ;; *) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("unused") == 0 &&
+        case_input_deliveries("unicode") == 1 &&
+        case_input_deliveries("fallback") == 0);
+  source_parse("case 日本-x-é in 日本?x?é) cat <unicode ;; "
+               "*) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("unicode") == 1 &&
         case_input_deliveries("fallback") == 0);
 
   source_parse("case v1 in v?) cat <selected ;; *) cat <fallback ;; esac");

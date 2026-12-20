@@ -1163,15 +1163,14 @@ typedef struct {
  * `if`, and `case` groups. Case dispatch tests static patterns in source
  * order. Alternatives accept literals and an active star. Patterns with
  * separated stars or active question marks are limited to 256 source bytes
- * and ASCII literals. For those patterns a known selector must be valid UTF-8
- * and dispatch must agree in C/POSIX and UTF-8 modes. Unknown selectors keep
- * possible arms. A selected arm exits at `;;` regardless of status.
- * No match succeeds.
- * Dynamic patterns, other active glob operators, `;&`, and `;;&` are
- * unsupported. The CASE group reports unresolved selectors, uncertain
- * selection, and precision lost at completion joins. Retained lexical commands
- * remain available independently of their effects. Bash's reserved `time`
- * prefix produces one TIME node and structural TIME edge to the measured
+ * and require valid UTF-8 literal runs. For those patterns a known selector
+ * must be valid UTF-8 and dispatch must agree in C/POSIX and UTF-8 modes.
+ * Unknown selectors keep possible arms. A selected arm exits at `;;` regardless
+ * of status. No match succeeds. Dynamic patterns, other active glob operators,
+ * `;&`, and `;;&` are unsupported. The CASE group reports unresolved selectors,
+ * uncertain selection, and precision lost at completion joins. Retained lexical
+ * commands remain available independently of their effects. Bash's reserved
+ * `time` prefix produces one TIME node and structural TIME edge to the measured
  * pipeline root. `report_fd` identifies the shell-owned timing report
  * descriptor; a distinct WRITE, APPEND, PIPE, or substitution edge records a
  * concrete report route. Path-dependent routes use SHELL_TIME_REPORT_MULTIPLE
