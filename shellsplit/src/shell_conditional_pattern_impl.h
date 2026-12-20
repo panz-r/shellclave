@@ -1718,34 +1718,50 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
 }
 
 /* Adjacent lists anchor each successive mode-specific unit, not an
- * arbitrary later match in the trailing star. */
+ * arbitrary later match in the star. */
 static SHELL_NONNULL(1, 2, 4) shell_case_match_t
-    case_three_list_prefix(const conditional_set_pattern_t *p,
-                           const char *subject, size_t length,
-                           unsigned *modes) {
-  if (p->count != 4u || p->atoms[0].kind != '[' || p->atoms[1].kind != '[' ||
-      p->atoms[2].kind != '[' || p->atoms[3].kind != '*')
+    case_three_list_edge(const conditional_set_pattern_t *p,
+                         const char *subject, size_t length, unsigned *modes) {
+  bool suffix = p->atoms[0].kind == '*' && !p->quoted[0] && p->bytes[0] == '*';
+  if (p->count != 4u || p->atoms[suffix].kind != '[' ||
+      p->atoms[suffix + 1u].kind != '[' || p->atoms[suffix + 2u].kind != '[' ||
+      (!suffix && p->atoms[3].kind != '*'))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   unsigned both = CASE_MATCH_BOTH_MODES;
-  size_t open = 0, wide_skip = 0;
+  size_t open = suffix, wide_skip = 0, edge[4] = {length};
+  for (size_t j = 1; suffix && j <= 3u && edge[j - 1u]; ++j) {
+    size_t at = edge[j - 1u] - 1u;
+    while (((unsigned char)subject[at] & 0xc0u) == 0x80u)
+      --at;
+    if (!shell_source_work_charge(edge[j - 1u] - at))
+      return SHELL_CASE_MATCH_LIMIT;
+    edge[j] = at;
+  }
   for (size_t j = 0; j < 3u; ++j) {
-    const shell_scalar_pattern_atom_t *atom = &p->atoms[j];
+    const shell_scalar_pattern_atom_t *atom = &p->atoms[j + suffix];
     size_t close = case_star_pair_end(p, open, atom->negate);
-    if (!close ||
-        (j == 2u && (close + 2u != p->length || p->quoted[close + 1u] ||
-                     p->bytes[close + 1u] != '*')))
+    if (!close || (j == 2u && (close + 2u - suffix != p->length ||
+                               (!suffix && (p->quoted[close + 1u] ||
+                                            p->bytes[close + 1u] != '*')))))
       return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
                                            : SHELL_CASE_UNSUPPORTED_PATTERN;
     unsigned local = 0;
+    size_t depth = 3u - j;
+    size_t byte_skip = suffix ? (length >= depth ? length - depth : length)
+                       : j < length ? j
+                                    : length;
+    size_t wide_start = suffix ? edge[depth] : wide_skip;
+    size_t wide_trim = suffix ? length - edge[depth - 1u] : 0u;
     shell_case_match_t match = case_star_list_match(
         p, open + 1u + atom->negate, close, atom, subject, length, &local,
-        j < length ? j : length, wide_skip, 0, 0, 0, false, true);
+        byte_skip, wide_start, suffix ? depth - 1u : 0u, wide_trim, 0, false,
+        true);
     if (match == SHELL_CASE_UNSUPPORTED_PATTERN ||
         match == SHELL_CASE_MATCH_LIMIT)
       return match;
     both &= local;
     open = close + 1u;
-    if (wide_skip < length) {
+    if (!suffix && wide_skip < length) {
       size_t unit =
           shell_scalar_utf8_width(subject + wide_skip, length - wide_skip);
       if (!unit)
@@ -1755,6 +1771,10 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
       wide_skip += unit;
     }
   }
+  if (suffix && length < 3u)
+    both &= ~(unsigned)CASE_MATCH_BYTE_MODE;
+  if (suffix && edge[3] == edge[2])
+    both &= ~(unsigned)CASE_MATCH_UTF8_MODE;
   *modes |= both;
   return both == CASE_MATCH_BOTH_MODES ? SHELL_CASE_MATCH
          : both                        ? SHELL_CASE_MAY_MATCH
@@ -1887,7 +1907,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
         case_bridged_star_lists(&pattern, subject, subject_length, modes);
     if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
       return extended;
-    extended = case_three_list_prefix(&pattern, subject, subject_length, modes);
+    extended = case_three_list_edge(&pattern, subject, subject_length, modes);
     if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
       return extended;
     extended =
