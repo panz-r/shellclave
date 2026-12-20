@@ -4899,11 +4899,30 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
                                    depth + 1))
         return false;
       if (source[stop] == ')') {
-        if (stop + 1 == end) {
-          *exact |= lengths;
-          if (tail < *threshold)
-            *threshold = tail;
+        /* A raw fixed number of question atoms shifts all witnessed
+         * lengths. A suffix star also extends the smallest such length. */
+        unsigned shift = 0;
+        bool star = false;
+        for (size_t i = stop + 1; i < end; ++i) {
+          if (!shell_source_work_charge(1))
+            return false;
+          if (source[i] == '?') {
+            if (++shift > 32)
+              return true;
+          } else if (source[i] == '*')
+            star = true;
+          else
+            return true;
         }
+        if (star && lengths) {
+          unsigned first = (unsigned)shell_ctz32(lengths);
+          if (first < tail)
+            tail = first;
+        }
+        if (shift < 32)
+          *exact |= lengths << shift;
+        if (tail + shift < *threshold)
+          *threshold = tail + shift;
         return true;
       }
       at = stop + 1;
