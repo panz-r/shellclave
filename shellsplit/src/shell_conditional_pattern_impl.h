@@ -1643,28 +1643,29 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
 
 /* Project the three ordered sets from the earliest available prior end. */
 static SHELL_NONNULL(1, 2, 4) shell_case_match_t
-    case_three_separated_lists(const conditional_set_pattern_t *p,
-                               const char *subject, size_t length,
-                               unsigned *modes) {
-  if (p->count < 4u || p->count > 7u)
+    case_separated_lists(const conditional_set_pattern_t *p,
+                         const char *subject, size_t length, unsigned *modes) {
+  enum { MAX_LISTS = 8 };
+  if (p->count < 4u || p->count > 2u * MAX_LISTS + 1u)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   bool leading = p->atoms[0].kind == '*';
   bool trailing = p->atoms[p->count - 1u].kind == '*';
   if (leading && (p->quoted[0] || p->bytes[0] != '*'))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
-  size_t open[3], close[3], slot[3], at = leading, index = leading;
-  bool separated[2];
-  for (size_t j = 0; j < 3u; ++j) {
-    if (index >= p->count || p->atoms[index].kind != '[')
+  size_t open[MAX_LISTS], close[MAX_LISTS], slot[MAX_LISTS];
+  size_t at = leading, index = leading, count = 0;
+  bool separated[MAX_LISTS], all_separated = true;
+  while (index < p->count) {
+    size_t j = count;
+    if (count == MAX_LISTS || p->atoms[index].kind != '[')
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     const shell_scalar_pattern_atom_t *atom = &p->atoms[index];
     slot[j] = index++;
     bool star = index < p->count && p->atoms[index].kind == '*';
-    if (j < 2u)
-      separated[j] = star;
-    else if (star != trailing)
-      return SHELL_CASE_UNSUPPORTED_PATTERN;
     index += star;
+    separated[j] = star;
+    if (index < p->count)
+      all_separated &= star;
     open[j] = at;
     close[j] = case_star_pair_end(p, at, atom->negate);
     if (!close[j] ||
@@ -1673,13 +1674,15 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
       return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
                                            : SHELL_CASE_UNSUPPORTED_PATTERN;
     at = close[j] + 1u + star;
+    ++count;
   }
-  if (at != p->length || index != p->count ||
-      (!separated[0] && (leading || !separated[1])) ||
-      (!separated[1] && (trailing || !separated[0])))
+  if (at != p->length || count < 3u ||
+      (!all_separated &&
+       (count != 3u || (!separated[0] && (leading || !separated[1])) ||
+        (!separated[1] && (trailing || !separated[0])))))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t tail_width = 0;
-  if (!separated[1]) {
+  if (count == 3u && !separated[1]) {
     size_t tail = length - 1u;
     while (((unsigned char)subject[tail] & 0xc0u) == 0x80u)
       --tail;
@@ -1689,16 +1692,16 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   }
   size_t starts[2] = {0, 0};
   unsigned both = CASE_MATCH_BOTH_MODES;
-  for (size_t j = 0; j < 3u && both; ++j) {
+  for (size_t j = 0; j < count && both; ++j) {
     const shell_scalar_pattern_atom_t *atom = &p->atoms[slot[j]];
     size_t ends[2] = {length, length};
     unsigned here = 0;
     shell_case_match_t next = case_star_list_match_ends(
         p, open[j] + 1u + atom->negate, close[j], atom, subject, length, &here,
-        starts[0], starts[1], j == 1u && !separated[1],
+        starts[0], starts[1], j == 1u && tail_width != 0,
         j == 1u ? tail_width : 0u, 0,
         leading || (j != 0 && (j != 1u || separated[0])),
-        trailing || (j != 2u && (j != 1u || separated[1])), ends);
+        trailing || (j + 1u != count && (j != 1u || separated[1])), ends);
     if (next == SHELL_CASE_UNSUPPORTED_PATTERN ||
         next == SHELL_CASE_MATCH_LIMIT)
       return next;
@@ -2271,8 +2274,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
                                    bounds.lower, modes);
     if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
       return extended;
-    extended =
-        case_three_separated_lists(&pattern, subject, subject_length, modes);
+    extended = case_separated_lists(&pattern, subject, subject_length, modes);
     if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
       return extended;
     extended = case_anchored_lists_middle(&pattern, subject, subject_length,
