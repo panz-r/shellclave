@@ -208,6 +208,10 @@ typedef enum {
    * lexical identity in its declared operand. This checks a requested
    * path, not filesystem containment, archive contents or real I/O. */
   SG_EFFECT_COMMAND_FILE_IS,
+  /* Require an exact literal NAME=value in the selected command's
+   * rightmost certified explicit prefix. Absence, append, and opaque
+   * RHS values stay unknown; inherited values are not interpreted. */
+  SG_EFFECT_COMMAND_ENV_LITERAL,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -265,11 +269,16 @@ typedef struct {
     const char *environment_name;
     /* Exact nonempty operand value, copied at install for DESTINATION_IS. */
     const char *destination;
+    /* Logical NAME, '=', and literal value bytes, copied at installation.
+     * Each component is bounded by SG_EFFECT_MAX_OPERAND_TEXT. The value
+     * may be empty. No shell quotation is applied. */
+    const char *environment_assignment;
   };
   union {
     size_t path_length;
     size_t environment_name_length;
     size_t destination_length;
+    size_t environment_assignment_length;
   };
   /* Optional borrowed Shelltype policies. Owner is the selected command,
    * file effect owner, or pipe producer; peer is only valid for PIPE.

@@ -116,6 +116,16 @@ static bool valid_environment_name(const char *p, size_t n) {
   return true;
 }
 
+/* Installation rejects NULL, malformed names, embedded NULs and
+ * assignments whose name or value exceeds the operand bound. */
+static bool valid_env_assignment(const char *p, size_t n) {
+  if (!p || !n || n > 2u * SG_EFFECT_MAX_OPERAND_TEXT + 1u || memchr(p, 0, n))
+    return false;
+  const char *equals = memchr(p, '=', n);
+  return equals && valid_environment_name(p, (size_t)(equals - p)) &&
+         n - (size_t)(equals + 1 - p) <= SG_EFFECT_MAX_OPERAND_TEXT;
+}
+
 static bool valid_clause(const sg_effect_clause_t *c) {
   if (operand_kind(c->kind) ? !valid_operand_model(c->operand_model)
                             : c->operand_model != NULL)
@@ -124,6 +134,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return !c->path && !c->path_length;
   if (c->peer_policy)
     return false;
+  if (c->kind == SG_EFFECT_COMMAND_ENV_LITERAL)
+    return c->owner_policy &&
+           valid_env_assignment(c->environment_assignment,
+                                c->environment_assignment_length);
   if (c->kind == SG_EFFECT_COMMAND_ENV_PREFIX)
     return c->owner_policy &&
            valid_environment_name(c->environment_name,
@@ -161,10 +175,16 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   }
   if (!valid_clause(&r->first) || destination_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_COMMAND_FILE_IS ||
+      r->second.kind == SG_EFFECT_COMMAND_ENV_LITERAL ||
       ((destination_kind(r->first.kind) ||
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
+  if (r->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL)
+    return r->action == SG_EFFECT_REQUIRE && !r->join &&
+           r->second.kind == SG_EFFECT_NONE && !r->second.path &&
+           !r->second.path_length && !r->second.owner_policy &&
+           !r->second.peer_policy && !r->second.operand_model;
   bool first_operand = r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   bool second_operand = r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   if (r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET)
@@ -573,10 +593,9 @@ static bool project_operand(const shell_dep_graph_t *g, uint32_t i,
 
 /* ENV_PREFIX certifies a scalar identifier. Its only nonliteral bytes
  * are escaped physical newlines; comparison need not scan the RHS. */
-static bool prefix_name_matches(const shell_dep_doc_t *doc,
-                                const sg_effect_clause_t *c) {
-  size_t n = c->environment_name_length;
-  const char *name = c->environment_name;
+static SHELL_NONNULL(1, 2) bool prefix_name_matches(const shell_dep_doc_t *doc,
+                                                    const char *name,
+                                                    size_t n) {
   if (doc->name_len <= n)
     return doc->name_len == n && !memcmp(doc->name, name, n);
   size_t i = 0, j = 0;
@@ -600,7 +619,8 @@ static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
     if (e->type != SHELL_EDGE_ENV || e->flags != SHELL_DEP_EDGE_FLAG_ENV_PREFIX)
       return false;
     const shell_dep_doc_t *doc = &g->nodes[e->from].doc;
-    if (!prefix_name_matches(doc, clause))
+    if (!prefix_name_matches(doc, clause->environment_name,
+                             clause->environment_name_length))
       return false;
     *out =
         (effect_fact_t){.owner = e->to, .document = doc, .certainty = FACT_YES};
@@ -852,6 +872,84 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
     consider(best, rank, step, truth, a_node ? UINT32_MAX : left.index,
              b_node ? UINT32_MAX : i, left.owner, fact.owner);
     if (truth == FACT_YES) {
+      *decided = true;
+      return SG_OK;
+    }
+  }
+  return SG_OK;
+}
+
+/* Scan each certified prefix once. Physical source order, not graph edge
+ * order, finds the final assignment even after graph transformations. */
+static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
+    index_env_prefixes(const shell_dep_graph_t *graph, const char *name,
+                       size_t length, const shell_dep_doc_t **latest,
+                       uint32_t *visits) {
+  memset(latest, 0, graph->node_count * sizeof(*latest));
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    if (edge->type != SHELL_EDGE_ENV ||
+        edge->flags != SHELL_DEP_EDGE_FLAG_ENV_PREFIX)
+      continue;
+    const shell_dep_doc_t *doc = &graph->nodes[edge->from].doc;
+    const shell_dep_doc_t *old = latest[edge->to];
+    if ((!old || (uintptr_t)doc->name > (uintptr_t)old->name) &&
+        prefix_name_matches(doc, name, length))
+      latest[edge->to] = doc;
+  }
+  return SG_OK;
+}
+
+/* A NULL document means the command has no explicit setting for this name. */
+static SHELL_NONNULL(2) fact_truth_t
+    literal_prefix_test(const shell_dep_doc_t *doc, const char *value,
+                        size_t length) {
+  char actual[SG_EFFECT_MAX_OPERAND_TEXT];
+  size_t written;
+  if (!doc || !shell_dep_doc_write_literal_prefix(doc, actual, sizeof(actual),
+                                                  &written))
+    return FACT_UNKNOWN;
+  return written == length && !memcmp(actual, value, length) ? FACT_YES
+                                                             : FACT_NO;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
+    eval_required_env(const sg_effect_step_t *step,
+                      const shell_dep_graph_t *graph, uint32_t *visits,
+                      sg_effect_result_t *best, int *rank, bool *decided) {
+  const sg_effect_clause_t *c = &step->rule.first;
+  const char *name = c->environment_assignment;
+  const char *equals = memchr(name, '=', c->environment_assignment_length);
+  size_t name_length = (size_t)(equals - name);
+  size_t value_length = c->environment_assignment_length - name_length - 1u;
+  const shell_dep_doc_t *latest[SHELL_DEP_MAX_NODES];
+  sg_error_t error =
+      index_env_prefixes(graph, name, name_length, latest, visits);
+  if (error != SG_OK)
+    return error;
+  for (uint32_t i = 0; i < graph->node_count; ++i) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    const shell_dep_node_t *node = &graph->nodes[i];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    fact_truth_t predicate =
+        literal_prefix_test(latest[i], equals + 1, value_length);
+    if (predicate == FACT_YES)
+      continue;
+    fact_truth_t subject = command_test(node, c->owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    fact_truth_t violation =
+        subject == FACT_YES && predicate == FACT_NO ? FACT_YES : FACT_UNKNOWN;
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, i,
+             UINT32_MAX);
+    if (violation == FACT_YES) {
       *decided = true;
       return SG_OK;
     }
@@ -1450,6 +1548,15 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                               &visits, &best, &rank);
       if (error != SG_OK)
         return error;
+      continue;
+    }
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_ENV_LITERAL) {
+      bool decided = false;
+      error = eval_required_env(step, graph, &visits, &best, &rank, &decided);
+      if (error != SG_OK)
+        return error;
+      if (decided)
+        break;
       continue;
     }
     if (step->rule.join & SG_EFFECT_JOIN_OPERANDS) {
