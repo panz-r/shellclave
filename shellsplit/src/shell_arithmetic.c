@@ -949,6 +949,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
          (left.known && (left.value == 1 || left.value == -1))) &&
         truth_nonzero(right) && parity(right) == PARITY_EVEN)
       return known(0);
+    /* A nonzero small divisor has magnitude one or two. Both divide
+     * an even value, regardless of either operand's sign. */
+    if (op == OP_MOD && (right.lower_two || right.upper_two) &&
+        truth_nonzero(right) && parity(left) == PARITY_EVEN)
+      return known(0);
     /* Either admissible divisor magnitude (one or two) truncates an
      * exact unit dividend to zero or one in magnitude. */
     if (op == OP_DIV && left.known && (left.value == 1 || left.value == -1) &&
