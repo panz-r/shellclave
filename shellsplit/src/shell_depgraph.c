@@ -29446,6 +29446,12 @@ static SHELL_NONNULL(1,
    * prefix writes stderr and the remaining spellings write stdout. */
   if (op->len == 1 && (*op->start == '<' || *op->start == '>'))
     return 1u << (*op->start == '<' ? 0 : 1);
+  /* A clobber override uses the existing file-write dependency. */
+  if (op->len == 2 && !memcmp(op->start, ">|", 2))
+    return 1u << 1;
+  if (op->len == 3 && (op->start[0] == '1' || op->start[0] == '2') &&
+      !memcmp(op->start + 1, ">|", 2))
+    return 1u << (op->start[0] == '2' ? 2 : 1);
   if (op->len == 2 && !memcmp(op->start, "0<", 2))
     return 1u << 0;
   if ((op->len == 2 && !memcmp(op->start, "1>", 2)) ||
