@@ -1882,7 +1882,7 @@ static SHELL_NONNULL(1, 4, 6) bool case_proof_find_island(
     while (i < length) {
       if (!shell_source_work_charge(1))
         return false;
-      if (text[start + i] != (unsigned char)island[i])
+      if (island[i] != '?' && text[start + i] != (unsigned char)island[i])
         break;
       ++i;
     }
@@ -1955,7 +1955,7 @@ static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
       if (count == 3)
         return false;
       stars[count++] = i;
-    } else if (!case_proof_ascii_member(c))
+    } else if (c != '?' && !case_proof_ascii_member(c))
       return false;
   }
   size_t length = end - start;
@@ -1969,6 +1969,15 @@ static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
   const unsigned char *text = target.text;
   size_t last_star = stars[count - 1];
   size_t left = stars[0] - other, right = other_end - last_star - 1;
+  /* Only the interior search interprets question atoms. */
+  for (size_t i = other; i < stars[0]; ++i)
+    if (!shell_source_work_charge(1) ||
+        !case_proof_ascii_member((unsigned char)source[i]))
+      return false;
+  for (size_t i = last_star + 1; i < other_end; ++i)
+    if (!shell_source_work_charge(1) ||
+        !case_proof_ascii_member((unsigned char)source[i]))
+      return false;
   size_t first_end = target.count ? target.splits[0] : target.length;
   size_t last_start = target.count ? target.splits[target.count - 1] : 0;
   if ((target.count ? left > first_end || right > target.length - last_start
