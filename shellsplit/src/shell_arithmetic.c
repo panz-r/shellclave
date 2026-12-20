@@ -1444,6 +1444,12 @@ static SHELL_NONNULL(1) arithmetic_value_t parse_comma(arithmetic_parser_t *p) {
                           (frame->yes.known && frame->yes.value == 2)) &&
                          (value.upper_two || boolean_range(value) ||
                           (value.known && value.value == 2));
+        bool lower_two =
+            (frame->yes.lower_two ||
+             (frame->yes.known && frame->yes.value >= -2 &&
+              frame->yes.value <= 0)) &&
+            (value.lower_two ||
+             (value.known && value.value >= -2 && value.value <= 0));
         if (frame->yes.known && value.known && frame->yes.value == value.value)
           value = frame->yes;
         else if (truth_nonzero(frame->yes) && truth_nonzero(value)) {
@@ -1455,6 +1461,7 @@ static SHELL_NONNULL(1) arithmetic_value_t parse_comma(arithmetic_parser_t *p) {
             value = (arithmetic_value_t){
                 .nonzero = true,
                 .upper_two = upper_two,
+                .lower_two = lower_two,
                 .parity = parity(frame->yes) == parity(value) ? parity(value)
                                                               : PARITY_UNKNOWN};
         } else
@@ -1462,6 +1469,7 @@ static SHELL_NONNULL(1) arithmetic_value_t parse_comma(arithmetic_parser_t *p) {
               .defined = true,
               .boolean = boolean_range(frame->yes) && boolean_range(value),
               .upper_two = upper_two,
+              .lower_two = lower_two,
               .parity = parity(frame->yes) == parity(value) ? parity(value)
                                                             : PARITY_UNKNOWN};
       } else {
