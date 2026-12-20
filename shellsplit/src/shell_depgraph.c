@@ -36748,8 +36748,13 @@ static SHELL_NONNULL(1) size_t
   return 0;
 }
 
-static SHELL_NONNULL(1) bool dep_loop_plain_subject(
-    const char *text, size_t length, bool allow_literals,
+static SHELL_NONNULL(1) bool dep_loop_literal_path_operand(
+    const dep_loop_parameter_t *choice);
+
+/* The filename-only call site may accept literal path bytes in an
+ * operator operand; general conditional subjects retain their grammar. */
+static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(
+    const char *text, size_t length, bool allow_literals, bool path_literals,
     const dep_loop_variable_view_t *empty_variables) {
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment;
@@ -36807,9 +36812,12 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
       if (dep_for_parse_parameter_expansion(text + fragment.start,
                                             fragment.after - fragment.start,
                                             &choice) &&
-          (choice.op == 'L' || ((choice.op == '-' || choice.op == 'D' ||
-                                 choice.op == '+' || choice.op == 'A') &&
-                                dep_loop_literal_default(&choice)))) {
+          (choice.op == 'L' ||
+           ((choice.op == '-' || choice.op == 'D') &&
+            (path_literals ? dep_loop_literal_path_operand(&choice)
+                           : dep_loop_literal_default(&choice))) ||
+           ((choice.op == '+' || choice.op == 'A') &&
+            dep_loop_literal_default(&choice)))) {
         transform = true;
         literal = true;
       }
@@ -36857,6 +36865,13 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
   }
   return (count > 1 || (count && literal)) &&
          shell_source_resource_error() == SHELL_OK;
+}
+
+static SHELL_NONNULL(1) bool dep_loop_plain_subject(
+    const char *text, size_t length, bool allow_literals,
+    const dep_loop_variable_view_t *empty_variables) {
+  return dep_loop_plain_subject_mode(text, length, allow_literals, false,
+                                     empty_variables);
 }
 
 /* A path literal in a parameter operand must have no markers for an
@@ -36947,9 +36962,11 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_plain_fragments(
       return false;
     if (choice.op == 'L')
       continue; /* The planner requires a length shared by both modes. */
-    if ((choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
-         choice.op != 'A') ||
-        !dep_loop_literal_default(&choice))
+    if (choice.op == '-' || choice.op == 'D') {
+      if (!dep_loop_literal_path_operand(&choice))
+        return false;
+    } else if ((choice.op != '+' && choice.op != 'A') ||
+               !dep_loop_literal_default(&choice))
       return false;
   }
   return shell_source_resource_error() == SHELL_OK;
@@ -36987,7 +37004,7 @@ static SHELL_NONNULL(1, 3) shell_conditional_value_t
     return path;
   bool plain = dep_loop_plain_subject(word, length, false, NULL);
   if (!plain && (!dep_loop_comparison_path_spelling(word, length) ||
-                 !dep_loop_plain_subject(word, length, true, NULL) ||
+                 !dep_loop_plain_subject_mode(word, length, true, true, NULL) ||
                  !dep_loop_comparison_plain_fragments(word, length)))
     return path;
   dep_token_t token = {word, (uint32_t)length};
