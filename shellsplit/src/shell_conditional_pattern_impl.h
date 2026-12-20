@@ -1740,8 +1740,16 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
     question_count += p->atoms[slot].kind == '?';
     ++slot;
   }
+  size_t island = 0;
+  if (!question_count && slot > 2u && slot + 2u < p->count &&
+      p->atoms[slot].kind == '*' && !p->atoms[slot + 1u].kind) {
+    island = slot - 2u;
+    ++slot;
+    while (slot < p->count && !p->atoms[slot].kind)
+      ++slot;
+  }
   size_t literal = slot - 2u;
-  if (!literal || literal > 8u || slot + 2u != p->count ||
+  if (!literal || literal > 8u + (island != 0) || slot + 2u != p->count ||
       p->atoms[slot].kind != '*' || p->atoms[slot + 1u].kind != '[')
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   const shell_scalar_pattern_atom_t *first = &p->atoms[0],
@@ -1765,7 +1773,12 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
           (p->quoted[close + 2u + j] || p->bytes[close + 2u + j] != '?'))
         return SHELL_CASE_UNSUPPORTED_PATTERN;
   }
-  if (length < 2u + literal)
+  size_t interior = close + 2u;
+  if (island &&
+      (p->quoted[interior + island] || p->bytes[interior + island] != '*'))
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  size_t minimum = literal - (island != 0);
+  if (length < 2u + minimum)
     return SHELL_CASE_NO_MATCH;
   unsigned left = 0, right = 0;
   shell_case_match_t a =
@@ -1790,7 +1803,39 @@ static SHELL_NONNULL(1, 2, 5) shell_case_match_t
       --tail;
     if (!shell_source_work_charge(head + length - tail))
       return SHELL_CASE_MATCH_LIMIT;
-    for (size_t i = 1u; i + literal < length && both != ends; ++i) {
+    size_t next[2] = {1u, head};
+    bool first_found[2] = {false, false};
+    for (size_t i = 1u; i < length - 1u && both != ends; ++i) {
+      if (island) {
+        if (!shell_source_work_charge(1u))
+          return SHELL_CASE_MATCH_LIMIT;
+        for (size_t mode = 0; mode < 2u; ++mode) {
+          unsigned bit = mode ? CASE_MATCH_UTF8_MODE : CASE_MATCH_BYTE_MODE;
+          size_t end = mode ? tail : length - 1u;
+          size_t offset = first_found[mode] ? island + 1u : 0u;
+          size_t width = first_found[mode] ? literal - offset : island;
+          if (!(ends & ~both & bit) || i < next[mode] || i >= end ||
+              width > end - i ||
+              (mode && (((unsigned char)subject[i] & 0xc0u) == 0x80u ||
+                        ((unsigned char)subject[i + width] & 0xc0u) == 0x80u)))
+            continue;
+          if (!shell_source_work_charge(width))
+            return SHELL_CASE_MATCH_LIMIT;
+          if (memcmp(subject + i, p->bytes + interior + offset, width))
+            continue;
+          if (first_found[mode])
+            both |= bit;
+          else {
+            /* The earliest first end leaves maximal space for the second
+             * island. */
+            first_found[mode] = true;
+            next[mode] = i + width;
+          }
+        }
+        continue;
+      }
+      if (i + literal >= length)
+        break;
       if (!shell_source_work_charge(1u + (question_count ? 0u : literal)))
         return SHELL_CASE_MATCH_LIMIT;
       if (question_count) {
