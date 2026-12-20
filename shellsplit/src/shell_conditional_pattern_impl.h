@@ -2230,8 +2230,13 @@ static SHELL_NONNULL(1, 4, 8) bool case_proof_fixed_prefix_sources(
         case_proof_fixed_atom(target, end, &start, lists, &inner_complement);
     /* Reverse inclusion of excluded spellings is sufficient when both
      * sets are complemented. Don't infer inclusion across polarities. */
-    if (!outer || !inner || outer_complement != inner_complement ||
-        (outer_complement ? (outer & ~inner) : (inner & ~outer)))
+    if (!outer || !inner)
+      return false;
+    /* A question atom covers either polarity in the supported one-position
+     * domain. Other positive sets do not cover complemented sets. */
+    if (outer != UINT64_MAX &&
+        (outer_complement != inner_complement ||
+         (outer_complement ? (outer & ~inner) : (inner & ~outer))))
       return false;
   }
   *after = start;
