@@ -1121,6 +1121,7 @@ shell_error_t shell_case_select_arms(const char *source,
   bool forced = false, ran_body = false, uncertain = false;
   bool require_universal = false, last_empty = false;
   bool pending_empty_result = false;
+  bool neutral_suffix = false;
   bool selected[SHELL_MAX_CASE_CLAUSES];
   shell_case_dispatch_t result = {.first_body = UINT16_MAX};
   uint16_t next = group->case_first_clause;
@@ -1139,7 +1140,8 @@ shell_error_t shell_case_select_arms(const char *source,
      * Still admit its pattern before continuing. */
     bool empty_retest = group->end && !forced && retest &&
                         !clause->command_count && !clause->group_count;
-    const char *value = remaining && !forced ? subject : NULL;
+    const char *value =
+        remaining && !forced && !neutral_suffix ? subject : NULL;
     shell_case_match_t match = shell_case_clause_match(
         source, clause->patterns_start, clause->body_start, value,
         value ? subject_length : 0);
@@ -1163,6 +1165,10 @@ shell_error_t shell_case_select_arms(const char *source,
         (value && match == SHELL_CASE_MAY_MATCH && !empty_retest &&
          !empty_fallthrough))
       return SHELL_EPARSE;
+    if (neutral_suffix) {
+      selected[arm] = false;
+      continue;
+    }
     if (require_universal && match != SHELL_CASE_MATCH) {
       bool empty = !clause->command_count && !clause->group_count;
       if (!has_successor && empty && empty_completion_is_neutral) {
@@ -1180,8 +1186,20 @@ shell_error_t shell_case_select_arms(const char *source,
         selected[arm] = false;
         continue;
       }
-      if (!fallthrough || !empty)
-        return SHELL_EPARSE;
+      if (!fallthrough || !empty) {
+        if (!empty || !empty_completion_is_neutral)
+          return SHELL_EPARSE;
+        /* Taking this empty break or continuing through only empty arms
+         * gives identical effects and status. Admit their patterns below. */
+        for (uint16_t tail = next; tail != UINT16_MAX;) {
+          const shell_case_clause_t *later = &parsed->case_clauses[tail];
+          if (later->command_count || later->group_count)
+            return SHELL_EPARSE;
+          tail = later->next;
+        }
+        neutral_suffix = true;
+        require_universal = false;
+      }
       selected[arm] = false;
       continue;
     }
