@@ -1279,7 +1279,9 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       ++before;
     while (after > before && !pattern.atoms[after - 1u].kind)
       --after;
-    if (after - before >= 2u && pattern.atoms[before].kind == '[' &&
+    if (after - before >= 2u &&
+        (pattern.atoms[before].kind == '[' ||
+         pattern.atoms[before].kind == '?') &&
         subject_length >= pattern.count) {
       size_t suffix = pattern.count - after;
       const char *value = subject + before;
