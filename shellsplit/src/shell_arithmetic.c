@@ -260,6 +260,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
           (op == OP_ADD || op == OP_BITOR || op == OP_XOR)) ||
          (left.value == 1 && op == OP_MUL)))
       return right;
+    /* The all-ones mask changes neither the value nor its proof. */
+    if (op == OP_BITAND) {
+      if (left.known && left.value == -1 && truth_known(right))
+        return right;
+      if (right.known && right.value == -1 && truth_known(left))
+        return left;
+    }
     /* OR cannot clear a set bit, but both inputs must be defined. */
     if (op == OP_BITOR && truth_known(left) && truth_known(right) &&
         (truth_nonzero(left) || truth_nonzero(right)))
