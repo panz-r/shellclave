@@ -20598,6 +20598,20 @@ TEST(lowered_loop_operandless_help) {
   pass_count++;
 }
 
+TEST(lowered_loop_printf_quote_with_input_precision) {
+  shell_dep_graph_t graph;
+  ASSERT(
+      parse("for i in 'a b c'; do printf '[%Q][%.3Q]' \"$i\" \"$i\" >out; done",
+            &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in text; do printf '[%.*Q]' 3 \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in text; do printf '[%3.1025Q]' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_printf_escape_data) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do printf '%b' \"$i\\\\n\" >out; done", &graph) ==
@@ -36221,6 +36235,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_printf_signed_decimal_literal_precision);
   RUN(lowered_loop_printf_quote_literal_fields);
   RUN(lowered_loop_operandless_help);
+  RUN(lowered_loop_printf_quote_with_input_precision);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_printf_left_aligned_precision_only);
