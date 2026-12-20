@@ -1218,7 +1218,7 @@ shell_error_t shell_case_select_arms(const char *source,
   bool pending_empty_result = false;
   bool neutral_suffix = false;
   bool prove_missing_suffix = false;
-  bool suffix_may_force = false;
+  bool suffix_may_force = false, suffix_must_force = false;
   bool selected[SHELL_MAX_CASE_CLAUSES];
   shell_case_dispatch_t result = {.first_body = UINT16_MAX};
   uint16_t next = group->case_first_clause;
@@ -1251,8 +1251,10 @@ shell_error_t shell_case_select_arms(const char *source,
       if (match == SHELL_CASE_UNSUPPORTED_PATTERN ||
           (may_enter && (clause->command_count || clause->group_count)))
         return SHELL_EPARSE;
+      bool must_enter = suffix_must_force || match == SHELL_CASE_MATCH;
       suffix_may_force = may_enter && fallthrough;
-      if (!retest && !fallthrough && match == SHELL_CASE_MATCH) {
+      suffix_must_force = must_enter && fallthrough;
+      if (!retest && !fallthrough && must_enter) {
         /* A certain empty break ends this path. Later patterns still need
          * admission, but their bodies cannot change the continuation. */
         prove_missing_suffix = false;
