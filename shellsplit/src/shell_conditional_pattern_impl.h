@@ -1023,19 +1023,22 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       witness |= byte && strchr(classes[i].members, byte);
       /* POSIX LC_CTYPE forbids letters and digits in space, and the
        * portable space character in graph. Other bytes stay unknown. */
-      excluded &=
-          (!strcmp(classes[i].term, "[:space:]") && shell_ascii_alnum(byte)) ||
-          (!strcmp(classes[i].term, "[:graph:]") && byte == ' ') ||
-          (!strcmp(classes[i].term, "[:alpha:]") &&
-           (shell_ascii_digit(byte) || byte == ' ')) ||
-          (!strcmp(classes[i].term, "[:alnum:]") && byte == ' ') ||
-          (!strcmp(classes[i].term, "[:punct:]") &&
-           (shell_ascii_alnum(byte) || byte == ' ')) ||
-          ((!strcmp(classes[i].term, "[:lower:]") ||
-            !strcmp(classes[i].term, "[:upper:]")) &&
-           (shell_ascii_digit(byte) || byte == ' ')) ||
-          (!strcmp(classes[i].term, "[:cntrl:]") &&
-           (shell_ascii_alnum(byte) || byte == ' '));
+      excluded &= ((!strcmp(classes[i].term, "[:space:]") ||
+                    !strcmp(classes[i].term, "[:blank:]")) &&
+                   shell_ascii_alnum(byte)) ||
+                  (!strcmp(classes[i].term, "[:graph:]") && byte == ' ') ||
+                  (!strcmp(classes[i].term, "[:alpha:]") &&
+                   (shell_ascii_digit(byte) || byte == ' ')) ||
+                  ((!strcmp(classes[i].term, "[:alnum:]") ||
+                    !strcmp(classes[i].term, "[:word:]")) &&
+                   byte == ' ') ||
+                  (!strcmp(classes[i].term, "[:punct:]") &&
+                   (shell_ascii_alnum(byte) || byte == ' ')) ||
+                  ((!strcmp(classes[i].term, "[:lower:]") ||
+                    !strcmp(classes[i].term, "[:upper:]")) &&
+                   (shell_ascii_digit(byte) || byte == ' ')) ||
+                  (!strcmp(classes[i].term, "[:cntrl:]") &&
+                   (shell_ascii_alnum(byte) || byte == ' '));
       at += width;
       break;
     }
