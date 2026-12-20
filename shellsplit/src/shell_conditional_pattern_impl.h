@@ -717,9 +717,15 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
           return false;
         for (; i < p->length; ++i) {
           byte = p->bytes[i];
-          if (!p->quoted[i] && byte == ']')
+          if (!p->quoted[i] && byte == ']' && members != first)
             break;
-          if (byte < 33 || byte > 126 || strchr("[]-\\", byte))
+          /* A first closing bracket and edge hyphens are literal members.
+           * Do not interpret an interior hyphen as a locale range. */
+          bool edge_hyphen =
+              members == first || (i + 1u < p->length && !p->quoted[i + 1u] &&
+                                   p->bytes[i + 1u] == ']');
+          if (byte < 33 || byte > 126 || byte == '[' || byte == '\\' ||
+              (byte == '-' && !edge_hyphen) || (p->quoted[i] && byte == ']'))
             return false;
           p->members[members++] = byte;
         }
