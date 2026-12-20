@@ -1603,31 +1603,74 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
     case_bridged_star_lists(const conditional_set_pattern_t *p,
                             const char *subject, size_t length,
                             unsigned *modes) {
-  if (p->count < 4u || p->atoms[0].kind != '[')
+  if (p->count < 4u)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
-  size_t slot = 1u;
+  bool suffix = p->atoms[0].kind == '*' && p->bytes[0] == '*' && !p->quoted[0];
+  size_t anchor = suffix;
+  if (p->atoms[anchor].kind != '[')
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  size_t slot = anchor + 1u;
   while (slot < p->count && !p->atoms[slot].kind) {
     if (!shell_source_work_charge(1u))
       return SHELL_CASE_MATCH_LIMIT;
     ++slot;
   }
-  if (slot < 2u || slot + 2u != p->count || p->atoms[slot].kind != '[' ||
-      p->atoms[slot + 1u].kind != '*')
+  if (slot < anchor + 2u || slot + 2u - suffix != p->count ||
+      p->atoms[slot].kind != '[' ||
+      (!suffix && p->atoms[slot + 1u].kind != '*'))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
-  size_t bridge = slot - 1u;
-  const shell_scalar_pattern_atom_t *first = &p->atoms[0],
+  size_t bridge = slot - anchor - 1u;
+  const shell_scalar_pattern_atom_t *first = &p->atoms[anchor],
                                     *second = &p->atoms[slot];
-  size_t close = case_star_pair_end(p, 0, first->negate);
+  size_t close = case_star_pair_end(p, anchor, first->negate);
   if (!close || close + 1u + bridge >= p->length)
     return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
                                          : SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t open = close + 1u + bridge;
   size_t last = case_star_pair_end(p, open, second->negate);
-  if (!last || last + 2u != p->length || p->quoted[last + 1u] ||
-      p->bytes[last + 1u] != '*')
+  if (!last || last + 2u - suffix != p->length ||
+      (!suffix && (p->quoted[last + 1u] || p->bytes[last + 1u] != '*')))
     return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
                                          : SHELL_CASE_UNSUPPORTED_PATTERN;
   unsigned first_modes = 0, second_modes = 0;
+  if (suffix) {
+    size_t tail = length - 1u;
+    while (((unsigned char)subject[tail] & 0xc0u) == 0x80u)
+      --tail;
+    if (!shell_source_work_charge(length - tail))
+      return SHELL_CASE_MATCH_LIMIT;
+    size_t bcut = length > 1u + bridge ? length - 1u - bridge : 0u;
+    size_t wcut = tail > bridge ? tail - bridge : 0u;
+    if (bcut) {
+      if (!shell_source_work_charge(bridge))
+        return SHELL_CASE_MATCH_LIMIT;
+      if (memcmp(subject + bcut, p->bytes + close + 1u, bridge))
+        bcut = 0;
+    }
+    if (wcut) {
+      if (!shell_source_work_charge(bridge))
+        return SHELL_CASE_MATCH_LIMIT;
+      if (((unsigned char)subject[wcut] & 0xc0u) == 0x80u ||
+          memcmp(subject + wcut, p->bytes + close + 1u, bridge))
+        wcut = 0;
+    }
+    shell_case_match_t a = case_star_list_match(
+        p, anchor + 1u + first->negate, close, first, subject, length,
+        &first_modes, 0, 0, length - bcut, length - wcut, 0, true, false);
+    if (a == SHELL_CASE_MATCH_LIMIT || a == SHELL_CASE_UNSUPPORTED_PATTERN ||
+        a == SHELL_CASE_NO_MATCH)
+      return a;
+    shell_case_match_t b = case_star_list_match(
+        p, open + 1u + second->negate, last, second, subject, length,
+        &second_modes, 0, 0, 0, 0, 0, true, false);
+    if (b == SHELL_CASE_MATCH_LIMIT || b == SHELL_CASE_UNSUPPORTED_PATTERN)
+      return b;
+    unsigned both = first_modes & second_modes;
+    *modes |= both;
+    return both == CASE_MATCH_BOTH_MODES ? SHELL_CASE_MATCH
+           : both                        ? SHELL_CASE_MAY_MATCH
+                                         : SHELL_CASE_NO_MATCH;
+  }
   shell_case_match_t a =
       case_star_list_match(p, 1u + first->negate, close, first, subject, length,
                            &first_modes, 0, 0, 0, 0, bridge, false, true);
