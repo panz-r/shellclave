@@ -1165,9 +1165,9 @@ shell_error_t shell_case_select_arms(const char *source,
       return SHELL_EPARSE;
     if (require_universal && match != SHELL_CASE_MATCH) {
       bool empty = !clause->command_count && !clause->group_count;
-      if (!has_successor && empty && !ran_body) {
-        /* No body was reached: forcing or skipping a final empty arm
-         * yields the same returning state and successful completion. */
+      if (!has_successor && empty && empty_completion_is_neutral) {
+        /* Forcing or skipping this final empty arm preserves success
+         * and cannot change directory or descriptor state. */
         selected[arm] = false;
         continue;
       }
