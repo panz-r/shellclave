@@ -333,7 +333,6 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_build(
   uint16_t innermost_start[SHELL_MAX_SUBCOMMANDS];
   for (uint32_t range = 0; range < parsed->count; range++) {
     index->opening_group[range] = UINT16_MAX;
-    index->containing_group[range] = UINT16_MAX;
     index->trailing_group[range] = UINT16_MAX;
     index->local_process[range] = false;
     index->local_background[range] = false;
