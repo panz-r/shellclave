@@ -873,16 +873,33 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"},
       {"[:xdigit:]", "0123456789ABCDEFabcdef"},
   };
-  /* Inert ASCII affixes force the one remaining selector unit. */
+  /* Inert literal affixes force the one remaining selector unit.
+   * Strict UTF-8 affixes reserve complete characters in either mode. */
   size_t left = 0, right = p->length;
-  while (left < right && (shell_ascii_alnum(p->bytes[left]) ||
-                          shell_ascii_in("_.:/", p->bytes[left])))
+  while (left < right &&
+         (shell_ascii_alnum(p->bytes[left]) ||
+          (shell_ascii_in("_.:/", p->bytes[left]) || p->bytes[left] >= 128u)))
     ++left;
   while (right > left && (shell_ascii_alnum(p->bytes[right - 1u]) ||
-                          shell_ascii_in("_.:/", p->bytes[right - 1u])))
+                          (shell_ascii_in("_.:/", p->bytes[right - 1u]) ||
+                           p->bytes[right - 1u] >= 128u)))
     --right;
   if (right - left < 4u || p->bytes[left] != '[' || p->bytes[right - 1u] != ']')
     return SHELL_CASE_UNSUPPORTED_PATTERN;
+  for (size_t i = 0; i < p->length;) {
+    if (i == left) {
+      i = right;
+      continue;
+    }
+    if (p->bytes[i] < 128u) {
+      ++i;
+      continue;
+    }
+    size_t width = conditional_utf8_literal_width(p, i);
+    if (!width || (i < left && width > left - i))
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+    i += width;
+  }
   for (size_t i = left; i < right; ++i)
     if (p->quoted[i])
       return SHELL_CASE_UNSUPPORTED_PATTERN;
