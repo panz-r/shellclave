@@ -455,6 +455,18 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_MOD && evaluation_defined(left) && right.known &&
         (right.value == 1 || right.value == -1))
       return known(0);
+    /* Exponent zero gives one. Exponent one gives the base, but
+     * Bash still squares it once within ipow. */
+    if (op == OP_POWER && left.known && right.boolean) {
+      int64_t square;
+      if (left.value == 1)
+        return known(1);
+      if (left.value == 0)
+        return (arithmetic_value_t){.defined = true, .boolean = true};
+      if (multiply(left.value, left.value, &square))
+        return left.value == -1 ? signed_magnitude(1)
+                                : (arithmetic_value_t){.nonzero = true};
+    }
     /* Zero and one are unchanged by every positive power. All
      * multiplications, including the executor's squarings, stay in range. */
     if (op == OP_POWER && left.boolean && right.known && right.value > 0)
