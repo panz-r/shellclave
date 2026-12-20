@@ -1285,6 +1285,11 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"ulimit -f limit.txt && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin ulimit -HS >report -- 'value_1' && cd \"$destination\"; printf "
+       "x",
+       "/home/user", "/home/user"},
       {"hash -rd report-tool && cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
       {"builtin hash -dr >report -- 'editor.bin' && cd \"$destination\"; "
@@ -1672,6 +1677,8 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "ulimit -f 42 && cd \"$destination\"; printf x",
+      "ulimit -a -- value_1 && cd \"$destination\"; printf x",
       "hash -d report-tool && cd \"$destination\"; printf x",
       "hash -rd ./report-tool && cd \"$destination\"; printf x",
       "history -d '1-q' -s marker && cd \"$destination\"; printf x",

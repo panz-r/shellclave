@@ -12704,15 +12704,23 @@ static SHELL_NONNULL(1) bool dep_printf_bad_count_name(
   return false;
 }
 
-static SHELL_NONNULL(2) bool dep_ulimit_alpha_byte(unsigned char byte,
-                                                   void *context) {
-  bool *letters = context;
-  *letters &= shell_ascii_alpha(byte) != 0;
+typedef struct {
+  bool seen;
+  bool bad_prefix;
+} dep_ulimit_amount_head_t;
+
+static SHELL_NONNULL(2) bool dep_ulimit_amount_head_byte(unsigned char byte,
+                                                         void *context) {
+  dep_ulimit_amount_head_t *head = context;
+  if (!head->seen) {
+    head->bad_prefix = shell_ascii_alpha(byte) || shell_ascii_in("._+", byte);
+    head->seen = true;
+  }
   return true;
 }
 
-/* Apart from the three reserved words, a plain alphabetic value cannot
- * set a limit. Recognize the default and selected single-resource forms. */
+/* A non-decimal prefix cannot start an amount unless the entire word is a
+ * reserved value. Stop before changing resource-option ownership. */
 static SHELL_NONNULL(1) bool dep_ulimit_bad_default_value(
     const dep_token_list_t *tokens, uint32_t command) {
   bool resource = false, seen = false, bad = false, end_options = false;
@@ -12744,10 +12752,11 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_default_value(
     }
     if (seen)
       return false;
-    bool letters = true;
-    bad = shell_source_visit_static_argument(word->start, word->len,
-                                             dep_ulimit_alpha_byte, &letters) &&
-          letters && !dep_token_static_equals(word, "hard") &&
+    dep_ulimit_amount_head_t head = {0};
+    bad = shell_source_visit_static_argument(
+              word->start, word->len, dep_ulimit_amount_head_byte, &head) &&
+          (!head.seen || head.bad_prefix) &&
+          !dep_token_static_equals(word, "hard") &&
           !dep_token_static_equals(word, "soft") &&
           !dep_token_static_equals(word, "unlimited");
     if (!resource)
