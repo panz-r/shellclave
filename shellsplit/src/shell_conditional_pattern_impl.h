@@ -2530,10 +2530,17 @@ typedef struct {
 static SHELL_NONNULL(1, 4) bool case_proof_repetition_parts(
     const char *source, size_t start, size_t end,
     case_proof_repetition_t *parts) {
-  if (end - start < 4 || (source[start] != '*' && source[start] != '+') ||
-      source[start + 1] != '(' || !shell_source_work_charge(2))
+  size_t opener = start;
+  while (opener < end &&
+         case_proof_ascii_member((unsigned char)source[opener])) {
+    if (!shell_source_work_charge(1))
+      return false;
+    ++opener;
+  }
+  if (end - opener < 4 || (source[opener] != '*' && source[opener] != '+') ||
+      source[opener + 1] != '(' || !shell_source_work_charge(2))
     return false;
-  size_t word = start + 2;
+  size_t word = opener + 2;
   for (size_t i = word; i < end; ++i) {
     if (!shell_source_work_charge(1))
       return false;
@@ -2542,8 +2549,12 @@ static SHELL_NONNULL(1, 4) bool case_proof_repetition_parts(
       if (i == word)
         return false;
       if (c == ')') {
-        *parts = (case_proof_repetition_t){start + 2, i, source[start]};
-        return i + 1 == end;
+        *parts = (case_proof_repetition_t){opener + 2, i, source[opener]};
+        for (++i; i < end; ++i)
+          if (!shell_source_work_charge(1) ||
+              !case_proof_ascii_member((unsigned char)source[i]))
+            return false;
+        return true;
       }
       word = i + 1;
     } else if (!case_proof_ascii_member(c))
@@ -2575,6 +2586,12 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
   if (!case_proof_repetition_parts(source, other, other_end, &outer) ||
       !case_proof_repetition_parts(source, start, end, &inner) ||
       outer.operator!= inner.operator)
+    return false;
+  size_t left = outer.list - other - 2, right = other_end - outer.close - 1;
+  if (left != inner.list - start - 2 || right != end - inner.close - 1 ||
+      !shell_source_work_charge(left + right) ||
+      memcmp(source + other, source + start, left) ||
+      memcmp(source + outer.close + 1, source + inner.close + 1, right))
     return false;
   for (size_t word = inner.list; word < inner.close;) {
     size_t stop = case_proof_generator_end(source, word, inner.close);
