@@ -267,6 +267,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       if (right.known && right.value == -1 && truth_known(left))
         return left;
     }
+    /* OR with all ones gives the exact signed value -1. */
+    if (op == OP_BITOR &&
+        ((left.known && left.value == -1 && truth_known(right)) ||
+         (right.known && right.value == -1 && truth_known(left))))
+      return known(-1);
     /* OR cannot clear a set bit, but both inputs must be defined. */
     if (op == OP_BITOR && truth_known(left) && truth_known(right) &&
         (truth_nonzero(left) || truth_nonzero(right)))
