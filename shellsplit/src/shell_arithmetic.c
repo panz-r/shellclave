@@ -970,6 +970,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return (arithmetic_value_t){
           .nonzero = true, .upper_two = positive, .lower_two = !positive};
     }
+    /* A divisor of magnitude one or two cannot truncate a safe dividend
+     * of magnitude at least two to zero; its sign need not be known. */
+    if (op == OP_DIV && (right.upper_two || right.lower_two) &&
+        truth_nonzero(right) && left.magnitude_known && left.value >= 2)
+      return (arithmetic_value_t){.nonzero = true};
     /* A sign-ambiguous unit divisor preserves both zero/nonzero
      * and parity for small inputs, none of which is a signed minimum. */
     if (op == OP_DIV && right.magnitude_known && right.value == 1 &&
