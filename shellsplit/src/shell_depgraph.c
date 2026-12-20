@@ -28372,6 +28372,10 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
   }
   if (*state == DEP_PRINTF_PRECISION_START) {
     /* An explicit dot without digits means zero precision. */
+    if (byte == 'L' && *modifier != '\'') {
+      *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
+      return true;
+    }
     /* The short and integer-only lengths cannot admit wide text. */
     dep_printf_state_t length = dep_printf_integer_length(byte);
     if (length == DEP_PRINTF_SHORT_LENGTH ||
