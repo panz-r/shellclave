@@ -35039,6 +35039,20 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
 /* Conditional subjects have no field splitting or pathname expansion.
  * This recognizer admits adjacent plain scalars and, when requested,
  * inert literal bytes around them. */
+static SHELL_NONNULL(1, 3) bool dep_loop_subject_gap(const char *text,
+                                                     size_t limit,
+                                                     size_t *cursor,
+                                                     bool allow_literals) {
+  if (allow_literals)
+    return dep_loop_subject_literal(text, limit, cursor);
+  char quote = text[*cursor];
+  if ((quote != '\'' && quote != '"') || limit - *cursor < 2 ||
+      text[*cursor + 1] != quote)
+    return false;
+  *cursor += 2;
+  return true;
+}
+
 static SHELL_NONNULL(1) bool dep_loop_plain_subject(
     const char *text, size_t length, bool allow_literals,
     const dep_loop_variable_view_t *empty_variables) {
@@ -35052,7 +35066,7 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
                          fragment.after < length && text[fragment.after] == '"';
     size_t start = fragment.start - (size_t)singly_quoted;
     while (cursor < start) {
-      if (!allow_literals || !dep_loop_subject_literal(text, start, &cursor))
+      if (!dep_loop_subject_gap(text, start, &cursor, allow_literals))
         return false;
       literal = true;
     }
@@ -35073,7 +35087,7 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
     ++count;
   }
   while (cursor < length) {
-    if (!allow_literals || !dep_loop_subject_literal(text, length, &cursor))
+    if (!dep_loop_subject_gap(text, length, &cursor, allow_literals))
       return false;
     literal = true;
   }
@@ -35087,8 +35101,7 @@ static SHELL_NONNULL(1, 3, 4) bool dep_loop_comparison_empty(
     const char *word, size_t length, const dep_loop_variable_view_t *variables,
     bool *empty) {
   if (dep_loop_exact_empty_path(word, length, variables) ||
-      (length && word[0] == '$' &&
-       dep_loop_plain_subject(word, length, false, variables))) {
+      dep_loop_plain_subject(word, length, false, variables)) {
     *empty = true;
     return true;
   }
