@@ -1610,7 +1610,10 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   if (p->atoms[anchor].kind != '[')
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t slot = anchor + 1u;
-  while (slot < p->count && !p->atoms[slot].kind) {
+  bool question = !suffix && p->atoms[slot].kind == '?';
+  if (question)
+    ++slot;
+  while (!question && slot < p->count && !p->atoms[slot].kind) {
     if (!shell_source_work_charge(1u))
       return SHELL_CASE_MATCH_LIMIT;
     ++slot;
@@ -1626,6 +1629,8 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   if (!close || close + 1u + bridge >= p->length)
     return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
                                          : SHELL_CASE_UNSUPPORTED_PATTERN;
+  if (question && (p->quoted[close + 1u] || p->bytes[close + 1u] != '?'))
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t open = close + 1u + bridge;
   size_t last = case_star_pair_end(p, open, second->negate);
   if (!last || last + 2u - suffix != p->length ||
@@ -1671,9 +1676,9 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
            : both                        ? SHELL_CASE_MAY_MATCH
                                          : SHELL_CASE_NO_MATCH;
   }
-  shell_case_match_t a =
-      case_star_list_match(p, 1u + first->negate, close, first, subject, length,
-                           &first_modes, 0, 0, 0, 0, bridge, false, true);
+  shell_case_match_t a = case_star_list_match(
+      p, 1u + first->negate, close, first, subject, length, &first_modes, 0, 0,
+      0, 0, question ? 0u : bridge, false, true);
   if (a == SHELL_CASE_MATCH_LIMIT || a == SHELL_CASE_UNSUPPORTED_PATTERN ||
       a == SHELL_CASE_NO_MATCH)
     return a;
@@ -1683,6 +1688,15 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   if (!shell_source_work_charge(wide_first))
     return SHELL_CASE_MATCH_LIMIT;
   size_t byte_skip = 1u + bridge, wide_skip = wide_first + bridge;
+  if (question) {
+    size_t gap =
+        wide_first < length
+            ? shell_scalar_utf8_width(subject + wide_first, length - wide_first)
+            : 0u;
+    if (!shell_source_work_charge(gap))
+      return SHELL_CASE_MATCH_LIMIT;
+    wide_skip = gap ? wide_first + gap : length;
+  }
   shell_case_match_t b = case_star_list_match(
       p, open + 1u + second->negate, last, second, subject, length,
       &second_modes, byte_skip < length ? byte_skip : length,
