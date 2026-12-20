@@ -30123,7 +30123,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     snapshot->cached_entry[owner] = UINT32_MAX;
     snapshot->prepared_source[owner] = UINT32_MAX;
   }
-  memset(async, 0, sizeof(*async));
+  /* A nonzero unit admits its initialized last, wrapper and early rows. */
+  memset(async->unit, 0, sizeof(async->unit));
   memset(cases, 0, sizeof(*cases));
   uint16_t arm_base = 0;
   for (uint32_t group = 0; group < fast->group_count; group++) {
