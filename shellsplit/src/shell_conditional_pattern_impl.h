@@ -699,7 +699,7 @@ enum {
  * Restrict this proof to a complete class term, outside any range. */
 static SHELL_NONNULL(1) bool case_explicit_digit_class(
     const conditional_set_pattern_t *p, size_t at) {
-  static const char spelling[] = "[:digit:]]";
+  static const char spelling[] = "[:digit:]";
   size_t count = sizeof(spelling) - 1u;
   if (count > p->length - at || memcmp(p->bytes + at, spelling, count))
     return false;
@@ -731,20 +731,34 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
           atom.negate = true;
           ++i;
         }
-        if (case_explicit_digit_class(p, i)) {
-          static const char digits[] = "0123456789";
+        static const char digits[] = "0123456789";
+        const size_t class_bytes = sizeof("[:digit:]") - 1u;
+        /* Keep the standalone case borrowing its constant member list. */
+        if (case_explicit_digit_class(p, i) && i + class_bytes < p->length &&
+            !p->quoted[i + class_bytes] && p->bytes[i + class_bytes] == ']') {
           atom.kind = '[';
           atom.set = digits;
           atom.set_length = sizeof(digits) - 1u;
           p->atoms[p->count++] = atom;
           has_set = true;
-          i += sizeof("[:digit:]]") - 2u; /* Skip through the outer close. */
+          i += class_bytes; /* Skip through the outer close. */
           continue;
         }
+        bool digit_seen = false;
         for (; i < p->length; ++i) {
           byte = p->bytes[i];
           if (!p->quoted[i] && byte == ']' && members != first)
             break;
+          if (byte == '[' && case_explicit_digit_class(p, i)) {
+            if (digit_seen ||
+                sizeof(digits) - 1u > sizeof(p->members) - members)
+              return false;
+            memcpy(p->members + members, digits, sizeof(digits) - 1u);
+            members += sizeof(digits) - 1u;
+            digit_seen = true;
+            i += class_bytes - 1u; /* Skip through the inner close only. */
+            continue;
+          }
           /* A first closing bracket and edge hyphens are literal members.
            * Do not interpret an interior hyphen as a locale range. */
           bool edge_hyphen =
@@ -758,6 +772,8 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
           if ((byte < 33 && !protected_space) || byte > 126 || subbracket ||
               (!p->quoted[i] &&
                (byte == '\\' || (byte == '-' && !edge_hyphen))))
+            return false;
+          if (members == sizeof(p->members))
             return false;
           p->members[members++] = byte;
         }
