@@ -905,21 +905,36 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       return SHELL_CASE_UNSUPPORTED_PATTERN;
   bool negate = p->bytes[left + 1u] == '!' || p->bytes[left + 1u] == '^';
   size_t first = left + 1u + negate;
-  for (size_t i = 0; i < sizeof(classes) / sizeof(*classes); ++i) {
-    size_t width = strlen(classes[i].term);
-    size_t term = first;
-    while (term < right - 1u && (shell_ascii_alnum(p->bytes[term]) ||
-                                 shell_ascii_in("_.:/", p->bytes[term])))
-      ++term;
-    if (width > right - 1u - term ||
-        memcmp(p->bytes + term, classes[i].term, width))
+  size_t end = right - 1u;
+  bool has_class = false, witness = false;
+  unsigned char byte =
+      subject && subject_length == left + p->length - right + 1u
+          ? (unsigned char)subject[left]
+          : 0;
+  for (size_t at = first; at < end;) {
+    unsigned char item = p->bytes[at];
+    if (shell_ascii_alnum(item) || shell_ascii_in("_.:/", item)) {
+      witness |= byte == item;
+      ++at;
       continue;
-    size_t after = term + width, end = right - 1u;
-    while (after < end && (shell_ascii_alnum(p->bytes[after]) ||
-                           shell_ascii_in("_.:/", p->bytes[after])))
-      ++after;
-    if (after != end)
-      continue;
+    }
+    bool known_class = false;
+    for (size_t i = 0; i < sizeof(classes) / sizeof(*classes); ++i) {
+      size_t width = strlen(classes[i].term);
+      if (width > end - at || memcmp(p->bytes + at, classes[i].term, width))
+        continue;
+      known_class = true;
+      has_class = true;
+      witness |= byte && strchr(classes[i].members, byte);
+      at += width;
+      break;
+    }
+    if (!known_class)
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+  }
+  if (!has_class)
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
+  {
     *recognized = true;
     if (!subject)
       return SHELL_CASE_MAY_MATCH;
@@ -946,17 +961,13 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
                  ? SHELL_CASE_NO_MATCH
                  : SHELL_CASE_UNSUPPORTED_PATTERN;
     }
-    unsigned char byte = (unsigned char)subject[0];
-    if (!byte || (!strchr(classes[i].members, byte) &&
-                  !memchr(p->bytes + first, byte, term - first) &&
-                  !memchr(p->bytes + term + width, byte, end - term - width)))
+    if (!witness)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     if (negate)
       return SHELL_CASE_NO_MATCH;
     *modes |= CASE_MATCH_BOTH_MODES;
     return SHELL_CASE_MATCH;
   }
-  return SHELL_CASE_UNSUPPORTED_PATTERN;
 }
 
 #if defined(__GNUC__) || defined(__clang__)
