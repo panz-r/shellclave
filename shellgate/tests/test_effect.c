@@ -910,6 +910,53 @@ static void test_same_command_operand_pair(void) {
   st_policy_free(move);
 }
 
+static void test_pipe_descriptor_routes(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("emit_report");
+  add_command_pattern(commands, "parse_report");
+  add_command_pattern(commands, "inspect");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *report = command_policy("emit_report");
+  st_policy_t *parse = command_policy("parse_report");
+  sg_effect_rule_t rule = {
+      .id = 148,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_PIPE_STDERR_TO_STDIN,
+                .owner_policy = report,
+                .peer_policy = parse},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "emit_report | parse_report", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "emit_report 2>diagnostics | parse_report", SG_EFFECT_NO_MATCH, 0,
+        0);
+  sg_effect_result_t got = check(gate, "emit_report 2>&1 | parse_report",
+                                 SG_EFFECT_MATCH, SG_VERDICT_DENY, 148);
+  CHECK(graph.edges[got.first_edge].source_fd == 2);
+  CHECK(graph.edges[got.first_edge].target_fd == 0);
+  check(gate, "emit_report |& parse_report", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        148);
+  check(gate, "emit_report 2>&1 | inspect; parse_report", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "emit_report 2>&1 | parse_report <fixture", SG_EFFECT_NO_MATCH, 0,
+        0);
+
+  rule.first.kind = SG_EFFECT_PIPE_STDOUT_TO_STDIN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  got = check(gate, "emit_report | parse_report", SG_EFFECT_MATCH,
+              SG_VERDICT_DENY, 148);
+  CHECK(graph.edges[got.first_edge].source_fd == 1);
+  check(gate, "emit_report 2>&1 >elsewhere | parse_report", SG_EFFECT_NO_MATCH,
+        0, 0);
+  sg_gate_free(gate);
+  st_policy_free(parse);
+  st_policy_free(report);
+  st_policy_free(commands);
+}
+
 static void test_aux_fd_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -2350,6 +2397,7 @@ int main(void) {
   test_single_file_budget();
   test_protected_declared_operand();
   test_same_command_operand_pair();
+  test_pipe_descriptor_routes();
   test_child_environment_prefix();
   test_prior_success();
   test_prior_success_pair_reuse();

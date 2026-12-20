@@ -34,6 +34,11 @@ static bool operand_kind(sg_effect_kind_t kind) {
   return file_operand_kind(kind) || destination_kind(kind);
 }
 
+static bool pipe_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_PIPE || kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN ||
+         kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
+}
+
 static bool cwd_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_CWD_IS || kind == SG_EFFECT_CWD_IS_NOT;
 }
@@ -113,7 +118,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (operand_kind(c->kind) ? !valid_operand_model(c->operand_model)
                             : c->operand_model != NULL)
     return false;
-  if (c->kind == SG_EFFECT_PIPE)
+  if (pipe_kind(c->kind))
     return !c->path && !c->path_length;
   if (c->peer_policy)
     return false;
@@ -195,8 +200,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if ((r->join & SG_EFFECT_JOIN_FILE) &&
       (!file_kind(r->first.kind) || !file_kind(r->second.kind)))
     return false;
-  return !(r->join & SG_EFFECT_JOIN_PEER_TO_OWNER) ||
-         r->first.kind == SG_EFFECT_PIPE;
+  return !(r->join & SG_EFFECT_JOIN_PEER_TO_OWNER) || pipe_kind(r->first.kind);
 }
 
 static int id_cmp(const void *pa, const void *pb) {
@@ -319,8 +323,12 @@ typedef struct {
 static bool project(const shell_dep_graph_t *g, uint32_t i,
                     sg_effect_kind_t kind, effect_fact_t *out) {
   const shell_dep_edge_t *e = &g->edges[i];
-  if (kind == SG_EFFECT_PIPE) {
+  if (pipe_kind(kind)) {
     if (e->type != SHELL_EDGE_PIPE)
+      return false;
+    if (kind != SG_EFFECT_PIPE &&
+        (e->target_fd != 0 ||
+         e->source_fd != (kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN ? 1u : 2u)))
       return false;
     *out =
         (effect_fact_t){.owner = e->from, .peer = e->to, .certainty = FACT_YES};

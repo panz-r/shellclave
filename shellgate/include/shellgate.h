@@ -194,6 +194,11 @@ typedef enum {
    * file budget omits the path. Each clause requires an owner policy
    * and operand model. */
   SG_EFFECT_COMMAND_FILE_OPERAND,
+  /* Positive descriptor routes from the producer's fd 1 or 2 to the
+   * selected consumer's fd 0. No claim about other routes or actual
+   * byte emission. Like PIPE, these admit an optional peer policy. */
+  SG_EFFECT_PIPE_STDOUT_TO_STDIN,
+  SG_EFFECT_PIPE_STDERR_TO_STDIN,
 } sg_effect_kind_t;
 
 typedef struct {
