@@ -12065,11 +12065,15 @@ static SHELL_NONNULL(2) bool dep_shopt_query_name_byte(unsigned char byte,
 static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
     const dep_token_list_t *tokens, uint32_t command) {
   unsigned phase = 0;
-  bool slash = false;
+  bool slash = false, set_options = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    if (phase <= 1 && !set_options && dep_token_static_equals(word, "-o")) {
+      set_options = true;
+      continue;
+    }
     if (phase == 0   ? !dep_token_static_equals(word, "-q")
         : phase == 1 ? !dep_token_static_equals(word, "--")
                      : phase != 2 || !shell_source_visit_static_argument(
