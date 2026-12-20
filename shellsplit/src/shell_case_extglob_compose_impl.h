@@ -4,6 +4,7 @@ enum { CASE_NFA_STATES = 4 * CASE_EXTGLOB_BYTES + 4 };
 enum case_nfa_kind {
   CASE_NFA_EPSILON,
   CASE_NFA_LITERAL,
+  CASE_NFA_ANY,
   CASE_NFA_SPLIT,
   CASE_NFA_END
 };
@@ -112,6 +113,17 @@ static SHELL_NONNULL(1) case_nfa_fragment_t
       last = group.last;
       continue;
     }
+    if (case_nfa_active(n, i, '*')) {
+      uint16_t consume = case_nfa_state(n), end = case_nfa_state(n);
+      case_nfa_split(n, last, consume, end);
+      if (!n->valid)
+        break;
+      n->states[consume] =
+          (case_nfa_state_t){.next = last, .kind = CASE_NFA_ANY};
+      n->cursor++;
+      last = end;
+      continue;
+    }
     size_t width = 1;
     if (byte >= 128 && !n->word->quoted[i]) {
       if (n->utf8)
@@ -173,6 +185,10 @@ static SHELL_NONNULL(1, 3) shell_case_match_t
       case CASE_NFA_SPLIT:
         case_nfa_add(current, state->next);
         case_nfa_add(current, state->alt);
+        break;
+      case CASE_NFA_ANY:
+        if (width)
+          case_nfa_add(next, state->next);
         break;
       case CASE_NFA_LITERAL:
         if (width == state->width &&
