@@ -551,6 +551,17 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                     : a == b                                   ? PARITY_EVEN
                                                                : PARITY_ODD};
     }
+    /* Nonnegative operands add without cancellation or overflow. */
+    if (op == OP_ADD && (left.boolean || left.upper_two) &&
+        (right.boolean || right.upper_two) &&
+        (truth_nonzero(left) || truth_nonzero(right))) {
+      int a = parity(left), b = parity(right);
+      return (arithmetic_value_t){
+          .nonzero = true,
+          .parity = a == PARITY_UNKNOWN || b == PARITY_UNKNOWN ? PARITY_UNKNOWN
+                    : a == b                                   ? PARITY_EVEN
+                                                               : PARITY_ODD};
+    }
     /* With either sign, two small operands combine within [-4,4]. */
     if ((op == OP_ADD || op == OP_SUB) && (left.lower_two || right.lower_two) &&
         (left.boolean || left.upper_two || left.lower_two) &&
