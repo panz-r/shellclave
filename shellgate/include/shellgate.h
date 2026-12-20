@@ -178,6 +178,16 @@ typedef enum {
    * evidence. It does not prove that the name is absent from another
    * launch, nor does it test any value or inherited environment. */
   SG_EFFECT_COMMAND_ENV_PREFIX,
+  /* REQUIRE only. For a command selected by owner_policy and the operand
+   * model's command, require this exact explicit destination operand.
+   * Choose owner_policy to cover all relevant invocation forms, even forms
+   * outside the (usually narrower) shape policy that can prove the operand.
+   * Candidates that may invoke the modeled command but have no proven
+   * destination remain unknown. No URI parsing, network or config lookup,
+   * redirects, runtime endpoint, or executable identity is inferred.
+   * Shellsplit's certified flow prunes unreachable invocations when
+   * available; otherwise retained command occurrences are considered. */
+  SG_EFFECT_COMMAND_DESTINATION_IS,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -185,7 +195,7 @@ typedef struct {
   size_t length;
 } sg_effect_operand_bytes_t;
 
-/* A policy-supplied interpretation of one file operand. The caller must
+/* A policy-supplied interpretation of one operand. The caller must
  * choose a shape policy that matches only argv forms for which this
  * interpretation is correct, and bind actual executables separately.
  * Scope is one exact decoded command name, not a basename search. A scope
@@ -193,11 +203,13 @@ typedef struct {
  * the usual command gate independently makes that decision.
  *
  * argument is a zero-based argv index, including argv[0]; with from_end it
- * is a zero-based distance from the last word. argv[0] cannot be a file.
- * The file prefix, if present, must match and is stripped. A different
- * prefix or a whole-word no_file value proves no file role in this shape.
- * A matching unresolved_prefix leaves the interpretation unknown
- * (e.g. ambiguous option spellings); it is tested before extraction.
+ * is a zero-based distance from the last word. argv[0] cannot be the operand.
+ * The operand prefix, if present, must match and is stripped. For files, a
+ * different prefix or a whole-word no_file value proves no file role in this
+ * shape. A matching unresolved_prefix leaves the interpretation unknown (e.g.
+ * ambiguous option spellings); it is tested before extraction. For a
+ * destination, use operand_prefix, leave no_file empty, and treat a missing or
+ * different prefix as an unproved destination.
  *
  * All byte spans are copied at installation, at most
  * SG_EFFECT_MAX_OPERAND_TEXT bytes each, with no embedded NUL. Empty
@@ -211,7 +223,10 @@ typedef struct {
 typedef struct {
   const st_policy_t *shape_policy;
   sg_effect_operand_bytes_t command;
-  sg_effect_operand_bytes_t file_prefix;
+  union {
+    sg_effect_operand_bytes_t file_prefix;
+    sg_effect_operand_bytes_t operand_prefix;
+  };
   sg_effect_operand_bytes_t no_file;
   sg_effect_operand_bytes_t unresolved_prefix;
   uint32_t argument;
@@ -221,16 +236,20 @@ typedef struct {
 typedef struct {
   sg_effect_kind_t kind;
   /* Absolute lexical identity without terminating NUL. Optional for file
-   * effects, required for the CWD and FD predicates, prohibited otherwise.
-   * Neither comparison nor normalization consults the filesystem. */
+   * effects and required for the CWD and FD predicates.
+   * Neither comparison nor normalization consults the filesystem.
+   * Other kinds that take a byte span name it below. */
   union {
     const char *path;
     /* Exact Bash identifier, copied at install for COMMAND_ENV_PREFIX. */
     const char *environment_name;
+    /* Exact nonempty operand value, copied at install for DESTINATION_IS. */
+    const char *destination;
   };
   union {
     size_t path_length;
     size_t environment_name_length;
+    size_t destination_length;
   };
   /* Optional borrowed Shelltype policies. Owner is the selected command,
    * file effect owner, or pipe producer; peer is only valid for PIPE.

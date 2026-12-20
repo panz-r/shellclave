@@ -577,6 +577,95 @@ static void test_child_environment_prefix(void) {
   st_policy_free(commands);
 }
 
+static void test_explicit_destination(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("pkgtool publish *");
+  add_command_pattern(commands, "pkgtool publish");
+  add_command_pattern(commands, "pkgtool publish --config default");
+  add_command_pattern(commands, "pkgtool inspect *");
+  add_command_pattern(commands, "inspect *");
+  add_command_pattern(commands, "exit 0");
+  add_command_pattern(commands, "probe");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *subject = command_policy("pkgtool publish *");
+  add_command_pattern(subject, "pkgtool publish");
+  add_command_pattern(subject, "pkgtool publish --config default");
+  st_policy_t *shape = command_policy("pkgtool publish *");
+  char expected[] = "https://internal.invalid/release";
+  char prefix[] = "--registry=";
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("pkgtool"),
+      .operand_prefix = {prefix, sizeof(prefix) - 1},
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 141,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_DESTINATION_IS,
+                .destination = expected,
+                .destination_length = sizeof(expected) - 1,
+                .owner_policy = subject,
+                .operand_model = &model},
+      .action = SG_EFFECT_REQUIRE,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  expected[8] = 'X';
+  prefix[2] = 'X';
+  const char accepted[] =
+      "pkgtool publish --registry='https://internal.invalid/release'";
+  const char mismatch[] =
+      "pkgtool publish --registry=https://other.invalid/release";
+  check(gate, accepted, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  sg_effect_result_t blocked =
+      check(gate, mismatch, SG_EFFECT_MATCH, SG_VERDICT_DENY, 141);
+  CHECK(blocked.first_edge == UINT32_MAX);
+  sg_deciding_policy_t deciding = sg_result_deciding_policy(&result);
+  CHECK(deciding.kind == SG_DECIDING_POLICY_EFFECT &&
+        deciding.effect_rule_id == 141);
+  CHECK(graph.nodes[blocked.first_owner].type == SHELL_NODE_CMD);
+  check(gate, "pkgtool publish", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 141);
+  check(gate, "pkgtool publish default", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        141);
+  check(gate, "pkgtool publish --config default", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 141);
+  check(gate, "pkgtool publish --registry=", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        141);
+  check(gate, "pkgtool publish --registry=\"$registry\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 141);
+  check(gate, "pkgtool inspect --registry=https://other.invalid/release",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "inspect https://other.invalid/release", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate,
+        "exit 0; pkgtool publish --registry=https://other.invalid/release",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "probe && pkgtool publish --registry=https://other.invalid/release",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 141);
+  check(gate,
+        "probe | pkgtool publish --registry=https://other.invalid/release",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 141);
+
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.owner_policy = subject;
+  model.no_file = (sg_effect_operand_bytes_t)OPERAND_TEXT("default");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  check(gate, mismatch, SG_EFFECT_MATCH, SG_VERDICT_DENY, 141);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
 static void test_aux_fd_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -2012,6 +2101,7 @@ int main(void) {
   test_policy_defined_utility();
   test_context_opcodes();
   test_aux_fd_handoff();
+  test_explicit_destination();
   test_child_environment_prefix();
   test_prior_success();
   test_prior_success_pair_reuse();
