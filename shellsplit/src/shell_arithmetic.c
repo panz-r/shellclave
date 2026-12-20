@@ -372,12 +372,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return (arithmetic_value_t){.defined = true, .boolean = true};
       if ((left.boolean && evaluation_defined(right)) ||
           (right.boolean && evaluation_defined(left)))
-        return (arithmetic_value_t){.defined = true,
-                                    .parity =
-                                        parity(left) == PARITY_EVEN ||
-                                                parity(right) == PARITY_EVEN
-                                            ? PARITY_EVEN
-                                            : PARITY_UNKNOWN};
+        return (arithmetic_value_t){
+            .upper_two = left.upper_two || right.upper_two,
+            .defined = true,
+            .parity =
+                parity(left) == PARITY_EVEN || parity(right) == PARITY_EVEN
+                    ? PARITY_EVEN
+                    : PARITY_UNKNOWN};
     }
     /* Both signs of a bounded product fit every supported width. */
     if (op == OP_MUL && magnitude_known(left) && magnitude_known(right)) {
