@@ -37088,9 +37088,9 @@ static SHELL_NONNULL(1) bool dep_loop_literal_default(
 static SHELL_NONNULL(1) bool dep_loop_literal_path_operand(
     const dep_loop_parameter_t *choice);
 
-/* Verify the first greedy match at the only start from which an
- * unanchored deletion can erase the entire value. Fixed ASCII makes
- * the byte and character boundaries identical. */
+/* A single deletion can erase the value only by matching it in full.
+ * Use the correct search direction for a suffix anchor. Fixed ASCII
+ * makes the byte and character boundaries identical. */
 static SHELL_NONNULL(1, 2) bool dep_loop_wildcard_erases_exact(
     const shell_scalar_replacement_t *replacement, const char *path,
     size_t size) {
@@ -37101,7 +37101,8 @@ static SHELL_NONNULL(1, 2) bool dep_loop_wildcard_erases_exact(
   shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
   size_t count = shell_scalar_pattern_atoms(replacement->pattern,
                                             replacement->pattern_length, atoms);
-  return shell_scalar_pattern_match(atoms, count, true, true, false, &path,
+  bool prefix = replacement->mode != SHELL_SCALAR_REPLACE_SUFFIX;
+  return shell_scalar_pattern_match(atoms, count, prefix, true, false, &path,
                                     &size, NULL) &&
          !size;
 }
@@ -37150,7 +37151,7 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
       variable->value->word.first && !variable->value->word.first_length)
     return true;
   if (deletion && choice.replacement.wildcard &&
-      choice.replacement.mode == SHELL_SCALAR_REPLACE_FIRST && variable &&
+      choice.replacement.mode != SHELL_SCALAR_REPLACE_ALL && variable &&
       variable->kind == SHELL_DEP_SCALAR_EXACT && variable->value &&
       variable->value->word.first)
     return dep_loop_wildcard_erases_exact(&choice.replacement,
