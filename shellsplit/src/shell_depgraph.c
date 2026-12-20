@@ -36874,7 +36874,9 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
   variable = dep_for_find_bound_parameter(vars, choice.name, choice.name_length,
                                           choice.name_logical_length);
   if (erases)
-    return variable && variable->kind == SHELL_DEP_SCALAR_PRESENT;
+    return variable && (variable->kind == SHELL_DEP_SCALAR_PRESENT ||
+                        (variable->kind == SHELL_DEP_SCALAR_EXACT &&
+                         variable->value && variable->value->word.first));
   if (variable && variable->kind == SHELL_DEP_SCALAR_NULLISH &&
       (choice.op == 'D' || choice.op == '-') && !choice.operand_length)
     return true; /* Either the selected default or the retained value is empty.
