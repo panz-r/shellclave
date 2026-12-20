@@ -754,7 +754,18 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         if (left.value == 0)
           return known(0);
         bool nonzero = op == OP_LEFT || left.value >= 4;
-        return (arithmetic_value_t){.defined = !nonzero, .nonzero = nonzero};
+        int low = parity(left);
+        /* All admissible shifts preserve the low bit only when each
+         * source bit that can reach it is the same. A left shift can
+         * preserve a known low bit only when that bit is already zero. */
+        bool same_right_bit =
+            op == OP_RIGHT && ((left.value & 7) == 0 || (left.value & 7) == 7);
+        return (arithmetic_value_t){
+            .defined = !nonzero,
+            .nonzero = nonzero,
+            .parity = same_right_bit                        ? low
+                      : op == OP_LEFT && low == PARITY_EVEN ? PARITY_EVEN
+                                                            : PARITY_UNKNOWN};
       }
     }
     /* Both Boolean shift counts are valid. Keep left shifts within
