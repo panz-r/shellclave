@@ -5415,7 +5415,9 @@ typedef struct {
 } case_selector_affixes_t;
 
 static bool case_selector_literal_byte(unsigned char byte) {
-  return shell_ascii_alnum(byte) || shell_ascii_in("_-./=", byte);
+  /* Inside double quotes the remaining printable ASCII is literal.
+   * Leave escapes, further expansions, and history syntax out of this proof. */
+  return byte >= ' ' && byte <= '~' && !shell_ascii_in("\"\\$`!", byte);
 }
 
 /* A single quoted scalar expansion cannot change the raw literal bytes
