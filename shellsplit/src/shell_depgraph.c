@@ -14605,6 +14605,38 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
   }
 }
 
+/* Certify the shape before graph compaction can erase an execution stage.
+ * Consumers may then combine the two arm statuses using the retained edges,
+ * without recovering source syntax or equating connectors with execution. */
+static bool dep_single_command_status_arms(const dep_parse_context_t *context,
+                                           uint32_t i) {
+  const shell_parse_result_t *fast = context->fast;
+  const shell_group_t *group = &fast->groups[i];
+  const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
+  if (group->kind != SHELL_GROUP_IF || group->command_count != 3 ||
+      group->parent != UINT16_MAX || group_pipeline_negation_count(group) ||
+      group->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+      pipeline->group_tail[i].redirect_end > group->end ||
+      pipeline->group_connector[i] == SHELL_TYPE_PIPELINE ||
+      pipeline->group_successor[i] == SHELL_TYPE_PIPELINE ||
+      context->async->unit[i] ||
+      pipeline->group_successor[i] == SHELL_TYPE_BACKGROUND)
+    return false;
+  static const uint8_t roles[] = {SHELL_RANGE_ROLE_CONDITION,
+                                  SHELL_RANGE_ROLE_THEN, SHELL_RANGE_ROLE_ELSE};
+  for (uint32_t j = 0; j < 3; ++j) {
+    uint32_t range = group->first_command + j;
+    const shell_range_t *command = &fast->cmds[range];
+    if (command->role != roles[j] || command->group_depth != 1 ||
+        command->kind != SHELL_COMMAND_SIMPLE ||
+        context->execution->owner[range] != range ||
+        !context->execution->stage[range] ||
+        context->range_node[range] == UINT32_MAX)
+      return false;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2) void dep_execution_control_edges(
     shell_dep_graph_t *graph, const dep_parse_context_t *context,
     uint32_t max_edges) {
@@ -20378,10 +20410,12 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
     } else if (node->type == SHELL_NODE_DOC &&
                node->doc.kind == SHELL_DOC_FILE && node->doc.cwd_known) {
       cwd_offset = &node->doc.cwd_offset;
-    } else if (node_offset && node->type == SHELL_NODE_GROUP) {
-      if (node->group.pipeline_time_id != 0)
+    } else if (node->type == SHELL_NODE_GROUP) {
+      /* Imported or lowered units do not certify outer status routing. */
+      node->group.single_command_status_arms = false;
+      if (node_offset && node->group.pipeline_time_id != 0)
         node->group.pipeline_time_id += node_offset;
-      if (node->group.parent != UINT32_MAX)
+      if (node_offset && node->group.parent != UINT32_MAX)
         node->group.parent += node_offset;
     }
     if (cwd_offset) {
@@ -35763,6 +35797,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   }
 
   dep_execution_control_edges(out, &parse_context, max_edges);
+  if (!depth)
+    for (uint32_t group = 0; group < fast->group_count; ++group)
+      out->nodes[group_node[group]].group.single_command_status_arms =
+          dep_single_command_status_arms(&parse_context, group);
 
   streams->status = parse_context.snapshot->cwd_initialized
                         ? parse_context.snapshot->cwd_scope[0].mask

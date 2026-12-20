@@ -712,7 +712,28 @@ static void test_prior_success(void) {
   check(gate, "! verify a && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   check(gate, "verify a >log && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         121);
-  check(gate, "if probe; then verify a; else verify b; fi && deploy",
+  const char both_arms[] =
+      "if probe; then verify a; else verify b; fi && deploy";
+  check(gate, both_arms, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check(gate, "inspect; if probe; then verify a; else verify b; fi && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if verify a; then deploy; else inspect; fi", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "if verify a; then inspect; else deploy; fi", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate, "if probe; then verify a; else inspect; fi && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "if probe; then verify a; fi && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(gate, "if probe; then verify a; else verify b; fi || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "probe || if probe; then verify a; else verify b; fi && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "if probe; then verify a; else verify b; fi >log && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "if probe; then verify a; inspect; else verify b; fi && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
 
   st_policy_t *only_a = command_policy("verify a");
@@ -720,6 +741,7 @@ static void test_prior_success(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "verify a || verify b && deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 121);
+  check(gate, both_arms, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   rule.second.owner_policy = target;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
@@ -788,6 +810,32 @@ static void test_prior_success_status_table(sg_gate_t *gate) {
       CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
             SG_OK);
       bool unguarded = oracle_unguarded(c, guards);
+      CHECK(effect.status ==
+            (unguarded ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH));
+      if (unguarded)
+        CHECK(effect.verdict == SG_VERDICT_DENY && effect.rule_id == 122);
+    }
+    for (unsigned op = 0; op < 3; ++op) {
+      char source[100];
+      int len = snprintf(source, sizeof source,
+                         "if stage_a; then stage_b; else stage_c; fi %s deploy",
+                         operators[op]);
+      CHECK(len > 0 && (size_t)len < sizeof source);
+      CHECK(shell_dep_graph_parse(source, (size_t)len, "/project", NULL,
+                                  &graph) == SHELL_DEP_OK);
+      bool unguarded = false;
+      for (unsigned outputs = 0; outputs < 8; ++outputs) {
+        bool condition = (outputs & 1u) != 0;
+        unsigned chosen = condition ? 2u : 4u;
+        bool success = (outputs & chosen) != 0;
+        bool checked =
+            (condition && (guards & 1u)) || (success && (guards & chosen));
+        bool runs = op == 0 || (op == 1) == success;
+        unguarded |= runs && !checked;
+      }
+      sg_effect_result_t effect;
+      CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
+            SG_OK);
       CHECK(effect.status ==
             (unguarded ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH));
       if (unguarded)
