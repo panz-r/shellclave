@@ -21146,6 +21146,12 @@ TEST(lowered_loop_printf_left_aligned_literal_fields) {
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in text; do printf '%-1025s' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in text; do printf '%-s %-c' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in text; do printf '%-n' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
   pass_count++;
 }
 

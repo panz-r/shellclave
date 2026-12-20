@@ -27819,6 +27819,10 @@ static SHELL_NONNULL(2, 3,
     return true;
   }
   if (*state == DEP_PRINTF_LEFT_WIDTH_START) {
+    if (byte == 's' || byte == 'c') {
+      *state = DEP_PRINTF_TEXT;
+      return true;
+    }
     if (byte == '.') {
       *state = DEP_PRINTF_PRECISION_START;
       return true;
