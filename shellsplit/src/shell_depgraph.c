@@ -12711,18 +12711,24 @@ static SHELL_NONNULL(2) bool dep_ulimit_alpha_byte(unsigned char byte,
  * set a limit. Recognize the default and selected single-resource forms. */
 static SHELL_NONNULL(1) bool dep_ulimit_bad_default_value(
     const dep_token_list_t *tokens, uint32_t command) {
-  bool resource = false, seen = false, bad = false;
+  bool resource = false, seen = false, bad = false, end_options = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    /* Once no resource owns an argument, -- ends resource selection. */
+    if (!resource && !seen && !end_options &&
+        dep_token_static_equals(word, "--")) {
+      end_options = true;
+      continue;
+    }
     dep_short_options_t mode = {.allowed = "SH"};
-    if (!resource && !seen &&
+    if (!resource && !seen && !end_options &&
         shell_source_visit_static_argument(word->start, word->len,
                                            dep_short_option_byte, &mode) &&
         mode.phase == 2 && !mode.bad)
       continue;
-    if (!resource && !seen &&
+    if (!resource && !seen && !end_options &&
         (dep_token_static_equals(word, "-c") ||
          dep_token_static_equals(word, "-d") ||
          dep_token_static_equals(word, "-f") ||
