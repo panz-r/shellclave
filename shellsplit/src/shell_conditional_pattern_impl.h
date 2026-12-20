@@ -3462,9 +3462,30 @@ static SHELL_NONNULL(1, 4) bool case_proof_repetition_generators_cover(
   if (case_proof_repetition_word(source, source, word, stop, outer) ||
       case_proof_repetition_finite_covers(source, word, stop, outer))
     return true;
+  if (depth == MAX_REPEAT_DEPTH)
+    return false;
+  if (stop - word >= 3 && (source[word] == '@' || source[word] == '?') &&
+      source[word + 1] == '(') {
+    if (!shell_source_work_charge(2) ||
+        (source[word] == '?' && !outer->nullable))
+      return false;
+    /* Each branch of a whole exact/optional group is independent. A
+     * surrounding sequence would need its own concatenation proof. */
+    for (size_t at = word + 2; at < stop;) {
+      size_t after;
+      if (!case_proof_choice_delimiter(source, at, stop, &after) ||
+          (after == at ? !outer->nullable
+                       : !case_proof_repetition_generators_cover(
+                             source, at, after, outer, depth + 1)))
+        return false;
+      if (source[after] == ')')
+        return after + 1 == stop;
+      at = after + 1;
+    }
+    return false;
+  }
   case_proof_repetition_t inner;
-  if (depth == MAX_REPEAT_DEPTH ||
-      !case_proof_repetition_parts(source, word, stop, true, &inner))
+  if (!case_proof_repetition_parts(source, word, stop, true, &inner))
     return false;
   bool leading = inner.list != word + 2;
   bool trailing = inner.close + 1 != stop;
