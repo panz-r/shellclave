@@ -11884,6 +11884,9 @@ static SHELL_NONNULL(1) bool dep_umask_bad_number(
   return false;
 }
 
+static SHELL_NONNULL(1, 2) uint32_t
+    dep_static_short_flags(const dep_token_t *word, const char *allowed);
+
 /* Listing or deleting hash entries requires at least one name. */
 static SHELL_NONNULL(1) bool dep_hash_missing_names(
     const dep_token_list_t *tokens, uint32_t command) {
@@ -11894,14 +11897,16 @@ static SHELL_NONNULL(1) bool dep_hash_missing_names(
     const dep_token_t *word = &tokens->tokens[i];
     if (end_options)
       return false;
-    if (dep_token_static_equals(word, "--"))
+    if (dep_token_static_equals(word, "--")) {
       end_options = true;
-    else if (dep_token_static_equals(word, "-t") ||
-             dep_token_static_equals(word, "-d"))
-      required = true;
-    else if (!dep_token_static_equals(word, "-l") &&
-             !dep_token_static_equals(word, "-r"))
+      continue;
+    }
+    /* -p owns a pathname, so it is not part of this option-only proof. */
+    uint32_t options = dep_static_short_flags(word, "dlrt");
+    if (!options)
       return false;
+    required |= (options & ((UINT32_C(1) << ('d' - 'a')) |
+                            (UINT32_C(1) << ('t' - 'a')))) != 0;
   }
   return required;
 }

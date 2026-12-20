@@ -1293,6 +1293,7 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd /tmp{part} && pwd", "/home/user", "/tmp{part}"},
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
+      {"hash -lt -- && cd /tmp; printf x", "/home/user", "/home/user"},
       {"help -- 'docs/*' && cd /tmp; printf x", "/home/user", "/home/user"},
       {"wait -nZ && cd /tmp; printf x", "/home/user", "/home/user"},
       {"printf '%02Z' 3 && cd /tmp; printf x", "/home/user", "/home/user"},
@@ -1406,6 +1407,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "hash -lt -- printf && cd \"$destination\"; printf x",
       "help -- 'pr*' && cd \"$destination\"; printf x",
       "wait -n && cd \"$destination\"; printf x",
       "printf '%02d' 3 && cd \"$destination\"; printf x",
