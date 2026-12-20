@@ -1494,6 +1494,10 @@ TEST(cwd_decoded_operand_matrix) {
        "/home/user"},
       {"builtin command -VV || cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
+      {"getopts a 2name -a && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin getopts >report -- a \"\" -a && cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
       {"cd -PL /tmp && pwd", "/home/user", "/tmp"},
       {"cd -P / && pwd", "/home/user", "/"},
       {"cd -P /./../. && pwd", "/home/user", "/"},
@@ -1523,6 +1527,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "getopts a _2name -a && cd \"$destination\"; printf x",
       "command -vV definitely_unknown_name || cd \"$destination\"; printf x",
       "getopts a good_name -a && cd \"$destination\"; printf x",
       "history -s \"$maybe\" -Z || cd \"$destination\"; printf x",

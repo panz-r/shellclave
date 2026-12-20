@@ -12860,14 +12860,21 @@ static bool dep_getopts_plain_spec_byte(unsigned char byte, void *unused) {
   return shell_ascii_alnum(byte) || byte == ':';
 }
 
+typedef struct {
+  bool nonempty;
+  bool invalid;
+} dep_getopts_plain_name_t;
+
 static SHELL_NONNULL(2) bool dep_getopts_plain_name_byte(unsigned char byte,
                                                          void *context) {
-  bool *punctuation = context;
-  *punctuation |= shell_ascii_in("/.-", byte);
+  dep_getopts_plain_name_t *name = context;
+  name->invalid |= (!name->nonempty && byte >= '0' && byte <= '9') ||
+                   shell_ascii_in("/.-", byte);
+  name->nonempty = true;
   return shell_ascii_alnum(byte) || shell_ascii_in("_/.-", byte);
 }
 
-/* Plain ASCII destination names containing punctuation fail Bash's
+/* Empty, digit-leading or punctuation-bearing plain names fail Bash's
  * identifier check. This proof excludes subscripts and expansions.
  * Keep OPTIND/OPTARG effects: Bash may update them before rejecting it. */
 static SHELL_NONNULL(1) bool dep_getopts_bad_destination(
@@ -12889,11 +12896,10 @@ static SHELL_NONNULL(1) bool dep_getopts_bad_destination(
           !shell_builtin_word_guarantees_argument(word->start, word->len))
         return false;
     } else {
-      bool punctuation = false;
-      return shell_source_visit_static_argument(word->start, word->len,
-                                                dep_getopts_plain_name_byte,
-                                                &punctuation) &&
-             punctuation;
+      dep_getopts_plain_name_t name = {0};
+      return shell_source_visit_static_argument(
+                 word->start, word->len, dep_getopts_plain_name_byte, &name) &&
+             (!name.nonempty || name.invalid);
     }
     ++operand;
   }
