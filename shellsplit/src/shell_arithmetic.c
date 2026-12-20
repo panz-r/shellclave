@@ -215,12 +215,15 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return (arithmetic_value_t){.nonzero = true};
     }
   }
-  /* Both possible quotients have a zero low 63-bit field. The
-   * negative alternative arises only at the two's-complement minimum. */
-  if (op == OP_BITAND &&
-      ((left.boundary_quotient && right.known && right.value >= 0) ||
-       (right.boundary_quotient && left.known && left.value >= 0)))
-    return known(0);
+  /* The quotient has only bit 63 set: at width 64 it is the
+   * signed minimum, while at larger widths it is positive 2^63.
+   * In either case an exact signed 64-bit mask sets bit 63 iff negative. */
+  if (op == OP_BITAND) {
+    if (left.boundary_quotient && right.known)
+      return right.value < 0 ? left : known(0);
+    if (right.boundary_quotient && left.known)
+      return left.value < 0 ? right : known(0);
+  }
   if (op == OP_OR || op == OP_AND) {
     if (!truth_known(left) || !truth_known(right))
       return (arithmetic_value_t){0};
