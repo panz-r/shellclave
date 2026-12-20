@@ -353,12 +353,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                                          : PARITY_UNKNOWN};
     }
     /* The only difference between -1 and -2 is bit zero. Either
-     * value leaves an exact mask with a clear low bit unchanged. */
+     * value leaves a defined operand with a clear low bit unchanged. */
     if (op == OP_BITAND) {
-      if (left.lower_two && truth_nonzero(left) && right.known &&
+      if (left.lower_two && truth_nonzero(left) && evaluation_defined(right) &&
           parity(right) == PARITY_EVEN)
         return right;
-      if (right.lower_two && truth_nonzero(right) && left.known &&
+      if (right.lower_two && truth_nonzero(right) && evaluation_defined(left) &&
           parity(left) == PARITY_EVEN)
         return left;
     }
