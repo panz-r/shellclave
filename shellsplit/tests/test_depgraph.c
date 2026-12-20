@@ -1464,6 +1464,10 @@ TEST(cwd_decoded_operand_matrix) {
        "/home/user"},
       {"command history -cc -- || cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
+      {"shopt -p -- bad/name && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin shopt >report -po bad/name && cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
       {"cd -PL /tmp && pwd", "/home/user", "/tmp"},
       {"cd -P / && pwd", "/home/user", "/"},
       {"cd -P /./../. && pwd", "/home/user", "/"},
@@ -1493,6 +1497,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "shopt -p -o errexit && cd \"$destination\"; printf x",
       "history -c -- 3 || cd \"$destination\"; printf x",
       "shift 001 || cd \"$destination\"; printf x",
       "cd \"$OPTIONS\" \"$maybe\"; pwd",

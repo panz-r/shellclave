@@ -12222,7 +12222,7 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
         end_options = true;
         continue;
       }
-      if (dep_static_short_flags(word, "qo"))
+      if (dep_static_short_flags(word, "pqo"))
         continue;
     }
     /* A proved non-option starts operand parsing just like explicit --. */
