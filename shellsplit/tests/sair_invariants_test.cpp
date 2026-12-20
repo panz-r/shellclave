@@ -10,6 +10,7 @@ bool dynamic_terminal_option_guards(arena &workspace) {
     const char *value;
     bool enters, modeled;
     unsigned reads = 1;
+    shell_dep_scalar_fact_kind_t kind = SHELL_DEP_SCALAR_EXACT;
   } cases[] = {
       {R"(-t "$x")", "not-a-fd", false, true},
       {R"(-o "$x")", "shellclave_no_such_option", false, true},
@@ -87,6 +88,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {R"(-z ${x}""${x})", "", true, true, 2},
       {"-f ${x}${x}", "", false, true, 2},
       {"-e $''${x}", "", false, true, 1},
+      {"-e ${x:-}", nullptr, false, true, 1, SHELL_DEP_SCALAR_NULLISH},
+      {"-e $x", nullptr, false, false, 1, SHELL_DEP_SCALAR_NULLISH},
       {"-e $'a'${x}", "", false, false, 1},
       {"-e \"${x:+}\"", "file", false, true, 1},
       {"-e \"${x:-}\"", "", false, true, 1},
@@ -144,8 +147,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
         "x",
         fixture.value,
         1,
-        static_cast<uint32_t>(strlen(fixture.value)),
-        SHELL_DEP_SCALAR_EXACT,
+        fixture.value ? static_cast<uint32_t>(strlen(fixture.value)) : 0,
+        fixture.kind,
         0,
         {}};
     auto status = shell_dep_graph_parse_with_entry_scalars(

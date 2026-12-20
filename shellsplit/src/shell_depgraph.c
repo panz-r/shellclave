@@ -36746,6 +36746,9 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
     return false;
   variable = dep_for_find_bound_parameter(vars, choice.name, choice.name_length,
                                           choice.name_logical_length);
+  if (variable && variable->kind == SHELL_DEP_SCALAR_NULLISH &&
+      choice.op == 'D' && !choice.operand_length)
+    return true; /* Both absent and empty bindings select the empty default. */
   if (!variable || variable->kind != SHELL_DEP_SCALAR_EXACT ||
       !variable->value || !variable->value->word.first)
     return false;
