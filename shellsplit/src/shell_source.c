@@ -1805,6 +1805,7 @@ shell_source_status_t shell_parse_draft(const char *source, size_t length,
   shell_source_workspace_begin(&previous, source, length,
                                limits ? limits->workspace : NULL,
                                limits ? limits->workspace_size : 0);
+  bool prefix_attempted = false;
   shell_source_status_t status = shell_source_bytes_status(source, length);
   if (status != SHELL_SOURCE_COMPLETE)
     goto done;
@@ -1845,6 +1846,7 @@ shell_source_status_t shell_parse_draft(const char *source, size_t length,
     }
     shell_limits_t strict = limits ? *limits : SHELL_LIMITS_DEFAULT;
     strict.strict_mode = true;
+    prefix_attempted = true;
     shell_error_t error = shell_parse_prevalidated(source, out->prefix_length,
                                                    &strict, &out->prefix);
     if (error != SHELL_OK) {
@@ -1861,7 +1863,8 @@ done:
   if (status != SHELL_SOURCE_INVALID)
     out->invalid_at = UINT32_MAX;
   if (status != SHELL_SOURCE_COMPLETE && status != SHELL_SOURCE_INCOMPLETE) {
-    memset(&out->prefix, 0, sizeof(out->prefix));
+    if (prefix_attempted)
+      memset(&out->prefix, 0, sizeof(out->prefix));
     out->prefix_length = out->tail_start = 0;
     for (uint32_t h = 0; h < out->header_count; h++)
       out->headers[h].complete = false;
