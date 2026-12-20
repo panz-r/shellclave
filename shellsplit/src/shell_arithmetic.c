@@ -448,15 +448,15 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                     : a == PARITY_EVEN && b == PARITY_EVEN ? PARITY_EVEN
                                                            : PARITY_UNKNOWN};
     }
-    /* -1 and -2 already have every bit except possibly bit zero
-     * set. A small nonnegative operand keeps the result in [-2,-1]. */
+    /* OR cannot clear any set bit of -1 or -2. An arbitrary defined
+     * operand can change only the low bit of this negative mask. */
     if (op == OP_BITOR) {
       bool reverse = right.lower_two && truth_nonzero(right);
       arithmetic_value_t negative = reverse ? right : left;
-      arithmetic_value_t nonnegative = reverse ? left : right;
+      arithmetic_value_t other = reverse ? left : right;
       if (negative.lower_two && truth_nonzero(negative) &&
-          (nonnegative.boolean || nonnegative.upper_two)) {
-        int a = parity(negative), b = parity(nonnegative);
+          evaluation_defined(other)) {
+        int a = parity(negative), b = parity(other);
         if (a == PARITY_ODD || b == PARITY_ODD)
           return known(-1);
         if (a == PARITY_EVEN && b == PARITY_EVEN)
