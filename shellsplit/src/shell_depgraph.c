@@ -3493,7 +3493,12 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
       bool second_argument =
           !dynamic_word ||
           shell_builtin_word_guarantees_argument(token->start, token->len);
-      return !ambiguous && second_argument ? DEP_CD_INVALID : DEP_CD_DYNAMIC;
+      /* After --, a guaranteed first word is an operand even when its
+       * value was produced by expansion. */
+      bool first_operand =
+          !ambiguous || (end_options && shell_builtin_word_guarantees_argument(
+                                            found->start, found->len));
+      return first_operand && second_argument ? DEP_CD_INVALID : DEP_CD_DYNAMIC;
     }
     ambiguous = ambiguous || dynamic_word;
     if (!dynamic_word && dep_token_static_equals(token, ""))
