@@ -34994,6 +34994,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
          primary->predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL ||
          shell_conditional_pattern(primary->predicate) ||
          shell_conditional_order(primary->predicate));
+    bool ordered_string_right =
+        k == 1 && shell_conditional_order(primary->predicate);
     bool unary_string =
         primary->operand_count == 1 &&
         (primary->predicate == SHELL_CONDITIONAL_STRING_EMPTY ||
@@ -35004,7 +35006,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     bool numeric = shell_conditional_numeric(primary->predicate);
     const dep_loop_variable_t *scalar =
         ((unary_no_split && primary->operand_count == 1) ||
-         binary_string_left || binary_file || numeric) &&
+         binary_string_left || ordered_string_right || binary_file ||
+         numeric) &&
                 word.len && word.start[0] == '$'
             ? dep_loop_exact_scalar(word.start, word.len, loop->variables)
             : NULL;
@@ -35019,9 +35022,10 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                                                    .resolved = true,
                                                    .dynamic = true};
       entry->value = &empty;
-    } else if (scalar && (unary_string || binary_string_left || numeric ||
-                          primary->predicate == SHELL_CONDITIONAL_TERMINAL ||
-                          primary->predicate == SHELL_CONDITIONAL_OPTION_SET)) {
+    } else if (scalar &&
+               (unary_string || binary_string_left || ordered_string_right ||
+                numeric || primary->predicate == SHELL_CONDITIONAL_TERMINAL ||
+                primary->predicate == SHELL_CONDITIONAL_OPTION_SET)) {
       /* A test subject has one value even when its bytes are ordinary
        * argument separators or filename-pattern characters. */
       shell_dep_word_value_t *one = shell_source_scratch_take_array(
