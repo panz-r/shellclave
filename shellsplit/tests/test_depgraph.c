@@ -21787,8 +21787,10 @@ TEST(lowered_loop_printf_alternate_unsigned) {
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);
-  ASSERT(parse("for i in text; do printf '%#8q' \"$i\"; done", &graph) ==
-         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in text; do printf '%#8q' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in 8; do printf '%#8x|%#.3o|%#8.4X' \"$i\" \"$i\" \"$i\" "
                ">out; done",
                &graph) == SHELL_DEP_OK);
@@ -22035,8 +22037,14 @@ TEST(lowered_loop_printf_alternate_floating) {
   ASSERT(parse("for i in 1; do printf '%#8.2n' \"$i\" >out; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in 1; do printf '%#8.2q' \"$i\" >out; done", &graph) ==
-         SHELL_DEP_EUNMODELED);
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in sample; do printf '%#-Q' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in text; do printf '%#8.Q' \"$i\" >out; done", &graph) ==
          SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);
@@ -22405,7 +22413,9 @@ TEST(lowered_loop_printf_flagged_empty_precision) {
   ASSERT(parse("for i in 1; do printf '%#.1025x' \"$i\" \"$i\" >out; done",
                &graph) == SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in 1; do printf '%#.q' \"$i\" \"$i\" >out; done",
-               &graph) == SHELL_DEP_EUNMODELED);
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in 1; do printf %+.u \"$i\" \"$i\" >out; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
