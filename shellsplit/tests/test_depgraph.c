@@ -30213,6 +30213,24 @@ TEST(case_empty_breaking_suffix_converges) {
   pass_count++;
 }
 
+TEST(case_locale_empty_break_converges) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case é in ?) ;; x) ;& y) ;; esac && cat <input", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int input = find_file_doc(&graph, "input");
+  int cat = find_first_cmd(&graph);
+  for (uint32_t i = 0; i < graph.node_count; i++)
+    if (input >= 0 && has_edge(&graph, SHELL_EDGE_READ, (uint32_t)input, i))
+      cat = (int)i;
+  ASSERT(input >= 0 && cat >= 0 &&
+         has_edge(&graph, SHELL_EDGE_READ, (uint32_t)input, (uint32_t)cat));
+  ASSERT(parse("case é in ?) ;; é) cat <input ;; esac", &graph) ==
+         SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -32147,6 +32165,7 @@ int main(int argc, char **argv) {
   RUN(case_locale_empty_after_status_reset);
   RUN(case_forced_empty_after_status_reset);
   RUN(case_empty_breaking_suffix_converges);
+  RUN(case_locale_empty_break_converges);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);

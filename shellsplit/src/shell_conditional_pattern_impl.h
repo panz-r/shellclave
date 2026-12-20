@@ -1125,6 +1125,17 @@ shell_case_match_t shell_case_clause_match(const char *source, size_t start,
   }
 }
 
+static SHELL_NONNULL(1) bool case_arm_suffix_empty(
+    const shell_parse_result_t *parsed, uint16_t next) {
+  while (next != UINT16_MAX) {
+    const shell_case_clause_t *arm = &parsed->case_clauses[next];
+    if (arm->command_count || arm->group_count)
+      return false;
+    next = arm->next;
+  }
+  return true;
+}
+
 shell_error_t shell_case_select_arms(const char *source,
                                      const shell_parse_result_t *parsed,
                                      const shell_group_t *group,
@@ -1171,9 +1182,11 @@ shell_error_t shell_case_select_arms(const char *source,
     /* A final empty arm is transparent if no body has run or an earlier
      * selected empty arm already reset returning status to success. */
     bool empty_completion_is_neutral = !ran_body || last_empty;
-    if (value && match == SHELL_CASE_MAY_MATCH && !has_successor &&
-        empty_completion_is_neutral && !clause->command_count &&
-        !clause->group_count) {
+    if (value && match == SHELL_CASE_MAY_MATCH && group->end && !fallthrough &&
+        !retest && empty_completion_is_neutral && !clause->command_count &&
+        !clause->group_count && case_arm_suffix_empty(parsed, next)) {
+      neutral_suffix = true;
+      require_universal = false;
       selected[arm] = false;
       continue;
     }
