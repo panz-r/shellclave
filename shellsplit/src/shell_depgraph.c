@@ -13302,13 +13302,14 @@ static SHELL_NONNULL(2) bool dep_dirs_small_index_byte(unsigned char byte,
     index->signed_index = byte == '+' || byte == '-';
     return true;
   }
-  index->digits += shell_ascii_digit(byte) != 0;
+  /* Leading zeros do not consume the significant-digit bound. */
+  index->digits += shell_ascii_digit(byte) && (index->digits || byte != '0');
   return dep_caller_frame_byte(byte, &index->payload);
 }
 
 /* The direction sign is separate from the decimal payload Bash parses.
- * A second sign belongs to the decimal payload. Nine digits fit, and
- * clear runs before stack bounds can affect the exit status. */
+ * A second sign belongs to the decimal payload. Nine significant digits fit,
+ * and clear runs before stack bounds can affect the exit status. */
 static SHELL_NONNULL(1) bool dep_dirs_small_valid_index(
     const dep_token_t *word) {
   dep_dirs_small_index_t index = {0};
