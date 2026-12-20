@@ -120,7 +120,8 @@ typedef struct {
   unsigned char members[SHELL_SCALAR_PATTERN_BYTES];
   shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
   size_t length, count, after_last_close;
-  bool has_locale_set; /* atoms overapproximate locale-dependent sets */
+  bool has_locale_set;   /* atoms overapproximate locale-dependent sets */
+  bool has_nonascii_set; /* ordinary case requires an ASCII selector */
 } conditional_set_pattern_t;
 
 static SHELL_NONNULL(3) bool conditional_set_byte(unsigned char byte,
@@ -744,11 +745,23 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
           i += class_bytes; /* Skip through the outer close. */
           continue;
         }
+        size_t first_member = i;
         bool digit_seen = false;
         for (; i < p->length; ++i) {
           byte = p->bytes[i];
-          if (!p->quoted[i] && byte == ']' && members != first)
+          if (!p->quoted[i] && byte == ']' && i != first_member)
             break;
+          if (byte >= 128) {
+            /* Neither a byte of a UTF-8 member nor its code point can
+             * equal an ASCII selector unit. Keep this proof ASCII-only. */
+            size_t width = conditional_utf8_literal_width(p, i);
+            if (!width || !shell_source_work_charge(width) ||
+                conditional_range_follows(p, i + width))
+              return false;
+            p->has_nonascii_set = true;
+            i += width - 1u;
+            continue;
+          }
           if (byte == '[' && case_explicit_digit_class(p, i)) {
             if (digit_seen ||
                 sizeof(digits) - 1u > sizeof(p->members) - members)
@@ -773,8 +786,8 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
           /* A first closing bracket and edge hyphens are literal members.
            * Do not interpret an interior hyphen as a locale range. */
           bool edge_hyphen =
-              members == first || (i + 1u < p->length && !p->quoted[i + 1u] &&
-                                   p->bytes[i + 1u] == ']');
+              i == first_member || (i + 1u < p->length && !p->quoted[i + 1u] &&
+                                    p->bytes[i + 1u] == ']');
           bool subbracket = byte == '[' && !p->quoted[i] &&
                             i + 1u < p->length &&
                             strchr(":=.", p->bytes[i + 1u]);
@@ -788,7 +801,7 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
             return false;
           p->members[members++] = byte;
         }
-        if (i == p->length || members == first)
+        if (i == p->length || i == first_member)
           return false;
         atom.kind = '[';
         atom.set = (const char *)p->members + first;
@@ -840,7 +853,11 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (!subject)
     return SHELL_CASE_MAY_MATCH;
-  if (!shell_scalar_valid_literal_utf8(subject, subject_length))
+  shell_scalar_character_bounds_t bounds;
+  if (!shell_scalar_character_bounds(subject, subject_length, &bounds))
+    return SHELL_CASE_MATCH_LIMIT;
+  if (!bounds.utf8_valid ||
+      (pattern.has_nonascii_set && bounds.prefix != subject_length))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   const char *rest = subject;
   size_t remaining = subject_length;

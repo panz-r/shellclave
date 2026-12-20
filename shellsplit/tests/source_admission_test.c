@@ -1107,7 +1107,7 @@ static void case_draft_projection(void) {
       {"case x in é[ab]) :;; esac", SHELL_SOURCE_COMPLETE},
       {"[[ x == [$'\\xc3'] ]]", SHELL_SOURCE_UNSUPPORTED},
       {"[[ x == [$'\\u00e9'] ]]", SHELL_SOURCE_UNSUPPORTED},
-      {"case x in [é]) :;; esac", SHELL_SOURCE_UNSUPPORTED},
+      {"case x in [é]) :;; esac", SHELL_SOURCE_COMPLETE},
       {"[[ a == [z-a] ]]", SHELL_SOURCE_COMPLETE},
       {"[[ a == [!z-a_] ]]", SHELL_SOURCE_COMPLETE},
       {"[[ a == [[.z.]-[.a.]] ]]", SHELL_SOURCE_COMPLETE},
