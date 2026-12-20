@@ -397,6 +397,31 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       size_t middle = i + width;
       if (width > 1u && !n->word->quoted[i] &&
           case_nfa_active(n, middle, '-') &&
+          case_nfa_active(n, middle + 1u, '[') &&
+          case_nfa_active(n, middle + 2u, '.')) {
+        size_t rhs = middle + 3u;
+        if (width > n->word->count - rhs ||
+            memcmp(n->word->bytes + i, n->word->bytes + rhs, width) ||
+            !case_nfa_active(n, rhs + width, '.') ||
+            !case_nfa_active(n, rhs + width + 1u, ']') ||
+            !shell_source_work_charge(2u * width + 4u))
+          return false;
+        for (size_t j = 0; j < width; ++j)
+          if (n->word->quoted[i + j] || n->word->quoted[rhs + j])
+            return false;
+        if (n->utf8) {
+          if (n->wide_count >= sizeof n->wide_positions)
+            return false;
+          n->wide_positions[n->wide_count++] = (uint8_t)i;
+          ++set.wide_count;
+        }
+        set.excluded = 0;
+        set.uncertain = n->uncertain_set = true;
+        i = rhs + width + 1u;
+        continue;
+      }
+      if (width > 1u && !n->word->quoted[i] &&
+          case_nfa_active(n, middle, '-') &&
           width <= n->word->count - middle - 1u &&
           !memcmp(n->word->bytes + i, n->word->bytes + middle + 1u, width)) {
         for (size_t j = 0; j < width; ++j)
