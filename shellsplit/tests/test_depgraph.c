@@ -20864,6 +20864,21 @@ TEST(lowered_loop_readonly_hash_listing) {
   pass_count++;
 }
 
+TEST(lowered_loop_readonly_history_count) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in x y; do history 12 >out; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x; do history 0; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do history 100; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do history 12 -c; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_readonly_history) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do history 1 >out; done", &graph) ==
@@ -37875,6 +37890,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_open_file_limit_query_with_selection);
   RUN(lowered_loop_nullglob_query);
   RUN(lowered_loop_readonly_hash_listing);
+  RUN(lowered_loop_readonly_history_count);
   RUN(lowered_loop_readonly_history);
   RUN(lowered_loop_two_dirs_display_options);
   RUN(lowered_loop_readonly_dirs);

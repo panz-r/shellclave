@@ -27831,6 +27831,25 @@ static SHELL_NONNULL(1, 2) bool dep_loop_dirs_display_pair(
           dep_token_static_equals(second, "-l"));
 }
 
+static SHELL_NONNULL(2) bool dep_loop_history_count_byte(unsigned char byte,
+                                                         void *context) {
+  unsigned *digits = context;
+  if (!shell_ascii_digit(byte) || (!*digits && byte == '0') || *digits == 2u)
+    return false;
+  ++*digits;
+  return true;
+}
+
+/* A short positive decimal requests only display of the history tail. */
+static SHELL_NONNULL(1) bool dep_loop_history_count(
+    const dep_token_t *operand) {
+  unsigned digits = 0;
+  return shell_source_visit_static_argument(operand->start, operand->len,
+                                            dep_loop_history_count_byte,
+                                            &digits) &&
+         digits;
+}
+
 static SHELL_NONNULL(1) bool dep_loop_umask_query_option(
     const dep_token_t *option) {
   return dep_token_static_equals(option, "-S") ||
@@ -31093,7 +31112,7 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
                                          "history")) {
         uint32_t flag = dep_loop_next_operand(&tokens, first);
         if (flag == tokens.count ||
-            !dep_token_static_equals(&tokens.tokens[flag], "1") ||
+            !dep_loop_history_count(&tokens.tokens[flag]) ||
             dep_loop_next_operand(&tokens, flag + 1) != tokens.count)
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
@@ -46825,8 +46844,8 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
   if (dep_token_static_equals(&target, "history")) {
     if (cmd->token_count != 2)
       return false;
-    dep_token_t flag = {cmd->tokens[1], cmd->token_lens[1]};
-    return flag.start && flag.len && dep_token_static_equals(&flag, "1");
+    dep_token_t count = {cmd->tokens[1], cmd->token_lens[1]};
+    return count.start && count.len && dep_loop_history_count(&count);
   }
   if (dep_token_static_equals(&target, "dirs")) {
     if (cmd->token_count < 2 || cmd->token_count > 3)
