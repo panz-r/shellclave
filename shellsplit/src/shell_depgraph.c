@@ -12486,8 +12486,9 @@ static SHELL_NONNULL(2) bool dep_history_range_byte(unsigned char byte,
                                range->separator ? &range->right : &range->left);
 }
 
-/* Find malformed ASCII endpoints without assuming an index or history size. */
-static SHELL_NONNULL(1) bool dep_history_bad_range(
+/* Find a malformed ASCII position or endpoint without assuming a history size.
+ */
+static SHELL_NONNULL(1) bool dep_history_bad_position(
     const dep_token_list_t *tokens, uint32_t command) {
   unsigned phase = 0;
   dep_history_range_t range = {0};
@@ -12502,11 +12503,10 @@ static SHELL_NONNULL(1) bool dep_history_bad_range(
       return false;
     ++phase;
   }
-  return phase == 2 && range.separator &&
-         ((!range.left.outside_ascii &&
-           (range.left.invalid || !range.left.digits)) ||
-          (!range.right.outside_ascii &&
-           (range.right.invalid || !range.right.digits)));
+  return phase == 2 && ((!range.left.outside_ascii &&
+                         (range.left.invalid || !range.left.digits)) ||
+                        (range.separator && !range.right.outside_ascii &&
+                         (range.right.invalid || !range.right.digits)));
 }
 
 /* The clear option returns before printing the stack even with presentation
@@ -33870,7 +33870,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "history") &&
           (dep_history_nonnumeric_position(tokens, effective_command) ||
-           dep_history_bad_range(tokens, effective_command)))
+           dep_history_bad_position(tokens, effective_command)))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "hash") &&
