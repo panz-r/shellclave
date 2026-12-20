@@ -38905,10 +38905,11 @@ TEST(case_affix_two_scalar_holes) {
       "case \"cache-${mode}-${build}.json\" in cache-*.json) cat <first ;; "
       "*) cat <second ;; esac",
       1);
-  expect_case_affix_reads("case \"cache-${mode}-${build}-${label}.json\" in "
-                          "cache-*.json) cat <first ;; "
-                          "*) cat <second ;; esac",
-                          3);
+  expect_case_affix_reads(
+      "case \"cache-${mode}-${build}-${label}-${slot}.json\" in cache-*.json) "
+      "cat <first ;; "
+      "*) cat <second ;; esac",
+      3);
   pass_count++;
 }
 
@@ -38943,6 +38944,23 @@ TEST(case_affix_two_star_middle_cover) {
                           "cache-*release-x*.json) cat <first ;; "
                           "*) cat <second ;; esac",
                           3);
+  pass_count++;
+}
+
+TEST(case_affix_three_scalar_holes) {
+  expect_case_affix_reads("case \"cache-${mode}-${build}-${label}.json\" in "
+                          "cache-*.json) cat <first ;; "
+                          "*) cat <second ;; esac",
+                          1);
+  expect_case_affix_reads(
+      "case \"cache-${mode}-${build}-${label}-${slot}.json\" in cache-*.json) "
+      "cat <first ;; "
+      "*) cat <second ;; esac",
+      3);
+  expect_case_affix_reads("case \"x${mode}release${build}stable${label}z\" in "
+                          "xreleasez) cat <first ;; "
+                          "x*z) cat <second ;; esac",
+                          2);
   pass_count++;
 }
 
@@ -41269,6 +41287,7 @@ int main(int argc, char **argv) {
   RUN(case_affix_scalar_middle_minimum);
   RUN(case_affix_finite_bracket_width);
   RUN(case_affix_two_star_middle_cover);
+  RUN(case_affix_three_scalar_holes);
   RUN(case_length_wildcards_between_groups);
   RUN(case_length_leading_wildcards_before_complement);
   RUN(case_length_empty_quotes_in_exclusion);

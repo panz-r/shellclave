@@ -5409,9 +5409,13 @@ static SHELL_NONNULL(1, 2) bool case_proof_universal_length_arm(
   return (exact & below) == below;
 }
 
+enum { CASE_SELECTOR_MAX_HOLES = 3 };
+
 typedef struct {
-  const char *prefix, *suffix, *middle;
-  size_t prefix_length, suffix_length, middle_length;
+  const char *prefix, *suffix;
+  const char *middle[CASE_SELECTOR_MAX_HOLES - 1];
+  size_t prefix_length, suffix_length;
+  size_t middle_length[CASE_SELECTOR_MAX_HOLES - 1];
 } case_selector_affixes_t;
 
 static bool case_selector_literal_byte(unsigned char byte) {
@@ -5442,7 +5446,7 @@ static SHELL_NONNULL(1, 3) bool case_selector_skip_scalar(const char *word,
 }
 
 /* Quoted scalar expansions cannot change either outer literal run.
- * Keep at most two holes; a larger word falls back to ordinary dispatch. */
+ * Keep at most three holes; a larger word falls back to ordinary dispatch. */
 static case_selector_affixes_t case_selector_affixes(const char *word,
                                                      size_t length) {
   case_selector_affixes_t none = {0};
@@ -5452,7 +5456,7 @@ static case_selector_affixes_t case_selector_affixes(const char *word,
     return none;
   size_t limit = length - 1;
   size_t cursor = 1, prefix_end = 0, suffix = 1;
-  size_t middle = 1, middle_length = 0;
+  case_selector_affixes_t affixes = {.prefix = word + 1};
   unsigned holes = 0;
   while (cursor < limit) {
     unsigned char byte = (unsigned char)word[cursor];
@@ -5460,13 +5464,13 @@ static case_selector_affixes_t case_selector_affixes(const char *word,
       ++cursor;
       continue;
     }
-    if (byte != '$' || holes == 2)
+    if (byte != '$' || holes == CASE_SELECTOR_MAX_HOLES)
       return none;
     if (!holes)
       prefix_end = cursor;
     else {
-      middle = suffix;
-      middle_length = cursor - suffix;
+      affixes.middle[holes - 1] = word + suffix;
+      affixes.middle_length[holes - 1] = cursor - suffix;
     }
     if (!case_selector_skip_scalar(word, limit, &cursor))
       return none;
@@ -5475,9 +5479,10 @@ static case_selector_affixes_t case_selector_affixes(const char *word,
   }
   if (!holes)
     return none;
-  return (case_selector_affixes_t){word + 1,       word + suffix,
-                                   word + middle,  prefix_end - 1,
-                                   limit - suffix, middle_length};
+  affixes.suffix = word + suffix;
+  affixes.prefix_length = prefix_end - 1;
+  affixes.suffix_length = limit - suffix;
+  return affixes;
 }
 
 /* The original dispatch covers continuations and status joins. This local
@@ -5528,7 +5533,7 @@ static SHELL_NONNULL(1) bool case_affix_fixed_pattern_too_short(
  * island must fit wholly inside the selector's guaranteed middle run. */
 static SHELL_NONNULL(1, 3) bool case_affix_middle_cover(
     const char *word, size_t length, const case_selector_affixes_t *affixes) {
-  if (!affixes->middle_length || !shell_source_work_charge(length))
+  if (!affixes->middle_length[0] || !shell_source_work_charge(length))
     return false;
   size_t first = length, second = length;
   for (size_t i = 0; i < length; ++i) {
@@ -5555,10 +5560,10 @@ static SHELL_NONNULL(1, 3) bool case_affix_middle_cover(
              length - second - 1))
     return false;
   size_t island = second - first - 1;
-  for (size_t i = 0; i + island <= affixes->middle_length; ++i) {
+  for (size_t i = 0; i + island <= affixes->middle_length[0]; ++i) {
     if (!shell_source_work_charge(island))
       return false;
-    if (!memcmp(word + first + 1, affixes->middle + i, island))
+    if (!memcmp(word + first + 1, affixes->middle[0] + i, island))
       return true;
   }
   return false;
@@ -5571,8 +5576,8 @@ static SHELL_NONNULL(1, 2, 3) shell_case_match_t
                               const shell_case_clause_t *clause,
                               const case_selector_affixes_t *affixes) {
   size_t cursor = clause->patterns_start;
-  size_t minimum =
-      affixes->prefix_length + affixes->suffix_length + affixes->middle_length;
+  size_t minimum = affixes->prefix_length + affixes->suffix_length +
+                   affixes->middle_length[0] + affixes->middle_length[1];
   bool maybe = false;
   while (cursor < clause->body_start) {
     size_t start = cursor, end;
@@ -5639,7 +5644,7 @@ shell_error_t shell_case_select_arms(const char *source,
   case_selector_affixes_t affixes =
       case_selector_affixes(unresolved_word, unresolved_length);
   bool use_affixes = (affixes.prefix_length || affixes.suffix_length ||
-                      affixes.middle_length) &&
+                      affixes.middle_length[0] || affixes.middle_length[1]) &&
                      case_selector_ordinary_arms(parsed, group);
   bool remaining = true;
   bool forced = false, ran_body = false, uncertain = false;
