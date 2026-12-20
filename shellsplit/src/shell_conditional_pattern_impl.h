@@ -2532,18 +2532,19 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
       pieces[piece_count++] = (case_proof_word_piece_t){
           .offset = (uint16_t)(begin - start), .length = (uint16_t)(i - begin)};
     } else if (pattern[i] == '[') {
-      ++i;
-      while (i < end && pattern[i] != ']') {
-        if (!shell_source_work_charge(1) ||
-            !case_proof_ascii_member((unsigned char)pattern[i]))
+      bool complement;
+      uint64_t members =
+          case_proof_fixed_atom(pattern, end, &i, true, &complement);
+      if (!members || complement)
+        return false;
+      static const unsigned char values[] =
+          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+      for (; members; members &= members - 1) {
+        if (!shell_source_work_charge(1))
           return false;
         pieces[piece_count++] = (case_proof_word_piece_t){
-            .offset = (uint16_t)(i - start), .length = 1};
-        ++i;
+            .list_end = 1, .length = 1, .member = values[shell_ctz64(members)]};
       }
-      if (i == end || piece_count == first || !shell_source_work_charge(1))
-        return false;
-      ++i;
     } else {
       char op = pattern[i];
       if ((op != '@' && op != '?') || end - i < 4 || pattern[i + 1] != '(' ||
