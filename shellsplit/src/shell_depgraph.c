@@ -13246,9 +13246,10 @@ static SHELL_NONNULL(1) bool dep_dirs_bad_operand(
         dep_token_static_equals(word, "-p") ||
         dep_token_static_equals(word, "-v"))
       continue;
-    if (dep_token_static_equals(word, "--") ||
-        dep_token_static_equals(word, "--help"))
+    if (dep_token_static_equals(word, "--"))
       return false;
+    if (dep_token_static_equals(word, "--help"))
+      return true; /* Usage at argv[1], invalid index elsewhere. */
     dep_dirs_index_t index = {0};
     if (!shell_source_visit_static_argument(word->start, word->len,
                                             dep_dirs_index_byte, &index))
