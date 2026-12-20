@@ -28182,6 +28182,17 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     *state = left ? DEP_PRINTF_GROUPING_LEFT : DEP_PRINTF_GROUPING;
     return true;
   }
+  if (((*state == DEP_PRINTF_GROUPING || *state == DEP_PRINTF_GROUPING_LEFT) &&
+       *modifier == '\'' && byte == '#') ||
+      ((*state == DEP_PRINTF_ALT_FORM || *state == DEP_PRINTF_ALT_LEFT) &&
+       byte == '\'')) {
+    const bool left = *state == DEP_PRINTF_ALT_LEFT ||
+                      *state == DEP_PRINTF_GROUPING_LEFT ||
+                      (*state == DEP_PRINTF_ALT_FORM && *modifier == '#');
+    *modifier = 'A';
+    *state = left ? DEP_PRINTF_SIGNED_ALT_LEFT : DEP_PRINTF_SIGNED_ALT;
+    return true;
+  }
   if (*state == DEP_PRINTF_GROUPING && byte == '-') {
     /* Use the same grouped conversion set in either flag order. */
     *state = DEP_PRINTF_GROUPING_LEFT;
@@ -28229,8 +28240,9 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
       return true;
     } else {
-      *state =
-          shell_ascii_in("fFeEgGaA", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      *state = shell_ascii_in(*modifier == 'A' ? "fFgG" : "fFeEgGaA", byte)
+                   ? DEP_PRINTF_TEXT
+                   : DEP_PRINTF_BAD;
       return *state == DEP_PRINTF_TEXT;
     }
   }
@@ -28264,11 +28276,13 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     return true;
   }
   if (*state == DEP_PRINTF_LONG_DOUBLE_LENGTH) {
-    *state =
-        shell_ascii_in(
-            (*modifier == '\'' || *modifier == 'G') ? "fFgG" : "fFeEgGaA", byte)
-            ? DEP_PRINTF_TEXT
-            : DEP_PRINTF_BAD;
+    *state = shell_ascii_in(
+                 (*modifier == '\'' || *modifier == 'G' || *modifier == 'A')
+                     ? "fFgG"
+                     : "fFeEgGaA",
+                 byte)
+                 ? DEP_PRINTF_TEXT
+                 : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT && byte == 'h') {
@@ -28424,7 +28438,8 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
         }
       }
       if (*modifier) {
-        const char *conversions = *modifier == 'F'    ? "fFeEgGaA"
+        const char *conversions = *modifier == 'A'    ? "fFgG"
+                                  : *modifier == 'F'  ? "fFeEgGaA"
                                   : *modifier == '#'  ? "oxXfFeEgGaA"
                                   : *modifier == 'G'  ? "difFgG"
                                   : *modifier == '\'' ? "diufFgG"
@@ -28475,7 +28490,8 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
         }
       }
       if (*modifier) {
-        const char *conversions = *modifier == 'F'    ? "fFeEgGaA"
+        const char *conversions = *modifier == 'A'    ? "fFgG"
+                                  : *modifier == 'F'  ? "fFeEgGaA"
                                   : *modifier == '#'  ? "oxXfFeEgGaA"
                                   : *modifier == 'G'  ? "difFgG"
                                   : *modifier == '\'' ? "diufFgG"
@@ -28522,7 +28538,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
       return true;
     }
-    if (byte == 'l' && *modifier != 'F') {
+    if (byte == 'l' && (*modifier != 'F' && *modifier != 'A')) {
       /* Precision is bounded for wide strings, but keep wide characters
        * outside the precision subset. */
       *state = DEP_PRINTF_ZERO_PRECISION_LONG;
@@ -28530,12 +28546,14 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     }
     /* The short and integer-only lengths cannot admit wide text. */
     dep_printf_state_t length = dep_printf_integer_length(byte);
-    if (*modifier != 'F' && (length == DEP_PRINTF_SHORT_LENGTH ||
-                             length == DEP_PRINTF_INTEGER_LENGTH)) {
+    if ((*modifier != 'F' && *modifier != 'A') &&
+        (length == DEP_PRINTF_SHORT_LENGTH ||
+         length == DEP_PRINTF_INTEGER_LENGTH)) {
       *state = length;
       return true;
     }
-    const char *conversions = *modifier == 'F'   ? "fFeEgGaA"
+    const char *conversions = *modifier == 'A'   ? "fFgG"
+                              : *modifier == 'F' ? "fFeEgGaA"
                               : *modifier == '#' ? "oxXfFeEgGaA"
                               : *modifier == '+' || *modifier == ' '
                                   ? "difFeEgGaA"
