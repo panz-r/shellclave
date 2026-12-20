@@ -1306,6 +1306,7 @@ shell_error_t shell_case_select_arms(const char *source,
   shell_case_dispatch_t result = {.first_body = UINT16_MAX};
   uint16_t next = group->case_first_clause;
   uint16_t misses[SHELL_MAX_CASE_CLAUSES], miss_count = 0;
+  uint16_t collapsed_until = 0;
   for (uint16_t arm = 0; arm < group->case_clause_count; ++arm) {
     if (shell_source_resource_error() != SHELL_OK)
       return SHELL_ETRUNC;
@@ -1322,13 +1323,29 @@ shell_error_t shell_case_select_arms(const char *source,
     if (fallthrough && group->end && !subject && remaining && !forced &&
         !require_universal && !result.sequential && !clause->command_count &&
         !clause->group_count) {
-      const shell_case_clause_t *following = &parsed->case_clauses[next];
-      if (!following->command_count && !following->group_count &&
-          (following->terminator == SHELL_CASE_END_BREAK ||
-           following->terminator == SHELL_CASE_END_IMPLICIT) &&
-          case_same_pattern_spelling(source, clause, following))
-        /* Matching forces the empty break; missing skips both tests. */
+      if (arm < collapsed_until)
         fallthrough = false;
+      else {
+        uint16_t offset = arm;
+        for (uint16_t look = next; look != UINT16_MAX;) {
+          const shell_case_clause_t *following = &parsed->case_clauses[look];
+          ++offset;
+          if (following->command_count || following->group_count ||
+              !case_same_pattern_spelling(source, clause, following))
+            break;
+          if (following->terminator == SHELL_CASE_END_BREAK ||
+              following->terminator == SHELL_CASE_END_IMPLICIT) {
+            /* Matching forces the entire empty chain through its break;
+             * missing skips every identical pattern test in that chain. */
+            collapsed_until = offset;
+            fallthrough = false;
+            break;
+          }
+          if (following->terminator != SHELL_CASE_END_FALLTHROUGH)
+            break;
+          look = following->next;
+        }
+      }
     }
     /* An empty retest arm does not consume any selector alternatives.
      * Still admit its pattern before continuing. */
