@@ -19,6 +19,7 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {"! -n $x", "", true, true},
       {"-t $x", "", false, true},
       {"-o $x", "", false, true},
+      {"\"price \\$ \"${x} == 'price $ one two'", "one two", true, true, 1},
       {"'path\\ '${x} == 'path\\ one two'", "one two", true, true, 1},
       {"'price $ '${x} == 'price $ one two'", "one two", true, true, 1},
       {"'räksmörgås '${x} == 'räksmörgås one two'", "one two", true, true, 1},
