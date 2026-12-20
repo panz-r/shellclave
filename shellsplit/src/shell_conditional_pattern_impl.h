@@ -1293,8 +1293,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           pattern.bytes[inner + 1u] == '.' &&
           case_wide_collating_end(&pattern, inner, &width) == stop - 1u;
       bool raw =
-          !named && bracket && leading_star != trailing_star &&
-          pattern.bytes[inner] >= 128u &&
+          !named && bracket && pattern.bytes[inner] >= 128u &&
           (width = conditional_utf8_literal_width(&pattern, inner)) != 0 &&
           width == stop - 1u - inner;
       if (named || raw) {
@@ -1325,12 +1324,21 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
          * a strict UTF-8 selector. A complement matches every such byte. */
         bool byte_hit = negate;
         if (raw) {
-          if (!shell_source_work_charge(width))
-            return SHELL_CASE_MATCH_LIMIT;
-          size_t edge = leading_star ? subject_length - 1u : 0u;
-          byte_hit =
-              (memchr(pattern.bytes + member_at, (unsigned char)subject[edge],
-                      width) != NULL) != negate;
+          byte_hit = false;
+          size_t first =
+              leading_star && !trailing_star ? subject_length - 1u : 0u;
+          size_t last =
+              leading_star && trailing_star ? subject_length : first + 1u;
+          for (size_t j = first; j < last; ++j) {
+            if (!shell_source_work_charge(width))
+              return SHELL_CASE_MATCH_LIMIT;
+            bool member = memchr(pattern.bytes + member_at,
+                                 (unsigned char)subject[j], width) != NULL;
+            if (member != negate) {
+              byte_hit = true;
+              break;
+            }
+          }
         }
         *modes |= (wide_hit ? CASE_MATCH_UTF8_MODE : 0u) |
                   (byte_hit ? CASE_MATCH_BYTE_MODE : 0u);
