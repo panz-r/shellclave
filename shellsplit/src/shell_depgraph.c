@@ -12738,9 +12738,8 @@ static SHELL_NONNULL(1) bool dep_command_without_subject(
       return false;
     if (dep_token_static_equals(word, "--"))
       end_options = true;
-    else if (!dep_token_static_equals(word, "-v") &&
-             !dep_token_static_equals(word, "-V") &&
-             !dep_token_static_equals(word, "-p"))
+    else if (!dep_token_static_equals(word, "-V") &&
+             !dep_static_short_flags(word, "pv"))
       return false;
   }
   return true;
