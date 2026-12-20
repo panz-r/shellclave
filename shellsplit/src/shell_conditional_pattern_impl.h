@@ -873,21 +873,37 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"},
       {"[:xdigit:]", "0123456789ABCDEFabcdef"},
   };
-  if (p->length < 4 || p->bytes[0] != '[' || p->bytes[p->length - 1] != ']')
+  /* Inert ASCII affixes force the one remaining selector unit. */
+  size_t left = 0, right = p->length;
+  while (left < right && shell_ascii_alnum(p->bytes[left]))
+    ++left;
+  while (right > left && shell_ascii_alnum(p->bytes[right - 1u]))
+    --right;
+  if (right - left < 4u || p->bytes[left] != '[' || p->bytes[right - 1u] != ']')
     return SHELL_CASE_UNSUPPORTED_PATTERN;
-  for (size_t i = 0; i < p->length; ++i)
+  for (size_t i = left; i < right; ++i)
     if (p->quoted[i])
       return SHELL_CASE_UNSUPPORTED_PATTERN;
-  bool negate = p->bytes[1] == '!' || p->bytes[1] == '^';
-  size_t first = 1u + negate;
+  bool negate = p->bytes[left + 1u] == '!' || p->bytes[left + 1u] == '^';
+  size_t first = left + 1u + negate;
   for (size_t i = 0; i < sizeof(classes) / sizeof(*classes); ++i) {
     size_t width = strlen(classes[i].term);
-    if (p->length != first + width + 1u ||
+    if (right != first + width + 1u ||
         memcmp(p->bytes + first, classes[i].term, width))
       continue;
     *recognized = true;
     if (!subject)
       return SHELL_CASE_MAY_MATCH;
+    size_t suffix = p->length - right;
+    if (subject_length < left + suffix)
+      return SHELL_CASE_NO_MATCH;
+    if (!shell_source_work_charge(left + suffix))
+      return SHELL_CASE_MATCH_LIMIT;
+    if (memcmp(p->bytes, subject, left) ||
+        memcmp(p->bytes + right, subject + subject_length - suffix, suffix))
+      return SHELL_CASE_NO_MATCH;
+    subject += left;
+    subject_length -= left + suffix;
     /* One bracket atom cannot consume a zero-length selector in either
      * character mode, including when its membership test is negated. */
     if (!subject_length)
