@@ -38632,6 +38632,46 @@ TEST(case_length_complemented_star_tails) {
   pass_count++;
 }
 
+/* Use real graph edges rather than arm counters: a possible branch must
+ * retain its file read, and refining dispatch must keep the selector read. */
+static SHELL_NONNULL(1) void expect_case_affix_reads(const char *source,
+                                                     unsigned expected) {
+  shell_dep_graph_t graph;
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int one = find_file_doc(&graph, "first");
+  int two = find_file_doc(&graph, "second");
+  int three = find_file_doc(&graph, "third");
+  unsigned observed = 0, scalar_reads = 0;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    if (edge->type == SHELL_EDGE_READ) {
+      observed |= one >= 0 && edge->from == (uint32_t)one ? 1u : 0u;
+      observed |= two >= 0 && edge->from == (uint32_t)two ? 2u : 0u;
+      observed |= three >= 0 && edge->from == (uint32_t)three ? 4u : 0u;
+    } else if (edge->type == SHELL_EDGE_ENV &&
+               edge->flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+      const shell_dep_node_t *node = &graph.nodes[edge->from];
+      if (node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_ENVVAR &&
+          node->doc.name_len == 4 && !memcmp(node->doc.name, "mode", 4))
+        ++scalar_reads;
+    }
+  }
+  ASSERT(observed == expected);
+  ASSERT(scalar_reads == 1);
+}
+
+TEST(case_affix_prefix_exclusion) {
+  expect_case_affix_reads(
+      "case \"--theme=${mode}\" in --layout=*) cat <first ;; "
+      "--theme=light*) cat <second ;; *) cat <third ;; esac",
+      6);
+  expect_case_affix_reads("case \"--theme${mode}\" in --theme=*) cat <first ;; "
+                          "--th|--theme) cat <second ;; *) cat <third ;; esac",
+                          7);
+  pass_count++;
+}
+
 TEST(case_length_wildcards_between_groups) {
   expect_case_chosen_read("case \"$mode\" in ''|?|?"
                           "?|@(?)?@(?*)) "
@@ -40944,6 +40984,7 @@ int main(int argc, char **argv) {
   RUN(case_complement_star_separators);
   RUN(case_complement_four_exact_groups);
   RUN(case_length_complemented_star_tails);
+  RUN(case_affix_prefix_exclusion);
   RUN(case_length_wildcards_between_groups);
   RUN(case_length_leading_wildcards_before_complement);
   RUN(case_length_empty_quotes_in_exclusion);

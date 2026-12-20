@@ -5409,14 +5409,94 @@ static SHELL_NONNULL(1, 2) bool case_proof_universal_length_arm(
   return (exact & below) == below;
 }
 
+typedef struct {
+  const char *prefix;
+  size_t prefix_length;
+} case_selector_affixes_t;
+
+/* A single quoted scalar expansion can vary the suffix, but cannot change
+ * raw literal bytes before it. Give up on other quote or expansion forms. */
+static case_selector_affixes_t case_selector_affixes(const char *word,
+                                                     size_t length) {
+  case_selector_affixes_t none = {0};
+  if (length < sizeof("\"a${v}\"") - 1 || length > SHELL_CASE_LOCAL_BYTES ||
+      word[0] != '"' || word[length - 1] != '"' ||
+      !shell_source_work_charge(length))
+    return none;
+  size_t hole = 1;
+  while (hole < length - 1 &&
+         (shell_ascii_alnum((unsigned char)word[hole]) ||
+          shell_ascii_in("_-./=", (unsigned char)word[hole])))
+    ++hole;
+  if (hole == 1 || length - hole < 5 || word[hole] != '$' ||
+      word[hole + 1] != '{' || word[length - 2] != '}' ||
+      !(shell_ascii_alpha((unsigned char)word[hole + 2]) ||
+        word[hole + 2] == '_'))
+    return none;
+  for (size_t i = hole + 3; i < length - 2; ++i)
+    if (!(shell_ascii_alnum((unsigned char)word[i]) || word[i] == '_'))
+      return none;
+  return (case_selector_affixes_t){word + 1, hole - 1};
+}
+
+/* The original dispatch covers continuations and status joins. This local
+ * refinement applies only when every selected arm stops pattern testing. */
+static SHELL_NONNULL(1, 2) bool case_selector_ordinary_arms(
+    const shell_parse_result_t *parsed, const shell_group_t *group) {
+  if (!group->end)
+    return false;
+  for (uint16_t arm = group->case_first_clause; arm != UINT16_MAX;) {
+    if (!shell_source_work_charge(1))
+      return false;
+    const shell_case_clause_t *clause = &parsed->case_clauses[arm];
+    if (clause->terminator != SHELL_CASE_END_BREAK &&
+        clause->terminator != SHELL_CASE_END_IMPLICIT)
+      return false;
+    arm = clause->next;
+  }
+  return true;
+}
+
+/* Return a refinement only after ordinary admission has accepted all of
+ * the alternatives. An alternative outside the bounded proof stays possible. */
+static SHELL_NONNULL(1, 2, 3) shell_case_match_t
+    case_selector_affix_match(const char *source,
+                              const shell_case_clause_t *clause,
+                              const case_selector_affixes_t *affixes) {
+  size_t cursor = clause->patterns_start;
+  while (cursor < clause->body_start) {
+    size_t start = cursor, end;
+    unsigned char storage[SHELL_CASE_LOCAL_BYTES];
+    shell_case_pattern_t pattern;
+    if (!case_proof_alternative(source, clause->body_start, &cursor, &end) ||
+        end - start > sizeof(storage) ||
+        !shell_case_pattern_compile(source + start, end - start, storage,
+                                    &pattern))
+      return SHELL_CASE_MAY_MATCH;
+    size_t overlap = pattern.prefix_length < affixes->prefix_length
+                         ? pattern.prefix_length
+                         : affixes->prefix_length;
+    if (!shell_source_work_charge(overlap))
+      return SHELL_CASE_MAY_MATCH;
+    if (memcmp(pattern.bytes, affixes->prefix, overlap) == 0)
+      return SHELL_CASE_MAY_MATCH;
+  }
+  return SHELL_CASE_NO_MATCH;
+}
+
 shell_error_t shell_case_select_arms(const char *source,
                                      const shell_parse_result_t *parsed,
                                      const shell_group_t *group,
                                      const char *subject, size_t subject_length,
-                                     bool *possible,
+                                     const char *unresolved_word,
+                                     size_t unresolved_length, bool *possible,
                                      shell_case_dispatch_t *dispatch) {
   if (shell_source_resource_error() != SHELL_OK)
     return SHELL_ETRUNC;
+  case_selector_affixes_t affixes =
+      case_selector_affixes(unresolved_word, unresolved_length);
+  bool use_affixes =
+      affixes.prefix_length && case_selector_ordinary_arms(parsed, group);
   bool remaining = true;
   bool forced = false, ran_body = false, uncertain = false;
   bool require_universal = false, last_empty = false;
@@ -5487,6 +5567,8 @@ shell_error_t shell_case_select_arms(const char *source,
         match = SHELL_CASE_NO_MATCH;
       else if (case_proof_universal_length_arm(source, clause))
         match = SHELL_CASE_MATCH;
+      else if (use_affixes && remaining)
+        match = case_selector_affix_match(source, clause, &affixes);
     }
     if (match == SHELL_CASE_MATCH_LIMIT ||
         shell_source_resource_error() != SHELL_OK)

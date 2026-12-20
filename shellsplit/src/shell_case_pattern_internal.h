@@ -68,15 +68,15 @@ typedef struct {
 
 /* Plan dispatch for a case group in an unchanged parse of source. possible
  * has room for case_clause_count entries in source order. subject is NULL for
- * unknown, as above. Large patterns use operation-local scratch for
- * known-value matching. ETRUNC reports exhaustion; EPARSE reports unsupported
- * case syntax or locale-sensitive dispatch of a known value. On failure,
- * possible and dispatch are unchanged. */
-shell_error_t
-shell_case_select_arms(const char *source, const shell_parse_result_t *parsed,
-                       const shell_group_t *group, const char *subject,
-                       size_t subject_length, bool *possible,
-                       shell_case_dispatch_t *dispatch)
-    SHELL_NONNULL(1, 2, 3, 6, 7);
+ * unknown, as above. An optional unresolved_word is its original spelling;
+ * unresolved_length is zero without that spelling. Large patterns use
+ * operation-local scratch for known-value matching. ETRUNC reports exhaustion;
+ * EPARSE reports unsupported case syntax or locale-sensitive dispatch of a
+ * known value. On failure, possible and dispatch are unchanged. */
+shell_error_t shell_case_select_arms(
+    const char *source, const shell_parse_result_t *parsed,
+    const shell_group_t *group, const char *subject, size_t subject_length,
+    const char *unresolved_word, size_t unresolved_length, bool *possible,
+    shell_case_dispatch_t *dispatch) SHELL_NONNULL(1, 2, 3, 8, 9);
 
 #endif

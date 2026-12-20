@@ -22201,7 +22201,9 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
   dep_case_plan_t *plan = context->cases;
   shell_error_t parsed = shell_case_select_arms(
       context->cmd, context->fast, &context->fast->groups[group], subject,
-      length, plan->possible + plan->arm_base[group], &plan->group[group]);
+      length, eligible && !subject ? word->start : NULL,
+      eligible && !subject ? word->len : 0,
+      plan->possible + plan->arm_base[group], &plan->group[group]);
   if (parsed == SHELL_OK) {
     graph->nodes[owner].group.case_selector_unresolved = eligible && !subject;
     graph->nodes[owner].group.case_selection_approximate =

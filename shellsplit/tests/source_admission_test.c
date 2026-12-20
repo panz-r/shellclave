@@ -6330,8 +6330,9 @@ static void source_case_proof_transactions(void) {
     shell_source_work_limit(budget);
     bool possible[2] = {false, true};
     shell_case_dispatch_t dispatch = {.choices = 77, .empty_success = true};
-    shell_error_t error = shell_case_select_arms(
-        source, &parsed, &parsed.groups[0], "x", 1, possible, &dispatch);
+    shell_error_t error =
+        shell_case_select_arms(source, &parsed, &parsed.groups[0], "x", 1, NULL,
+                               0, possible, &dispatch);
     if (error == SHELL_OK) {
       CHECK(possible[0] && !possible[1]);
       CHECK(dispatch.choices == 1 && !dispatch.empty_success);
@@ -6398,12 +6399,12 @@ static void source_case_resource_boundaries(void) {
   shell_source_work_fail();
   bool possible = false;
   shell_case_dispatch_t dispatch = {0};
-  CHECK(shell_case_select_arms(source, &parsed, &parsed.groups[0], "x", 1,
-                               &possible, &dispatch) == SHELL_ETRUNC);
+  CHECK(shell_case_select_arms(source, &parsed, &parsed.groups[0], "x", 1, NULL,
+                               0, &possible, &dispatch) == SHELL_ETRUNC);
   CHECK(!dispatch.choices && !dispatch.empty_success);
   shell_source_limits_restore(limits);
-  CHECK(shell_case_select_arms(source, &parsed, &parsed.groups[0], "x", 1,
-                               &possible, &dispatch) == SHELL_OK);
+  CHECK(shell_case_select_arms(source, &parsed, &parsed.groups[0], "x", 1, NULL,
+                               0, &possible, &dispatch) == SHELL_OK);
   CHECK(dispatch.choices == 1 && dispatch.empty_success);
   shell_source_operation_end();
 }
