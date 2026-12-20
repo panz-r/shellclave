@@ -30742,6 +30742,9 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
           if (!dep_token_static_equals(&tokens.tokens[option], "-s"))
             goto failed;
           uint32_t topic = dep_loop_next_operand(&tokens, option + 1);
+          if (topic < tokens.count &&
+              dep_token_static_equals(&tokens.tokens[topic], "--"))
+            topic = dep_loop_next_operand(&tokens, topic + 1);
           if (topic == tokens.count)
             goto failed;
           for (; topic < tokens.count;
@@ -46254,7 +46257,13 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     dep_token_t option = {cmd->tokens[1], cmd->token_lens[1]};
     if (!option.start || !option.len || !dep_token_static_equals(&option, "-s"))
       return false;
-    for (uint32_t j = 2; j < cmd->token_count; ++j) {
+    uint32_t first = 2;
+    dep_token_t word = {cmd->tokens[first], cmd->token_lens[first]};
+    if (word.start && word.len && dep_token_static_equals(&word, "--"))
+      ++first;
+    if (first == cmd->token_count)
+      return false;
+    for (uint32_t j = first; j < cmd->token_count; ++j) {
       dep_token_t topic = {cmd->tokens[j], cmd->token_lens[j]};
       if (!topic.start || !topic.len || !dep_loop_help_topic(&topic))
         return false;
