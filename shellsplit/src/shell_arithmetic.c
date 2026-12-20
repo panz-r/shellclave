@@ -1054,7 +1054,9 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
           multiply(square, square, &fourth))
         return (arithmetic_value_t){
             .nonzero = true,
-            .parity = parity(left) == PARITY_ODD ? PARITY_ODD : PARITY_UNKNOWN};
+            .parity = parity(left) == PARITY_ODD ? PARITY_ODD
+                      : truth_nonzero(right)     ? PARITY_EVEN
+                                                 : PARITY_UNKNOWN};
     }
     if (op == OP_POWER && left.boolean && right.boolean)
       return (arithmetic_value_t){.defined = true, .boolean = true};
