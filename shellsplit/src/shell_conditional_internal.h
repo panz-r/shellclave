@@ -195,7 +195,7 @@ static inline SHELL_NONNULL(1) bool shell_conditional_distinct_magnitudes(
 
 typedef enum {
   SHELL_CONDITIONAL_NUMERIC_UNRELATED,
-  SHELL_CONDITIONAL_NUMERIC_SAME_SPELLING,
+  SHELL_CONDITIONAL_NUMERIC_SAME_EXPRESSION,
   SHELL_CONDITIONAL_NUMERIC_SIGN_NEGATED_SPELLING,
   SHELL_CONDITIONAL_NUMERIC_LEFT_OFFSET,
   SHELL_CONDITIONAL_NUMERIC_RIGHT_OFFSET,
@@ -267,6 +267,26 @@ static inline SHELL_NONNULL(1, 3) int64_t
   return 0;
 }
 
+/* Redundant arithmetic grouping preserves a defined pure operand. Compare
+ * raw text only inside a single quote pair, never across word boundaries. */
+static inline SHELL_NONNULL(1, 3) bool shell_conditional_same_grouped(
+    const char *plain, size_t plain_length, const char *grouped,
+    size_t grouped_length) {
+  if (plain_length < 3u || grouped_length <= plain_length || plain[0] != '\'' ||
+      plain[plain_length - 1u] != '\'' || grouped[0] != '\'' ||
+      grouped[grouped_length - 1u] != '\'' ||
+      memchr(plain + 1u, '\'', plain_length - 2u))
+    return false;
+  const size_t extra = grouped_length - plain_length;
+  if (extra % 2u)
+    return false;
+  const size_t wraps = extra / 2u;
+  for (size_t i = 0; i < wraps; ++i)
+    if (grouped[i + 1u] != '(' || grouped[grouped_length - 2u - i] != ')')
+      return false;
+  return !memcmp(plain + 1u, grouped + 1u + wraps, plain_length - 2u);
+}
+
 /* Both operand spans were framed by the conditional boundary. Keep this
  * optional correlation check constant-bounded on long input. */
 static inline SHELL_NONNULL(1, 3) shell_conditional_numeric_relation_t
@@ -276,9 +296,11 @@ static inline SHELL_NONNULL(1, 3) shell_conditional_numeric_relation_t
       SHELL_CONDITIONAL_NUMERIC_UNRELATED, 0};
   if (left_length > 256u || right_length > 256u)
     return unrelated;
-  if (left_length == right_length && !memcmp(left, right, left_length))
+  if ((left_length == right_length && !memcmp(left, right, left_length)) ||
+      shell_conditional_same_grouped(left, left_length, right, right_length) ||
+      shell_conditional_same_grouped(right, right_length, left, left_length))
     return (shell_conditional_numeric_relation_t){
-        SHELL_CONDITIONAL_NUMERIC_SAME_SPELLING, 0};
+        SHELL_CONDITIONAL_NUMERIC_SAME_EXPRESSION, 0};
   if (shell_conditional_wrapped_negation(left, left_length, right,
                                          right_length) ||
       shell_conditional_wrapped_negation(right, right_length, left,
@@ -314,7 +336,7 @@ static inline SHELL_NONNULL(2, 5) bool shell_conditional_partial_comparison(
                                    SHELL_CONDITIONAL_NUMERIC_EQUAL);
   /* Identical pure, defined evaluations yield the same result even
    * when its value is unknown. A potential error is not such a value. */
-  if (relation.kind == SHELL_CONDITIONAL_NUMERIC_SAME_SPELLING &&
+  if (relation.kind == SHELL_CONDITIONAL_NUMERIC_SAME_EXPRESSION &&
       (operands[0].result.known || operands[0].result.nonzero_without_value ||
        operands[0].small_interval != SHELL_ARITHMETIC_NO_INTERVAL) &&
       (operands[1].result.known || operands[1].result.nonzero_without_value ||
