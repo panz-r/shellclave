@@ -13356,6 +13356,9 @@ static SHELL_NONNULL(1) bool dep_history_bad_position(
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    /* After its required -d operand, -- freezes the selected mode. */
+    if (phase == 2 && dep_token_static_equals(word, "--"))
+      break;
     /* Delete is processed before file modes, but not before -c/-s/-p. */
     if (phase == 0 && (dep_token_static_equals(word, "-a") ||
                        dep_token_static_equals(word, "-n") ||
