@@ -653,6 +653,29 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       if (right.value < 63)
         return (arithmetic_value_t){.defined = true, .parity = PARITY_EVEN};
     }
+    /* A small nonnegative shift count is at most two. Preserve the
+     * defined result only when the largest possible result fits. */
+    if (right.upper_two) {
+      if (op == OP_RIGHT && (left.boolean || left.upper_two))
+        return left.boolean
+                   ? (arithmetic_value_t){.defined = true, .boolean = true}
+                   : (arithmetic_value_t){.defined = true, .upper_two = true};
+      if (op == OP_LEFT && (left.boolean || left.upper_two)) {
+        bool nonzero = truth_nonzero(left);
+        return (arithmetic_value_t){.defined = !nonzero,
+                                    .nonzero = nonzero,
+                                    .parity = parity(left) == PARITY_EVEN
+                                                  ? PARITY_EVEN
+                                                  : PARITY_UNKNOWN};
+      }
+      if (left.known && left.value >= 0 &&
+          (op == OP_RIGHT || (op == OP_LEFT && left.value <= INT64_MAX / 4))) {
+        if (left.value == 0)
+          return known(0);
+        bool nonzero = op == OP_LEFT || left.value >= 4;
+        return (arithmetic_value_t){.defined = !nonzero, .nonzero = nonzero};
+      }
+    }
     /* Both Boolean shift counts are valid. Keep left shifts within
      * the signed range even for the larger possible count. */
     if (left.known && left.value >= 0 && right.boolean &&
