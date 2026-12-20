@@ -34601,6 +34601,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                  "p") ||
            dep_wait_all_bad_names(tokens, effective_command)))
         outcomes = DEP_STATUS_MAY_FAIL;
+      /* Without an operand, kill reports usage before it can signal a
+       * process or list signal names. Redirect and expansion outcomes remain
+       * separate. */
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "kill") &&
+          dep_builtin_no_operands(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED
