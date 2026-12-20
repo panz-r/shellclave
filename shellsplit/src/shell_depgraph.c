@@ -17890,7 +17890,6 @@ static SHELL_NONNULL(1, 2, 4) void dep_collect_capture_endpoints(
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS);
       scratch->group_parent[i] = UINT32_MAX;
       scratch->capture_first_child[i] = UINT32_MAX;
-      scratch->capture_next_child[i] = UINT32_MAX;
       scratch->capture_first_use[i] = UINT32_MAX;
     }
     for (uint32_t i = 0; i < graph->edge_count; i++) {
@@ -32839,7 +32838,6 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_collect_external_routes(
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_BOUNDARY);
     scratch->group_parent[node] = UINT32_MAX;
     scratch->capture_first_child[node] = UINT32_MAX;
-    scratch->capture_next_child[node] = UINT32_MAX;
     scratch->capture_first_use[node] = UINT32_MAX;
     if (eligible[node] && graph->nodes[node].type == SHELL_NODE_CMD)
       dep_external_owner_collect(graph, streams, workspace, node,
