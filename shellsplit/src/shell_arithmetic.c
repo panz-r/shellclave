@@ -932,6 +932,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
          (right.lower_two && parity(right) == PARITY_EVEN && left.known &&
           (left.value == 1 || left.value == -1))))
       return signed_magnitude(1);
+    /* In the strictly negative small range, XOR with one exchanges
+     * -1 and -2. An even input was handled by the stronger unit rule. */
+    if (op == OP_XOR && ((left.lower_two && truth_nonzero(left) &&
+                          right.known && right.value == 1) ||
+                         (right.lower_two && truth_nonzero(right) &&
+                          left.known && left.value == 1)))
+      return (arithmetic_value_t){.nonzero = true, .lower_two = true};
     /* Opposite low bits make the XOR result odd and nonzero. */
     if (op == OP_XOR &&
         ((parity(left) == PARITY_ODD && parity(right) == PARITY_EVEN) ||
