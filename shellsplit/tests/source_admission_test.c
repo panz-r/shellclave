@@ -1338,7 +1338,7 @@ static void case_draft_projection(void) {
       {"[[ x == [[=a=]-z] ]]", SHELL_SOURCE_UNSUPPORTED},
       {"[[ x == [a-[=b=]] ]]", SHELL_SOURCE_UNSUPPORTED},
       {"[[ x == \"$value\"[[=a=]] ]]", SHELL_SOURCE_UNSUPPORTED},
-      {"case x in [[=a=]]) :;; esac", SHELL_SOURCE_UNSUPPORTED},
+      {"case x in [[=a=]]) :;; esac", SHELL_SOURCE_COMPLETE},
       {"[[ ']' == []] ]]", SHELL_SOURCE_COMPLETE},
       {"[[ ']' == [!]] ]]", SHELL_SOURCE_COMPLETE},
       {"[[ ']' == [a\\]] ]]", SHELL_SOURCE_COMPLETE},
