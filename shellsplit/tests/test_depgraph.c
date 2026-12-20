@@ -1285,6 +1285,10 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"dirs -c unexpected && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin dirs +2 -l \"\" && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
       {"ulimit -t 12x && cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
       {"builtin ulimit >report -s9x && cd \"$destination\"; printf x",
@@ -1600,6 +1604,8 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "dirs -c -- unexpected && cd \"$destination\"; printf x",
+      "dirs -c \"$index\" && cd \"$destination\"; printf x",
       "wait -n ./worker && cd \"$destination\"; printf x",
       "shopt -q -- extglob && cd \"$destination\"; printf x",
       "wait -- \"12 \" && cd \"$destination\"; printf x",

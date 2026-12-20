@@ -13186,9 +13186,9 @@ static SHELL_NONNULL(2) bool dep_dirs_index_byte(unsigned char byte,
   return dep_caller_frame_byte(byte, &index->frame);
 }
 
-/* Presentation and clear flags do not consume operands. A malformed
- * signed index after such flags is rejected before the stack can be cleared. */
-static SHELL_NONNULL(1) bool dep_dirs_bad_signed_index(
+/* Presentation and clear flags do not consume operands. Bad operands
+ * before the terminator fail even when -c was already seen. */
+static SHELL_NONNULL(1) bool dep_dirs_bad_operand(
     const dep_token_list_t *tokens, uint32_t command) {
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
@@ -13204,9 +13204,10 @@ static SHELL_NONNULL(1) bool dep_dirs_bad_signed_index(
       return false;
     dep_dirs_index_t index = {0};
     if (!shell_source_visit_static_argument(word->start, word->len,
-                                            dep_dirs_index_byte, &index) ||
-        !index.signed_index)
+                                            dep_dirs_index_byte, &index))
       return false;
+    if (!index.signed_index)
+      return true;
     if (index.frame.invalid_prefix ||
         (!index.frame.outside_ascii &&
          (index.frame.invalid || !index.frame.digits)))
@@ -35043,7 +35044,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "dirs")) {
         if (dep_dirs_invalid_first(tokens, effective_command) ||
-            dep_dirs_bad_signed_index(tokens, effective_command))
+            dep_dirs_bad_operand(tokens, effective_command))
           outcomes = DEP_STATUS_MAY_FAIL;
         else if (dep_dirs_clear_only(tokens, effective_command))
           outcomes = DEP_STATUS_MAY_SUCCEED;
