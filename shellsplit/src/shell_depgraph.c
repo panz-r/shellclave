@@ -11884,8 +11884,8 @@ static SHELL_NONNULL(1) bool dep_builtin_no_operands(
 }
 
 /* Bash requires both an optstring and a destination before the getopts
- * data phase. Dynamic words can supply several arguments; do not count
- * their lexical words as argv entries. */
+ * data phase. Count only words proved to yield at most one argument;
+ * a quoted scalar qualifies, but a quoted list may supply several. */
 static SHELL_NONNULL(1) bool dep_getopts_missing_operand(
     const dep_token_list_t *tokens, uint32_t command) {
   unsigned operands = 0;
@@ -11898,8 +11898,7 @@ static SHELL_NONNULL(1) bool dep_getopts_missing_operand(
       end_options = true;
       continue;
     }
-    if (shell_source_argument_has_dynamic_syntax(word->start, word->len) ||
-        ++operands >= 2)
+    if (!dep_word_is_single_argument(word) || ++operands >= 2)
       return false;
   }
   return true;
