@@ -499,6 +499,11 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
          op == OP_GT || op == OP_GE) &&
         evaluation_defined(left) && evaluation_defined(right))
       return (arithmetic_value_t){.defined = true};
+    /* The executor defines signed-minimum division and remainder
+     * modulo -1. A proved nonzero divisor therefore rules out failure. */
+    if ((op == OP_DIV || op == OP_MOD) && evaluation_defined(left) &&
+        truth_nonzero(right))
+      return (arithmetic_value_t){.defined = true};
     if ((op == OP_BITAND || op == OP_XOR || op == OP_BITOR) &&
         evaluation_defined(left) && evaluation_defined(right))
       return (arithmetic_value_t){.defined = true};
