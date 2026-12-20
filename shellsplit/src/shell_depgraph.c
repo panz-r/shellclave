@@ -27933,6 +27933,7 @@ typedef enum {
   DEP_PRINTF_PERCENT,
   DEP_PRINTF_ALT_FORM,
   DEP_PRINTF_SIGNED_SIGN,
+  DEP_PRINTF_SIGNED_LEFT,
   DEP_PRINTF_GROUPING,
   DEP_PRINTF_WIDE_LENGTH,
   DEP_PRINTF_INTEGER_LENGTH,
@@ -27974,7 +27975,12 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       return *state == DEP_PRINTF_TEXT;
     }
   }
-  if (*state == DEP_PRINTF_SIGNED_SIGN) {
+  if (*state == DEP_PRINTF_SIGNED_SIGN && byte == '-') {
+    /* The two flag orders have the same one-operand signed format. */
+    *state = DEP_PRINTF_SIGNED_LEFT;
+    return true;
+  }
+  if (*state == DEP_PRINTF_SIGNED_SIGN || *state == DEP_PRINTF_SIGNED_LEFT) {
     if (byte == 'L') {
       *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
       return true;
