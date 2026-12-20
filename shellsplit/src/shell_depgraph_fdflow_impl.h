@@ -4847,13 +4847,18 @@ static SHELL_NONNULL(2, 4) dep_route_set_t
                                  const dep_route_journal_t *journal,
                                  dep_fd_ref_t fd,
                                  const dep_route_set_t *facts) {
+  uint32_t first = 0;
+  while (first < facts->count && facts->routes[first].kind != DEP_ROUTE_CLOSED)
+    first++;
+  if (first == facts->count)
+    return *facts;
   dep_route_set_t binding =
       dep_fd_raw_root_fact(root, journal, fd, DEP_FD_ACCESS_BINDING);
   if (!dep_binding_excludes_unrequired_absence(&binding))
     return *facts;
-  dep_route_set_t feasible = {.ready = facts->ready,
-                              .truncated = facts->truncated};
-  for (uint32_t i = 0; i < facts->count; i++)
+  dep_route_set_t feasible = *facts;
+  feasible.count = first;
+  for (uint32_t i = first + 1; i < facts->count; i++)
     if (facts->routes[i].kind != DEP_ROUTE_CLOSED)
       feasible.routes[feasible.count++] = facts->routes[i];
   return feasible;
