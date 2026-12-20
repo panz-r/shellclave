@@ -179,7 +179,7 @@ pre-push verification use that same reference.
 
 | Area | Current analysis support |
 |---|---|
-| Composition | Lists, `&&`, `\|\|`, pipelines including `\|&`, `!`, `time`, background execution, bounded `for` loops over word lists that resolve to one field per word, statically terminating `while`/`until` loops with provable guards, `if`/`elif`/`else` constructs, ordered `case` dispatch (static literal or single-run `*` patterns, plus some bounded ASCII patterns with multiple `*` or `?`), literal-only `(( expression ))` commands, compound `[[ … ]]` conditions with string, presence, filesystem, shell-option (`-o`) and static nameref-attribute (`-R`) predicates, and compound `test`/`[` expressions |
+| Composition | Lists, `&&`, `\|\|`, pipelines including `\|&`, `!`, `time`, background execution, bounded `for` loops over word lists that resolve to one field per word, statically terminating `while`/`until` loops with provable guards, `if`/`elif`/`else` constructs, ordered `case` dispatch (static literals, wildcards, provable `;&`/`;;&` continuations, and some bounded bracket expressions and extglobs), literal-only `(( expression ))` commands, compound `[[ … ]]` conditions with string, presence, filesystem, shell-option (`-o`), static nameref-attribute (`-R`), and static pattern predicates (including some bounded extglobs), and compound `test`/`[` expressions |
 | Groups and I/O | Brace and subshell groups, redirects, descriptor copies, moves and closes, named file descriptors, heredocs and here-strings |
 | Expansions | Quoting, parameters, substitutions, globs/extglob, arithmetic restricted to numeric literals and operators with bounded nesting |
 | Unsupported constructs | All other loop forms, `select`, `coproc`, functions, arrays, wider `[[ … ]]` predicates, dynamic or mutating arithmetic, and unsupported builtin forms |
@@ -188,7 +188,8 @@ pre-push verification use that same reference.
 Shellgate's default rejection mask additionally rejects arithmetic, conditional
 commands, heredocs, here-strings, and `case` syntax. An application may adjust
 that mask for supported constructs; unsupported semantics still cause rejection.
-Extglob requires executor startup configuration before Bash parses the command.
+Extglob syntax requires enabling `extglob` at executor startup before Bash
+parses the command, except on the right of `[[ == ]]` and `[[ != ]]`.
 
 Ordinary word content retains non-ASCII bytes in unquoted, escaped, and quoted
 fragments, including ANSI-C quotes and filenames. For example, `cat résumé.txt`
@@ -199,11 +200,11 @@ fragment's value: `pre$'a\0b'post` becomes `preapost`, and `$'\0'` in an
 argument position supplies an empty argument. Double-quoted parameter defaults
 and alternates with decoded NUL remain semantically unsupported, including
 those nested inside pattern operands.
-Values and offsets remain byte-based, with
-no UTF-8 validation or normalization. Analysis and token classification use
-fixed byte rules, independent of the application's locale. The executor uses a
-fixed C/POSIX or UTF-8 locale, established through the
-[startup contract](SECURITY.md#executor-startup).
+Word values and offsets remain byte-based without normalization. Token
+classification uses fixed byte rules, independent of the application's locale,
+while pattern matching checks both C/POSIX and UTF-8 modes where character
+width matters. The executor uses a fixed C/POSIX or UTF-8 locale, established
+through the [startup contract](SECURITY.md#executor-startup).
 Shellsplit preserves the comment bytes and source offsets in
 `cat résumé.txt # 説明`.
 
