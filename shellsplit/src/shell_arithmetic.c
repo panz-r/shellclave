@@ -195,8 +195,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     return known(op == OP_OR ? truth_nonzero(left) || truth_nonzero(right)
                              : truth_nonzero(left) && truth_nonzero(right));
   }
-  if (!left.known || !right.known)
+  if (!left.known || !right.known) {
+    /* A status-only nonzero value is unequal to zero, regardless of
+     * integer width. No comparison follows from an error-valued unknown. */
+    if ((op == OP_EQ || op == OP_NE) && truth_known(left) &&
+        truth_known(right) && truth_nonzero(left) != truth_nonzero(right))
+      return known(op == OP_NE);
     return (arithmetic_value_t){0};
+  }
   int64_t a = left.value, b = right.value, result;
   switch (op) {
   case OP_OR:
