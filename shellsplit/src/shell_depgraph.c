@@ -13041,7 +13041,7 @@ static SHELL_NONNULL(1) bool dep_getopts_missing_operand(
  * by the builtin's own no-options parser. */
 static bool dep_getopts_plain_spec_byte(unsigned char byte, void *unused) {
   (void)unused;
-  return shell_ascii_alnum(byte) || byte == ':';
+  return shell_ascii_alnum(byte) || byte == ':' || byte == '_';
 }
 
 typedef struct {

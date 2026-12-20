@@ -1285,6 +1285,8 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"getopts 'a_' bad/name -a && cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
       {"ulimit -- unknown && cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
       {"builtin ulimit -HS >report -- 'ordinary' && cd \"$destination\"; "
@@ -1660,6 +1662,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "getopts 'a_' opt -a && cd \"$destination\"; printf x",
       "ulimit -a -- ordinary && cd \"$destination\"; printf x",
       "ulimit -- soft && cd \"$destination\"; printf x",
       "ulimit -SH -s soft && cd \"$destination\"; printf x",
