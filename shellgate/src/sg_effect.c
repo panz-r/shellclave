@@ -164,7 +164,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->second.kind == SG_EFFECT_NONE && !r->second.path &&
            !r->second.path_length && !r->second.owner_policy &&
            !r->second.peer_policy && !r->second.operand_model;
-  if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT)
+  if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT ||
+      r->action == SG_EFFECT_REQUIRE_FRESH_FILE)
     return first_operand && second_operand && r->join == SG_EFFECT_JOIN_FILE &&
            valid_clause(&r->second) && r->first.path && r->second.path &&
            r->first.path_length == r->second.path_length &&
@@ -1131,6 +1132,95 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
   return SG_OK;
 }
 
+/* Start at entry without a produced version. A possibly overwriting
+ * invocation invalidates that version; only a proven successful producer
+ * is a barrier. A reached consumer on the cut graph still lacks proof. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
+    eval_fresh_file(const sg_effect_step_t *step,
+                    const shell_dep_graph_t *graph,
+                    const shell_flow_graph_t *flow,
+                    const shell_flow_point_set_t *reached, uint32_t *visits,
+                    sg_effect_result_t *best, int *rank) {
+  unsigned size = flow ? flow->point_count : graph->node_count;
+  if (size > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += size;
+  sg_error_t error = SG_OK;
+  operand_storage_t storage;
+  const shell_dep_doc_t *unused;
+  uint8_t witness = SHELL_FLOW_NO_OWNER, candidate = SHELL_FLOW_NO_OWNER;
+  shell_flow_point_set_t consumers = {0};
+  for (uint16_t i = 0; i < size; ++i) {
+    if (flow && (flow->points[i].kind != SHELL_FLOW_INVOKE ||
+                 !shell_flow_point_contains(reached, i)))
+      continue;
+    uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
+    fact_truth_t match = selected_file_operand(graph, owner, &step->rule.first,
+                                               &storage, &unused, &error);
+    if (error != SG_OK)
+      return error;
+    if (match == FACT_NO)
+      continue;
+    if (match == FACT_UNKNOWN || !flow) {
+      witness = owner;
+      goto done;
+    }
+    candidate = owner;
+    shell_flow_point_insert(&consumers, i);
+  }
+  if (candidate == SHELL_FLOW_NO_OWNER)
+    return SG_OK;
+
+  /* Before setup events are related to writes, fail closed for any
+   * represented competing shell output to this lexical resource. */
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    effect_fact_t output;
+    if (project(graph, i, SG_EFFECT_FILE_OUTPUT, &output) &&
+        path_test(graph, output.document, &step->rule.first) != FACT_NO) {
+      witness = candidate;
+      goto done;
+    }
+  }
+
+  bool producer[SHELL_DEP_MAX_NODES] = {0};
+  shell_flow_point_set_t roots = {0}, cuts = {0}, unproved;
+  shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
+  for (uint16_t i = 0; i < flow->point_count; ++i) {
+    const shell_flow_point_t *point = &flow->points[i];
+    if (point->kind != SHELL_FLOW_INVOKE ||
+        !shell_flow_point_contains(reached, i))
+      continue;
+    fact_truth_t match = selected_file_operand(
+        graph, point->owner, &step->rule.second, &storage, &unused, &error);
+    if (error != SG_OK)
+      return error;
+    if (match != FACT_NO) {
+      shell_flow_point_insert(&roots, i);
+      producer[point->owner] = match == FACT_YES;
+    }
+  }
+  for (uint16_t i = 0; i < flow->point_count; ++i) {
+    const shell_flow_point_t *point = &flow->points[i];
+    if (point->kind == SHELL_FLOW_RETURN_SUCCESS && producer[point->owner])
+      shell_flow_point_insert(&cuts, i);
+  }
+  shell_flow_forward_cut_index(flow, &roots, &cuts, &unproved);
+  for (uint16_t i = 0; i < flow->point_count; ++i)
+    if (shell_flow_point_contains(&consumers, i) &&
+        shell_flow_point_contains(&unproved, i)) {
+      witness = flow->points[i].owner;
+      break;
+    }
+
+done:
+  if (witness != SHELL_FLOW_NO_OWNER)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+             UINT32_MAX);
+  return SG_OK;
+}
+
 /* At most one label per command and at least one free slot. Identity is
  * checked against the exact normalized bytes; the hash only chooses a slot. */
 #define FILE_TARGET_SLOTS 256u
@@ -1266,7 +1356,9 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     bool prior = step->rule.action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
     bool cleanup = step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
     bool budget = step->rule.action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
-    if ((destination || prior || cleanup || budget) && !model_checked) {
+    bool fresh = step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE;
+    if ((destination || prior || cleanup || budget || fresh) &&
+        !model_checked) {
       modeled = shell_flow_graph_build(graph, &flow);
       model_checked = true;
     }
@@ -1277,7 +1369,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         return error;
       continue;
     }
-    if ((destination || cleanup || budget) && modeled && !point_indexed) {
+    if ((destination || cleanup || budget || fresh) && modeled &&
+        !point_indexed) {
       shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       point_indexed = true;
     }
@@ -1296,6 +1389,13 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (budget) {
       error = eval_file_budget(step, graph, modeled ? &flow : NULL, &reached,
                                &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (fresh) {
+      error = eval_fresh_file(step, graph, modeled ? &flow : NULL, &reached,
+                              &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

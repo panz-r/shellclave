@@ -991,6 +991,76 @@ static void test_inherited_stdin(void) {
   st_policy_free(commands);
 }
 
+static void test_fresh_file_policy(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("build_artifact *");
+  add_command_pattern(commands, "send_artifact *");
+  add_command_pattern(commands, "probe");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *build = command_policy("build_artifact *");
+  st_policy_t *send = command_policy("send_artifact *");
+  const sg_effect_operand_model_t producer = {
+      .shape_policy = build,
+      .command = OPERAND_TEXT("build_artifact"),
+      .argument = 1,
+  };
+  const sg_effect_operand_model_t consumer = {
+      .shape_policy = send,
+      .command = OPERAND_TEXT("send_artifact"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 150,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .path = "/project/artifact",
+                .path_length = sizeof("/project/artifact") - 1,
+                .owner_policy = send,
+                .operand_model = &consumer},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .path = "/project/artifact",
+                 .path_length = sizeof("/project/artifact") - 1,
+                 .owner_policy = build,
+                 .operand_model = &producer},
+      .join = SG_EFFECT_JOIN_FILE,
+      .action = SG_EFFECT_REQUIRE_FRESH_FILE,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char *const covered[] = {
+      "build_artifact ./artifact && send_artifact /project/artifact",
+      ("if probe; then build_artifact artifact; "
+       "else build_artifact artifact; fi && send_artifact artifact"),
+      "send_artifact unrelated",
+      "build_artifact artifact && send_artifact artifact >receipt",
+  };
+  for (size_t i = 0; i < sizeof(covered) / sizeof(*covered); ++i)
+    check(gate, covered[i], SG_EFFECT_NO_MATCH, 0, 0);
+  const char *const missing[] = {
+      "send_artifact artifact",
+      "build_artifact other && send_artifact artifact",
+      "build_artifact artifact; send_artifact artifact",
+      ("build_artifact artifact && { build_artifact artifact "
+       "|| send_artifact artifact; }"),
+      "build_artifact artifact && { probe >artifact; send_artifact artifact; }",
+      "build_artifact artifact | send_artifact artifact",
+      "build_artifact artifact && send_artifact \"$artifact\"",
+  };
+  for (size_t i = 0; i < sizeof(missing) / sizeof(*missing); ++i) {
+    sg_effect_result_t got =
+        check(gate, missing[i], SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 150);
+    CHECK(graph.nodes[got.first_owner].cmd.token_lens[0] == 13);
+    CHECK(!memcmp(graph.nodes[got.first_owner].cmd.tokens[0], "send_artifact",
+                  13));
+  }
+  sg_gate_free(gate);
+  st_policy_free(send);
+  st_policy_free(build);
+  st_policy_free(commands);
+}
+
 static void test_aux_fd_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -2433,6 +2503,7 @@ int main(void) {
   test_same_command_operand_pair();
   test_pipe_descriptor_routes();
   test_inherited_stdin();
+  test_fresh_file_policy();
   test_child_environment_prefix();
   test_prior_success();
   test_prior_success_pair_reuse();

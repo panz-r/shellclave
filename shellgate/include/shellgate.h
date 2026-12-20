@@ -328,6 +328,14 @@ typedef enum {
    * configured outcome. This neither proves deletion nor resolves aliases.
    * A bounded lexical identity workspace can also leave the result unknown. */
   SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET,
+  /* first consumes the declared file, second produces it on raw successful
+   * return. Both are COMMAND_FILE_OPERAND with the same exact lexical path,
+   * and join is JOIN_FILE. Require a still-valid producer on every modeled
+   * route to the selected consumer. Unsupported flow, possible writes and
+   * missing proofs use the configured UNKNOWN outcome. This is provenance
+   * of the policy-declared lexical operand under the model, not verification
+   * of file contents, executable identity or effects of undeclared tools. */
+  SG_EFFECT_REQUIRE_FRESH_FILE,
 } sg_effect_action_t;
 
 typedef struct {
