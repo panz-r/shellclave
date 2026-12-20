@@ -11954,7 +11954,12 @@ static SHELL_NONNULL(1) bool dep_dirs_invalid_first(
 }
 
 typedef struct {
+  bool sign;
+  bool digits;
+  bool trailing;
+  bool outside_ascii;
   bool seen;
+  bool invalid_prefix;
   bool invalid;
 } dep_caller_frame_t;
 
@@ -11963,15 +11968,29 @@ static SHELL_NONNULL(2) bool dep_caller_frame_byte(unsigned char byte,
   dep_caller_frame_t *frame = context;
   if (!frame->seen) {
     frame->seen = true;
-    frame->invalid = byte >= '!' && byte <= '~' && (byte < '0' || byte > '9') &&
-                     byte != '+' && byte != '-';
+    frame->invalid_prefix = byte >= '!' && byte <= '~' &&
+                            (byte < '0' || byte > '9') && byte != '+' &&
+                            byte != '-';
+  }
+  if (byte > 127) {
+    frame->outside_ascii = true;
+  } else if (byte == ' ' || (byte >= '\t' && byte <= '\r')) {
+    if (frame->sign && !frame->digits)
+      frame->invalid = true;
+    frame->trailing |= frame->digits;
+  } else if (byte >= '0' && byte <= '9') {
+    frame->invalid |= frame->trailing;
+    frame->digits = true;
+  } else if ((byte == '+' || byte == '-') && !frame->digits && !frame->sign) {
+    frame->sign = true;
+  } else {
+    frame->invalid = true;
   }
   return true;
 }
 
-/* Signed frame numbers and dynamic stack contents are not folded. A static
- * first operand beginning with a nonnumeric printable byte cannot be a
- * decimal frame index, with or without the option terminator. */
+/* A malformed static ASCII decimal frame is rejected independent of the
+ * stack. Valid numbers and non-ASCII input remain outside this proof. */
 static SHELL_NONNULL(1) bool dep_caller_bad_frame(
     const dep_token_list_t *tokens, uint32_t command) {
   bool end_options = false;
@@ -11986,7 +12005,8 @@ static SHELL_NONNULL(1) bool dep_caller_bad_frame(
     dep_caller_frame_t frame = {0};
     return shell_source_visit_static_argument(word->start, word->len,
                                               dep_caller_frame_byte, &frame) &&
-           frame.invalid;
+           (frame.invalid_prefix ||
+            (!frame.outside_ascii && (frame.invalid || !frame.digits)));
   }
   return false;
 }
