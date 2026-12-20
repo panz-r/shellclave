@@ -30142,12 +30142,17 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   }
   /* A nonzero unit admits its initialized last, wrapper and early rows. */
   memset(async->unit, 0, sizeof(async->unit));
-  memset(cases, 0, sizeof(*cases));
+  memset(cases->group, 0, fast->group_count * sizeof(cases->group[0]));
+  memset(cases->join_imprecise, 0,
+         fast->group_count * sizeof(cases->join_imprecise[0]));
   uint16_t arm_base = 0;
   for (uint32_t group = 0; group < fast->group_count; group++) {
     cases->arm_base[group] = arm_base;
     arm_base += fast->groups[group].case_clause_count;
   }
+  if (arm_base > SHELL_MAX_CASE_CLAUSES)
+    return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
+  memset(cases->possible, 0, arm_base * sizeof(cases->possible[0]));
   locals->semantic_barrier = UINT32_MAX;
   dep_parse_context_t parse_context = {
       .cmd = cmd,
