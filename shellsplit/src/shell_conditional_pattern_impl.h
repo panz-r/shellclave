@@ -681,30 +681,39 @@ static SHELL_NONNULL(3) bool case_extended_byte(unsigned char byte, bool quoted,
          pattern_byte(byte, quoted, &builder->pattern);
 }
 
-/* Keep the larger matching frame off the ordinary single-star path. */
+enum {
+  CASE_MATCH_BYTE_MODE = 1u,
+  CASE_MATCH_UTF8_MODE = 2u,
+  CASE_MATCH_BOTH_MODES = CASE_MATCH_BYTE_MODE | CASE_MATCH_UTF8_MODE,
+};
+
+/* Keep the larger matching frame off the ordinary single-star path. Only an
+ * evaluated alternative can add mode-specific evidence. */
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
-static SHELL_NONNULL(1) shell_case_match_t
-    case_extended_match(const char *word, size_t length, const char *subject,
-                        size_t subject_length) {
+static SHELL_NONNULL(1, 5) bool case_extended_match(const char *word,
+                                                    size_t length,
+                                                    const char *subject,
+                                                    size_t subject_length,
+                                                    unsigned *modes) {
   if (length > SHELL_CASE_LOCAL_BYTES ||
       shell_source_word_has_dynamic_syntax_in_context(word, length,
                                                       SHELL_SOURCE_WORD_CASE))
-    return SHELL_CASE_UNSUPPORTED_PATTERN;
+    return false;
   pattern_unit_t units[SHELL_CASE_LOCAL_BYTES];
   case_extended_builder_t extended = {
       .pattern = {.units = units, .capacity = length}};
   if (!shell_source_visit_quoted_word_policy(word, length, case_extended_byte,
                                              &extended, true))
-    return SHELL_CASE_UNSUPPORTED_PATTERN;
+    return false;
   pattern_builder_t builder = extended.pattern;
   if ((!builder.has_question && builder.stars < 2) ||
       (extended.non_ascii &&
        !question_pattern_valid_utf8(units, builder.length)))
-    return SHELL_CASE_UNSUPPORTED_PATTERN;
+    return false;
   if (!subject)
-    return SHELL_CASE_MAY_MATCH;
+    return true;
 
   /* In valid UTF-8, a complete literal run matches only at character
    * boundaries. Stars can therefore use byte search, but a question matches
@@ -712,30 +721,34 @@ static SHELL_NONNULL(1) shell_case_match_t
   shell_scalar_character_bounds_t bounds;
   if (!shell_scalar_character_bounds(subject, subject_length, &bounds) ||
       !bounds.utf8_valid)
-    return SHELL_CASE_UNSUPPORTED_PATTERN;
-  bool matched;
+    return false;
   if (builder.has_question) {
     size_t first = builder.stars ? builder.first_star : builder.length;
     size_t last = builder.stars ? builder.last_star : builder.length;
-    matched = match_questions(units, builder.length, first, last, subject,
-                              subject_length, false);
-    if (bounds.prefix != subject_length &&
-        shell_source_resource_error() == SHELL_OK &&
-        match_questions(units, builder.length, first, last, subject,
-                        subject_length, true) != matched)
-      return SHELL_CASE_MAY_MATCH;
+    bool bytes = match_questions(units, builder.length, first, last, subject,
+                                 subject_length, false);
+    bool utf8 = bounds.prefix == subject_length
+                    ? bytes
+                    : shell_source_resource_error() == SHELL_OK &&
+                          match_questions(units, builder.length, first, last,
+                                          subject, subject_length, true);
+    *modes |= (bytes ? CASE_MATCH_BYTE_MODE : 0u) |
+              (utf8 ? CASE_MATCH_UTF8_MODE : 0u);
   } else {
     size_t prefix[SHELL_CASE_LOCAL_BYTES];
-    matched = match_pattern(units, builder.length, builder.first_star,
-                            builder.last_star, subject, subject_length, prefix);
+    if (match_pattern(units, builder.length, builder.first_star,
+                      builder.last_star, subject, subject_length, prefix))
+      *modes = CASE_MATCH_BOTH_MODES;
   }
-  return matched ? SHELL_CASE_MATCH : SHELL_CASE_NO_MATCH;
+  return true;
 }
 
 shell_case_match_t shell_case_clause_match(const char *source, size_t start,
                                            size_t end, const char *subject,
                                            size_t subject_length) {
-  bool matched = false, maybe = !subject;
+  /* Alternatives belong to the same arm. They may prove that arm jointly
+   * even when a different alternative matches in each executor mode. */
+  unsigned modes = 0;
   unsigned char local[SHELL_CASE_LOCAL_BYTES];
   for (;;) {
     if (shell_source_resource_error() != SHELL_OK)
@@ -748,7 +761,7 @@ shell_case_match_t shell_case_clause_match(const char *source, size_t start,
     size_t length = word_end - start;
     size_t mark = shell_source_scratch_mark();
     unsigned char *storage = NULL;
-    if (subject && !matched) {
+    if (subject && modes != CASE_MATCH_BOTH_MODES) {
       storage =
           length <= sizeof(local) ? local : shell_source_scratch_take(length);
       if (!storage)
@@ -756,21 +769,20 @@ shell_case_match_t shell_case_clause_match(const char *source, size_t start,
     }
     case_pattern_builder_t builder = {.bytes = storage, .capacity = length};
     bool supported = case_pattern_project(source + start, length, &builder);
-    if (supported && !subject)
-      matched |= builder.has_star && builder.length == 0;
-    else if (supported && !matched) {
+    if (supported && !subject) {
+      if (builder.has_star && builder.length == 0)
+        modes = CASE_MATCH_BOTH_MODES;
+    } else if (supported && modes != CASE_MATCH_BOTH_MODES) {
       size_t prefix = builder.has_star ? builder.prefix_length : builder.length;
       shell_case_pattern_t pattern = {storage, prefix, builder.length - prefix,
                                       builder.has_star};
-      matched = shell_case_pattern_matches(&pattern, subject, subject_length);
+      if (shell_case_pattern_matches(&pattern, subject, subject_length))
+        modes = CASE_MATCH_BOTH_MODES;
     } else if (builder.needs_extended &&
                shell_source_resource_error() == SHELL_OK) {
-      const char *value = matched ? NULL : subject;
-      shell_case_match_t result = case_extended_match(
-          source + start, length, value, value ? subject_length : 0);
-      supported = result != SHELL_CASE_UNSUPPORTED_PATTERN;
-      matched |= result == SHELL_CASE_MATCH;
-      maybe |= result == SHELL_CASE_MAY_MATCH;
+      const char *value = modes == CASE_MATCH_BOTH_MODES ? NULL : subject;
+      supported = case_extended_match(source + start, length, value,
+                                      value ? subject_length : 0, &modes);
     }
     shell_source_scratch_release(mark);
     if (shell_source_resource_error() != SHELL_OK)
@@ -782,9 +794,9 @@ shell_case_match_t shell_case_clause_match(const char *source, size_t start,
                                                 &separator))
       return SHELL_CASE_MATCH_LIMIT;
     if (source[separator] == ')')
-      return matched ? SHELL_CASE_MATCH
-             : maybe ? SHELL_CASE_MAY_MATCH
-                     : SHELL_CASE_NO_MATCH;
+      return modes == CASE_MATCH_BOTH_MODES ? SHELL_CASE_MATCH
+             : modes || !subject            ? SHELL_CASE_MAY_MATCH
+                                            : SHELL_CASE_NO_MATCH;
     if (!shell_source_scan_inline_continuations(source, end, separator + 1,
                                                 &start))
       return SHELL_CASE_MATCH_LIMIT;

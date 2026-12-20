@@ -49,9 +49,9 @@ typedef enum {
  * subject means an unknown selector, with subject_length zero. Known-value
  * matching uses scratch for one alternative at a time. Separated stars and
  * active question marks use bounded patterns with valid UTF-8 literal runs; an
- * evaluated known subject must be valid UTF-8. C/POSIX and UTF-8 matching
- * disagreement yields MAY_MATCH. Every alternative is admitted, even after a
- * match. */
+ * evaluated known subject must be valid UTF-8. The whole arm's alternatives can
+ * establish a match in both C/POSIX and UTF-8 modes; a mode-dependent arm
+ * yields MAY_MATCH. Every alternative is admitted, even after a match. */
 shell_case_match_t shell_case_clause_match(const char *source, size_t start,
                                            size_t end, const char *subject,
                                            size_t subject_length)
