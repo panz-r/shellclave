@@ -1278,6 +1278,26 @@ static SHELL_NONNULL(1, 4, 5, 7) shell_case_match_t
       continue;
     }
     if (ch == '[' && !p->quoted[pos] && pos + 1u < end &&
+        !p->quoted[pos + 1u] && p->bytes[pos + 1u] == '.') {
+      unsigned char symbol;
+      size_t width = 0;
+      size_t next = conditional_symbol_end(p, pos, '.', &symbol);
+      if (!next)
+        next = case_wide_collating_end(p, pos, &width);
+      if (!next || next > end)
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
+      if (!shell_source_work_charge(next - pos))
+        return SHELL_CASE_MATCH_LIMIT;
+      /* Portable ASCII symbols were added by the compiler. A wide
+       * collating name makes no contribution to byte-mode membership. */
+      if (width) {
+        offsets[wide] = (uint8_t)(pos + 2u);
+        widths[wide++] = (uint8_t)width;
+      }
+      pos = next;
+      continue;
+    }
+    if (ch == '[' && !p->quoted[pos] && pos + 1u < end &&
         !p->quoted[pos + 1u] && shell_ascii_in(".:=", p->bytes[pos + 1u]))
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     size_t width = ch < 128u ? 1u : conditional_utf8_literal_width(p, pos);
