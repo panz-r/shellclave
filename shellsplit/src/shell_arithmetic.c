@@ -1384,6 +1384,17 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return known(a != b);
       return (arithmetic_value_t){.defined = true, .boolean = true};
     }
+    /* Distinct known magnitudes imply unequal bit patterns independently
+     * of either sign. Keep a proved low bit for downstream expressions. */
+    if (op == OP_XOR && magnitude_known(left) && magnitude_known(right) &&
+        defined_magnitude(left) != defined_magnitude(right)) {
+      int a = parity(left), b = parity(right);
+      return (arithmetic_value_t){
+          .nonzero = true,
+          .parity = a == PARITY_UNKNOWN || b == PARITY_UNKNOWN ? PARITY_UNKNOWN
+                    : a == b                                   ? PARITY_EVEN
+                                                               : PARITY_ODD};
+    }
     /* Opposite low bits make the XOR result odd and nonzero. */
     if (op == OP_XOR &&
         ((parity(left) == PARITY_ODD && parity(right) == PARITY_EVEN) ||
