@@ -28312,8 +28312,9 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     const char *conversions = *modifier == '#' ? "oxXfFeEgGaA"
                               : *modifier == '+' || *modifier == ' '
                                   ? "difFeEgGaA"
-                              : !*modifier ? "sdiouxXfFeEgGaA"
-                                           : "";
+                              : *modifier == '\'' ? "diufFgG"
+                              : !*modifier        ? "sdiouxXfFeEgGaA"
+                                                  : "";
     *state =
         shell_ascii_in(conversions, byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
