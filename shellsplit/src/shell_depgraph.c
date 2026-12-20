@@ -37833,8 +37833,8 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_literal(const char *text,
       SHELL_SOURCE_WORD_SCAN(1);
       if (shell_source_work_exhausted())
         return false;
-      if (byte == '\'' &&
-          (interior == '$' || interior == '\\' || interior == '`'))
+      if (byte == '\'' && (interior == '$' || interior == '\\' ||
+                           interior == '`' || interior == '"'))
         continue;
       if (byte == '"' && interior == '\\' && end < limit &&
           (text[end] == '"' || text[end] == '$' || text[end] == '\\' ||

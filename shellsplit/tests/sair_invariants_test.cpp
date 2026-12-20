@@ -108,6 +108,7 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {"'left\nright'${x} == 'left\nrightone two'", "one two", true, true},
       {"\"left\n${x}\"${x} == 'left\none twoone two'", "one two", true, true,
        2},
+      {R"sc('pre"'${x} == 'pre"one two')sc", "one two", true, true},
       {R"(${x#prefix} -eq 5)", "prefix2 + 3", true, true},
       {R"(5 -ne ${x/%x/})", "2 + 3x", false, true},
       {R"(${x#prefix} -eq 0)", "prefix1 / 0", false, false},
