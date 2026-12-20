@@ -37616,7 +37616,8 @@ static SHELL_NONNULL(1) bool dep_loop_literal_path_operand(
  * entire unsplit value. Other operand roles retain their own gates. */
 static SHELL_NONNULL(1) bool dep_loop_string_subject_transform(
     const dep_loop_parameter_t *choice) {
-  return choice->op == '#' || choice->op == '%';
+  return choice->op == '#' || choice->op == '%' ||
+         (choice->op == 'R' && !choice->replacement.wildcard);
 }
 
 static SHELL_NONNULL(1) bool dep_loop_plain_subject_mode(

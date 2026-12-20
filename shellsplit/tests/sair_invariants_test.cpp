@@ -94,6 +94,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {R"(${x#src?} == 'one two')", "src/one two", true, true},
       {R"(${x%?} == 'one two')", "one two!", true, true},
       {R"(${x%?} == 'one two')", "one twoé", false, false},
+      {R"(${x/.old/.new} == 'one two.new')", "one two.old", true, true},
+      {R"(${x//old/new} == 'new new')", "old old", true, true},
       {"-e ${x:-note}", nullptr, false, false},
       {"-e ${x+note}", nullptr, false, true},
       {"-e ${x:+}", nullptr, false, true, 1, SHELL_DEP_SCALAR_NONEMPTY},
