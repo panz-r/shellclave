@@ -12801,28 +12801,34 @@ static SHELL_NONNULL(1) bool dep_dirs_bad_signed_index(
 }
 
 typedef struct {
-  size_t position;
-  bool valid;
+  dep_caller_frame_t payload;
+  size_t digits;
+  bool seen;
+  bool signed_index;
 } dep_dirs_small_index_t;
 
 static SHELL_NONNULL(2) bool dep_dirs_small_index_byte(unsigned char byte,
                                                        void *context) {
   dep_dirs_small_index_t *index = context;
-  if (index->position == 0)
-    index->valid = byte == '+' || byte == '-';
-  else
-    index->valid &= byte >= '0' && byte <= '9';
-  ++index->position;
-  return true;
+  if (!index->seen) {
+    index->seen = true;
+    index->signed_index = byte == '+' || byte == '-';
+    return true;
+  }
+  index->digits += shell_ascii_digit(byte) != 0;
+  return dep_caller_frame_byte(byte, &index->payload);
 }
 
-/* Clear precedes indexing. Nine decimal digits fit a signed 32-bit index. */
+/* The direction sign is separate from the decimal payload Bash parses.
+ * Nine digits fit the index representation; clear does not need its value. */
 static SHELL_NONNULL(1) bool dep_dirs_small_valid_index(
     const dep_token_t *word) {
   dep_dirs_small_index_t index = {0};
   return shell_source_visit_static_argument(
              word->start, word->len, dep_dirs_small_index_byte, &index) &&
-         index.valid && index.position >= 2 && index.position <= 10;
+         index.signed_index && !index.payload.sign &&
+         !index.payload.outside_ascii && !index.payload.invalid &&
+         index.payload.digits && index.digits <= 9;
 }
 
 typedef struct {
