@@ -20874,6 +20874,10 @@ TEST(lowered_loop_printf_widthless_left_quoted_output) {
 
 TEST(lowered_loop_printf_omitted_precision_data_text) {
   shell_dep_graph_t graph;
+  ASSERT(parse("for i in x; do printf '%.S|%-4.S' \"$i\" \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(
       parse(
           "for i in 1; do printf 'data=%.b|%8.q|%.Q' \"$i\" \"$i\" >out; done",
