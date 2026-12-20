@@ -36935,6 +36935,26 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_plain_fragments(
   return shell_source_resource_error() == SHELL_OK;
 }
 
+/* Only the supported inert physical escape spellings enter the affix
+ * proof. The existing conditional scanner still owns quote semantics. */
+static SHELL_NONNULL(1) bool dep_loop_comparison_path_spelling(const char *word,
+                                                               size_t length) {
+  for (size_t j = 0; j < length;) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
+    if (word[j++] != '\\')
+      continue;
+    if (j == length || word[j] != ' ')
+      return false;
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
+    ++j;
+  }
+  return true;
+}
+
 /* A composition's borrowed field lasts for the active analysis operation.
  * Its caller either copies it for publication or verifies the published bytes.
  */
@@ -36946,10 +36966,9 @@ static SHELL_NONNULL(1, 3) shell_conditional_value_t
   if (path.known || length > UINT32_MAX)
     return path;
   bool plain = dep_loop_plain_subject(word, length, false, NULL);
-  if (!plain &&
-      (!shell_source_work_charge(length) || memchr(word, '\\', length) ||
-       !dep_loop_plain_subject(word, length, true, NULL) ||
-       !dep_loop_comparison_plain_fragments(word, length)))
+  if (!plain && (!dep_loop_comparison_path_spelling(word, length) ||
+                 !dep_loop_plain_subject(word, length, true, NULL) ||
+                 !dep_loop_comparison_plain_fragments(word, length)))
     return path;
   dep_token_t token = {word, (uint32_t)length};
   const shell_dep_word_value_t *value;
