@@ -12446,20 +12446,25 @@ static SHELL_NONNULL(1) bool dep_empty_builtin_chain(
 }
 
 /* -s returns success without a list or after appending the supplied list.
- * Require -- before any operand so it cannot change the option mode. */
+ * Option scanning stops at -- or the first literal non-option. */
 static SHELL_NONNULL(1) bool dep_history_append_status(
     const dep_token_list_t *tokens, uint32_t command) {
   unsigned phase = 0;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
-    if (phase == 2)
-      return true;
-    if (phase == 0
-            ? !dep_token_static_equals(&tokens->tokens[i], "-s")
-            : phase != 1 || !dep_token_static_equals(&tokens->tokens[i], "--"))
-      return false;
-    ++phase;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (phase == 0) {
+      if (!dep_token_static_equals(word, "-s"))
+        return false;
+      phase = 1;
+    } else {
+      dep_shopt_query_name_t name = {0};
+      return dep_token_static_equals(word, "--") ||
+             (shell_source_visit_static_argument(
+                  word->start, word->len, dep_shopt_query_name_byte, &name) &&
+              !name.dash);
+    }
   }
   return phase != 0;
 }

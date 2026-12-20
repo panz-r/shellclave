@@ -1476,6 +1476,11 @@ TEST(cwd_decoded_operand_matrix) {
       {"shift -2 && cd \"$destination\"; printf x", "/home/user", "/home/user"},
       {"builtin shift >report -- \" -002 \" && cd \"$destination\"; printf x",
        "/home/user", "/home/user"},
+      {"history -s example entry || cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
+      {"command history -s \"first word\" \"-Z\" || cd \"$destination\"; "
+       "printf x",
+       "/home/user", "/home/user"},
       {"cd -PL /tmp && pwd", "/home/user", "/tmp"},
       {"cd -P / && pwd", "/home/user", "/"},
       {"cd -P /./../. && pwd", "/home/user", "/"},
@@ -1505,6 +1510,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "history -s \"$maybe\" -Z || cd \"$destination\"; printf x",
       "shift -- 003 && cd \"$destination\"; printf x",
       "kill -l && cd \"$destination\"; printf x",
       "shopt -p -o errexit && cd \"$destination\"; printf x",
