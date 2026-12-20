@@ -930,7 +930,8 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   size_t first = left + 1u + negate;
   size_t end = right - 1u;
   bool has_class = false, witness = false, excluded = true;
-  bool utf8_witness = false, wide_symbol_only = false;
+  bool utf8_witness = false, has_wide_symbol = false;
+  bool inexact_member = false;
   unsigned char byte =
       subject && subject_length == left + p->length - right + 1u
           ? (unsigned char)subject[left]
@@ -980,6 +981,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
                         subject_length - affix == width &&
                         !memcmp(subject + left, p->bytes + scalar, width);
         excluded = false;
+        inexact_member = true;
         has_class = true;
         at = tail + 2u;
         continue;
@@ -991,6 +993,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
        * collate equally in the executor's locale, so cannot prove absence. */
       witness |= byte == member;
       excluded = false;
+      inexact_member = true;
       has_class = true;
       at = after;
       continue;
@@ -1016,7 +1019,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
                         subject_length - affix == width &&
                         !memcmp(subject + left, p->bytes + scalar, width);
         has_class = true;
-        wide_symbol_only = at == first && tail + 2u == end;
+        has_wide_symbol = true;
         at = tail + 2u;
         continue;
       }
@@ -1036,6 +1039,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
         after = stop;
         has_class = true;
         excluded = false;
+        inexact_member = true;
       }
       witness |= byte == member;
       at = after;
@@ -1069,6 +1073,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       /* Leave pure digit sets to the existing exact matcher, including
        * nonmembership proofs for arbitrary selectors. */
       has_class |= strcmp(classes[i].term, "[:digit:]") != 0;
+      inexact_member |= strcmp(classes[i].term, "[:digit:]") != 0;
       witness |= byte && strchr(classes[i].members, byte);
       /* POSIX LC_CTYPE forbids letters and digits in space, and the
        * portable space character in graph. Other bytes stay unknown. */
@@ -1120,7 +1125,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
         return SHELL_CASE_MATCH_LIMIT;
       /* This witness matches one UTF-8 unit but never one byte. */
       if (bounds.utf8_valid && bounds.lower == 1u &&
-          (utf8_witness || wide_symbol_only)) {
+          (utf8_witness || (has_wide_symbol && !inexact_member))) {
         if (utf8_witness == negate)
           return SHELL_CASE_NO_MATCH;
         *modes |= CASE_MATCH_UTF8_MODE;
