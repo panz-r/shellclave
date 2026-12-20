@@ -37418,6 +37418,14 @@ TEST(case_extglob_quoted_collating_singleton) {
   pass_count++;
 }
 
+TEST(case_extglob_plain_punctuation_singleton) {
+  expect_case_chosen_read("case '+' in @([+-+])) cat <chosen ;; "
+                          "*) cat <unreachable ;; esac");
+  expect_case_chosen_read("case x in @([,-,])) cat <unreachable ;; "
+                          "*) cat <chosen ;; esac");
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -39639,6 +39647,7 @@ int main(int argc, char **argv) {
   RUN(case_extglob_literal_closing_bracket);
   RUN(case_extglob_quoted_singleton_range);
   RUN(case_extglob_quoted_collating_singleton);
+  RUN(case_extglob_plain_punctuation_singleton);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);

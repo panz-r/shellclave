@@ -91,6 +91,12 @@ static unsigned case_nfa_exclusion(unsigned char byte) {
   return shell_ascii_alnum(byte) ? CASE_NFA_EXCLUDED_LETTER : 0;
 }
 
+/* These punctuation members are literal when used as unquoted range
+ * endpoints. None can start a bracket subexpression or close the set. */
+static bool case_nfa_plain_punctuation_endpoint(unsigned char byte) {
+  return shell_ascii_in("!#%+@,^", byte);
+}
+
 /* Explicit members, including raw UTF-8. Interior unprotected
  * hyphens are not interpreted as ranges by this compiler. */
 static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
@@ -318,6 +324,16 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
         set.uncertain = n->uncertain_set = true;
       }
       i = end - 1u;
+      continue;
+    }
+    /* Equal raw punctuation endpoints denote a single byte. Keep
+     * unequal punctuation ranges outside the collation model. */
+    if (!n->word->quoted[i] && case_nfa_plain_punctuation_endpoint(c) &&
+        case_nfa_active(n, i + 1u, '-') && case_nfa_active(n, i + 2u, c)) {
+      if (!shell_source_work_charge(2))
+        return false;
+      set.bits[c / 64u] |= UINT64_C(1) << (c % 64u);
+      i += 2;
       continue;
     }
     /* Quote removal leaves protected endpoint bytes literal. Equal
