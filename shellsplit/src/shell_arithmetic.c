@@ -436,6 +436,21 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return (arithmetic_value_t){.defined = true};
       }
     }
+    if ((op == OP_ADD || op == OP_SUB) &&
+        ((left.upper_two && right.known) || (right.upper_two && left.known))) {
+      int64_t n = left.upper_two ? right.value : left.value;
+      bool reflect = op == OP_SUB && left.upper_two;
+      bool descend = op == OP_SUB && right.upper_two;
+      if (reflect   ? n >= INT64_MIN + 3
+          : descend ? n >= INT64_MIN + 2
+                    : n <= INT64_MAX - 2) {
+        int64_t first = reflect ? -n : n;
+        int64_t last = descend ? first - 2 : first + 2;
+        if ((first < 0 && last < 0) || (first > 0 && last > 0))
+          return (arithmetic_value_t){.nonzero = true};
+        return (arithmetic_value_t){.defined = true};
+      }
+    }
     /* Unequal operand magnitudes cannot cancel. Bound both
      * signs of the result before retaining even a truth-only proof. */
     if ((op == OP_ADD || op == OP_SUB) && magnitude_known(left) &&
