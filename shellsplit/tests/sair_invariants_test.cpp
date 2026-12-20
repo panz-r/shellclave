@@ -18,6 +18,10 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {"! -n $x", "", true, true},
       {"-t $x", "", false, true},
       {"-o $x", "", false, true},
+      {"$x == ''", "", true, true},
+      {"$x != literal", "", true, true},
+      {"$x == *", "", true, true},
+      {"$x == ?", "", false, true},
       {R"(-t "$x")", "0", false, false},
       {R"(-o "$x")", "nounset", false, false},
   };

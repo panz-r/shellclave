@@ -34940,8 +34940,15 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
         primary->predicate == SHELL_CONDITIONAL_STRING_NONEMPTY ||
         primary->predicate == SHELL_CONDITIONAL_TERMINAL ||
         primary->predicate == SHELL_CONDITIONAL_OPTION_SET;
-    if (unary_no_split && primary->operand_count == 1 && word.len &&
-        word.start[0] == '$' &&
+    bool binary_string_left =
+        k == 0 && primary->operand_count == 2 &&
+        (primary->predicate == SHELL_CONDITIONAL_STRING_EQUAL ||
+         primary->predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL ||
+         shell_conditional_pattern(primary->predicate) ||
+         shell_conditional_order(primary->predicate));
+    if (((unary_no_split && primary->operand_count == 1) ||
+         binary_string_left) &&
+        word.len && word.start[0] == '$' &&
         dep_loop_exact_empty_path(word.start, word.len, loop->variables)) {
       /* A bare empty expansion is still one operand inside [[ ]]. */
       static const char framed_empty[] = "0:,";
