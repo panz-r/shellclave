@@ -1301,11 +1301,34 @@ static SHELL_NONNULL(1, 4, 5, 7) shell_case_match_t
         !p->quoted[pos + 1u] && shell_ascii_in(".:=", p->bytes[pos + 1u]))
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     size_t width = ch < 128u ? 1u : conditional_utf8_literal_width(p, pos);
-    if (!width || width > end - pos ||
-        conditional_range_follows(p, pos + width))
+    if (!width || width > end - pos)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     if (!shell_source_work_charge(width))
       return SHELL_CASE_MATCH_LIMIT;
+    size_t next = pos + width;
+    if (conditional_range_follows(p, next)) {
+      size_t rhs = next + 1u;
+      if (rhs >= end || width > end - rhs)
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
+      if (!shell_source_work_charge(width + 1u))
+        return SHELL_CASE_MATCH_LIMIT;
+      /* The compiler admitted only a same-point range here. Its ASCII
+       * projection is complete; the byte-mode Unicode interval runs
+       * from the last raw left byte to the first raw right byte. */
+      if (width > 1u) {
+        unsigned lo = p->bytes[next - 1u], hi = p->bytes[rhs];
+        for (unsigned j = lo; j <= hi; ++j) {
+          if (!shell_source_work_charge(1u))
+            return SHELL_CASE_MATCH_LIMIT;
+          bytes[j / 64u] |= UINT64_C(1) << (j % 64u);
+        }
+        for (size_t j = 1; j < width; ++j) {
+          unsigned char member = p->bytes[rhs + j];
+          bytes[member / 64u] |= UINT64_C(1) << (member % 64u);
+        }
+      }
+      next = rhs + width;
+    }
     if (ch >= 128u) {
       offsets[wide] = (uint8_t)pos;
       widths[wide++] = (uint8_t)width;
@@ -1314,7 +1337,7 @@ static SHELL_NONNULL(1, 4, 5, 7) shell_case_match_t
         bytes[member / 64u] |= UINT64_C(1) << (member % 64u);
       }
     }
-    pos += width;
+    pos = next;
   }
 
   bool byte_hit = false, wide_hit = false;
