@@ -207,6 +207,20 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if ((op == OP_EQ || op == OP_NE) && truth_known(left) &&
         truth_known(right) && truth_nonzero(left) != truth_nonzero(right))
       return known(op == OP_NE);
+    /* The boundary quotient is either INT64_MIN or +2^63.
+     * Only the former equals an exactly represented signed integer. */
+    if ((op == OP_EQ || op == OP_NE) &&
+        ((left.boundary_quotient && right.known && right.value != INT64_MIN) ||
+         (right.boundary_quotient && left.known && left.value != INT64_MIN)))
+      return known(op == OP_NE);
+    if (left.boundary_quotient && right.known && right.value == INT64_MIN) {
+      if (op == OP_LT || op == OP_GE)
+        return known(op == OP_GE);
+    } else if (right.boundary_quotient && left.known &&
+               left.value == INT64_MIN) {
+      if (op == OP_GT || op == OP_LE)
+        return known(op == OP_LE);
+    }
     return (arithmetic_value_t){0};
   }
   int64_t a = left.value, b = right.value, result;
