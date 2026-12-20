@@ -785,6 +785,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_MOD && evaluation_defined(left) && right.known &&
         (right.value == 1 || right.value == -1))
       return known(0);
+    /* The exponent in [0,2] can trigger two squarings. A base of
+     * magnitude at most two keeps even the unused final square in range. */
+    if (op == OP_POWER && right.upper_two &&
+        (left.boolean || left.upper_two || left.lower_two)) {
+      bool nonzero = truth_nonzero(left);
+      return (arithmetic_value_t){
+          .defined = !nonzero, .nonzero = nonzero, .boolean = left.boolean};
+    }
     if (op == OP_POWER && left.boolean && right.boolean)
       return (arithmetic_value_t){.defined = true, .boolean = true};
     /* The other possible exponent is one, with a final square at most four. */
