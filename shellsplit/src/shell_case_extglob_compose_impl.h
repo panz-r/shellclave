@@ -29,7 +29,7 @@ typedef struct {
 typedef struct {
   uint64_t bits[2], high_bytes[2];
   uint8_t wide_begin, wide_count;
-  bool negate;
+  bool negate, uncertain;
 } case_nfa_set_t;
 
 typedef struct {
@@ -41,7 +41,7 @@ typedef struct {
   uint16_t count, set_count;
   size_t cursor;
   unsigned features, groups;
-  bool utf8, valid;
+  bool utf8, valid, uncertain_set;
 } case_nfa_t;
 
 typedef struct {
@@ -106,6 +106,22 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       for (unsigned char digit_byte = '0'; digit_byte <= '9'; ++digit_byte)
         set.bits[digit_byte / 64u] |= UINT64_C(1) << (digit_byte % 64u);
       i += digits - 1u;
+      continue;
+    }
+    static const char alpha[] = "[:alpha:]";
+    size_t letters = sizeof(alpha) - 1u;
+    if (c == '[' && letters <= n->word->count - i &&
+        !memcmp(n->word->bytes + i, alpha, letters)) {
+      if (!shell_source_work_charge(letters))
+        return false;
+      for (size_t j = 0; j < letters; ++j)
+        if (n->word->quoted[i + j])
+          return false;
+      for (unsigned char ch = 'A'; ch <= 'z'; ++ch)
+        if (ch <= 'Z' || ch >= 'a')
+          set.bits[ch / 64u] |= UINT64_C(1) << (ch % 64u);
+      set.uncertain = n->uncertain_set = true;
+      i += letters - 1u;
       continue;
     }
     if (case_nfa_active(n, i, '[') && case_nfa_active(n, i + 1, '.')) {
@@ -303,7 +319,7 @@ static SHELL_NONNULL(1) void case_nfa_add(case_nfa_frontier_t *f, uint16_t id) {
 
 static SHELL_NONNULL(1, 3) shell_case_match_t
     case_nfa_execute(const case_nfa_t *n, case_nfa_fragment_t program,
-                     const char *subject, size_t length) {
+                     const char *subject, size_t length, bool allow_uncertain) {
   case_nfa_frontier_t frames[2] = {0};
   case_nfa_frontier_t *current = &frames[0], *next = &frames[1];
   case_nfa_add(current, program.first);
@@ -353,7 +369,11 @@ static SHELL_NONNULL(1, 3) shell_case_match_t
               }
             }
           }
-          if (member != set->negate)
+          /* Exact members win even when the set also contains a class.
+           * For a non-witness, bound the whole transition after negation. */
+          bool accept = !member && set->uncertain ? allow_uncertain
+                                                  : member != set->negate;
+          if (accept)
             case_nfa_add(next, state->next);
         }
         break;
@@ -422,6 +442,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     machine.cursor = 0;
     machine.utf8 = !subject || mode == 1;
     machine.valid = true;
+    machine.uncertain_set = false;
     machine.groups = 0;
     machine.features = features;
     case_nfa_fragment_t program;
@@ -447,10 +468,22 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
         (suffix && memcmp(word.bytes + machine.cursor,
                           subject + subject_length - suffix, suffix)))
       return SHELL_CASE_NO_MATCH;
-    shell_case_match_t matched = case_nfa_execute(
-        &machine, program, subject + prefix, subject_length - prefix - suffix);
+    size_t span = subject_length - prefix - suffix;
+    /* Definite transitions underapproximate the language. A second pass
+     * only after a failed proof overapproximates it. If they disagree, no
+     * exact mode result may enter the caller's evidence mask. */
+    shell_case_match_t matched =
+        case_nfa_execute(&machine, program, subject + prefix, span, false);
     if (matched == SHELL_CASE_MATCH_LIMIT)
       return matched;
+    if (matched == SHELL_CASE_NO_MATCH && machine.uncertain_set) {
+      shell_case_match_t upper =
+          case_nfa_execute(&machine, program, subject + prefix, span, true);
+      if (upper == SHELL_CASE_MATCH_LIMIT)
+        return upper;
+      if (upper != matched)
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
+    }
     if ((matched == SHELL_CASE_MATCH) != negate)
       evidence |= mode ? CASE_MATCH_UTF8_MODE : CASE_MATCH_BYTE_MODE;
   }
