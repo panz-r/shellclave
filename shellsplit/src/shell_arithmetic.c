@@ -452,6 +452,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_MOD && evaluation_defined(left) && right.known &&
         (right.value == 1 || right.value == -1))
       return known(0);
+    /* Zero and one are unchanged by every positive power. All
+     * multiplications, including the executor's squarings, stay in range. */
+    if (op == OP_POWER && left.boolean && right.known && right.value > 0)
+      return left;
     /* A base of either sign with magnitude one can be squared
      * safely. A positive odd power preserves that same base. */
     if (op == OP_POWER && left.magnitude_known && left.value == 1 &&
