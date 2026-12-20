@@ -1737,18 +1737,16 @@ static SHELL_NONNULL(1, 3, 4, 6) void normalize_result_metadata(
       uint32_t cursor = i + 1;
       uint32_t end = execution.end[i];
       shell_pipeline_stage_t stage;
-      if (shell_pipeline_next(
-              cmd, cmd_len, result, &execution.pipeline,
-              shell_pipeline_range_limit(result, &execution.pipeline, i),
-              &cursor, &end, &stage)) {
+      uint32_t limit =
+          shell_pipeline_range_limit(result, &execution.pipeline, i);
+      if (shell_pipeline_next(cmd, cmd_len, result, &execution.pipeline, limit,
+                              &cursor, &end, &stage)) {
         result->cmds[i].features |= SHELL_FEAT_PIPELINE;
         if (stage.range != UINT32_MAX)
           result->cmds[stage.range].features |= SHELL_FEAT_PIPELINE;
         /* A pipeline ending in an empty compound has no final command
          * range to carry its background connector. Keep that connector on
          * the preceding real pipeline member, not on an unrelated range. */
-        uint32_t limit =
-            shell_pipeline_range_limit(result, &execution.pipeline, i);
         while (stage.group && stage.range == UINT32_MAX) {
           if (stage.group->features & SHELL_FEAT_BACKGROUND) {
             result->cmds[i].features |= SHELL_FEAT_BACKGROUND;
