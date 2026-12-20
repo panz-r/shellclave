@@ -36863,7 +36863,8 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_plain_fragments(
       continue;
     dep_loop_parameter_t choice;
     if (!dep_for_parse_parameter_expansion(part, width, &choice) ||
-        (choice.op != '-' && choice.op != 'D') ||
+        (choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
+         choice.op != 'A') ||
         !dep_loop_literal_default(&choice))
       return false;
   }
