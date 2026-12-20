@@ -3691,6 +3691,24 @@ static SHELL_NONNULL(1) bool cwd_operand_uses_cdpath(const char *destination) {
   return destination[dots] != '/' && destination[dots] != '\0';
 }
 
+/* A dot-only path starting at the filesystem root cannot encounter a
+ * symlink. Exclude an initial double slash, whose meaning can be distinct. */
+static SHELL_NONNULL(1) bool cwd_root_dot_path(const char *path) {
+  if (path[0] != '/' || path[1] == '/')
+    return false;
+  for (const char *p = path + 1; *p;) {
+    if (*p++ != '.')
+      return false;
+    if (*p == '.')
+      ++p;
+    if (*p && *p != '/')
+      return false;
+    while (*p == '/')
+      ++p;
+  }
+  return true;
+}
+
 /* Bash can retry the original pathname after logical canonicalization or
  * chdir fails. When a source component is cancelled by a parent component,
  * that retry can traverse a symlink and reach a different directory. A leading
@@ -31269,9 +31287,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         if (shell_source_allocation_failed())
           return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
         /* Physical resolution can follow symlinks in any non-root path.
-         * The single slash has no component to resolve. Preserve the
+         * Rooted dot components cannot leave the root. Preserve the
          * existing conservative failure effects for physical cd. */
-        if (!arg_buf || (cd_physical && strcmp(arg_buf, "/") != 0)) {
+        if (!arg_buf || (cd_physical && !cwd_root_dot_path(arg_buf))) {
           cd_next_cwd_known = false;
           range_cd_failure_writes[si] = true;
         } else if (cwd_operand_uses_cdpath(arg_buf) ||

@@ -1295,6 +1295,7 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
       {"cd -PL /tmp && pwd", "/home/user", "/tmp"},
       {"cd -P / && pwd", "/home/user", "/"},
+      {"cd -P /./../. && pwd", "/home/user", "/"},
       {"cd -Pe '/' && pwd", "/home/user", "/"},
       {"cd /tmp > log && pwd", "/home/user", "/tmp"},
       {"cd /tmp >&log && pwd", "/home/user", "/tmp"},
