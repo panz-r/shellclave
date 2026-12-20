@@ -3861,15 +3861,25 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers_fixed(
 static SHELL_NONNULL(1) bool case_proof_repetition_covers_choice(
     const char *source, size_t other, size_t other_end, size_t start,
     size_t end) {
-  if (end - start < 3 || (source[start] != '@' && source[start] != '?') ||
-      source[start + 1] != '(' || !shell_source_work_charge(2))
-    return false;
   case_proof_repetition_t outer;
+  size_t middle;
   if (!case_proof_repetition_parts(source, other, other_end, true, &outer) ||
-      outer.list != other + 2 || outer.close + 1 != other_end)
+      !case_proof_fixed_prefix(source, other, outer.list - 2, start, end, true,
+                               &middle) ||
+      end - middle < 3 || (source[middle] != '@' && source[middle] != '?') ||
+      source[middle + 1] != '(' || !shell_source_work_charge(2))
+    return false;
+  size_t after = middle + 2;
+  do {
+    if (!case_proof_choice_delimiter(source, after, end, &after))
+      return false;
+  } while (source[after++] == '|');
+  if (!case_proof_fixed_covers(source, outer.close + 1, other_end, after, end,
+                               true))
     return false;
   outer.nullable = case_proof_repetition_has_empty(source, &outer);
-  return case_proof_repetition_generators_cover(source, start, end, &outer, 0);
+  return case_proof_repetition_generators_cover(source, middle, after, &outer,
+                                                0);
 }
 
 static SHELL_NONNULL(1) bool case_proof_projected_repetition_covers(
