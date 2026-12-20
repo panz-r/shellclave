@@ -30029,16 +30029,16 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   bool cwd_absolute = initial_cwd_absolute;
 
   uint32_t *node_range = locals->node_range;
-  for (uint32_t i = 0; i < SHELL_DEP_MAX_NODES; i++)
+  for (uint32_t i = 0; i < max_nodes; i++)
     node_range[i] = UINT32_MAX;
   uint32_t *range_node = locals->range_node;
-  for (uint32_t i = 0; i < SHELL_MAX_SUBCOMMANDS; i++)
+  for (uint32_t i = 0; i < fast->count; i++)
     range_node[i] = UINT32_MAX;
   uint32_t *node_group = locals->node_group;
-  for (uint32_t i = 0; i < SHELL_DEP_MAX_NODES; i++)
+  for (uint32_t i = 0; i < max_nodes; i++)
     node_group[i] = UINT32_MAX;
   uint32_t *group_node = locals->group_node;
-  for (uint32_t i = 0; i < SHELL_MAX_GROUPS; i++)
+  for (uint32_t i = 0; i < fast->group_count; i++)
     group_node[i] = UINT32_MAX;
   /* Each retained route event owns a graph edge and process syntax occupies
    * at least one source byte per guard. Allocate only the smaller of those
