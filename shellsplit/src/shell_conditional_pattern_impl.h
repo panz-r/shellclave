@@ -1445,7 +1445,8 @@ shell_error_t shell_case_select_arms(const char *source,
     }
     /* Reaching the next test means this breaking arm did not match.
      * With static identical patterns, repeating it cannot match either. */
-    if (ordinary_test && !fallthrough && !retest) {
+    if (ordinary_test && !fallthrough && !retest &&
+        match != SHELL_CASE_NO_MATCH) {
       previous_break = clause;
       older_break = prior_break;
     } else if (ordinary_test && match == SHELL_CASE_NO_MATCH) {
