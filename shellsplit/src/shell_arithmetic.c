@@ -1040,7 +1040,9 @@ static SHELL_NONNULL(1) arithmetic_value_t parse_comma(arithmetic_parser_t *p) {
         else if (truth_nonzero(frame->yes) && truth_nonzero(value))
           value = (arithmetic_value_t){.nonzero = true};
         else
-          value = (arithmetic_value_t){.defined = true};
+          value = (arithmetic_value_t){.defined = true,
+                                       .boolean = boolean_range(frame->yes) &&
+                                                  boolean_range(value)};
       } else {
         value = (arithmetic_value_t){0};
       }
