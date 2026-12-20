@@ -74,14 +74,14 @@ static SHELL_NONNULL(3) bool pattern_byte(unsigned char byte, bool quoted,
   if (star) {
     if (!builder->stars)
       builder->first_star = builder->length;
+    else if (builder->run > builder->max_run)
+      builder->max_run = builder->run;
     ++builder->stars;
     builder->last_star = builder->length;
   }
   builder->length++;
   builder->previous_star = star;
   builder->run = star ? 0 : builder->run + 1;
-  if (builder->run > builder->max_run)
-    builder->max_run = builder->run;
   return true;
 }
 
@@ -1124,10 +1124,16 @@ static SHELL_NONNULL(1, 2, 3, 4) bool evaluate_pattern(
                               build.stars ? build.first_star : build.length,
                               build.stars ? build.last_star : build.length,
                               subject.data, subject.length, matched);
-  size_t *prefix = shell_source_scratch_take_array(
-      build.max_run, sizeof(size_t), _Alignof(size_t));
-  if (!prefix)
-    return false;
+  /* The anchored runs never use KMP scratch. Retain a valid pointer for
+   * the common one-star matcher without reserving from the workspace. */
+  size_t unused_prefix;
+  size_t *prefix = &unused_prefix;
+  if (build.max_run) {
+    prefix = shell_source_scratch_take_array(build.max_run, sizeof(size_t),
+                                             _Alignof(size_t));
+    if (!prefix)
+      return false;
+  }
   *matched =
       match_pattern(units, build.length, build.first_star, build.last_star,
                     subject.data, subject.length, prefix);
