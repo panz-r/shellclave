@@ -12705,17 +12705,30 @@ static SHELL_NONNULL(2) bool dep_wait_name_byte(unsigned char byte,
 static SHELL_NONNULL(1) bool dep_wait_all_bad_names(
     const dep_token_list_t *tokens, uint32_t command) {
   bool end_options = false, consumed = false, bad_pid = false;
+  bool any_job = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
-    /* -f changes the wait mode, but not PID validation. */
-    if (!end_options && !consumed && dep_token_static_equals(word, "-f"))
-      continue;
+    if (!end_options && !consumed) {
+      uint32_t flags = dep_static_short_flags(word, "fn");
+      if (flags) {
+        any_job |= (flags & (UINT32_C(1) << ('n' - 'a'))) != 0;
+        continue;
+      }
+    }
     if (!end_options && !consumed && dep_token_static_equals(word, "--")) {
       end_options = true;
       continue;
     }
+    /* With -n Bash also tries bare names as job selectors. Only an
+     * explicit empty selector rules out both a job and a numeric PID. */
+    if (dep_token_static_equals(word, "")) {
+      consumed = true;
+      continue;
+    }
+    if (any_job)
+      return false;
     if (bad_pid) {
       if (!dep_word_is_single_argument(word))
         return false;
