@@ -35019,7 +35019,9 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                                                    .resolved = true,
                                                    .dynamic = true};
       entry->value = &empty;
-    } else if (scalar && (unary_string || binary_string_left || numeric)) {
+    } else if (scalar && (unary_string || binary_string_left || numeric ||
+                          primary->predicate == SHELL_CONDITIONAL_TERMINAL ||
+                          primary->predicate == SHELL_CONDITIONAL_OPTION_SET)) {
       /* A test subject has one value even when its bytes are ordinary
        * argument separators or filename-pattern characters. */
       shell_dep_word_value_t *one = shell_source_scratch_take_array(
