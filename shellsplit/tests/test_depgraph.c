@@ -20487,6 +20487,20 @@ TEST(lowered_loop_operandless_times) {
   pass_count++;
 }
 
+TEST(lowered_loop_printf_unsigned_data) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in 1 2; do printf '%u/%o/%x/%X' \"$i\" \"$i\" \"$i\" "
+               "\"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x; do printf '%#x' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do printf '%*o' 4 \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_printf_escape_data) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do printf '%b' \"$i\\\\n\" >out; done", &graph) ==
@@ -35643,6 +35657,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_printf_escape_data_literal_field);
   RUN(lowered_loop_printf_signed_decimal_data);
   RUN(lowered_loop_operandless_times);
+  RUN(lowered_loop_printf_unsigned_data);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_printf_left_aligned_precision_only);
