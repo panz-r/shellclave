@@ -33,7 +33,7 @@ static SHELL_NONNULL(1) bool case_extglob_literal(
 }
 
 /* A valid UTF-8 literal matches as the same byte sequence in either mode.
- * Keep raw multibyte code points intact and outside quoted fragments. */
+ * Keep each multibyte code point intact across quote removal. */
 static SHELL_NONNULL(1) bool case_extglob_run(const case_extglob_word_t *word,
                                               size_t start, size_t end) {
   for (size_t i = start; i < end;) {
@@ -50,7 +50,7 @@ static SHELL_NONNULL(1) bool case_extglob_run(const case_extglob_word_t *word,
     if (!width || !shell_source_work_charge(width - 1))
       return false;
     for (size_t j = 0; j < width; ++j)
-      if (word->quoted[i + j])
+      if (word->quoted[i + j] != word->quoted[i])
         return false;
     i += width;
   }
