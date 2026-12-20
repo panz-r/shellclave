@@ -2745,6 +2745,17 @@ bool shell_dep_doc_write_env_name(const shell_dep_doc_t *doc, char *destination,
 bool shell_dep_doc_env_name_equals(const shell_dep_doc_t *doc, const char *name,
                                    size_t name_length) SHELL_NONNULL(1, 2);
 
+/** Copy a certified ENV_PREFIX document's context-independent literal RHS.
+ * The document must come from a validated SHELL_DEP_EDGE_FLAG_ENV_PREFIX
+ * edge. Appends, expansion, and unsupported assignment contexts are not
+ * literals. On success written excludes the terminator (none is stored);
+ * on failure written is zero, and destination may contain a partial value.
+ * destination must not overlap the document's borrowed source bytes. This
+ * reads one assignment, not the effective environment after other writes. */
+bool shell_dep_doc_write_literal_prefix(const shell_dep_doc_t *doc,
+                                        char *destination, size_t capacity,
+                                        size_t *written) SHELL_NONNULL(1, 2, 4);
+
 /** Facts about a FILE document's lexical path identity, written together so a
  * caller cannot use the bytes without the facts that qualify them. */
 typedef struct {

@@ -3,6 +3,7 @@
  * in shell_processor.h; private semantic-value declarations are in
  * shell_word_internal.h, and direct emitters share the inline decoder core. */
 #include "alloc.h"
+#include "shell_depgraph.h"
 #include "shell_source_admission_internal.h"
 #include "shell_source_internal.h"
 #include "shell_word_decode_internal.h"
@@ -187,6 +188,49 @@ bool shell_visit_static_word(const char *text, size_t length,
   if (status != SHELL_PROCESS_OK)
     *decoded_length = 0;
   return status == SHELL_PROCESS_OK;
+}
+
+typedef struct {
+  char *data;
+  size_t used, capacity;
+  bool overflow;
+} literal_prefix_sink_t;
+
+static SHELL_NONNULL(3) bool literal_prefix_byte(unsigned char byte,
+                                                 size_t offset, void *context) {
+  (void)offset;
+  literal_prefix_sink_t *sink = context;
+  if (sink->used == sink->capacity) {
+    sink->overflow = true;
+    return false;
+  }
+  sink->data[sink->used++] = (char)byte;
+  return true;
+}
+
+bool shell_dep_doc_write_literal_prefix(const shell_dep_doc_t *doc,
+                                        char *destination, size_t capacity,
+                                        size_t *written) {
+  *written = 0;
+  if (doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND)
+    return false;
+  const char *value = doc->value;
+  size_t length = doc->value_len;
+  if (!length)
+    return true;
+  /* Tilde after a colon and process substitutions can behave differently
+   * in assignment context. This slice deliberately certifies neither. */
+  if (memchr(value, '~', length) || memchr(value, '<', length) ||
+      memchr(value, '>', length))
+    return false;
+  literal_prefix_sink_t sink = {.data = destination, .capacity = capacity};
+  size_t decoded;
+  if (!shell_visit_static_word(value, length, literal_prefix_byte, &sink,
+                               &decoded) ||
+      sink.overflow || sink.used != decoded)
+    return false;
+  *written = decoded;
+  return true;
 }
 
 shell_process_status_t shell_measure_decoded_word(const char *text,

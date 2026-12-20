@@ -8557,6 +8557,49 @@ static int run_expand(int argc, char **argv) {
   puts("public word resolution tests passed");
   return 0;
 }
+static int run_literal_env_prefixes(void) {
+  static const struct {
+    const char *source, *expected;
+  } cases[] = {
+      {"SORT_LOCALE=C compile_unit", "C"},
+      {"SORT_LOCALE='C'.UTF-8 compile_unit", "C.UTF-8"},
+      {"SORT_LOCALE= compile_unit", ""},
+      {"SORT_LOCALE=\"\" compile_unit", ""},
+      {"SORT_LOCALE=$locale compile_unit", NULL},
+      {"SORT_LOCALE+=C compile_unit", NULL},
+      {"SORT_LOCALE=dir:~ compile_unit", NULL},
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[t].source,
+                                          strlen(cases[t].source), "/project",
+                                          NULL, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    const shell_dep_doc_t *doc = NULL;
+    for (uint32_t e = 0; e < graph.edge_count; ++e)
+      if (graph.edges[e].flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX &&
+          graph.edges[e].type == SHELL_EDGE_ENV)
+        doc = &graph.nodes[graph.edges[e].from].doc;
+    CHECK(doc != NULL);
+    char out[32];
+    size_t written;
+    bool ok =
+        shell_dep_doc_write_literal_prefix(doc, out, sizeof out, &written);
+    CHECK(ok == (cases[t].expected != NULL));
+    if (ok) {
+      CHECK(written == strlen(cases[t].expected));
+      CHECK(!memcmp(out, cases[t].expected, written));
+      if (written) {
+        CHECK(!shell_dep_doc_write_literal_prefix(doc, out, written - 1,
+                                                  &written));
+        CHECK(written == 0);
+      }
+    } else {
+      CHECK(written == 0);
+    }
+  }
+  return 0;
+}
 #undef CHECK
 
 int main(int argc, char **argv) {
@@ -8566,5 +8609,6 @@ int main(int argc, char **argv) {
   status |= run_abstract(argc, argv);
 #endif
   status |= run_expand(argc, argv);
+  status |= run_literal_env_prefixes();
   return status != 0;
 }
