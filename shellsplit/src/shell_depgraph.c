@@ -35001,9 +35001,10 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     bool binary_file = primary->operand_count == 2 &&
                        primary->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
                        primary->predicate <= SHELL_CONDITIONAL_FILE_SAME;
+    bool numeric = shell_conditional_numeric(primary->predicate);
     const dep_loop_variable_t *scalar =
         ((unary_no_split && primary->operand_count == 1) ||
-         binary_string_left || binary_file) &&
+         binary_string_left || binary_file || numeric) &&
                 word.len && word.start[0] == '$'
             ? dep_loop_exact_scalar(word.start, word.len, loop->variables)
             : NULL;
@@ -35018,7 +35019,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                                                    .resolved = true,
                                                    .dynamic = true};
       entry->value = &empty;
-    } else if (scalar && (unary_string || binary_string_left)) {
+    } else if (scalar && (unary_string || binary_string_left || numeric)) {
       /* A test subject has one value even when its bytes are ordinary
        * argument separators or filename-pattern characters. */
       shell_dep_word_value_t *one = shell_source_scratch_take_array(
