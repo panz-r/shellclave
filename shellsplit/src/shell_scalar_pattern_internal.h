@@ -392,7 +392,7 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
     bool set = width == 1u && atoms[1].kind == '[' && !atoms[1].negate;
     if (literals || set) {
       bool forward = prefix || longest;
-      uint8_t failure[SHELL_SCALAR_PATTERN_BYTES] = {0};
+      uint8_t failure[SHELL_SCALAR_PATTERN_BYTES];
       unsigned char needle[SHELL_SCALAR_PATTERN_BYTES];
       bool members[128] = {0};
       if (set) {
@@ -405,6 +405,7 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
           return false;
         for (size_t j = 0; j < width; ++j)
           needle[j] = atoms[forward ? j + 1u : width - j].literal;
+        failure[0] = 0;
         size_t k = 0;
         for (size_t j = 1; j < width; ++j) {
           for (;;) {
@@ -598,7 +599,7 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
       }
       bool anchored = pos == 0;
       unsigned char needle[SHELL_SCALAR_PATTERN_BYTES];
-      uint8_t failure[SHELL_SCALAR_PATTERN_BYTES] = {0};
+      uint8_t failure[SHELL_SCALAR_PATTERN_BYTES];
       size_t width = 0;
       while (pos < count) {
         const shell_scalar_pattern_atom_t *a =
@@ -639,6 +640,7 @@ static inline SHELL_NONNULL(1, 6, 7) bool shell_scalar_pattern_match(
           needle[j] = needle[width - j - 1u];
           needle[width - j - 1u] = tmp;
         }
+      failure[0] = 0;
       size_t k = 0;
       for (size_t j = 1; j < width; ++j) {
         for (;;) {
