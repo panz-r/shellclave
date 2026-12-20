@@ -1285,6 +1285,11 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"history -d '1-q' marker -s && cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
+      {"builtin history -r >report -d '1-q' marker \"$entry\" && cd "
+       "\"$destination\"; printf x",
+       "/home/user", "/home/user"},
       {"getopts '+a' bad/name -a && cd \"$destination\"; printf x",
        "/home/user", "/home/user"},
       {"builtin getopts >report 'a-' 'bad:name' -a && cd \"$destination\"; "
@@ -1682,6 +1687,8 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "history -d '1-2' marker -s && cd \"$destination\"; printf x",
+      "history -d '1-q' \"$entry\" -s && cd \"$destination\"; printf x",
       "getopts '+a' opt -a && cd \"$destination\"; printf x",
       "getopts \"$spec\" bad/name -a && cd \"$destination\"; printf x",
       "ulimit -f 42 && cd \"$destination\"; printf x",
