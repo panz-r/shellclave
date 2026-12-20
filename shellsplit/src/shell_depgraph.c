@@ -11878,6 +11878,25 @@ static SHELL_NONNULL(2) bool dep_umask_number_byte(unsigned char byte,
   return true;
 }
 
+static bool dep_umask_option_byte(unsigned char byte, void *context) {
+  bool *seen = context;
+  if (!*seen) {
+    *seen = true;
+    return byte == '-';
+  }
+  return byte == 'S' || byte == 'p';
+}
+
+/* Presentation flags may be clustered; a lone dash is still an operand. */
+static SHELL_NONNULL(1) bool dep_umask_presentation_option(
+    const dep_token_t *word) {
+  bool seen = false;
+  return !dep_token_static_equals(word, "-") &&
+         shell_source_visit_static_argument(word->start, word->len,
+                                            dep_umask_option_byte, &seen) &&
+         seen;
+}
+
 /* Bash sends a digit-leading first operand to read_octal and rejects it
  * before changing the mask if any digit is invalid or the value exceeds
  * 07777. The two presentation flags cannot consume the mask operand;
@@ -11894,8 +11913,7 @@ static SHELL_NONNULL(1) bool dep_umask_bad_number(
         end_options = true;
         continue;
       }
-      if (dep_token_static_equals(word, "-S") ||
-          dep_token_static_equals(word, "-p"))
+      if (dep_umask_presentation_option(word))
         continue;
     }
     dep_umask_number_t number = {0};
@@ -12643,8 +12661,7 @@ static SHELL_NONNULL(1) bool dep_umask_bad_symbolic_mode(
       end_options = true;
       continue;
     }
-    if (!end_options && (dep_token_static_equals(word, "-S") ||
-                         dep_token_static_equals(word, "-p")))
+    if (!end_options && dep_umask_presentation_option(word))
       continue;
     dep_umask_symbolic_t mode = {.only_who = true};
     return shell_source_visit_static_argument(word->start, word->len,
