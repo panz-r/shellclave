@@ -28229,6 +28229,13 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     *state = left ? DEP_PRINTF_SIGNED_ALT_LEFT : DEP_PRINTF_SIGNED_ALT;
     return true;
   }
+  if ((*state == DEP_PRINTF_SIGNED_ALT ||
+       *state == DEP_PRINTF_SIGNED_ALT_LEFT) &&
+      byte == '0') {
+    /* Leading zero padding is still a flag in the combined presentation state.
+     * Skip it before decoding an alignment flag or a bounded width. */
+    return true;
+  }
   if (*state == DEP_PRINTF_SIGNED_ALT && byte == '-') {
     *state = DEP_PRINTF_SIGNED_ALT_LEFT;
     return true;
