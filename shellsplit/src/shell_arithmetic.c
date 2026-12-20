@@ -951,6 +951,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
           return known(1);
       }
     }
+    /* Intervals of opposite sign can coincide only at zero. */
+    if ((op == OP_EQ || op == OP_NE) &&
+        ((left.lower_two && (right.boolean || right.upper_two)) ||
+         (right.lower_two && (left.boolean || left.upper_two))) &&
+        (truth_nonzero(left) || truth_nonzero(right)))
+      return known(op == OP_NE);
     /* Values with different low bits cannot be equal. Equal low
      * bits alone do not prove equality. */
     if (op == OP_EQ || op == OP_NE) {
