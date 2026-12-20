@@ -291,7 +291,7 @@ typedef enum {
 typedef struct {
   sg_effect_status_t status;
   sg_verdict_t verdict; /* Meaningful only for MATCH or UNKNOWN. */
-  uint64_t rule_id;
+  uint64_t rule_id;     /* The contributing rule for MATCH or UNKNOWN. */
   /* Witness indices in the evaluated graph. For node predicates the owner
    * identifies the command and its edge index is UINT32_MAX. An absent
    * second clause has both second indices set to UINT32_MAX. Indices are
@@ -530,6 +530,35 @@ typedef struct {
    * contributing effect floors every gate output and never grants allowance. */
   sg_effect_result_t effect;
 } sg_result_t;
+
+typedef enum {
+  SG_DECIDING_POLICY_NONE = 0,
+  SG_DECIDING_POLICY_COMMAND,
+  SG_DECIDING_POLICY_EFFECT,
+} sg_deciding_policy_kind_t;
+
+typedef struct {
+  sg_deciding_policy_kind_t kind;
+  union {
+    uint32_t command_policy_index; /* Gate index at evaluation time. */
+    uint64_t effect_rule_id; /* Caller-supplied rule ID, including zero. */
+  };
+} sg_deciding_policy_t;
+
+/* One policy that contributed the returned scalar verdict, not a tracing
+ * facility or a complete explanation. Supply a result initialized by
+ * sg_gate_evaluate. In a tie, prefer the first command-policy output at the
+ * returned verdict, otherwise use the matching-strength effect rule. An UNKNOWN
+ * effect that actually supplied the configured restriction can contribute;
+ * consult result->effect.status before describing it as a proven match.
+ * NONE means no policy produced the verdict (e.g. a parser rejection or
+ * an unmatched command). Indices refer to the unchanged gate configuration
+ * used for evaluation; removal can renumber command policies. With
+ * short_circuited set, command-policy evidence covers only the evaluated
+ * prefix. No reevaluation,
+ * allocation, or change to the legacy deciding_user_data tie behavior. */
+sg_deciding_policy_t sg_result_deciding_policy(const sg_result_t *result)
+    SHELL_NONNULL(1);
 
 typedef struct sg_gate sg_gate_t;
 

@@ -453,6 +453,9 @@ static void test_context_opcodes(void) {
   CHECK(result.verdict == SG_VERDICT_ALLOW);
   check(gate, "cd /elsewhere && clean", SG_EFFECT_MATCH, SG_VERDICT_DENY, 111);
   check(gate, "cd /elsewhere; clean", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 111);
+  sg_deciding_policy_t origin = sg_result_deciding_policy(&result);
+  CHECK(origin.kind == SG_DECIDING_POLICY_EFFECT &&
+        origin.effect_rule_id == 111);
   check(gate, "cd /elsewhere && true", SG_EFFECT_NO_MATCH, 0, 0);
 
   rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
@@ -876,6 +879,9 @@ static void test_effect_outside_argv_stop(sg_gate_t *gate) {
         70);
   CHECK(result.short_circuited && result.subcommand_count == 1);
   CHECK(result.subcommands[0].verdict == SG_VERDICT_ALLOW);
+  sg_deciding_policy_t origin = sg_result_deciding_policy(&result);
+  CHECK(origin.kind == SG_DECIDING_POLICY_EFFECT &&
+        origin.effect_rule_id == 70);
   CHECK(sg_gate_set_stop_mode(gate, SG_EVAL_ALL) == SG_OK);
   sg_gate_remove_policy(gate, 2);
   st_policy_free(allow);
@@ -932,8 +938,82 @@ static void test_output_tie(void) {
   CHECK(result.outputs[1].user_data == NULL &&
         result.outputs[1].policy == UINT32_MAX);
   CHECK(result.deciding_user_data == NULL);
+  sg_deciding_policy_t origin = sg_result_deciding_policy(&result);
+  CHECK(origin.kind == SG_DECIDING_POLICY_COMMAND &&
+        origin.command_policy_index == 2);
   sg_gate_free(gate);
   st_policy_free(command);
+}
+
+static void eval_for_deciding_policy(sg_gate_t *gate, const char *source,
+                                     sg_verdict_t verdict) {
+  size_t len = strlen(source);
+  size_t size = sg_gate_evaluate_size_hint(len);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  CHECK(sg_gate_evaluate(gate, source, len, buffer, size, &result) == SG_OK);
+  CHECK(result.verdict == verdict);
+  free(buffer);
+}
+
+static void test_deciding_policy(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *first = command_policy("echo x");
+  st_policy_t *second = command_policy("echo x");
+  CHECK(sg_gate_add_policy_borrowed(gate, first, SG_VERDICT_REVIEW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, second, SG_VERDICT_REVIEW) == SG_OK);
+  CHECK(sg_gate_add_output(gate, 2, NULL, 0) == SG_OK);
+  CHECK(sg_gate_add_output(gate, 3, NULL, 0) == SG_OK);
+  eval_for_deciding_policy(gate, "echo x", SG_VERDICT_REVIEW);
+  CHECK(result.outputs[0].policy == 2 && result.outputs[1].policy == 3);
+  CHECK(result.deciding_user_data == NULL);
+  sg_deciding_policy_t origin = sg_result_deciding_policy(&result);
+  CHECK(origin.kind == SG_DECIDING_POLICY_COMMAND);
+  CHECK(origin.command_policy_index == 2 || origin.command_policy_index == 3);
+
+  sg_effect_rule_t rules[] = {
+      {.id = 0,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_FILE_OUTPUT}},
+      {.id = 8,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_FILE_OUTPUT}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "echo x >file", SG_EFFECT_MATCH, SG_VERDICT_DENY, 0);
+  origin = sg_result_deciding_policy(&result);
+  CHECK(origin.kind == SG_DECIDING_POLICY_EFFECT && origin.effect_rule_id == 0);
+
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  eval_for_deciding_policy(gate, "echo x >file", SG_VERDICT_DENY);
+  origin = sg_result_deciding_policy(&result);
+  CHECK(origin.kind == SG_DECIDING_POLICY_EFFECT);
+  CHECK(origin.effect_rule_id == 0 || origin.effect_rule_id == 8);
+  CHECK(origin.effect_rule_id == result.effect.rule_id);
+
+  CHECK(sg_gate_add_policy_borrowed(gate, first, SG_VERDICT_DENY) == SG_OK);
+  CHECK(sg_gate_add_output(gate, 4, NULL, 0) == SG_OK);
+  rules[0].outcome = SG_VERDICT_REVIEW;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  eval_for_deciding_policy(gate, "echo x >file", SG_VERDICT_DENY);
+  CHECK(result.effect.status == SG_EFFECT_MATCH &&
+        result.effect.verdict == SG_VERDICT_REVIEW);
+  origin = sg_result_deciding_policy(&result);
+  CHECK(origin.kind == SG_DECIDING_POLICY_COMMAND &&
+        origin.command_policy_index == 4);
+
+  CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
+  eval_for_deciding_policy(gate, "unmatched", SG_VERDICT_UNDETERMINED);
+  CHECK(sg_result_deciding_policy(&result).kind == SG_DECIDING_POLICY_NONE);
+  CHECK(sg_gate_set_reject_mask(gate, SHELL_FEAT_PIPELINE) == SG_OK);
+  eval_for_deciding_policy(gate, "echo x | echo x", SG_VERDICT_REJECT);
+  CHECK(sg_result_deciding_policy(&result).kind == SG_DECIDING_POLICY_NONE);
+  sg_gate_free(gate);
+  st_policy_free(second);
+  st_policy_free(first);
 }
 
 int main(void) {
@@ -957,6 +1037,7 @@ int main(void) {
   test_effect_outside_argv_stop(gate);
   test_work_limit(gate);
   test_output_tie();
+  test_deciding_policy();
   CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
   sg_effect_result_t empty;
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &empty) == SG_OK);

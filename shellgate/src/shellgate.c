@@ -3190,6 +3190,21 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
 
 /* --- HELPERS --- */
 
+sg_deciding_policy_t sg_result_deciding_policy(const sg_result_t *result) {
+  for (uint32_t i = 0; i < result->output_count; ++i) {
+    const sg_output_t *output = &result->outputs[i];
+    if (output->verdict == result->verdict && output->policy != UINT32_MAX)
+      return (sg_deciding_policy_t){.kind = SG_DECIDING_POLICY_COMMAND,
+                                    .command_policy_index = output->policy};
+  }
+  if ((result->effect.status == SG_EFFECT_MATCH ||
+       result->effect.status == SG_EFFECT_UNKNOWN) &&
+      result->effect.verdict == result->verdict)
+    return (sg_deciding_policy_t){.kind = SG_DECIDING_POLICY_EFFECT,
+                                  .effect_rule_id = result->effect.rule_id};
+  return (sg_deciding_policy_t){.kind = SG_DECIDING_POLICY_NONE};
+}
+
 size_t sg_gate_evaluate_size_hint(size_t cmd_len) {
   size_t output_size = sg_eval_result_size_hint(cmd_len);
   size_t workspace_size;
