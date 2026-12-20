@@ -236,6 +236,8 @@ bool lowered_compound_file_guards(arena &workspace) {
       {"'' -nt dir/${#x}.txt", 3, false, 1, "é"},
       {R"('' -nt my\ dir/${x})", 1, false, 1, "note", "my dir/note"},
       {R"(my\ dir/${x} -nt '')", 3, false, 1, "note"},
+      {"'' -nt \"pre\\\nfix\"${x}", 1, false, 1, "note", "prefixnote"},
+      {"\"pre\\\nfix\"${x} -nt ''", 3, false, 1, "note"},
       {"x || '' -ef /left", 0, true},
       {"x && '' -ef /left", 1, false},
       {"'' -nt /left || /right -ot ''", 2, false},
