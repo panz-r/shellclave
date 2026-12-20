@@ -12054,6 +12054,33 @@ static SHELL_NONNULL(1) bool dep_history_missing_position(
   return false;
 }
 
+static SHELL_NONNULL(2) bool dep_shopt_query_name_byte(unsigned char byte,
+                                                       void *context) {
+  bool *slash = context;
+  *slash |= byte == '/';
+  return true;
+}
+
+/* Only an explicit query with a terminated option list is proved here. */
+static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
+    const dep_token_list_t *tokens, uint32_t command) {
+  unsigned phase = 0;
+  bool slash = false;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (phase == 0   ? !dep_token_static_equals(word, "-q")
+        : phase == 1 ? !dep_token_static_equals(word, "--")
+                     : phase != 2 || !shell_source_visit_static_argument(
+                                         word->start, word->len,
+                                         dep_shopt_query_name_byte, &slash))
+      return false;
+    ++phase;
+  }
+  return phase == 3 && slash;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
@@ -33546,6 +33573,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "history") &&
           dep_history_missing_position(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_FAIL;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "shopt") &&
+          dep_shopt_bad_query_name(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
