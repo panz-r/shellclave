@@ -141,6 +141,7 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
           {"[:xdigit:]", 36u, 0},
           {"[:graph:]", 7u, CASE_NFA_EXCLUDED_SPACE},
           {"[:print:]", 71u, 0},
+          {"[:word:]", 135u, CASE_NFA_EXCLUDED_SPACE},
           /* POSIX excludes portable letters, digits and space but does
            * not require particular punctuation in arbitrary locales. */
           {"[:punct:]", 0, CASE_NFA_EXCLUDED_ALL},
@@ -177,6 +178,8 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
            * the portable space is printable but not graphical. */
           if (ch == ' ')
             witness |= 64u;
+          if (ch == '_')
+            witness |= 128u;
           if (witness & classes[k].members)
             set.bits[ch / 64u] |= UINT64_C(1) << (ch % 64u);
         }
