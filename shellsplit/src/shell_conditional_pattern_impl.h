@@ -1175,6 +1175,10 @@ static SHELL_NONNULL(1) bool literal_dynamic_rhs(const char *word,
   return shell_source_resource_error() == SHELL_OK;
 }
 
+/* Conditional RHS matching uses extglob semantics without requiring the
+ * executor's extglob option. Admission still excludes dynamic patterns. */
+enum { CONDITIONAL_EXTGLOB_FEATURES = 0 };
+
 static SHELL_NONNULL(1, 5) bool comparison_rhs(
     const char *s, size_t n, size_t p, size_t end,
     shell_conditional_predicate_t *predicate) {
@@ -1182,6 +1186,17 @@ static SHELL_NONNULL(1, 5) bool comparison_rhs(
     return true;
   if (shell_conditional_word_dynamic(s + p, end - p))
     return literal_dynamic_rhs(s + p, end - p);
+  if (case_extglob_candidate(s + p, end - p)) {
+    unsigned modes = 0;
+    if (case_extglob_match_profile(s + p, end - p, NULL, 0, &modes,
+                                   CONDITIONAL_EXTGLOB_FEATURES) ==
+        SHELL_CASE_MAY_MATCH) {
+      *predicate = *predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL
+                       ? SHELL_CONDITIONAL_PATTERN_NOT_MATCH
+                       : SHELL_CONDITIONAL_PATTERN_MATCH;
+      return true;
+    }
+  }
   pattern_builder_t builder = {0};
   if (!shell_source_visit_quoted_word(s + p, end - p, admit_pattern_byte,
                                       &builder)) {
@@ -1479,6 +1494,25 @@ static SHELL_NONNULL(1, 2, 3, 4) bool evaluate_pattern(
     const shell_conditional_value_t *left, bool *matched) {
   const char *word = source + condition->operands[1];
   size_t length = condition->operand_lengths[1];
+  if (case_extglob_candidate(word, length)) {
+    unsigned modes = 0;
+    if (case_extglob_match_profile(word, length, NULL, 0, &modes,
+                                   CONDITIONAL_EXTGLOB_FEATURES) ==
+        SHELL_CASE_MAY_MATCH) {
+      shell_conditional_value_t subject = *left;
+      if (!subject.known &&
+          !project_static_value(source + condition->operands[0],
+                                condition->operand_lengths[0], &subject))
+        return false;
+      shell_case_match_t result = case_extglob_match_profile(
+          word, length, subject.data ? subject.data : "", subject.length,
+          &modes, CONDITIONAL_EXTGLOB_FEATURES);
+      if (result != SHELL_CASE_MATCH && result != SHELL_CASE_NO_MATCH)
+        return false;
+      *matched = result == SHELL_CASE_MATCH;
+      return true;
+    }
+  }
   pattern_builder_t measure = {0};
   if (!shell_source_visit_quoted_word_policy(word, length, admit_pattern_byte,
                                              &measure, true)) {

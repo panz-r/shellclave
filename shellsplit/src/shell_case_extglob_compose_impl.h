@@ -1,6 +1,17 @@
 /* Compile a bounded positive case pattern privately. The parser's public
  * products retain only the selected ordinary graph effects. */
 enum { CASE_NFA_STATES = 4 * CASE_EXTGLOB_BYTES + 4 };
+enum {
+  CASE_NFA_OPTIONAL = 1u << 0,
+  CASE_NFA_REPEAT = 1u << 1,
+  CASE_NFA_SEQUENCE = 1u << 2,
+  CASE_NFA_NEST = 1u << 3,
+  CASE_NFA_STAR = 1u << 4,
+  CASE_NFA_QUESTION = 1u << 5,
+  CASE_NFA_BRACKET = 1u << 6,
+  CASE_NFA_COMPLEMENT = 1u << 7,
+  CASE_NFA_ALL = (1u << 8) - 1,
+};
 enum case_nfa_kind {
   CASE_NFA_EPSILON,
   CASE_NFA_LITERAL,
@@ -26,7 +37,8 @@ typedef struct {
   case_nfa_set_t sets[CASE_EXTGLOB_BYTES / 2];
   uint16_t count, set_count;
   size_t cursor;
-  bool utf8, valid, saw_group;
+  unsigned features, groups;
+  bool utf8, valid;
 } case_nfa_t;
 
 typedef struct {
@@ -150,11 +162,14 @@ static SHELL_NONNULL(1) case_nfa_fragment_t
       break;
     if (!n->word->quoted[i] && case_nfa_positive_operator(byte) &&
         case_nfa_active(n, i + 1, '(')) {
-      if (depth >= 4u) {
+      if (depth >= 4u || (depth && !(n->features & CASE_NFA_NEST)) ||
+          (!depth && n->groups && !(n->features & CASE_NFA_SEQUENCE)) ||
+          (byte == '?' && !(n->features & CASE_NFA_OPTIONAL)) ||
+          ((byte == '+' || byte == '*') && !(n->features & CASE_NFA_REPEAT))) {
         n->valid = false;
         break;
       }
-      n->saw_group = true;
+      ++n->groups;
       n->cursor += 2;
       case_nfa_fragment_t group = case_nfa_group(n, depth + 1, byte);
       case_nfa_link(n, last, group.first);
@@ -162,6 +177,10 @@ static SHELL_NONNULL(1) case_nfa_fragment_t
       continue;
     }
     if (case_nfa_active(n, i, '*')) {
+      if (!(n->features & CASE_NFA_STAR)) {
+        n->valid = false;
+        break;
+      }
       uint16_t consume = case_nfa_state(n), end = case_nfa_state(n);
       case_nfa_split(n, last, consume, end);
       if (!n->valid)
@@ -173,6 +192,10 @@ static SHELL_NONNULL(1) case_nfa_fragment_t
       continue;
     }
     if (case_nfa_active(n, i, '?')) {
+      if (!(n->features & CASE_NFA_QUESTION)) {
+        n->valid = false;
+        break;
+      }
       uint16_t end = case_nfa_state(n);
       if (!n->valid)
         break;
@@ -182,6 +205,10 @@ static SHELL_NONNULL(1) case_nfa_fragment_t
       continue;
     }
     if (case_nfa_active(n, i, '[')) {
+      if (!(n->features & CASE_NFA_BRACKET)) {
+        n->valid = false;
+        break;
+      }
       if (!case_nfa_set(n)) {
         n->valid = false;
         break;
@@ -298,8 +325,9 @@ static SHELL_NONNULL(1, 3) shell_case_match_t
 __attribute__((noinline))
 #endif
 static SHELL_NONNULL(1, 5) shell_case_match_t
-    case_extglob_compose(const char *text, size_t length, const char *subject,
-                         size_t subject_length, unsigned *modes) {
+    case_extglob_match_profile(const char *text, size_t length,
+                               const char *subject, size_t subject_length,
+                               unsigned *modes, unsigned features) {
   case_extglob_word_t word = {0};
   if (!shell_scalar_valid_literal_utf8(text, length) ||
       !shell_source_visit_quoted_word_policy(text, length, case_extglob_collect,
@@ -314,19 +342,22 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     machine.cursor = 0;
     machine.utf8 = !subject || mode == 1;
     machine.valid = true;
-    machine.saw_group = false;
+    machine.groups = 0;
+    machine.features = features;
     /* A whole-pattern negative group consumes the whole subject. Compile
      * its positive language and complement its acceptance in each mode. */
     bool negate =
         case_nfa_active(&machine, 0, '!') && case_nfa_active(&machine, 1, '(');
     case_nfa_fragment_t program;
     if (negate) {
-      machine.saw_group = true;
+      if (!(features & CASE_NFA_COMPLEMENT))
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
+      machine.groups = 1;
       machine.cursor = 2;
       program = case_nfa_group(&machine, 1, '@');
     } else
       program = case_nfa_sequence(&machine, 0);
-    if (!machine.valid || !machine.saw_group || machine.cursor != word.count)
+    if (!machine.valid || !machine.groups || machine.cursor != word.count)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     if (!subject)
       return SHELL_CASE_MAY_MATCH;
@@ -341,4 +372,11 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   return evidence == CASE_MATCH_BOTH_MODES ? SHELL_CASE_MATCH
          : evidence                        ? SHELL_CASE_MAY_MATCH
                                            : SHELL_CASE_NO_MATCH;
+}
+
+static SHELL_NONNULL(1, 5) shell_case_match_t
+    case_extglob_compose(const char *text, size_t length, const char *subject,
+                         size_t subject_length, unsigned *modes) {
+  return case_extglob_match_profile(text, length, subject, subject_length,
+                                    modes, CASE_NFA_ALL);
 }
