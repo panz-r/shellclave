@@ -36093,7 +36093,17 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
     const char *word, size_t length, const dep_loop_variable_view_t *vars) {
   const dep_loop_variable_t *variable =
       dep_loop_exact_scalar(word, length, vars);
-  return variable && !variable->value->word.first_length;
+  if (variable)
+    return !variable->value->word.first_length;
+  dep_loop_parameter_t choice;
+  if (!dep_for_parse_parameter_expansion(word, length, &choice) ||
+      choice.operand_length || (choice.op != '-' && choice.op != 'D'))
+    return false;
+  variable = dep_for_find_bound_parameter(vars, choice.name, choice.name_length,
+                                          choice.name_logical_length);
+  return variable && variable->kind == SHELL_DEP_SCALAR_EXACT &&
+         variable->value && variable->value->word.first &&
+         !variable->value->word.first_length;
 }
 
 /* Empty quotes contribute no bytes and leave adjacent expansion syntax inert.
@@ -36391,8 +36401,9 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     if ((scalar && !scalar->value->word.first_length) ||
         ((binary_file || (unary_no_split && primary->operand_count == 1 &&
                           shell_conditional_file(primary->predicate))) &&
-         dep_loop_plain_subject(word.start, word.len, false,
-                                loop->variables))) {
+         (dep_loop_exact_empty_path(word.start, word.len, loop->variables) ||
+          dep_loop_plain_subject(word.start, word.len, false,
+                                 loop->variables)))) {
       /* An exact empty expansion is still one operand inside [[ ]]. */
       static const char framed_empty[] = "0:,";
       static const shell_dep_word_value_t empty = {.netargv = framed_empty,
