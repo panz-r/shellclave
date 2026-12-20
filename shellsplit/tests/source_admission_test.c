@@ -2478,6 +2478,15 @@ static void case_graph_dispatch(void) {
   CHECK(case_input_deliveries("extglob") == 0 &&
         case_input_deliveries("fallback") == 1);
 
+  source_parse("case '' in ?(debug|release)) cat <optional ;; "
+               "*) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("optional") == 1 &&
+        case_input_deliveries("fallback") == 0);
+  source_parse("case debugdebug in ?(debug|release)) cat <optional ;; "
+               "*) cat <fallback ;; esac");
+  CHECK(case_input_deliveries("optional") == 0 &&
+        case_input_deliveries("fallback") == 1);
+
   source_parse("case v1 in v?) cat <selected ;; *) cat <fallback ;; esac");
   CHECK(case_input_deliveries("selected") == 1 &&
         case_input_deliveries("fallback") == 0);
