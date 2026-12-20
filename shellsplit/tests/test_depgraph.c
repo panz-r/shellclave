@@ -26444,6 +26444,10 @@ TEST(ordinary_mixed_bridge_with_one_fixed_outer_edge) {
       ("case xéZaλq in [x][é][éa]*[λ][q]|?????\?) cat <p/yes ;; "
        "*) cat <p/no ;; esac"),
       "case xzaZλq in [x][é][éa]*[λ][q]) cat <p/no ;; *) cat <p/yes ;; esac",
+      "case zxλaq in ?[x]λa[éq]*) cat <p/yes ;; *) cat <p/no ;; esac",
+      "case zzxλaq in ?[x]λa[éq]*) cat <p/no ;; *) cat <p/yes ;; esac",
+      "case zxλaqz in *[x]λa[éq]?) cat <p/yes ;; *) cat <p/no ;; esac",
+      "case zxλaqzz in *[x]λa[éq]?) cat <p/no ;; *) cat <p/yes ;; esac",
       "case xλaYqz in [x]λa?[éq]**) cat <p/yes ;; *) cat <p/no ;; esac",
       "case zxλaYqz in [x]λa?[éq]**) cat <p/no ;; *) cat <p/yes ;; esac",
       "case xλaYqz in [x]λa?[éq]*) cat <p/yes ;; *) cat <p/no ;; esac",
