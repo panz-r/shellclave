@@ -539,6 +539,7 @@ typedef enum {
   SHELL_DEP_IF_LIST_CONDITION,
   SHELL_DEP_IF_LIST_THEN,
   SHELL_DEP_IF_LIST_ELSE,
+  SHELL_DEP_STATUS_CASE_EXCLUDED, /* Direct CMD in an unselected literal arm. */
 } shell_dep_if_list_entry_t;
 
 typedef struct {
@@ -724,8 +725,8 @@ typedef struct {
    * Entries do not include close-on-exec saves or describe process startup
    * outside the executor contract. The first implementation covers fd 3–9. */
   uint16_t launch_files[SHELL_DEP_LAUNCH_FD_COUNT];
-  /* In a certified if group, a SHELL_DEP_IF_LIST_* entry marker for
-   * the first command of a status list; zero for other commands. */
+  /* A certified if-list entry marker, or SHELL_DEP_STATUS_CASE_EXCLUDED
+   * for an unselected direct case member. Zero means neither. */
   uint8_t if_status_entry;
   /* Effective fd-0 and fd-1 pipeline endpoint pairs after redirects and
    * descriptor copies. Both fields in a pair are UINT32_MAX when that stream
@@ -750,7 +751,8 @@ typedef struct {
   uint32_t parent;   /* Parent group node, or UINT32_MAX */
   uint8_t kind;      /* shell_group_kind_t */
   /* Number of immediate stages in a certified foreground if, brace or
-   * selected case list; zero is uncertified unless status_case_empty.
+   * selected case list (excluding unselected direct case members).
+   * Zero is uncertified unless status_case_empty.
    * Member entry markers and control
    * edges describe status composition for the separate control-flow tier. */
   uint8_t status_stage_count;

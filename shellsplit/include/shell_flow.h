@@ -42,7 +42,8 @@ typedef struct {
  *
  * The domain is foreground direct simple commands and certified nested
  * if/elif, brace lists and single-outcome literal case lists over sequence,
- * && and ||. Both command
+ * && and ||. In a certified case, unselected direct commands can remain
+ * in the depgraph without invocation points in this projection. Both command
  * results are possible; termination is not needed to overapproximate paths
  * to later points. An ordinary file-open failure can skip invocation or
  * skip a compound before its condition or body. Foreground compound setup

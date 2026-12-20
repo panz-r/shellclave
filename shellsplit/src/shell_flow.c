@@ -67,6 +67,15 @@ static SHELL_NONNULL(1) uint8_t control_entry(const shell_dep_node_t *node) {
                                         : node->cmd.if_status_entry;
 }
 
+/* Keep source owners intact: an excluded command has no CFG points. */
+static SHELL_NONNULL(1) bool control_case_excluded(
+    const shell_dep_node_t *node) {
+  return node->type == SHELL_NODE_CMD &&
+         node->cmd.if_status_entry == SHELL_DEP_STATUS_CASE_EXCLUDED;
+}
+
+enum { CONTROL_STAGE = 1, CONTROL_CASE_EXCLUDED };
+
 static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
                                                     control_shape_t *model) {
   if (g->sair_source || g->status != SHELL_DEP_STATUS_OK)
@@ -80,12 +89,16 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
     if ((node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE) ||
         (node->type == SHELL_NODE_FD && node->fd.number <= 2u))
       continue;
+    if (control_case_excluded(node)) {
+      stage[i] = CONTROL_CASE_EXCLUDED;
+      continue;
+    }
     if (!((node->type == SHELL_NODE_GROUP &&
            (node->group.status_stage_count || node->group.status_case_empty) &&
            !node->execution_ordinal) ||
           control_direct(node)))
       return false;
-    stage[i] = 1;
+    stage[i] = CONTROL_STAGE;
     has_groups |= node->type == SHELL_NODE_GROUP;
     ++model->stage_count;
   }
@@ -98,7 +111,10 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
         parent[e->to])
       return false;
     parent[e->to] = (uint8_t)(e->from + 1u);
-    ++members[e->from];
+    if (stage[e->to] == CONTROL_STAGE)
+      ++members[e->from];
+    else if (g->nodes[e->from].group.kind != SHELL_GROUP_CASE)
+      return false;
   }
 
   uint16_t bridges = 0, used_bridges = 0;
@@ -116,8 +132,12 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
       continue;
     if ((e->type != SHELL_EDGE_SEQ && e->type != SHELL_EDGE_AND &&
          e->type != SHELL_EDGE_OR) ||
-        !stage[e->from] || !stage[e->to] || parent[e->from] != parent[e->to] ||
-        incoming[e->to])
+        !stage[e->from] || stage[e->from] != stage[e->to] ||
+        parent[e->from] != parent[e->to])
+      return false;
+    if (stage[e->to] == CONTROL_CASE_EXCLUDED)
+      continue;
+    if (incoming[e->to])
       return false;
     incoming[e->to] = 1;
     uint8_t id = (uint8_t)(e->to + 1u);
@@ -151,8 +171,11 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
    * publication order (compound nodes are emitted before command nodes). */
   unsigned visited = 0;
   for (uint32_t i = 0; i < g->node_count; ++i) {
-    if (!stage[i])
+    if (stage[i] != CONTROL_STAGE) {
+      if (stage[i] == CONTROL_CASE_EXCLUDED && !parent[i])
+        return false;
       continue;
+    }
     const shell_dep_node_t *node = &g->nodes[i];
     uint8_t entry = control_entry(node), id = (uint8_t)(i + 1u);
     if (node->type == SHELL_NODE_GROUP &&
@@ -353,7 +376,8 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
       .kind = SHELL_FLOW_EXIT_FAILURE, .owner = SHELL_FLOW_NO_OWNER};
   for (uint32_t i = 0; i < graph->node_count; ++i) {
     const shell_dep_node_t *node = &graph->nodes[i];
-    if (node->type != SHELL_NODE_CMD && node->type != SHELL_NODE_GROUP)
+    if ((node->type != SHELL_NODE_CMD && node->type != SHELL_NODE_GROUP) ||
+        control_case_excluded(node))
       continue;
     if (control_conditional(shape.connector[i]))
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};

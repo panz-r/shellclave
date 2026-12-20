@@ -14698,22 +14698,38 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
       eligible[g] = false;
       continue;
     }
-    ++count[g];
-    if (fast->groups[g].kind == SHELL_GROUP_BRACE)
+    uint8_t kind = fast->groups[g].kind;
+    if (kind == SHELL_GROUP_BRACE) {
+      ++count[g];
       continue;
+    }
     uint8_t role, a;
     if (!dep_lexical_event_section(fast, event, g, &role, &a)) {
       eligible[g] = false;
       continue;
     }
-    if (fast->groups[g].kind == SHELL_GROUP_CASE) {
-      /* The CFG needs one complete retained list. A retained stage from a
-       * different arm is not part of that list, even if it is unreachable. */
-      if (role != SHELL_RANGE_ROLE_CASE ||
-          !context->cases->possible[context->cases->arm_base[g] + a])
+    if (kind == SHELL_GROUP_CASE) {
+      if (role != SHELL_RANGE_ROLE_CASE) {
         eligible[g] = false;
+      } else if (context->cases->possible[context->cases->arm_base[g] + a]) {
+        ++count[g];
+      } else if (event < SHELL_MAX_GROUPS) {
+        /* Do not project out an unselected compound or its descendants. */
+        eligible[g] = false;
+      } else {
+        /* A case projection must have a retained owner for each omitted
+         * stage. Publish this mark only if the whole case certifies. */
+        uint32_t owner = dep_snapshot_event_owner(context, event);
+        if (owner == UINT32_MAX) {
+          eligible[g] = false;
+        } else {
+          entry[owner] = SHELL_DEP_STATUS_CASE_EXCLUDED;
+          scope[owner] = (uint8_t)g;
+        }
+      }
       continue;
     }
+    ++count[g];
     uint8_t next;
     switch (role) {
     case SHELL_RANGE_ROLE_CONDITION:
