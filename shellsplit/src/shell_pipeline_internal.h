@@ -645,16 +645,21 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_execution_map_build(
    * range table once rather than testing every group against every range. */
   shell_pipeline_tail_interval_t intervals[SHELL_MAX_GROUPS];
   uint32_t interval_count = 0;
+  bool ordered = true;
   for (uint32_t group = 0; group < parsed->group_count; group++) {
     SHELL_PIPELINE_WORK();
     uint32_t start = parsed->groups[group].end;
     uint32_t end = (uint32_t)map->pipeline.group_tail[group].redirect_end;
-    if (start != 0 && end > start)
+    if (start != 0 && end > start) {
+      if (interval_count && start <= intervals[interval_count - 1].start)
+        ordered = false;
       intervals[interval_count++] =
           (shell_pipeline_tail_interval_t){start, end, (uint16_t)group};
+    }
   }
-  shell_sort_inplace(intervals, interval_count, sizeof(*intervals),
-                     shell_pipeline_tail_interval_compare);
+  if (!ordered)
+    shell_sort_inplace(intervals, interval_count, sizeof(*intervals),
+                       shell_pipeline_tail_interval_compare);
   uint32_t range = 0;
   for (uint32_t interval = 0; interval < interval_count; interval++) {
     while (range < parsed->count &&
