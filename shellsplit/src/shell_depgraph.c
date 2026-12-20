@@ -28055,6 +28055,7 @@ static const char *dep_printf_length_conversions(unsigned char modifier,
                                                  bool wide) {
   return modifier == '+' || modifier == ' ' ? "di"
          : modifier == '#'                  ? "oxX"
+         : modifier == '\''                 ? "diu"
          : wide                             ? "scdiouxX"
                                             : "diouxX";
 }
@@ -28090,6 +28091,11 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     return true;
   }
   if (*state == DEP_PRINTF_GROUPING || *state == DEP_PRINTF_GROUPING_LEFT) {
+    dep_printf_state_t length = dep_printf_integer_length(byte);
+    if (length != DEP_PRINTF_BAD) {
+      *state = length;
+      return true;
+    }
     if (digit || byte == '.') {
       *state = DEP_PRINTF_WIDTH;
     } else {
@@ -28264,7 +28270,8 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
         *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
         return true;
       }
-      if (*modifier == '+' || *modifier == ' ' || *modifier == '#') {
+      if (*modifier == '+' || *modifier == ' ' || *modifier == '#' ||
+          *modifier == '\'') {
         dep_printf_state_t length = dep_printf_integer_length(byte);
         if (length != DEP_PRINTF_BAD) {
           *state = length;
@@ -28312,7 +28319,8 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
         *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
         return true;
       }
-      if (*modifier == '+' || *modifier == ' ' || *modifier == '#') {
+      if (*modifier == '+' || *modifier == ' ' || *modifier == '#' ||
+          *modifier == '\'') {
         dep_printf_state_t length = dep_printf_integer_length(byte);
         if (length != DEP_PRINTF_BAD) {
           *state = length;
