@@ -1285,6 +1285,11 @@ TEST(cwd_decoded_operand_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } static_cases[] = {
+      {"hash -rd 'tool+variant' && cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin hash >report -dr -- 'tool@build' && cd \"$destination\"; "
+       "printf x",
+       "/home/user", "/home/user"},
       {"ulimit -SHc12x && cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
       {"builtin ulimit >report -H -Sn+1 && cd \"$destination\"; printf x",
@@ -1718,6 +1723,8 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "hash -d 'tool+variant' && cd \"$destination\"; printf x",
+      "hash -rd './tool@build' && cd \"$destination\"; printf x",
       "ulimit -SHc42 && cd \"$destination\"; printf x",
       "ulimit -a -n+1 && cd \"$destination\"; printf x",
       "wait 12 42 && cd \"$destination\"; printf x",

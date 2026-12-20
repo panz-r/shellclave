@@ -11938,8 +11938,8 @@ static SHELL_NONNULL(2) bool dep_hash_simple_name_byte(unsigned char byte,
                                                        void *context) {
   bool *seen = context;
   /* A leading dash could still select another option; an embedded
-   * dash or dot cannot turn a name into a pathname. */
-  bool valid = shell_ascii_alnum(byte) || shell_ascii_in("_.", byte) ||
+   * dash or plain name punctuation cannot make a pathname. */
+  bool valid = shell_ascii_alnum(byte) || shell_ascii_in("_.+@%", byte) ||
                (*seen && byte == '-');
   *seen = true;
   return valid;
