@@ -17604,13 +17604,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
           graph->nodes[owner].cmd.token_count &&
           !workspace->generic_read[owner])
         pipe_binding = false;
-      for (uint32_t use = 0;
-           pipe_binding && context->owner_setup_stop[owner] == UINT32_MAX &&
-           use < workspace->owner_use_count[owner];
-           use++) {
+      uint32_t use_count =
+          pipe_binding && context->owner_setup_stop[owner] == UINT32_MAX &&
+                  !empty_timing_owner[owner]
+              ? workspace->owner_use_count[owner]
+              : 0;
+      for (uint32_t use = 0; use < use_count; use++) {
         const dep_owner_use_t *item = &workspace->owner_uses[owner][use];
-        if (empty_timing_owner[owner] ||
-            (workspace->test_body[owner] && item->fd != 2) ||
+        if ((workspace->test_body[owner] && item->fd != 2) ||
             (item->fd > 2 && (item->touched & access) == 0))
           continue;
         dep_route_set_t choices = dep_route_state_get_access(
