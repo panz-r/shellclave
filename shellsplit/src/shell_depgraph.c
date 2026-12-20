@@ -12527,6 +12527,7 @@ static SHELL_NONNULL(1) bool dep_printf_bad_assignment_name(
 
 typedef struct {
   bool seen;
+  bool numeric;
   bool invalid;
 } dep_wait_name_t;
 
@@ -12535,12 +12536,15 @@ static SHELL_NONNULL(2) bool dep_wait_name_byte(unsigned char byte,
   dep_wait_name_t *name = context;
   if (!name->seen) {
     name->seen = true;
+    name->numeric = shell_ascii_digit(byte) != 0;
     name->invalid = shell_ascii_alpha(byte) != 0;
+  } else if (name->numeric && shell_ascii_alpha(byte)) {
+    name->invalid = true;
   }
   return true;
 }
 
-/* A sole alphabetic-leading operand is neither a PID nor a job spec.
+/* A sole literal name or digit-leading malformed PID cannot be waited on.
  * Do not assume failure survives a later wait operand. */
 static SHELL_NONNULL(1) bool dep_wait_bad_single_name(
     const dep_token_list_t *tokens, uint32_t command) {
