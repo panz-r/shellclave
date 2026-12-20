@@ -6155,6 +6155,9 @@ static void source_composed_pattern_members(void) {
       {"[[ bxbz == !(a)x?z ]]", true, true},
       {"[[ axbz == !(a)x?z ]]", true, false},
       {"[[ aéz == !(a)?z ]]", false, false},
+      {"[[ 3 == @([[:graph:]]|z) ]]", true, true},
+      {"[[ ' ' == @([![:print:]]|z) ]]", true, false},
+      {"[[ '\t' == @([[:print:]]|z) ]]", false, false},
       /* end of extended bracket and affix cases */
   };
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {

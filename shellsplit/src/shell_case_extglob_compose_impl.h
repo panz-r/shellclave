@@ -117,7 +117,7 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
       } classes[] = {
           {"[:alpha:]", 3u},   {"[:alnum:]", 7u}, {"[:upper:]", 1u},
           {"[:lower:]", 2u},   {"[:blank:]", 8u}, {"[:space:]", 24u},
-          {"[:xdigit:]", 36u},
+          {"[:xdigit:]", 36u}, {"[:graph:]", 7u}, {"[:print:]", 71u},
       };
       bool recognized = false;
       for (size_t k = 0; k < sizeof classes / sizeof *classes; ++k) {
@@ -144,6 +144,10 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
             witness |= 16u;
           if ((ch >= 'A' && ch <= 'F') || (ch >= 'a' && ch <= 'f'))
             witness |= 32u;
+          /* The portable digits and letters are printable and graphical;
+           * the portable space is printable but not graphical. */
+          if (ch == ' ')
+            witness |= 64u;
           if (witness & classes[k].members)
             set.bits[ch / 64u] |= UINT64_C(1) << (ch % 64u);
         }
