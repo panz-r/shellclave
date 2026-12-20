@@ -1677,9 +1677,10 @@ static SHELL_NONNULL(1, 5) bool case_extended_match(const char *word,
   return true;
 }
 
-shell_case_match_t shell_case_clause_match(const char *source, size_t start,
-                                           size_t end, const char *subject,
-                                           size_t subject_length) {
+static SHELL_NONNULL(1, 6) shell_case_match_t
+    case_clause_match_modes(const char *source, size_t start, size_t end,
+                            const char *subject, size_t subject_length,
+                            unsigned *matched_modes) {
   /* Alternatives belong to the same arm. They may prove that arm jointly
    * even when a different alternative matches in each executor mode. */
   unsigned modes = 0;
@@ -1728,14 +1729,24 @@ shell_case_match_t shell_case_clause_match(const char *source, size_t start,
     if (!shell_source_scan_inline_continuations(source, end, word_end,
                                                 &separator))
       return SHELL_CASE_MATCH_LIMIT;
-    if (source[separator] == ')')
+    if (source[separator] == ')') {
+      *matched_modes = modes;
       return modes == CASE_MATCH_BOTH_MODES ? SHELL_CASE_MATCH
              : modes || !subject            ? SHELL_CASE_MAY_MATCH
                                             : SHELL_CASE_NO_MATCH;
+    }
     if (!shell_source_scan_inline_continuations(source, end, separator + 1,
                                                 &start))
       return SHELL_CASE_MATCH_LIMIT;
   }
+}
+
+shell_case_match_t shell_case_clause_match(const char *source, size_t start,
+                                           size_t end, const char *subject,
+                                           size_t subject_length) {
+  unsigned modes;
+  return case_clause_match_modes(source, start, end, subject, subject_length,
+                                 &modes);
 }
 
 static SHELL_NONNULL(1) bool case_arm_suffix_empty(
@@ -2502,16 +2513,23 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
 static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_missed_word(
     const char *source, const shell_parse_result_t *parsed,
     const uint16_t *misses, uint16_t count, const char *word, size_t length) {
+  unsigned covered = 0;
   while (count) {
     if (!shell_source_work_charge(1))
       return false;
     const shell_case_clause_t *prior = &parsed->case_clauses[misses[--count]];
-    shell_case_match_t match = shell_case_clause_match(
-        source, prior->patterns_start, prior->body_start, word, length);
-    if (match == SHELL_CASE_MATCH)
-      return true;
+    unsigned modes;
+    shell_case_match_t match = case_clause_match_modes(
+        source, prior->patterns_start, prior->body_start, word, length, &modes);
     if (match == SHELL_CASE_MATCH_LIMIT)
       return false;
+    if (match != SHELL_CASE_UNSUPPORTED_PATTERN) {
+      covered |= modes;
+      /* Continuing means every prior breaking test missed in the same
+       * executor mode. Different tests may exclude this word in each. */
+      if (covered == CASE_MATCH_BOTH_MODES)
+        return true;
+    }
   }
   return false;
 }
