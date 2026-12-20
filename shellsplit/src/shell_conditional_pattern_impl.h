@@ -2575,6 +2575,39 @@ static SHELL_NONNULL(1) size_t
   return start;
 }
 
+/* A narrower generator may be a concatenation of earlier generators.
+ * The forward table proves an exact nonempty decomposition. */
+static SHELL_NONNULL(1, 4) bool case_proof_repetition_word(
+    const char *source, size_t start, size_t stop,
+    const case_proof_repetition_t *outer) {
+  size_t size = stop - start;
+  if (size > SHELL_CASE_LOCAL_BYTES || !shell_source_work_charge(size + 1))
+    return false;
+  bool reached[SHELL_CASE_LOCAL_BYTES + 1];
+  memset(reached, 0, (size + 1) * sizeof(*reached));
+  reached[0] = true;
+  for (size_t i = 0; i < size; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    if (!reached[i])
+      continue;
+    for (size_t word = outer->list; word < outer->close;) {
+      size_t next = case_proof_generator_end(source, word, outer->close);
+      size_t length = next - word;
+      if (length && length <= size - i && shell_source_work_charge(length) &&
+          !memcmp(source + word, source + start + i, length)) {
+        if (i + length == size)
+          return true;
+        reached[i + length] = true;
+      }
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
+      word = next + 1;
+    }
+  }
+  return false;
+}
+
 /* Each occurrence of a narrower generator can use the same generator in
  * the missed group. No arbitrary repetition or language equivalence test. */
 static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
@@ -2607,7 +2640,7 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
               !memcmp(source + earlier, source + word, length);
       earlier = next + 1;
     }
-    if (!found)
+    if (!found && !case_proof_repetition_word(source, word, stop, &outer))
       return false;
     word = stop + 1;
   }
