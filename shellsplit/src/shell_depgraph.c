@@ -28648,9 +28648,10 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
         *state = DEP_PRINTF_HEX_SECOND;
         return true;
       }
-      /* Leave NUL and escaped percent outside this bounded subset. */
+      /* The escape emits a byte directly, even when it is a percent.
+       * Leave NUL outside this bounded subset. */
       unsigned emitted = *field * 16u + nibble;
-      *state = emitted && emitted != '%' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      *state = emitted ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
       return *state == DEP_PRINTF_TEXT;
     }
     if (*state == DEP_PRINTF_HEX_FIRST || !*field) {

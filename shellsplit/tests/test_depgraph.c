@@ -21212,6 +21212,10 @@ TEST(lowered_loop_printf_octal_format_byte) {
 
 TEST(lowered_loop_printf_hex_format_byte) {
   shell_dep_graph_t graph;
+  ASSERT(parse("for i in x; do printf '\\x25s:%s\\x25' \"$i\" >out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in text; do printf '\\x41%s\\x4A2' \"$i\" >out; done",
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
