@@ -1259,6 +1259,17 @@ shell_error_t shell_case_select_arms(const char *source,
         has_successor && clause->terminator == SHELL_CASE_END_FALLTHROUGH;
     bool retest =
         has_successor && clause->terminator == SHELL_CASE_END_TEST_NEXT;
+    if (fallthrough && group->end && !subject && remaining && !forced &&
+        !require_universal && !result.sequential && !clause->command_count &&
+        !clause->group_count) {
+      const shell_case_clause_t *following = &parsed->case_clauses[next];
+      if (!following->command_count && !following->group_count &&
+          (following->terminator == SHELL_CASE_END_BREAK ||
+           following->terminator == SHELL_CASE_END_IMPLICIT) &&
+          case_same_pattern_spelling(source, clause, following))
+        /* Matching forces the empty break; missing skips both tests. */
+        fallthrough = false;
+    }
     /* An empty retest arm does not consume any selector alternatives.
      * Still admit its pattern before continuing. */
     bool empty_retest = group->end && !forced && retest &&
