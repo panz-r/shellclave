@@ -27618,12 +27618,15 @@ typedef enum {
   DEP_PRINTF_OCTAL_THIRD,
   DEP_PRINTF_HEX_FIRST,
   DEP_PRINTF_HEX_SECOND,
+  DEP_PRINTF_UNICODE_ASCII,
   DEP_PRINTF_BAD,
 } dep_printf_state_t;
 
-static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
-                                                     dep_printf_state_t *state,
-                                                     unsigned *field) {
+static SHELL_NONNULL(2, 3,
+                     4) bool dep_loop_printf_byte(unsigned char byte,
+                                                  dep_printf_state_t *state,
+                                                  unsigned *field,
+                                                  unsigned *escape_left) {
   bool digit = byte >= '0' && byte <= '9';
   if (*state == DEP_PRINTF_PERCENT && byte == '#') {
     *state = DEP_PRINTF_ALT_UNSIGNED;
@@ -27713,7 +27716,8 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
      * following percent or backslash must still reach the dispatcher. */
     *state = DEP_PRINTF_TEXT;
   }
-  if (*state == DEP_PRINTF_HEX_FIRST || *state == DEP_PRINTF_HEX_SECOND) {
+  if (*state == DEP_PRINTF_HEX_FIRST || *state == DEP_PRINTF_HEX_SECOND ||
+      *state == DEP_PRINTF_UNICODE_ASCII) {
     unsigned nibble = 16u;
     if (digit)
       nibble = (unsigned)(byte - '0');
@@ -27721,6 +27725,17 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
       nibble = (unsigned)(byte - 'a') + 10u;
     else if (byte >= 'A' && byte <= 'F')
       nibble = (unsigned)(byte - 'A') + 10u;
+    if (*state == DEP_PRINTF_UNICODE_ASCII) {
+      /* Only fixed-length escapes for ordinary ASCII data enter this model. */
+      if (nibble == 16u || (*field = *field * 16u + nibble) > 127u) {
+        *state = DEP_PRINTF_BAD;
+        return false;
+      }
+      if (--*escape_left)
+        return true;
+      *state = *field && *field != '%' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      return *state == DEP_PRINTF_TEXT;
+    }
     if (nibble < 16u) {
       if (*state == DEP_PRINTF_HEX_FIRST) {
         *field = nibble;
@@ -27740,6 +27755,12 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
     *state = DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_ESCAPE) {
+    if (byte == 'u' || byte == 'U') {
+      *escape_left = byte == 'u' ? 4u : 8u;
+      *field = 0;
+      *state = DEP_PRINTF_UNICODE_ASCII;
+      return true;
+    }
     if (byte == 'x') {
       *state = DEP_PRINTF_HEX_FIRST;
       return true;
@@ -27767,7 +27788,7 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
  * there are no variable assignments or option operands in this subset. */
 typedef struct {
   dep_printf_state_t state;
-  unsigned field;
+  unsigned field, escape_left;
   bool leading_dash, only_dashes;
 } dep_printf_format_t;
 
@@ -27778,7 +27799,8 @@ static SHELL_NONNULL(3) bool dep_loop_printf_format_byte(unsigned char byte,
   if (!position)
     format->leading_dash = byte == '-';
   format->only_dashes &= byte == '-';
-  return dep_loop_printf_byte(byte, &format->state, &format->field);
+  return dep_loop_printf_byte(byte, &format->state, &format->field,
+                              &format->escape_left);
 }
 
 typedef enum {
