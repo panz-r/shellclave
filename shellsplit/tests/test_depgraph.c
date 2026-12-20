@@ -29408,6 +29408,31 @@ TEST(case_exact_selector_memo_and_validation) {
   pass_count++;
 }
 
+TEST(case_fallthrough_carries_returning_state) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case x in x) exec 3<input ;& y) cat <&3 ;; "
+               "z) cat <unused ;; esac",
+               &graph) == SHELL_DEP_OK);
+  int input = find_file_doc(&graph, "input");
+  int cat = find_cmd_tokens(&graph, "cat", NULL);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(input >= 0 && cat >= 0);
+  ASSERT(has_edge(&graph, SHELL_EDGE_READ, (uint32_t)input, (uint32_t)cat));
+
+  ASSERT(parse("case x in x) false ;& y) ;& z) : ;; esac && cat <after",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  input = find_file_doc(&graph, "after");
+  cat = find_cmd_tokens(&graph, "cat", NULL);
+  ASSERT(input >= 0 && cat >= 0);
+  ASSERT(has_edge(&graph, SHELL_EDGE_READ, (uint32_t)input, (uint32_t)cat));
+
+  ASSERT(parse("case \"$mode\" in x) : ;& y) : ;; esac", &graph) ==
+         SHELL_DEP_EPARSE);
+  ASSERT(graph.node_count == 0 && graph.edge_count == 0);
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -31299,6 +31324,7 @@ int main(int argc, char **argv) {
   RUN(shared_scalar_span_nul_validation);
   RUN(case_character_bounds_once);
   RUN(case_exact_selector_memo_and_validation);
+  RUN(case_fallthrough_carries_returning_state);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);

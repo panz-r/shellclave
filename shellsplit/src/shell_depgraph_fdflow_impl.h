@@ -6375,6 +6375,16 @@ static SHELL_NONNULL(1, 2, 4) bool dep_fd_branch_enter(
     return true;
   dep_fd_flow_t *flow = &stream->scope[group + 1];
   if (role == SHELL_RANGE_ROLE_CASE) {
+    uint16_t base = context->cases->arm_base[group];
+    if (context->cases->group[group].sequential &&
+        section[0] == SHELL_RANGE_ROLE_CASE &&
+        context->cases->possible[base + section[1]] &&
+        context->cases->possible[base + arm]) {
+      /* Both returning outcomes start the next selected arm. The stop
+       * outcomes remain in the flow but cannot execute its commands. */
+      section[1] = arm;
+      return true;
+    }
     if (section[0] == SHELL_RANGE_ROLE_NONE)
       stream->if_failure[group] = *flow;
     for (unsigned outcome = section[0] == SHELL_RANGE_ROLE_NONE ? 2 : 0;

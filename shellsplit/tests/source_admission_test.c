@@ -5921,7 +5921,7 @@ static void source_case_proof_transactions(void) {
     shell_source_operation_begin(source, sizeof source - 1);
     shell_source_work_limit(budget);
     bool possible[2] = {false, true};
-    shell_case_dispatch_t dispatch = {77, true};
+    shell_case_dispatch_t dispatch = {.choices = 77, .empty_success = true};
     shell_error_t error = shell_case_select_arms(
         source, &parsed, &parsed.groups[0], "x", 1, possible, &dispatch);
     if (error == SHELL_OK) {

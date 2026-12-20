@@ -817,6 +817,7 @@ shell_error_t shell_case_select_arms(const char *source,
   if (shell_source_resource_error() != SHELL_OK)
     return SHELL_ETRUNC;
   bool remaining = true;
+  bool forced = false, ran_body = false;
   bool selected[SHELL_MAX_CASE_CLAUSES];
   shell_case_dispatch_t result = {0};
   uint16_t next = group->case_first_clause;
@@ -825,10 +826,14 @@ shell_error_t shell_case_select_arms(const char *source,
       return SHELL_ETRUNC;
     const shell_case_clause_t *clause = &parsed->case_clauses[next];
     next = clause->next;
+    bool fallthrough = clause->terminator == SHELL_CASE_END_FALLTHROUGH;
     if (clause->terminator != SHELL_CASE_END_IMPLICIT &&
-        clause->terminator != SHELL_CASE_END_BREAK)
+        clause->terminator != SHELL_CASE_END_BREAK && !fallthrough)
       return SHELL_EPARSE;
-    const char *value = remaining ? subject : NULL;
+    if (fallthrough && !subject)
+      return SHELL_EPARSE;
+    result.sequential |= fallthrough;
+    const char *value = remaining && !forced ? subject : NULL;
     shell_case_match_t match = shell_case_clause_match(
         source, clause->patterns_start, clause->body_start, value,
         value ? subject_length : 0);
@@ -839,17 +844,21 @@ shell_error_t shell_case_select_arms(const char *source,
     if (match == SHELL_CASE_UNSUPPORTED_PATTERN ||
         (value && match == SHELL_CASE_MAY_MATCH))
       return SHELL_EPARSE;
-    selected[arm] = remaining && match != SHELL_CASE_NO_MATCH;
+    selected[arm] = forced || (remaining && match != SHELL_CASE_NO_MATCH);
     if (selected[arm]) {
-      result.choices++;
-      result.empty_success |=
-          clause->command_count == 0 && clause->group_count == 0;
+      bool has_body = clause->command_count != 0 || clause->group_count != 0;
+      ran_body |= has_body;
+      if (!forced)
+        result.choices++;
+      result.empty_success |= !has_body;
     }
     if (match == SHELL_CASE_MATCH)
       remaining = false;
+    forced = selected[arm] && fallthrough;
   }
   result.choices += remaining;
-  result.empty_success |= remaining;
+  result.empty_success =
+      result.sequential ? !ran_body : result.empty_success || remaining;
   memcpy(possible, selected, group->case_clause_count * sizeof(*possible));
   *dispatch = result;
   return SHELL_OK;

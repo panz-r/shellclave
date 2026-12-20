@@ -12732,13 +12732,18 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
     if (dep_lexical_event_section(context->fast, event, scope, &role, &arm)) {
       uint8_t *section = stream->if_section[scope];
       if (role == SHELL_RANGE_ROLE_CASE) {
+        uint16_t base = context->cases->arm_base[scope];
+        bool selected = context->cases->possible[base + arm];
         if (section[0] == SHELL_RANGE_ROLE_CASE && arm != section[1]) {
           uint32_t exit = stream->last[scope + 1];
-          stream->if_exit[scope] |= dep_control_completed_status(
+          uint8_t prior = dep_control_completed_status(
               context, stream, events[exit].owner, exit);
+          if (context->cases->group[scope].sequential && selected &&
+              context->cases->possible[base + section[1]])
+            incoming = prior;
+          else
+            stream->if_exit[scope] |= prior;
         }
-        bool selected =
-            context->cases->possible[context->cases->arm_base[scope] + arm];
         if (!selected)
           incoming = 0;
         optional_case_arm = context->cases->group[scope].choices > 1;
@@ -12815,12 +12820,24 @@ static SHELL_NONNULL(1, 2) void dep_execution_control_edges(
   const uint32_t *previous = context->snapshot->previous_same_scope;
   uint32_t count = context->snapshot->owner_count;
   uint32_t retained[DEP_EXECUTION_EVENT_CAPACITY];
+  uint32_t case_last[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
     uint32_t event = owners[i].owner;
     uint32_t target = dep_snapshot_event_owner(context, event);
     uint32_t source =
         previous[i] == UINT32_MAX ? UINT32_MAX : retained[previous[i]];
+    int32_t scope = dep_snapshot_event_group(context, event);
+    if (scope >= 0 && context->cases->group[scope].sequential) {
+      uint8_t role, arm;
+      if (dep_lexical_event_section(context->fast, event, scope, &role, &arm) &&
+          role == SHELL_RANGE_ROLE_CASE &&
+          context->cases->possible[context->cases->arm_base[scope] + arm]) {
+        if (previous[i] == UINT32_MAX && case_last[scope])
+          source = retained[case_last[scope] - 1];
+        case_last[scope] = i + 1;
+      }
+    }
     retained[i] = target == UINT32_MAX ? source : target;
     if (target == UINT32_MAX || source == UINT32_MAX)
       continue;
@@ -13013,6 +13030,16 @@ static SHELL_NONNULL(1) void dep_cwd_branch_enter(
     return;
   dep_cwd_flow_t *flow = &frame->cwd_scope[group + 1];
   if (role == SHELL_RANGE_ROLE_CASE) {
+    uint16_t base = context->cases->arm_base[group];
+    if (context->cases->group[group].sequential &&
+        section[0] == SHELL_RANGE_ROLE_CASE &&
+        context->cases->possible[base + section[1]] &&
+        context->cases->possible[base + arm]) {
+      /* Both returning outcomes start the next selected arm. The stop
+       * outcomes remain in the flow but cannot execute its commands. */
+      section[1] = arm;
+      return;
+    }
     if (section[0] == SHELL_RANGE_ROLE_NONE)
       frame->cwd_if_failure[group] = *flow;
     unsigned pending =
