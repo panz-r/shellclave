@@ -468,9 +468,13 @@ static size_t dep_normalize_path(char *path, uint32_t len,
       if (absolute)
         continue;
     }
-    if (w != 0 && path[w - 1] != '/')
-      path[w++] = '/';
-    memmove(path + w, path + start, component_len);
+    if (w != 0 && path[w - 1] != '/') {
+      if (w + 1 != start)
+        path[w] = '/';
+      w++;
+    }
+    if (w != start)
+      memmove(path + w, path + start, component_len);
     w += component_len;
   }
   if (w == 0)
