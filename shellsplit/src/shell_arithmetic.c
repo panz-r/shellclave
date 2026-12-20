@@ -1105,11 +1105,16 @@ static SHELL_NONNULL(1) arithmetic_value_t parse_comma(arithmetic_parser_t *p) {
               defined_magnitude(frame->yes) == defined_magnitude(value))
             value = signed_magnitude(defined_magnitude(value));
           else
-            value = (arithmetic_value_t){.nonzero = true};
+            value = (arithmetic_value_t){
+                .nonzero = true,
+                .parity = parity(frame->yes) == parity(value) ? parity(value)
+                                                              : PARITY_UNKNOWN};
         } else
-          value = (arithmetic_value_t){.defined = true,
-                                       .boolean = boolean_range(frame->yes) &&
-                                                  boolean_range(value)};
+          value = (arithmetic_value_t){
+              .defined = true,
+              .boolean = boolean_range(frame->yes) && boolean_range(value),
+              .parity = parity(frame->yes) == parity(value) ? parity(value)
+                                                            : PARITY_UNKNOWN};
       } else {
         value = (arithmetic_value_t){0};
       }
