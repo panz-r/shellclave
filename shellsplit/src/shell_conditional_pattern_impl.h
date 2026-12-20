@@ -5163,10 +5163,13 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
                                            &group_tail))
           return shell_source_resource_error() == SHELL_OK;
         unsigned shift = width;
-        while (after < end && source[after] == '?') {
+        bool group_star = false;
+        while (after < end && (source[after] == '?' || source[after] == '*')) {
           if (!shell_source_work_charge(1))
             return false;
-          if (++shift >= 32u)
+          if (source[after] == '*')
+            group_star = true;
+          else if (++shift >= 32u)
             return true;
           ++after;
         }
@@ -5178,6 +5181,8 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
         group <<= shift;
         if (group_tail < 33u)
           group_tail += shift;
+        if (group_star && group && group_tail > (unsigned)shell_ctz32(group))
+          group_tail = (unsigned)shell_ctz32(group);
         excluded |= group;
         if (group && highest < 63u - shell_clz64((uint64_t)group))
           highest = 63u - shell_clz64((uint64_t)group);
