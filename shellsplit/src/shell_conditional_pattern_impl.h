@@ -3320,16 +3320,8 @@ static SHELL_NONNULL(1, 4) bool case_proof_repetition_finite_covers(
     const char *source, size_t start, size_t stop,
     const case_proof_repetition_t *outer);
 
-static SHELL_NONNULL(1, 3) bool case_proof_repetition_empty_visit(
-    const char *word, size_t length, const void *data) {
-  (void)word;
-  bool *empty = *(bool *const *)data;
-  *empty |= length == 0;
-  return true;
-}
-
-/* A positive repetition is nullable if any supported generator has an
- * exact empty value. Use the same bounded finite enumeration as factoring. */
+/* A positive repetition is nullable if an admitted structured generator
+ * matches empty exactly in both modeled executor modes. */
 static SHELL_NONNULL(1, 2) bool case_proof_repetition_has_empty(
     const char *source, const case_proof_repetition_t *parts) {
   if (parts->nullable)
@@ -3338,11 +3330,9 @@ static SHELL_NONNULL(1, 2) bool case_proof_repetition_has_empty(
     return false;
   for (size_t word = parts->list; word < parts->close;) {
     size_t stop = case_proof_generator_end(source, word, parts->close);
-    bool empty = false;
-    bool *result = &empty;
-    if (case_proof_each_nested_word(
-            source, word, stop, case_proof_repetition_empty_visit, &result) &&
-        empty)
+    unsigned modes = 0;
+    if (case_extended_match(source + word, stop - word, "", 0, &modes) &&
+        modes == CASE_MATCH_BOTH_MODES)
       return true;
     if (shell_source_resource_error() != SHELL_OK)
       return false;
