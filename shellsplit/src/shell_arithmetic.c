@@ -866,12 +866,15 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         /* All admissible shifts preserve the low bit only when each
          * source bit that can reach it is the same. A left shift can
          * preserve a known low bit only when that bit is already zero. */
-        bool same_right_bit =
-            op == OP_RIGHT && ((left.value & 7) == 0 || (left.value & 7) == 7);
+        /* A strictly positive count excludes source bit zero. */
+        int64_t selected = truth_nonzero(right) ? left.value >> 1 : left.value;
+        int64_t mask = truth_nonzero(right) ? 3 : 7;
+        bool same_right_bit = op == OP_RIGHT && ((selected & mask) == 0 ||
+                                                 (selected & mask) == mask);
         return (arithmetic_value_t){
             .defined = !nonzero,
             .nonzero = nonzero,
-            .parity = same_right_bit                        ? low
+            .parity = same_right_bit ? (selected & 1 ? PARITY_ODD : PARITY_EVEN)
                       : op == OP_LEFT && low == PARITY_EVEN ? PARITY_EVEN
                                                             : PARITY_UNKNOWN};
       }
