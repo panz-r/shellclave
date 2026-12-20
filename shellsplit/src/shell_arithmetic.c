@@ -881,6 +881,19 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return (arithmetic_value_t){
           .defined = !nonzero, .nonzero = nonzero, .boolean = left.boolean};
     }
+    /* Check both possible squarings of an inexact signed base.
+     * With exponent zero its power is one; a nonzero base therefore
+     * remains nonzero in all three cases. */
+    if (op == OP_POWER && left.magnitude_known && right.upper_two) {
+      if (left.value == 1)
+        return left;
+      int64_t square, fourth;
+      if (multiply(left.value, left.value, &square) &&
+          multiply(square, square, &fourth))
+        return (arithmetic_value_t){
+            .nonzero = true,
+            .parity = parity(left) == PARITY_ODD ? PARITY_ODD : PARITY_UNKNOWN};
+    }
     /* An exponent in [0,2] can trigger two squarings. Prove the
      * fourth power fits even when Bash does not use that square. */
     if (op == OP_POWER && left.known && right.upper_two) {
