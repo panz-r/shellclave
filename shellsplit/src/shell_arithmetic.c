@@ -762,6 +762,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     /* Inexact magnitudes bound the value on both sides of zero.
      * An exact operand beyond that interval fixes the ordering. */
     if (op == OP_LT || op == OP_LE || op == OP_GT || op == OP_GE) {
+      bool reverse = right.lower_two && (left.boolean || left.upper_two);
+      if (reverse || (left.lower_two && (right.boolean || right.upper_two))) {
+        bool forward = (op == OP_LT || op == OP_LE) != reverse;
+        bool inclusive = op == OP_LE || op == OP_GE;
+        /* Opposite signs meet only at zero. */
+        if (truth_nonzero(left) || truth_nonzero(right) || forward == inclusive)
+          return known(forward);
+      }
       if ((left.boolean || left.upper_two) && right.known) {
         int hi = left.boolean ? 1 : 2;
         int lo = truth_nonzero(left) ? 1 : 0;
