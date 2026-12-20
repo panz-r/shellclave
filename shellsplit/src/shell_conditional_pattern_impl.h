@@ -1149,6 +1149,7 @@ shell_error_t shell_case_select_arms(const char *source,
   bool require_universal = false, last_empty = false;
   bool pending_empty_result = false;
   bool neutral_suffix = false;
+  bool prove_missing_suffix = false;
   bool selected[SHELL_MAX_CASE_CLAUSES];
   shell_case_dispatch_t result = {.first_body = UINT16_MAX};
   uint16_t next = group->case_first_clause;
@@ -1174,6 +1175,16 @@ shell_error_t shell_case_select_arms(const char *source,
         value ? subject_length : 0);
     if (match == SHELL_CASE_MATCH_LIMIT)
       return SHELL_ETRUNC;
+    if (prove_missing_suffix) {
+      /* Only original-pattern tests are reachable. A nonbreaking arm
+       * may force a body later, so this proof covers breaking arms only. */
+      if (fallthrough || retest || match == SHELL_CASE_UNSUPPORTED_PATTERN ||
+          ((clause->command_count || clause->group_count) &&
+           match != SHELL_CASE_NO_MATCH))
+        return SHELL_EPARSE;
+      selected[arm] = false;
+      continue;
+    }
     /* A resolved selector must have an exact dispatch. The ordinary graph
      * only carries approximate selection for unresolved selectors. */
     bool empty_fallthrough = group->end && !forced && remaining &&
@@ -1185,8 +1196,11 @@ shell_error_t shell_case_select_arms(const char *source,
     if ((value || (!subject && remaining && !forced && result.sequential)) &&
         match == SHELL_CASE_MAY_MATCH && group->end && !fallthrough &&
         !retest && empty_completion_is_neutral && !clause->command_count &&
-        !clause->group_count && case_arm_suffix_empty(parsed, next)) {
-      neutral_suffix = true;
+        !clause->group_count) {
+      neutral_suffix = case_arm_suffix_empty(parsed, next);
+      if (!neutral_suffix && (!value || require_universal))
+        return SHELL_EPARSE;
+      prove_missing_suffix = !neutral_suffix;
       require_universal = false;
       selected[arm] = false;
       continue;
