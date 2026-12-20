@@ -2120,15 +2120,15 @@ static SHELL_NONNULL(1, 3, 5) uint64_t
   return 0;
 }
 
-static SHELL_NONNULL(1, 7) bool case_proof_fixed_prefix(
-    const char *source, size_t other, size_t other_end, size_t start,
-    size_t end, bool lists, size_t *after) {
+static SHELL_NONNULL(1, 4, 8) bool case_proof_fixed_prefix_sources(
+    const char *source, size_t other, size_t other_end, const char *target,
+    size_t start, size_t end, bool lists, size_t *after) {
   while (other < other_end && start < end) {
     bool outer_complement, inner_complement;
     uint64_t outer = case_proof_fixed_atom(source, other_end, &other, lists,
                                            &outer_complement);
     uint64_t inner =
-        case_proof_fixed_atom(source, end, &start, lists, &inner_complement);
+        case_proof_fixed_atom(target, end, &start, lists, &inner_complement);
     /* Reverse inclusion of excluded spellings is sufficient when both
      * sets are complemented. Don't infer inclusion across polarities. */
     if (!outer || !inner || outer_complement != inner_complement ||
@@ -2137,6 +2137,13 @@ static SHELL_NONNULL(1, 7) bool case_proof_fixed_prefix(
   }
   *after = start;
   return other == other_end;
+}
+
+static SHELL_NONNULL(1, 7) bool case_proof_fixed_prefix(
+    const char *source, size_t other, size_t other_end, size_t start,
+    size_t end, bool lists, size_t *after) {
+  return case_proof_fixed_prefix_sources(source, other, other_end, source,
+                                         start, end, lists, after);
 }
 
 static SHELL_NONNULL(1) bool case_proof_fixed_covers(const char *source,
@@ -2734,8 +2741,8 @@ static SHELL_NONNULL(1) size_t
 
 /* A narrower generator may be a concatenation of earlier generators.
  * The forward table proves an exact nonempty decomposition. */
-static SHELL_NONNULL(1, 4) bool case_proof_repetition_word(
-    const char *source, size_t start, size_t stop,
+static SHELL_NONNULL(1, 2, 5) bool case_proof_repetition_word(
+    const char *source, const char *target, size_t start, size_t stop,
     const case_proof_repetition_t *outer) {
   size_t size = stop - start;
   if (size > SHELL_CASE_LOCAL_BYTES || !shell_source_work_charge(size + 1))
@@ -2750,12 +2757,14 @@ static SHELL_NONNULL(1, 4) bool case_proof_repetition_word(
       continue;
     for (size_t word = outer->list; word < outer->close;) {
       size_t next = case_proof_generator_end(source, word, outer->close);
-      size_t length = next - word;
-      if (length && length <= size - i && shell_source_work_charge(length) &&
-          !memcmp(source + word, source + start + i, length)) {
-        if (i + length == size)
+      size_t after;
+      /* Only completed atom comparisons yield a reachable boundary. */
+      if (next != word &&
+          case_proof_fixed_prefix_sources(source, word, next, target, start + i,
+                                          stop, true, &after)) {
+        if (after == stop)
           return true;
-        reached[i + length] = true;
+        reached[after - start] = true;
       }
       if (shell_source_resource_error() != SHELL_OK)
         return false;
@@ -2798,7 +2807,8 @@ static SHELL_NONNULL(1) bool case_proof_repetition_covers(const char *source,
               case_proof_fixed_covers(source, earlier, next, word, stop, true);
       earlier = next + 1;
     }
-    if (!found && !case_proof_repetition_word(source, word, stop, &outer))
+    if (!found &&
+        !case_proof_repetition_word(source, source, word, stop, &outer))
       return false;
     word = stop + 1;
   }
