@@ -24890,6 +24890,21 @@ TEST(ordinary_wide_collating_singleton_exclusion) {
   pass_count++;
 }
 
+TEST(ordinary_class_concrete_punctuation_affixes) {
+  shell_dep_graph_t graph;
+  static const char *const scripts[] = {
+      "case job-3+ in job-[[:digit:][:xdigit:]]+) cat <p/yes;; *) cat <p/no;; "
+      "esac",
+      "case job-3x in job-[[:xdigit:]]+) cat <p/no;; *) cat <p/yes;; esac",
+  };
+  for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
+    ASSERT(parse(scripts[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  pass_count++;
+}
+
 TEST(case_ordinary_portable_digit_class) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -35220,6 +35235,7 @@ int main(int argc, char **argv) {
   RUN(composed_unequal_raw_to_named_ranges);
   RUN(ordinary_wide_collating_singleton_witness);
   RUN(ordinary_wide_collating_singleton_exclusion);
+  RUN(ordinary_class_concrete_punctuation_affixes);
   RUN(case_ordinary_portable_digit_class);
   RUN(case_set_compound_digit_class);
   RUN(case_utf8_members_with_ascii_selector);

@@ -897,14 +897,14 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       ((p->quoted[left] && ((p->bytes[left] >= 32u && p->bytes[left] < 127u) ||
                             shell_ascii_in("\t\n\r", p->bytes[left]))) ||
        shell_ascii_alnum(p->bytes[left]) ||
-       (shell_ascii_in("_.:/", p->bytes[left]) || p->bytes[left] >= 128u)))
+       (shell_ascii_in("_.:/-+%", p->bytes[left]) || p->bytes[left] >= 128u)))
     ++left;
   while (right > left &&
          ((p->quoted[right - 1u] &&
            ((p->bytes[right - 1u] >= 32u && p->bytes[right - 1u] < 127u) ||
             shell_ascii_in("\t\n\r", p->bytes[right - 1u]))) ||
           shell_ascii_alnum(p->bytes[right - 1u]) ||
-          (shell_ascii_in("_.:/", p->bytes[right - 1u]) ||
+          (shell_ascii_in("_.:/-+%", p->bytes[right - 1u]) ||
            p->bytes[right - 1u] >= 128u)))
     --right;
   if (right - left < 4u || p->bytes[left] != '[' || p->bytes[right - 1u] != ']')
