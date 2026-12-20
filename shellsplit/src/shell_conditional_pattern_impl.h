@@ -1656,6 +1656,32 @@ static SHELL_NONNULL(1) bool case_proof_projected_star(const char *source,
          !memcmp(outer + left, inner + b.length - right, right);
 }
 
+/* Apply admitted fixed atoms to the decoded form of a protected literal.
+ * Keep cases with an active target metacharacter on the language proof. */
+static SHELL_NONNULL(1) bool case_proof_fixed_covers_projected_literal(
+    const char *source, size_t other, size_t other_end, size_t start,
+    size_t end) {
+  size_t bytes = end - start;
+  if (bytes > SHELL_CASE_LOCAL_BYTES)
+    return false;
+  unsigned char literal[SHELL_CASE_LOCAL_BYTES];
+  case_pattern_builder_t projected = {.bytes = literal, .capacity = bytes};
+  if (!case_pattern_project(source + start, bytes, &projected) ||
+      projected.has_star)
+    return false;
+  for (size_t i = 0; i < projected.length; ++i) {
+    if (!shell_source_work_charge(1))
+      return false;
+    bool complement;
+    uint64_t atom =
+        case_proof_fixed_atom(source, other_end, &other, true, &complement);
+    uint64_t member = case_proof_ascii_member(literal[i]);
+    if (complement || !(atom & member))
+      return false;
+  }
+  return other == other_end;
+}
+
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
     const char *source, const shell_case_clause_t *prior, size_t start,
     size_t end) {
@@ -1672,7 +1698,9 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
         case_proof_literal_equal(source, other, other_end, start, end) ||
         case_proof_fixed_covers(source, other, other_end, start, end, true) ||
         case_proof_aligned_star(source, other, other_end, start, end) ||
-        case_proof_projected_star(source, other, other_end, start, end))
+        case_proof_projected_star(source, other, other_end, start, end) ||
+        case_proof_fixed_covers_projected_literal(source, other, other_end,
+                                                  start, end))
       return true;
     if (shell_source_resource_error() != SHELL_OK)
       return false;
