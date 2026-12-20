@@ -1035,6 +1035,11 @@ static void test_fresh_file_policy(void) {
        "else build_artifact artifact; fi && send_artifact artifact"),
       "send_artifact unrelated",
       "build_artifact artifact && send_artifact artifact >receipt",
+      "probe >artifact; build_artifact artifact && send_artifact artifact",
+      "build_artifact artifact && { send_artifact artifact; probe >artifact; }",
+      "if probe; then build_artifact artifact && send_artifact artifact; "
+      "else probe >artifact; fi",
+      "build_artifact artifact >artifact && send_artifact artifact",
   };
   for (size_t i = 0; i < sizeof(covered) / sizeof(*covered); ++i)
     check(gate, covered[i], SG_EFFECT_NO_MATCH, 0, 0);
@@ -1046,6 +1051,11 @@ static void test_fresh_file_policy(void) {
        "|| send_artifact artifact; }"),
       "build_artifact artifact && { probe >artifact; send_artifact artifact; }",
       "build_artifact artifact | send_artifact artifact",
+      "build_artifact artifact && { probe >artifact <config || send_artifact "
+      "artifact; }",
+      "build_artifact artifact && { { probe; } >artifact; send_artifact "
+      "artifact; }",
+      "build_artifact artifact && send_artifact artifact >artifact",
       "build_artifact artifact && send_artifact \"$artifact\"",
   };
   for (size_t i = 0; i < sizeof(missing) / sizeof(*missing); ++i) {

@@ -1171,26 +1171,41 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
   if (candidate == SHELL_FLOW_NO_OWNER)
     return SG_OK;
 
-  /* Before setup events are related to writes, fail closed for any
-   * represented competing shell output to this lexical resource. */
+  /* A represented output or open can spoil the version even if setup
+   * subsequently fails. Collect possible owners in one edge census. */
+  bool clobber[SHELL_DEP_MAX_NODES] = {0};
+  uint32_t unanchored = 0;
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
     effect_fact_t output;
     if (project(graph, i, SG_EFFECT_FILE_OUTPUT, &output) &&
+        !clobber[output.owner] &&
         path_test(graph, output.document, &step->rule.first) != FACT_NO) {
-      witness = candidate;
-      goto done;
+      clobber[output.owner] = true;
+      ++unanchored;
     }
   }
 
   bool producer[SHELL_DEP_MAX_NODES] = {0};
   shell_flow_point_set_t roots = {0}, cuts = {0}, unproved;
   shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
+  bool anchored[SHELL_DEP_MAX_NODES] = {0};
   for (uint16_t i = 0; i < flow->point_count; ++i) {
     const shell_flow_point_t *point = &flow->points[i];
-    if (point->kind != SHELL_FLOW_INVOKE ||
-        !shell_flow_point_contains(reached, i))
+    bool invoke = point->kind == SHELL_FLOW_INVOKE;
+    if (!invoke && point->kind != SHELL_FLOW_FILE_SETUP)
+      continue;
+    bool live = shell_flow_point_contains(reached, i);
+    if (clobber[point->owner]) {
+      if (!anchored[point->owner]) {
+        anchored[point->owner] = true;
+        --unanchored;
+      }
+      if (live)
+        shell_flow_point_insert(&roots, i);
+    }
+    if (!invoke || !live)
       continue;
     fact_truth_t match = selected_file_operand(
         graph, point->owner, &step->rule.second, &storage, &unused, &error);
@@ -1205,6 +1220,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     const shell_flow_point_t *point = &flow->points[i];
     if (point->kind == SHELL_FLOW_RETURN_SUCCESS && producer[point->owner])
       shell_flow_point_insert(&cuts, i);
+  }
+  if (unanchored) {
+    witness = candidate; /* Retained writes without a certified CFG phase. */
+    goto done;
   }
   shell_flow_forward_cut_index(flow, &roots, &cuts, &unproved);
   for (uint16_t i = 0; i < flow->point_count; ++i)
