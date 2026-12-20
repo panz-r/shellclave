@@ -27795,6 +27795,7 @@ typedef enum {
   DEP_PRINTF_ALT_FORM,
   DEP_PRINTF_SIGNED_SIGN,
   DEP_PRINTF_WIDE_LENGTH,
+  DEP_PRINTF_LONG_DOUBLE_LENGTH,
   DEP_PRINTF_LEFT_WIDTH_START,
   DEP_PRINTF_WIDTH,
   DEP_PRINTF_PRECISION_START,
@@ -27825,6 +27826,16 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
           shell_ascii_in("difFeEgG", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
       return *state == DEP_PRINTF_TEXT;
     }
+  }
+  /* Bash handles L only as a numeric length modifier in this subset.
+   * Keep it on a separate conversion whitelist from wide text. */
+  if (*state == DEP_PRINTF_PERCENT && byte == 'L') {
+    *state = DEP_PRINTF_LONG_DOUBLE_LENGTH;
+    return true;
+  }
+  if (*state == DEP_PRINTF_LONG_DOUBLE_LENGTH) {
+    *state = shell_ascii_in("fFeEgG", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+    return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT && byte == 'l') {
     *state = DEP_PRINTF_WIDE_LENGTH;
@@ -27881,8 +27892,9 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
                                                    : DEP_PRINTF_BAD;
         return *state == DEP_PRINTF_TEXT;
       }
-      if (byte == 'l') {
-        *state = DEP_PRINTF_WIDE_LENGTH;
+      if (byte == 'l' || byte == 'L') {
+        *state = byte == 'l' ? DEP_PRINTF_WIDE_LENGTH
+                             : DEP_PRINTF_LONG_DOUBLE_LENGTH;
         return true;
       }
       *state = byte == 's' || byte == 'c' || byte == 'b' || byte == 'd' ||
@@ -27907,8 +27919,9 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
                                                    : DEP_PRINTF_BAD;
         return *state == DEP_PRINTF_TEXT;
       }
-      if (*state == DEP_PRINTF_PRECISION && byte == 'l') {
-        *state = DEP_PRINTF_WIDE_LENGTH;
+      if (*state == DEP_PRINTF_PRECISION && (byte == 'l' || byte == 'L')) {
+        *state = byte == 'l' ? DEP_PRINTF_WIDE_LENGTH
+                             : DEP_PRINTF_LONG_DOUBLE_LENGTH;
         return true;
       }
       *state = byte == 's' || byte == 'b' || byte == 'd' || byte == 'i' ||

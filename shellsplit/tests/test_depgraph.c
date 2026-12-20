@@ -20845,7 +20845,7 @@ TEST(lowered_loop_plain_float_output) {
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);
-  ASSERT(parse("for i in x; do printf '%Lf' \"$i\" >out; done", &graph) ==
+  ASSERT(parse("for i in x; do printf '%Lq' \"$i\" >out; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do printf '%*f' 3 \"$i\" >out; done", &graph) ==
          SHELL_DEP_EUNMODELED);
@@ -20871,7 +20871,7 @@ TEST(lowered_loop_float_literal_fields) {
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);
-  ASSERT(parse("for i in x; do printf '%8.2Lf' \"$i\" >out; done", &graph) ==
+  ASSERT(parse("for i in x; do printf '%8.2Lq' \"$i\" >out; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in x; do printf '%*.2f' 3 \"$i\" >out; done", &graph) ==
          SHELL_DEP_EUNMODELED);
@@ -21287,6 +21287,34 @@ TEST(lowered_loop_printf_blank_signed_numeric) {
   ASSERT(parse("for i in 1; do printf '% 8.2n' \"$i\" >out; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in 1; do printf '% 8.2s' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
+TEST(lowered_loop_printf_long_double_floating) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in 1; do printf '%Lf|%8.2LE|%.0Lg' \"$i\" \"$i\" \"$i\" "
+               ">out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "out");
+  ASSERT(file >= 0);
+  unsigned writes = 0;
+  for (uint32_t j = 0; j < graph.edge_count; ++j) {
+    const shell_dep_edge_t *edge = &graph.edges[j];
+    writes += edge->type == SHELL_EDGE_WRITE && edge->to == (uint32_t)file &&
+              edge->source_fd == 1;
+  }
+  ASSERT(writes == 1);
+  ASSERT(parse("for i in 1; do printf '%*Lf' 8 \"$i\" >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%.1025Lf' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%8.2Ln' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%LLf' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in 1; do printf '%Ls' \"$i\" >out; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
 }
@@ -39260,6 +39288,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_printf_signed_floating);
   RUN(lowered_loop_printf_alternate_floating);
   RUN(lowered_loop_printf_blank_signed_numeric);
+  RUN(lowered_loop_printf_long_double_floating);
   RUN(lowered_loop_umask_query_format);
   RUN(lowered_loop_umask_read_only_print_forms);
   RUN(lowered_loop_umask_separate_print_options);
