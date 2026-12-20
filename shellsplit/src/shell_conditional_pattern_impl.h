@@ -2783,6 +2783,11 @@ static SHELL_NONNULL(1, 4) bool case_proof_choice_delimiter(const char *pattern,
       if (c == ')')
         --depth;
       ++i;
+    } else if (c == '[') {
+      bool complement;
+      if (!case_proof_fixed_atom(pattern, end, &i, true, &complement) ||
+          complement)
+        return false;
     } else {
       size_t width = case_proof_word_literal_width(pattern, i, end);
       if (!width || !shell_source_work_charge(width - 1))
@@ -2823,6 +2828,24 @@ static SHELL_NONNULL(1) bool case_proof_nested_walk(
                                     depth + 1))
           return false;
         arm = stop + 1;
+      }
+      return true;
+    }
+    if (pattern[start] == '[') {
+      bool complement;
+      uint64_t members =
+          case_proof_fixed_atom(pattern, end, &start, true, &complement);
+      if (!members || complement)
+        return false;
+      static const char values[] =
+          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+      for (; members; members &= members - 1) {
+        if (!shell_source_work_charge(1))
+          return false;
+        proof->word[length] = values[shell_ctz64(members)];
+        if (!case_proof_nested_walk(proof, start, end, tail, length + 1,
+                                    depth + 1))
+          return false;
       }
       return true;
     }
