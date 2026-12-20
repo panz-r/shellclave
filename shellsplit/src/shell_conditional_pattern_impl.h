@@ -2191,9 +2191,10 @@ typedef struct {
 /* A flat @() has exactly its ASCII literal alternatives; ?() adds the
  * empty fragment. A sequence of these fragments and fixed ASCII literals
  * admits a bounded exact enumeration, never a guess at a nested glob. */
-static SHELL_NONNULL(1, 2, 3) bool case_proof_flat_extglob_covered(
+static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
     const char *source, const shell_parse_result_t *parsed,
-    const uint16_t *misses, uint16_t count, size_t start, size_t end) {
+    const uint16_t *misses, uint16_t count, const char *pattern, size_t start,
+    size_t end) {
   enum { MAX_WORDS = 32 };
   if (end - start > SHELL_CASE_LOCAL_BYTES)
     return false;
@@ -2206,21 +2207,21 @@ static SHELL_NONNULL(1, 2, 3) bool case_proof_flat_extglob_covered(
       return false;
     size_t begin = i;
     uint16_t first = piece_count;
-    if (case_proof_ascii_member((unsigned char)source[i])) {
+    if (case_proof_ascii_member((unsigned char)pattern[i])) {
       do {
         ++i;
         if (i == end)
           break;
         if (!shell_source_work_charge(1))
           return false;
-      } while (case_proof_ascii_member((unsigned char)source[i]));
+      } while (case_proof_ascii_member((unsigned char)pattern[i]));
       pieces[piece_count++] = (case_proof_word_piece_t){
           (uint16_t)(begin - start), (uint16_t)(i - begin)};
-    } else if (source[i] == '[') {
+    } else if (pattern[i] == '[') {
       ++i;
-      while (i < end && source[i] != ']') {
+      while (i < end && pattern[i] != ']') {
         if (!shell_source_work_charge(1) ||
-            !case_proof_ascii_member((unsigned char)source[i]))
+            !case_proof_ascii_member((unsigned char)pattern[i]))
           return false;
         pieces[piece_count++] =
             (case_proof_word_piece_t){(uint16_t)(i - start), 1};
@@ -2230,8 +2231,8 @@ static SHELL_NONNULL(1, 2, 3) bool case_proof_flat_extglob_covered(
         return false;
       ++i;
     } else {
-      char op = source[i];
-      if ((op != '@' && op != '?') || end - i < 4 || source[i + 1] != '(' ||
+      char op = pattern[i];
+      if ((op != '@' && op != '?') || end - i < 4 || pattern[i + 1] != '(' ||
           !shell_source_work_charge(1))
         return false;
       ++groups;
@@ -2242,16 +2243,16 @@ static SHELL_NONNULL(1, 2, 3) bool case_proof_flat_extglob_covered(
       for (;; ++i) {
         if (i == end || !shell_source_work_charge(1))
           return false;
-        if (source[i] == '|' || source[i] == ')') {
+        if (pattern[i] == '|' || pattern[i] == ')') {
           if (i == word)
             return false;
           pieces[piece_count++] = (case_proof_word_piece_t){
               (uint16_t)(word - start), (uint16_t)(i - word)};
-          if (source[i++] == ')')
+          if (pattern[i++] == ')')
             break;
           word = i;
           --i;
-        } else if (!case_proof_ascii_member((unsigned char)source[i]))
+        } else if (!case_proof_ascii_member((unsigned char)pattern[i]))
           return false;
       }
     }
@@ -2275,7 +2276,7 @@ static SHELL_NONNULL(1, 2, 3) bool case_proof_flat_extglob_covered(
       code /= axis.count;
       if (!shell_source_work_charge(1 + piece.length))
         return false;
-      memcpy(word + length, source + start + piece.offset, piece.length);
+      memcpy(word + length, pattern + start + piece.offset, piece.length);
       length += piece.length;
     }
     if (!case_proof_missed_word(source, parsed, misses, count, word, length))
@@ -2304,8 +2305,8 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_clause_covered(
     if (!covered &&
         !case_proof_finite_covered(source, parsed, misses, count, source, start,
                                    end) &&
-        !case_proof_flat_extglob_covered(source, parsed, misses, count, start,
-                                         end)) {
+        !case_proof_flat_extglob_covered(source, parsed, misses, count, source,
+                                         start, end)) {
       if (end - start > SHELL_CASE_LOCAL_BYTES)
         return false;
       char text[SHELL_CASE_LOCAL_BYTES];
@@ -2313,8 +2314,10 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_clause_covered(
       if (!shell_source_visit_quoted_word_policy(source + start, end - start,
                                                  case_proof_fixed_project_byte,
                                                  &projected, true) ||
-          !case_proof_finite_covered(source, parsed, misses, count, text, 0,
-                                     projected.length))
+          (!case_proof_finite_covered(source, parsed, misses, count, text, 0,
+                                      projected.length) &&
+           !case_proof_flat_extglob_covered(source, parsed, misses, count, text,
+                                            0, projected.length)))
         return false;
     }
   }
