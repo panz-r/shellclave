@@ -17837,8 +17837,7 @@ static SHELL_NONNULL(1,
   const dep_stream_use_t *use = &uses[index];
   if (use->anchor != key->anchor)
     return use->anchor < key->anchor ? -1 : 1;
-  if (use->access != key->access)
-    return use->access < key->access ? -1 : 1;
+  /* The capture census inserts only the requested direction. */
   return dep_fd_ref_compare(dep_stream_fd(use), dep_stream_fd(key));
 }
 
