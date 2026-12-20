@@ -37582,6 +37582,14 @@ TEST(case_complement_adjacent_prefix_star) {
   pass_count++;
 }
 
+TEST(case_complement_adjacent_suffix_star) {
+  expect_case_chosen_read("case preabcsuf in pre!(|x)*suf) cat <chosen ;; "
+                          "*) cat <unreachable ;; esac");
+  expect_case_chosen_read("case prexsuf in pre!(|x)*suf) cat <unreachable ;; "
+                          "*) cat <chosen ;; esac");
+  pass_count++;
+}
+
 TEST(case_pattern_and_arm_index_reuse) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -39808,6 +39816,7 @@ int main(int argc, char **argv) {
   RUN(case_extglob_plain_punctuation_collating_singleton);
   RUN(case_extglob_literal_braces);
   RUN(case_complement_adjacent_prefix_star);
+  RUN(case_complement_adjacent_suffix_star);
   RUN(case_pattern_and_arm_index_reuse);
   RUN(literal_list_and_composition_classification_reuse);
   RUN(symbolic_state_index_and_reverse_reachability);

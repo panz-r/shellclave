@@ -926,6 +926,23 @@ static SHELL_NONNULL(1, 3) shell_case_match_t
   }
 }
 
+/* A following star consumes the remaining tail rather than the prefix. */
+static SHELL_NONNULL(1, 3) shell_case_match_t
+    case_nfa_complement_suffix_star(const case_nfa_t *n,
+                                    case_nfa_fragment_t program,
+                                    const char *subject, size_t length) {
+  bool uncertain = false;
+  for (size_t end = length;; end = case_nfa_previous(subject, end, n->utf8)) {
+    shell_case_match_t match =
+        case_nfa_complement_body(n, program, subject, end);
+    if (match == SHELL_CASE_MATCH || match == SHELL_CASE_MATCH_LIMIT)
+      return match;
+    uncertain |= match == SHELL_CASE_MAY_MATCH;
+    if (!end)
+      return uncertain ? SHELL_CASE_MAY_MATCH : SHELL_CASE_NO_MATCH;
+  }
+}
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
@@ -981,11 +998,16 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       program = case_nfa_sequence(&machine, 0);
     if (!machine.valid || !machine.groups)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
+    bool suffix_star = negate && (features & CASE_NFA_STAR) &&
+                       case_nfa_active(&machine, machine.cursor, '*');
+    if (prefix_star && suffix_star)
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+    size_t suffix = machine.cursor + suffix_star;
     case_nfa_affix_t prefix_atoms, suffix_atoms = {.count = 0};
     if (!case_nfa_affix_compile(&machine, 0, prefix, &prefix_atoms) ||
-        (machine.cursor != word.count &&
-         (!negate || !case_nfa_affix_compile(&machine, machine.cursor,
-                                             word.count, &suffix_atoms))))
+        (suffix != word.count &&
+         (!negate || !case_nfa_affix_compile(&machine, suffix, word.count,
+                                             &suffix_atoms))))
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     if (!subject)
       return SHELL_CASE_MAY_MATCH;
@@ -1008,9 +1030,12 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     if (affix != SHELL_CASE_MATCH && affix != SHELL_CASE_MAY_MATCH)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     uncertain_affix |= affix == SHELL_CASE_MAY_MATCH;
-    if (prefix_star) {
+    if (prefix_star || suffix_star) {
       shell_case_match_t match =
-          case_nfa_complement_prefix_star(&machine, program, subject + lo, hi);
+          prefix_star ? case_nfa_complement_prefix_star(&machine, program,
+                                                        subject + lo, hi)
+                      : case_nfa_complement_suffix_star(&machine, program,
+                                                        subject + lo, hi);
       if (match == SHELL_CASE_MATCH_LIMIT)
         return match;
       if (match == SHELL_CASE_NO_MATCH)
