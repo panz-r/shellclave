@@ -3494,7 +3494,7 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
                                                         size_t start,
                                                         size_t end) {
   size_t a, a_end, b, b_end;
-  if (!case_proof_negative_parts(source, other, other_end, false, &a, &a_end) ||
+  if (!case_proof_negative_parts(source, other, other_end, true, &a, &a_end) ||
       !case_proof_negative_parts(source, start, end, true, &b, &b_end))
     return false;
   /* Fixed anchors consume the same number of positions on each side.
@@ -3504,12 +3504,9 @@ static SHELL_NONNULL(1) bool case_proof_negative_covers(const char *source,
                                true))
     return false;
   while (a < a_end) {
-    size_t stop = a;
-    while (stop < a_end && source[stop] != '|') {
-      if (!shell_source_work_charge(1))
-        return false;
-      ++stop;
-    }
+    size_t stop;
+    if (!case_proof_choice_delimiter(source, a, a_end + 1, &stop))
+      return false;
     bool present = false;
     for (size_t word = b; word < b_end && !present;) {
       size_t next;
@@ -4261,6 +4258,8 @@ static SHELL_NONNULL(1) bool case_proof_negative_finite_union(
     size_t target_end) {
   const case_proof_exclusion_list_t list = {source, target, target_end};
   return case_proof_each_finite_word(source, start, end,
+                                     case_proof_exclusion_matches, &list) ||
+         case_proof_each_nested_word(source, start, end,
                                      case_proof_exclusion_matches, &list);
 }
 
