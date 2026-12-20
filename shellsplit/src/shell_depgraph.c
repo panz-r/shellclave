@@ -28049,8 +28049,9 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       *state = DEP_PRINTF_SIGNED_SIGN;
       return true;
     }
-    if (byte == 'l') {
-      *state = DEP_PRINTF_WIDE_LENGTH;
+    if (byte == 'l' || byte == 'L') {
+      *state =
+          byte == 'l' ? DEP_PRINTF_WIDE_LENGTH : DEP_PRINTF_LONG_DOUBLE_LENGTH;
       return true;
     }
     /* An alignment flag without a width cannot add another operand. */
