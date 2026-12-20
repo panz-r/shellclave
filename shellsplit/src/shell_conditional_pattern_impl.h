@@ -218,14 +218,15 @@ static SHELL_NONNULL(1) size_t
  * in contrast, belongs to the executor. The reference Bash 5.3 closes
  * the set even after an unsuccessful equivalence match; the preceding 5.2
  * matcher could consume later atoms. */
-static SHELL_NONNULL(1) size_t
-    conditional_single_symbol_end(const conditional_set_pattern_t *p,
+static SHELL_NONNULL(1, 2) size_t
+    conditional_single_symbol_end(const unsigned char *bytes,
+                                  const bool *quoted, size_t length,
                                   size_t start, unsigned char marker) {
-  if (p->length - start < 5 ||
-      !(shell_ascii_alnum(p->bytes[start + 2]) ||
-        strchr("!#$%*+,-./:=?@^_{}~", p->bytes[start + 2])) ||
-      p->quoted[start + 2] || p->quoted[start + 3] || p->quoted[start + 4] ||
-      p->bytes[start + 3] != marker || p->bytes[start + 4] != ']')
+  if (length - start < 5 ||
+      !(shell_ascii_alnum(bytes[start + 2]) ||
+        strchr("!#$%*+,-./:=?@^_{}~", bytes[start + 2])) ||
+      quoted[start + 2] || quoted[start + 3] || quoted[start + 4] ||
+      bytes[start + 3] != marker || bytes[start + 4] != ']')
     return 0;
   return start + 5;
 }
@@ -241,7 +242,8 @@ static SHELL_NONNULL(1) size_t
 static SHELL_NONNULL(1, 4) size_t
     conditional_symbol_end(const conditional_set_pattern_t *p, size_t start,
                            unsigned char marker, unsigned char *member) {
-  size_t after = conditional_single_symbol_end(p, start, marker);
+  size_t after = conditional_single_symbol_end(p->bytes, p->quoted, p->length,
+                                               start, marker);
   if (after) {
     *member = p->bytes[start + 2];
     return after;
