@@ -97,6 +97,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {"-e ${x#note}", "notebook", false, false},
       {"-e ${x/note/}", "note", false, true},
       {"-e ${x/note/}", "notebook", false, false},
+      {"-e ${x:+dir/note}", nullptr, false, true, 1, SHELL_DEP_SCALAR_NULLISH},
+      {"-e ${x:+dir/note}", nullptr, false, false, 1, SHELL_DEP_SCALAR_PRESENT},
       {"-e ${x##*}", nullptr, false, true, 1, SHELL_DEP_SCALAR_NONEMPTY},
       {"-e ${x##*}", nullptr, false, false, 1, SHELL_DEP_SCALAR_NULLISH},
       {"-e ${x#*}", nullptr, false, false, 1, SHELL_DEP_SCALAR_NONEMPTY},

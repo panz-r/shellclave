@@ -36902,6 +36902,9 @@ static SHELL_NONNULL(1, 3) const dep_loop_variable_t *dep_loop_exact_scalar(
 static SHELL_NONNULL(1) bool dep_loop_literal_default(
     const dep_loop_parameter_t *choice);
 
+static SHELL_NONNULL(1) bool dep_loop_literal_path_operand(
+    const dep_loop_parameter_t *choice);
+
 static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
     const char *word, size_t length, const dep_loop_variable_view_t *vars) {
   const dep_loop_variable_t *variable =
@@ -36970,7 +36973,7 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
     return true; /* Either the selected default or the retained value is empty.
                   */
   if (variable && variable->kind == SHELL_DEP_SCALAR_NULLISH &&
-      choice.op == 'A' && dep_loop_literal_default(&choice))
+      choice.op == 'A' && dep_loop_literal_path_operand(&choice))
     return true; /* Neither absent nor empty selects the literal alternate. */
   if (variable &&
       (dep_fact_category(variable->kind) == SHELL_DEP_SCALAR_PRESENT ||
