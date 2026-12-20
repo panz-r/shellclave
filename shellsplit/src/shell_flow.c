@@ -291,6 +291,7 @@ typedef struct {
   shell_flow_graph_t *out;
   const shell_dep_graph_t *dep;
   const control_shape_t *shape;
+  uint16_t terminated;
   uint16_t base[SHELL_DEP_MAX_NODES];
 } control_builder_t;
 
@@ -361,6 +362,14 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         if (node->cmd.status_file_redirections) {
           control_link(out, stage, ++invoke);
           control_link(out, stage, failure);
+        }
+        if (node->cmd.status_shell_exit != SHELL_DEP_SHELL_EXIT_NONE) {
+          control_link(out, invoke, b->terminated);
+          if (node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY) {
+            control_link(out, invoke, invoke + 1u);
+            control_link(out, invoke + 1u, failure);
+          }
+          continue;
         }
         control_link(out, invoke, invoke + 1u);
         control_link(out, invoke, invoke + 2u);
@@ -477,6 +486,7 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
 
   control_builder_t build = {.out = out, .dep = graph, .shape = &shape};
   uint16_t used = 3;
+  bool has_termination = false;
   out->points[SHELL_FLOW_ENTRY_ID] = (shell_flow_point_t){
       .kind = SHELL_FLOW_ENTRY, .owner = SHELL_FLOW_NO_OWNER};
   out->points[SHELL_FLOW_EXIT_SUCCESS_ID] = (shell_flow_point_t){
@@ -510,11 +520,22 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
     if (node->type == SHELL_NODE_CMD) {
       out->points[used++] =
           (shell_flow_point_t){.owner = (uint8_t)i, .kind = SHELL_FLOW_INVOKE};
-      out->points[used++] = (shell_flow_point_t){
-          .owner = (uint8_t)i, .kind = SHELL_FLOW_RETURN_SUCCESS};
-      out->points[used++] = (shell_flow_point_t){
-          .owner = (uint8_t)i, .kind = SHELL_FLOW_RETURN_FAILURE};
+      uint8_t exits = node->cmd.status_shell_exit;
+      has_termination |= exits != SHELL_DEP_SHELL_EXIT_NONE;
+      if (exits == SHELL_DEP_SHELL_EXIT_NONE)
+        out->points[used++] = (shell_flow_point_t){
+            .owner = (uint8_t)i, .kind = SHELL_FLOW_RETURN_SUCCESS};
+      if (exits != SHELL_DEP_SHELL_EXIT_MUST)
+        out->points[used++] = (shell_flow_point_t){
+            .owner = (uint8_t)i, .kind = SHELL_FLOW_RETURN_FAILURE};
     }
+  }
+  /* Each admitted exit replaces at least one return point, so one
+   * shared termination sink fits in the existing point bound. */
+  if (has_termination) {
+    build.terminated = used;
+    out->points[used++] = (shell_flow_point_t){
+        .kind = SHELL_FLOW_EXIT_TERMINATED, .owner = SHELL_FLOW_NO_OWNER};
   }
   control_link(out, SHELL_FLOW_ENTRY_ID,
                shape.head ? build.base[shape.head - 1u]

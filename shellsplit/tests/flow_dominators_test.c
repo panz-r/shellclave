@@ -204,18 +204,24 @@ static void cleanup_normal_exit_paths(void) {
   static const struct {
     const char *source;
     bool misses_cleanup;
+    bool early_miss;
   } cases[] = {
       {"create scratch && { if probe; then clean scratch; "
        "else clean scratch; fi; }",
-       false},
+       false, false},
       {"create scratch && { if probe; then clean scratch; "
        "else clean other; fi; }",
-       true},
-      {"create scratch && { probe && clean scratch; }", true},
-      {"clean scratch; create scratch", true},
-      {"create scratch && clean scratch <config", true},
-      {"create scratch && ! clean scratch", false},
-      {"create scratch && { probe || clean scratch; }", true},
+       true, false},
+      {"create scratch && { probe && clean scratch; }", true, false},
+      {"clean scratch; create scratch", true, false},
+      {"create scratch && clean scratch <config", true, false},
+      {"create scratch && ! clean scratch", false, false},
+      {"create scratch && { probe || clean scratch; }", true, false},
+      {"create scratch && { if probe; then exit 7; else clean scratch; fi; }",
+       false, true},
+      {"create scratch && { if probe; then clean scratch; exit 0; "
+       "else clean scratch; fi; }",
+       false, false},
   };
   static shell_dep_graph_t graph;
   shell_flow_graph_t flow;
@@ -250,6 +256,105 @@ static void cleanup_normal_exit_paths(void) {
     CHECK(shell_flow_walk_reverse(&flow, &reverse, exits, 2, record_backward,
                                   &probe));
     CHECK(probe.visited[created] == cases[t].misses_cleanup);
+    uint16_t early = shell_flow_termination_point(&flow);
+    if (early != SHELL_FLOW_NO_POINT) {
+      uint16_t all_exits[] = {exits[0], exits[1], early};
+      memset(probe.visited, 0, sizeof(probe.visited));
+      probe.count = 0;
+      CHECK(shell_flow_walk_reverse(&flow, &reverse, all_exits, 3,
+                                    record_backward, &probe));
+      CHECK(probe.visited[created] ==
+            (cases[t].misses_cleanup || cases[t].early_miss));
+    } else {
+      CHECK(!cases[t].early_miss);
+    }
+  }
+}
+
+static void explicit_exit_routes(void) {
+  static const struct {
+    const char *source;
+    uint8_t expected_exit;
+    bool later_reachable;
+    bool normal_exit;
+  } cases[] = {
+      {"exit; later", SHELL_DEP_SHELL_EXIT_MUST, false, false},
+      {"e'x'it 7; later", SHELL_DEP_SHELL_EXIT_MUST, false, false},
+      {"! exit -- 0 || later", SHELL_DEP_SHELL_EXIT_MUST, false, false},
+      {"exit --help; later", SHELL_DEP_SHELL_EXIT_NONE, true, true},
+      {"exit 1 2; later", SHELL_DEP_SHELL_EXIT_MAY, true, true},
+      {"exit 1 2 && later", SHELL_DEP_SHELL_EXIT_MAY, false, true},
+      {"exit <config || later", SHELL_DEP_SHELL_EXIT_MUST, true, true},
+      {"{ exit; } && later", SHELL_DEP_SHELL_EXIT_MUST, false, false},
+      {"if probe; then exit; fi; later", SHELL_DEP_SHELL_EXIT_MUST, true, true},
+  };
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  shell_flow_dominators_t index;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    shell_flow_dominators_build(&flow, SHELL_FLOW_ENTRY_ID, &index);
+    bool terminal = cases[t].expected_exit != SHELL_DEP_SHELL_EXIT_NONE;
+    uint16_t end = shell_flow_termination_point(&flow);
+    CHECK((end != SHELL_FLOW_NO_POINT) == terminal);
+    if (terminal)
+      CHECK(shell_flow_reachable(&index, end));
+    CHECK((shell_flow_reachable(&index, SHELL_FLOW_EXIT_SUCCESS_ID) ||
+           shell_flow_reachable(&index, SHELL_FLOW_EXIT_FAILURE_ID)) ==
+          cases[t].normal_exit);
+
+    unsigned invocations = 0, later_count = 0;
+    for (uint16_t v = 0; v < flow.point_count; ++v) {
+      const shell_flow_point_t *point = &flow.points[v];
+      if (point->kind != SHELL_FLOW_INVOKE)
+        continue;
+      const shell_dep_cmd_t *cmd = &graph.nodes[point->owner].cmd;
+      const char *name = cmd->tokens[0];
+      if (cmd->token_lens[0] == 5 && !memcmp(name, "later", 5)) {
+        CHECK(shell_flow_reachable(&index, v) == cases[t].later_reachable);
+        ++later_count;
+      }
+      if ((cmd->token_lens[0] == 4 && !memcmp(name, "exit", 4)) ||
+          (cmd->token_lens[0] == 6 && !memcmp(name, "e'x'it", 6))) {
+        CHECK(cmd->status_shell_exit == cases[t].expected_exit);
+        if (cases[t].expected_exit != SHELL_DEP_SHELL_EXIT_MUST) {
+          graph.nodes[point->owner].cmd.status_shell_exit =
+              SHELL_DEP_SHELL_EXIT_MUST;
+          CHECK(!shell_dep_graph_validate(&graph).valid);
+          graph.nodes[point->owner].cmd.status_shell_exit =
+              cases[t].expected_exit;
+        }
+        if (terminal) {
+          CHECK(point->successor[0] == end);
+          CHECK(point->successor_count ==
+                (cases[t].expected_exit == SHELL_DEP_SHELL_EXIT_MUST ? 1 : 2));
+          if (point->successor_count == 2)
+            CHECK(flow.points[point->successor[1]].kind ==
+                  SHELL_FLOW_RETURN_FAILURE);
+        }
+        ++invocations;
+      }
+    }
+    CHECK(invocations == 1 && later_count == 1);
+  }
+
+  static const char *isolated[] = {
+      "(exit 1) & later", "(exit 1); later",       "exit 1 | later",
+      "exit 1 & later",   "command exit 1; later",
+  };
+  for (size_t t = 0; t < sizeof isolated / sizeof *isolated; ++t) {
+    const char *source = isolated[t];
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    for (uint32_t i = 0; i < graph.node_count; ++i)
+      if (graph.nodes[i].type == SHELL_NODE_CMD)
+        CHECK(graph.nodes[i].cmd.status_shell_exit ==
+              SHELL_DEP_SHELL_EXIT_NONE);
   }
 }
 
@@ -656,6 +761,7 @@ int main(void) {
   larger_graphs();
   script_flows();
   cleanup_normal_exit_paths();
+  explicit_exit_routes();
   compact_routes();
   resumed_compound_setup();
   negated_file_setup();

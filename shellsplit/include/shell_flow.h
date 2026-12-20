@@ -12,6 +12,7 @@ extern "C" {
 #define SHELL_FLOW_EXIT_SUCCESS_ID UINT16_C(1)
 #define SHELL_FLOW_EXIT_FAILURE_ID UINT16_C(2)
 #define SHELL_FLOW_NO_OWNER UINT8_MAX
+#define SHELL_FLOW_NO_POINT UINT16_MAX
 
 typedef enum {
   SHELL_FLOW_ROUTE,
@@ -22,6 +23,7 @@ typedef enum {
   /* Raw command returns, before any status inversion. */
   SHELL_FLOW_RETURN_SUCCESS,
   SHELL_FLOW_RETURN_FAILURE,
+  SHELL_FLOW_EXIT_TERMINATED, /* Modeled early exit, without a status value. */
 } shell_flow_point_kind_t;
 
 typedef struct {
@@ -49,9 +51,10 @@ typedef struct {
  * missed patterns and selected empty actions.
  * A selected trailing empty action resets the last body's normal status. Owners
  * in unselected arms can remain in the depgraph without points in this
- * projection. Both command results are possible. The exit points summarize
- * normal script completion, not all early termination; this projection alone
- * cannot prove a runtime cleanup obligation. An ordinary file-open failure can
+ * projection. Ordinary invocations can return either status. A certified
+ * direct exit invocation instead has an early-termination edge, plus failure
+ * return if its operands may cause one. Other termination mechanisms are
+ * not covered by this model. An ordinary file-open failure can
  * skip invocation or skip a compound before its condition, selector or body.
  * Foreground compound setup failure is not inverted by !; a normal compound
  * result is. The CFG does not determine which opens occurred before a later one
@@ -60,6 +63,17 @@ typedef struct {
  * never a partial graph for proof. */
 bool shell_flow_graph_build(const shell_dep_graph_t *graph,
                             shell_flow_graph_t *out) SHELL_NONNULL(1, 2);
+
+/* Optional terminal sink for certified early exits. graph must be the result
+ * of a successful build. NO_POINT means no early exit was represented, not
+ * that all runtime paths return normally. */
+static inline SHELL_NONNULL(1) uint16_t
+    shell_flow_termination_point(const shell_flow_graph_t *graph) {
+  uint16_t last = graph->point_count - 1u;
+  return graph->points[last].kind == SHELL_FLOW_EXIT_TERMINATED
+             ? last
+             : SHELL_FLOW_NO_POINT;
+}
 
 typedef enum {
   SHELL_FLOW_FOLLOW, /* Continue from this point. */
@@ -99,15 +113,14 @@ void shell_flow_reverse_build(const shell_flow_graph_t *graph,
  * callback contract matches shell_flow_walk, including STOP. No allocations;
  * each reached point is visited once, in O(root_count + reached edges + points)
  * time. Use both normal-exit IDs to find paths that can complete without
- * passing a chosen set of cut points. A reached non-cut point establishes a
+ * passing a chosen set of cut points. Include the optional early-exit sink
+ * when checking those exits too. A reached non-cut point establishes a
  * path in the model only, not a feasible or inevitable runtime path. */
 bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,
                              const shell_flow_reverse_t *index,
                              const uint16_t *roots, uint16_t root_count,
                              shell_flow_visit_fn visit, void *context)
     SHELL_NONNULL(1, 2, 3, 5);
-
-#define SHELL_FLOW_NO_POINT UINT16_MAX
 
 typedef struct {
   uint16_t immediate[SHELL_FLOW_MAX_POINTS];

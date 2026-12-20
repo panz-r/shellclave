@@ -13621,6 +13621,13 @@ static SHELL_NONNULL(1) uint8_t
   return outcomes;
 }
 
+static uint8_t dep_shell_exit_class(uint8_t outcomes) {
+  if (!(outcomes & (DEP_STATUS_TERMINAL | DEP_STATUS_EXIT_INCOMING)))
+    return SHELL_DEP_SHELL_EXIT_NONE;
+  return (outcomes & DEP_STATUS_MAY_FAIL) ? SHELL_DEP_SHELL_EXIT_MAY
+                                          : SHELL_DEP_SHELL_EXIT_MUST;
+}
+
 /* Resolve a private command transfer using only executing incoming paths.
  * Completed control/CWD/FD flows contain concrete outcomes, never this flag. */
 static uint8_t dep_status_resolve(uint8_t status, uint8_t incoming) {
@@ -20627,6 +20634,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
       node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       node->cmd.status_file_redirections = false;
+      node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       if (node_offset) {
         if (node->cmd.pipeline_time_id != 0)
           node->cmd.pipeline_time_id += node_offset;
@@ -34471,6 +34479,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     }
     node->cmd.status_file_redirections =
         node->cmd.has_redirections && file_redirections;
+    node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
     node->cmd.conditional_expression = NULL;
     node->cmd.conditional_expression_length = 0;
     node->cmd.conditional_operand_count = 0;
@@ -36031,6 +36040,12 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       else if (effective_builtin &&
                dep_token_static_equals(effective_builtin, "exit")) {
         outcomes = dep_analyze_exit(tokens, effective_command);
+        if (!depth && !cwd_isolated && !node->cmd.backgrounded &&
+            !(node->cmd.group_kinds & SHELL_GROUP_SUBSHELL) &&
+            range->kind == SHELL_COMMAND_SIMPLE &&
+            node->cmd.effective_command_known &&
+            node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT)
+          node->cmd.status_shell_exit = dep_shell_exit_class(outcomes);
         if (outcomes & DEP_STATUS_EXIT_INCOMING) {
           uint8_t expanded = dep_expansion_status(&parse_context, source_event,
                                                   DEP_EXPANSION_INCOMING);
@@ -36597,6 +36612,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
           node->cmd.token_count <= limits->max_tokens_per_cmd)
         continue;
       node->cmd.token_count = limits->max_tokens_per_cmd;
+      node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       if (node->cmd.effective_command_known &&
           node->cmd.effective_command_token >= node->cmd.token_count) {
         node->cmd.effective_command_known = false;
@@ -44781,6 +44797,25 @@ static SHELL_NONNULL(1, 3) bool dep_validation_borrow_argv(
   return true;
 }
 
+/* Check the positive transfer certificate at the external graph boundary.
+ * Imported and lowered commands have no certificate to validate. */
+static SHELL_NONNULL(1) bool dep_validation_shell_exit(
+    const shell_dep_node_t *node) {
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  if (node->execution_ordinal || cmd->backgrounded ||
+      (cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
+      cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->token_count ||
+      cmd->token_count > SHELL_DEP_MAX_TOKENS ||
+      !cmd->effective_command_known ||
+      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+    return false;
+  dep_token_list_t argv;
+  return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+         dep_token_static_equals(&argv.tokens[0], "exit") &&
+         cmd->status_shell_exit ==
+             dep_shell_exit_class(dep_analyze_exit(&argv, 0));
+}
+
 /* Truncation can omit a target summary, but a retained static wrapper
  * prefix can still establish which command was reached. Do not treat exec's
  * replacement target as a modeled builtin running in the current shell. */
@@ -51839,6 +51874,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           break;
         }
       }
+      if (n->cmd.status_shell_exit && !dep_validation_shell_exit(n))
+        dep_validation_error(&r, "CMD node %u: invalid shell-exit fact", i);
       if (n->cmd.kind != SHELL_COMMAND_SIMPLE &&
           n->cmd.stdin_code != SHELL_DEP_STDIN_CODE_NONE)
         dep_validation_error(&r, "CMD node %u: expression reads stdin as code",

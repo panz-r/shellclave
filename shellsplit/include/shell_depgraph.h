@@ -539,6 +539,12 @@ typedef enum {
 } shell_dep_stdin_code_t;
 
 typedef enum {
+  SHELL_DEP_SHELL_EXIT_NONE = 0,
+  SHELL_DEP_SHELL_EXIT_MAY,
+  SHELL_DEP_SHELL_EXIT_MUST,
+} shell_dep_shell_exit_t;
+
+typedef enum {
   SHELL_DEP_IF_LIST_NONE = 0,
   SHELL_DEP_IF_LIST_CONDITION,
   SHELL_DEP_IF_LIST_THEN,
@@ -663,6 +669,10 @@ typedef struct {
    * inversion. This does not certify that an open succeeds or an invocation
    * takes place. Imported or lowered commands do not carry the certificate. */
   bool status_file_redirections;
+  /* Raw outcomes of a certified direct exit builtin, after invocation.
+   * MAY also returns ordinary failure; MUST has no ordinary return.
+   * Setup failure and inversion are separate. NONE is not proof of return. */
+  uint8_t status_shell_exit;
   /* Borrowed surviving source-word occurrences in nonoverlapping source order.
    */
   const char *tokens[SHELL_DEP_MAX_TOKENS];
