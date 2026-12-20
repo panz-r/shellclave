@@ -38031,15 +38031,15 @@ static SHELL_NONNULL(1) size_t
   return 0;
 }
 
-/* A leading quoted run is scanned backwards. Only recognize an isolated
- * backslash before a recognized escaped byte; leave longer slash runs
- * unsupported. */
+/* A leading quoted run is scanned backwards. A pair of adjacent
+ * backslashes contributes one literal backslash, including within a run. */
 static SHELL_NONNULL(1) size_t
     dep_loop_subject_quoted_backstep(const char *text, size_t begin,
                                      size_t end) {
   unsigned char byte = text[end - 1];
-  if ((byte == '"' || byte == '$' || byte == '\\' || byte == '`' ||
-       byte == '\n') &&
+  if (byte == '\\' && end - begin >= 2 && text[end - 2] == '\\')
+    return 2;
+  if ((byte == '"' || byte == '$' || byte == '`' || byte == '\n') &&
       end - begin >= 2 && text[end - 2] == '\\' &&
       (end - begin == 2 || text[end - 3] != '\\'))
     return 2;
