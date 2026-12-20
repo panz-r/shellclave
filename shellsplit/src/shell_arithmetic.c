@@ -763,7 +763,9 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       if (op == OP_RIGHT)
         return known(0);
       if (right.value < 63)
-        return (arithmetic_value_t){.defined = true, .parity = PARITY_EVEN};
+        return (arithmetic_value_t){.defined = true,
+                                    .parity = PARITY_EVEN,
+                                    .upper_two = right.value == 1};
     }
     /* A small nonnegative shift count is at most two. Preserve the
      * defined result only when the largest possible result fits. */
