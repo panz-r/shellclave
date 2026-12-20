@@ -2086,6 +2086,74 @@ static SHELL_NONNULL(1, 2) bool case_alternative_covered(
   return false;
 }
 
+static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_missed_word(
+    const char *source, const shell_parse_result_t *parsed,
+    const uint16_t *misses, uint16_t count, const char *word, size_t length) {
+  while (count) {
+    if (!shell_source_work_charge(1))
+      return false;
+    const shell_case_clause_t *prior = &parsed->case_clauses[misses[--count]];
+    shell_case_match_t match = shell_case_clause_match(
+        source, prior->patterns_start, prior->body_start, word, length);
+    if (match == SHELL_CASE_MATCH)
+      return true;
+    if (match == SHELL_CASE_MATCH_LIMIT)
+      return false;
+  }
+  return false;
+}
+
+static SHELL_NONNULL(1, 2, 3) bool case_proof_finite_covered(
+    const char *source, const shell_parse_result_t *parsed,
+    const uint16_t *misses, uint16_t count, size_t start, size_t end) {
+  enum { MAX_WORDS = 32 };
+  static const char members[] =
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+  if (end - start > SHELL_CASE_LOCAL_BYTES)
+    return false;
+  uint64_t domains[SHELL_CASE_LOCAL_BYTES];
+  size_t width = 0;
+  unsigned combinations = 1;
+  for (size_t cursor = start; cursor < end;) {
+    bool complement;
+    uint64_t atom =
+        case_proof_fixed_atom(source, end, &cursor, true, &complement);
+    if (!atom || complement || atom == UINT64_MAX)
+      return false;
+    unsigned choices = (unsigned)shell_popcount64(atom);
+    if ((combinations != 1 && choices != 1) ||
+        choices > MAX_WORDS / combinations)
+      return false;
+    combinations *= choices;
+    domains[width++] = atom;
+  }
+  if (combinations == 1)
+    return false;
+  char word[SHELL_CASE_LOCAL_BYTES];
+  for (unsigned rank = 0; rank < combinations; ++rank) {
+    unsigned code = rank;
+    for (size_t i = 0; i < width; ++i) {
+      if (!shell_source_work_charge(1))
+        return false;
+      uint64_t remaining = domains[i];
+      unsigned choices = (unsigned)shell_popcount64(remaining);
+      unsigned ordinal = code % choices;
+      code /= choices;
+      while (ordinal--) {
+        if (!shell_source_work_charge(1))
+          return false;
+        remaining &= remaining - 1;
+      }
+      word[i] = members[shell_ctz64(remaining)];
+    }
+    /* Every finite ASCII word needs an exact (both-mode) previous match.
+     * Different previous misses may account for different words. */
+    if (!case_proof_missed_word(source, parsed, misses, count, word, width))
+      return false;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 5) bool case_clause_covered(
     const char *source, const shell_parse_result_t *parsed,
     const uint16_t *misses, uint16_t count, const shell_case_clause_t *clause) {
@@ -2103,7 +2171,8 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_clause_covered(
       if (shell_source_resource_error() != SHELL_OK)
         return false;
     }
-    if (!covered)
+    if (!covered &&
+        !case_proof_finite_covered(source, parsed, misses, count, start, end))
       return false;
   }
   return true;
