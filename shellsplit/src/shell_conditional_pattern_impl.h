@@ -1248,6 +1248,97 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
+/* Project a single validated list beside a star into its independent
+ * byte-mode membership and its UTF-8 scalar members. */
+static SHELL_NONNULL(1, 4, 5, 7) shell_case_match_t
+    case_star_list_match(const conditional_set_pattern_t *p, size_t inner,
+                         size_t end, const shell_scalar_pattern_atom_t *atom,
+                         const char *subject, size_t length, unsigned *modes,
+                         bool leading, bool trailing) {
+  uint64_t bytes[4] = {0};
+  uint8_t offsets[SHELL_SCALAR_PATTERN_BYTES],
+      widths[SHELL_SCALAR_PATTERN_BYTES];
+  size_t wide = 0;
+  if (!shell_source_work_charge(atom->set_length))
+    return SHELL_CASE_MATCH_LIMIT;
+  for (size_t j = 0; j < atom->set_length; ++j) {
+    unsigned char ch = atom->set[j];
+    bytes[ch / 64u] |= UINT64_C(1) << (ch % 64u);
+  }
+  for (size_t pos = inner; pos < end;) {
+    unsigned char ch = p->bytes[pos];
+    if (ch == '[' && !p->quoted[pos] && pos + 1u < end &&
+        !p->quoted[pos + 1u] && shell_ascii_in(".:=", p->bytes[pos + 1u]))
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+    size_t width = ch < 128u ? 1u : conditional_utf8_literal_width(p, pos);
+    if (!width || width > end - pos ||
+        conditional_range_follows(p, pos + width))
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+    if (!shell_source_work_charge(width))
+      return SHELL_CASE_MATCH_LIMIT;
+    if (ch >= 128u) {
+      offsets[wide] = (uint8_t)pos;
+      widths[wide++] = (uint8_t)width;
+      for (size_t j = 0; j < width; ++j) {
+        unsigned char member = p->bytes[pos + j];
+        bytes[member / 64u] |= UINT64_C(1) << (member % 64u);
+      }
+    }
+    pos += width;
+  }
+
+  bool byte_hit = false, wide_hit = false;
+  size_t first = leading && !trailing ? length - 1u : 0u;
+  size_t last = leading && trailing ? length : first + 1u;
+  for (size_t j = first; j < last; ++j) {
+    if (!shell_source_work_charge(1u))
+      return SHELL_CASE_MATCH_LIMIT;
+    unsigned char ch = (unsigned char)subject[j];
+    bool member = (bytes[ch / 64u] & (UINT64_C(1) << (ch % 64u))) != 0;
+    if (member != atom->negate) {
+      byte_hit = true;
+      break;
+    }
+  }
+  if (leading && !trailing)
+    while (((unsigned char)subject[first] & 0xc0u) == 0x80u)
+      --first; /* The selector has already passed strict UTF-8 validation. */
+  for (size_t j = first; j < length;) {
+    size_t unit = shell_scalar_utf8_width(subject + j, length - j);
+    if (!unit)
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+    if (!shell_source_work_charge(unit))
+      return SHELL_CASE_MATCH_LIMIT;
+    bool member = false;
+    if (unit == 1u) {
+      unsigned char ch = (unsigned char)subject[j];
+      member = (bytes[ch / 64u] & (UINT64_C(1) << (ch % 64u))) != 0;
+    } else {
+      for (size_t k = 0; k < wide && !member; ++k) {
+        if (!shell_source_work_charge(1u))
+          return SHELL_CASE_MATCH_LIMIT;
+        if (widths[k] == unit) {
+          if (!shell_source_work_charge(unit))
+            return SHELL_CASE_MATCH_LIMIT;
+          member = !memcmp(p->bytes + offsets[k], subject + j, unit);
+        }
+      }
+    }
+    if (member != atom->negate) {
+      wide_hit = true;
+      break;
+    }
+    if (!leading || !trailing)
+      break;
+    j += unit;
+  }
+  *modes |= (wide_hit ? CASE_MATCH_UTF8_MODE : 0u) |
+            (byte_hit ? CASE_MATCH_BYTE_MODE : 0u);
+  return wide_hit == byte_hit
+             ? (wide_hit ? SHELL_CASE_MATCH : SHELL_CASE_NO_MATCH)
+             : SHELL_CASE_MAY_MATCH;
+}
+
 static SHELL_NONNULL(1, 5) shell_case_match_t
     case_explicit_set_match(const char *word, size_t length,
                             const char *subject, size_t subject_length,
@@ -1345,6 +1436,13 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
         return wide_hit == byte_hit
                    ? (wide_hit ? SHELL_CASE_MATCH : SHELL_CASE_NO_MATCH)
                    : SHELL_CASE_MAY_MATCH;
+      }
+      if (bracket) {
+        shell_case_match_t match = case_star_list_match(
+            &pattern, inner, stop - 1u, &pattern.atoms[open], subject,
+            subject_length, modes, leading_star, trailing_star);
+        if (match != SHELL_CASE_UNSUPPORTED_PATTERN)
+          return match;
       }
     }
     if (subject_length < pattern.count) {
