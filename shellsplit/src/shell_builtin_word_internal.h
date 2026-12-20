@@ -1488,15 +1488,16 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
       return false;
     unsigned char byte = (unsigned char)word[position];
     size_t empty_after;
-    if (!quote && (byte == '<' || byte == '>') &&
-        shell_source_probe_empty_process_fragment(word, length, position,
-                                                  &empty_after)) {
-      position = empty_after;
-      start = false;
-      continue;
+    if (!quote && (byte == '<' || byte == '>')) {
+      if (shell_source_probe_empty_process_fragment(word, length, position,
+                                                    &empty_after)) {
+        position = empty_after;
+        start = false;
+        continue;
+      }
+      if (shell_source_resource_error() != SHELL_OK)
+        return false;
     }
-    if (shell_source_resource_error() != SHELL_OK)
-      return false;
     if (byte == '\\' && quote != '\'' && position + 1 < length) {
       unsigned char next = (unsigned char)word[position + 1];
       if (!quote || next == '$' || next == '`' || next == '"' || next == '\\' ||
@@ -1512,19 +1513,20 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
         continue;
       }
     }
-    if (!quote && byte == '$' &&
-        shell_source_logical_next_is_cancellable(word, length, position, '\'',
-                                                 NULL)) {
-      shell_source_brace_scan_literal(&braces);
-      shell_builtin_word_sink_t sink = {literal, context};
-      if (!shell_source_decode_ansi_c_word(word, length, &position,
-                                           shell_builtin_word_ansi_byte, &sink))
+    if (!quote && byte == '$') {
+      if (shell_source_logical_next_is_cancellable(word, length, position, '\'',
+                                                   NULL)) {
+        shell_source_brace_scan_literal(&braces);
+        shell_builtin_word_sink_t sink = {literal, context};
+        if (!shell_source_decode_ansi_c_word(
+                word, length, &position, shell_builtin_word_ansi_byte, &sink))
+          return false;
+        start = false;
+        continue;
+      }
+      if (shell_source_resource_error() != SHELL_OK)
         return false;
-      start = false;
-      continue;
     }
-    if (shell_source_resource_error() != SHELL_OK)
-      return false;
     if (!quote && (byte == '\'' || byte == '"')) {
       shell_source_brace_scan_literal(&braces);
       quote = (char)byte;
