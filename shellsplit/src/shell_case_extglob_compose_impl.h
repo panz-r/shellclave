@@ -883,6 +883,49 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_case_match_t
   return match;
 }
 
+/* Exact lower and upper NFA runs leave uncertain membership unresolved
+ * when they disagree. Complement reverses only the two exact answers. */
+static SHELL_NONNULL(1, 3) shell_case_match_t
+    case_nfa_complement_body(const case_nfa_t *n, case_nfa_fragment_t program,
+                             const char *subject, size_t length) {
+  shell_case_match_t lower =
+      case_nfa_execute(n, program, subject, length, false);
+  if (lower == SHELL_CASE_MATCH_LIMIT)
+    return lower;
+  if (lower == SHELL_CASE_MATCH)
+    return SHELL_CASE_NO_MATCH;
+  if (n->uncertain_set) {
+    shell_case_match_t upper =
+        case_nfa_execute(n, program, subject, length, true);
+    if (upper == SHELL_CASE_MATCH_LIMIT)
+      return upper;
+    if (upper == SHELL_CASE_MATCH)
+      return SHELL_CASE_MAY_MATCH;
+  }
+  return SHELL_CASE_MATCH;
+}
+
+/* A star immediately before the complement can consume any prefix of
+ * the isolated span. Try each suffix at a character boundary. */
+static SHELL_NONNULL(1, 3) shell_case_match_t
+    case_nfa_complement_prefix_star(const case_nfa_t *n,
+                                    case_nfa_fragment_t program,
+                                    const char *subject, size_t length) {
+  bool uncertain = false;
+  size_t from = 0;
+  for (;;) {
+    shell_case_match_t match =
+        case_nfa_complement_body(n, program, subject + from, length - from);
+    if (match == SHELL_CASE_MATCH || match == SHELL_CASE_MATCH_LIMIT)
+      return match;
+    uncertain |= match == SHELL_CASE_MAY_MATCH;
+    if (from == length)
+      return uncertain ? SHELL_CASE_MAY_MATCH : SHELL_CASE_NO_MATCH;
+    from +=
+        n->utf8 ? shell_scalar_utf8_width(subject + from, length - from) : 1u;
+  }
+}
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
@@ -897,7 +940,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       (subject && !shell_scalar_valid_literal_utf8(subject, subject_length)))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   /* If the first group is a complement, fixed-width outer atoms force
-   * a unique span in each mode. Variable-width affixes stay unsupported. */
+   * a unique span in each mode except for a directly adjacent star. */
   size_t negative_open = 0;
   bool negate = false;
   for (size_t i = 0; i < word.count; ++i) {
@@ -913,6 +956,10 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
   size_t prefix = negate ? negative_open - 1 : 0;
   if (negate && !(features & CASE_NFA_COMPLEMENT))
     return SHELL_CASE_UNSUPPORTED_PATTERN;
+  bool prefix_star = (features & CASE_NFA_STAR) && prefix &&
+                     !word.quoted[prefix - 1u] &&
+                     word.bytes[prefix - 1u] == '*';
+  prefix -= prefix_star;
   case_nfa_t machine;
   unsigned evidence = 0;
   for (unsigned mode = 0; mode < (subject ? 2u : 1u); ++mode) {
@@ -961,6 +1008,18 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     if (affix != SHELL_CASE_MATCH && affix != SHELL_CASE_MAY_MATCH)
       return SHELL_CASE_UNSUPPORTED_PATTERN;
     uncertain_affix |= affix == SHELL_CASE_MAY_MATCH;
+    if (prefix_star) {
+      shell_case_match_t match =
+          case_nfa_complement_prefix_star(&machine, program, subject + lo, hi);
+      if (match == SHELL_CASE_MATCH_LIMIT)
+        return match;
+      if (match == SHELL_CASE_NO_MATCH)
+        continue;
+      if (match == SHELL_CASE_MAY_MATCH || uncertain_affix)
+        return SHELL_CASE_UNSUPPORTED_PATTERN;
+      evidence |= mode ? CASE_MATCH_UTF8_MODE : CASE_MATCH_BYTE_MODE;
+      continue;
+    }
     /* Definite transitions underapproximate the language. A second pass
      * only after a failed proof overapproximates it. If they disagree, no
      * exact mode result may enter the caller's evidence mask. */
