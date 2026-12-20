@@ -80,6 +80,7 @@ bool lowered_empty_binary_file_guards(arena &workspace) {
     unsigned kind;
     bool negated;
     unsigned empty_operands;
+    unsigned reads = 0;
   } fixtures[] = {
       {"'' -nt ''", SHELL_FILE_COMPARE_NEWER, false, 3},
       {R"('' -ot "")", SHELL_FILE_COMPARE_OLDER, false, 3},
@@ -94,6 +95,12 @@ bool lowered_empty_binary_file_guards(arena &workspace) {
       {"/left -ef /right", 0, false, 0},
       {"! '' -ef ''", SHELL_FILE_COMPARE_SAME, true, 3},
       {"'' -ef '' || x", 0, false, 0},
+      {R"("$x" -nt /fixture)", SHELL_FILE_COMPARE_NEWER, false, 1, 1},
+      {R"(/fixture -ot "$x")", SHELL_FILE_COMPARE_OLDER, false, 2, 1},
+      {R"(! /fixture -ef "$x")", SHELL_FILE_COMPARE_SAME, true, 2, 1},
+      {R"("$x" -ef "$x")", SHELL_FILE_COMPARE_SAME, false, 3, 2},
+      {R"(/fixture -nt "$x")", 0, false, 0, 1},
+      {R"(/fixture -ef "$unknown")", 0, false, 0},
   };
   for (const auto &fixture : fixtures) {
     const std::string source = std::string("if [[ ") + fixture.expression +
@@ -102,15 +109,18 @@ bool lowered_empty_binary_file_guards(arena &workspace) {
     if (!workspace.limits(source.size(), limits))
       return fail("empty binary file workspace", source);
     shell_dep_graph_t graph;
+    const shell_dep_entry_scalar_t empty = {
+        "x", "", 1, 0, SHELL_DEP_SCALAR_EXACT, 0, {}};
     auto status = shell_dep_graph_parse_with_entry_scalars(
-        source.data(), source.size(), "/workspace", &limits, nullptr, 0,
-        &graph);
+        source.data(), source.size(), "/workspace", &limits,
+        fixture.reads ? &empty : nullptr, fixture.reads ? 1 : 0, &graph);
     if (!fixture.kind) {
       if (status != SHELL_DEP_EUNMODELED || graph.sair_operation_count)
         return fail("out-of-subset binary file guard was lowered", source);
       continue;
     }
-    if (status != SHELL_DEP_OK || graph.sair_operation_count != 4 ||
+    if (status != SHELL_DEP_OK ||
+        graph.sair_operation_count != 4 + fixture.reads ||
         !shell_dep_graph_validate(&graph).valid)
       return fail("empty binary file graph must validate", source);
     unsigned comparisons = 0, guards = 0, arms = 0;
@@ -137,9 +147,11 @@ bool lowered_empty_binary_file_guards(arena &workspace) {
           return fail("wrong binary file guard branch", source);
       }
     }
-    unsigned file_edges = 0, fixture_paths = 0;
+    unsigned file_edges = 0, fixture_paths = 0, env_reads = 0;
     for (uint32_t i = 0; i < graph.edge_count; ++i) {
       const auto &edge = graph.edges[i];
+      env_reads += edge.type == SHELL_EDGE_ENV &&
+                   edge.flags == SHELL_DEP_EDGE_FLAG_ENV_READ;
       if (edge.type == SHELL_EDGE_FILE_COMPARE ||
           edge.type == SHELL_EDGE_FILE_LEFT ||
           edge.type == SHELL_EDGE_FILE_RIGHT)
@@ -152,6 +164,7 @@ bool lowered_empty_binary_file_guards(arena &workspace) {
       }
     }
     if (comparisons != 1 || guards != 1 || arms != 1 || file_edges != 3 ||
+        env_reads != fixture.reads ||
         fixture_paths != static_cast<unsigned>(fixture.empty_operands != 3))
       return fail("lost binary file comparison topology", source);
   }

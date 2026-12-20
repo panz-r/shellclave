@@ -34891,6 +34891,19 @@ static bool dep_loop_exact_empty_path(const char *word, size_t length,
          !variable->value->word.first_length;
 }
 
+/* For binary file comparisons, an exact quoted reference can contribute
+ * an empty operand, without inferring any property of a nonempty path. */
+static SHELL_NONNULL(1, 3, 4) bool dep_loop_comparison_empty(
+    const char *word, size_t length, const dep_loop_variable_view_t *variables,
+    bool *empty) {
+  if (length >= 2 && word[0] == '"' && word[length - 1] == '"' &&
+      dep_loop_exact_empty_path(word, length, variables)) {
+    *empty = true;
+    return true;
+  }
+  return shell_conditional_static_empty(word, length, empty);
+}
+
 /* Visit primaries in evaluation order. Only reached expansions enter the
  * argument view, in source order, with at most two operands per primary. */
 static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
@@ -34982,12 +34995,12 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
         condition.predicate == primary->predicate &&
         primary->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
         primary->predicate <= SHELL_CONDITIONAL_FILE_SAME &&
-        shell_conditional_static_empty(source + primary->operands[0],
-                                       primary->operand_lengths[0],
-                                       &left_empty) &&
-        shell_conditional_static_empty(source + primary->operands[1],
-                                       primary->operand_lengths[1],
-                                       &right_empty) &&
+        dep_loop_comparison_empty(source + primary->operands[0],
+                                  primary->operand_lengths[0], variables,
+                                  &left_empty) &&
+        dep_loop_comparison_empty(source + primary->operands[1],
+                                  primary->operand_lengths[1], variables,
+                                  &right_empty) &&
         (primary->predicate == SHELL_CONDITIONAL_FILE_NEWER ? left_empty
          : primary->predicate == SHELL_CONDITIONAL_FILE_OLDER
              ? right_empty
@@ -42004,6 +42017,7 @@ typedef struct {
   bool has_group_or_endpoint;
   /* Each single conditional primary has at most one filesystem observation. */
   uint16_t conditional_observations[SHELL_DEP_MAX_NODES];
+  uint16_t conditional_comparison[SHELL_DEP_MAX_NODES];
   uint16_t file_capture_consumers[SHELL_DEP_MAX_NODES];
   uint16_t file_capture_inputs[SHELL_DEP_MAX_NODES];
   uint32_t comparison_owner_cmd[SHELL_DEP_MAX_NODES];
@@ -42419,6 +42433,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->expansion_candidates[edge_index >> 6] |= UINT64_C(1)
                                                       << (edge_index & 63u);
     if (edge->type == SHELL_EDGE_FILE_COMPARE) {
+      index->conditional_comparison[edge->from] = (uint16_t)(edge->to + 1);
       index->comparison_owner[edge->to]++;
       index->comparison_owner_cmd[edge->to] = edge->from + 1;
     }
@@ -46214,6 +46229,22 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
             dep_validation_span_contains(
                 source, op->source_length, command->conditional_expression,
                 command->conditional_expression_length);
+        if (ok && command->conditional_operand_count == 2 &&
+            command->conditional_predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
+            command->conditional_predicate <= SHELL_CONDITIONAL_FILE_SAME) {
+          bool left_empty, right_empty;
+          uint32_t comparison = index->conditional_comparison[node];
+          ok =
+              comparison &&
+              dep_loop_comparison_empty(command->conditional_operands[0],
+                                        command->conditional_operand_lengths[0],
+                                        &variable_view, &left_empty) &&
+              dep_loop_comparison_empty(command->conditional_operands[1],
+                                        command->conditional_operand_lengths[1],
+                                        &variable_view, &right_empty) &&
+              graph->nodes[comparison - 1].file_comparison.empty_operands ==
+                  (unsigned)(left_empty | (right_empty << 1));
+        }
       } else {
         uint32_t last_token = command->token_count - 1;
         ok &= source == command->tokens[0] &&
@@ -49093,7 +49124,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            g->nodes[e->from].execution_ordinal ==
                g->nodes[e->to].execution_ordinal &&
            (!lowered_command_count ||
-            (g->nodes[e->to].doc.flags == SHELL_DEP_DOC_FLAG_NONE &&
+            ((g->nodes[e->to].doc.flags == SHELL_DEP_DOC_FLAG_NONE ||
+              (g->nodes[e->to].doc.flags == SHELL_DEP_DOC_FLAG_DYNAMIC_NAME &&
+               (g->nodes[e->from].file_comparison.empty_operands &
+                (e->type == SHELL_EDGE_FILE_LEFT ? 1u : 2u)))) &&
              index.comparison_operand_count[e->to] == 1 &&
              !index.argument_owner_count[e->to] && !index.doc_opened[e->to])) &&
            g->nodes[e->to].doc.kind == SHELL_DOC_FILE && e->flags == 0 &&
