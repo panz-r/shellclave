@@ -1948,6 +1948,7 @@ static void conditional_check_numeric_interval_comparison(void) {
 #define SIGNED_UNIT "'" SIGNED_UNIT_BODY "'"
 #define SIGNED_SEVEN "'7 * (" SIGNED_UNIT_BODY ")'"
 #define NEGATED_UNIT "'-(" SIGNED_UNIT_BODY ")'"
+#define PREDECESSOR "'(" SIGNED_UNIT_BODY ")-1'"
 #define SUCCESSOR "'(" SIGNED_UNIT_BODY ")+1'"
 #define MAX_BODY "9223372036854775807 * (" SIGNED_UNIT_BODY ")"
 #define MAX_UNIT "'" MAX_BODY "'"
@@ -2022,6 +2023,14 @@ static void conditional_check_numeric_interval_comparison(void) {
       {SUCCESSOR " -le " SIGNED_UNIT, SHELL_CONDITIONAL_FALSE},
       {SUCCESSOR " -ne " SIGNED_UNIT, SHELL_CONDITIONAL_TRUE},
       {"! " SIGNED_UNIT " -eq " SUCCESSOR, SHELL_CONDITIONAL_TRUE},
+      {PREDECESSOR " -lt " SIGNED_UNIT, SHELL_CONDITIONAL_TRUE},
+      {SIGNED_UNIT " -le " PREDECESSOR, SHELL_CONDITIONAL_FALSE},
+      {PREDECESSOR " -ne " SIGNED_UNIT, SHELL_CONDITIONAL_TRUE},
+      {"! " SIGNED_UNIT " -eq " PREDECESSOR, SHELL_CONDITIONAL_TRUE},
+      {"'1 / 0' -gt '(1 / 0)-1'", SHELL_CONDITIONAL_UNKNOWN},
+      {"'((-9223372036854775807 - 1) / -1)' -gt "
+       "'(((-9223372036854775807 - 1) / -1))-1'",
+       SHELL_CONDITIONAL_UNKNOWN},
       {MAX_UNIT " -lt " MAX_SUCCESSOR, SHELL_CONDITIONAL_UNKNOWN},
       {"'1 / 0' -lt '(1 / 0)+1'", SHELL_CONDITIONAL_UNKNOWN},
       {"'1 / 0' -eq '1 / 0'", SHELL_CONDITIONAL_UNKNOWN},
@@ -2031,6 +2040,7 @@ static void conditional_check_numeric_interval_comparison(void) {
 #undef MAX_UNIT
 #undef MAX_BODY
 #undef SUCCESSOR
+#undef PREDECESSOR
 #undef NEGATED_UNIT
 #undef SIGNED_SEVEN
 #undef SIGNED_UNIT
