@@ -440,6 +440,9 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
                                   .upper_two = true,
                                   .nonzero = right.boolean,
                                   .parity = parity(right)};
+    if (op == OP_SUB && left.upper_two && right.known && right.value == 2)
+      return (arithmetic_value_t){
+          .defined = true, .lower_two = true, .parity = parity(left)};
     /* Both operations fit with small nonnegative operands. The
      * difference is in [-2,2] and the sum is in [0,4]. */
     if ((op == OP_ADD || op == OP_SUB) && (left.boolean || left.upper_two) &&
