@@ -637,7 +637,10 @@ static SHELL_NONNULL(1) arithmetic_value_t parse_comma(arithmetic_parser_t *p) {
                                            : value;
       break;
     case ARITHMETIC_COMMA_RIGHT:
-      if (!frame->left.known)
+      /* The left expression must evaluate successfully, but comma does
+       * not need its exact value. Unknowns which may fail still block
+       * a proof of the right-hand result. */
+      if (!truth_known(frame->left))
         value = (arithmetic_value_t){0};
       /* Fall through to the next comma. */
       /* fall through */
