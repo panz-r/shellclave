@@ -1141,6 +1141,15 @@ shell_error_t shell_case_select_arms(const char *source,
         selected[arm] = false;
         continue;
       }
+      if (empty && retest) {
+        /* Forced and tested paths both resume testing here. Only the
+         * returning status of a previously executed body can differ. */
+        require_universal = false;
+        if (result.sequential && ran_body && !last_empty)
+          pending_empty_result = true;
+        selected[arm] = false;
+        continue;
+      }
       if (!fallthrough || !empty)
         return SHELL_EPARSE;
       selected[arm] = false;
