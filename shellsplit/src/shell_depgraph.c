@@ -44797,10 +44797,15 @@ static SHELL_NONNULL(1, 5, 6, 7, 8) bool dep_sair_validate_command_ops(
  * header has one complete snapshot per lexical visit, taken before its
  * first assignment. Subsequent assignments consume that snapshot in order;
  * literal lists consume their actual source words. */
+_Static_assert(SHELL_SAIR_MAX_OPERATIONS <= UINT16_MAX,
+               "SAIR snapshot cursors fit loop replay state");
+_Static_assert(DEP_SCRIPT_UNROLL_LIMIT < UINT8_MAX,
+               "loop replay visit count includes the rejected visit");
 typedef struct {
-  bool active, broken;
   size_t word_cursor;
-  uint32_t snapshot_next, snapshot_end, visits;
+  uint16_t snapshot_next, snapshot_end;
+  uint8_t visits;
+  bool active, broken;
 } dep_sair_loop_state_t;
 
 static SHELL_NONNULL(1, 2, 3) bool dep_sair_loop_complete(
