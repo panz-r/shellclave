@@ -774,9 +774,29 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
     if (!p->quoted[i]) {
       if (byte == '(' || byte == ')')
         return false;
-      if (byte == '*' || byte == '?')
+      if (byte == '*' || byte == '?') {
         atom.kind = byte;
-      else if (byte == '[' && !conditional_unclosed_opener(p, i)) {
+        /* A run of active stars has the same language as one. Compact
+         * at a top-level atom boundary so raw set offsets remain valid. */
+        if (byte == '*') {
+          size_t after = i + 1u;
+          while (after < p->length && !p->quoted[after] &&
+                 p->bytes[after] == '*')
+            ++after;
+          if (after > i + 1u) {
+            size_t tail = p->length - after;
+            size_t removed = after - i - 1u;
+            if (!shell_source_work_charge(removed + 2u * tail))
+              return false;
+            memmove(p->bytes + i + 1u, p->bytes + after, tail);
+            memmove(p->quoted + i + 1u, p->quoted + after,
+                    tail * sizeof p->quoted[0]);
+            if (p->after_last_close > after)
+              p->after_last_close -= removed;
+            p->length -= removed;
+          }
+        }
+      } else if (byte == '[' && !conditional_unclosed_opener(p, i)) {
         size_t first = members;
         ++i;
         if (i < p->length && !p->quoted[i] &&
