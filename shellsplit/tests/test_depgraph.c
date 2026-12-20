@@ -1293,6 +1293,8 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd /tmp{part} && pwd", "/home/user", "/tmp{part}"},
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
+      {"shopt -q extglob bad/name && cd /tmp; printf x", "/home/user",
+       "/home/user"},
       {"cd \"$OPTIONS\" alpha beta ; pwd", "/home/user", "/home/user"},
       {"shopt -q -- '' && cd /tmp; printf x", "/home/user", "/home/user"},
       {"ulimit -S -- -1 && cd /tmp; printf x", "/home/user", "/home/user"},
@@ -1434,6 +1436,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "shopt -q extglob nocaseglob && cd \"$destination\"; printf x",
       "cd \"$OPTIONS\" alpha ; pwd",
       "shopt -q -- extglob && cd \"$destination\"; printf x",
       "ulimit -S -- 1 && cd \"$destination\"; printf x",

@@ -12134,11 +12134,14 @@ static SHELL_NONNULL(1) bool dep_history_missing_position(
 typedef struct {
   bool seen;
   bool slash;
+  bool dash;
 } dep_shopt_query_name_t;
 
 static SHELL_NONNULL(2) bool dep_shopt_query_name_byte(unsigned char byte,
                                                        void *context) {
   dep_shopt_query_name_t *name = context;
+  if (!name->seen)
+    name->dash = byte == '-';
   name->seen = true;
   name->slash |= byte == '/';
   return true;
@@ -12157,17 +12160,19 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
         end_options = true;
         continue;
       }
-      uint32_t flags = dep_static_short_flags(word, "qo");
-      if (!flags)
-        return false;
-      continue;
+      if (dep_static_short_flags(word, "qo"))
+        continue;
     }
-    /* Both read-only query paths retain failure after any unknown option name.
-     */
+    /* A proved non-option starts operand parsing just like explicit --. */
     dep_shopt_query_name_t name = {0};
-    if (shell_source_visit_static_argument(word->start, word->len,
-                                           dep_shopt_query_name_byte, &name) &&
-        (!name.seen || name.slash))
+    bool known = shell_source_visit_static_argument(
+        word->start, word->len, dep_shopt_query_name_byte, &name);
+    if (!end_options) {
+      if (!known || name.dash)
+        return false;
+      end_options = true;
+    }
+    if (known && (!name.seen || name.slash))
       return true;
   }
   return false;
