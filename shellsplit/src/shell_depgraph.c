@@ -12024,6 +12024,32 @@ static SHELL_NONNULL(1) bool dep_builtin_no_operands(
   return true;
 }
 
+typedef struct {
+  bool sign;
+  bool digit;
+  bool trailing;
+} dep_zero_decimal_t;
+
+/* A single signed decimal with ASCII spacing, all of whose digits are zero. */
+static SHELL_NONNULL(2) bool dep_zero_decimal_byte(unsigned char byte,
+                                                   void *context) {
+  dep_zero_decimal_t *number = context;
+  if (byte == ' ' || (byte >= '\t' && byte <= '\r')) {
+    if (number->sign && !number->digit)
+      return false;
+    number->trailing |= number->digit;
+    return true;
+  }
+  if ((byte == '+' || byte == '-') && !number->sign && !number->digit) {
+    number->sign = true;
+    return true;
+  }
+  if (byte != '0' || number->trailing)
+    return false;
+  number->digit = true;
+  return true;
+}
+
 /* Bash returns success for a zero count before inspecting or mutating
  * positional parameters. Keep all other values and arities unresolved. */
 static SHELL_NONNULL(1) bool dep_shift_literal_zero(
@@ -12037,8 +12063,10 @@ static SHELL_NONNULL(1) bool dep_shift_literal_zero(
       options_ended = true;
       continue;
     }
-    return dep_token_static_equals(word, "0") &&
-           dep_builtin_no_operands(tokens, i);
+    dep_zero_decimal_t number = {0};
+    return shell_source_visit_static_argument(word->start, word->len,
+                                              dep_zero_decimal_byte, &number) &&
+           number.digit && dep_builtin_no_operands(tokens, i);
   }
   return false;
 }

@@ -1454,6 +1454,12 @@ TEST(cwd_decoded_operand_matrix) {
        "/home/user"},
       {"builtin wait >log -nf -- \"\" \"\" && cd \"$destination\"; printf x",
        "/home/user", "/home/user"},
+      {"shift +000 || cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"shift -00 || cd \"$destination\"; printf x", "/home/user",
+       "/home/user"},
+      {"builtin shift -- \" -00 \" || cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
       {"cd -PL /tmp && pwd", "/home/user", "/tmp"},
       {"cd -P / && pwd", "/home/user", "/"},
       {"cd -P /./../. && pwd", "/home/user", "/"},
@@ -1483,6 +1489,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "shift 001 || cd \"$destination\"; printf x",
       "cd \"$OPTIONS\" \"$maybe\"; pwd",
       "umask ugo=rwx && cd \"$destination\"; printf x",
       "printf '\\n%s' x && cd \"$destination\"; printf x",
