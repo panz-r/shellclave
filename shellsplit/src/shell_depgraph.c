@@ -29582,8 +29582,7 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
         arg = &tokens.tokens[++word];
         if (classify_redirect(arg) != DEP_REDIRECT_NONE)
           goto failed;
-      } else if (redirected)
-        goto failed;
+      }
       if (shell_source_argument_has_dynamic_syntax(arg->start, arg->len)) {
         data_only[count] = require_data;
         uint64_t bit = UINT64_C(1) << word;
@@ -45262,34 +45261,39 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                                         marker->len, doc->name, doc->name_len))
         return false;
     }
-    unsigned redirected = 0;
-    for (unsigned k = list->count; k > 0; --k) {
-      if (guard || tokens.count < 3)
+    unsigned redirected = 0, redirect_index = 0;
+    uint32_t argv_count = 1;
+    for (uint32_t t = 1; t < tokens.count;) {
+      const dep_token_t *op = &tokens.tokens[t];
+      dep_redirect_t kind = classify_redirect(op);
+      if (kind == DEP_REDIRECT_NONE) {
+        tokens.tokens[argv_count++] = tokens.tokens[t++];
+        continue;
+      }
+      if (guard || redirect_index >= list->count || t + 1 >= tokens.count)
         return false;
-      bool duplicate =
-          tokens.count >= 5 &&
-          dep_loop_duplicate_file(&tokens.tokens[tokens.count - 4]);
-      if (duplicate)
-        tokens.count -= 2;
-      const dep_token_t *op = &tokens.tokens[tokens.count - 2],
-                        *target = &tokens.tokens[tokens.count - 1];
+      const dep_token_t *target = &tokens.tokens[t + 1];
+      bool duplicate = t + 3 < tokens.count && dep_loop_duplicate_file(op);
       unsigned mask =
           duplicate ? (1u << 1) | (1u << 2) : dep_loop_redirect(op, target);
-      if (!mask || mask != list->masks[k - 1] || (redirected & mask))
+      if (!mask || mask != list->masks[redirect_index] || (redirected & mask))
         return false;
       redirected |= mask;
-      dep_redirect_t kind = classify_redirect(op);
       bool append =
           kind == DEP_REDIRECT_APPEND || kind == DEP_REDIRECT_BOTH_APPEND;
-      if (list->types[k - 1] != (kind == DEP_REDIRECT_IN ? SHELL_EDGE_READ
-                                 : append                ? SHELL_EDGE_APPEND
-                                                         : SHELL_EDGE_WRITE))
+      if (list->types[redirect_index] != (kind == DEP_REDIRECT_IN
+                                              ? SHELL_EDGE_READ
+                                          : append ? SHELL_EDGE_APPEND
+                                                   : SHELL_EDGE_WRITE))
         return false;
-      const shell_dep_doc_t *doc = list->docs[k - 1];
+      const shell_dep_doc_t *doc = list->docs[redirect_index++];
       if (target->start != doc->path || target->len != doc->path_len)
         return false;
-      tokens.count -= 2;
+      t += duplicate ? 4 : 2;
     }
+    if (redirect_index != list->count)
+      return false;
+    tokens.count = argv_count;
     if (cmd->token_count != tokens.count ||
         cmd->pipeline_time_mode != range->pipeline_time_mode ||
         cmd->pipeline_negation_count != range->pipeline_negation_count)
