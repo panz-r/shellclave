@@ -1330,11 +1330,15 @@ shell_error_t shell_case_select_arms(const char *source,
         for (uint16_t look = next; look != UINT16_MAX;) {
           const shell_case_clause_t *following = &parsed->case_clauses[look];
           ++offset;
-          if (following->command_count || following->group_count ||
-              !case_same_pattern_spelling(source, clause, following))
+          if (following->command_count || following->group_count)
             break;
-          if (following->terminator == SHELL_CASE_END_BREAK ||
-              following->terminator == SHELL_CASE_END_IMPLICIT) {
+          bool breaks = following->terminator == SHELL_CASE_END_BREAK ||
+                        following->terminator == SHELL_CASE_END_IMPLICIT;
+          if (!case_same_pattern_spelling(source, clause, following) &&
+              !(breaks && case_pattern_previously_missed(
+                              source, parsed, misses, prior_count, following)))
+            break;
+          if (breaks) {
             /* Matching forces the entire empty chain through its break;
              * missing skips every identical pattern test in that chain. */
             collapsed_until = offset;
