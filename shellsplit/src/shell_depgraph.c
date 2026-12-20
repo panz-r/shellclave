@@ -36293,16 +36293,16 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
     const char *name;
     size_t raw, logical;
     if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-        (fragment.quote && !(opens_quote || double_quote)) || start != cursor ||
-        (!transform &&
-         !dep_for_plain_parameter_name(text + fragment.start,
-                                       fragment.after - fragment.start, &name,
-                                       &raw, &logical)))
+        (fragment.quote && !(opens_quote || double_quote)) || start != cursor)
       return false;
-    if (empty_variables &&
-        !dep_loop_exact_empty_path(text + fragment.start,
-                                   fragment.after - fragment.start,
-                                   empty_variables))
+    if (empty_variables
+            ? !dep_loop_exact_empty_path(text + fragment.start,
+                                         fragment.after - fragment.start,
+                                         empty_variables)
+            : !transform &&
+                  !dep_for_plain_parameter_name(text + fragment.start,
+                                                fragment.after - fragment.start,
+                                                &name, &raw, &logical))
       return false;
     double_quote |= opens_quote;
     cursor = fragment.after;
