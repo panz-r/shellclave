@@ -35528,6 +35528,19 @@ static bool dep_loop_subject_quoted_byte(unsigned char byte) {
          shell_ascii_in(" _.-+/@:,?*[]", byte);
 }
 
+/* Forward gaps may contain a protected quote rather than a delimiter.
+ * The caller supplies a nonempty readable remainder ending at limit. */
+static SHELL_NONNULL(1) size_t
+    dep_loop_subject_quoted_step(const char *text, size_t position,
+                                 size_t limit) {
+  if (dep_loop_subject_quoted_byte(text[position]))
+    return 1;
+  if (text[position] == '\\' && limit - position >= 2 &&
+      text[position + 1] == '"')
+    return 2;
+  return 0;
+}
+
 static SHELL_NONNULL(1) bool dep_loop_plain_subject(
     const char *text, size_t length, bool allow_literals,
     const dep_loop_variable_view_t *empty_variables) {
@@ -35555,10 +35568,13 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
       if (!allow_literals)
         return false;
       while (cursor < start) {
-        SHELL_SOURCE_WORD_SCAN(1);
-        if (shell_source_work_exhausted() ||
-            !dep_loop_subject_quoted_byte(text[cursor++]))
+        size_t step = dep_loop_subject_quoted_step(text, cursor, start);
+        if (!step)
           return false;
+        SHELL_SOURCE_WORD_SCAN(step);
+        if (shell_source_work_exhausted())
+          return false;
+        cursor += step;
       }
     }
     while (cursor < start) {
@@ -35606,12 +35622,14 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
     cursor = fragment.after;
     size_t quote_end = cursor;
     if (allow_literals && double_quote) {
-      while (quote_end < length &&
-             dep_loop_subject_quoted_byte(text[quote_end])) {
-        SHELL_SOURCE_WORD_SCAN(1);
+      while (quote_end < length) {
+        size_t step = dep_loop_subject_quoted_step(text, quote_end, length);
+        if (!step)
+          break;
+        SHELL_SOURCE_WORD_SCAN(step);
         if (shell_source_work_exhausted())
           return false;
-        ++quote_end;
+        quote_end += step;
       }
     }
     if (double_quote && quote_end < length && text[quote_end] == '"') {
