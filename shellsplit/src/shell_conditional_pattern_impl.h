@@ -750,8 +750,9 @@ static SHELL_NONNULL(1) bool case_compile_explicit_sets(
           bool edge_hyphen =
               members == first || (i + 1u < p->length && !p->quoted[i + 1u] &&
                                    p->bytes[i + 1u] == ']');
-          if (byte < 33 || byte > 126 || byte == '[' || byte == '\\' ||
-              (byte == '-' && !edge_hyphen) || (p->quoted[i] && byte == ']'))
+          if (byte < 33 || byte > 126 || byte == '[' ||
+              (!p->quoted[i] &&
+               (byte == '\\' || (byte == '-' && !edge_hyphen))))
             return false;
           p->members[members++] = byte;
         }
