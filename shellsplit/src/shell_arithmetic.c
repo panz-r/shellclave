@@ -885,6 +885,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return (arithmetic_value_t){
           .defined = true, .boolean = nonnegative, .lower_two = !nonnegative};
     }
+    /* Divisors of magnitude one or two give quotients of magnitude
+     * two or one, respectively, and their sign is known here. */
+    if (op == OP_DIV && left.known && (left.value == 2 || left.value == -2) &&
+        (right.upper_two || right.lower_two) && truth_nonzero(right)) {
+      bool positive = (left.value == 2) == right.upper_two;
+      return (arithmetic_value_t){
+          .nonzero = true, .upper_two = positive, .lower_two = !positive};
+    }
     /* A sign-ambiguous unit divisor preserves both zero/nonzero
      * and parity for small inputs, none of which is a signed minimum. */
     if (op == OP_DIV && right.magnitude_known && right.value == 1 &&
