@@ -11991,17 +11991,23 @@ static SHELL_NONNULL(1) bool dep_caller_bad_frame(
   return false;
 }
 
-/* Clearing with the sole -c option returns before querying or printing the
- * stack. Redirect and word-expansion failures are composed by the caller. */
+/* The clear option returns before printing the stack even with presentation
+ * options. The option terminator prevents any later word reaching the scan. */
 static SHELL_NONNULL(1) bool dep_dirs_clear_only(const dep_token_list_t *tokens,
                                                  uint32_t command) {
   bool clear = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
-    if (clear || !dep_token_static_equals(&tokens->tokens[i], "-c"))
+    const dep_token_t *word = &tokens->tokens[i];
+    if (dep_token_static_equals(word, "--"))
+      break;
+    if (dep_token_static_equals(word, "-c"))
+      clear = true;
+    else if (!dep_token_static_equals(word, "-l") &&
+             !dep_token_static_equals(word, "-p") &&
+             !dep_token_static_equals(word, "-v"))
       return false;
-    clear = true;
   }
   return clear;
 }
