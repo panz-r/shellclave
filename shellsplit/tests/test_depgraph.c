@@ -20112,6 +20112,8 @@ TEST(lowered_loop_adjacent_duplication_and_logical_fd) {
     unsigned routes;
   } cases[] = {
       {"for i in x; do >out 2>&1 echo text; done", "out", 6},
+      {"for i in x; do echo text >out 002>&1; done", "out", 6},
+      {"for i in x; do echo text 2>log 01>\\\n&2; done", "log", 6},
       {"for i in x; do 2>log 1>&2 echo text; done", "log", 6},
       {"for i in x; do 2>log >&2 echo text; done", "log", 6},
       {"for i in x; do echo text 001>out; done", "out", 2},

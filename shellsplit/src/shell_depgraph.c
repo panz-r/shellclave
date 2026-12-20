@@ -29478,22 +29478,28 @@ static SHELL_NONNULL(1,
 /* The four tokens are a file operator and target followed by a
  * duplication operator and number. Only copy the route just installed.
  * A duplication before the open would retain the inherited route. */
-static SHELL_NONNULL(1) bool dep_loop_duplicate_file(
+static SHELL_NONNULL(1) unsigned dep_loop_duplicate_file(
     const dep_token_t *tokens) {
   const dep_token_t *op = &tokens[2], *number = &tokens[3];
   if (number->len != 1 || classify_redirect(op) != DEP_REDIRECT_DUP)
-    return false;
-  unsigned target;
-  if (op->len == 2 && !memcmp(op->start, ">&", 2))
+    return 0;
+  size_t after = 0, end;
+  uint32_t target = 1;
+  shell_source_io_number_t digits =
+      shell_source_parse_io_number(op->start, 0, op->len, &after, &target);
+  if (digits == SHELL_SOURCE_IO_NUMBER_NONE)
     target = 1;
-  else if (op->len == 3 && (op->start[0] == '1' || op->start[0] == '2') &&
-           !memcmp(op->start + 1, ">&", 2))
-    target = (unsigned)(op->start[0] - '0');
-  else
-    return false;
+  if (digits == SHELL_SOURCE_IO_NUMBER_OVERFLOW ||
+      (target != 1 && target != 2) ||
+      !shell_source_match_logical_punctuation(op->start, op->len, after, ">&",
+                                              &end) ||
+      end != op->len)
+    return 0;
   unsigned file = dep_loop_redirect(tokens, tokens + 1);
-  return (file == (1u << 1) && target == 2 && number->start[0] == '1') ||
-         (file == (1u << 2) && target == 1 && number->start[0] == '2');
+  return ((file == (1u << 1) && target == 2 && number->start[0] == '1') ||
+          (file == (1u << 2) && target == 1 && number->start[0] == '2'))
+             ? 1u << target
+             : 0u;
 }
 
 static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
@@ -29616,14 +29622,13 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
         if (!redirects || document || word + 1 >= tokens.count ||
             dep_loop_is_test_command(&tokens.tokens[command_word]))
           goto failed;
-        if (word >= 2 && redirected &&
-            dep_loop_duplicate_file(&tokens.tokens[word - 2])) {
-          if (pipe_in || pipe_out)
+        unsigned dup = word >= 2 && redirected
+                           ? dep_loop_duplicate_file(&tokens.tokens[word - 2])
+                           : 0;
+        if (dup) {
+          if (pipe_in || pipe_out || (redirected & dup))
             goto failed;
-          unsigned mask = arg->start[0] == '2' ? 1u << 2 : 1u << 1;
-          if (redirected & mask)
-            goto failed;
-          redirected |= mask;
+          redirected |= dup;
           ++word;
           continue;
         }
