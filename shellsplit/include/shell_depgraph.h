@@ -1164,13 +1164,17 @@ typedef struct {
  * order. Alternatives accept literals and an active star. Separated stars
  * and active question marks use up to 256 projected bytes; bracket patterns
  * use the bounded scalar subset (65 projected bytes), with explicit ASCII
- * members, optional negation, and the standalone digit class. Extended literal
- * runs and evaluated selectors must be valid UTF-8. Known dispatch must agree
- * in C/POSIX and UTF-8 modes; unresolved selectors retain possible arms.
- * With a known selector, `;&` enters the following arm and `;;&` resumes
- * testing the original selector. `;;` exits regardless of body status.
- * No match succeeds. Dynamic patterns, ranges and other classes are outside
- * the ordinary graph's subset.
+ * members, optional negation, and the portable digit class. A single
+ * literal-alternative extglob group is supported within 128 source bytes:
+ * `@`, `?`, `+`, and `*` allow literal affixes; `!` requires the entire
+ * alternative. The executor must have extglob enabled for that syntax.
+ * Extended literal runs use valid UTF-8. Where matching depends on character
+ * width, a known selector's dispatch must agree in C/POSIX and UTF-8 modes.
+ * `;&` enters the following arm and `;;&` resumes testing the original
+ * selector when the continuation can be proved. `;;` exits regardless
+ * of body status. A selected empty arm or a case with no match succeeds.
+ * Dynamic patterns, ranges and locale-sensitive classes are outside the
+ * ordinary graph's subset.
  * The CASE group reports unresolved selectors, uncertain selection, and
  * precision lost at completion joins. Retained lexical commands remain
  * available independently of their effects.

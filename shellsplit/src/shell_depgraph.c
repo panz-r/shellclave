@@ -34897,6 +34897,23 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
              : dep_composition_status(SHELL_DEP_EUNMODELED);
 }
 
+/* Keep this admission local to a single quoted, exact scalar. An
+ * unevaluated operand with an unknown value must not expand the subset. */
+static bool dep_loop_exact_empty_path(const char *word, size_t length,
+                                      const dep_loop_variable_view_t *vars) {
+  const char *name;
+  size_t raw_length, logical_length;
+  if (length < 4 || word[0] != '"' || word[length - 1] != '"' ||
+      !dep_for_plain_parameter_name(word + 1, length - 2, &name, &raw_length,
+                                    &logical_length))
+    return false;
+  const dep_loop_variable_t *variable =
+      dep_for_find_bound_parameter(vars, name, raw_length, logical_length);
+  return variable && variable->kind == SHELL_DEP_SCALAR_EXACT &&
+         variable->value && variable->value->word.first &&
+         !variable->value->word.first_length;
+}
+
 static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
     dep_loop_condition(const char *source, size_t length,
                        const dep_loop_variable_view_t *variables,
@@ -34926,9 +34943,11 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
     bool empty_file =
         shell_conditional_file(primary->predicate) &&
         primary->operand_count == 1 &&
-        shell_conditional_static_empty(source + primary->operands[0],
-                                       primary->operand_lengths[0], &empty) &&
-        empty;
+        (dep_loop_exact_empty_path(source + primary->operands[0],
+                                   primary->operand_lengths[0], variables) ||
+         (shell_conditional_static_empty(source + primary->operands[0],
+                                         primary->operand_lengths[0], &empty) &&
+          empty));
     if (!unary && !empty_file &&
         !shell_conditional_numeric(primary->predicate) &&
         !shell_conditional_order(primary->predicate) &&

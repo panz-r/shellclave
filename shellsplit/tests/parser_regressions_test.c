@@ -13048,10 +13048,9 @@ static bool round7_conditional_bracket_pattern(void) {
   source = "case x in [/@%]) :;; esac";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
         SHELL_SOURCE_COMPLETE);
-  /* Conditional admission does not broaden the separate case subset. */
   source = "case x in [[]) :;; esac";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
-        SHELL_SOURCE_UNSUPPORTED);
+        SHELL_SOURCE_COMPLETE);
   source = "case x in []]) :;; esac";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
         SHELL_SOURCE_COMPLETE);
