@@ -12431,6 +12431,24 @@ static SHELL_NONNULL(1) bool dep_history_append_status(
   return phase != 0;
 }
 
+/* Without a remaining argv operand, history -c returns immediately after
+ * clearing the list. Stay out of other history option modes. */
+static SHELL_NONNULL(1) bool dep_history_clear_status(
+    const dep_token_list_t *tokens, uint32_t command) {
+  bool clear = false;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (dep_token_static_equals(word, "--"))
+      return clear && dep_builtin_no_operands(tokens, i);
+    if (!dep_static_short_flags(word, "c"))
+      return false;
+    clear = true;
+  }
+  return clear;
+}
+
 /* A static option-only argument list cannot name a lookup subject. */
 static SHELL_NONNULL(1, 3) bool dep_builtin_flags_without_operands(
     const dep_token_list_t *tokens, uint32_t command, const char *allowed) {
@@ -34743,7 +34761,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "history") &&
-          dep_history_append_status(tokens, effective_command))
+          (dep_history_append_status(tokens, effective_command) ||
+           dep_history_clear_status(tokens, effective_command)))
         outcomes = DEP_STATUS_MAY_SUCCEED;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "help") &&
