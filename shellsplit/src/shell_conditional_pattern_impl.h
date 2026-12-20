@@ -1062,7 +1062,14 @@ shell_error_t shell_case_select_arms(const char *source,
         (value && match == SHELL_CASE_MAY_MATCH && !empty_retest))
       return SHELL_EPARSE;
     if (require_universal && match != SHELL_CASE_MATCH) {
-      if (!fallthrough || clause->command_count || clause->group_count)
+      bool empty = !clause->command_count && !clause->group_count;
+      if (!has_successor && empty && !ran_body) {
+        /* No body was reached: forcing or skipping a final empty arm
+         * yields the same returning state and successful completion. */
+        selected[arm] = false;
+        continue;
+      }
+      if (!fallthrough || !empty)
         return SHELL_EPARSE;
       selected[arm] = false;
       continue;
