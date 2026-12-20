@@ -4886,7 +4886,9 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
     unsigned *threshold, unsigned depth) {
   if (depth == 8)
     return true; /* No witness beyond the bounded proof. */
-  if (end - start >= 3 && (source[start] == '@' || source[start] == '?') &&
+  if (end - start >= 3 &&
+      (source[start] == '@' || source[start] == '?' || source[start] == '*' ||
+       source[start] == '+') &&
       source[start + 1] == '(') {
     if (!shell_source_work_charge(2))
       return false;
@@ -4899,6 +4901,15 @@ static SHELL_NONNULL(1, 4, 5) bool case_proof_length_piece(
                                    depth + 1))
         return false;
       if (source[stop] == ')') {
+        if (source[start] == '*' || source[start] == '+') {
+          /* A universal one-position generator provides every positive
+           * length. Zero still requires star or an actual empty witness. */
+          bool zero = source[start] == '*' || (lengths & 1u) || tail == 0;
+          if ((lengths & 2u) || tail <= 1u)
+            tail = zero ? 0u : 1u;
+          if (zero)
+            lengths |= 1u;
+        }
         /* A raw fixed number of question atoms shifts all witnessed
          * lengths. A suffix star also extends the smallest such length. */
         unsigned shift = 0;
