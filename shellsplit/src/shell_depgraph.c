@@ -36998,6 +36998,9 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_plain_fragments(
   while (shell_source_next_word_fragment(word, length, &scan, &fragment)) {
     const char *name;
     size_t raw, logical;
+    if (fragment.kind == SHELL_WORD_FRAGMENT_ANSI_C && !fragment.quote)
+      continue; /* The scalar planner already validates and decodes this quote.
+                 */
     if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER)
       return false;
     const char *part = word + fragment.start;

@@ -247,6 +247,8 @@ bool lowered_compound_file_guards(arena &workspace) {
       {"'' -nt base/${x:+ready/file}.txt", 1, false, 1, "present",
        "base/ready/file.txt"},
       {"'' -nt base/${x:+ready/file}.txt", 1, false, 1, "", "base/.txt"},
+      {R"('' -nt $'dir/'${x})", 1, false, 1, "note", "dir/note"},
+      {R"($'dir/'${x} -nt '')", 3, false, 1, "note"},
       {"x || '' -ef /left", 0, true},
       {"x && '' -ef /left", 1, false},
       {"'' -nt /left || /right -ot ''", 2, false},
