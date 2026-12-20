@@ -11859,6 +11859,44 @@ static SHELL_NONNULL(1) bool dep_dirs_invalid_first(
   return false;
 }
 
+typedef struct {
+  bool seen;
+  bool invalid;
+} dep_caller_frame_t;
+
+static SHELL_NONNULL(2) bool dep_caller_frame_byte(unsigned char byte,
+                                                   void *context) {
+  dep_caller_frame_t *frame = context;
+  if (!frame->seen) {
+    frame->seen = true;
+    frame->invalid = byte >= '!' && byte <= '~' && (byte < '0' || byte > '9') &&
+                     byte != '+' && byte != '-';
+  }
+  return true;
+}
+
+/* Signed frame numbers and dynamic stack contents are not folded. A static
+ * first operand beginning with a nonnumeric printable byte cannot be a
+ * decimal frame index, with or without the option terminator. */
+static SHELL_NONNULL(1) bool dep_caller_bad_frame(
+    const dep_token_list_t *tokens, uint32_t command) {
+  bool end_options = false;
+  for (uint32_t i = command + 1; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (!end_options && dep_token_static_equals(word, "--")) {
+      end_options = true;
+      continue;
+    }
+    dep_caller_frame_t frame = {0};
+    return shell_source_visit_static_argument(word->start, word->len,
+                                              dep_caller_frame_byte, &frame) &&
+           frame.invalid;
+  }
+  return false;
+}
+
 /* Clearing with the sole -c option returns before querying or printing the
  * stack. Redirect and word-expansion failures are composed by the caller. */
 static SHELL_NONNULL(1) bool dep_dirs_clear_only(const dep_token_list_t *tokens,
@@ -32960,6 +32998,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_token_static_equals(effective_builtin, "type") &&
           dep_builtin_no_operands(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_SUCCEED;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "caller") &&
+          dep_caller_bad_frame(tokens, effective_command))
+        outcomes = DEP_STATUS_MAY_FAIL;
       if (arithmetic_command)
         outcomes = arithmetic.nonzero_without_value || arithmetic.value
                        ? DEP_STATUS_MAY_SUCCEED
