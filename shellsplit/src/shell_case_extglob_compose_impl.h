@@ -215,15 +215,23 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
           endpoint = n->word->bytes[rhs];
           end = rhs + 1u;
         }
-        if (!end || endpoint != member)
+        if (!end || !shell_source_work_charge(end - i - 1u))
           return false;
-        after = end;
-        /* Named endpoints can use locale collation ties in wide mode.
-         * Use the shared representative as a witness, not an upper bound. */
-        if (n->utf8) {
+        if (!n->utf8) {
+          /* Portable named endpoints follow byte order under C/POSIX. */
+          for (unsigned ch = member; ch <= endpoint; ++ch) {
+            if (!shell_source_work_charge(1))
+              return false;
+            set.bits[ch / 64u] |= UINT64_C(1) << (ch % 64u);
+          }
+        } else {
+          if (endpoint == member)
+            set.bits[member / 64u] |= UINT64_C(1) << (member % 64u);
           set.excluded = 0;
           set.uncertain = n->uncertain_set = true;
         }
+        i = end - 1u;
+        continue;
       }
       if (!shell_source_work_charge(after - i - 1u))
         return false;
