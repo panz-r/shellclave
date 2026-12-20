@@ -154,7 +154,7 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
     /* The dependency graph links consecutive selected arms with SEQ.
      * The case router joins their lists using the body-head markers. */
     if (e->type == SHELL_EDGE_SEQ &&
-        control_entry(to) == SHELL_DEP_STATUS_CASE_CONTINUATION)
+        (control_entry(to) & SHELL_DEP_STATUS_CASE_PREVIOUS))
       continue;
     if (incoming[e->to])
       return false;
@@ -220,20 +220,19 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
       uint8_t gidx = parent[i] - 1u;
       uint8_t kind = g->nodes[gidx].group.kind;
       if (kind == SHELL_GROUP_CASE &&
-          g->nodes[gidx].group.status_case_ordered_pair) {
-        /* Publication can list a compound head before an earlier command.
-         * The producer marks the second lexical body in its owner stream. */
-        if (entry == SHELL_DEP_STATUS_CASE_CONTINUATION) {
-          if (case_tail[gidx])
+          g->nodes[gidx].group.status_case_ordered) {
+        /* A predecessor ID is independent of graph publication order. */
+        if (entry & SHELL_DEP_STATUS_CASE_PREVIOUS) {
+          uint8_t previous = entry & (SHELL_DEP_STATUS_CASE_PREVIOUS - 1u);
+          if (previous >= g->node_count || stage[previous] != CONTROL_STAGE ||
+              parent[previous] != parent[i] || incoming[previous] ||
+              model->case_next_body[previous])
             return false;
-          case_tail[gidx] = id;
-          if (model->body[gidx])
-            model->case_next_body[model->body[gidx] - 1u] = id;
+          model->case_next_body[previous] = id;
         } else {
           if (entry || model->body[gidx])
             return false;
           model->body[gidx] = id;
-          model->case_next_body[id - 1u] = case_tail[gidx];
         }
       } else if (kind == SHELL_GROUP_CASE) {
         if (entry)
@@ -361,18 +360,25 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         continue;
       }
       uint8_t body = shape->body[i];
-      if (node->group.status_case_ordered_pair) {
-        uint8_t second = body ? shape->case_next_body[body - 1u] : 0;
-        if (!second || (scheduled += 2) > shape->stage_count)
+      if (node->group.status_case_ordered) {
+        unsigned remaining = node->group.status_case_body_count;
+        if (!body || remaining < 2)
           return false;
-        uint16_t second_entry = b->base[second - 1u];
         control_link(out, stage, b->base[body - 1u]);
         if (node->group.status_file_redirections)
           control_link(out, stage, setup_failure);
-        work[count++] = (control_list_job_t){
-            success, node->group.status_case_trailing_empty ? success : failure,
-            second};
-        work[count++] = (control_list_job_t){second_entry, second_entry, body};
+        for (; body; body = shape->case_next_body[body - 1u]) {
+          if (!remaining || ++scheduled > shape->stage_count)
+            return false;
+          --remaining;
+          uint8_t next = shape->case_next_body[body - 1u];
+          uint16_t yes = next ? b->base[next - 1u] : success;
+          uint16_t no =
+              next || node->group.status_case_trailing_empty ? yes : failure;
+          work[count++] = (control_list_job_t){yes, no, body};
+        }
+        if (remaining)
+          return false;
         continue;
       }
       if (node->group.kind == SHELL_GROUP_CASE) {
@@ -479,7 +485,7 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
     build.base[i] = used;
     if (node->type == SHELL_NODE_GROUP) {
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
-      unsigned outcomes = node->group.status_case_ordered_pair
+      unsigned outcomes = node->group.status_case_ordered
                               ? 1u
                               : (unsigned)node->group.status_case_body_count +
                                     node->group.status_case_empty;

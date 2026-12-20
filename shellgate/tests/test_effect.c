@@ -467,6 +467,11 @@ static void test_context_opcodes(void) {
   check(gate, "case a in a) true;;& b) cd /elsewhere;; a) clean;; esac",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  check(gate,
+        "case a in a) cd /elsewhere || exit;;& b) cd /project;; a) true;;& "
+        "c) cd /project;; a) clean;; esac",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 111);
+
   rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
   rule.first.kind = SG_EFFECT_CWD_IS_NOT;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -556,6 +561,8 @@ static void test_aux_fd_handoff(void) {
       "c) ;; a) inspect;; esac",
       "case a in a) exec 3<fixture || exit;;& b) { exec 3<&-; };; "
       "a) { inspect; };; esac",
+      "case a in a) exec 3<fixture || exit;;& b) exec 3<&-;; "
+      "a) other;;& c) exec 3<&-;; a) { inspect; };; esac",
   };
   for (size_t i = 0; i < sizeof compound_handoffs / sizeof *compound_handoffs;
        ++i) {
@@ -616,6 +623,8 @@ static void test_aux_fd_handoff(void) {
       "exec 3<fixture && case a in a) exec 3<&-;;& b) exec 3<fixture;; "
       "a) inspect;; esac",
       "case a in a) false;;& b) exec 3<fixture;; a) inspect;; esac",
+      "exec 3<fixture && case a in a) other;;& b) other;; "
+      "a) exec 3<&-;;& c) exec 3<fixture;; a) inspect;; esac",
       "case build in other) exec 3<fixture;; build) inspect;; esac",
       "case \"$mode\" in a) exec 3<fixture;; *) inspect;; esac",
       ("exec 3<fixture && case a in a) exec 3<&- "
@@ -1039,6 +1048,14 @@ static void test_prior_success(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   check(gate,
         "case a in a) inspect;;& b) other;; a) verify a;& c) ;; esac && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate,
+        "case a in a) inspect;;& b) other;; a) { inspect; };& "
+        "c) verify a;; esac && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "case a in a) inspect;;& b) other;; a) { verify a; };& "
+        "c) inspect;; esac && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
   const char both_case_arms[] =
       "case \"$mode\" in build) verify a;; *) verify b;; esac && deploy";

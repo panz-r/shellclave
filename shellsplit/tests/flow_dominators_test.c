@@ -170,6 +170,12 @@ static void script_flows(void) {
        false},
       {"case a in a) inspect;;& b) probe;; a) verify;& c) ;; esac && deploy",
        false},
+      {"case a in a) inspect;;& b) probe;; a) { inspect; };& "
+       "c) { verify; };; esac && deploy",
+       true},
+      {"case a in a) inspect;;& b) probe;; a) { verify; };& "
+       "c) { inspect; };; esac && deploy",
+       false},
       {"case \"$mode\" in build) verify;; esac && deploy", false},
       {"case \"$mode\" in *) verify;; esac && deploy", true},
       {"case \"$mode\" in build) verify && deploy;; esac", true},
@@ -242,6 +248,9 @@ static void compact_routes(void) {
       {"case a in a) inspect;& b) verify;; esac && deploy", 14, 15},
       {"case a in a) inspect;;& b) probe;; c) ;; a) verify;; esac && deploy",
        14, 15},
+      {"case a in a) inspect;;& b) probe;; a) inspect;& c) verify;; esac && "
+       "deploy",
+       17, 19},
       {"case build in build) verify;; esac >log && deploy", 11, 12},
       {"case release in build) ;; esac >log", 4, 3},
       {"case \"$mode\" in build) verify;; release) inspect;; esac >log && "
@@ -282,6 +291,35 @@ static void compact_routes(void) {
       edges += flow.points[v].successor_count;
     CHECK(edges == cases[i].edges);
   }
+
+  /* A long sequence needs no dispatch tree. Even though each invocation
+   * can return either status, every later invocation follows every earlier one.
+   */
+  enum { BODIES = 24 };
+  char source[sizeof "case a in " + BODIES * sizeof "a) probe;& " +
+              sizeof "a) verify;; esac"] = "case a in ";
+  for (unsigned i = 1; i < BODIES; ++i)
+    strcat(source, "a) probe;& ");
+  strcat(source, "a) verify;; esac");
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  CHECK(flow.point_count == 4 + 3 * BODIES);
+  shell_flow_dominators_t index;
+  shell_flow_dominators_build(&flow, SHELL_FLOW_ENTRY_ID, &index);
+  unsigned invokes = 0, edges = 0;
+  uint16_t last = SHELL_FLOW_NO_POINT;
+  for (uint16_t v = 0; v < flow.point_count; ++v) {
+    edges += flow.points[v].successor_count;
+    if (flow.points[v].kind != SHELL_FLOW_INVOKE)
+      continue;
+    ++invokes;
+    CHECK(shell_flow_reachable(&index, v));
+    CHECK(last == SHELL_FLOW_NO_POINT || shell_flow_dominates(&index, last, v));
+    last = v;
+  }
+  CHECK(invokes == BODIES && edges == 2 + 4 * BODIES);
 }
 
 /* A later substitution suspends the outer parse between setup admission

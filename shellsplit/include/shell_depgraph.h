@@ -539,8 +539,9 @@ typedef enum {
   SHELL_DEP_IF_LIST_CONDITION,
   SHELL_DEP_IF_LIST_THEN,
   SHELL_DEP_IF_LIST_ELSE,
-  SHELL_DEP_STATUS_CASE_EXCLUDED,     /* Owner in an unselected literal arm. */
-  SHELL_DEP_STATUS_CASE_CONTINUATION, /* Second list of a literal sequence. */
+  SHELL_DEP_STATUS_CASE_EXCLUDED, /* Owner in an unselected literal arm. */
+  /* OR with the zero-based previous body head, for each subsequent head. */
+  SHELL_DEP_STATUS_CASE_PREVIOUS = 0x80,
 } shell_dep_if_list_entry_t;
 
 typedef struct {
@@ -772,8 +773,8 @@ typedef struct {
   /* A literal continuation executes an empty action after its final
    * nonempty body. Neither normal return bypasses that success. */
   bool status_case_trailing_empty;
-  /* The two case lists execute in sequence, not as alternatives. */
-  bool status_case_ordered_pair;
+  /* The nonempty case lists execute in sequence, not as alternatives. */
+  bool status_case_ordered;
   /* Effective timing mode for this compound's local syntactic pipeline. A
    * later compound member inherits the mode without becoming a direct timing
    * target; only an incoming TIME edge identifies the CMD/GROUP carrying the

@@ -14648,15 +14648,14 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
   uint8_t entry[SHELL_DEP_MAX_NODES] = {0};
   uint8_t scope[SHELL_DEP_MAX_NODES];
 
-  _Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX, "status stage count");
+  _Static_assert(SHELL_DEP_MAX_NODES <= SHELL_DEP_STATUS_CASE_PREVIOUS,
+                 "case predecessor indices must fit below the tag");
   _Static_assert(SHELL_MAX_GROUPS <= UINT8_MAX, "status scope index");
   bool any = false;
   for (uint32_t i = 0; i < fast->group_count; ++i) {
     const shell_group_t *group = &fast->groups[i];
-    bool supported_case = group->kind == SHELL_GROUP_CASE &&
-                          context->cases->status_selector[i] &&
-                          (!context->cases->group[i].sequential ||
-                           context->cases->group[i].body_choices <= 2);
+    bool supported_case =
+        group->kind == SHELL_GROUP_CASE && context->cases->status_selector[i];
     eligible[i] = context->group_node[i] != UINT32_MAX &&
                   (dep_status_group_supported(group->kind) || supported_case) &&
                   group->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
@@ -14733,17 +14732,19 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
       if (role != SHELL_RANGE_ROLE_CASE) {
         eligible[g] = false;
       } else if (context->cases->possible[context->cases->arm_base[g] + a]) {
-        if (context->cases->group[g].sequential) {
-          if (section[g] && arm[g] != a) {
-            uint32_t owner = dep_snapshot_event_owner(context, event);
-            if (owner == UINT32_MAX) {
-              eligible[g] = false;
-              continue;
-            }
-            entry[owner] = SHELL_DEP_STATUS_CASE_CONTINUATION;
+        if (context->cases->group[g].sequential &&
+            (!section[g] || arm[g] != a)) {
+          uint32_t owner = dep_snapshot_event_owner(context, event);
+          if (owner == UINT32_MAX) {
+            eligible[g] = false;
+            continue;
+          }
+          /* In an ordered case, section stores the previous head plus one. */
+          if (section[g]) {
+            entry[owner] = SHELL_DEP_STATUS_CASE_PREVIOUS | (section[g] - 1u);
             scope[owner] = (uint8_t)g;
           }
-          section[g] = role;
+          section[g] = (uint8_t)(owner + 1u);
           arm[g] = a;
         }
         ++count[g];
@@ -14825,9 +14826,9 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
       group->status_case_empty = empty_case;
       group->status_case_trailing_empty =
           kind == SHELL_GROUP_CASE && dispatch->trailing_empty;
-      group->status_case_ordered_pair = kind == SHELL_GROUP_CASE &&
-                                        dispatch->sequential &&
-                                        dispatch->body_choices == 2;
+      group->status_case_ordered = kind == SHELL_GROUP_CASE &&
+                                   dispatch->sequential &&
+                                   dispatch->body_choices > 1;
       group->status_case_body_count =
           kind == SHELL_GROUP_CASE ? dispatch->body_choices : 0;
       group->status_file_redirections =
@@ -16503,6 +16504,13 @@ bool shellsplit_test_resolved_edge_scan_work_contract(void) {
 }
 #endif
 
+/* Only endpoints are removed, so a certified body head always survives. */
+static SHELL_NONNULL(2) uint8_t
+    dep_remap_case_previous(uint8_t entry, const uint32_t *remap) {
+  const unsigned tag = SHELL_DEP_STATUS_CASE_PREVIOUS;
+  return entry & tag ? (uint8_t)(tag | remap[entry & (tag - 1u)]) : entry;
+}
+
 /* An output process substitution creates its collector before source-order
  * descriptor routing is resolved. If a later redirect or close replaces that
  * descriptor, the nested command still executes but receives no payload from
@@ -16625,6 +16633,8 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
     }
     shell_dep_node_t *current = &graph->nodes[destination];
     if (current->type == SHELL_NODE_CMD) {
+      current->cmd.if_status_entry =
+          dep_remap_case_previous(current->cmd.if_status_entry, remap);
       for (uint32_t i = 0; i < SHELL_DEP_LAUNCH_FD_COUNT; ++i) {
         uint16_t file = current->cmd.launch_files[i];
         if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN &&
@@ -16646,6 +16656,8 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
             remap[current->cmd.pipe_stdout_target];
     }
     if (current->type == SHELL_NODE_GROUP) {
+      current->group.if_status_entry =
+          dep_remap_case_previous(current->group.if_status_entry, remap);
       if (current->group.pipeline_time_id != 0)
         current->group.pipeline_time_id =
             remap[current->group.pipeline_time_id - 1] + 1;
@@ -20631,7 +20643,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->group.status_stage_count = 0;
       node->group.status_case_empty = false;
       node->group.status_case_trailing_empty = false;
-      node->group.status_case_ordered_pair = false;
+      node->group.status_case_ordered = false;
       node->group.status_case_body_count = 0;
       node->group.status_file_redirections = false;
       node->group.if_status_entry = SHELL_DEP_IF_LIST_NONE;

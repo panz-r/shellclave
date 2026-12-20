@@ -6525,6 +6525,31 @@ TEST(endpoint_compaction_work_accounting) {
   pass_count++;
 }
 
+TEST(case_predecessor_after_endpoint_compaction) {
+  const char source[] =
+      "echo x > >(cat) >out; "
+      "case a in a) probe;& b) { inspect; };& c) verify;; esac";
+  shell_dep_graph_t graph;
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int probe = find_cmd_tokens(&graph, "probe", NULL);
+  int verify = find_cmd_tokens(&graph, "verify", NULL);
+  ASSERT(probe >= 0 && verify >= 0);
+  unsigned groups = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *n = &graph.nodes[i];
+    if (n->type != SHELL_NODE_GROUP || n->group.kind != SHELL_GROUP_BRACE)
+      continue;
+    ASSERT(n->group.if_status_entry ==
+           (SHELL_DEP_STATUS_CASE_PREVIOUS | (unsigned)probe));
+    ASSERT(graph.nodes[verify].cmd.if_status_entry ==
+           (SHELL_DEP_STATUS_CASE_PREVIOUS | i));
+    ++groups;
+  }
+  ASSERT(groups == 1);
+  pass_count++;
+}
+
 TEST(capture_endpoint_work_accounting) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   shell_dep_graph_t graph;
@@ -41926,6 +41951,7 @@ int main(int argc, char **argv) {
   RUN(descending_owner_use_index_scaling);
   RUN(external_publication_order);
   RUN(endpoint_compaction_work_accounting);
+  RUN(case_predecessor_after_endpoint_compaction);
   RUN(capture_endpoint_work_accounting);
   RUN(nested_capture_publication_scaling);
   RUN(indexed_named_route_mutations);
