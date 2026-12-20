@@ -36473,8 +36473,8 @@ static SHELL_NONNULL(1, 3) const dep_loop_variable_t
     unsigned char byte = variable->value->word.first[j];
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted() ||
-        !(shell_ascii_alnum(byte) || shell_ascii_in("._/-", byte) ||
-          shell_ascii_in(" *?[]", byte)))
+        !(byte >= 128u || shell_ascii_alnum(byte) ||
+          shell_ascii_in("._/- *?[]", byte)))
       return NULL;
   }
   return variable;
