@@ -1133,6 +1133,13 @@ shell_error_t shell_case_select_arms(const char *source,
     bool empty_fallthrough = group->end && !forced && remaining &&
                              fallthrough && !clause->command_count &&
                              !clause->group_count;
+    /* Before any body has run, either outcome of a final empty arm
+     * succeeds without changing descriptor or directory state. */
+    if (value && match == SHELL_CASE_MAY_MATCH && !has_successor && !ran_body &&
+        !clause->command_count && !clause->group_count) {
+      selected[arm] = false;
+      continue;
+    }
     if (match == SHELL_CASE_UNSUPPORTED_PATTERN ||
         (value && match == SHELL_CASE_MAY_MATCH && !empty_retest &&
          !empty_fallthrough))
