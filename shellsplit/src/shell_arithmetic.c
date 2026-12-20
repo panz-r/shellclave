@@ -401,6 +401,15 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return nonzero_magnitude(a ^ b);
       }
     }
+    if (left.boolean && right.known && right.value >= 0 && right.value < 64 &&
+        (op == OP_LEFT || op == OP_RIGHT)) {
+      if (right.value == 0)
+        return left;
+      if (op == OP_RIGHT)
+        return known(0);
+      if (right.value < 63)
+        return (arithmetic_value_t){.defined = true};
+    }
     /* Both Boolean shift counts are valid. Keep left shifts within
      * the signed range even for the larger possible count. */
     if (left.known && left.value >= 0 && right.boolean &&
