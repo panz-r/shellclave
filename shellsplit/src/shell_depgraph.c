@@ -37822,7 +37822,12 @@ static SHELL_NONNULL(1) bool dep_loop_comparison_path_spelling(const char *word,
                      word[j + 1u] == '0' && word[j + 2u] == '0' &&
                      word[j + 3u] >= '0' && word[j + 3u] <= '7' &&
                      shell_ascii_xdigit(word[j + 4u]);
-    size_t width = ascii_ucn        ? 5u
+    bool ascii_long_ucn = word[j] == 'U' && length - j >= 10u &&
+                          !memcmp(word + j + 1u, "000000", 6u) &&
+                          word[j + 7u] >= '0' && word[j + 7u] <= '7' &&
+                          shell_ascii_xdigit(word[j + 8u]);
+    size_t width = ascii_long_ucn   ? 9u
+                   : ascii_ucn      ? 5u
                    : hex || octal   ? 3u
                    : word[j] == 't' ? 1u
                                     : 0u;
