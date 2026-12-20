@@ -1919,11 +1919,17 @@ static SHELL_NONNULL(1) bool case_proof_islands_cover(const char *source,
   unsigned char text[SHELL_CASE_LOCAL_BYTES];
   case_pattern_builder_t target = {.bytes = text, .capacity = length};
   if (!case_pattern_project(source + start, length, &target) ||
-      target.has_star || !case_proof_ascii_span(text, target.length))
+      !case_proof_ascii_span(text, target.length))
     return false;
-  size_t after;
-  return case_proof_find_island(text, 0, target.length, source + stars[0] + 1,
-                                stars[1] - stars[0] - 1, &after);
+  size_t split = target.has_star ? target.prefix_length : target.length;
+  const char *island = source + stars[0] + 1;
+  size_t island_length = stars[1] - stars[0] - 1, after;
+  /* A match across the target star is not mandatory: the star can insert
+   * an arbitrary sequence between the two anchored runs. */
+  return case_proof_find_island(text, 0, split, island, island_length,
+                                &after) ||
+         case_proof_find_island(text, split, target.length, island,
+                                island_length, &after);
 }
 
 static SHELL_NONNULL(1, 2) bool case_alternative_covered(
