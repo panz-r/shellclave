@@ -1212,13 +1212,13 @@ shell_error_t shell_case_select_arms(const char *source,
     if (match == SHELL_CASE_MATCH_LIMIT)
       return SHELL_ETRUNC;
     if (prove_missing_suffix) {
-      /* Only original-pattern tests are reachable. A nonbreaking arm
-       * may force a body later, so this proof covers breaking arms only. */
-      if (fallthrough || retest || match == SHELL_CASE_UNSUPPORTED_PATTERN ||
+      /* Empty retests continue testing the same selector without effects.
+       * A fallthrough can still force a later body. */
+      if (fallthrough || match == SHELL_CASE_UNSUPPORTED_PATTERN ||
           ((clause->command_count || clause->group_count) &&
            match != SHELL_CASE_NO_MATCH))
         return SHELL_EPARSE;
-      if (match == SHELL_CASE_MATCH) {
+      if (!retest && match == SHELL_CASE_MATCH) {
         /* A certain empty break ends this path. Later patterns still need
          * admission, but their bodies cannot change the continuation. */
         prove_missing_suffix = false;
