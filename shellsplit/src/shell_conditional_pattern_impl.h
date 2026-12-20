@@ -988,8 +988,23 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
         p->bytes[at + 1u] == '.' && !p->quoted[at + 1u]) {
       unsigned char member;
       size_t after = conditional_symbol_end(p, at, '.', &member);
-      if (!after || after > end || conditional_range_follows(p, after))
+      if (!after || after > end)
         return SHELL_CASE_UNSUPPORTED_PATTERN;
+      if (conditional_range_follows(p, after)) {
+        size_t rhs = after + 1u;
+        if (rhs + 1u >= end || p->quoted[rhs] || p->quoted[rhs + 1u] ||
+            p->bytes[rhs] != '[' || p->bytes[rhs + 1u] != '.')
+          return SHELL_CASE_UNSUPPORTED_PATTERN;
+        unsigned char endpoint;
+        size_t stop = conditional_symbol_end(p, rhs, '.', &endpoint);
+        if (!stop || stop > end || endpoint != member)
+          return SHELL_CASE_UNSUPPORTED_PATTERN;
+        if (!shell_source_work_charge(stop - after))
+          return SHELL_CASE_MATCH_LIMIT;
+        after = stop;
+        has_class = true;
+        excluded = false;
+      }
       witness |= byte == member;
       at = after;
       continue;

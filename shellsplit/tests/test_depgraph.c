@@ -24705,6 +24705,20 @@ TEST(composed_mixed_raw_to_named_range) {
   pass_count++;
 }
 
+TEST(ordinary_equal_named_collating_range_witness) {
+  shell_dep_graph_t graph;
+  static const char *const scripts[] = {
+      "case '/' in [[.slash.]-[.solidus.]]) cat <p/yes;; *) cat <p/no;; esac",
+      "case '/' in [![.slash.]-[.solidus.]]) cat <p/no;; *) cat <p/yes;; esac",
+  };
+  for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
+    ASSERT(parse(scripts[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  pass_count++;
+}
+
 TEST(case_ordinary_portable_digit_class) {
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
@@ -34851,6 +34865,7 @@ int main(int argc, char **argv) {
   RUN(ordinary_equal_punctuation_range_endpoints);
   RUN(composed_mixed_named_to_raw_range);
   RUN(composed_mixed_raw_to_named_range);
+  RUN(ordinary_equal_named_collating_range_witness);
   RUN(case_ordinary_portable_digit_class);
   RUN(case_set_compound_digit_class);
   RUN(case_utf8_members_with_ascii_selector);
