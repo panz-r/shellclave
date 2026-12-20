@@ -1789,8 +1789,11 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
              tail.routes[match].value != slots.routes[i].value)
         match++;
       if (match == tail.count) {
-        if (!dep_route_set_add(&tail, slots.routes[i]))
+        /* The lookup already proved the descriptor is not in this set. */
+        if (tail.count >= SHELL_DEP_TIME_MAX_EXTERNAL_FDS)
           return false;
+        tail.routes[tail.count++] = slots.routes[i];
+        tail.ready = true;
         tail_domains[match] = (shell_fd_occupancy_t){0, 0};
         tail_lows[match] = -2;
       }
