@@ -20475,6 +20475,18 @@ TEST(lowered_loop_printf_signed_decimal_data) {
   pass_count++;
 }
 
+TEST(lowered_loop_operandless_times) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in x y; do times >out; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in x; do times -Z >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do times value >out; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_printf_escape_data) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do printf '%b' \"$i\\\\n\" >out; done", &graph) ==
@@ -35630,6 +35642,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_printf_terminal_short_hex);
   RUN(lowered_loop_printf_escape_data_literal_field);
   RUN(lowered_loop_printf_signed_decimal_data);
+  RUN(lowered_loop_operandless_times);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_printf_left_aligned_literal_fields);
   RUN(lowered_loop_printf_left_aligned_precision_only);

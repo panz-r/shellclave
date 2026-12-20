@@ -30475,7 +30475,11 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
       }
     } else if (!dep_for_stable_command(&tokens.tokens[command_word])) {
       uint32_t first = command_word + 1;
-      if (dep_token_static_equals(&tokens.tokens[command_word], "umask")) {
+      if (dep_token_static_equals(&tokens.tokens[command_word], "times")) {
+        if (dep_loop_next_operand(&tokens, first) != tokens.count)
+          goto failed;
+      } else if (dep_token_static_equals(&tokens.tokens[command_word],
+                                         "umask")) {
         /* Each actual argument must be a known print option. Route
          * admission remains the responsibility of the redirect walk. */
         bool end_options = false;
@@ -45864,6 +45868,8 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     return false;
   if (dep_for_stable_command(&target) || dep_loop_is_test_command(&target))
     return true;
+  if (dep_token_static_equals(&target, "times"))
+    return cmd->token_count == 1;
   if (dep_token_static_equals(&target, "umask")) {
     for (uint32_t i = 1; i < cmd->token_count; ++i) {
       dep_token_t option = {cmd->tokens[i], cmd->token_lens[i]};
@@ -48894,6 +48900,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             /* The metadata pass checked these builtins' argv shapes. */
             admitted = dep_for_stable_command(&word) ||
                        dep_token_static_equals(&word, "printf") ||
+                       dep_token_static_equals(&word, "times") ||
                        dep_token_static_equals(&word, "umask");
           }
         }
