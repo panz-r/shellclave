@@ -27905,7 +27905,8 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     return true;
   }
   if (*state == DEP_PRINTF_LONG_DOUBLE_LENGTH) {
-    *state = shell_ascii_in("fFeEgG", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+    *state =
+        shell_ascii_in("fFeEgGaA", byte) ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
   if (*state == DEP_PRINTF_PERCENT && byte == 'j') {
