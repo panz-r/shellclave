@@ -27385,7 +27385,9 @@ static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
      * variable or interpreting the argument as a shell word again. */
     *state = byte == 's' || byte == 'q' || byte == 'Q' || byte == 'c' ||
                      byte == 'b' || byte == 'd' || byte == 'i' || byte == 'o' ||
-                     byte == 'u' || byte == 'x' || byte == 'X' || byte == '%'
+                     byte == 'u' || byte == 'x' || byte == 'X' || byte == '%' ||
+                     byte == 'f' || byte == 'F' || byte == 'e' || byte == 'E' ||
+                     byte == 'g' || byte == 'G'
                  ? DEP_PRINTF_TEXT
                  : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
