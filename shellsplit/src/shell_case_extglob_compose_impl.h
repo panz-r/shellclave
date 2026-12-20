@@ -286,6 +286,30 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
     if (c >= 128) {
       size_t width = shell_scalar_utf8_width((const char *)n->word->bytes + i,
                                              n->word->count - i);
+      size_t middle = i + width;
+      if (width > 1u && !n->word->quoted[i] &&
+          case_nfa_active(n, middle, '-') &&
+          width <= n->word->count - middle - 1u &&
+          !memcmp(n->word->bytes + i, n->word->bytes + middle + 1u, width)) {
+        for (size_t j = 0; j < width; ++j)
+          if (n->word->quoted[i + j] || n->word->quoted[middle + 1u + j])
+            return false;
+        if (!shell_source_work_charge(2u * width))
+          return false;
+        if (n->utf8) {
+          if (n->wide_count >= sizeof n->wide_positions)
+            return false;
+          /* Raw identical wide endpoints use the same total-order tie
+           * break as ASCII; this is one exact character in UTF-8. */
+          n->wide_positions[n->wide_count++] = (uint8_t)i;
+          ++set.wide_count;
+        } else {
+          set.excluded = 0;
+          set.uncertain = n->uncertain_set = true;
+        }
+        i = middle + width;
+        continue;
+      }
       if (width <= 1 || n->wide_count >= sizeof n->wide_positions ||
           !shell_source_work_charge(width - 1))
         return false;
