@@ -19,6 +19,8 @@ typedef struct {
    * on intmax_t width. This is narrower than a general nonzero fact. */
   bool boundary_quotient;
   bool nonzero;
+  /* The value is defined but its truth is not established. */
+  bool defined;
   /* Optional low-bit proof for a defined, inexact result. Zero means absent. */
   enum { PARITY_UNKNOWN, PARITY_EVEN, PARITY_ODD } parity;
   /* For a nonzero inexact value, value may hold its positive magnitude. */
@@ -176,6 +178,10 @@ static SHELL_NONNULL(3) bool multiply(int64_t a, int64_t b, int64_t *out) {
 
 static bool truth_known(arithmetic_value_t value) {
   return value.known || value.boundary_quotient || value.nonzero;
+}
+
+static bool evaluation_defined(arithmetic_value_t value) {
+  return truth_known(value) || value.defined;
 }
 
 static bool truth_nonzero(arithmetic_value_t value) {
@@ -480,6 +486,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       if (op == OP_GT || op == OP_LE)
         return known(op == OP_LE);
     }
+    if ((op == OP_EQ || op == OP_NE || op == OP_LT || op == OP_LE ||
+         op == OP_GT || op == OP_GE) &&
+        evaluation_defined(left) && evaluation_defined(right))
+      return (arithmetic_value_t){.defined = true};
     return (arithmetic_value_t){0};
   }
   int64_t a = left.value, b = right.value, result;
@@ -668,7 +678,7 @@ static SHELL_NONNULL(1) arithmetic_value_t
                 arithmetic_value_t value) {
   /* Visit unary source backwards once; physical continuations contain no
    * operator bytes. This preserves exact operator order without a stack. */
-  for (size_t i = end; truth_known(value) && i > start;) {
+  for (size_t i = end; evaluation_defined(value) && i > start;) {
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_resource_error() != SHELL_OK) {
       p->valid = false;
@@ -676,8 +686,12 @@ static SHELL_NONNULL(1) arithmetic_value_t
     }
     char c = p->source[--i];
     if (!value.known) {
-      if (c == '!')
+      if (c == '!' && truth_nonzero(value))
         value = known(0);
+      else if (value.defined && c == '-')
+        value = (arithmetic_value_t){0};
+      else if (value.defined)
+        continue;
       else if (c == '~' && parity(value) == PARITY_EVEN)
         value = nonzero_magnitude(1);
       else if (c == '~' || (c == '-' && !value.magnitude_known))
@@ -927,7 +941,7 @@ static SHELL_NONNULL(1) arithmetic_value_t parse_comma(arithmetic_parser_t *p) {
       /* The left expression must evaluate successfully, but comma does
        * not need its exact value. Unknowns which may fail still block
        * a proof of the right-hand result. */
-      if (!truth_known(frame->left))
+      if (!evaluation_defined(frame->left))
         value = (arithmetic_value_t){0};
       /* Fall through to the next comma. */
       /* fall through */
