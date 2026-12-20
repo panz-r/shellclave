@@ -1293,6 +1293,7 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd /tmp{part} && pwd", "/home/user", "/tmp{part}"},
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
+      {"help -- 'docs/[ab]' && cd /tmp; printf x", "/home/user", "/home/user"},
       {"umask 'u=rw,g' && cd /tmp; printf x", "/home/user", "/home/user"},
       {"wait -- 123x 123 && cd /tmp; printf x", "/home/user", "/home/user"},
       {"history -d12x -- ignored && cd /tmp; printf x", "/home/user",
@@ -1426,6 +1427,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "help -- '[c/]d' && cd \"$destination\"; printf x",
       "umask 'u=rw,g=r' && cd \"$destination\"; printf x",
       "wait -- unknown 123 && cd \"$destination\"; printf x",
       "history -d12 -- ignored && cd \"$destination\"; printf x",
