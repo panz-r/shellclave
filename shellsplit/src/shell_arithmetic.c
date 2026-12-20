@@ -989,6 +989,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
          (right.lower_two && (left.boolean || left.upper_two))) &&
         (truth_nonzero(left) || truth_nonzero(right)))
       return known(op == OP_NE);
+    /* The largest magnitude in either small interval is two. */
+    if ((op == OP_EQ || op == OP_NE) &&
+        (((left.lower_two || left.upper_two) && magnitude_known(right) &&
+          defined_magnitude(right) > 2) ||
+         ((right.lower_two || right.upper_two) && magnitude_known(left) &&
+          defined_magnitude(left) > 2)))
+      return known(op == OP_NE);
     /* Values with different low bits cannot be equal. Equal low
      * bits alone do not prove equality. */
     if (op == OP_EQ || op == OP_NE) {
