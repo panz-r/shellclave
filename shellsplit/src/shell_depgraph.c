@@ -12217,6 +12217,31 @@ static SHELL_NONNULL(1) bool dep_dirs_bad_positive_index(
   return false;
 }
 
+typedef struct {
+  size_t position;
+  bool valid;
+} dep_dirs_small_index_t;
+
+static SHELL_NONNULL(2) bool dep_dirs_small_index_byte(unsigned char byte,
+                                                       void *context) {
+  dep_dirs_small_index_t *index = context;
+  if (index->position == 0)
+    index->valid = byte == '+' || byte == '-';
+  else
+    index->valid &= index->position == 1 && byte >= '0' && byte <= '9';
+  ++index->position;
+  return true;
+}
+
+/* Clear happens before indexing. Bound this proof to one-digit indices. */
+static SHELL_NONNULL(1) bool dep_dirs_small_valid_index(
+    const dep_token_t *word) {
+  dep_dirs_small_index_t index = {0};
+  return shell_source_visit_static_argument(
+             word->start, word->len, dep_dirs_small_index_byte, &index) &&
+         index.valid && index.position == 2;
+}
+
 /* The clear option returns before printing the stack even with presentation
  * options. The option terminator prevents any later word reaching the scan. */
 static SHELL_NONNULL(1) bool dep_dirs_clear_only(const dep_token_list_t *tokens,
@@ -12232,7 +12257,8 @@ static SHELL_NONNULL(1) bool dep_dirs_clear_only(const dep_token_list_t *tokens,
       clear = true;
     else if (!dep_token_static_equals(word, "-l") &&
              !dep_token_static_equals(word, "-p") &&
-             !dep_token_static_equals(word, "-v"))
+             !dep_token_static_equals(word, "-v") &&
+             !dep_dirs_small_valid_index(word))
       return false;
   }
   return clear;
