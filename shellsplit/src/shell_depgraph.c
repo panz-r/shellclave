@@ -3455,16 +3455,26 @@ static SHELL_NONNULL(3) bool dep_cd_option_byte(unsigned char byte,
 
 /* No cd option consumes an argument. Thus two guaranteed pathname words
  * after an uncertain option or operand force failure regardless of how the
- * earlier word expands. Restrict this proof to bare absolute literals. */
+ * earlier word expands. Before --, require bare absolute literals. */
 static SHELL_NONNULL(1) bool cd_definite_excess_paths(
     const dep_token_list_t *tokens, uint32_t first) {
   unsigned paths = 0;
+  bool end_options = false;
   for (uint32_t i = first; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
-    if (word->start[0] == '/' &&
-        !shell_source_argument_has_dynamic_syntax(word->start, word->len) &&
+    if (!end_options && dep_token_static_equals(word, "--")) {
+      /* Whether -- ends the options or is already an operand, subsequent
+       * guaranteed fields cannot be consumed as options. */
+      end_options = true;
+      continue;
+    }
+    if ((end_options
+             ? shell_builtin_word_guarantees_argument(word->start, word->len)
+             : word->start[0] == '/' &&
+                   !shell_source_argument_has_dynamic_syntax(word->start,
+                                                             word->len)) &&
         ++paths == 2)
       return true;
   }
