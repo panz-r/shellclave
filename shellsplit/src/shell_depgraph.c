@@ -29481,7 +29481,8 @@ static SHELL_NONNULL(1,
 static SHELL_NONNULL(1) unsigned dep_loop_duplicate_file(
     const dep_token_t *tokens) {
   const dep_token_t *op = &tokens[2], *number = &tokens[3];
-  if (number->len != 1 || classify_redirect(op) != DEP_REDIRECT_DUP)
+  if (classify_redirect(op) != DEP_REDIRECT_DUP ||
+      shell_source_argument_has_dynamic_syntax(number->start, number->len))
     return 0;
   size_t after = 0, end;
   uint32_t target = 1;
@@ -29495,9 +29496,13 @@ static SHELL_NONNULL(1) unsigned dep_loop_duplicate_file(
                                               &end) ||
       end != op->len)
     return 0;
+  uint32_t source;
+  if (shell_process_classify_static_fd_target(
+          number->start, number->len, &source) != SHELL_PROCESS_FD_TARGET_FD)
+    return 0;
   unsigned file = dep_loop_redirect(tokens, tokens + 1);
-  return ((file == (1u << 1) && target == 2 && number->start[0] == '1') ||
-          (file == (1u << 2) && target == 1 && number->start[0] == '2'))
+  return ((file == (1u << 1) && target == 2 && source == 1) ||
+          (file == (1u << 2) && target == 1 && source == 2))
              ? 1u << target
              : 0u;
 }
