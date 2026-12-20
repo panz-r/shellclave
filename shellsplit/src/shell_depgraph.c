@@ -27308,6 +27308,25 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
                                             : DEP_PRINTF_INVALID_FORMAT;
 }
 
+/* Short help uses only the compiled-in builtin's summary. Restrict its
+ * topic to a plain name; do not model help's long file-backed output. */
+static SHELL_NONNULL(3) bool dep_loop_help_topic_byte(unsigned char byte,
+                                                      size_t offset,
+                                                      void *context) {
+  bool *plain = context;
+  *plain &= shell_ascii_alnum(byte) || byte == '_' || (offset && byte == '-');
+  return true;
+}
+
+static SHELL_NONNULL(1) bool dep_loop_help_topic(const dep_token_t *topic) {
+  bool plain = true;
+  size_t decoded;
+  return shell_word_visit_static_value(topic->start, topic->len,
+                                       dep_loop_help_topic_byte, &plain,
+                                       &decoded) &&
+         plain && decoded;
+}
+
 /* These option words print the current mask without setting it. */
 static SHELL_NONNULL(1) bool dep_loop_umask_query_option(
     const dep_token_t *option) {
@@ -30533,7 +30552,18 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
       }
     } else if (!dep_for_stable_command(&tokens.tokens[command_word])) {
       uint32_t first = command_word + 1;
-      if (dep_token_static_equals(&tokens.tokens[command_word], "times")) {
+      if (dep_token_static_equals(&tokens.tokens[command_word], "help")) {
+        uint32_t option = dep_loop_next_operand(&tokens, first);
+        if (option == tokens.count ||
+            !dep_token_static_equals(&tokens.tokens[option], "-s"))
+          goto failed;
+        uint32_t topic = dep_loop_next_operand(&tokens, option + 1);
+        if (topic == tokens.count ||
+            !dep_loop_help_topic(&tokens.tokens[topic]) ||
+            dep_loop_next_operand(&tokens, topic + 1) != tokens.count)
+          goto failed;
+      } else if (dep_token_static_equals(&tokens.tokens[command_word],
+                                         "times")) {
         if (dep_loop_next_operand(&tokens, first) != tokens.count)
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
@@ -45930,6 +45960,15 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     return true;
   if (dep_token_static_equals(&target, "times"))
     return cmd->token_count == 1;
+  if (dep_token_static_equals(&target, "help")) {
+    if (cmd->token_count != 3)
+      return false;
+    dep_token_t option = {cmd->tokens[1], cmd->token_lens[1]};
+    dep_token_t topic = {cmd->tokens[2], cmd->token_lens[2]};
+    return option.start && option.len && topic.start && topic.len &&
+           dep_token_static_equals(&option, "-s") &&
+           dep_loop_help_topic(&topic);
+  }
   if (dep_token_static_equals(&target, "umask")) {
     for (uint32_t i = 1; i < cmd->token_count; ++i) {
       dep_token_t option = {cmd->tokens[i], cmd->token_lens[i]};
@@ -48961,6 +49000,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             admitted = dep_for_stable_command(&word) ||
                        dep_token_static_equals(&word, "printf") ||
                        dep_token_static_equals(&word, "times") ||
+                       dep_token_static_equals(&word, "help") ||
                        dep_token_static_equals(&word, "umask");
           }
         }
