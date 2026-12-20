@@ -12690,9 +12690,9 @@ static SHELL_NONNULL(2) bool dep_umask_symbolic_byte(unsigned char byte,
   dep_umask_symbolic_t *mode = context;
   if (!mode->seen) {
     mode->seen = true;
-    mode->symbolic_start = shell_ascii_alpha(byte) != 0;
-    /* A letter that is not a class is not a valid leading operator. */
-    mode->invalid = mode->symbolic_start && !shell_ascii_in("ugoa", byte);
+    mode->symbolic_start =
+        byte >= ' ' && byte <= '~' && !shell_ascii_digit(byte);
+    mode->invalid = mode->symbolic_start && !shell_ascii_in("ugoa+-=", byte);
   }
   /* When the class prefix ends, the next byte must be an operator. */
   if (mode->only_who && !shell_ascii_in("ugoa+-=", byte))
@@ -12723,7 +12723,8 @@ static SHELL_NONNULL(1) bool dep_umask_bad_symbolic_mode(
     dep_umask_symbolic_t mode = {.only_who = true};
     return shell_source_visit_static_argument(word->start, word->len,
                                               dep_umask_symbolic_byte, &mode) &&
-           mode.symbolic_start && (mode.invalid || mode.only_who);
+           (!mode.seen ||
+            (mode.symbolic_start && (mode.invalid || mode.only_who)));
   }
   return false;
 }
