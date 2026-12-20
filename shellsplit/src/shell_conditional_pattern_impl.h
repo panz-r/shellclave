@@ -1217,6 +1217,16 @@ static SHELL_NONNULL(1) bool case_arm_suffix_empty(
   return true;
 }
 
+static SHELL_NONNULL(1, 2, 3) bool case_same_pattern_spelling(
+    const char *source, const shell_case_clause_t *a,
+    const shell_case_clause_t *b) {
+  size_t bytes = a->body_start - a->patterns_start;
+  return bytes == b->body_start - b->patterns_start &&
+         shell_source_work_charge(bytes) &&
+         memcmp(source + a->patterns_start, source + b->patterns_start,
+                bytes) == 0;
+}
+
 shell_error_t shell_case_select_arms(const char *source,
                                      const shell_parse_result_t *parsed,
                                      const shell_group_t *group,
@@ -1235,11 +1245,14 @@ shell_error_t shell_case_select_arms(const char *source,
   bool selected[SHELL_MAX_CASE_CLAUSES];
   shell_case_dispatch_t result = {.first_body = UINT16_MAX};
   uint16_t next = group->case_first_clause;
+  const shell_case_clause_t *previous_break = NULL;
   for (uint16_t arm = 0; arm < group->case_clause_count; ++arm) {
     if (shell_source_resource_error() != SHELL_OK)
       return SHELL_ETRUNC;
     const shell_case_clause_t *clause = &parsed->case_clauses[next];
     next = clause->next;
+    const shell_case_clause_t *prior_break = previous_break;
+    previous_break = NULL;
     /* Only a closed case proves that a missing link ends the case. */
     bool has_successor = next != UINT16_MAX || !group->end;
     bool fallthrough =
@@ -1359,6 +1372,17 @@ shell_error_t shell_case_select_arms(const char *source,
       selected[arm] = false;
       continue;
     }
+    bool ordinary_test =
+        !subject && remaining && !forced && !result.sequential && group->end;
+    if (ordinary_test && prior_break &&
+        case_same_pattern_spelling(source, prior_break, clause))
+      match = SHELL_CASE_NO_MATCH;
+    if (shell_source_resource_error() != SHELL_OK)
+      return SHELL_ETRUNC;
+    /* Reaching the next test means this breaking arm did not match.
+     * With static identical patterns, repeating it cannot match either. */
+    if (ordinary_test && !fallthrough && !retest)
+      previous_break = clause;
     selected[arm] = forced || (remaining && match != SHELL_CASE_NO_MATCH);
     if (selected[arm]) {
       if (!group->end && !subject && (fallthrough || retest))
