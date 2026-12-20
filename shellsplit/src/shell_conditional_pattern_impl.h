@@ -668,17 +668,21 @@ static SHELL_NONNULL(1) bool question_pattern_valid_utf8(
 
 typedef struct {
   pattern_builder_t pattern;
-  bool non_ascii;
+  bool non_ascii, bare_open;
 } case_extended_builder_t;
 
 static SHELL_NONNULL(3) bool case_extended_byte(unsigned char byte, bool quoted,
                                                 void *context) {
-  /* Do not project active bracket syntax to literal runs. Quoted and escaped
-   * wildcard bytes remain literal. */
   case_extended_builder_t *builder = context;
+  if (!quoted) {
+    /* Bash matches an opener literally when no closing bracket follows.
+     * Leave any possible bracket expression to its dedicated admission. */
+    if (byte == '(' || byte == ')' || (builder->bare_open && byte == ']'))
+      return false;
+    builder->bare_open |= byte == '[';
+  }
   builder->non_ascii |= byte >= 128;
-  return byte && (quoted || (byte != '[' && byte != '(' && byte != ')')) &&
-         pattern_byte(byte, quoted, &builder->pattern);
+  return byte && pattern_byte(byte, quoted, &builder->pattern);
 }
 
 enum {
