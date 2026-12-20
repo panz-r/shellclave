@@ -36579,7 +36579,7 @@ static SHELL_NONNULL(1, 3) const dep_loop_variable_t
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted() ||
         !(byte >= 128u || shell_ascii_alnum(byte) ||
-          shell_ascii_in("._/- *?[]", byte)))
+          shell_ascii_in("._/- *?[]+@,:=", byte)))
       return NULL;
   }
   return variable;
