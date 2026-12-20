@@ -88,6 +88,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {R"(-z ${x}""${x})", "", true, true, 2},
       {"-f ${x}${x}", "", false, true, 2},
       {"-e $''${x}", "", false, true, 1},
+      {"-e ${x-}", nullptr, false, true, 1, SHELL_DEP_SCALAR_NULLISH},
+      {"-e ${x-note}", nullptr, false, false, 1, SHELL_DEP_SCALAR_NULLISH},
       {"-e ${x:+}", nullptr, false, true, 1, SHELL_DEP_SCALAR_PRESENT},
       {"-e ${x:+selected}", nullptr, false, true, 1, SHELL_DEP_SCALAR_NULLISH},
       {"-e ${x:+selected}", nullptr, false, false, 1, SHELL_DEP_SCALAR_PRESENT},
