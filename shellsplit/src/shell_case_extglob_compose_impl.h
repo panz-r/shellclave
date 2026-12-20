@@ -214,23 +214,24 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
           if (n->word->quoted[scalar + j])
             return false;
         size_t stop = tail + 2u;
-        bool range = false;
+        bool range = false, raw_rhs = false;
         if (case_nfa_active(n, stop, '-') &&
             !case_nfa_active(n, stop + 1u, ']')) {
-          size_t rhs = stop + 3u;
-          if (!case_nfa_active(n, stop + 1u, '[') ||
-              !case_nfa_active(n, stop + 2u, '.') || rhs >= n->word->count ||
-              width > n->word->count - rhs ||
+          bool named_rhs = case_nfa_active(n, stop + 1u, '[') &&
+                           case_nfa_active(n, stop + 2u, '.');
+          size_t rhs = stop + (named_rhs ? 3u : 1u);
+          if (rhs >= n->word->count || width > n->word->count - rhs ||
               memcmp(n->word->bytes + scalar, n->word->bytes + rhs, width) ||
-              !case_nfa_active(n, rhs + width, '.') ||
-              !case_nfa_active(n, rhs + width + 1u, ']') ||
+              (named_rhs && (!case_nfa_active(n, rhs + width, '.') ||
+                             !case_nfa_active(n, rhs + width + 1u, ']'))) ||
               !shell_source_work_charge(width + 4u))
             return false;
           for (size_t j = 0; j < width; ++j)
             if (n->word->quoted[rhs + j])
               return false;
-          stop = rhs + width + 2u;
+          stop = rhs + width + (named_rhs ? 2u : 0u);
           range = true;
+          raw_rhs = !named_rhs;
         }
         if (n->utf8) {
           if (n->wide_count >= sizeof n->wide_positions)
@@ -241,9 +242,12 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
             set.excluded = 0;
             set.uncertain = n->uncertain_set = true;
           }
+        } else if (raw_rhs) {
+          /* A raw byte-mode endpoint can leave other bytes in the set. */
+          set.excluded = 0;
+          set.uncertain = n->uncertain_set = true;
         }
-        /* A standalone wide name or two identical wide names resolve only
-         * to the byte-mode invalid sentinel, outside a strict selector. */
+        /* Two identical named endpoints use the byte-mode invalid sentinel. */
         i = stop - 1u;
         continue;
       }
