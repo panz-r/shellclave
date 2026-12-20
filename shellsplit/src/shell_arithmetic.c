@@ -542,9 +542,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     /* Values with different low bits cannot be equal. Equal low
      * bits alone do not prove equality. */
     if (op == OP_EQ || op == OP_NE) {
-      if ((left.boolean && right.known &&
-           (right.value < 0 || right.value > 1)) ||
-          (right.boolean && left.known && (left.value < 0 || left.value > 1)))
+      if ((left.boolean && magnitude_known(right) &&
+           defined_magnitude(right) > 1) ||
+          (right.boolean && magnitude_known(left) &&
+           defined_magnitude(left) > 1) ||
+          (left.boolean && right.known && right.value == -1) ||
+          (right.boolean && left.known && left.value == -1))
         return known(op == OP_NE);
       int a = parity(left), b = parity(right);
       if (a != PARITY_UNKNOWN && b != PARITY_UNKNOWN && a != b)
