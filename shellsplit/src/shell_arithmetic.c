@@ -21,6 +21,8 @@ typedef struct {
   bool nonzero;
   /* The value is defined but its truth is not established. */
   bool defined;
+  /* A defined inexact Boolean holds either zero or one. */
+  bool boolean;
   /* Optional low-bit proof for a defined, inexact result. Zero means absent. */
   enum { PARITY_UNKNOWN, PARITY_EVEN, PARITY_ODD } parity;
   /* For a nonzero inexact value, value may hold its positive magnitude. */
@@ -442,6 +444,16 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     /* Inexact magnitudes bound the value on both sides of zero.
      * An exact operand beyond that interval fixes the ordering. */
     if (op == OP_LT || op == OP_LE || op == OP_GT || op == OP_GE) {
+      if (left.boolean && right.known) {
+        if (op == OP_LT && (right.value <= 0 || right.value > 1))
+          return known(right.value > 1);
+        if (op == OP_LE && (right.value < 0 || right.value >= 1))
+          return known(right.value >= 1);
+        if (op == OP_GT && (right.value < 0 || right.value >= 1))
+          return known(right.value < 0);
+        if (op == OP_GE && (right.value <= 0 || right.value > 1))
+          return known(right.value <= 0);
+      }
       if (left.magnitude_known && right.known) {
         if (right.value > left.value || right.value < -left.value)
           return known((right.value > 0) == (op == OP_LT || op == OP_LE));
@@ -498,7 +510,7 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if ((op == OP_EQ || op == OP_NE || op == OP_LT || op == OP_LE ||
          op == OP_GT || op == OP_GE) &&
         evaluation_defined(left) && evaluation_defined(right))
-      return (arithmetic_value_t){.defined = true};
+      return (arithmetic_value_t){.defined = true, .boolean = true};
     /* The executor defines signed-minimum division and remainder
      * modulo -1. A proved nonzero divisor therefore rules out failure. */
     if ((op == OP_DIV || op == OP_MOD) && evaluation_defined(left) &&
@@ -707,9 +719,10 @@ static SHELL_NONNULL(1) arithmetic_value_t
         value = known(0);
       else if (value.defined && c == '-')
         value = (arithmetic_value_t){0};
-      else if (value.defined)
-        continue;
-      else if (c == '~' && parity(value) == PARITY_EVEN)
+      else if (value.defined) {
+        if (c == '!' || c == '~')
+          value.boolean = c == '!';
+      } else if (c == '~' && parity(value) == PARITY_EVEN)
         value = nonzero_magnitude(1);
       else if (c == '~' || (c == '-' && !value.magnitude_known))
         value = (arithmetic_value_t){0};
