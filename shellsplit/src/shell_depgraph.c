@@ -36652,39 +36652,47 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
 
 /* Only the nondecisive peer of an empty comparison uses this literal.
  * No existence or identity follows from a known pathname spelling. */
-static SHELL_NONNULL(1, 3) const dep_loop_variable_t
-    *dep_loop_exact_comparison_path(const char *word, size_t length,
-                                    const dep_loop_variable_view_t *variables) {
+static SHELL_NONNULL(1, 3) shell_conditional_value_t
+    dep_loop_exact_comparison_path(const char *word, size_t length,
+                                   const dep_loop_variable_view_t *variables) {
+  shell_conditional_value_t unknown = {0};
   bool quoted = length >= 2 && word[0] == '"' && word[length - 1] == '"';
   if (!length || (!quoted && word[0] != '$'))
-    return NULL;
+    return unknown;
   const dep_loop_variable_t *variable =
       dep_loop_exact_scalar(word, length, variables);
+  dep_loop_parameter_t choice = {0};
   if (!variable) {
-    dep_loop_parameter_t choice;
     size_t quote = quoted;
     if (!dep_for_parse_parameter_expansion(word + quote, length - 2u * quote,
                                            &choice) ||
         (choice.op != '-' && choice.op != 'D') ||
         !dep_loop_literal_default(&choice))
-      return NULL;
-    /* A nonempty bound scalar wins over either form of literal default. */
+      return unknown;
     variable = dep_for_find_bound_parameter(
         variables, choice.name, choice.name_length, choice.name_logical_length);
   }
   if (!variable || variable->kind != SHELL_DEP_SCALAR_EXACT ||
-      !variable->value || !variable->value->word.first ||
-      !variable->value->word.first_length)
-    return NULL;
-  for (size_t j = 0; j < variable->value->word.first_length; ++j) {
-    unsigned char byte = variable->value->word.first[j];
+      !variable->value || !variable->value->word.first)
+    return unknown;
+  /* Retain the scalar unless an empty value selects its colon default. */
+  const char *path = variable->value->word.first;
+  size_t path_length = variable->value->word.first_length;
+  if (!path_length && choice.op == 'D') {
+    path = choice.operand;
+    path_length = choice.operand_length;
+  }
+  if (!path_length)
+    return unknown;
+  for (size_t j = 0; j < path_length; ++j) {
+    unsigned char byte = path[j];
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted() ||
         !(byte >= 128u || shell_ascii_alnum(byte) ||
           shell_ascii_in("._/- *?[]+@,:=", byte)))
-      return NULL;
+      return unknown;
   }
-  return variable;
+  return (shell_conditional_value_t){path, path_length, true};
 }
 
 /* For binary file comparisons, an exact scalar reference can contribute
@@ -36746,15 +36754,14 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                        primary->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
                        primary->predicate <= SHELL_CONDITIONAL_FILE_SAME;
     bool numeric = shell_conditional_numeric(primary->predicate);
-    const dep_loop_variable_t *comparison_path =
+    shell_conditional_value_t comparison_path =
         binary_file ? dep_loop_exact_comparison_path(word.start, word.len,
                                                      loop->variables)
-                    : NULL;
+                    : (shell_conditional_value_t){0};
     const dep_loop_variable_t *scalar =
-        comparison_path ? comparison_path
-        : ((unary_no_split && primary->operand_count == 1) ||
-           binary_string_left || ordered_string_right || binary_file ||
-           numeric) &&
+        ((unary_no_split && primary->operand_count == 1) ||
+         binary_string_left || ordered_string_right || binary_file ||
+         numeric) &&
                 word.len && word.start[0] == '$'
             ? dep_loop_exact_scalar(word.start, word.len, loop->variables)
             : NULL;
@@ -36774,11 +36781,11 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                                                    .resolved = true,
                                                    .dynamic = true};
       entry->value = &empty;
-    } else if (scalar &&
-               (comparison_path || unary_string || binary_string_left ||
-                ordered_string_right || numeric ||
-                primary->predicate == SHELL_CONDITIONAL_TERMINAL ||
-                primary->predicate == SHELL_CONDITIONAL_OPTION_SET)) {
+    } else if (comparison_path.known ||
+               (scalar &&
+                (unary_string || binary_string_left || ordered_string_right ||
+                 numeric || primary->predicate == SHELL_CONDITIONAL_TERMINAL ||
+                 primary->predicate == SHELL_CONDITIONAL_OPTION_SET))) {
       /* A test subject has one value even when its bytes are ordinary
        * argument separators or filename-pattern characters. */
       shell_dep_word_value_t *one = shell_source_scratch_take_array(
@@ -36786,12 +36793,15 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       if (!one)
         return SHELL_DEP_EWORKSPACE;
       char *bytes;
-      size_t length = scalar->value->word.first_length;
+      size_t length = comparison_path.known ? comparison_path.length
+                                            : scalar->value->word.first_length;
+      const char *input = comparison_path.known ? comparison_path.data
+                                                : scalar->value->word.first;
       shell_dep_error_t status =
           dep_for_allocate_word_record(length, one, &bytes);
       if (status != SHELL_DEP_OK)
         return status;
-      memcpy(bytes, scalar->value->word.first, length);
+      memcpy(bytes, input, length);
       entry->value = one;
     } else if ((unary_string || binary_string_left || ordered_string_right ||
                 primary->predicate == SHELL_CONDITIONAL_TERMINAL ||
@@ -36862,14 +36872,14 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
                                    primary->operand_lengths[0], variables,
                                    &left_empty) ||
          dep_loop_exact_comparison_path(source + primary->operands[0],
-                                        primary->operand_lengths[0],
-                                        variables)) &&
+                                        primary->operand_lengths[0], variables)
+             .known) &&
         (dep_loop_comparison_empty(source + primary->operands[1],
                                    primary->operand_lengths[1], variables,
                                    &right_empty) ||
          dep_loop_exact_comparison_path(source + primary->operands[1],
-                                        primary->operand_lengths[1],
-                                        variables)) &&
+                                        primary->operand_lengths[1], variables)
+             .known) &&
         (primary->predicate == SHELL_CONDITIONAL_FILE_NEWER ? left_empty
          : primary->predicate == SHELL_CONDITIONAL_FILE_OLDER
              ? right_empty
@@ -47740,13 +47750,12 @@ static SHELL_NONNULL(1, 2, 4) bool dep_sair_comparison_operands_valid(
   unsigned bits = 0;
   for (unsigned side = 0; side < 2; ++side) {
     const shell_dep_doc_t *doc = &graph->nodes[operands[side] - 1].doc;
-    const dep_loop_variable_t *path =
+    shell_conditional_value_t path =
         dep_loop_exact_comparison_path(doc->path, doc->path_len, variables);
-    if (path) {
-      size_t length = path->value->word.first_length;
+    if (path.known) {
       if (!(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) ||
-          doc->value_len != length ||
-          !shell_test_span_equal(doc->value, path->value->word.first, length))
+          doc->value_len != path.length ||
+          !shell_test_span_equal(doc->value, path.data, path.length))
         return false;
       continue;
     }
