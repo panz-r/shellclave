@@ -202,13 +202,19 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
         return false;
       if (case_nfa_active(n, after, '-') &&
           !case_nfa_active(n, after + 1u, ']')) {
-        if (!case_nfa_active(n, after + 1u, '[') ||
-            !case_nfa_active(n, after + 2u, '.'))
-          return false;
+        size_t rhs = after + 1u;
         unsigned char endpoint;
-        size_t end = conditional_symbol_span_end(
-            n->word->bytes, n->word->quoted, n->word->count, after + 1u, '.',
-            &endpoint);
+        size_t end = 0;
+        if (case_nfa_active(n, rhs, '[') && case_nfa_active(n, rhs + 1u, '.')) {
+          end =
+              conditional_symbol_span_end(n->word->bytes, n->word->quoted,
+                                          n->word->count, rhs, '.', &endpoint);
+        } else if (rhs < n->word->count &&
+                   (shell_ascii_alnum(n->word->bytes[rhs]) ||
+                    shell_ascii_in("_.:/", n->word->bytes[rhs]))) {
+          endpoint = n->word->bytes[rhs];
+          end = rhs + 1u;
+        }
         if (!end || endpoint != member)
           return false;
         after = end;
