@@ -12390,18 +12390,34 @@ static SHELL_NONNULL(2) bool dep_ulimit_alpha_byte(unsigned char byte,
  * set a limit for the default resource. */
 static SHELL_NONNULL(1) bool dep_ulimit_bad_default_value(
     const dep_token_list_t *tokens, uint32_t command) {
+  bool resource = false, seen = false, bad = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
+    if (!resource && !seen &&
+        (dep_token_static_equals(word, "-S") ||
+         dep_token_static_equals(word, "-H")))
+      continue;
+    if (!resource && !seen &&
+        (dep_token_static_equals(word, "-f") ||
+         dep_token_static_equals(word, "-n"))) {
+      resource = true;
+      continue;
+    }
+    if (seen)
+      return false;
     bool letters = true;
-    return shell_source_visit_static_argument(
-               word->start, word->len, dep_ulimit_alpha_byte, &letters) &&
-           letters && !dep_token_static_equals(word, "hard") &&
-           !dep_token_static_equals(word, "soft") &&
-           !dep_token_static_equals(word, "unlimited");
+    bad = shell_source_visit_static_argument(word->start, word->len,
+                                             dep_ulimit_alpha_byte, &letters) &&
+          letters && !dep_token_static_equals(word, "hard") &&
+          !dep_token_static_equals(word, "soft") &&
+          !dep_token_static_equals(word, "unlimited");
+    if (!resource)
+      return bad;
+    seen = true;
   }
-  return false;
+  return seen && bad;
 }
 
 typedef struct {
