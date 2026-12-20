@@ -618,6 +618,14 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         return known(bit == PARITY_EVEN);
       return (arithmetic_value_t){.defined = true, .boolean = true};
     }
+    /* Two minus either member of [1,2] is Boolean. */
+    if (op == OP_SUB && left.known && left.value == 2 && right.upper_two &&
+        truth_nonzero(right)) {
+      int bit = parity(right);
+      if (bit != PARITY_UNKNOWN)
+        return known(bit == PARITY_ODD);
+      return (arithmetic_value_t){.defined = true, .boolean = true};
+    }
     /* Reflect the interval around 1 without widening it. */
     if (op == OP_SUB && left.known && left.value == 2 &&
         (right.upper_two || right.boolean))
