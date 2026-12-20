@@ -1764,14 +1764,17 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
 /* Evaluate both neighboring lists against one bridge occurrence per
  * mode. Independently finding each list does not prove adjacency. */
 static SHELL_NONNULL(1, 2, 4) shell_case_match_t
-    case_floating_literal_bridge(const conditional_set_pattern_t *p,
-                                 const char *subject, size_t length,
-                                 unsigned *modes) {
+    case_floating_list_bridge(const conditional_set_pattern_t *p,
+                              const char *subject, size_t length,
+                              unsigned *modes) {
   if (length > 64u || p->count < 5u || p->atoms[0].kind != '*' ||
       p->quoted[0] || p->bytes[0] != '*' || p->atoms[1].kind != '[')
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t slot = 2u;
-  while (slot < p->count && !p->atoms[slot].kind)
+  bool question = p->atoms[slot].kind == '?';
+  if (question)
+    ++slot;
+  while (!question && slot < p->count && !p->atoms[slot].kind)
     ++slot;
   if (slot < 3u || slot + 2u != p->count || p->atoms[slot].kind != '[' ||
       p->atoms[slot + 1u].kind != '*' || slot - 2u > 8u)
@@ -1782,6 +1785,8 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   if (!close || close + 1u + bridge >= p->length)
     return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
                                          : SHELL_CASE_UNSUPPORTED_PATTERN;
+  if (question && (p->quoted[close + 1u] || p->bytes[close + 1u] != '?'))
+    return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t open = close + 1u + bridge,
          last = case_star_pair_end(p, open, second->negate);
   if (!last || last + 2u != p->length || p->quoted[last + 1u] ||
@@ -1791,19 +1796,29 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
   unsigned both = 0;
   for (size_t j = 1; j + bridge < length && both != CASE_MATCH_BOTH_MODES;
        ++j) {
-    if (!shell_source_work_charge(bridge + 1u))
+    if (!shell_source_work_charge(question ? 1u : bridge + 1u))
       return SHELL_CASE_MATCH_LIMIT;
-    if (memcmp(subject + j, p->bytes + close + 1u, bridge))
+    if (!question && memcmp(subject + j, p->bytes + close + 1u, bridge))
       continue;
-    size_t next = j + bridge;
     for (unsigned mode = 0; mode < 2u; ++mode) {
       unsigned bit = mode ? CASE_MATCH_UTF8_MODE : CASE_MATCH_BYTE_MODE;
       if (both & bit)
         continue;
-      size_t prev = j - 1u, unit = 1u;
+      size_t prev = j - 1u, next = j + bridge, unit = 1u;
       if (mode) {
-        if (((unsigned char)subject[j] & 0xc0u) == 0x80u ||
-            ((unsigned char)subject[next] & 0xc0u) == 0x80u)
+        if (((unsigned char)subject[j] & 0xc0u) == 0x80u)
+          continue;
+        if (question) {
+          size_t gap = shell_scalar_utf8_width(subject + j, length - j);
+          if (!gap)
+            return SHELL_CASE_UNSUPPORTED_PATTERN;
+          if (!shell_source_work_charge(gap))
+            return SHELL_CASE_MATCH_LIMIT;
+          next = j + gap;
+          if (next >= length)
+            continue;
+        }
+        if (((unsigned char)subject[next] & 0xc0u) == 0x80u)
           continue;
         while (((unsigned char)subject[prev] & 0xc0u) == 0x80u)
           --prev;
@@ -1876,7 +1891,7 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
       return extended;
     extended =
-        case_floating_literal_bridge(&pattern, subject, subject_length, modes);
+        case_floating_list_bridge(&pattern, subject, subject_length, modes);
     if (extended != SHELL_CASE_UNSUPPORTED_PATTERN)
       return extended;
     /* A single wide collating symbol has no byte-mode member. In
