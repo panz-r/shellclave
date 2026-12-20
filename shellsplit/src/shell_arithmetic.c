@@ -927,6 +927,10 @@ static SHELL_NONNULL(1) arithmetic_value_t
                                                : low == PARITY_ODD
                                                    ? PARITY_EVEN
                                                    : PARITY_UNKNOWN};
+      } else if (c == '-' && value.upper_two) {
+        bool nonzero = truth_nonzero(value);
+        value = (arithmetic_value_t){
+            .defined = !nonzero, .nonzero = nonzero, .parity = parity(value)};
       } else if (value.defined && c == '-')
         value = (arithmetic_value_t){.defined = value.boolean};
       else if (c == '~' && value.defined && parity(value) == PARITY_EVEN)
