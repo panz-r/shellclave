@@ -214,6 +214,8 @@ write_decoded_word_body(const char *text, size_t length, char *destination,
     return status;
   if (destination_size < decoded_length)
     return SHELL_PROCESS_EOUTPUT_LIMIT;
+  if (!decoded_length)
+    return SHELL_PROCESS_OK;
   decoded_word_sink_t sink = {
       .destination = destination,
       .destination_size = destination_size,
