@@ -4934,6 +4934,32 @@ static SHELL_NONNULL(1, 2) bool case_proof_empty_negative_arm(
   return true;
 }
 
+static SHELL_NONNULL(1, 2) bool case_proof_universal_length_arm(
+    const char *source, const shell_case_clause_t *clause) {
+  unsigned threshold = 33;
+  uint32_t exact = 0;
+  size_t cursor = clause->patterns_start;
+  while (cursor < clause->body_start && threshold) {
+    size_t start = cursor, end;
+    if (!case_proof_alternative(source, clause->body_start, &cursor, &end))
+      return false;
+    if (end - start == 2 &&
+        ((source[start] == '\'' && source[start + 1] == '\'') ||
+         (source[start] == '"' && source[start + 1] == '"'))) {
+      if (!shell_source_work_charge(2))
+        return false;
+      exact |= 1u;
+    } else if (!case_proof_negative_length_piece(source, start, end, &exact,
+                                                 &threshold))
+      return false;
+  }
+  if (threshold > 32)
+    return false;
+  uint32_t below =
+      threshold == 32 ? UINT32_MAX : (UINT32_C(1) << threshold) - 1;
+  return (exact & below) == below;
+}
+
 shell_error_t shell_case_select_arms(const char *source,
                                      const shell_parse_result_t *parsed,
                                      const shell_group_t *group,
@@ -5007,9 +5033,12 @@ shell_error_t shell_case_select_arms(const char *source,
     shell_case_match_t match = shell_case_clause_match(
         source, clause->patterns_start, clause->body_start, value,
         value ? subject_length : 0);
-    if (match == SHELL_CASE_MAY_MATCH && !value && !forced &&
-        case_proof_empty_negative_arm(source, clause))
-      match = SHELL_CASE_NO_MATCH;
+    if (match == SHELL_CASE_MAY_MATCH && !value && !forced) {
+      if (case_proof_empty_negative_arm(source, clause))
+        match = SHELL_CASE_NO_MATCH;
+      else if (case_proof_universal_length_arm(source, clause))
+        match = SHELL_CASE_MATCH;
+    }
     if (match == SHELL_CASE_MATCH_LIMIT ||
         shell_source_resource_error() != SHELL_OK)
       return SHELL_ETRUNC;
