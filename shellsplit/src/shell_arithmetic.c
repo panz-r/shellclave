@@ -668,6 +668,13 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return (arithmetic_value_t){
           .defined = !nonzero, .nonzero = nonzero, .upper_two = true};
     }
+    if (op == OP_POWER && left.lower_two && right.boolean) {
+      bool nonzero = truth_nonzero(left);
+      return (arithmetic_value_t){
+          .defined = !nonzero,
+          .nonzero = nonzero,
+          .parity = parity(left) == PARITY_ODD ? PARITY_ODD : PARITY_UNKNOWN};
+    }
     /* Exponent zero gives one. Exponent one gives the base, but
      * Bash still squares it once within ipow. */
     if (op == OP_POWER && left.known && right.boolean) {
