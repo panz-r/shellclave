@@ -1104,11 +1104,12 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   if (pattern.has_nonascii_set && bounds.prefix != subject_length) {
     /* A fixed sequence of singleton UTF-8 lists consumes one unit per
-     * atom. A longer byte selector cannot match in C/POSIX. */
+     * atom. C/POSIX tests individual bytes of each singleton spelling;
+     * UTF-8 tests its complete scalar. */
     if (pattern.count >= 2u && pattern.atoms[0].kind == '[' &&
-        subject_length > pattern.count) {
+        subject_length >= pattern.count) {
       size_t cursor = 0, matched = 0, selectors = 0;
-      bool hit = true;
+      bool hit = true, byte_hit = subject_length == pattern.count;
       for (size_t atom = 0; atom < pattern.count; ++atom) {
         if (pattern.atoms[atom].kind != '[' || cursor >= pattern.length ||
             pattern.bytes[cursor] != '[')
@@ -1126,6 +1127,14 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
           return SHELL_CASE_UNSUPPORTED_PATTERN;
         if (!shell_source_work_charge(width))
           return SHELL_CASE_MATCH_LIMIT;
+        if (byte_hit) {
+          if (!shell_source_work_charge(width))
+            return SHELL_CASE_MATCH_LIMIT;
+          bool byte_member =
+              memchr(pattern.bytes + first, (unsigned char)subject[atom],
+                     width) != NULL;
+          byte_hit = byte_member != negate;
+        }
         cursor = end + 1u;
         size_t next = matched < subject_length
                           ? shell_scalar_utf8_width(subject + matched,
@@ -1139,11 +1148,13 @@ static SHELL_NONNULL(1, 5) shell_case_match_t
       }
       if (cursor != pattern.length)
         return SHELL_CASE_UNSUPPORTED_PATTERN;
-      if (hit && selectors == pattern.count && matched == subject_length) {
-        *modes |= CASE_MATCH_UTF8_MODE;
-        return SHELL_CASE_MAY_MATCH;
-      }
-      return SHELL_CASE_NO_MATCH;
+      bool utf8_hit =
+          hit && selectors == pattern.count && matched == subject_length;
+      *modes |= (byte_hit ? CASE_MATCH_BYTE_MODE : 0u) |
+                (utf8_hit ? CASE_MATCH_UTF8_MODE : 0u);
+      return byte_hit == utf8_hit
+                 ? (byte_hit ? SHELL_CASE_MATCH : SHELL_CASE_NO_MATCH)
+                 : SHELL_CASE_MAY_MATCH;
     }
     /* A single bracket atom may have strict literal affixes. A
      * complete literal UTF-8 affix reserves the same bytes in both modes. */
