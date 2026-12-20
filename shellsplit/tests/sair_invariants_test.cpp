@@ -19,6 +19,8 @@ bool dynamic_terminal_option_guards(arena &workspace) {
       {"! -n $x", "", true, true},
       {"-t $x", "", false, true},
       {"-o $x", "", false, true},
+      {R"(pre${x:-fallback} == "preone two")", "one two", true, true},
+      {R"(pre${x-fallback} == "preone two")", "one two", true, true},
       {R"(pre$'\x20'${x} == "pre one two")", "one two", true, true},
       {R"(${x}$'\x2a' == "one two*")", "one two", true, true},
       {R"(pre\ ${x} == "pre one two")", "one two", true, true},

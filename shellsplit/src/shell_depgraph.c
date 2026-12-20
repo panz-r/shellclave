@@ -35221,6 +35221,18 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_gap(const char *text,
   return true;
 }
 
+/* A literal default has no nested expansion or additional scalar read. */
+static SHELL_NONNULL(1) bool dep_loop_literal_default(
+    const dep_loop_parameter_t *choice) {
+  for (size_t j = 0; j < choice->operand_length; ++j) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted() ||
+        !shell_ascii_alnum((unsigned char)choice->operand[j]))
+      return false;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1) bool dep_loop_plain_subject(
     const char *text, size_t length, bool allow_literals,
     const dep_loop_variable_view_t *empty_variables) {
@@ -35245,6 +35257,19 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
       cursor = fragment.after;
       literal = true;
       continue;
+    }
+    if (allow_literals && fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
+        !fragment.quote && start == cursor) {
+      dep_loop_parameter_t choice;
+      if (dep_for_parse_parameter_expansion(text + start,
+                                            fragment.after - start, &choice) &&
+          (choice.op == '-' || choice.op == 'D') &&
+          dep_loop_literal_default(&choice)) {
+        cursor = fragment.after;
+        ++count;
+        literal = true;
+        continue;
+      }
     }
     const char *name;
     size_t raw, logical;
