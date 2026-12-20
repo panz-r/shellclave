@@ -2444,7 +2444,8 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_finite_covered(
 
 typedef struct {
   uint16_t offset, length;
-  uint16_t list, list_end, member;
+  uint16_t list, list_end;
+  unsigned char member;
 } case_proof_word_piece_t;
 
 typedef struct {
@@ -2503,6 +2504,7 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
         pieces[piece_count++] = (case_proof_word_piece_t){0};
       i += 2;
       size_t word = i, list = 0, list_end = 0;
+      uint64_t list_members = 0;
       for (;; ++i) {
         if (i == end || !shell_source_work_charge(1))
           return false;
@@ -2514,10 +2516,13 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
           if (list_end) {
             piece.list = (uint16_t)(list - start);
             piece.list_end = (uint16_t)(list_end - start);
-            for (size_t member = list + 1; member + 1 < list_end; ++member) {
+            static const unsigned char values[] =
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+                "_";
+            for (uint64_t left = list_members; left; left &= left - 1) {
               if (!shell_source_work_charge(1))
                 return false;
-              piece.member = (uint16_t)(member - start);
+              piece.member = values[shell_ctz64(left)];
               pieces[piece_count++] = piece;
             }
           } else
@@ -2529,17 +2534,14 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
           --i;
         } else if (pattern[i] == '[' && !list_end) {
           list = i;
-          do {
-            if (++i == end || !shell_source_work_charge(1))
-              return false;
-            if (pattern[i] == ']')
-              break;
-            if (!case_proof_ascii_member((unsigned char)pattern[i]))
-              return false;
-          } while (true);
-          if (i == list + 1)
+          size_t after = i;
+          bool complement;
+          list_members =
+              case_proof_fixed_atom(pattern, end, &after, true, &complement);
+          if (!list_members || complement)
             return false;
-          list_end = i + 1;
+          list_end = after;
+          i = after - 1;
         } else if (!case_proof_ascii_member((unsigned char)pattern[i]))
           return false;
       }
@@ -2568,7 +2570,7 @@ static SHELL_NONNULL(1, 2, 3, 5) bool case_proof_flat_extglob_covered(
         if (!shell_source_work_charge(2 + left + right))
           return false;
         memcpy(word + length, pattern + start + piece.offset, left);
-        word[length + left] = pattern[start + piece.member];
+        word[length + left] = (char)piece.member;
         memcpy(word + length + left + 1, pattern + start + piece.list_end,
                right);
         length += left + 1 + right;
