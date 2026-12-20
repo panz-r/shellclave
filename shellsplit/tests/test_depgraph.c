@@ -22932,6 +22932,21 @@ TEST(case_portable_named_collating_symbol) {
   pass_count++;
 }
 
+TEST(case_set_then_unmatched_literal_bracket) {
+  shell_dep_graph_t graph;
+  const char *selected[] = {
+      "case 'a[' in [ab][) cat <p/yes;; *) cat <p/no;; esac",
+      "case 'bxx[z' in [ab]*[z) cat <p/yes;; *) cat <p/no;; esac",
+      "case 'a]' in [ab][) cat <p/no;; *) cat <p/yes;; esac",
+  };
+  for (size_t i = 0; i < sizeof(selected) / sizeof(*selected); ++i) {
+    ASSERT(parse(selected[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(case_ordinary_read_paths(&graph) == 1u);
+  }
+  pass_count++;
+}
+
 /* Field admission allows high bytes, but does not prove a locale-independent
  * character census. A preceding unquoted expansion must not change the
  * meaning of a later transform or make its branch falsely decisive. */
@@ -31523,6 +31538,7 @@ int main(int argc, char **argv) {
   RUN(case_ordinary_negated_explicit_sets);
   RUN(case_ordinary_portable_digit_class);
   RUN(case_set_compound_digit_class);
+  RUN(case_set_then_unmatched_literal_bracket);
   RUN(case_portable_named_collating_symbol);
   RUN(case_single_collating_symbol);
   RUN(case_set_protected_whitespace);

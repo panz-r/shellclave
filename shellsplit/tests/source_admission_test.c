@@ -1094,7 +1094,7 @@ static void case_draft_projection(void) {
       {"[[ x == [ab][][a-b-c] ]]", SHELL_SOURCE_UNSUPPORTED},
       {"[[ x == [ab][a-b-c] ]]", SHELL_SOURCE_UNSUPPORTED},
       {"[[ x == [ab][\"$value\" ]]", SHELL_SOURCE_UNSUPPORTED},
-      {"case x in [ab][) :;; esac", SHELL_SOURCE_UNSUPPORTED},
+      {"case x in [ab][) :;; esac", SHELL_SOURCE_COMPLETE},
       {"[[ x == é[ab] ]]", SHELL_SOURCE_COMPLETE},
       {"[[ x == [ab]日本 ]]", SHELL_SOURCE_COMPLETE},
       {"[[ x == $'\\xc3\\xa9'[ab] ]]", SHELL_SOURCE_COMPLETE},
