@@ -20693,7 +20693,11 @@ TEST(lowered_loop_printf_quote_literal_fields) {
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("for i in text; do printf '[%3.1025q]' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
-  ASSERT(parse("for i in text; do printf '[%5Q]' \"$i\"; done", &graph) ==
+  ASSERT(parse("for i in text; do printf '[%5Q]' \"$i\" >out; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
+  ASSERT(parse("for i in text; do printf '[%1025Q]' \"$i\"; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
 }
