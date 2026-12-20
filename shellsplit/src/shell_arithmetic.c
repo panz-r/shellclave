@@ -707,6 +707,24 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
         if (op == OP_GE && (left.value < lo || left.value >= hi))
           return known(left.value >= hi);
       }
+      if ((left.lower_two && right.known) || (right.lower_two && left.known)) {
+        bool reverse = right.lower_two;
+        int64_t n = reverse ? left.value : right.value;
+        int hi = truth_nonzero(reverse ? right : left) ? -1 : 0;
+        bool less = (op == OP_LT || op == OP_LE) != reverse;
+        bool closed = op == OP_LE || op == OP_GE;
+        if (less) {
+          if (hi < n || (closed && hi == n))
+            return known(1);
+          if (-2 > n || (!closed && -2 == n))
+            return known(0);
+        } else {
+          if (-2 > n || (closed && -2 == n))
+            return known(1);
+          if (hi < n || (!closed && hi == n))
+            return known(0);
+        }
+      }
       if (left.magnitude_known && right.known) {
         if (right.value > left.value || right.value < -left.value)
           return known((right.value > 0) == (op == OP_LT || op == OP_LE));
