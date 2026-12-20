@@ -141,6 +141,9 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
           {"[:xdigit:]", 36u, 0},
           {"[:graph:]", 7u, CASE_NFA_EXCLUDED_SPACE},
           {"[:print:]", 71u, 0},
+          /* POSIX excludes portable letters, digits and space but does
+           * not require particular punctuation in arbitrary locales. */
+          {"[:punct:]", 0, CASE_NFA_EXCLUDED_ALL},
       };
       bool recognized = false;
       for (size_t k = 0; k < sizeof classes / sizeof *classes; ++k) {
