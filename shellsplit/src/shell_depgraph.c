@@ -27786,7 +27786,8 @@ static SHELL_NONNULL(2, 3,
                        byte == 'i' || byte == 'q' || byte == 'f' ||
                        byte == 'F' || byte == 'e' || byte == 'E' ||
                        byte == 'g' || byte == 'G' || byte == 'o' ||
-                       byte == 'u' || byte == 'x' || byte == 'X'
+                       byte == 'u' || byte == 'x' || byte == 'X' ||
+                       byte == 'a' || byte == 'A'
                    ? DEP_PRINTF_TEXT
                    : DEP_PRINTF_BAD;
       return *state == DEP_PRINTF_TEXT;
@@ -27800,7 +27801,8 @@ static SHELL_NONNULL(2, 3,
                        byte == 'q' || byte == 'Q' || byte == 'f' ||
                        byte == 'F' || byte == 'e' || byte == 'E' ||
                        byte == 'g' || byte == 'G' || byte == 'o' ||
-                       byte == 'u' || byte == 'x' || byte == 'X'
+                       byte == 'u' || byte == 'x' || byte == 'X' ||
+                       byte == 'a' || byte == 'A'
                    ? DEP_PRINTF_TEXT
                    : DEP_PRINTF_BAD;
       return *state == DEP_PRINTF_TEXT;
