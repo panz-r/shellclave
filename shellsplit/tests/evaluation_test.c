@@ -1947,6 +1947,7 @@ static void conditional_check_numeric_interval_comparison(void) {
   "(((-9223372036854775807 - 1) / -1) < 0)) & 2) - 1"
 #define SIGNED_UNIT "'" SIGNED_UNIT_BODY "'"
 #define SIGNED_SEVEN "'7 * (" SIGNED_UNIT_BODY ")'"
+#define NEGATED_UNIT "'-(" SIGNED_UNIT_BODY ")'"
   static const struct {
     const char *expression;
     shell_conditional_truth_t truth;
@@ -2006,9 +2007,17 @@ static void conditional_check_numeric_interval_comparison(void) {
       {SIGNED_UNIT " -lt " SIGNED_UNIT, SHELL_CONDITIONAL_FALSE},
       {SIGNED_SEVEN " -ge " SIGNED_SEVEN, SHELL_CONDITIONAL_TRUE},
       {"! " SIGNED_UNIT " -ne " SIGNED_UNIT, SHELL_CONDITIONAL_TRUE},
+      {SIGNED_UNIT " -eq " NEGATED_UNIT, SHELL_CONDITIONAL_FALSE},
+      {NEGATED_UNIT " -ne " SIGNED_UNIT, SHELL_CONDITIONAL_TRUE},
+      {"! " SIGNED_UNIT " -eq " NEGATED_UNIT, SHELL_CONDITIONAL_TRUE},
+      {SIGNED_UNIT " -lt " NEGATED_UNIT, SHELL_CONDITIONAL_UNKNOWN},
+      {"'((-9223372036854775807 - 1) / -1) < 0' -eq "
+       "'-(((-9223372036854775807 - 1) / -1) < 0)'",
+       SHELL_CONDITIONAL_UNKNOWN},
       {"'1 / 0' -eq '1 / 0'", SHELL_CONDITIONAL_UNKNOWN},
       {"'1 / 0' -lt 1", SHELL_CONDITIONAL_UNKNOWN},
   };
+#undef NEGATED_UNIT
 #undef SIGNED_SEVEN
 #undef SIGNED_UNIT
 #undef SIGNED_UNIT_BODY

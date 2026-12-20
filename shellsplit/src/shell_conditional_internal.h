@@ -193,13 +193,42 @@ static inline SHELL_NONNULL(1) bool shell_conditional_distinct_magnitudes(
   return false;
 }
 
+typedef enum {
+  SHELL_CONDITIONAL_NUMERIC_UNRELATED,
+  SHELL_CONDITIONAL_NUMERIC_SAME_SPELLING,
+  SHELL_CONDITIONAL_NUMERIC_SIGN_NEGATED_SPELLING,
+} shell_conditional_numeric_relation_t;
+
+/* A single-quoted operand can be wrapped in literal arithmetic negation
+ * without changing any of its inner bytes. Both spans are framed and at most
+ * 256 bytes. */
+static inline SHELL_NONNULL(1, 3) bool shell_conditional_wrapped_negation(
+    const char *plain, size_t plain_length, const char *negated,
+    size_t negated_length) {
+  return plain_length >= 3u && negated_length == plain_length + 3u &&
+         plain[0] == '\'' && plain[plain_length - 1u] == '\'' &&
+         negated[0] == '\'' && negated[1] == '-' && negated[2] == '(' &&
+         negated[negated_length - 2u] == ')' &&
+         negated[negated_length - 1u] == '\'' &&
+         !memchr(plain + 1u, '\'', plain_length - 2u) &&
+         !memcmp(plain + 1u, negated + 3u, plain_length - 2u);
+}
+
 /* Both operand spans were framed by the conditional boundary. Keep this
  * optional correlation check constant-bounded on long input. */
-static inline SHELL_NONNULL(1, 3) bool shell_conditional_same_numeric_spelling(
-    const char *left, size_t left_length, const char *right,
-    size_t right_length) {
-  return left_length == right_length && left_length <= 256u &&
-         !memcmp(left, right, left_length);
+static inline SHELL_NONNULL(1, 3) shell_conditional_numeric_relation_t
+    shell_conditional_numeric_spelling(const char *left, size_t left_length,
+                                       const char *right, size_t right_length) {
+  if (left_length > 256u || right_length > 256u)
+    return SHELL_CONDITIONAL_NUMERIC_UNRELATED;
+  if (left_length == right_length && !memcmp(left, right, left_length))
+    return SHELL_CONDITIONAL_NUMERIC_SAME_SPELLING;
+  if (shell_conditional_wrapped_negation(left, left_length, right,
+                                         right_length) ||
+      shell_conditional_wrapped_negation(right, right_length, left,
+                                         left_length))
+    return SHELL_CONDITIONAL_NUMERIC_SIGN_NEGATED_SPELLING;
+  return SHELL_CONDITIONAL_NUMERIC_UNRELATED;
 }
 
 /* Used only for static operands reproducible from source. For ordering,
@@ -207,8 +236,8 @@ static inline SHELL_NONNULL(1, 3) bool shell_conditional_same_numeric_spelling(
  * Equality uses correlation, disjoint intervals, or an exact exclusion. */
 static inline SHELL_NONNULL(2, 5) bool shell_conditional_partial_comparison(
     shell_conditional_predicate_t predicate,
-    const shell_arithmetic_scalar_result_t operands[2], bool same_spelling,
-    bool negated, bool *truth) {
+    const shell_arithmetic_scalar_result_t operands[2],
+    shell_conditional_numeric_relation_t relation, bool negated, bool *truth) {
   for (unsigned side = 0; side < 2; ++side)
     if (operands[side].references || operands[side].unresolved ||
         !operands[side].result.supported)
@@ -218,7 +247,7 @@ static inline SHELL_NONNULL(2, 5) bool shell_conditional_partial_comparison(
                                    SHELL_CONDITIONAL_NUMERIC_EQUAL);
   /* Identical pure, defined evaluations yield the same result even
    * when its value is unknown. A potential error is not such a value. */
-  if (same_spelling &&
+  if (relation == SHELL_CONDITIONAL_NUMERIC_SAME_SPELLING &&
       (operands[0].result.known || operands[0].result.nonzero_without_value ||
        operands[0].small_interval != SHELL_ARITHMETIC_NO_INTERVAL) &&
       (operands[1].result.known || operands[1].result.nonzero_without_value ||
@@ -229,7 +258,13 @@ static inline SHELL_NONNULL(2, 5) bool shell_conditional_partial_comparison(
   const bool equality = predicate == SHELL_CONDITIONAL_NUMERIC_EQUAL ||
                         predicate == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL;
   if (equality) {
-    if (shell_conditional_distinct_magnitudes(operands)) {
+    /* A proved positive magnitude is representable with either sign.
+     * The exact negation is therefore unequal even if its sign is unknown. */
+    const bool opposite =
+        relation == SHELL_CONDITIONAL_NUMERIC_SIGN_NEGATED_SPELLING &&
+        operands[0].fixed_magnitude > 0 &&
+        operands[0].fixed_magnitude == operands[1].fixed_magnitude;
+    if (opposite || shell_conditional_distinct_magnitudes(operands)) {
       *truth = (predicate == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL) != negated;
       return true;
     }

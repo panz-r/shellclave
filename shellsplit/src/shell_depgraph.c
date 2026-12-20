@@ -50669,7 +50669,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         bool partial_proof = proved && unprovable_literal &&
                              shell_conditional_partial_comparison(
                                  n->cmd.conditional_predicate, operands,
-                                 shell_conditional_same_numeric_spelling(
+                                 shell_conditional_numeric_spelling(
                                      n->cmd.conditional_operands[0],
                                      n->cmd.conditional_operand_lengths[0],
                                      n->cmd.conditional_operands[1],
