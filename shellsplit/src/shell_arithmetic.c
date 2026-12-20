@@ -391,6 +391,20 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       if (b != 0 && a <= INT64_MAX / b)
         return a ? signed_magnitude(a * b) : known(0);
     }
+    if (op == OP_MUL &&
+        ((left.upper_two && right.known) || (right.upper_two && left.known))) {
+      arithmetic_value_t bound = left.upper_two ? left : right;
+      int64_t n = left.upper_two ? right.value : left.value;
+      /* Zero and one were handled as absorbing or identity operands.
+       * Bound the product with the largest possible input, two. */
+      if (n >= INT64_MIN / 2 && n <= INT64_MAX / 2) {
+        bool nonzero = truth_nonzero(bound);
+        return (arithmetic_value_t){.defined = !nonzero,
+                                    .nonzero = nonzero,
+                                    .parity = n % 2 == 0 ? PARITY_EVEN
+                                                         : parity(bound)};
+      }
+    }
     /* The sum is in [0,2] and the difference in [-1,1]. */
     if ((op == OP_ADD || op == OP_SUB) && left.boolean && right.boolean)
       return (arithmetic_value_t){.defined = true, .upper_two = op == OP_ADD};
