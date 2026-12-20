@@ -35438,27 +35438,29 @@ static SHELL_NONNULL(1) bool dep_loop_plain_subject(
       literal = true;
       continue;
     }
+    bool transform = false;
     if (allow_literals && fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
-        !fragment.quote && start == cursor) {
+        (!fragment.quote || opens_quote || double_quote) && start == cursor) {
       dep_loop_parameter_t choice;
-      if (dep_for_parse_parameter_expansion(text + start,
-                                            fragment.after - start, &choice) &&
-          (choice.op == 'L' || ((choice.op == '-' || choice.op == 'D' ||
+      if (dep_for_parse_parameter_expansion(text + fragment.start,
+                                            fragment.after - fragment.start,
+                                            &choice) &&
+          (choice.op == 'L' || (!fragment.quote &&
+                                (choice.op == '-' || choice.op == 'D' ||
                                  choice.op == '+' || choice.op == 'A') &&
                                 dep_loop_literal_default(&choice)))) {
-        cursor = fragment.after;
-        ++count;
+        transform = true;
         literal = true;
-        continue;
       }
     }
     const char *name;
     size_t raw, logical;
     if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
         (fragment.quote && !(opens_quote || double_quote)) || start != cursor ||
-        !dep_for_plain_parameter_name(text + fragment.start,
-                                      fragment.after - fragment.start, &name,
-                                      &raw, &logical))
+        (!transform &&
+         !dep_for_plain_parameter_name(text + fragment.start,
+                                       fragment.after - fragment.start, &name,
+                                       &raw, &logical)))
       return false;
     if (empty_variables &&
         !dep_loop_exact_empty_path(text + fragment.start,
