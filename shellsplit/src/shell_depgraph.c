@@ -36666,7 +36666,8 @@ static SHELL_NONNULL(1, 3) shell_conditional_value_t
     size_t quote = quoted;
     if (!dep_for_parse_parameter_expansion(word + quote, length - 2u * quote,
                                            &choice) ||
-        (choice.op != '-' && choice.op != 'D') ||
+        (choice.op != '-' && choice.op != 'D' && choice.op != '+' &&
+         choice.op != 'A') ||
         !dep_loop_literal_default(&choice))
       return unknown;
     variable = dep_for_find_bound_parameter(
@@ -36678,9 +36679,12 @@ static SHELL_NONNULL(1, 3) shell_conditional_value_t
   /* Retain the scalar unless an empty value selects its colon default. */
   const char *path = variable->value->word.first;
   size_t path_length = variable->value->word.first_length;
-  if (!path_length && choice.op == 'D') {
+  if ((!path_length && choice.op == 'D') || choice.op == '+' ||
+      (path_length && choice.op == 'A')) {
     path = choice.operand;
     path_length = choice.operand_length;
+  } else if (choice.op == 'A') {
+    return unknown; /* The unselected alternate is empty instead. */
   }
   if (!path_length)
     return unknown;
