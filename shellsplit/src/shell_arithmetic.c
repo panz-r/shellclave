@@ -729,6 +729,10 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
     if (op == OP_MOD && right.magnitude_known && right.value == 1 &&
         evaluation_defined(left))
       return known(0);
+    /* The divisor's sign never changes the signed remainder of an
+     * exact dividend. The earlier unit rule guards the native minimum. */
+    if (op == OP_MOD && left.known && right.magnitude_known && right.value > 1)
+      return known(left.value % right.value);
     /* Bounded dividend magnitudes avoid the native minimum/-1 case.
      * Signs can change a nonzero result, but not its magnitude. */
     if ((op == OP_DIV || op == OP_MOD) && magnitude_known(left) &&
