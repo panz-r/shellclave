@@ -74,6 +74,67 @@ bool dynamic_terminal_option_guards(arena &workspace) {
   return true;
 }
 
+bool lowered_compound_file_guards(arena &workspace) {
+  const struct {
+    const char *expression;
+    unsigned compares;
+    bool enters;
+  } fixtures[] = {
+      {"x || '' -ef /left", 0, true},
+      {"x && '' -ef /left", 1, false},
+      {"'' -nt /left || /right -ot ''", 2, false},
+      {"x && /left -nt ''", 3, false},
+  };
+  for (const auto &fixture : fixtures) {
+    const std::string source = std::string("if [[ ") + fixture.expression +
+                               " ]]; then echo selected; else echo other; fi";
+    shell_dep_limits_t limits;
+    if (!workspace.limits(source.size(), limits))
+      return fail("compound file workspace", source);
+    shell_dep_graph_t graph;
+    auto status = shell_dep_graph_parse_with_entry_scalars(
+        source.data(), source.size(), "/workspace", &limits, nullptr, 0,
+        &graph);
+    if (fixture.compares == 3) {
+      if (status != SHELL_DEP_EUNMODELED || graph.sair_operation_count)
+        return fail("indeterminate compound file guard was lowered", source);
+      continue;
+    }
+    if (status != SHELL_DEP_OK || graph.sair_operation_count != 4 ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("compound file graph must validate", source);
+    unsigned comparisons = 0, paths = 0, guards = 0, arms = 0;
+    const char *arm = fixture.enters ? "selected" : "other";
+    for (uint32_t i = 0; i < graph.node_count; ++i) {
+      const auto &node = graph.nodes[i];
+      if (node.type == SHELL_NODE_FILE_COMPARISON) {
+        if (node.execution_ordinal != 1)
+          return fail("compound file ordinal", source);
+        ++comparisons;
+      } else if (node.type == SHELL_NODE_DOC &&
+                 node.doc.kind == SHELL_DOC_FILE) {
+        paths += node.doc.path_len && node.doc.path[0] == '/';
+      } else if (node.type == SHELL_NODE_CMD) {
+        if (node.cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+            node.cmd.conditional_truth == (fixture.enters
+                                               ? SHELL_CONDITIONAL_TRUE
+                                               : SHELL_CONDITIONAL_FALSE))
+          ++guards;
+        else if (node.cmd.token_count == 2 &&
+                 node.cmd.token_lens[1] == strlen(arm) &&
+                 !memcmp(node.cmd.tokens[1], arm, node.cmd.token_lens[1]))
+          ++arms;
+        else
+          return fail("wrong compound guard branch", source);
+      }
+    }
+    if (comparisons != fixture.compares || paths != fixture.compares ||
+        guards != 1 || arms != 1)
+      return fail("wrong reached compound file observation set", source);
+  }
+  return true;
+}
+
 bool lowered_empty_binary_file_guards(arena &workspace) {
   const struct {
     const char *expression;
@@ -94,7 +155,7 @@ bool lowered_empty_binary_file_guards(arena &workspace) {
       {"'' -ot /fixture", 0, false, 0},
       {"/left -ef /right", 0, false, 0},
       {"! '' -ef ''", SHELL_FILE_COMPARE_SAME, true, 3},
-      {"'' -ef '' || x", 0, false, 0},
+      {"/left -ef /right || x", 0, false, 0},
       {R"("$x" -nt /fixture)", SHELL_FILE_COMPARE_NEWER, false, 1, 1},
       {R"(/fixture -ot "$x")", SHELL_FILE_COMPARE_OLDER, false, 2, 1},
       {R"(! /fixture -ef "$x")", SHELL_FILE_COMPARE_SAME, true, 2, 1},
@@ -16589,6 +16650,7 @@ int main() {
       !entry_extensions(workspace) || !abstract_boundaries(workspace) ||
       !entry_partitions() || !signed_and_numeric(workspace) ||
       !dynamic_terminal_option_guards(workspace) ||
+      !lowered_compound_file_guards(workspace) ||
       !lowered_empty_binary_file_guards(workspace) ||
       !fallback_presence(workspace) ||
       !static_predicate_rejections(workspace) || !entry_partition_pairs() ||

@@ -34965,7 +34965,7 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
     dep_loop_condition(const char *source, size_t length,
                        const dep_loop_variable_view_t *variables,
                        shell_analysis_argument_view_t *view, bool *success,
-                       dep_loop_word_cache_t *cache) {
+                       dep_loop_word_cache_t *cache, uint64_t *file_compares) {
   shell_conditional_t condition;
   shell_conditional_parse_into(source, length, 0, &condition);
   if (condition.frame != SHELL_CONDITIONAL_COMPLETE ||
@@ -34997,8 +34997,14 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
           empty));
     bool left_empty = false, right_empty = false;
     bool empty_file_pair =
-        condition.operand_count == 2 && primary->operand_count == 2 &&
-        condition.predicate == primary->predicate &&
+        primary->operand_count == 2 &&
+        ((condition.operand_count == 2 &&
+          condition.predicate == primary->predicate) ||
+         (!condition.operand_count &&
+          !shell_conditional_word_dynamic(source + primary->operands[0],
+                                          primary->operand_lengths[0]) &&
+          !shell_conditional_word_dynamic(source + primary->operands[1],
+                                          primary->operand_lengths[1]))) &&
         primary->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
         primary->predicate <= SHELL_CONDITIONAL_FILE_SAME &&
         dep_loop_comparison_empty(source + primary->operands[0],
@@ -35024,9 +35030,19 @@ static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
                                .cache = cache,
                                .capacity = capacity};
   bool total;
-  if (!dep_walk_conditional_reachability(NULL, &condition, condition.root, NULL,
+  bool reached[SHELL_CONDITIONAL_MAX_NODES] = {false};
+  if (!dep_walk_conditional_reachability(NULL, &condition, condition.root,
+                                         file_compares ? reached : NULL,
                                          success, &total, &loop))
     return dep_composition_status(loop.status);
+  if (file_compares)
+    for (unsigned j = 0; j < condition.count; ++j) {
+      const shell_condition_node_t *node = &condition.nodes[j];
+      if (reached[j] && node->operation == SHELL_CONDITION_PRIMARY &&
+          node->primary.predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
+          node->primary.predicate <= SHELL_CONDITIONAL_FILE_SAME)
+        file_compares[j / 64] |= UINT64_C(1) << (j % 64);
+    }
   *view = (shell_analysis_argument_view_t){loop.entries, loop.count};
   return SHELL_DEP_OK;
 }
@@ -35088,7 +35104,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       shell_analysis_argument_view_t operands;
       shell_dep_error_t status =
           dep_loop_condition(script->source + start, range->len, &variables,
-                             &operands, success, script->word_cache);
+                             &operands, success, script->word_cache, NULL);
       if (status != SHELL_DEP_OK)
         return status;
       status = dep_loop_record_reached_segment(
@@ -45759,10 +45775,11 @@ static SHELL_NONNULL(1, 2) bool dep_validate_scalar_span(
   return true;
 }
 
-static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
+static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     const shell_dep_graph_t *graph, const dep_validation_index_t *index,
     shell_dep_graph_validation_t *result, uint32_t command_count,
-    uint32_t final_ordinal, dep_validated_scalar_spans_t *scalars) {
+    uint32_t final_ordinal, dep_validated_scalar_spans_t *scalars,
+    uint64_t observed[][(SHELL_CONDITIONAL_MAX_NODES + 63) / 64]) {
   bool case_graph = !!(graph->status & SHELL_DEP_STATUS_SAIR_CASE);
   bool abstract_case = !!(graph->status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE);
   bool has_lowering = command_count || case_graph ||
@@ -46232,9 +46249,14 @@ static SHELL_NONNULL(1, 2, 3, 6) void dep_validate_sair_operations(
       if (conditional) {
         shell_analysis_argument_view_t operands;
         bool success;
+        uint64_t required[(SHELL_CONDITIONAL_MAX_NODES + 63) / 64] = {0};
+        bool compound = !command->conditional_operand_count;
         ok &=
             dep_loop_condition(source, op->source_length, &variable_view,
-                               &operands, &success, NULL) == SHELL_DEP_OK &&
+                               &operands, &success, NULL,
+                               compound ? required : NULL) == SHELL_DEP_OK &&
+            (!compound ||
+             !memcmp(required, observed[node], sizeof(required))) &&
             command->conditional_truth ==
                 (success ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE) &&
             dep_validation_span_contains(
@@ -49064,7 +49086,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                g->nodes[e->to].execution_ordinal &&
            (!lowered_command_count ||
             (g->nodes[e->from].cmd.kind == SHELL_COMMAND_CONDITIONAL &&
-             g->nodes[e->from].cmd.conditional_operand_count == 2 &&
+             (g->nodes[e->from].cmd.conditional_operand_count == 0 ||
+              g->nodes[e->from].cmd.conditional_operand_count == 2) &&
              g->nodes[e->to].file_comparison.empty_operands != 0)) &&
            dep_file_observer_cached(g, observer_cache, e->from) &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
@@ -49479,7 +49502,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     dep_validate_static_containment(g, &index, &r);
   if (r.valid)
     dep_validate_sair_operations(g, &index, &r, lowered_command_count,
-                                 previous_command_ordinal, &scalar_spans);
+                                 previous_command_ordinal, &scalar_spans,
+                                 used_conditional_observations);
   if (r.valid && lowered_command_count) {
     for (uint32_t i = 0; i < g->node_count; ++i) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
