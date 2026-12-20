@@ -3499,8 +3499,8 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
       end_options = true;
       continue;
     }
-    if (!end_options && dep_token_static_equals(token, "-")) {
-      dynamic = true; /* `cd -` resolves through the runtime OLDPWD. */
+    if (dep_token_static_equals(token, "-")) {
+      dynamic = true; /* The OLDPWD operand remains special after `--`. */
       continue;
     }
     if (!end_options && !dynamic_word) {
