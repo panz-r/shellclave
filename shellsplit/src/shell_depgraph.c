@@ -28296,6 +28296,11 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
       return *state == DEP_PRINTF_TEXT;
     }
   }
+  if ((*state == DEP_PRINTF_SIGNED_SIGN || *state == DEP_PRINTF_SIGNED_LEFT) &&
+      byte == '0') {
+    /* Zero padding may occur between flags, before any width digit. */
+    return true;
+  }
   if (*state == DEP_PRINTF_SIGNED_SIGN && byte == '-') {
     /* The two flag orders have the same one-operand signed format. */
     *state = DEP_PRINTF_SIGNED_LEFT;

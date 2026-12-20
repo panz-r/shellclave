@@ -22359,6 +22359,11 @@ TEST(lowered_loop_printf_left_long_double) {
 
 TEST(lowered_loop_printf_sign_before_alignment) {
   shell_dep_graph_t graph;
+  ASSERT(
+      parse("for i in 12; do printf '%+0-8d|% 0-8.2f' \"$i\" \"$i\" >out; done",
+            &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_file_doc(&graph, "out") >= 0);
   ASSERT(parse("for i in 1; do printf '%+-8d|% -8.2f' \"$i\" \"$i\" >out; done",
                &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
