@@ -433,13 +433,15 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       if (b != 0 && a <= INT64_MAX / b)
         return a ? signed_magnitude(a * b) : known(0);
     }
+    bool small_left = left.upper_two || left.lower_two;
+    bool small_right = right.upper_two || right.lower_two;
     if (op == OP_MUL &&
-        ((left.upper_two && right.known) || (right.upper_two && left.known))) {
-      arithmetic_value_t bound = left.upper_two ? left : right;
-      int64_t n = left.upper_two ? right.value : left.value;
-      /* Zero and one were handled as absorbing or identity operands.
-       * Bound the product with the largest possible input, two. */
-      if (n >= INT64_MIN / 2 && n <= INT64_MAX / 2) {
+        ((small_left && right.known) || (small_right && left.known))) {
+      arithmetic_value_t bound = small_left ? left : right;
+      int64_t n = small_left ? right.value : left.value;
+      /* Bound the product at magnitude two, including the sign. */
+      int64_t minimum = bound.lower_two ? -(INT64_MAX / 2) : INT64_MIN / 2;
+      if (n >= minimum && n <= INT64_MAX / 2) {
         bool nonzero = truth_nonzero(bound);
         return (arithmetic_value_t){.defined = !nonzero,
                                     .nonzero = nonzero,
