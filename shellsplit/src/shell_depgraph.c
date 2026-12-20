@@ -44726,8 +44726,9 @@ static SHELL_NONNULL(1, 5, 6, 7, 8) bool dep_sair_validate_command_ops(
     while (cursor < i &&
            g->sair_operations[cursor].kind == SHELL_SAIR_SCALAR_READ)
       ++cursor;
-    if (cursor == i || !dep_sair_validate_word_reads(g, cursor, &first) ||
-        first != begin)
+    if (cursor == i ||
+        g->sair_operations[cursor].kind != SHELL_SAIR_VALUE_COMPOSITION ||
+        !dep_sair_validate_word_reads(g, cursor, &first) || first != begin)
       return false;
     const shell_sair_operation_t *value = &g->sair_operations[cursor++];
     if (value->kind != SHELL_SAIR_VALUE_COMPOSITION ||
@@ -44737,7 +44738,8 @@ static SHELL_NONNULL(1, 5, 6, 7, 8) bool dep_sair_validate_command_ops(
         value->source_length != target->path_len ||
         !(target->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) ||
         value->value_len != target->value_len || !target->value ||
-        memcmp(value->value, target->value, target->value_len))
+        (value->value != target->value &&
+         memcmp(value->value, target->value, target->value_len)))
       return false;
   }
   if (predicate)
