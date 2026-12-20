@@ -33281,7 +33281,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = DEP_STATUS_MAY_SUCCEED;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "getopts") &&
-          dep_getopts_missing_operand(tokens, effective_command))
+          (dep_getopts_missing_operand(tokens, effective_command) ||
+           dep_bad_short_options(tokens, effective_command, "", false, NULL)))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (command < tokens->count &&
           dep_token_static_equals(&tokens->tokens[command], "command") &&

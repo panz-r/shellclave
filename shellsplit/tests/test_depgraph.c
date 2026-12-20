@@ -1293,6 +1293,7 @@ TEST(cwd_decoded_operand_matrix) {
       {"cd /tmp{part} && pwd", "/home/user", "/tmp{part}"},
       {"cd $'\\x2ftmp' && pwd", "/home/user", "/tmp"},
       {"cd -e /tmp && pwd", "/home/user", "/tmp"},
+      {"getopts -Z a opt && cd /tmp; printf x", "/home/user", "/home/user"},
       {"umask -S -- 008 && cd /tmp; printf x", "/home/user", "/home/user"},
       {"caller -- 12x && cd /tmp; printf x", "/home/user", "/home/user"},
       {"dirs -v -c -- ignored || cd /tmp; printf x", "/home/user",
@@ -1348,6 +1349,7 @@ TEST(cwd_decoded_operand_matrix) {
   }
 
   static const char *const dynamic_cases[] = {
+      "getopts -- a opt && cd \"$destination\"; printf x",
       "umask -S -- 0022 && cd \"$destination\"; printf x",
       "caller 12 && cd \"$destination\"; printf x",
       "dirs -v || cd \"$destination\"; printf x",
