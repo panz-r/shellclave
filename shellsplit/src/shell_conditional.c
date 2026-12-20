@@ -280,19 +280,25 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
   }
   if (p == n)
     return r;
-  bool variable = plain(s, n, p, end, "-v");
-  bool nameref = plain(s, n, p, end, "-R");
-  bool terminal = plain(s, n, p, end, "-t");
-  bool option = plain(s, n, p, end, "-o");
+  /* Only a dash or a removable leading continuation can begin an
+   * unquoted unary operator. */
+  bool unary_candidate = s[p] == '-' || s[p] == '\\';
+  bool variable = unary_candidate && plain(s, n, p, end, "-v");
+  bool nameref = unary_candidate && plain(s, n, p, end, "-R");
+  bool terminal = unary_candidate && plain(s, n, p, end, "-t");
+  bool option = unary_candidate && plain(s, n, p, end, "-o");
 #define FILE_WORD(kind, name, ordinal, spelling, alias)                        \
-  bool file_##name = plain(s, n, p, end, spelling) ||                          \
-                     (spelling[1] != alias[1] && plain(s, n, p, end, alias));
+  bool file_##name =                                                           \
+      unary_candidate &&                                                       \
+      (plain(s, n, p, end, spelling) ||                                        \
+       (spelling[1] != alias[1] && plain(s, n, p, end, alias)));
   SHELL_FILE_PREDICATES(FILE_WORD)
 #undef FILE_WORD
 #define FILE_UNARY(kind, name, ordinal, spelling, alias) || file_##name
   bool unary = nameref || option || variable ||
                terminal SHELL_FILE_PREDICATES(FILE_UNARY) ||
-               plain(s, n, p, end, "-n") || plain(s, n, p, end, "-z");
+               (unary_candidate &&
+                (plain(s, n, p, end, "-n") || plain(s, n, p, end, "-z")));
 #undef FILE_UNARY
   r.predicate = SHELL_CONDITIONAL_STRING_NONEMPTY;
   if (unary) {
