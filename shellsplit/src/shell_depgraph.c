@@ -35736,7 +35736,8 @@ static SHELL_NONNULL(1) size_t
   unsigned char byte = text[end - 1];
   if (dep_loop_subject_quoted_byte(byte))
     return 1;
-  if ((byte == '"' || byte == '$' || byte == '\\' || byte == '`') &&
+  if ((byte == '"' || byte == '$' || byte == '\\' || byte == '`' ||
+       byte == '\n') &&
       end - begin >= 2 && text[end - 2] == '\\' &&
       (end - begin == 2 || text[end - 3] != '\\'))
     return 2;
