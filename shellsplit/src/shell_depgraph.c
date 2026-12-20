@@ -26635,13 +26635,48 @@ static SHELL_NONNULL(1) bool dep_for_stable_command(const dep_token_t *word) {
 typedef enum {
   DEP_PRINTF_TEXT,
   DEP_PRINTF_PERCENT,
+  DEP_PRINTF_WIDTH,
+  DEP_PRINTF_PRECISION_START,
+  DEP_PRINTF_PRECISION,
   DEP_PRINTF_ESCAPE,
   DEP_PRINTF_BAD,
 } dep_printf_state_t;
 
-static SHELL_NONNULL(2) bool dep_loop_printf_byte(unsigned char byte,
-                                                  void *context) {
-  dep_printf_state_t *state = context;
+static SHELL_NONNULL(2, 3) bool dep_loop_printf_byte(unsigned char byte,
+                                                     dep_printf_state_t *state,
+                                                     unsigned *field) {
+  bool digit = byte >= '0' && byte <= '9';
+  if (*state == DEP_PRINTF_PERCENT || *state == DEP_PRINTF_WIDTH) {
+    if (digit) {
+      *state = DEP_PRINTF_WIDTH;
+    } else if (byte == '.') {
+      *state = DEP_PRINTF_PRECISION_START;
+      *field = 0;
+      return true;
+    } else if (*state == DEP_PRINTF_WIDTH) {
+      *state = byte == 's' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      return *state == DEP_PRINTF_TEXT;
+    }
+  }
+  if (*state == DEP_PRINTF_PRECISION_START && digit)
+    *state = DEP_PRINTF_PRECISION;
+  if (*state == DEP_PRINTF_WIDTH || *state == DEP_PRINTF_PRECISION) {
+    if (!digit) {
+      *state = byte == 's' ? DEP_PRINTF_TEXT : DEP_PRINTF_BAD;
+      return *state == DEP_PRINTF_TEXT;
+    }
+    /* A literal string field cannot fetch another argument for its size.
+     * Keep each numeric field bounded before accumulating another digit. */
+    *field = *field * 10u + (unsigned)(byte - '0');
+    if (*field <= 1024u)
+      return true;
+    *state = DEP_PRINTF_BAD;
+    return false;
+  }
+  if (*state == DEP_PRINTF_PRECISION_START) {
+    *state = DEP_PRINTF_BAD;
+    return false;
+  }
   if (*state == DEP_PRINTF_PERCENT) {
     /* %b decodes escapes in data and writes bytes, without assigning a
      * variable or interpreting the argument as a shell word again. */
@@ -26657,10 +26692,12 @@ static SHELL_NONNULL(2) bool dep_loop_printf_byte(unsigned char byte,
                  : DEP_PRINTF_BAD;
     return *state == DEP_PRINTF_TEXT;
   }
-  if (byte == '%')
+  if (byte == '%') {
     *state = DEP_PRINTF_PERCENT;
-  else if (byte == '\\')
+    *field = 0;
+  } else if (byte == '\\') {
     *state = DEP_PRINTF_ESCAPE;
+  }
   return true;
 }
 
@@ -26668,6 +26705,7 @@ static SHELL_NONNULL(2) bool dep_loop_printf_byte(unsigned char byte,
  * there are no variable assignments or option operands in this subset. */
 typedef struct {
   dep_printf_state_t state;
+  unsigned field;
   bool leading_dash, only_dashes;
 } dep_printf_format_t;
 
@@ -26678,7 +26716,7 @@ static SHELL_NONNULL(3) bool dep_loop_printf_format_byte(unsigned char byte,
   if (!position)
     format->leading_dash = byte == '-';
   format->only_dashes &= byte == '-';
-  return dep_loop_printf_byte(byte, &format->state);
+  return dep_loop_printf_byte(byte, &format->state, &format->field);
 }
 
 typedef enum {

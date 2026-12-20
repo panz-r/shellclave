@@ -20249,6 +20249,30 @@ TEST(lowered_loop_printf_redirect_before_format) {
   pass_count++;
 }
 
+TEST(lowered_loop_printf_static_string_fields) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in text; do printf '%8.2s|%.0s|%4s' \"$i\" \"$i\" \"$i\" "
+               ">out; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "out");
+  ASSERT(file >= 0);
+  unsigned writes = 0;
+  for (uint32_t j = 0; j < graph.edge_count; ++j) {
+    const shell_dep_edge_t *e = &graph.edges[j];
+    writes += e->type == SHELL_EDGE_WRITE && e->to == (uint32_t)file &&
+              e->source_fd == 1;
+  }
+  ASSERT(writes == 1);
+  ASSERT(parse("for i in text; do printf '%*s' 8 \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in text; do printf '%8n' count; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in text; do printf '%.1025s' \"$i\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_printf_escape_data) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do printf '%b' \"$i\\\\n\" >out; done", &graph) ==
@@ -34239,6 +34263,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_quoted_and_character_printf);
   RUN(lowered_loop_printf_end_options);
   RUN(lowered_loop_printf_redirect_before_format);
+  RUN(lowered_loop_printf_static_string_fields);
   RUN(lowered_loop_printf_escape_data);
   RUN(lowered_loop_umask_query_format);
   RUN(lowered_loop_umask_read_only_print_forms);
