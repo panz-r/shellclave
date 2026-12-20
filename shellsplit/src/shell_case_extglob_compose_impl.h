@@ -322,12 +322,14 @@ static SHELL_NONNULL(1) case_nfa_fragment_t
       continue;
     }
     size_t width = 1;
-    if (byte >= 128 && !n->word->quoted[i]) {
+    if (byte >= 128) {
       if (n->utf8)
         width = shell_scalar_utf8_width((const char *)n->word->bytes + i,
                                         n->word->count - i);
+      /* A complete protected code point is literal in either mode.
+       * Do not splice a protected byte into an unprotected wide unit. */
       for (size_t j = 0; j < width; ++j)
-        if (n->word->quoted[i + j])
+        if (n->word->quoted[i + j] != n->word->quoted[i])
           width = 0;
     } else if (!case_extglob_literal(n->word, i))
       width = 0;

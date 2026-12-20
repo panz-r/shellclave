@@ -6118,6 +6118,11 @@ static void source_composed_pattern_members(void) {
       {"[[ a,b != @(a,b|c,d) ]]", true, false},
       {"[[ 40% == @(30%|50%) ]]", true, false},
       {"[[ flag=yes == flag=!(no) ]]", true, true},
+      {"[[ é == @('é'|z) ]]", true, true},
+      {"[[ 流 == @('流'|z) ]]", true, true},
+      {"[[ é != @('ö'|z) ]]", true, true},
+      {"[[ 'aéa' == @(*(a)'é'a|z) ]]", true, true},
+      {"[[ é == !('é'|z) ]]", true, false},
       /* end of extended bracket and affix cases */
   };
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
