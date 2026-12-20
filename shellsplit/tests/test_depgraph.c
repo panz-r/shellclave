@@ -1289,6 +1289,11 @@ TEST(cwd_decoded_operand_matrix) {
        "/home/user"},
       {"builtin dirs -c --help && cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
+      {"shift -- 999999999999999999999 && cd \"$destination\"; printf x",
+       "/home/user", "/home/user"},
+      {"builtin shift >report \"+999999999999999999999\" && cd "
+       "\"$destination\"; printf x",
+       "/home/user", "/home/user"},
       {"dirs -c unexpected && cd \"$destination\"; printf x", "/home/user",
        "/home/user"},
       {"builtin dirs +2 -l \"\" && cd \"$destination\"; printf x", "/home/user",
@@ -1621,6 +1626,8 @@ TEST(cwd_decoded_operand_matrix) {
   static const char *const dynamic_cases[] = {
       "dirs -- --help && cd \"$destination\"; printf x",
       "dirs \"$option\" --help && cd \"$destination\"; printf x",
+      "shift -- +01 && cd \"$destination\"; printf x",
+      "shift \"$count\" && cd \"$destination\"; printf x",
       "dirs -c -- unexpected && cd \"$destination\"; printf x",
       "dirs -c \"$index\" && cd \"$destination\"; printf x",
       "umask -- \"+r\" && cd \"$destination\"; printf x",

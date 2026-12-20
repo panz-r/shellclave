@@ -12153,6 +12153,8 @@ typedef struct {
   bool trailing;
   bool negative;
   bool nonzero;
+  bool too_large;
+  unsigned count;
 } dep_shift_decimal_t;
 
 /* A signed decimal with ASCII spacing. Magnitude is not needed. */
@@ -12173,13 +12175,19 @@ static SHELL_NONNULL(2) bool dep_shift_decimal_byte(unsigned char byte,
   if (byte < '0' || byte > '9' || number->trailing)
     return false;
   number->digit = true;
-  number->nonzero |= byte != '0';
+  unsigned digit = byte - '0';
+  number->nonzero |= digit != 0;
+  if (!number->too_large) {
+    number->too_large = number->count > ((unsigned)INT_MAX - digit) / 10u;
+    if (!number->too_large)
+      number->count = number->count * 10u + digit;
+  }
   return true;
 }
 
 /* Bash returns before inspecting or mutating positional parameters for
- * zero and negative counts. Overflowing negative counts also fail.
- * Positive counts depend on the number of positional parameters. */
+ * zero and negative counts. A positive count outside the range of its
+ * positional parameter count also fails, even if numeric parsing overflows. */
 static SHELL_NONNULL(1) uint8_t
     dep_shift_decimal_status(const dep_token_list_t *tokens, uint32_t command) {
   bool options_ended = false;
@@ -12198,7 +12206,8 @@ static SHELL_NONNULL(1) uint8_t
       return DEP_STATUS_EITHER;
     if (!number.nonzero)
       return DEP_STATUS_MAY_SUCCEED;
-    return number.negative ? DEP_STATUS_MAY_FAIL : DEP_STATUS_EITHER;
+    return number.negative || number.too_large ? DEP_STATUS_MAY_FAIL
+                                               : DEP_STATUS_EITHER;
   }
   return DEP_STATUS_EITHER;
 }
