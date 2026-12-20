@@ -38697,6 +38697,26 @@ TEST(case_affix_suffix_exclusion) {
   pass_count++;
 }
 
+TEST(case_affix_two_sided_cover) {
+  expect_case_affix_reads(
+      "case \"cache-${mode}.json\" in cache-*.json) cat <first ;; "
+      "*) cat <second ;; esac",
+      1);
+  expect_case_affix_reads("case \"${mode}.json\" in *.json) cat <first ;; "
+                          "*) cat <second ;; esac",
+                          1);
+  expect_case_affix_reads(
+      "case \"cache-${mode}.json\" in cache-x*.json) cat <first ;; "
+      "*) cat <second ;; esac",
+      3);
+  shell_dep_graph_t graph;
+  ASSERT(parse("case \"cache-${mode}.json\" in cache-*.json) cat <first ;;& "
+               "*) cat <second ;; esac",
+               &graph) == SHELL_DEP_EPARSE);
+  ASSERT(!graph.node_count && !graph.edge_count);
+  pass_count++;
+}
+
 TEST(case_length_wildcards_between_groups) {
   expect_case_chosen_read("case \"$mode\" in ''|?|?"
                           "?|@(?)?@(?*)) "
@@ -41012,6 +41032,7 @@ int main(int argc, char **argv) {
   RUN(case_affix_prefix_exclusion);
   RUN(case_affix_prefix_cover);
   RUN(case_affix_suffix_exclusion);
+  RUN(case_affix_two_sided_cover);
   RUN(case_length_wildcards_between_groups);
   RUN(case_length_leading_wildcards_before_complement);
   RUN(case_length_empty_quotes_in_exclusion);

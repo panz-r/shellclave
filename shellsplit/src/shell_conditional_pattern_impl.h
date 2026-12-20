@@ -5507,10 +5507,11 @@ static SHELL_NONNULL(1, 2, 3) shell_case_match_t
                affixes->suffix + affixes->suffix_length - overlap,
                overlap) != 0)
       continue;
-    /* A trailing star accepts every value after a fully known prefix.
-     * An anchored suffix or a starless literal still constrains the hole. */
-    if (pattern.has_star && !pattern.suffix_length &&
-        pattern.prefix_length <= affixes->prefix_length)
+    /* The two selector affixes never overlap, even when the hole is
+     * empty. Once they cover both pattern anchors, the star can consume
+     * all remaining selector bytes. A starless literal cannot do this. */
+    if (pattern.has_star && pattern.prefix_length <= affixes->prefix_length &&
+        pattern.suffix_length <= affixes->suffix_length)
       return SHELL_CASE_MATCH;
     maybe = true;
   }
