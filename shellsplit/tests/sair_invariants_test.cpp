@@ -174,6 +174,10 @@ bool lowered_empty_binary_file_guards(arena &workspace) {
       {R"(/fixture -ot "$x")", SHELL_FILE_COMPARE_OLDER, false, 2, 1},
       {R"(! /fixture -ef "$x")", SHELL_FILE_COMPARE_SAME, true, 2, 1},
       {R"("$x" -ef "$x")", SHELL_FILE_COMPARE_SAME, false, 3, 2},
+      {"$x -nt /fixture", SHELL_FILE_COMPARE_NEWER, false, 1, 1},
+      {"/fixture -ot ${x}", SHELL_FILE_COMPARE_OLDER, false, 2, 1},
+      {"! /fixture -ef $x", SHELL_FILE_COMPARE_SAME, true, 2, 1},
+      {"/fixture -nt $x", 0, false, 0, 1},
       {R"(/fixture -nt "$x")", 0, false, 0, 1},
       {R"(/fixture -ef "$unknown")", 0, false, 0},
   };

@@ -34933,13 +34933,12 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
   return variable && !variable->value->word.first_length;
 }
 
-/* For binary file comparisons, an exact quoted reference can contribute
+/* For binary file comparisons, an exact scalar reference can contribute
  * an empty operand, without inferring any property of a nonempty path. */
 static SHELL_NONNULL(1, 3, 4) bool dep_loop_comparison_empty(
     const char *word, size_t length, const dep_loop_variable_view_t *variables,
     bool *empty) {
-  if (length >= 2 && word[0] == '"' && word[length - 1] == '"' &&
-      dep_loop_exact_empty_path(word, length, variables)) {
+  if (dep_loop_exact_empty_path(word, length, variables)) {
     *empty = true;
     return true;
   }
@@ -34986,9 +34985,12 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
         primary->operand_count == 1 &&
         (primary->predicate == SHELL_CONDITIONAL_STRING_EMPTY ||
          primary->predicate == SHELL_CONDITIONAL_STRING_NONEMPTY);
+    bool binary_file = primary->operand_count == 2 &&
+                       primary->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
+                       primary->predicate <= SHELL_CONDITIONAL_FILE_SAME;
     const dep_loop_variable_t *scalar =
         ((unary_no_split && primary->operand_count == 1) ||
-         binary_string_left) &&
+         binary_string_left || binary_file) &&
                 word.len && word.start[0] == '$'
             ? dep_loop_exact_scalar(word.start, word.len, loop->variables)
             : NULL;
