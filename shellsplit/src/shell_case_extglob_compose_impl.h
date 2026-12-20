@@ -75,6 +75,22 @@ static SHELL_NONNULL(1) bool case_nfa_set(case_nfa_t *n) {
     if (!shell_source_work_charge(1))
       return false;
     unsigned char c = n->word->bytes[i];
+    /* The portable decimal digit class has the same ten ASCII members
+     * in either executor character mode. It is not a range endpoint. */
+    static const char digit[] = "[:digit:]";
+    size_t digits = sizeof(digit) - 1u;
+    if (c == '[' && digits <= n->word->count - i &&
+        !memcmp(n->word->bytes + i, digit, digits)) {
+      if (!shell_source_work_charge(digits))
+        return false;
+      for (size_t j = 0; j < digits; ++j)
+        if (n->word->quoted[i + j])
+          return false;
+      for (unsigned char digit_byte = '0'; digit_byte <= '9'; ++digit_byte)
+        set.bits[digit_byte / 64u] |= UINT64_C(1) << (digit_byte % 64u);
+      i += digits - 1u;
+      continue;
+    }
     if (c < 32 || c >= 127 || (!n->word->quoted[i] && (c == '[' || c == '-')))
       return false;
     set.bits[c / 64u] |= UINT64_C(1) << (c % 64u);
