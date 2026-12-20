@@ -36184,8 +36184,9 @@ static SHELL_NONNULL(1, 3) bool dep_loop_exact_empty_path(
   bool empty = !variable->value->word.first_length;
   if (!choice.operand_length)
     return choice.op == '+' || choice.op == 'A' || empty;
-  /* A set, empty scalar does not select a non-colon default. */
-  return empty && choice.op == '-' && dep_loop_literal_default(&choice);
+  /* A set, empty scalar selects neither of these literal operands. */
+  return empty && (choice.op == '-' || choice.op == 'A') &&
+         dep_loop_literal_default(&choice);
 }
 
 /* Empty quotes contribute no bytes and leave adjacent expansion syntax inert.
