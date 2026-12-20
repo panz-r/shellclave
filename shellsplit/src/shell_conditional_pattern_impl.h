@@ -1951,8 +1951,10 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
     ++slot;
   while (!question && slot < p->count && !p->atoms[slot].kind)
     ++slot;
-  if (slot < 2u || slot + 2u != p->count || p->atoms[slot].kind != '[' ||
-      p->atoms[slot + 1u].kind != '*' || slot - 2u > 8u)
+  bool following = slot + 2u < p->count && p->atoms[slot + 1u].kind == '?';
+  if (slot < 2u || slot + 2u + following != p->count ||
+      p->atoms[slot].kind != '[' ||
+      p->atoms[slot + 1u + following].kind != '*' || slot - 2u > 8u)
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   const shell_scalar_pattern_atom_t *first = &p->atoms[1],
                                     *second = &p->atoms[slot];
@@ -1964,8 +1966,10 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
     return SHELL_CASE_UNSUPPORTED_PATTERN;
   size_t open = close + 1u + bridge,
          last = case_star_pair_end(p, open, second->negate);
-  if (!last || last + 2u != p->length || p->quoted[last + 1u] ||
-      p->bytes[last + 1u] != '*')
+  if (!last || last + 2u + following != p->length ||
+      (following && (p->quoted[last + 1u] || p->bytes[last + 1u] != '?')) ||
+      p->quoted[last + 1u + following] ||
+      p->bytes[last + 1u + following] != '*')
     return shell_source_work_exhausted() ? SHELL_CASE_MATCH_LIMIT
                                          : SHELL_CASE_UNSUPPORTED_PATTERN;
   unsigned both = 0;
@@ -2004,6 +2008,8 @@ static SHELL_NONNULL(1, 2, 4) shell_case_match_t
         if (!shell_source_work_charge(j - prev + unit))
           return SHELL_CASE_MATCH_LIMIT;
       }
+      if (following && next + unit >= length)
+        continue; /* The following question mark must consume another unit. */
       unsigned left_masks = 0, right_masks = 0;
       shell_case_match_t a = case_star_list_match(
           p, 2u + first->negate, close, first, subject, length, &left_masks,
