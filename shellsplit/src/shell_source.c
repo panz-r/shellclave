@@ -1691,7 +1691,10 @@ static SHELL_NONNULL(1, 3) void source_collect_frame_init(
     source_body_t *body, size_t length, size_t depth,
     shell_source_draft_end_t end_context, source_collector_t *collector,
     shell_source_stack_mark_t mark) {
-  memset(frame, 0, sizeof(*frame));
+  /* collect_body_run initializes the tokenizer before its first use. */
+  size_t begin = offsetof(source_body_storage_t, groups);
+  memset((unsigned char *)&frame->storage + begin, 0,
+         sizeof(frame->storage) - begin);
   frame->parent = parent;
   frame->mark = mark;
   frame->body = body;
