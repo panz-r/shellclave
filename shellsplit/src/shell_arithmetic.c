@@ -566,6 +566,12 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
       return known(0);
     if (op == OP_POWER && left.boolean && right.boolean)
       return (arithmetic_value_t){.defined = true, .boolean = true};
+    /* The other possible exponent is one, with a final square at most four. */
+    if (op == OP_POWER && left.upper_two && right.boolean) {
+      bool nonzero = truth_nonzero(left);
+      return (arithmetic_value_t){
+          .defined = !nonzero, .nonzero = nonzero, .upper_two = true};
+    }
     /* Exponent zero gives one. Exponent one gives the base, but
      * Bash still squares it once within ipow. */
     if (op == OP_POWER && left.known && right.boolean) {
