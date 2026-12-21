@@ -311,11 +311,9 @@ static void check_four_point_labels(const shell_flow_graph_t *g,
   }
 }
 
-/* Floyd–Warshall over positive-length paths is independent of the
- * indegree queue. Reflexive reachability here means a real cycle. */
-static void check_four_point_order(const shell_flow_graph_t *g,
-                                   uint16_t start) {
-  bool path[4][4] = {0};
+/* Floyd–Warshall over positive-length paths is independent of both
+ * production traversals. Reflexive reachability here requires a cycle. */
+static void four_point_paths(const shell_flow_graph_t *g, bool path[4][4]) {
   for (uint16_t from = 0; from < 4; ++from)
     for (uint8_t e = 0; e < g->points[from].successor_count; ++e)
       path[from][g->points[from].successor[e]] = true;
@@ -323,6 +321,10 @@ static void check_four_point_order(const shell_flow_graph_t *g,
     for (uint16_t from = 0; from < 4; ++from)
       for (uint16_t to = 0; to < 4; ++to)
         path[from][to] |= path[from][via] && path[via][to];
+}
+
+static void check_four_point_order(const shell_flow_graph_t *g, uint16_t start,
+                                   bool path[4][4]) {
   shell_flow_point_set_t reached;
   shell_flow_forward_index(g, start, &reached);
   shell_flow_order_t order;
@@ -355,15 +357,7 @@ static void check_four_point_order(const shell_flow_graph_t *g,
 /* An independent all-pairs oracle for same-label, positive-length
  * reachability. Start may reach the first occurrence by a zero-edge path. */
 static void check_four_point_repeats(const shell_flow_graph_t *g,
-                                     uint16_t start) {
-  bool path[4][4] = {0};
-  for (uint16_t from = 0; from < 4; ++from)
-    for (uint8_t e = 0; e < g->points[from].successor_count; ++e)
-      path[from][g->points[from].successor[e]] = true;
-  for (uint16_t k = 0; k < 4; ++k)
-    for (uint16_t from = 0; from < 4; ++from)
-      for (uint16_t to = 0; to < 4; ++to)
-        path[from][to] |= path[from][k] && path[k][to];
+                                     uint16_t start, bool path[4][4]) {
   shell_flow_point_set_t reached;
   shell_flow_forward_index(g, start, &reached);
   shell_flow_order_t order;
@@ -438,13 +432,15 @@ static void all_four_point_graphs(void) {
         if (mask & (1u << t))
           g.points[v].successor[g.points[v].successor_count++] = t;
     }
+    bool path[4][4] = {0};
+    four_point_paths(&g, path);
     for (uint16_t start = 0; start < g.point_count; ++start) {
       check_index(&g, start);
-      check_four_point_order(&g, start);
+      check_four_point_order(&g, start, path);
     }
     check_four_point_cuts(&g, 1u + sample % 15u);
     check_four_point_labels(&g, (uint16_t)(sample % 4u));
-    check_four_point_repeats(&g, (uint16_t)(sample % 4u));
+    check_four_point_repeats(&g, (uint16_t)(sample % 4u), path);
   }
 }
 
