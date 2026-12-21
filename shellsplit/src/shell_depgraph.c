@@ -1803,13 +1803,22 @@ static bool dep_process_redirect_maybe_start(const dep_token_t *target) {
   return target->len && (target->start[0] == '<' || target->start[0] == '>');
 }
 
-/* Return the standard descriptors bound by a certified static pathname
+typedef uint16_t dep_setup_bindings_t;
+
+_Static_assert(DEP_SETUP_FD_MAX < 16,
+               "setup bindings must fit the access mask");
+
+static dep_setup_bindings_t dep_status_file_binding(uint32_t fd) {
+  return (dep_setup_bindings_t)(1u << fd);
+}
+
+/* Return the numbered descriptors bound by a certified static pathname
  * open, or zero for any other setup. Combined output binds both descriptors
  * with the same open; this mask does not claim two file operations. */
-static SHELL_NONNULL(1, 3) uint8_t
+static SHELL_NONNULL(1, 3) dep_setup_bindings_t
     dep_status_file_bindings(const dep_token_t *op, dep_redirect_t kind,
                              const dep_token_t *target) {
-  uint8_t bindings;
+  dep_setup_bindings_t bindings;
   switch (kind) {
   case DEP_REDIRECT_IN:
   case DEP_REDIRECT_OUT:
@@ -1818,7 +1827,7 @@ static SHELL_NONNULL(1, 3) uint8_t
     uint32_t fd = redirect_fd(op, kind);
     if (!shell_dep_setup_fd(fd))
       return 0;
-    bindings = (uint8_t)(1u << fd);
+    bindings = dep_status_file_binding(fd);
     break;
   }
   case DEP_REDIRECT_BOTH:
@@ -7243,26 +7252,28 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_dup_parse_t
 }
 
 typedef struct {
-  uint8_t read, write;
+  dep_setup_bindings_t read, write;
 } dep_setup_file_access_t;
 
 /* Update only the access evidence for this owner's freshly opened binding.
  * The route journal owns the resource and its aliases. */
 static SHELL_NONNULL(1) void dep_status_record_file_bindings(
-    dep_setup_file_access_t *files, dep_redirect_t kind, uint8_t bindings) {
-  files->read =
-      (uint8_t)((files->read & ~bindings) |
-                ((kind == DEP_REDIRECT_IN || kind == DEP_REDIRECT_READ_WRITE)
-                     ? bindings
-                     : 0));
-  files->write = (uint8_t)((files->write & ~bindings) |
-                           (kind != DEP_REDIRECT_IN ? bindings : 0));
+    dep_setup_file_access_t *files, dep_redirect_t kind,
+    dep_setup_bindings_t bindings) {
+  files->read = (dep_setup_bindings_t)((files->read & ~bindings) |
+                                       ((kind == DEP_REDIRECT_IN ||
+                                         kind == DEP_REDIRECT_READ_WRITE)
+                                            ? bindings
+                                            : 0));
+  files->write =
+      (dep_setup_bindings_t)((files->write & ~bindings) |
+                             (kind != DEP_REDIRECT_IN ? bindings : 0));
 }
 
 /* Copies and moves draw from a compatible binding established by this
  * setup. Closing or moving a descriptor erases both access directions
  * at that slot without closing other aliases. The journal retains identity. */
-static SHELL_NONNULL(1, 2, 3, 4) uint8_t
+static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
     dep_status_file_binding_operation(const char *cmd,
                                       const dep_token_list_t *tokens,
                                       uint32_t *i,
@@ -7271,27 +7282,29 @@ static SHELL_NONNULL(1, 2, 3, 4) uint8_t
   if (dep_decode_dup_operation(cmd, tokens, i, &op) != DEP_DUP_PARSED ||
       !shell_dep_setup_fd(op.fd))
     return 0;
-  uint8_t dest = (uint8_t)(1u << op.fd);
+  dep_setup_bindings_t dest = dep_status_file_binding(op.fd);
   if (op.kind == DEP_FD_OP_CLOSE) {
     if (!((files->read | files->write) & dest))
       return 0;
-    files->read &= (uint8_t)~dest;
-    files->write &= (uint8_t)~dest;
+    files->read &= (dep_setup_bindings_t)~dest;
+    files->write &= (dep_setup_bindings_t)~dest;
     return dest;
   }
   if (!dep_fd_op_copies(op.kind) || !shell_dep_setup_fd(op.target_fd) ||
       op.fd == op.target_fd ||
       (op.access == DEP_FD_ACCESS_WRITE && (!op.fd || !op.target_fd)))
     return 0;
-  uint8_t source = (uint8_t)(1u << op.target_fd);
-  uint8_t bound = op.access == DEP_FD_ACCESS_READ ? files->read : files->write;
+  dep_setup_bindings_t source = dep_status_file_binding(op.target_fd);
+  dep_setup_bindings_t bound =
+      op.access == DEP_FD_ACCESS_READ ? files->read : files->write;
   if (!(bound & source))
     return 0;
-  uint8_t affected = (uint8_t)(dest | (op.kind == DEP_FD_OP_MOVE ? source : 0));
-  files->read = (uint8_t)((files->read & ~affected) |
-                          ((files->read & source) ? dest : 0));
-  files->write = (uint8_t)((files->write & ~affected) |
-                           ((files->write & source) ? dest : 0));
+  dep_setup_bindings_t affected =
+      dest | (op.kind == DEP_FD_OP_MOVE ? source : 0);
+  files->read = (dep_setup_bindings_t)((files->read & ~affected) |
+                                       ((files->read & source) ? dest : 0));
+  files->write = (dep_setup_bindings_t)((files->write & ~affected) |
+                                        ((files->write & source) ? dest : 0));
   return affected;
 }
 
@@ -34251,7 +34264,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                   *target, NULL, 0}))
         return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
       if (candidate && !unsupported_status_setup[group]) {
-        uint8_t bindings =
+        dep_setup_bindings_t bindings =
             document != UINT32_MAX
                 ? dep_status_file_bindings(operator_token, redirect, target)
                 : 0;
@@ -35106,13 +35119,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (file_redirections) {
         if (kind == DEP_REDIRECT_DUP && local_file_bindings &&
             (files.read || files.write)) {
-          uint8_t affected =
+          dep_setup_bindings_t affected =
               dep_status_file_binding_operation(cmd, tokens, &t, &files);
           file_redirections = affected != 0;
           redirects_fd_zero |= (affected & 1u) != 0;
           continue;
         }
-        uint8_t bindings =
+        dep_setup_bindings_t bindings =
             t + 1 < tokens->count
                 ? dep_status_file_bindings(op, kind, &tokens->tokens[t + 1])
                 : 0;
