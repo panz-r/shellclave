@@ -4582,6 +4582,18 @@ static void test_declared_attempt_limit(void) {
   check(gate, "submit_job A K; submit_job B K; submit_job C L",
         SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  char text[] = "id=";
+  model.operand_prefix = (sg_effect_operand_bytes_t){text, sizeof(text) - 1};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  text[0] = 'x';
+  model.argument = 2;
+  check(gate, "submit_job id=A; submit_job id=A; submit_job id=B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit_job id=A; submit_job id=A; submit_job id=A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 973);
+  model.argument = 1;
+  model.operand_prefix = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
