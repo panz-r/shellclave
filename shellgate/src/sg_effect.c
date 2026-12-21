@@ -2407,6 +2407,11 @@ typedef struct {
   uint8_t count;
 } file_target_keys_t;
 
+static SHELL_NONNULL(1) void file_target_keys_init(file_target_keys_t *keys) {
+  memset(keys->slots, 0, sizeof(keys->slots));
+  keys->used = keys->count = 0;
+}
+
 static SHELL_NONNULL(1, 2) uint8_t
     file_target_label(file_target_keys_t *keys, const char *path,
                       uint16_t len) {
@@ -2548,11 +2553,10 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
   file_target_keys_t keys;
   bool command = selector->kind == SG_EFFECT_COMMAND;
   bool one_key = command || selector->path != NULL;
-  if (!one_key) {
-    memset(keys.slots, 0, sizeof(keys.slots));
-    keys.used = 0;
-  }
-  keys.count = 0;
+  if (!one_key)
+    file_target_keys_init(&keys);
+  else
+    keys.count = 0;
   unsigned size = flow ? flow->point_count : graph->node_count;
   memset(labels, 0, size);
   uint8_t witness = SHELL_FLOW_NO_OWNER;
