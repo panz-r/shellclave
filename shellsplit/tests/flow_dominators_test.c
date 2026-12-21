@@ -3406,10 +3406,9 @@ static void fixed_builtin_list_oracle(void) {
 
 static void predicate_file_setup_points(void) {
   static const char *const scripts[] = {
-      "[[ -n ready ]] >receipt",
-      "[[ -z ready ]] <config",
-      "(( 1 )) 2>>trace",
-      "(( 0 )) <config >receipt",
+      "[[ -n ready ]] >receipt",  "[[ -z ready ]] <config",
+      "(( 1 )) 2>>trace",         "(( 0 )) <config >receipt",
+      "[[ -n ready ]] &>receipt", "(( 0 )) &>>trace",
   };
   static shell_dep_graph_t graph;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
