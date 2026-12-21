@@ -1323,6 +1323,10 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "true | [[ a == a ]] & proceed",
       "true | false | [[ a == a ]]",
       "[[ a == a ]] | true | [[ b == b ]] | false",
+      "worker | reader",
+      "worker | [[ a == a ]] | reader",
+      "true | [[ a == a ]] | worker",
+      "worker | [[ a == a ]] | false",
   };
   static shell_dep_graph_t dep;
   for (size_t t = 0; t < sizeof source / sizeof *source; ++t) {
