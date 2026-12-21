@@ -225,6 +225,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return first_operand && !r->first.path && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_NO_FILE_RETRY)
     return first_operand && unary_effect_rule(r);
+  if (r->action == SG_EFFECT_REQUIRE_NO_COMMAND_RETRY)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT ||
       r->action == SG_EFFECT_REQUIRE_FRESH_FILE)
     return first_operand && second_operand && r->join == SG_EFFECT_JOIN_FILE &&
@@ -323,6 +326,7 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_CLEANUP;
   case SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET:
   case SG_EFFECT_REQUIRE_NO_FILE_RETRY:
+  case SG_EFFECT_REQUIRE_NO_COMMAND_RETRY:
     return SG_FLOW_BUDGET;
   case SG_EFFECT_REQUIRE_FRESH_FILE:
     return SG_FLOW_FRESH;
@@ -2220,12 +2224,14 @@ static SHELL_NONNULL(1, 2) uint16_t
 
 /* These unary selectors consume the same operand projection. Compare
  * fields, not backing allocations or padding in copied model records. */
-static SHELL_NONNULL(1, 2) bool equal_file_route_selector(
-    const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
-  return a->owner_policy == b->owner_policy &&
+static SHELL_NONNULL(1,
+                     2) bool equal_route_selector(const sg_effect_clause_t *a,
+                                                  const sg_effect_clause_t *b) {
+  return a->kind == b->kind && a->owner_policy == b->owner_policy &&
          a->path_length == b->path_length &&
          (!a->path_length || !memcmp(a->path, b->path, a->path_length)) &&
-         equal_operand_model(a->operand_model, b->operand_model);
+         (a->kind == SG_EFFECT_COMMAND ||
+          equal_operand_model(a->operand_model, b->operand_model));
 }
 
 typedef struct {
@@ -2237,9 +2243,9 @@ typedef struct {
 } file_route_index_t;
 
 static SHELL_NONNULL(1, 2, 3) uint16_t
-    memoized_file_route_repeat(const shell_flow_graph_t *flow,
-                               const shell_flow_point_set_t *reached,
-                               file_route_index_t *index) {
+    memoized_route_repeat(const shell_flow_graph_t *flow,
+                          const shell_flow_point_set_t *reached,
+                          file_route_index_t *index) {
   const uint8_t bit = 1u << FILE_ROUTE_REPEAT;
   file_route_memo_t *memo = &index->memo;
   if (!(memo->known & bit)) {
@@ -2254,15 +2260,29 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
   return memo->witness[FILE_ROUTE_REPEAT];
 }
 
+/* A command-only rule assigns a common label to its selected forms. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    retry_command_subject(command_subject_index_t *subjects,
+                          const shell_dep_node_t *node,
+                          const st_policy_t *policy, sg_error_t *error) {
+  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+      !node->cmd.token_count)
+    return FACT_NO;
+  if (!node->cmd.effective_command_known || node->cmd.effective_command_token ||
+      node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+    return FACT_UNKNOWN;
+  return memoized_command_test(subjects, node, policy, error);
+}
+
 /* A NULL flow uses retained occurrences, which can disprove presence of
  * any subject but cannot discharge a proof with a possible subject. */
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
-    collect_file_route(const shell_dep_graph_t *graph,
-                       const shell_flow_graph_t *flow,
-                       const shell_flow_command_index_t *commands,
-                       const sg_effect_clause_t *selector,
-                       file_route_index_t *index,
-                       command_subject_index_t *subjects, uint8_t *labels) {
+    collect_route_labels(const shell_dep_graph_t *graph,
+                         const shell_flow_graph_t *flow,
+                         const shell_flow_command_index_t *commands,
+                         const sg_effect_clause_t *selector,
+                         file_route_index_t *index,
+                         command_subject_index_t *subjects, uint8_t *labels) {
   sg_error_t error = SG_OK;
   operand_storage_t storage;
   char path[SG_EFFECT_MAX_PATH + 1u];
@@ -2278,8 +2298,12 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
     uint16_t i = flow ? commands->invocation[j] : j;
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
     const shell_dep_doc_t *doc;
-    fact_truth_t match = selected_file_operand(graph, owner, selector, &storage,
-                                               &doc, &error, subjects);
+    fact_truth_t match =
+        selector->kind == SG_EFFECT_COMMAND
+            ? retry_command_subject(subjects, &graph->nodes[owner],
+                                    selector->owner_policy, &error)
+            : selected_file_operand(graph, owner, selector, &storage, &doc,
+                                    &error, subjects);
     if (error != SG_OK)
       return error;
     if (match == FACT_NO)
@@ -2288,8 +2312,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
       witness = owner;
       break;
     }
-    if (selector->path) {
-      /* The exact path comparison already resolved this identity. */
+    if (selector->kind == SG_EFFECT_COMMAND || selector->path) {
+      /* A command class or an already compared exact path has one key. */
       keys.count = labels[i] = 1;
       continue;
     }
@@ -2308,31 +2332,33 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_file_route(
-    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
-    const shell_flow_point_set_t *reached, file_route_index_t *index,
-    uint32_t *visits, sg_effect_result_t *best, int *rank,
-    command_subject_index_t *subjects) {
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
+    eval_route_requirement(const sg_effect_step_t *step,
+                           const shell_dep_graph_t *graph,
+                           const shell_flow_graph_t *flow,
+                           const shell_flow_command_index_t *commands,
+                           const shell_flow_point_set_t *reached,
+                           file_route_index_t *index, uint32_t *visits,
+                           sg_effect_result_t *best, int *rank,
+                           command_subject_index_t *subjects) {
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   /* Memo hits still consume the established logical census charge. */
   *visits += size;
   const sg_effect_clause_t *selector = &step->rule.first;
-  if (!index->selector ||
-      !equal_file_route_selector(selector, index->selector)) {
+  if (!index->selector || !equal_route_selector(selector, index->selector)) {
     uint8_t labels[SHELL_FLOW_MAX_POINTS];
-    sg_error_t error = collect_file_route(graph, flow, commands, selector,
-                                          index, subjects, labels);
+    sg_error_t error = collect_route_labels(graph, flow, commands, selector,
+                                            index, subjects, labels);
     if (error != SG_OK)
       return error;
   }
   uint8_t witness = index->unresolved_owner;
   if (witness == SHELL_FLOW_NO_OWNER && index->selected_labels) {
     uint16_t conflict = SHELL_FLOW_NO_POINT;
-    if (step->rule.action == SG_EFFECT_REQUIRE_NO_FILE_RETRY)
-      conflict = memoized_file_route_repeat(flow, reached, index);
+    if (step->rule.action != SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET)
+      conflict = memoized_route_repeat(flow, reached, index);
     else if (index->selected_labels > 1)
       conflict = memoized_file_route_conflict(flow, &index->memo);
     if (conflict != SHELL_FLOW_NO_POINT)
@@ -2410,9 +2436,9 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       continue;
     }
     if (queries & SG_FLOW_BUDGET) {
-      error = eval_file_route(step, graph, modeled ? &flow : NULL, &commands,
-                              &reached, &file_route, &visits, &best, &rank,
-                              &subjects);
+      error = eval_route_requirement(step, graph, modeled ? &flow : NULL,
+                                     &commands, &reached, &file_route, &visits,
+                                     &best, &rank, &subjects);
       if (error != SG_OK)
         return error;
       continue;

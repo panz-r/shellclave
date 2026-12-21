@@ -376,6 +376,12 @@ typedef enum {
    * checks attempts, not success, filesystem aliases or a runtime deduplication
    * contract. */
   SG_EFFECT_REQUIRE_NO_FILE_RETRY,
+  /* One COMMAND clause with an owner policy; no second clause or join.
+   * Treat selected command forms as a single declared effect and allow
+   * at most one attempt per modeled route. The policy writer defines the
+   * equivalence class; operation success and runtime deduplication are not
+   * inferred. Unresolved subject or possible repetition is UNKNOWN. */
+  SG_EFFECT_REQUIRE_NO_COMMAND_RETRY,
 } sg_effect_action_t;
 
 typedef struct {
