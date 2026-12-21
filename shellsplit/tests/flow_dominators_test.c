@@ -3010,6 +3010,29 @@ static void numeric_umask_facts(void) {
   }
 }
 
+static void joined_umask_facts(void) {
+  static const struct {
+    const char *source;
+    uint16_t set, clear;
+  } cases[] = {
+      {"create", 0, 0},
+      {"if probe; then umask 077; else umask 177; fi; create", 077, 0600},
+      {"if probe; then umask 022; else umask 077; fi; create", 022, 0700},
+      {"probe && umask 077; create", 0, 0},
+      {"umask 077; probe && umask 047; create", 047, 0700},
+      {"umask 077; false && umask 000; create", 077, 0700},
+      {"umask 077; umask u=rwx; create", 0, 0},
+      {"umask 077; umask -S 027; create", 0, 0},
+      {"umask 077; umask 077 extra; create", 0, 0},
+      {"umask 077; umask \"$mode\"; create", 0, 0},
+      {"umask \"$mode\"; umask 027; create", 027, 0750},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    shell_flow_umask_bits_t got = last_umask(cases[t].source);
+    CHECK(got.set == cases[t].set && got.clear == cases[t].clear);
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -3018,6 +3041,7 @@ int main(void) {
   component_capacity();
   fixed_builtin_points();
   numeric_umask_facts();
+  joined_umask_facts();
   fixed_builtin_skips();
   fixed_return_omissions();
   fixed_return_boundary();
