@@ -1288,6 +1288,21 @@ static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
   return proof == FACT_NO && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
 }
 
+/* Extract a nonempty value from a complete field with the declared marker.
+ * The opaque sentinel takes precedence over an attached operand prefix.
+ * File identity, command behavior and operand type are not inferred. */
+static SHELL_NONNULL(1, 2, 3) bool modeled_operand_bytes(
+    const sg_effect_operand_model_t *model, const char *word,
+    const operand_selection_t *selection, size_t *length) {
+  size_t len = selection->length, skip = model->operand_prefix.length;
+  if (len == SIZE_MAX || len <= skip ||
+      operand_prefix(word, len, model->unresolved_prefix) ||
+      (skip && !operand_prefix(word, len, model->operand_prefix)))
+    return false;
+  *length = len - skip;
+  return true;
+}
+
 /* A destination is an exact static operand, not a document or network
  * effect. A missing operand/prefix cannot discharge the requirement. */
 static fact_truth_t destination_requirement(const shell_dep_node_t *node,
@@ -1302,13 +1317,10 @@ static fact_truth_t destination_requirement(const shell_dep_node_t *node,
                             &selection, (sg_effect_operand_bytes_t){0}, error,
                             subjects))
     return FACT_NO;
-  size_t len = selection.length;
-  size_t skip = model->operand_prefix.length;
-  bool known = len != SIZE_MAX && len > skip &&
-               (!skip || operand_prefix(word, len, model->operand_prefix)) &&
-               !operand_prefix(word, len, model->unresolved_prefix);
-  if (known && len - skip == c->destination_length &&
-      !memcmp(word + skip, c->destination, c->destination_length))
+  size_t length;
+  bool known = modeled_operand_bytes(model, word, &selection, &length);
+  if (known && length == c->destination_length &&
+      !memcmp(word + model->operand_prefix.length, c->destination, length))
     return FACT_NO;
   if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
