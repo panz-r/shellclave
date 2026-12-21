@@ -1496,11 +1496,17 @@ static fact_truth_t literal_prefix_equal(const shell_dep_doc_t *a,
 }
 
 typedef struct {
-  uint16_t edges[SHELL_DEP_MAX_EDGES], count;
+  shell_dep_pipe_streams_t streams;
   bool ready;
 } pipe_endpoint_index_t;
 
-_Static_assert(SHELL_DEP_MAX_EDGES <= UINT16_MAX, "pipe edge index width");
+static SHELL_NONNULL(1, 2) void pipe_endpoint_prepare(
+    const shell_dep_graph_t *graph, pipe_endpoint_index_t *pipes) {
+  if (!pipes->ready) {
+    shell_dep_pipe_streams_build(graph, &pipes->streams);
+    pipes->ready = true;
+  }
+}
 
 /* Positive pipe edges already encode the descriptor endpoints. Cache
  * each endpoint test by owner and role; redirects can create fan-out. */
@@ -1526,14 +1532,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   memset(literal, EFFECT_SUBJECT_UNTESTED, sizeof(literal));
   const st_policy_t *policies[2] = {step->rule.first.owner_policy,
                                     step->rule.second.owner_policy};
-  if (!pipes->ready)
-    pipes->count = 0;
+  pipe_endpoint_prepare(graph, pipes);
   uint32_t next = 0;
   uint16_t cursor = 0;
   while (next < graph->edge_count) {
-    uint32_t i = !pipes->ready           ? next
-                 : cursor < pipes->count ? pipes->edges[cursor++]
-                                         : graph->edge_count;
+    uint32_t i = cursor < pipes->streams.count[0]
+                     ? pipes->streams.ids[0][cursor++]
+                     : graph->edge_count;
     uint32_t end = i + (i < graph->edge_count);
     uint32_t charge = end - next;
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
@@ -1542,11 +1547,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     next = end;
     if (i == graph->edge_count)
       break;
-    if (!pipes->ready) {
-      if (shell_dep_pipe_stream(graph, &graph->edges[i]) != 1)
-        continue;
-      pipes->edges[pipes->count++] = (uint16_t)i;
-    }
     const shell_dep_edge_t *edge = &graph->edges[i];
     uint32_t owner[2] = {edge->from, edge->to};
     fact_truth_t scope = FACT_YES, proof = FACT_YES;
@@ -1584,7 +1584,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       return SG_OK;
     }
   }
-  pipes->ready = true;
   return SG_OK;
 }
 
