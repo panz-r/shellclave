@@ -600,6 +600,41 @@ static void test_declared_pipe_producer(void) {
   CHECK(got.first_edge == UINT32_MAX && got.second_owner == UINT32_MAX);
   CHECK(graph.nodes[got.first_owner].cmd.launch_stdin_routes ==
         SHELL_DEP_LAUNCH_STDIN_PIPE);
+  /* Compare the topology index to known original endpoint bindings. In
+   * particular, an original pair surviving only at fd 0 is not a witness. */
+  static const struct {
+    const char *source;
+    bool direct;
+  } topology[] = {
+      {"feed | worker --batch", true},
+      {"other | worker --batch", true},
+      {"feed 3>&1 >sink 1>&3 3>&- | worker --batch", true},
+      {"feed >sink | worker --batch", false},
+      {"feed | worker --batch <params", false},
+      {"{ feed; } | worker --batch", false},
+  };
+  for (size_t j = 0; j < sizeof topology / sizeof topology[0]; ++j) {
+    CHECK(shell_dep_graph_parse(topology[j].source, strlen(topology[j].source),
+                                "/project", &limits, &graph) == SHELL_DEP_OK);
+    shell_dep_pipe_streams_t streams;
+    uint16_t direct[SHELL_DEP_MAX_NODES];
+    shell_dep_pipe_streams_build(&graph, &streams);
+    shell_dep_pipe_direct_stdin_sources(&graph, &streams, direct);
+    unsigned found = 0;
+    for (uint32_t owner = 0; owner < graph.node_count; ++owner) {
+      if (!direct[owner])
+        continue;
+      CHECK(direct[owner] <= graph.edge_count);
+      const shell_dep_edge_t *source_edge = &graph.edges[direct[owner] - 1u];
+      CHECK(source_edge->to == owner && source_edge->source_fd == 1 &&
+            source_edge->target_fd == 0);
+      CHECK(graph.nodes[owner].cmd.token_lens[0] == sizeof("worker") - 1u &&
+            !memcmp(graph.nodes[owner].cmd.tokens[0], "worker",
+                    sizeof("worker") - 1u));
+      ++found;
+    }
+    CHECK(found == (unsigned)topology[j].direct);
+  }
   sg_gate_free(gate);
   st_policy_free(producer);
   st_policy_free(worker);
