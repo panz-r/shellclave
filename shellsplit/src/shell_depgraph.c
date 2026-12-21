@@ -36,6 +36,7 @@
 #include "shell_conditional_internal.h"
 #include "shell_depgraph_internal.h"
 #include "shell_fd_occupancy_internal.h"
+#include "shell_flow_program_internal.h"
 #include "shell_netstring.h"
 #include "shell_pipeline_internal.h"
 #include "shell_pmap_internal.h"
@@ -14698,11 +14699,14 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
         !context->execution->stage[r])
       continue;
     int32_t g = dep_range_group(pipeline, r);
-    if (g >= 0 && eligible[g] &&
-        (fast->cmds[r].kind != SHELL_COMMAND_SIMPLE ||
-         context->execution->owner[r] != r || !context->execution->stage[r] ||
-         context->range_node[r] == UINT32_MAX ||
-         pipeline->range_connector[r] == SHELL_TYPE_PIPELINE))
+    if (g < 0 || !eligible[g])
+      continue;
+    uint32_t owner = context->range_node[r];
+    if (owner == UINT32_MAX || context->execution->owner[r] != r ||
+        !context->execution->stage[r] ||
+        pipeline->range_connector[r] == SHELL_TYPE_PIPELINE ||
+        (fast->cmds[r].kind != SHELL_COMMAND_SIMPLE &&
+         !shell_flow_is_local_predicate(&graph->nodes[owner].cmd)))
       eligible[g] = false;
   }
 

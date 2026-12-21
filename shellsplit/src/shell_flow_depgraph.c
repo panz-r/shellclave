@@ -16,7 +16,7 @@ static control_connector_t control_connector(shell_dep_edge_type_t edge) {
 static SHELL_NONNULL(1) bool control_local_predicate(
     const shell_dep_node_t *node) {
   return node->type == SHELL_NODE_CMD && !node->execution_ordinal &&
-         !node->cmd.group_depth && shell_flow_is_local_predicate(&node->cmd);
+         shell_flow_is_local_predicate(&node->cmd);
 }
 
 static SHELL_NONNULL(1) bool control_foreground_stage(

@@ -700,6 +700,46 @@ static void literal_local_predicate(void) {
   }
 }
 
+static void nested_local_predicate(void) {
+  static const struct {
+    const char *source, *reached, *not_reached;
+  } cases[] = {
+      {"if [[ -n yes ]]; then selected; else skipped; fi", "selected",
+       "skipped"},
+      {"if [[ -z yes ]]; then skipped; elif [[ -n yes ]]; then selected; fi",
+       "selected", "skipped"},
+      {"{ [[ -z yes ]] || selected; } || skipped", "selected", NULL},
+      {"case chosen in chosen) [[ -n yes ]] && selected;; other) skipped;; "
+       "esac",
+       "selected", "skipped"},
+  };
+  static shell_dep_graph_t dep;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    shell_flow_graph_t flow;
+    const char *source = cases[t].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t index;
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &index);
+    bool selected = false;
+    for (uint16_t i = 0; i < index.invocation_count; ++i) {
+      uint8_t owner = flow.points[index.invocation[i]].owner;
+      const shell_dep_cmd_t *cmd = &dep.nodes[owner].cmd;
+      size_t n = cmd->token_lens[0];
+      selected |= n == strlen(cases[t].reached) &&
+                  !memcmp(cmd->tokens[0], cases[t].reached, n);
+      if (cases[t].not_reached)
+        CHECK(n != strlen(cases[t].not_reached) ||
+              memcmp(cmd->tokens[0], cases[t].not_reached, n));
+    }
+    CHECK(selected);
+  }
+}
+
 static void command_phase_index(void) {
   static const char *const scripts[] = {
       "prepare <config && verify",
@@ -1063,6 +1103,7 @@ int main(void) {
   compact_routes();
   command_phase_index();
   literal_local_predicate();
+  nested_local_predicate();
   resumed_compound_setup();
   negated_file_setup();
   excluded_case_commands();
