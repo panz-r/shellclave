@@ -697,15 +697,11 @@ typedef struct {
 } command_subject_index_t;
 
 /* A policy membership result depends on the borrowed policy, unchanged
- * graph owner and argument view, not on the environment fact being checked.
- * Two entries keep both pipeline roles hot without per-rule storage. */
-/* node is borrowed from the same immutable graph and argument view. */
-static SHELL_NONNULL(1, 2, 4) fact_truth_t
-    memoized_command_test(command_subject_index_t *index,
-                          const shell_dep_node_t *node,
-                          const st_policy_t *policy, sg_error_t *error) {
-  if (!policy)
-    return FACT_YES;
+ * graph owner and argument view. Both node and nonnull policy are borrowed.
+ * The returned slot is valid until another policy requests a slot. */
+static SHELL_NONNULL(1, 2, 3) uint8_t *command_membership_slot(
+    command_subject_index_t *index, const shell_dep_node_t *node,
+    const st_policy_t *policy) {
   unsigned slot;
   if (index->policy[0] == policy)
     slot = 0;
@@ -718,7 +714,16 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
     memset(index->truth[slot], EFFECT_SUBJECT_UNTESTED,
            index->graph->node_count);
   }
-  uint8_t *saved = &index->truth[slot][node - index->graph->nodes];
+  return &index->truth[slot][node - index->graph->nodes];
+}
+
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
+    memoized_command_test(command_subject_index_t *index,
+                          const shell_dep_node_t *node,
+                          const st_policy_t *policy, sg_error_t *error) {
+  if (!policy)
+    return FACT_YES;
+  uint8_t *saved = command_membership_slot(index, node, policy);
   if (*saved != EFFECT_SUBJECT_UNTESTED)
     return (fact_truth_t)*saved;
   fact_truth_t truth = command_test(node, policy, error, index->arguments);
