@@ -3679,14 +3679,14 @@ typedef struct {
   const sg_effect_rule_t *rule;
   uint16_t spent;
   uint8_t owner;
-} keyed_fresh_memo_t;
+} keyed_route_memo_t;
 
 static SHELL_NONNULL(1,
-                     2) bool same_keyed_fresh_rule(const sg_effect_rule_t *a,
+                     2) bool same_keyed_route_rule(const sg_effect_rule_t *a,
                                                    const sg_effect_rule_t *b) {
   const sg_effect_clause_t *x = a->invalidating_write,
                            *y = b->invalidating_write;
-  return equal_route_selector(&a->first, &b->first) &&
+  return a->action == b->action && equal_route_selector(&a->first, &b->first) &&
          equal_route_selector(&a->second, &b->second) &&
          (x == y || (x && y && equal_route_selector(x, y)));
 }
@@ -3698,11 +3698,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      const shell_flow_command_index_t *commands,
                      const shell_flow_point_set_t *reached,
                      freshness_index_t *index, flow_order_cache_t *schedule,
-                     keyed_fresh_memo_t *memo, uint32_t *visits,
+                     keyed_route_memo_t *memo, uint32_t *visits,
                      sg_effect_result_t *best, int *rank,
                      command_subject_index_t *subjects) {
   uint8_t witness;
-  if (memo->rule && same_keyed_fresh_rule(memo->rule, &step->rule)) {
+  if (memo->rule && same_keyed_route_rule(memo->rule, &step->rule)) {
     if (memo->spent > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += memo->spent;
@@ -3714,7 +3714,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                             schedule, visits, &witness, subjects);
     if (error != SG_OK)
       return error;
-    *memo = (keyed_fresh_memo_t){&step->rule, (uint16_t)(*visits - before),
+    *memo = (keyed_route_memo_t){&step->rule, (uint16_t)(*visits - before),
                                  witness};
   }
   if (witness != SHELL_FLOW_NO_OWNER)
@@ -3763,7 +3763,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   freshness.path = NULL;
   freshness.outputs.ready = false;
   freshness.forward.ready = false;
-  keyed_fresh_memo_t fresh_memo = {0};
+  keyed_route_memo_t keyed_memo = {0};
   keyed_cleanup_memo_t cleanup_memo = {0};
   cleanup_flow_index_t cleanup_index;
   cleanup_index.root_count = 0;
@@ -3842,7 +3842,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (queries & SG_FLOW_FRESH) {
       if (modeled && !step->rule.first.path)
         error = eval_keyed_fresh(step, graph, &flow, &commands, &reached,
-                                 &freshness, &schedule, &fresh_memo, &visits,
+                                 &freshness, &schedule, &keyed_memo, &visits,
                                  &best, &rank, &subjects);
       else
         error = eval_fresh_file(step, graph, modeled ? &flow : NULL, &commands,
