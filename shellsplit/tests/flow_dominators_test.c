@@ -3411,6 +3411,17 @@ static void env_redirection_and_inversion(void) {
         SHELL_FLOW_ENV_UNKNOWN);
 }
 
+static void env_opaque_state_boundaries(void) {
+  CHECK(last_export("export TRACK=demo && export -n TRACK OTHER; build",
+                    "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export("unset -v TRACK && printf '%s' note && build", "TRACK") ==
+        SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export("export TRACK=demo && ./export TRACK && build", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("export TRACK=demo && build TRACK=ignored", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+}
+
 static void env_setter_routes(void) {
   CHECK(last_export("build", "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
   CHECK(last_export("export TRACK=demo && build", "TRACK") ==
@@ -3431,6 +3442,7 @@ int main(void) {
   env_setter_routes();
   env_join_and_key_isolation();
   env_redirection_and_inversion();
+  env_opaque_state_boundaries();
   all_three_point_budgets();
   two_target_alternatives();
   larger_budget_oracle();
