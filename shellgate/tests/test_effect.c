@@ -919,6 +919,18 @@ static void test_cleanup_attempt(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
   check(gate, "make_token alpha; make_token beta; clear_token unknown",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
+  check(gate,
+        "if probe; then make_token alpha && clear_token alpha; "
+        "else make_token beta && clear_token beta; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then make_token alpha && clear_token beta; "
+        "else make_token beta && clear_token alpha; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
+  check(gate,
+        "make_token alpha && make_token beta && "
+        "clear_token alpha; clear_token beta",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
   sg_gate_free(gate);
   st_policy_free(early);
   st_policy_free(late);
