@@ -1310,6 +1310,41 @@ static void test_pipe_environment_literal(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 153);
   check(gate, "SORT_LOCALE=C sort_rows | SORT_LOCALE=$locale join_rows",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 153);
+  const sg_effect_rule_t combined[] = {
+      {.id = 160,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_ENV_LITERAL,
+                 .environment_assignment = "SORT_LOCALE=C",
+                 .environment_assignment_length = sizeof("SORT_LOCALE=C") - 1,
+                 .owner_policy = sort}},
+      {.id = 161,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL,
+       .first = rule.first,
+       .second = rule.second},
+      {.id = 162,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL,
+       .first = {.kind = SG_EFFECT_COMMAND_ENV_PREFIX,
+                 .environment_name = "SORT_OTHERX",
+                 .environment_name_length = sizeof("SORT_OTHERX") - 1,
+                 .owner_policy = sort},
+       .second = {.kind = SG_EFFECT_COMMAND_ENV_PREFIX,
+                  .environment_name = "SORT_OTHERX",
+                  .environment_name_length = sizeof("SORT_OTHERX") - 1,
+                  .owner_policy = join}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, combined, 3) == SG_OK);
+  check(gate,
+        "SORT_OTHERX=A SORT_LOCALE=C sort_rows | "
+        "SORT_OTHERX=B SORT_LOCALE=C join_rows",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 162);
+  check(gate,
+        "SORT_OTHERX=A SORT_LOCALE=C sort_rows | "
+        "SORT_OTHERX=A SORT_LOCALE=C join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   rule.second.environment_name = "SORT_OTHERX";
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

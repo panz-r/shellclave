@@ -1093,26 +1093,40 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
   return SG_OK;
 }
 
-/* Scan each certified prefix once. Physical source order, not graph edge
- * order, finds the final assignment even after graph transformations. */
+typedef struct {
+  const char *name; /* NULL until a complete scan of this evaluation's graph. */
+  size_t length;
+  const shell_dep_doc_t *latest[SHELL_DEP_MAX_NODES];
+} env_prefix_index_t;
+
+/* Both unary and pipe requirements use the same last explicit assignment.
+ * The plan owns the name bytes and the unchanged graph owns the documents.
+ * Preserve the logical cost of a complete edge census on a cache hit. */
 static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
     index_env_prefixes(const shell_dep_graph_t *graph, const char *name,
-                       size_t length, const shell_dep_doc_t **latest,
+                       size_t length, env_prefix_index_t *index,
                        uint32_t *visits) {
-  memset(latest, 0, graph->node_count * sizeof(*latest));
+  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count;
+  if (index->name && index->length == length &&
+      memcmp(index->name, name, length) == 0)
+    return SG_OK;
+  memset(index->latest, 0, graph->node_count * sizeof(*index->latest));
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
-    if (++*visits > SG_EFFECT_MAX_VISITS)
-      return SG_ERR_TRUNC;
     const shell_dep_edge_t *edge = &graph->edges[i];
     if (edge->type != SHELL_EDGE_ENV ||
         edge->flags != SHELL_DEP_EDGE_FLAG_ENV_PREFIX)
       continue;
     const shell_dep_doc_t *doc = &graph->nodes[edge->from].doc;
-    const shell_dep_doc_t *old = latest[edge->to];
+    const shell_dep_doc_t *old = index->latest[edge->to];
+    /* Use physical source order, not graph edge order. */
     if ((!old || (uintptr_t)doc->name > (uintptr_t)old->name) &&
         prefix_name_matches(doc, name, length))
-      latest[edge->to] = doc;
+      index->latest[edge->to] = doc;
   }
+  index->name = name;
+  index->length = length;
   return SG_OK;
 }
 
@@ -1197,21 +1211,20 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
 }
 
 /* A NULL owner index retains every represented command candidate. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
                       const shell_dep_graph_t *graph,
                       const shell_flow_command_index_t *reachable,
-                      uint32_t *visits, sg_effect_result_t *best, int *rank,
-                      bool *decided,
+                      env_prefix_index_t *index, uint32_t *visits,
+                      sg_effect_result_t *best, int *rank, bool *decided,
                       const shell_command_arguments_t *arguments) {
   const sg_effect_clause_t *c = &step->rule.first;
   const char *name = c->environment_assignment;
   const char *equals = memchr(name, '=', c->environment_assignment_length);
   size_t name_length = (size_t)(equals - name);
   size_t value_length = c->environment_assignment_length - name_length - 1u;
-  const shell_dep_doc_t *latest[SHELL_DEP_MAX_NODES];
   sg_error_t error =
-      index_env_prefixes(graph, name, name_length, latest, visits);
+      index_env_prefixes(graph, name, name_length, index, visits);
   if (error != SG_OK)
     return error;
   uint32_t next = 0;
@@ -1226,7 +1239,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
     fact_truth_t predicate =
-        literal_prefix_test(latest[i], equals + 1, value_length);
+        literal_prefix_test(index->latest[i], equals + 1, value_length);
     if (predicate == FACT_YES)
       continue;
     fact_truth_t subject =
@@ -1261,10 +1274,11 @@ static fact_truth_t literal_prefix_equal(const shell_dep_doc_t *a,
 
 /* Positive pipe edges already encode the descriptor endpoints. Cache
  * each endpoint test by owner and role; redirects can create fan-out. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     eval_pipe_env(const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-                  uint32_t *visits, sg_effect_result_t *best, int *rank,
-                  bool *decided, const shell_command_arguments_t *arguments) {
+                  env_prefix_index_t *index, uint32_t *visits,
+                  sg_effect_result_t *best, int *rank, bool *decided,
+                  const shell_command_arguments_t *arguments) {
   enum { UNTESTED = 3 };
   bool agreement = step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL;
   const char *name = step->rule.first.environment_name;
@@ -1276,9 +1290,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
     value_length = name_length - (size_t)(value - name);
     name_length = (size_t)(value - name) - 1u;
   }
-  const shell_dep_doc_t *latest[SHELL_DEP_MAX_NODES];
   sg_error_t error =
-      index_env_prefixes(graph, name, name_length, latest, visits);
+      index_env_prefixes(graph, name, name_length, index, visits);
   if (error != SG_OK)
     return error;
 
@@ -1319,12 +1332,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
     if (scope == FACT_NO)
       continue;
     if (agreement) {
-      proof = literal_prefix_equal(latest[owner[0]], latest[owner[1]]);
+      proof = literal_prefix_equal(index->latest[owner[0]],
+                                   index->latest[owner[1]]);
     } else {
       for (unsigned j = 0; j < 2; ++j) {
         if (literal[owner[j]] == UNTESTED)
-          literal[owner[j]] = (uint8_t)literal_prefix_test(latest[owner[j]],
-                                                           value, value_length);
+          literal[owner[j]] = (uint8_t)literal_prefix_test(
+              index->latest[owner[j]], value, value_length);
         if (literal[owner[j]] < proof)
           proof = literal[owner[j]];
       }
@@ -1897,6 +1911,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   bool model_checked = false, modeled = false;
   bool commands_indexed = false;
   shell_flow_command_index_t commands;
+  env_prefix_index_t env_prefix;
+  env_prefix.name = NULL;
   cleanup_flow_index_t cleanup_index;
   cleanup_index.root_count = 0;
   cleanup_index.uncut_ready = false;
@@ -1950,8 +1966,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL ||
         step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL) {
       bool decided = false;
-      error = eval_pipe_env(step, graph, &visits, &best, &rank, &decided,
-                            arguments);
+      error = eval_pipe_env(step, graph, &env_prefix, &visits, &best, &rank,
+                            &decided, arguments);
       if (error != SG_OK)
         return error;
       if (decided)
@@ -1971,7 +1987,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (queries & SG_FLOW_UNARY_ENV) {
       bool decided = false;
       error = eval_required_env(step, graph, modeled ? &commands : NULL,
-                                &visits, &best, &rank, &decided, arguments);
+                                &env_prefix, &visits, &best, &rank, &decided,
+                                arguments);
       if (error != SG_OK)
         return error;
       if (decided)
