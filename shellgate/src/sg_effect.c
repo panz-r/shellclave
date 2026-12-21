@@ -2166,26 +2166,38 @@ static SHELL_NONNULL(1, 2) uint8_t
   return label;
 }
 
+enum { FILE_ROUTE_DISTINCT, FILE_ROUTE_REPEAT, FILE_ROUTE_QUERY_COUNT };
+
 typedef struct {
   uint8_t labels[SHELL_FLOW_MAX_POINTS];
-  uint16_t witness;
-  bool ready;
+  uint16_t witness[FILE_ROUTE_QUERY_COUNT];
+  uint8_t known;
 } file_route_memo_t;
 
+static SHELL_NONNULL(1,
+                     2) void prepare_file_route_labels(file_route_memo_t *memo,
+                                                       const uint8_t *labels,
+                                                       size_t count) {
+  if (!memo->known || memcmp(labels, memo->labels, count)) {
+    memcpy(memo->labels, labels, count);
+    memo->known = 0;
+  }
+}
+
 /* Labels are assigned by first occurrence, so their equality pattern is
- * sufficient. The worklist query never reads the pathname bytes. */
+ * sufficient. Different questions about the same labels are independent. */
 static SHELL_NONNULL(1, 2, 3) uint16_t
     memoized_file_route_conflict(const shell_flow_graph_t *flow,
                                  const uint8_t *labels,
                                  file_route_memo_t *memo) {
-  size_t count = flow->point_count;
-  if (!memo->ready || memcmp(labels, memo->labels, count)) {
-    memo->witness =
+  const uint8_t bit = 1u << FILE_ROUTE_DISTINCT;
+  prepare_file_route_labels(memo, labels, flow->point_count);
+  if (!(memo->known & bit)) {
+    memo->witness[FILE_ROUTE_DISTINCT] =
         shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, labels);
-    memcpy(memo->labels, labels, count);
-    memo->ready = true;
+    memo->known |= bit;
   }
-  return memo->witness;
+  return memo->witness[FILE_ROUTE_DISTINCT];
 }
 
 /* A NULL flow uses retained occurrences, which can disprove presence of
@@ -2263,7 +2275,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   pipe_endpoint_index_t pipes;
   pipes.ready = false;
   file_route_memo_t file_route;
-  file_route.ready = false;
+  file_route.known = 0;
   freshness_index_t freshness;
   freshness.path = NULL;
   freshness.forward.ready = false;
