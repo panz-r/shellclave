@@ -1923,6 +1923,20 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   return (fact_truth_t)memo->truth[owner];
 }
 
+typedef struct {
+  shell_dep_pipe_streams_t streams;
+  uint16_t mate[SHELL_DEP_MAX_EDGES];
+  bool ready, mates_ready;
+} pipe_endpoint_index_t;
+
+static SHELL_NONNULL(1, 2) void pipe_endpoint_prepare(
+    const shell_dep_graph_t *graph, pipe_endpoint_index_t *pipes) {
+  if (!pipes->ready) {
+    shell_dep_pipe_streams_build(graph, &pipes->streams);
+    pipes->ready = true;
+  }
+}
+
 /* These installed requirements have one command subject and no second
  * clause. The matched owner and logical work must retain depgraph order. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
@@ -2053,20 +2067,6 @@ static fact_truth_t literal_prefix_equal(const shell_dep_doc_t *a,
       !na || !nb)
     return FACT_UNKNOWN;
   return na == nb && !memcmp(left, right, na) ? FACT_YES : FACT_NO;
-}
-
-typedef struct {
-  shell_dep_pipe_streams_t streams;
-  uint16_t mate[SHELL_DEP_MAX_EDGES];
-  bool ready, mates_ready;
-} pipe_endpoint_index_t;
-
-static SHELL_NONNULL(1, 2) void pipe_endpoint_prepare(
-    const shell_dep_graph_t *graph, pipe_endpoint_index_t *pipes) {
-  if (!pipes->ready) {
-    shell_dep_pipe_streams_build(graph, &pipes->streams);
-    pipes->ready = true;
-  }
 }
 
 /* Use the same command selection and memoized argv checks for every
