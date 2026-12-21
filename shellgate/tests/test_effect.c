@@ -390,6 +390,27 @@ static void test_declared_stdin_classes(void) {
   check(gate, "exit 0; worker --batch", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "false && worker --batch", SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t aux = {
+      .id = 985,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_AUX_FD_LACKS_FILE,
+                .path = "/project/private-data",
+                .path_length = sizeof("/project/private-data") - 1,
+                .owner_policy = worker},
+  };
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &aux, 1) == SG_OK);
+  check_with_limits(gate, "worker --batch 3<private-data", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 985);
+  check_with_limits(gate, "exit 0; worker --batch", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  /* This combined shape is outside the current CFG coverage. */
+  check_with_limits(gate, "exit 0; worker --batch 3<private-data", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 985);
+  check_with_limits(gate, "worker --batch 3<public-data", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
