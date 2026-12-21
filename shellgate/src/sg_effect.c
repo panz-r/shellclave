@@ -1675,12 +1675,39 @@ static SHELL_NONNULL(1, 2) sg_error_t
   }
 }
 
+typedef struct {
+  prior_success_trace_t entry[2];
+  uint8_t replace;
+} prior_success_traces_t;
+
+/* A verifier owns its cut frontier, even if the last target returned early.
+ * Keep two bounded cursors hot for interleaved verifier scopes. */
+static SHELL_NONNULL(1, 2, 3) prior_success_trace_t *prior_trace_for(
+    prior_success_traces_t *traces, const st_policy_t *verifier,
+    const shell_flow_graph_t *flow) {
+  unsigned slot;
+  if (traces->entry[0].verifier && traces->entry[0].verifier == verifier)
+    slot = 0;
+  else if (traces->entry[1].verifier && traces->entry[1].verifier == verifier)
+    slot = 1;
+  else {
+    slot = traces->replace;
+    prior_success_trace_t *trace = &traces->entry[slot];
+    trace->verifier = verifier;
+    trace->count = trace->total = 0;
+    trace->complete = false;
+    shell_flow_cursor_init(&trace->cursor, flow, SHELL_FLOW_ENTRY_ID);
+  }
+  traces->replace = (uint8_t)(slot ^ 1u);
+  return &traces->entry[slot];
+}
+
 /* flow is NULL when Shellsplit could not certify the graph shape. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     eval_prior_success(const sg_effect_step_t *step, const shell_dep_graph_t *g,
                        const shell_flow_graph_t *flow, uint32_t *visits,
                        sg_effect_result_t *best, int *rank,
-                       prior_success_trace_t *trace,
+                       prior_success_traces_t *traces,
                        prior_success_result_t *memo,
                        command_subject_index_t *subjects) {
   const st_policy_t *target = step->rule.first.owner_policy;
@@ -1700,12 +1727,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
                                .visit_base = *visits,
                                .witness = SHELL_FLOW_NO_OWNER};
     if (flow) {
-      if (!trace->verifier || trace->verifier != verifier) {
-        trace->verifier = verifier;
-        trace->count = trace->total = 0;
-        trace->complete = false;
-        shell_flow_cursor_init(&trace->cursor, flow, SHELL_FLOW_ENTRY_ID);
-      }
+      prior_success_trace_t *trace = prior_trace_for(traces, verifier, flow);
       sg_error_t error = prior_success_replay(&q, trace);
       if (error != SG_OK)
         return error;
@@ -2122,8 +2144,9 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   uint32_t visits = 0;
   sg_error_t error = SG_OK;
   shell_flow_graph_t flow;
-  prior_success_trace_t trace;
-  trace.verifier = NULL;
+  prior_success_traces_t traces;
+  traces.entry[0].verifier = traces.entry[1].verifier = NULL;
+  traces.replace = 0;
   prior_success_result_t memo = {.target = NULL};
   bool model_checked = false, modeled = false;
   bool commands_indexed = false;
@@ -2150,7 +2173,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_PRIOR) {
       error = eval_prior_success(step, graph, modeled ? &flow : NULL, &visits,
-                                 &best, &rank, &trace, &memo, &subjects);
+                                 &best, &rank, &traces, &memo, &subjects);
       if (error != SG_OK)
         return error;
       continue;
