@@ -7242,6 +7242,20 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_dup_parse_t
   return DEP_DUP_PARSED;
 }
 
+/* A literal output copy may use the other standard output already bound
+ * by this stage. Use the same decoded kind and endpoints as its journal. */
+static SHELL_NONNULL(1, 2, 3) uint8_t
+    dep_status_file_copy(const char *cmd, const dep_token_list_t *tokens,
+                         uint32_t *i, uint8_t file_outputs) {
+  dep_fd_op_t op;
+  if (dep_decode_dup_operation(cmd, tokens, i, &op) != DEP_DUP_PARSED ||
+      op.kind != DEP_FD_OP_DUP || op.access != DEP_FD_ACCESS_WRITE ||
+      op.fd < 1 || op.fd > 2 || op.target_fd < 1 || op.target_fd > 2 ||
+      op.fd == op.target_fd || !(file_outputs & (1u << op.target_fd)))
+    return 0;
+  return (uint8_t)(1u << op.fd);
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_add_prepared_dup_operations(
     const char *cmd, const dep_token_list_t *tokens, dep_fd_op_t *ops,
     uint32_t *op_count, uint32_t op_capacity, bool *invalid) {
@@ -35016,6 +35030,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         !node->cmd.has_redirections && !range_backgrounded;
     bool redirect_only = range->kind == SHELL_COMMAND_SIMPLE;
     bool redirects_fd_zero = false;
+    uint8_t file_outputs = 0;
+    bool setup_in_pipeline =
+        execution->pipeline.range_connector[si] == SHELL_TYPE_PIPELINE ||
+        execution->pipeline.range_successor[si] == SHELL_TYPE_PIPELINE;
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
       dep_redirect_t kind = classify_redirect(op);
@@ -35025,12 +35043,22 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       }
       node->cmd.has_redirections = true;
       if (file_redirections) {
+        if (kind == DEP_REDIRECT_DUP && setup_in_pipeline && file_outputs) {
+          uint8_t copied = dep_status_file_copy(cmd, tokens, &t, file_outputs);
+          file_redirections = copied != 0;
+          file_outputs |= copied;
+          continue;
+        }
         uint8_t bindings =
             t + 1 < tokens->count
                 ? dep_status_file_bindings(op, kind, &tokens->tokens[t + 1])
                 : 0;
         file_redirections = bindings != 0;
         redirects_fd_zero |= (bindings & 1u) != 0;
+        if (kind == DEP_REDIRECT_IN)
+          file_outputs &= (uint8_t)~bindings;
+        else
+          file_outputs |= bindings & ((1u << 1) | (1u << 2));
         if (file_redirections)
           ++t;
       }
@@ -35042,9 +35070,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
      * success before that separate setup completes. Keep its effects but
      * withhold the synchronous setup certificate. */
     bool detached_null_setup =
-        redirect_only && redirects_fd_zero &&
-        (execution->pipeline.range_connector[si] == SHELL_TYPE_PIPELINE ||
-         execution->pipeline.range_successor[si] == SHELL_TYPE_PIPELINE);
+        redirect_only && redirects_fd_zero && setup_in_pipeline;
     node->cmd.status_redirect_only =
         redirect_only && !detached_null_setup &&
         node->cmd.status_file_redirections &&

@@ -745,7 +745,9 @@ typedef struct {
   /* A supported foreground stage whose explicit redirections are only
    * static pathname opens: input, output, append or read-write on fd 0, 1 or 2,
    * and combined output or append on fd 1 and 2. A combined or read-write
-   * redirect can have two bindings for a single file open. A failed open
+   * redirect can have two bindings for a single file open. In a certified
+   * pipeline stage a numeric output copy can reuse the binding of an earlier
+   * static open in that stage. A copy is not a second file open. A failed setup
    * precedes body evaluation. Simple command
    * failure is subject to !; a local compound predicate's setup failure is
    * not inverted. Other effects are not certified by this bit. Imported or

@@ -72,6 +72,7 @@ typedef struct {
  * that correlation. Both invocation kinds may have literal arguments and
  * certified pathname opens on standard descriptors, including combined output
  * and read-write setup. Descriptor numbers do not imply access direction.
+ * A supported output copy after a static open reuses that setup point.
  * Failed setup
  * reaches the same aggregate route
  * as a failed stage without reaching invocation or raw return. An argument
