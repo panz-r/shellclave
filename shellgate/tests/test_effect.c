@@ -4506,6 +4506,17 @@ static void test_declared_source_fields(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "catalog_fixture explicit tail", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         840);
+  rule.first.minimum_fields = 1;
+  model.source_spelling =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("./*.fixture");
+  model.literal_fallback =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("./*.fixture");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.fields = NULL;
+  check_source_fields(gate, "exit 0; catalog_fixture ./*.fixture tail", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "probe && catalog_fixture ./*.fixture tail", buffer,
+                      bytes, SG_EFFECT_MATCH, 840);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
