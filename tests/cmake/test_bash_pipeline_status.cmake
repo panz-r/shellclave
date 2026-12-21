@@ -64,3 +64,11 @@ check_pipeline(-o 1 [=[{ true </dev/null/missing | [[ a == a ]]; } 2>/dev/null]=
 check_pipeline(-o 0 [=[{ ! true </dev/null/missing | [[ a == a ]]; } 2>/dev/null]=])
 check_pipeline(+o 0 [=[{ ! true </dev/null/missing | [[ a == a ]]; } 2>/dev/null; [[ $? == 1 ]]]=])
 check_pipeline(+o 0 [=[[[ a == a ]] | true </dev/null]=])
+
+# A passive tail open can fail before its test. Upstream setup is
+# independent of the last predicate with pipefail off.
+check_pipeline(+o 1 [=[{ [[ a == a ]] | [[ b == b ]] </dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! [[ a == a ]] | [[ b == b ]] </dev/null/missing; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ [[ a == a ]] </dev/null/missing | (( 1 )); } 2>/dev/null]=])
+check_pipeline(-o 1 [=[{ [[ a == a ]] </dev/null/missing | (( 1 )); } 2>/dev/null]=])
+check_pipeline(+o 0 [=[[[ a == a ]] | (( 1 )) </dev/null]=])
