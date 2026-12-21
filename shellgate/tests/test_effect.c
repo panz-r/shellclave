@@ -3577,6 +3577,12 @@ static void test_shared_key_route(void) {
   check(gate, "false && publish_job A; archive_job A", SG_EFFECT_NO_MATCH, 0,
         0);
   check(gate, "true || publish_job A; archive_job A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_job A && archive_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 946);
+  check(gate, "publish_job A || archive_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 946);
+  check(gate, "! publish_job A && archive_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 946);
   sg_gate_free(gate);
   st_policy_free(right);
   st_policy_free(left);
