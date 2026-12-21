@@ -1,4 +1,4 @@
-#include "shell_flow.h"
+#include "shell_flow_adjacency_internal.h"
 
 #include <string.h>
 
@@ -30,33 +30,13 @@ static SHELL_NONNULL(1) uint16_t eval(dominator_work_t *w, uint16_t v) {
   return w->label[v];
 }
 
-typedef struct {
-  const uint16_t *points;
-  uint16_t count;
-} point_span_t;
-
-/* Direction changes the view, not the underlying graph's two-successor
- * representation. A reversed vertex can have more than 255 successors. */
-static inline SHELL_NONNULL(1, 2) point_span_t
-    edge_span(const shell_flow_graph_t *graph,
-              const shell_flow_reverse_t *reverse, uint16_t point,
-              bool backward) {
-  if (backward) {
-    uint16_t first = reverse->offsets[point];
-    return (point_span_t){reverse->predecessors + first,
-                          (uint16_t)(reverse->offsets[point + 1] - first)};
-  }
-  return (point_span_t){graph->points[point].successor,
-                        graph->points[point].successor_count};
-}
-
 /* A supplied nonempty root span adds a virtual start to the reversed view.
  * This root has no point ID and cannot be reached from any real point. */
 static inline SHELL_NONNULL(1, 2, 4, 5) uint16_t
     number_reachable(const shell_flow_graph_t *graph,
                      const shell_flow_reverse_t *reverse, uint16_t start,
                      uint16_t *number, dominator_work_t *w,
-                     point_span_t roots) {
+                     shell_flow_adjacency_t roots) {
   uint16_t next[N];
   bool backward = roots.count != 0;
   uint16_t depth = 1, count = 1;
@@ -67,9 +47,11 @@ static inline SHELL_NONNULL(1, 2, 4, 5) uint16_t
   next[0] = 0;
   while (depth) {
     uint16_t v = w->work[depth - 1u], point = w->vertex[v];
-    point_span_t edges = point == SHELL_FLOW_NO_POINT
-                             ? roots
-                             : edge_span(graph, reverse, point, backward);
+    shell_flow_adjacency_t edges =
+        point == SHELL_FLOW_NO_POINT
+            ? roots
+            : (backward ? shell_flow_incoming(reverse, point)
+                        : shell_flow_outgoing(graph, point));
     uint16_t i = next[depth - 1u];
     if (i == edges.count) {
       --depth;
@@ -159,7 +141,8 @@ __attribute__((always_inline))
 #endif
 static inline SHELL_NONNULL(1, 2, 4) void build_dominator_view(
     const shell_flow_graph_t *graph, const shell_flow_reverse_t *reverse,
-    uint16_t start, shell_flow_dominators_t *out, point_span_t roots) {
+    uint16_t start, shell_flow_dominators_t *out,
+    shell_flow_adjacency_t roots) {
   dominator_work_t w;
   /* During construction, preorder carries the DFS numbering by point ID. */
   uint16_t *number = out->preorder;
@@ -182,7 +165,9 @@ static inline SHELL_NONNULL(1, 2, 4) void build_dominator_view(
       /* A direct virtual-root edge already gives the minimum DFS number. */
       w.semi[v] = 1;
     } else {
-      point_span_t predecessors = edge_span(graph, reverse, point, !backward);
+      shell_flow_adjacency_t predecessors =
+          backward ? shell_flow_outgoing(graph, point)
+                   : shell_flow_incoming(reverse, point);
       for (uint16_t i = 0; i < predecessors.count; ++i)
         consider_predecessor(&w, v, number[predecessors.points[i]]);
     }
@@ -195,7 +180,7 @@ void shell_flow_dominators_build_indexed(const shell_flow_graph_t *graph,
                                          const shell_flow_reverse_t *reverse,
                                          uint16_t start,
                                          shell_flow_dominators_t *out) {
-  build_dominator_view(graph, reverse, start, out, (point_span_t){0});
+  build_dominator_view(graph, reverse, start, out, (shell_flow_adjacency_t){0});
 }
 
 void shell_flow_postdominators_build(const shell_flow_graph_t *graph,
@@ -203,7 +188,7 @@ void shell_flow_postdominators_build(const shell_flow_graph_t *graph,
                                      const uint16_t *roots, uint16_t root_count,
                                      shell_flow_dominators_t *out) {
   build_dominator_view(graph, reverse, 0, out,
-                       (point_span_t){roots, root_count});
+                       (shell_flow_adjacency_t){roots, root_count});
 }
 
 void shell_flow_dominators_build(const shell_flow_graph_t *graph,

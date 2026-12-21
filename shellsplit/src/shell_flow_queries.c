@@ -1,4 +1,4 @@
-#include "shell_flow.h"
+#include "shell_flow_adjacency_internal.h"
 
 #include "shell_bits_internal.h"
 
@@ -45,22 +45,12 @@ void shell_flow_cursor_init_reverse(shell_flow_cursor_t *cursor,
 uint16_t shell_flow_cursor_next(shell_flow_cursor_t *cursor,
                                 bool follow_previous) {
   if (follow_previous && cursor->previous != SHELL_FLOW_NO_POINT) {
-    const uint16_t *adjacent;
-    uint16_t count;
-    if (cursor->reverse) {
-      uint16_t offset = cursor->reverse->offsets[cursor->previous];
-      adjacent = cursor->reverse->predecessors + offset;
-      count =
-          (uint16_t)(cursor->reverse->offsets[cursor->previous + 1u] - offset);
-    } else {
-      const shell_flow_point_t *point =
-          &cursor->graph->points[cursor->previous];
-      adjacent = point->successor;
-      count = point->successor_count;
-    }
-    while (count)
+    shell_flow_adjacency_t adjacent =
+        cursor->reverse ? shell_flow_incoming(cursor->reverse, cursor->previous)
+                        : shell_flow_outgoing(cursor->graph, cursor->previous);
+    while (adjacent.count)
       flow_push_unseen(cursor->seen, cursor->pending, &cursor->count,
-                       adjacent[--count]);
+                       adjacent.points[--adjacent.count]);
   }
   cursor->previous =
       cursor->count ? cursor->pending[--cursor->count] : SHELL_FLOW_NO_POINT;
