@@ -173,6 +173,14 @@ bool shell_flow_walk(const shell_flow_graph_t *graph, uint16_t start,
                      shell_flow_visit_fn visit, void *context)
     SHELL_NONNULL(1, 3);
 
+/* Test whether a path of at least one edge goes from start to target.
+ * Both IDs name points in the unchanged graph. A zero-edge path does not
+ * count even when start equals target. For start == target, prefer the cyclic
+ * flag when an SCC index already covers start. No heap storage. */
+bool shell_flow_reaches_after_edge(const shell_flow_graph_t *graph,
+                                   uint16_t start, uint16_t target)
+    SHELL_NONNULL(1);
+
 /* Build in O(points + edges) time without allocating. The graph must have
  * 1..SHELL_FLOW_MAX_POINTS points and valid successor IDs. out and graph
  * must not overlap. Keep the topology unchanged for the life of the index. */

@@ -94,6 +94,22 @@ bool shell_flow_walk(const shell_flow_graph_t *graph, uint16_t start,
   return walk_cursor(&cursor, visit, context);
 }
 
+bool shell_flow_reaches_after_edge(const shell_flow_graph_t *graph,
+                                   uint16_t start, uint16_t target) {
+  shell_flow_adjacency_t next = shell_flow_outgoing(graph, start);
+  if (!next.count)
+    return false;
+  shell_flow_cursor_t cursor;
+  shell_flow_cursor_init_roots(&cursor, graph, next.points, next.count);
+  for (;;) {
+    uint16_t point = shell_flow_cursor_next(&cursor, true);
+    if (point == target)
+      return true;
+    if (point == SHELL_FLOW_NO_POINT)
+      return false;
+  }
+}
+
 _Static_assert(2u * SHELL_FLOW_MAX_POINTS <= UINT16_MAX,
                "reverse edge offsets must fit uint16_t");
 
