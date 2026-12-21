@@ -1941,6 +1941,35 @@ static void test_fresh_file_policy(void) {
         "build_artifact artifact && { rewrite_artifact \"$target\"; "
         "build_artifact artifact && send_artifact artifact; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  /* Alternate hypotheses over the same source. Reuse an equal selector,
+   * but do not reuse its proof on a different file or for a different
+   * declared operation merely because the owner policy is the same. */
+  sg_effect_clause_t same = invalidator;
+  sg_effect_operand_model_t same_model = writer;
+  same.operand_model = &same_model;
+  sg_effect_rule_t batch[] = {rule, rule, rule};
+  batch[1].id = 151;
+  batch[1].invalidating_write = &same;
+  batch[2].id = 152;
+  batch[2].first.path = batch[2].second.path = "/project/elsewhere";
+  batch[2].first.path_length = batch[2].second.path_length =
+      sizeof("/project/elsewhere") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, batch, 3) == SG_OK);
+  check(gate,
+        "build_artifact artifact && send_artifact artifact; "
+        "build_artifact elsewhere && { rewrite_artifact elsewhere; "
+        "send_artifact elsewhere; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 152);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 152);
+  same_model.file_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("target=");
+  batch[0].invalidating_write = &invalidator;
+  batch[1].invalidating_write = &same;
+  CHECK(sg_gate_set_effect_rules(gate, batch, 2) == SG_OK);
+  check(gate,
+        "build_artifact artifact && { rewrite_artifact target=artifact; "
+        "send_artifact artifact; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 151);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   invalidator.path = "/project/artifact";
   invalidator.path_length = sizeof("/project/artifact") - 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
