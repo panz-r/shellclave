@@ -45979,15 +45979,9 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_compound_file_observation_valid(
   unsigned i = inventory->primary_indices[lo];
   const shell_conditional_primary_t *primary = &condition->nodes[i].primary;
   shell_conditional_predicate_t predicate = primary->predicate;
-  uint32_t expected = 0;
+  uint32_t expected = right ? shell_dep_conditional_file_comparison(predicate)
+                            : shell_dep_conditional_file_test(predicate);
   DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_COMPOUND_PRIMARY_MATCH);
-  if (right && predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
-      predicate <= SHELL_CONDITIONAL_FILE_SAME)
-    expected = (uint32_t)SHELL_FILE_COMPARE_NEWER
-               << (predicate - SHELL_CONDITIONAL_FILE_NEWER);
-  else if (!right && shell_conditional_file(predicate))
-    expected = (uint32_t)SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS
-               << (predicate - SHELL_CONDITIONAL_FILE_EXISTS);
   if (!expected || predicates != expected ||
       primary->operand_count != (right ? 2 : 1) ||
       primary->operands[0] != offset ||
@@ -53490,10 +53484,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                  g->nodes[e->from].cmd.conditional_predicate) &&
              g->nodes[e->from].cmd.conditional_truth ==
                  SHELL_CONDITIONAL_UNKNOWN &&
-             e->flags ==
-                 ((uint32_t)SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS
-                  << (unsigned)(g->nodes[e->from].cmd.conditional_predicate -
-                                SHELL_CONDITIONAL_FILE_EXISTS)))) &&
+             e->flags == shell_dep_conditional_file_test(
+                             g->nodes[e->from].cmd.conditional_predicate))) &&
            g->nodes[e->to].doc.kind == SHELL_DOC_FILE &&
            (g->nodes[e->from].cmd.kind == SHELL_COMMAND_CONDITIONAL
                 ? dep_conditional_file_name_valid(&g->nodes[e->to].doc)
@@ -53570,9 +53562,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              dep_comparison_truth_valid(&g->nodes[e->from].cmd,
                                         &g->nodes[e->to].file_comparison) &&
              g->nodes[e->to].file_comparison.predicates ==
-                 (SHELL_FILE_COMPARE_NEWER
-                  << (g->nodes[e->from].cmd.conditional_predicate -
-                      SHELL_CONDITIONAL_FILE_NEWER)))) &&
+                 shell_dep_conditional_file_comparison(
+                     g->nodes[e->from].cmd.conditional_predicate))) &&
            e->flags == 0 && e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE;
       if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_CONDITIONAL &&
