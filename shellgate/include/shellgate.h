@@ -502,6 +502,16 @@ typedef enum {
    * This compares keys within one modeled unit, not contents, filesystem
    * identity, actual utility effects or externally stored versions. */
   SG_EFFECT_REQUIRE_FRESH_KEY,
+  /* A unary COMMAND, COMMAND_KEY or COMMAND_FILE_OPERAND selector.
+   * Permit at most two attempts per identity on every modeled route:
+   * one class for COMMAND, exact bytes for COMMAND_KEY, and a lexical
+   * path for COMMAND_FILE_OPERAND (an optional path narrows selection).
+   * Distinct alternatives or identities do not share attempts. A reached
+   * invocation counts even if it fails; setup alone does not. A possible
+   * third attempt, unresolved selector or unsupported flow with a possible
+   * subject contributes UNKNOWN with the configured outcome. This is not a
+   * guarantee of successful retry, deduplication, or actual effects. */
+  SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS,
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

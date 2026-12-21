@@ -24,6 +24,7 @@ typedef enum {
   ROUTE_LABEL_DISTINCT,
   ROUTE_LABEL_DISTINCT_TWO,
   ROUTE_LABEL_REPEAT,
+  ROUTE_LABEL_REPEAT_TWO,
   ROUTE_LABEL_QUERY_COUNT,
 } route_query_t;
 
@@ -316,6 +317,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
     return (first_operand || r->first.kind == SG_EFFECT_COMMAND_KEY) &&
            !r->first.path && unary_effect_rule(r);
+  if (r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS)
+    return (first_operand ||
+            (r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy) ||
+            r->first.kind == SG_EFFECT_COMMAND_KEY) &&
+           unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_NO_FILE_RETRY)
     return first_operand && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_NO_COMMAND_RETRY)
@@ -432,6 +438,7 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS:
   case SG_EFFECT_REQUIRE_NO_FILE_RETRY:
   case SG_EFFECT_REQUIRE_NO_COMMAND_RETRY:
+  case SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS:
     return SG_FLOW_ROUTE;
   case SG_EFFECT_REQUIRE_FRESH_FILE:
     return SG_FLOW_KEYED_PAIR;
@@ -460,6 +467,8 @@ static route_query_t compiled_route_query(sg_effect_action_t action) {
     return ROUTE_LABEL_DISTINCT;
   case SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS:
     return ROUTE_LABEL_DISTINCT_TWO;
+  case SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS:
+    return ROUTE_LABEL_REPEAT_TWO;
   default:
     return ROUTE_LABEL_REPEAT;
   }
@@ -3131,8 +3140,8 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
     memoized_route_repeat(const shell_flow_graph_t *flow,
                           const shell_flow_point_set_t *reached,
                           route_label_index_t *index,
-                          flow_order_cache_t *schedule) {
-  const uint8_t bit = 1u << ROUTE_LABEL_REPEAT;
+                          flow_order_cache_t *schedule, route_query_t query) {
+  const uint8_t bit = (uint8_t)(1u << query);
   route_label_memo_t *memo = &index->memo;
   if (!(memo->known & bit)) {
     if (index->only_occurrence != SHELL_FLOW_NO_POINT) {
@@ -3145,20 +3154,28 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
       } else if (schedule->kind != FLOW_SCHEDULE_ORDER) {
         repeats = shell_flow_reaches_after_edge(flow, at, at);
       }
-      memo->witness[ROUTE_LABEL_REPEAT] = repeats ? at : SHELL_FLOW_NO_POINT;
+      memo->witness[query] = repeats ? at : SHELL_FLOW_NO_POINT;
     } else {
       ensure_flow_order(flow, reached, schedule);
+      bool two = query == ROUTE_LABEL_REPEAT_TWO;
       if (schedule->kind == FLOW_SCHEDULE_ORDER)
-        memo->witness[ROUTE_LABEL_REPEAT] = shell_flow_label_repeat_ordered(
-            flow, &schedule->order, memo->labels);
-      else
-        memo->witness[ROUTE_LABEL_REPEAT] = shell_flow_label_repeat_components(
-            flow, ensure_flow_components(flow, reached, schedule),
-            memo->labels);
+        memo->witness[query] = two ? shell_flow_label_third_occurrence_ordered(
+                                         flow, &schedule->order, memo->labels)
+                                   : shell_flow_label_repeat_ordered(
+                                         flow, &schedule->order, memo->labels);
+      else {
+        const shell_flow_components_t *components =
+            ensure_flow_components(flow, reached, schedule);
+        memo->witness[query] =
+            two ? shell_flow_label_third_occurrence_components(flow, components,
+                                                               memo->labels)
+                : shell_flow_label_repeat_components(flow, components,
+                                                     memo->labels);
+      }
     }
     memo->known |= bit;
   }
-  return memo->witness[ROUTE_LABEL_REPEAT];
+  return memo->witness[query];
 }
 
 /* A command-only rule assigns a common label to its selected forms. */
@@ -3350,8 +3367,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
   uint8_t witness = index->unresolved_owner;
   if (witness == SHELL_FLOW_NO_OWNER && index->selected_labels) {
     uint16_t conflict = SHELL_FLOW_NO_POINT;
-    if (step->route_query == ROUTE_LABEL_REPEAT)
-      conflict = memoized_route_repeat(flow, reached, index, schedule);
+    if (step->route_query == ROUTE_LABEL_REPEAT ||
+        step->route_query == ROUTE_LABEL_REPEAT_TWO)
+      conflict = memoized_route_repeat(flow, reached, index, schedule,
+                                       (route_query_t)step->route_query);
     else if (index->selected_labels >
              (step->route_query == ROUTE_LABEL_DISTINCT ? 1u : 2u))
       conflict = memoized_route_budget(flow, reached, index, schedule,
