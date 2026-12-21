@@ -164,7 +164,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         pipe_head[i] = open_pipe;
         stage[i] = CONTROL_PIPE_MEMBER;
         model->stages[i] = control_status_recipe(node, local_status);
-        if (pipe != SHELL_DEP_PIPE_STATUS_MIDDLE) {
+        if (shell_dep_pipeline_tail(pipe)) {
           control_stage_t *head = &model->stages[open_pipe - 1u];
           head->kind = CONTROL_PIPELINE;
           head->flags = (head->flags & CONTROL_SCALAR_READ) |
@@ -277,7 +277,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     control_connector_t connector = control_connector(e->type);
     uint8_t from_id = e->from;
     if (stage[from_id] == CONTROL_PIPE_MEMBER) {
-      if (from->cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_MIDDLE)
+      if (!shell_dep_pipeline_tail(from->cmd.status_pipeline))
         return false;
       from_id = pipe_head[from_id] - 1u;
     }

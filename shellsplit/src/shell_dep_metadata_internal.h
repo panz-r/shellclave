@@ -27,4 +27,14 @@ shell_dep_conditional_file_comparison(shell_conditional_predicate_t predicate) {
   }
 }
 
+/* A certified head participates in a status list; the remaining members
+ * are retained observations of that same continuation step. */
+static inline bool shell_dep_pipeline_nonhead(uint8_t mark) {
+  return mark >= SHELL_DEP_PIPE_STATUS_MIDDLE;
+}
+
+static inline bool shell_dep_pipeline_tail(uint8_t mark) {
+  return mark >= SHELL_DEP_PIPE_STATUS_SUCCESS;
+}
+
 #endif
