@@ -1363,6 +1363,8 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "worker row >receipt | [[ a == a ]] | other",
       "[[ a == a ]] | worker <$input",
       "worker 1>&2 | [[ a == a ]]",
+      "[[ a == a ]] | &>\"$DEST\"",
+      "[[ a == a ]] | &>>a*",
       "worker 3<input | [[ a == a ]]",
       "(( 1 )) | <input",
       "worker <>input | [[ a == a ]]",
@@ -1379,6 +1381,9 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
     shell_flow_graph_t graph;
     CHECK(!shell_flow_graph_build(&dep, &graph) && !graph.point_count);
   }
+  const char empty[] = "[[ a == a ]] | &>''";
+  CHECK(shellsplit_test_dep_graph_parse(empty, sizeof empty - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_EUNMODELED);
   const char setter[] = "set -o pipefail; [[ a == a ]] | [[ b == b ]]";
   CHECK(shellsplit_test_dep_graph_parse(setter, sizeof setter - 1u, "/project",
                                         NULL, &dep) != SHELL_DEP_OK);
