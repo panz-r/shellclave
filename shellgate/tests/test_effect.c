@@ -123,6 +123,8 @@ static void test_explicit_launch_stdin(void) {
   add_command_pattern(commands, "exit 0");
   add_command_pattern(commands, "exit 1");
   st_policy_t *worker = command_policy("worker --batch");
+  add_command_pattern(commands, "command worker --batch");
+  add_command_pattern(worker, "command worker --batch");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_rule_t rule = {
       .id = 701,
@@ -202,6 +204,11 @@ static void test_explicit_launch_stdin(void) {
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check_with_limits(gate, "worker --batch <params 3<private-data", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 702);
+  /* A policy selects the exact invocation it regulates. A matching
+   * wrapper is not promoted to a direct launch just to satisfy the rule. */
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "command worker --batch <params", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 701);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
