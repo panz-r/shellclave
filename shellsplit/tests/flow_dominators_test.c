@@ -3112,6 +3112,42 @@ static void umask_branch_oracle(void) {
     }
 }
 
+static unsigned mask_after_fixture(unsigned incoming, unsigned variant) {
+  /* Compute these fixtures directly on concrete masks, independently of
+   * the transfer compiler and the abstract state representation. */
+  switch (variant) {
+  case 0:
+    return (incoming | 0077) & ~0400u;
+  case 1:
+    return (incoming & 0700u) | ((incoming >> 3) & 0070u) | 0007u;
+  case 2:
+    return (incoming & 0007u) * 0111u;
+  default:
+    return (incoming & 0707u) | ((incoming & 7u) << 3);
+  }
+}
+
+static void symbolic_umask_branch_oracle(void) {
+  static const char *const modes[] = {"go=,u+r", "g=u,o=", "a=o",
+                                      "a=o,u=u,g=o"};
+  static const unsigned masks[] = {0000, 0007, 0070, 0700, 0215, 0752, 0777};
+  for (size_t op = 0; op < sizeof modes / sizeof *modes; ++op)
+    for (size_t a = 0; a < sizeof masks / sizeof *masks; ++a)
+      for (size_t b = 0; b < sizeof masks / sizeof *masks; ++b) {
+        char source[128];
+        int len = snprintf(source, sizeof source,
+                           "if probe; then umask %03o; else umask %03o; "
+                           "fi; umask %s; create",
+                           masks[a], masks[b], modes[op]);
+        CHECK(len > 0 && (size_t)len < sizeof source);
+        unsigned x = mask_after_fixture(masks[a], (unsigned)op);
+        unsigned y = mask_after_fixture(masks[b], (unsigned)op);
+        shell_flow_umask_bits_t got = last_umask(source);
+        CHECK(got.set == (x & y));
+        CHECK(got.clear == (SHELL_DEP_UMASK_BITS ^ (x | y)));
+      }
+}
+
 static void umask_preserves_scope(void) {
   shell_flow_umask_bits_t got = last_umask("umask 077; ./umask 000; create");
   CHECK(got.set == 077 && got.clear == 0700);
@@ -3304,6 +3340,7 @@ int main(void) {
   pre_open_branch_oracle();
   opaque_redirect_only_boundaries();
   umask_branch_oracle();
+  symbolic_umask_branch_oracle();
   umask_preserves_scope();
   umask_certificate_boundary();
   fixed_builtin_skips();
