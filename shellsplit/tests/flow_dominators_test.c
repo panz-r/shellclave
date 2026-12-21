@@ -1962,6 +1962,84 @@ static void owner_phase_projection(void) {
   }
 }
 
+/* Independent reachability for each observation after removing all points
+ * stopping its label. Neither packed lanes nor predecessor indexes are used. */
+static bool oracle_exit_bypass(const shell_flow_graph_t *graph, uint16_t start,
+                               const shell_flow_point_set_t *exits,
+                               const uint8_t *stop, uint8_t label) {
+  if (!label || stop[start] == label)
+    return false;
+  bool seen[SHELL_FLOW_MAX_POINTS] = {0};
+  seen[start] = true;
+  bool changed;
+  do {
+    changed = false;
+    for (uint16_t p = 0; p < graph->point_count; ++p) {
+      if (!seen[p])
+        continue;
+      if (shell_flow_point_contains(exits, p))
+        return true;
+      for (uint8_t e = 0; e < graph->points[p].successor_count; ++e) {
+        uint16_t q = graph->points[p].successor[e];
+        if (!seen[q] && stop[q] != label) {
+          seen[q] = true;
+          changed = true;
+        }
+      }
+    }
+  } while (changed);
+  return false;
+}
+
+static void all_small_exit_obligations(void) {
+  shell_flow_graph_t graph = {.point_count = 3};
+  for (unsigned sample = 0; sample < 343; ++sample) {
+    unsigned code = sample;
+    for (uint16_t p = 0; p < 3; ++p) {
+      unsigned mask = code % 7u;
+      code /= 7u;
+      graph.points[p].successor_count = 0;
+      for (uint16_t q = 0; q < 3; ++q)
+        if (mask & (1u << q))
+          graph.points[p].successor[graph.points[p].successor_count++] = q;
+    }
+    shell_flow_reverse_t reverse;
+    shell_flow_reverse_build(&graph, &reverse);
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, 0, &reached);
+    shell_flow_order_t order;
+    shell_flow_order_build(&graph, &reached, &order);
+    uint8_t observe[3] = {1, 2, 1};
+    for (uint16_t p = 0; p < 3; ++p)
+      if (!shell_flow_point_contains(&reached, p))
+        observe[p] = 0;
+    for (unsigned mask = 0; mask < 8; ++mask) {
+      shell_flow_point_set_t exits = {0};
+      for (uint16_t p = 0; p < 3; ++p)
+        if (mask & (1u << p))
+          shell_flow_point_insert(&exits, p);
+      for (unsigned labels = 0; labels < 27; ++labels) {
+        uint8_t stop[3] = {labels % 3u, labels / 3u % 3u, labels / 9u};
+        unsigned expected = 0;
+        for (uint16_t p = 0; p < 3; ++p)
+          if (oracle_exit_bypass(&graph, p, &exits, stop, observe[p]))
+            expected |= 1u << p;
+        uint16_t got = shell_flow_label_exit_bypass(&graph, &reverse, &exits,
+                                                    observe, stop, 2);
+        CHECK(got == SHELL_FLOW_NO_POINT ? !expected
+                                         : got < 3 && (expected & (1u << got)));
+        if (order.acyclic) {
+          got = shell_flow_label_exit_bypass_ordered(&graph, &order, &exits,
+                                                     observe, stop, 2);
+          CHECK(got == SHELL_FLOW_NO_POINT
+                    ? !expected
+                    : got < 3 && (expected & (1u << got)));
+        }
+      }
+    }
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -1986,6 +2064,7 @@ int main(void) {
   compact_routes();
   command_phase_index();
   owner_phase_projection();
+  all_small_exit_obligations();
   first_point_overlap();
   literal_local_predicate();
   nested_local_predicate();
