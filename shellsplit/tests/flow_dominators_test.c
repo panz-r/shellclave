@@ -2650,6 +2650,54 @@ static void unknown_return_controls(void) {
   }
 }
 
+static void fixed_builtin_list_oracle(void) {
+  const char *const head[] = {"true", "false", "first"};
+  const char *const middle[] = {"true", "false", "second"};
+  const char *const connector[] = {";", "&&", "||"};
+  static shell_dep_graph_t graph;
+  for (unsigned a = 0; a < 3; ++a)
+    for (unsigned b = 0; b < 3; ++b)
+      for (unsigned x = 0; x < 3; ++x)
+        for (unsigned y = 0; y < 3; ++y)
+          for (unsigned flip = 0; flip < 4; ++flip) {
+            char source[96];
+            int len = snprintf(source, sizeof source, "%s%s %s %s%s %s last",
+                               flip & 1u ? "! " : "", head[a], connector[x],
+                               flip & 2u ? "! " : "", middle[b], connector[y]);
+            CHECK(len > 0 && (size_t)len < sizeof source);
+            CHECK(shellsplit_test_dep_graph_parse(source, (size_t)len,
+                                                  "/project", NULL,
+                                                  &graph) == SHELL_DEP_OK);
+            shell_flow_graph_t flow;
+            shell_flow_point_set_t reached;
+            shell_flow_command_index_t phases;
+            CHECK(shell_flow_graph_build(&graph, &flow));
+            shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+            shell_flow_command_index_build(&flow, &reached, &phases);
+            bool second = false, third = false, normal[2] = {false, false};
+            for (unsigned input = 0; input < 4; ++input) {
+              bool status =
+                  (a == 0 || (a == 2 && (input & 1u))) ^ ((flip & 1u) != 0);
+              if (!x || (x == 1) == status) {
+                second = true;
+                status =
+                    (b == 0 || (b == 2 && (input & 2u))) ^ ((flip & 2u) != 0);
+              }
+              if (!y || (y == 1) == status) {
+                third = true;
+                normal[0] = normal[1] = true; /* last is an external command. */
+              } else {
+                normal[status] = true;
+              }
+            }
+            CHECK(phases.invocation_count == 1u + second + third);
+            CHECK(shell_flow_point_contains(
+                      &reached, SHELL_FLOW_EXIT_SUCCESS_ID) == normal[1]);
+            CHECK(shell_flow_point_contains(
+                      &reached, SHELL_FLOW_EXIT_FAILURE_ID) == normal[0]);
+          }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2664,6 +2712,7 @@ int main(void) {
   fixed_builtin_compound_routes();
   fixed_return_chain_size();
   unknown_return_controls();
+  fixed_builtin_list_oracle();
   component_cross_edges();
   multi_plane_retries();
   component_repeat_planes();
