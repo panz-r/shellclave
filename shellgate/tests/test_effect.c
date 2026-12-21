@@ -1636,6 +1636,30 @@ static void test_keyed_command_retry(void) {
         SG_VERDICT_DENY, 14999);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 14999);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  /* A full key arena must leave the requirement unproved rather than
+   * silently ignoring a later selected attempt. */
+  enum { KEY_LENGTH = 240, KEY_COUNT = 35 };
+  char long_batch[KEY_COUNT * (KEY_LENGTH + 16) + 1];
+  size_t end = 0;
+  for (size_t j = 0; j < KEY_COUNT; ++j) {
+    memcpy(long_batch + end, "submit_job ", 11);
+    end += 11;
+    memset(long_batch + end, 'a', KEY_LENGTH);
+    long_batch[end] = (char)('A' + j / 26u);
+    long_batch[end + 1u] = (char)('A' + j % 26u);
+    end += KEY_LENGTH;
+    long_batch[end++] = ';';
+    long_batch[end++] = ' ';
+  }
+  long_batch[end] = 0;
+  size_t boundary = (KEY_COUNT - 1u) * (KEY_LENGTH + 13u);
+  long_batch[boundary] = 0;
+  check(gate, long_batch, SG_EFFECT_NO_MATCH, 0, 0);
+  long_batch[boundary] = 's';
+  sg_effect_result_t capacity =
+      check(gate, long_batch, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 404);
+  CHECK(graph.nodes[capacity.first_owner].cmd.tokens[0] ==
+        long_batch + boundary);
   sg_gate_free(gate);
   st_policy_free(narrow);
   st_policy_free(shape);
