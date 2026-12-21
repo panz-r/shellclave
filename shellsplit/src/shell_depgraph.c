@@ -15089,7 +15089,19 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
   }
 }
 
-/* A status-only run belongs to one source scope. A failed stage recipe
+/* Owners contains the complete run in execution-source order, with at
+ * least two entries. Status is a nonempty normal-outcome mask. */
+static SHELL_NONNULL(1, 2) void dep_publish_pipeline_status(
+    shell_dep_graph_t *graph, const uint8_t *owners, uint16_t count,
+    uint8_t status) {
+  graph->nodes[owners[0]].cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_HEAD;
+  for (uint16_t i = 1; i + 1u < count; ++i)
+    graph->nodes[owners[i]].cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_MIDDLE;
+  graph->nodes[owners[count - 1u]].cmd.status_pipeline =
+      (uint8_t)(SHELL_DEP_PIPE_STATUS_MIDDLE + status);
+}
+
+/* A synchronous run belongs to one source scope. A failed stage recipe
  * blocks the whole run rather than turning a later suffix into a proof. */
 typedef struct {
   uint8_t owners[SHELL_DEP_MAX_NODES];
@@ -15138,12 +15150,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
    * and uses the default pipeline mode. Do not opt another mode in here. */
   uint8_t status = shell_status_pipeline_complete(
       run->last, run->all, SHELL_PIPEFAIL_OFF, run->negated);
-  graph->nodes[run->owners[0]].cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_HEAD;
-  for (uint16_t i = 1; i + 1u < run->count; ++i)
-    graph->nodes[run->owners[i]].cmd.status_pipeline =
-        SHELL_DEP_PIPE_STATUS_MIDDLE;
-  graph->nodes[owner].cmd.status_pipeline =
-      (uint8_t)(SHELL_DEP_PIPE_STATUS_MIDDLE + status);
+  dep_publish_pipeline_status(graph, run->owners, run->count, status);
 }
 
 static SHELL_NONNULL(1, 2) void dep_execution_control_edges(
