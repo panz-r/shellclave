@@ -4491,6 +4491,21 @@ static void test_declared_source_fields(void) {
   fields.fields = "11:./a.fixture,11:./b.fixture,";
   check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_MATCH, 843);
   rule.first.maximum_fields = SIZE_MAX;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  CHECK(shell_dep_graph_parse(glob, sizeof glob - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t retained;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &retained) ==
+        SG_OK);
+  CHECK(retained.status == SG_EFFECT_UNKNOWN && retained.rule_id == 840);
+  model.source_spelling = (sg_effect_operand_bytes_t){0};
+  model.literal_fallback = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "catalog_fixture explicit tail", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.minimum_fields = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "catalog_fixture explicit tail", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        840);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
