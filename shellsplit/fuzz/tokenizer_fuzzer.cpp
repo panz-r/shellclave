@@ -5795,16 +5795,16 @@ static bool graph_sair_equal(const char *source, size_t length,
 static int test_depgraph(const char *input, size_t length, const char *cwd) {
   static const shell_dep_limits_t limits[] = {
       SHELL_DEP_LIMITS_DEFAULT,
-      {0, 0, 0, 2, nullptr, 0},
-      {4, 4, 2, 32, nullptr, 0},
+      {0, 0, 0, 2, nullptr, 0, false},
+      {4, 4, 2, 32, nullptr, 0, false},
       {SHELL_DEP_MAX_NODES, SHELL_DEP_MAX_EDGES, SHELL_DEP_MAX_TOKENS, 1,
-       nullptr, 0},
+       nullptr, 0, false},
       {SHELL_DEP_MAX_NODES, SHELL_DEP_MAX_EDGES, SHELL_DEP_MAX_TOKENS, 2,
-       nullptr, 0},
+       nullptr, 0, false},
       {SHELL_DEP_MAX_NODES, SHELL_DEP_MAX_EDGES, SHELL_DEP_MAX_TOKENS,
-       SHELL_DEP_CWD_BUF_SIZE - 1, nullptr, 0},
+       SHELL_DEP_CWD_BUF_SIZE - 1, nullptr, 0, false},
       {SHELL_DEP_MAX_NODES, SHELL_DEP_MAX_EDGES, SHELL_DEP_MAX_TOKENS,
-       SHELL_DEP_CWD_BUF_SIZE, nullptr, 0},
+       SHELL_DEP_CWD_BUF_SIZE, nullptr, 0, false},
   };
   shell_limits_t strict = {SHELL_MAX_SUBCOMMANDS, true, nullptr, 0};
   shell_parse_result_t fast = {};
