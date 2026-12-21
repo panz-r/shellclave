@@ -90,10 +90,17 @@ static SHELL_NONNULL(1) control_stage_t
       kind = CONTROL_MAY_EXIT;
     else if (node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MUST)
       kind = CONTROL_MUST_EXIT;
+    uint8_t raw = SHELL_STATUS_EITHER;
+    if (node->cmd.status_builtin_return == SHELL_DEP_RETURN_SUCCESS)
+      raw = SHELL_STATUS_SUCCESS;
+    else if (node->cmd.status_builtin_return == SHELL_DEP_RETURN_FAILURE)
+      raw = SHELL_STATUS_FAILURE;
     return (control_stage_t){
         .kind = kind,
-        .flags = (node->cmd.status_file_redirections ? CONTROL_SETUP : 0) |
-                 (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
+        .flags =
+            (kind == CONTROL_RETURN ? shell_flow_returning_flags(raw) : 0) |
+            (node->cmd.status_file_redirections ? CONTROL_SETUP : 0) |
+            (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
   }
   control_stage_kind_t kind = CONTROL_LIST;
   if (node->group.kind == SHELL_GROUP_IF)
