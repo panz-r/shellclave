@@ -52,9 +52,10 @@ typedef struct {
  * The domain is foreground direct simple commands and certified nested
  * if/elif and brace lists over sequence, && and ||. A certified ordinary
  * case permits alternative bodies and an independent empty-success outcome.
- * Supported local conditional tests route status, not command invocation.
- * This includes resolved string and pattern tests, plus static option,
- * scalar presence or nameref-attribute, and positional presence tests.
+ * Supported local tests route status, not command invocation. These
+ * include resolved string, pattern and numeric comparisons, static option
+ * and presence queries, terminal and filesystem metadata queries, and
+ * checked pure numeric arithmetic from a bounded source alphabet.
  * Unknown truth keeps both routes. The dependency graph's executor
  * preconditions still apply; no runtime option or variable value is assumed
  * for queries the producer could not resolve.

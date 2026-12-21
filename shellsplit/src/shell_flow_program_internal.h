@@ -72,31 +72,25 @@ shell_flow_predicate_flags(shell_conditional_truth_t truth, bool negated) {
          (negated ? CONTROL_NEGATED : 0);
 }
 
-/* A known arithmetic outcome alone is not a purity certificate. For the
- * first slice admit a decimal literal with horizontal padding and no reads
- * or assignments. The depgraph's arithmetic proof supplies its truth. */
-static inline SHELL_NONNULL(1) bool shell_flow_is_literal_arithmetic(
+/* A known arithmetic outcome alone is not a purity certificate. Keep
+ * this slice to numeric expressions without names, substitutions,
+ * assignment or mutation. The parser supplies the checked result. */
+static inline SHELL_NONNULL(1) bool shell_flow_is_pure_arithmetic(
     const shell_dep_cmd_t *cmd) {
   if (!cmd->arithmetic_expression ||
       cmd->arithmetic_truth == SHELL_ARITHMETIC_UNKNOWN)
     return false;
   const char *text = cmd->arithmetic_expression;
-  uint32_t i = 0, n = cmd->arithmetic_expression_length;
-  while (i < n && (text[i] == ' ' || text[i] == '\t'))
-    ++i;
-  if (i < n && (text[i] == '+' || text[i] == '-')) {
-    ++i;
-    while (i < n && (text[i] == ' ' || text[i] == '\t'))
-      ++i;
+  bool digit = false;
+  for (uint32_t i = 0; i < cmd->arithmetic_expression_length; ++i) {
+    char c = text[i];
+    if (c >= '0' && c <= '9')
+      digit = true;
+    else if (c != ' ' && c != '\t' && c != '(' && c != ')' && c != '+' &&
+             c != '-' && c != '*' && c != '/' && c != '%')
+      return false;
   }
-  uint32_t start = i;
-  while (i < n && text[i] >= '0' && text[i] <= '9')
-    ++i;
-  if (i == start)
-    return false;
-  while (i < n && (text[i] == ' ' || text[i] == '\t'))
-    ++i;
-  return i == n;
+  return digit;
 }
 
 /* Shared producer/adapter certificate. The producer's conditional truth
@@ -107,7 +101,7 @@ static inline SHELL_NONNULL(1) bool shell_flow_is_local_predicate(
       cmd->has_redirections)
     return false;
   if (cmd->kind == SHELL_COMMAND_ARITHMETIC)
-    return shell_flow_is_literal_arithmetic(cmd);
+    return shell_flow_is_pure_arithmetic(cmd);
   if (cmd->kind != SHELL_COMMAND_CONDITIONAL || cmd->conditional_unresolved ||
       cmd->conditional_arithmetic_unresolved)
     return false;
