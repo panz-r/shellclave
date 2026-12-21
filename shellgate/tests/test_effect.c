@@ -4557,6 +4557,18 @@ static void test_declared_attempt_limit(void) {
   CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
   check(gate, "submit_job A; submit_job A; submit_job A", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 973);
+  sg_effect_rule_t rules[3] = {rule, rule, rule};
+  rules[0].id = 974;
+  rules[1].id = 975;
+  rules[2].id = 976;
+  rules[2].action = SG_EFFECT_REQUIRE_NO_COMMAND_RETRY;
+  rules[2].outcome = SG_VERDICT_REVIEW;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "submit_job A; submit_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_REVIEW, 976);
+  check(gate, "submit_job A; submit_job A; submit_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 974);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
