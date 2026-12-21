@@ -1599,6 +1599,8 @@ static void fixed_pipeline_file_setup(void) {
                               SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("[[ a == a ]] | true row <>receipt", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("! [[ a == a ]] | false row 2<>receipt", false,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS);
 }
 
 static void expect_passive_pipeline_setup(const char *source,
