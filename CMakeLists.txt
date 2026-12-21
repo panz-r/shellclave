@@ -545,6 +545,12 @@ if(BUILD_TESTING)
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_bash_report_streams.cmake)
     set_tests_properties(shellsplit_bash_report_streams PROPERTIES
       LABELS shellsplit TIMEOUT 30)
+    add_test(NAME shellsplit_bash_env_precedence
+      COMMAND ${CMAKE_COMMAND}
+        -DSHELLCLAVE_BASH=${SHELLCLAVE_BASH_EXECUTABLE}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_bash_env_precedence.cmake)
+    set_tests_properties(shellsplit_bash_env_precedence PROPERTIES
+      LABELS shellsplit TIMEOUT 15)
     add_test(NAME shellsplit_bash_data_fields
       COMMAND ${CMAKE_COMMAND}
         -DSHELLCLAVE_BASH=${SHELLCLAVE_BASH_EXECUTABLE}
