@@ -2925,6 +2925,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
   return true;
 }
 
+/* Project a possibly destructive invocation onto existing consumer keys.
+ * An unknown selection or pathname cannot prove that other keys are safe. */
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
+    keyed_fresh_role(const shell_dep_graph_t *graph, uint8_t owner,
+                     const sg_effect_clause_t *clause, file_target_keys_t *keys,
+                     operand_storage_t *storage, sg_error_t *error,
+                     command_subject_index_t *subjects) {
+  const shell_dep_doc_t *doc;
+  fact_truth_t match = selected_file_operand(graph, owner, clause, storage,
+                                             &doc, error, subjects);
+  if (match == FACT_NO)
+    return 0;
+  if (match == FACT_UNKNOWN || *error != SG_OK)
+    return FILE_TARGET_UNRESOLVED;
+  return classified_file_target(graph, doc, keys, false);
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
     eval_keyed_fresh(const sg_effect_step_t *step,
                      const shell_dep_graph_t *graph,
@@ -2978,15 +2995,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
 
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint8_t owner = flow->points[commands->invocation[j]].owner;
-    const shell_dep_doc_t *doc;
-    fact_truth_t match = selected_file_operand(
-        graph, owner, &step->rule.second, &storage, &doc, &error, subjects);
+    producer[owner] = keyed_fresh_role(graph, owner, &step->rule.second, &keys,
+                                       &storage, &error, subjects);
     if (error != SG_OK)
       return error;
-    if (match == FACT_YES)
-      producer[owner] = classified_file_target(graph, doc, &keys, false);
-    else if (match == FACT_UNKNOWN)
-      producer[owner] = FILE_TARGET_UNRESOLVED;
   }
   for (uint16_t j = 0; j < commands->success_count; ++j) {
     uint16_t at = commands->success[j];
