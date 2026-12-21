@@ -70,3 +70,12 @@ check_attempts("<reserve:A>"
   [=[if { printf '<reserve:%s>' A; false; }; then printf '<release:%s>' A; fi]=])
 check_attempts("<reserve:A><exit>"
   [=[printf '<reserve:%s>' A; if true; then printf '<exit>'; exit 0; fi; printf '<release:%s>' A]=])
+
+# Status of the latest modeled attempt determines which observation route
+# is taken. These controls trace attempts and do not model utility behavior.
+check_attempts("<build:A><rebuild:A><send:A>"
+  [=[{ printf '<build:%s>' A; true; } && { { printf '<rebuild:%s>' A; false; } || printf '<send:%s>' A; }]=])
+check_attempts("<build:A><change:B><send:A>"
+  [=[printf '<build:%s>' A && { if false; then printf '<change:%s>' A; else printf '<change:%s>' B; fi; printf '<send:%s>' A; }]=])
+check_attempts("<build:A><change:A><repair:A><send:A>"
+  [=[printf '<build:%s>' A; printf '<change:%s>' A; { printf '<repair:%s>' A; true; } && printf '<send:%s>' A]=])
