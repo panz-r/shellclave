@@ -3469,6 +3469,37 @@ static void test_keyed_verification_reset(void) {
   st_policy_free(setup_reset);
   reset = original;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  /* On each arm that reaches its end, the effect is identity, loss A, or
+   * repair A (a failed repair exits). Enumerate branch choices and verify
+   * the route oracle independently of graph point order. */
+  static const char *arms[] = {
+      "true",         "revise_job A",           "verify_job A || exit 0",
+      "revise_job B", "verify_job B || exit 0",
+  };
+  static const char *conditions[] = {"true", "false", "probe"};
+  for (unsigned c = 0; c < 3; ++c) {
+    for (unsigned left = 0; left < 5; ++left) {
+      for (unsigned right = 0; right < 5; ++right) {
+        char source[256];
+        int n = snprintf(source, sizeof source,
+                         "verify_job A && verify_job B && { if %s; then %s; "
+                         "else %s; fi; publish_job A; publish_job B; }",
+                         conditions[c], arms[left], arms[right]);
+        CHECK(n > 0 && (size_t)n < sizeof source);
+        bool unclear = (c != 1 && (left == 1 || left == 3)) ||
+                       (c != 0 && (right == 1 || right == 3));
+        sg_effect_result_t got = check(
+            gate, source, unclear ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH,
+            unclear ? SG_VERDICT_DENY : 0, unclear ? 942 : 0);
+        if (unclear) {
+          const shell_dep_cmd_t *owner = &graph.nodes[got.first_owner].cmd;
+          CHECK(owner->token_lens[0] == sizeof("publish_job") - 1 &&
+                !memcmp(owner->tokens[0], "publish_job",
+                        sizeof("publish_job") - 1));
+        }
+      }
+    }
+  }
   sg_gate_free(gate);
   st_policy_free(revision);
   st_policy_free(verifier);
