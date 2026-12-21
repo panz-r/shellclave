@@ -967,6 +967,64 @@ static void test_single_file_budget(void) {
   st_policy_free(commands);
 }
 
+static void test_two_file_budget(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("discard_item *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 0");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *discard = command_policy("discard_item *");
+  const sg_effect_operand_model_t model = {
+      .shape_policy = discard,
+      .command = OPERAND_TEXT("discard_item"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 405,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = discard,
+                .operand_model = &model},
+      .action = SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char *const covered[] = {
+      "probe",
+      "discard_item a; discard_item b",
+      "discard_item a; discard_item b; discard_item ./a; discard_item "
+      "/project/b",
+      "if probe; then discard_item a; else discard_item b; fi; discard_item c",
+      "if probe; then discard_item a; discard_item b; exit 0; fi; discard_item "
+      "c",
+      "exit 0; discard_item a; discard_item b; discard_item c",
+  };
+  for (size_t j = 0; j < sizeof covered / sizeof *covered; ++j)
+    check(gate, covered[j], SG_EFFECT_NO_MATCH, 0, 0);
+  const char *const unproved[] = {
+      "discard_item a; discard_item b; discard_item c",
+      "discard_item a && discard_item b || discard_item c",
+      "if probe; then discard_item a; discard_item b; else discard_item a; fi; "
+      "discard_item c",
+      "if probe; then discard_item a; discard_item b; else discard_item a; "
+      "discard_item c; fi; discard_item b",
+  };
+  for (size_t j = 0; j < sizeof unproved / sizeof *unproved; ++j) {
+    sg_effect_result_t got =
+        check(gate, unproved[j], SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 405);
+    const char *last = unproved[j];
+    for (const char *next = last; (next = strstr(next, "discard_item"));)
+      last = next++;
+    CHECK(graph.nodes[got.first_owner].cmd.tokens[0] == last);
+    CHECK(sg_result_deciding_policy(&result).effect_rule_id == 405);
+  }
+  sg_gate_free(gate);
+  st_policy_free(discard);
+  st_policy_free(commands);
+}
+
 static void test_file_retry_routes(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -3344,6 +3402,7 @@ int main(void) {
   test_cleanup_attempt();
   test_cleanup_many_singletons();
   test_single_file_budget();
+  test_two_file_budget();
   test_file_retry_routes();
   test_command_retry_class();
   test_many_route_selectors();
