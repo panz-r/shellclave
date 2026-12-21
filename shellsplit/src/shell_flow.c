@@ -100,7 +100,9 @@ static SHELL_NONNULL(1) void control_pipeline_links(shell_flow_graph_t *out,
     control_link(out, stage + 1u, inverted ? success : failure);
     return;
   }
-  if (setup)
+  /* A passive setup's two physical outcomes reach the same aggregate
+   * observation. Its certified mask already includes possible failure. */
+  if (setup && recipe.pipeline_kind != CONTROL_PIPE_PASSIVE)
     control_link(out, setup_point, stage);
   control_return_status(out, stage, recipe.flags, success, failure);
 }
@@ -109,11 +111,11 @@ static SHELL_NONNULL(1) uint16_t
     control_pipeline_points(shell_flow_graph_t *out, uint16_t used,
                             control_stage_t recipe, uint8_t head,
                             uint8_t phase_owner) {
+  if (recipe.flags & CONTROL_SETUP)
+    out->points[used++] = (shell_flow_point_t){
+        .owner = (uint8_t)(phase_owner - 1u), .kind = SHELL_FLOW_FILE_SETUP};
   if (recipe.pipeline_kind != CONTROL_PIPE_PASSIVE) {
     uint8_t owner = phase_owner - 1u;
-    if (recipe.flags & CONTROL_SETUP)
-      out->points[used++] =
-          (shell_flow_point_t){.owner = owner, .kind = SHELL_FLOW_FILE_SETUP};
     out->points[used++] =
         (shell_flow_point_t){.owner = owner, .kind = SHELL_FLOW_INVOKE};
     bool variable = control_pipeline_variable_return(recipe);
