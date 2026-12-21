@@ -3680,6 +3680,22 @@ done:
   return SG_OK;
 }
 
+/* Consult the target's byte-key table without adding irrelevant identities.
+ * Callers decide whether unresolved evidence can seed a loss of proof. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
+    classified_command_key(const shell_dep_node_t *node,
+                           const sg_effect_clause_t *selector,
+                           const route_keys_t *keys, operand_storage_t *storage,
+                           sg_error_t *error,
+                           command_subject_index_t *subjects) {
+  sg_effect_operand_bytes_t key;
+  fact_truth_t match =
+      selected_command_key(node, selector, storage, &key, error, subjects);
+  if (match == FACT_YES)
+    return route_key_lookup(keys, key.data, (uint16_t)key.length);
+  return match == FACT_UNKNOWN ? ROUTE_KEY_UNRESOLVED : 0;
+}
+
 /* Start with no verified key. A proven successful return discharges
  * only the same key; unknown verifier facts never add barriers. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t keyed_prior_witness(
@@ -3731,14 +3747,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t keyed_prior_witness(
   uint8_t producer[SHELL_DEP_MAX_NODES] = {0};
   for (uint16_t j = 0; j < commands->success_count; ++j) {
     uint8_t owner = flow->points[commands->success[j]].owner;
-    sg_effect_operand_bytes_t key;
-    fact_truth_t match =
-        selected_command_key(&graph->nodes[owner], &step->rule.second, &storage,
-                             &key, &error, subjects);
+    producer[owner] =
+        classified_command_key(&graph->nodes[owner], &step->rule.second, &keys,
+                               &storage, &error, subjects);
     if (error != SG_OK)
       return error;
-    if (match == FACT_YES)
-      producer[owner] = route_key_lookup(&keys, key.data, (uint16_t)key.length);
   }
   uint8_t barrier[SHELL_FLOW_MAX_POINTS] = {0};
   uint16_t p =
