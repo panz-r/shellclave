@@ -1532,6 +1532,12 @@ static void test_keyed_command_retry(void) {
                                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 404);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 404);
   CHECK(!memcmp(graph.nodes[retry.first_owner].cmd.tokens[1], "A", 1));
+  check(gate, "submit_job A; submit_job ./A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit_job Key; submit_job key", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit_job 'release 1'; submit_job release\\ 1",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 404);
+  check(gate, "submit_job a/b; submit_job 'a/b'", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 404);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
