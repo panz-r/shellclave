@@ -1,6 +1,7 @@
 #ifndef SHELL_FLOW_PROGRAM_INTERNAL_H
 #define SHELL_FLOW_PROGRAM_INTERNAL_H
 
+#include "shell_dep_metadata_internal.h"
 #include "shell_flow.h"
 
 /* Keep the normalization boundary separate from point layout and linking.
@@ -105,19 +106,19 @@ static inline SHELL_NONNULL(1) bool shell_flow_is_local_predicate(
   if (cmd->kind != SHELL_COMMAND_CONDITIONAL || cmd->conditional_unresolved ||
       cmd->conditional_arithmetic_unresolved)
     return false;
-  switch (cmd->conditional_predicate) {
+  const shell_conditional_predicate_t predicate = cmd->conditional_predicate;
+  if (shell_conditional_numeric(predicate))
+    return cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN;
+  if (shell_dep_conditional_file_test(predicate) ||
+      shell_dep_conditional_file_comparison(predicate))
+    return true;
+  switch (predicate) {
   case SHELL_CONDITIONAL_STRING_NONEMPTY:
   case SHELL_CONDITIONAL_STRING_EMPTY:
   case SHELL_CONDITIONAL_STRING_EQUAL:
   case SHELL_CONDITIONAL_STRING_NOT_EQUAL:
   case SHELL_CONDITIONAL_PATTERN_MATCH:
   case SHELL_CONDITIONAL_PATTERN_NOT_MATCH:
-  case SHELL_CONDITIONAL_NUMERIC_EQUAL:
-  case SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL:
-  case SHELL_CONDITIONAL_NUMERIC_LESS:
-  case SHELL_CONDITIONAL_NUMERIC_LESS_EQUAL:
-  case SHELL_CONDITIONAL_NUMERIC_GREATER:
-  case SHELL_CONDITIONAL_NUMERIC_GREATER_EQUAL:
     return cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN;
   case SHELL_CONDITIONAL_OPTION_SET:
   case SHELL_CONDITIONAL_VARIABLE_SET:
@@ -126,27 +127,6 @@ static inline SHELL_NONNULL(1) bool shell_flow_is_local_predicate(
   case SHELL_CONDITIONAL_STRING_LESS:
   case SHELL_CONDITIONAL_STRING_GREATER:
   case SHELL_CONDITIONAL_TERMINAL:
-  case SHELL_CONDITIONAL_FILE_EXISTS:
-  case SHELL_CONDITIONAL_FILE_REGULAR:
-  case SHELL_CONDITIONAL_FILE_DIRECTORY:
-  case SHELL_CONDITIONAL_FILE_SYMLINK:
-  case SHELL_CONDITIONAL_FILE_NONEMPTY:
-  case SHELL_CONDITIONAL_FILE_BLOCK:
-  case SHELL_CONDITIONAL_FILE_CHARACTER:
-  case SHELL_CONDITIONAL_FILE_FIFO:
-  case SHELL_CONDITIONAL_FILE_SOCKET:
-  case SHELL_CONDITIONAL_FILE_READABLE:
-  case SHELL_CONDITIONAL_FILE_WRITABLE:
-  case SHELL_CONDITIONAL_FILE_EXECUTABLE:
-  case SHELL_CONDITIONAL_FILE_SETUID:
-  case SHELL_CONDITIONAL_FILE_SETGID:
-  case SHELL_CONDITIONAL_FILE_STICKY:
-  case SHELL_CONDITIONAL_FILE_OWNED_BY_USER:
-  case SHELL_CONDITIONAL_FILE_OWNED_BY_GROUP:
-  case SHELL_CONDITIONAL_FILE_MODIFIED_SINCE_READ:
-  case SHELL_CONDITIONAL_FILE_NEWER:
-  case SHELL_CONDITIONAL_FILE_OLDER:
-  case SHELL_CONDITIONAL_FILE_SAME:
     return true;
   default:
     return false;
