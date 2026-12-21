@@ -1593,6 +1593,9 @@ static void passive_pipeline_file_setup(void) {
   expect_passive_pipeline_setup(
       "[[ a == a ]] | [[ b == b ]] <fixture | (( 0 ))",
       SHELL_COMMAND_CONDITIONAL, false, SHELL_STATUS_FAILURE);
+  expect_passive_pipeline_setup("[[ a == a ]] | (( 1 )) <fixture",
+                                SHELL_COMMAND_ARITHMETIC, false,
+                                SHELL_STATUS_EITHER);
 }
 
 static void expect_external_pipeline(const char *source, bool tail,
