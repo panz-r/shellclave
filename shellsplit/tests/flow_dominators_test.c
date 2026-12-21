@@ -395,6 +395,8 @@ static void check_four_point_components(const shell_flow_graph_t *g,
  * reachability. Start may reach the first occurrence by a zero-edge path. */
 static void check_four_point_repeats(const shell_flow_graph_t *g,
                                      uint16_t start, bool path[4][4]) {
+  for (uint16_t to = 0; to < 4; ++to)
+    CHECK(shell_flow_reaches_after_edge(g, start, to) == path[start][to]);
   shell_flow_point_set_t reached;
   shell_flow_forward_index(g, start, &reached);
   shell_flow_order_t order;
