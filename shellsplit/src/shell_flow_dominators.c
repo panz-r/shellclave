@@ -3,7 +3,9 @@
 #include <string.h>
 
 /* DFS numbers are one-based; zero is the absent ancestor or list entry. */
-enum { N = SHELL_FLOW_MAX_POINTS + 1u };
+enum { N = SHELL_FLOW_MAX_POINTS + 2u }; /* Includes 0 and a virtual root. */
+_Static_assert(N + 1u <= UINT16_MAX, "DFS numbering and interval clocks");
+
 typedef struct {
   uint16_t vertex[N], parent[N];
   uint16_t ancestor[N], label[N], semi[N], idom[N];
@@ -28,25 +30,53 @@ static SHELL_NONNULL(1) uint16_t eval(dominator_work_t *w, uint16_t v) {
   return w->label[v];
 }
 
-static SHELL_NONNULL(1, 3, 4) uint16_t
-    number_reachable(const shell_flow_graph_t *graph, uint16_t start,
-                     uint16_t *number, dominator_work_t *w) {
-  uint8_t next[N];
+typedef struct {
+  const uint16_t *points;
+  uint16_t count;
+} point_span_t;
+
+/* Direction changes the view, not the underlying graph's two-successor
+ * representation. A reversed vertex can have more than 255 successors. */
+static inline SHELL_NONNULL(1, 2) point_span_t
+    edge_span(const shell_flow_graph_t *graph,
+              const shell_flow_reverse_t *reverse, uint16_t point,
+              bool backward) {
+  if (backward) {
+    uint16_t first = reverse->offsets[point];
+    return (point_span_t){reverse->predecessors + first,
+                          (uint16_t)(reverse->offsets[point + 1] - first)};
+  }
+  return (point_span_t){graph->points[point].successor,
+                        graph->points[point].successor_count};
+}
+
+/* A supplied nonempty root span adds a virtual start to the reversed view.
+ * This root has no point ID and cannot be reached from any real point. */
+static inline SHELL_NONNULL(1, 2, 4, 5) uint16_t
+    number_reachable(const shell_flow_graph_t *graph,
+                     const shell_flow_reverse_t *reverse, uint16_t start,
+                     uint16_t *number, dominator_work_t *w,
+                     point_span_t roots) {
+  uint16_t next[N];
+  bool backward = roots.count != 0;
   uint16_t depth = 1, count = 1;
   w->work[0] = 1;
-  w->vertex[1] = start;
-  number[start] = 1;
+  w->vertex[1] = backward ? SHELL_FLOW_NO_POINT : start;
+  if (!backward)
+    number[start] = 1;
   next[0] = 0;
   while (depth) {
-    uint16_t v = w->work[depth - 1u];
-    const shell_flow_point_t *point = &graph->points[w->vertex[v]];
-    uint8_t i = next[depth - 1u];
-    if (i == point->successor_count) {
+    uint16_t v = w->work[depth - 1u], point = w->vertex[v];
+    point_span_t edges = point == SHELL_FLOW_NO_POINT
+                             ? roots
+                             : edge_span(graph, reverse, point, backward);
+    uint16_t i = next[depth - 1u];
+    if (i == edges.count) {
       --depth;
       continue;
     }
     ++next[depth - 1u];
-    uint16_t to = point->successor[i];
+    uint16_t to = edges.points[i];
     if (!number[to]) {
       number[to] = ++count;
       w->vertex[count] = to;
@@ -127,17 +157,17 @@ void shell_flow_dominators_build_indexed(const shell_flow_graph_t *graph,
   uint16_t *number = out->preorder;
   memset(number, 0, graph->point_count * sizeof *number);
   memset(out->immediate, 0xff, graph->point_count * sizeof *out->immediate);
-  uint16_t count = number_reachable(graph, start, number, &w);
+  uint16_t count =
+      number_reachable(graph, reverse, start, number, &w, (point_span_t){0});
   memset(w.head, 0, (count + 1u) * sizeof *w.head);
   memset(w.ancestor, 0, (count + 1u) * sizeof *w.ancestor);
   for (uint16_t v = 1; v <= count; ++v)
     w.label[v] = w.semi[v] = v;
   for (uint16_t v = count; v > 1; --v) {
     uint16_t point = w.vertex[v];
-    for (uint16_t i = reverse->offsets[point]; i < reverse->offsets[point + 1u];
-         ++i) {
-      consider_predecessor(&w, v, number[reverse->predecessors[i]]);
-    }
+    point_span_t predecessors = edge_span(graph, reverse, point, true);
+    for (uint16_t i = 0; i < predecessors.count; ++i)
+      consider_predecessor(&w, v, number[predecessors.points[i]]);
     finish_vertex(&w, v);
   }
   publish_dominator_tree(out, &w, count);
