@@ -34,12 +34,20 @@ enum {
   CONTROL_RETURNS_FAILURE = 1u << 5,
   CONTROL_SCALAR_READ = 1u << 6,
   CONTROL_AGGREGATE = 1u << 7,
-  /* Read only for a pipeline recipe with a represented invocation. */
-  CONTROL_PIPE_RAW_SUCCESS = CONTROL_EMPTY_CASE,
 };
 
+typedef enum {
+  CONTROL_PIPE_PASSIVE,
+  CONTROL_PIPE_FIXED_SUCCESS,
+  CONTROL_PIPE_FIXED_FAILURE,
+} control_pipeline_kind_t;
+
 typedef struct {
-  uint8_t kind, flags, case_bodies;
+  uint8_t kind, flags;
+  union {
+    uint8_t case_bodies;
+    uint8_t pipeline_kind;
+  };
 } control_stage_t;
 
 /* The emitter consumes control semantics, not depgraph edge encodings.

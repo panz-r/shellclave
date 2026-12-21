@@ -196,8 +196,10 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         if (model->pipeline_phase_owner[head_id])
           return false;
         model->pipeline_phase_owner[head_id] = (uint8_t)(i + 1u);
-        if (node->cmd.status_builtin_return == SHELL_DEP_RETURN_SUCCESS)
-          model->stages[head_id].flags |= CONTROL_PIPE_RAW_SUCCESS;
+        model->stages[head_id].pipeline_kind =
+            node->cmd.status_builtin_return == SHELL_DEP_RETURN_SUCCESS
+                ? CONTROL_PIPE_FIXED_SUCCESS
+                : CONTROL_PIPE_FIXED_FAILURE;
       }
       if (shell_dep_pipeline_tail(pipe)) {
         control_stage_t *head = &model->stages[open_pipe - 1u];

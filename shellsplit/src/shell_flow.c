@@ -265,7 +265,7 @@ bool shell_flow_program_emit(const control_shape_t *shape,
             (shell_flow_point_t){.owner = owner, .kind = SHELL_FLOW_INVOKE};
         out->points[used++] = (shell_flow_point_t){
             .owner = owner,
-            .kind = (recipe.flags & CONTROL_PIPE_RAW_SUCCESS)
+            .kind = (recipe.pipeline_kind == CONTROL_PIPE_FIXED_SUCCESS)
                         ? SHELL_FLOW_RETURN_SUCCESS
                         : SHELL_FLOW_RETURN_FAILURE};
       }
