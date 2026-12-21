@@ -6128,6 +6128,13 @@ static void test_setup_umask_policy(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 022; &>vault >elsewhere | [[ a == a ]]",
                     &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  check_with_limits(gate, "umask 077; [[ a == a ]] | (( 1 )) &>vault",
+                    &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 022; [[ a == a ]] &>>vault | (( 1 ))",
+                    &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
   sg_gate_free(gate);
   st_policy_free(emitter);
   st_policy_free(commands);
