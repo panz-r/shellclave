@@ -2812,6 +2812,15 @@ static void test_prior_success(void) {
   check(gate,
         "if [[ config -nt backup ]]; then verify a; else inspect; fi && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "[[ -z ready ]] >receipt && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! [[ -n ready ]] >receipt && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! [[ -z ready ]] >receipt && deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 121);
+  check(
+      gate,
+      "if ! [[ -z ready ]] <config; then verify a; else inspect; fi && deploy",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "[[ -z x || -z y ]] && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_reject_mask(
             gate, SG_REJECT_MASK_DEFAULT &
                       ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
