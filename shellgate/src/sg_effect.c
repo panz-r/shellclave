@@ -2200,12 +2200,18 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
   return memo->witness[FILE_ROUTE_DISTINCT];
 }
 
+typedef struct {
+  file_route_memo_t memo;
+  shell_flow_order_t order;
+  bool order_ready;
+} file_route_index_t;
+
 /* A NULL flow uses retained occurrences, which can disprove presence of
  * any subject but cannot discharge a budget with a possible subject. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_file_route(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
-    file_route_memo_t *memo, uint32_t *visits, sg_effect_result_t *best,
+    file_route_index_t *index, uint32_t *visits, sg_effect_result_t *best,
     int *rank, command_subject_index_t *subjects) {
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
@@ -2242,7 +2248,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_file_route(
     }
   }
   if (witness == SHELL_FLOW_NO_OWNER && keys.count > 1) {
-    uint16_t conflict = memoized_file_route_conflict(flow, labels, memo);
+    uint16_t conflict =
+        memoized_file_route_conflict(flow, labels, &index->memo);
     if (conflict != SHELL_FLOW_NO_POINT)
       witness = flow->points[conflict].owner;
   }
@@ -2274,8 +2281,9 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   command_subject_index_t subjects = {.graph = graph, .arguments = arguments};
   pipe_endpoint_index_t pipes;
   pipes.ready = false;
-  file_route_memo_t file_route;
-  file_route.known = 0;
+  file_route_index_t file_route;
+  file_route.memo.known = 0;
+  file_route.order_ready = false;
   freshness_index_t freshness;
   freshness.path = NULL;
   freshness.forward.ready = false;
