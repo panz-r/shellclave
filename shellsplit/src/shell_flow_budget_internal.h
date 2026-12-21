@@ -77,4 +77,31 @@ shell_budget_pair_with(shell_budget_singles_t singles, uint8_t label) {
   return (shell_budget_pairs_t){label, a && b ? 0 : a | b, a || b};
 }
 
+typedef struct {
+  shell_budget_pairs_t pairs;
+  shell_budget_singles_t singles;
+} shell_budget_two_t;
+
+/* Called only on a reached point. The empty root history has no labels.
+ * Recording the current label as a singleton is safe even if all actual
+ * histories now have two labels: that singleton is a subset of a witnessed
+ * history, and later appends can only grow the witnessed history too. */
+static inline SHELL_NONNULL(1) bool shell_budget_two_visit(
+    shell_budget_two_t *state, uint8_t label) {
+  if (!label)
+    return true;
+  if (state->pairs.present && !shell_budget_pair_contains(&state->pairs, label))
+    return false;
+  shell_budget_merge_pairs(&state->pairs,
+                           shell_budget_pair_with(state->singles, label));
+  state->singles = (shell_budget_singles_t){.a = label};
+  return true;
+}
+
+static inline SHELL_NONNULL(1) bool shell_budget_two_merge(
+    shell_budget_two_t *dst, shell_budget_two_t src) {
+  bool changed = shell_budget_merge_pairs(&dst->pairs, src.pairs);
+  return shell_budget_merge_singles(&dst->singles, src.singles) || changed;
+}
+
 #endif
