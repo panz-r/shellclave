@@ -291,6 +291,12 @@ static inline SHELL_NONNULL(1) bool shell_flow_owner_contains(
   return (set->bits[owner / 8u] & (1u << (owner % 8u))) != 0;
 }
 
+typedef enum {
+  SHELL_FLOW_SETUP_UNMODELED,
+  SHELL_FLOW_SETUP_UNREACHED,
+  SHELL_FLOW_SETUP_REACHED,
+} shell_flow_setup_status_t;
+
 /* Compact projection of reached command phases. IDs are in ascending
  * point order. Setup (including compound setup), invocation and successful
  * return are distinct phases. Reached means possible in the graph, not
@@ -303,6 +309,9 @@ typedef struct {
   uint16_t setup[SHELL_DEP_MAX_NODES];
   uint8_t anchored[(SHELL_DEP_MAX_NODES + 7u) / 8u];
   uint8_t invoked[(SHELL_DEP_MAX_NODES + 7u) / 8u];
+  /* One setup coverage state per dependency owner. No point is not
+   * evidence that a retained open cannot execute. */
+  uint8_t setup_status[SHELL_DEP_MAX_NODES];
 } shell_flow_command_index_t;
 
 /* graph must be the result of a successful shell_flow_graph_build. reached

@@ -166,6 +166,7 @@ void shell_flow_command_index_build(const shell_flow_graph_t *graph,
   uint16_t invocations = 0, successes = 0, setups = 0;
   memset(out->anchored, 0, sizeof out->anchored);
   memset(out->invoked, 0, sizeof out->invoked);
+  memset(out->setup_status, 0, sizeof out->setup_status);
   /* The builder emits at most one point of each kind per dependency owner. */
   for (uint16_t i = 0; i < graph->point_count; ++i) {
     const shell_flow_point_t *point = &graph->points[i];
@@ -176,7 +177,11 @@ void shell_flow_command_index_build(const shell_flow_graph_t *graph,
       out->anchored[owner / 8u] |= (uint8_t)(1u << (owner % 8u));
     } else if (kind != SHELL_FLOW_RETURN_SUCCESS)
       continue;
-    if (!shell_flow_point_contains(reached, i))
+    bool can_reach = shell_flow_point_contains(reached, i);
+    if (kind == SHELL_FLOW_FILE_SETUP)
+      out->setup_status[point->owner] =
+          can_reach ? SHELL_FLOW_SETUP_REACHED : SHELL_FLOW_SETUP_UNREACHED;
+    if (!can_reach)
       continue;
     if (kind == SHELL_FLOW_INVOKE) {
       out->invoked[point->owner / 8u] |= (uint8_t)(1u << (point->owner % 8u));
