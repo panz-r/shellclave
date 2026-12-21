@@ -13766,12 +13766,17 @@ static bool dep_builtin_return_wrapper(shell_dep_command_wrapper_t wrapper) {
          wrapper == SHELL_DEP_COMMAND_SEARCH;
 }
 
-/* Bare invocation candidates in a pipeline have no separate argv
- * expansion or redirection whose effects the aggregated run could conceal. */
-static SHELL_NONNULL(1) bool dep_pipeline_bare_shape(
+static SHELL_NONNULL(1) bool dep_pipeline_direct_argv(
     const shell_dep_cmd_t *cmd) {
   return cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-         cmd->effective_command_token == 0 && cmd->token_count == 1 &&
+         cmd->effective_command_token == 0 && cmd->token_count &&
+         cmd->token_count <= SHELL_DEP_MAX_TOKENS;
+}
+
+/* Bare fixed builtins carry no independent expansion or setup. */
+static SHELL_NONNULL(1) bool dep_pipeline_bare_shape(
+    const shell_dep_cmd_t *cmd) {
+  return dep_pipeline_direct_argv(cmd) && cmd->token_count == 1 &&
          !cmd->has_redirections;
 }
 
