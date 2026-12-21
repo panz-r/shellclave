@@ -1567,6 +1567,10 @@ bool next_boundaries(arena &workspace) {
     return false;
   for (const std::string source :
        {"for x in a; do readonly r=1; r=2; done",
+        R"(for x in a b; do readonly r; if test "$x" = b; then r=2; fi; done)",
+        R"(for x in a; do readonly r="$x"; r=2; done)",
+        "for x in a; do readonly a b; b=1; done",
+        R"(q='a*'; for x in a; do readonly r=$q"x"; r=1; done)",
         "for x in a; do readonly r=1; r=$unknown; done",
         "readonly r=1; for r in a; do :; done",
         "for x in a; do readonly r; r=2; done",

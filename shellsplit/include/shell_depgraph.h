@@ -1774,8 +1774,10 @@ typedef struct {
  * and continue in subshells even in skipped branches and even when the
  * target loop is local to the subshell.
  * Assignment-only commands bind ordinary scalars from left to right.
- * A reached scalar assignment or for binding to a name marked readonly
- * returns SHELL_DEP_EPARSE. The declaration itself remains unsupported.
+ * Loop analysis tracks readonly declarations with bare names or scalar
+ * assignments. A reached assignment or for binding to a marked name
+ * returns SHELL_DEP_EPARSE, taking precedence over the declaration's
+ * SHELL_DEP_EUNMODELED result.
  * Values may combine literal glob characters and quoted text with bare
  * parameter and arithmetic expansions. Assignments preserve empty
  * values and spaces.
