@@ -3318,6 +3318,16 @@ static void test_pipe_environment_precedence(void) {
   invalid = rule;
   invalid.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t maximum = rule;
+  maximum.first.environment_precedence = "N1:N2:N3:N4";
+  maximum.first.environment_precedence_length = sizeof("N1:N2:N3:N4") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &maximum, 1) == SG_OK);
+  check(gate, "N1= N2= N3= N4=C sort_rows | N1=C join_rows", SG_EFFECT_NO_MATCH,
+        0, 0);
+  maximum.first.environment_precedence = "N1:N2";
+  maximum.first.environment_precedence_length = sizeof("N1:N2") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &maximum, 1) == SG_OK);
+  check(gate, "N1= N2=C sort_rows | N1=C join_rows", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(join);
   st_policy_free(sort);
