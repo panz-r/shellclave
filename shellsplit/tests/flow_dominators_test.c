@@ -1815,6 +1815,40 @@ static void redirect_only_pipeline_opens(void) {
                                 SHELL_STATUS_SUCCESS);
 }
 
+static void pipeline_copy_file_identity(void) {
+  const char *const source[] = {
+      "[[ a == a ]] | worker &>receipt",
+      "[[ a == a ]] | worker >receipt 2>&1",
+      "[[ a == a ]] | worker >receipt 2>receipt",
+  };
+  static shell_dep_graph_t dep;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  for (size_t t = 0; t < sizeof source / sizeof *source; ++t) {
+    CHECK(shellsplit_test_dep_graph_parse(source[t], strlen(source[t]),
+                                          "/project", &limits,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    unsigned documents = 0;
+    for (uint32_t n = 0; n < dep.node_count; ++n) {
+      const shell_dep_node_t *node = &dep.nodes[n];
+      if (node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE &&
+          node->doc.path_len == 7 && !memcmp(node->doc.path, "receipt", 7))
+        ++documents;
+    }
+    CHECK(documents == (t < 2 ? 1u : 2u));
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_t phases;
+    shell_flow_command_index_build(&graph, &reached, &phases);
+    CHECK(phases.setup_count == 1 && phases.invocation_count == 1);
+    CHECK(graph.points[phases.setup[0]].owner ==
+          graph.points[phases.invocation[0]].owner);
+  }
+}
+
 static void many_passive_pipeline_opens(void) {
   enum { RUNS = 20 };
   static shell_dep_graph_t dep;
@@ -4306,6 +4340,7 @@ int main(void) {
   fixed_pipeline_file_setup();
   passive_pipeline_file_setup();
   redirect_only_pipeline_opens();
+  pipeline_copy_file_identity();
   many_passive_pipeline_opens();
   many_commandless_pipeline_opens();
   external_predicate_pipelines();

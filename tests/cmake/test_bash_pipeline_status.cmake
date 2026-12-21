@@ -162,3 +162,26 @@ check_pipeline(-o 0 [=[{ 0>>/dev/null/missing | (( 1 )); } 2>/dev/null]=])
 check_pipeline(+o 1 [=[{ [[ a == a ]] | 1</dev/null/missing; } 2>/dev/null]=])
 check_pipeline(-o 1 [=[{ 2</dev/null/missing | (( 1 )); } 2>/dev/null]=])
 check_pipeline(+o 0 [=[{ 2</dev/null/missing | (( 1 )); } 2>/dev/null]=])
+
+# Open-and-copy setup takes place before either the return or the predicate.
+check_pipeline(+o 0 [=[[[ a == a ]] | true row >/dev/null 2>&1]=])
+check_pipeline(+o 1 [=[{ [[ a == a ]] | true row >/dev/null/missing 2>&1; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ ! [[ a == a ]] | true row >/dev/null/missing 2>&1; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[{ >/dev/null/missing 2>&1 | (( 1 )); } 2>/dev/null]=])
+check_pipeline(-o 1 [=[{ >/dev/null/missing 2>&1 | (( 1 )); } 2>/dev/null]=])
+
+# Use only harness-owned names. A second open of the same path does not
+# share the first file description's offset, but a copy does.
+string(RANDOM LENGTH 24 ALPHABET "0123456789abcdef" copy_nonce)
+set(copy_path "shellclave-copy-${copy_nonce}.txt")
+check_pipeline(+o 0 "{ printf AB; printf Z >&2; } &>${copy_path}")
+file(READ "${copy_path}" combined)
+check_pipeline(+o 0 "{ printf AB; printf Z >&2; } >${copy_path} 2>&1")
+file(READ "${copy_path}" copied)
+check_pipeline(+o 0 "{ printf AB; printf Z >&2; } >${copy_path} 2>${copy_path}")
+file(READ "${copy_path}" separate)
+file(REMOVE "${copy_path}")
+if(NOT combined STREQUAL "ABZ" OR NOT copied STREQUAL "ABZ" OR
+   NOT separate STREQUAL "ZB")
+  message(FATAL_ERROR "Combined, copied, and separate opens did not retain their distinct bindings")
+endif()

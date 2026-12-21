@@ -2226,6 +2226,10 @@ static void test_protected_declared_operand(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 146);
   check_with_limits(gate, "[[ a == a ]] | record 1<audit", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ a == a ]] | record >>audit 2>&1", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ a == a ]] | record >audit 2>&1", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 146);
   sg_gate_free(gate);
   st_policy_free(discard);
   st_policy_free(commands);
@@ -5841,6 +5845,12 @@ static void test_fixed_builtin_prior_success(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
   check(gate, "true signed 0>>receipt | [[ a == a ]] && deploy",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "[[ a == a ]] | true signed >receipt 2>&1 && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ a == a ]] | true signed >receipt 2>&1 || deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
+  check(gate, "true signed >receipt 2>&1 | [[ a == a ]] && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 479);
   sg_gate_free(gate);
   st_policy_free(signed_verifier);
   st_policy_free(verify);
@@ -6226,6 +6236,11 @@ static void test_setup_umask_policy(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 022; { true note; } 0>>vault", &open_limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 077; [[ a == a ]] | true note >vault 2>&1",
+                    &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "umask 022; true note >vault 2>&1 >elsewhere | [[ a == a ]]",
+      &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
   sg_gate_free(gate);
   st_policy_free(emitter);
   st_policy_free(commands);
