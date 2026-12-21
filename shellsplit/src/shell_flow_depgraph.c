@@ -89,7 +89,10 @@ static SHELL_NONNULL(1) control_stage_t
     control_status_recipe(const shell_dep_node_t *node) {
   if (node->type == SHELL_NODE_CMD) {
     if (node->cmd.kind == SHELL_COMMAND_CONDITIONAL) {
-      shell_conditional_truth_t truth = node->cmd.conditional_truth;
+      shell_conditional_truth_t truth =
+          node->cmd.conditional_predicate == SHELL_CONDITIONAL_VARIABLE_SET
+              ? SHELL_CONDITIONAL_UNKNOWN
+              : node->cmd.conditional_truth;
       return (control_stage_t){
           .kind = CONTROL_PREDICATE,
           .flags =
@@ -190,6 +193,14 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
         to->type == SHELL_NODE_GROUP && to->group.kind == SHELL_GROUP_CASE &&
         to->group.case_selector_unresolved && stage[e->to] == CONTROL_STAGE)
+      continue;
+    /* A certified local scalar query reads state, but it does not add
+     * an invocation or a control connector. Retain the dependency edge. */
+    if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE &&
+        model->stages[e->to].kind == CONTROL_PREDICATE &&
+        to->cmd.conditional_predicate == SHELL_CONDITIONAL_VARIABLE_SET)
       continue;
     /* Direct external prefix assignment is command setup, not another
      * status-list stage. Its effect remains available on the depgraph. */
