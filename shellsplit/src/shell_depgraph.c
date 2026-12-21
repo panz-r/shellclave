@@ -7259,10 +7259,9 @@ static SHELL_NONNULL(1) void dep_status_record_file_bindings(
                            (kind != DEP_REDIRECT_IN ? bindings : 0));
 }
 
-/* Copies must draw from a compatible binding established by this setup.
- * Closing such a numeric descriptor erases both access directions without
- * closing any alias. The journal, not these masks, retains resource identity.
- */
+/* Copies and moves draw from a compatible binding established by this
+ * setup. Closing or moving a descriptor erases both access directions
+ * at that slot without closing other aliases. The journal retains identity. */
 static SHELL_NONNULL(1, 2, 3, 4) uint8_t
     dep_status_file_binding_operation(const char *cmd,
                                       const dep_token_list_t *tokens,
@@ -7280,18 +7279,19 @@ static SHELL_NONNULL(1, 2, 3, 4) uint8_t
     files->write &= (uint8_t)~dest;
     return dest;
   }
-  if (op.kind != DEP_FD_OP_DUP || op.target_fd > 2 || op.fd == op.target_fd ||
+  if (!dep_fd_op_copies(op.kind) || op.target_fd > 2 || op.fd == op.target_fd ||
       (op.access == DEP_FD_ACCESS_WRITE && (!op.fd || !op.target_fd)))
     return 0;
   uint8_t source = (uint8_t)(1u << op.target_fd);
   uint8_t bound = op.access == DEP_FD_ACCESS_READ ? files->read : files->write;
   if (!(bound & source))
     return 0;
-  files->read =
-      (uint8_t)((files->read & ~dest) | ((files->read & source) ? dest : 0));
-  files->write =
-      (uint8_t)((files->write & ~dest) | ((files->write & source) ? dest : 0));
-  return dest;
+  uint8_t affected = (uint8_t)(dest | (op.kind == DEP_FD_OP_MOVE ? source : 0));
+  files->read = (uint8_t)((files->read & ~affected) |
+                          ((files->read & source) ? dest : 0));
+  files->write = (uint8_t)((files->write & ~affected) |
+                           ((files->write & source) ? dest : 0));
+  return affected;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_add_prepared_dup_operations(

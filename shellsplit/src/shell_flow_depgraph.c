@@ -352,13 +352,15 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         shell_dep_is_terminal_pipe(to) &&
         (e->source_fd == 1 || e->source_fd == 2) && e->target_fd == 0)
       continue;
-    /* The setup certificate already covers a local numeric close. Treat
-     * the owner's self observation like its other setup effects, rather
-     * than making it a control connector or a new program point. */
-    if (e->type == SHELL_EDGE_FD_CLOSE && pipe_head[e->from] &&
-        e->from == e->to && e->dir == SHELL_DIR_FORWARD && !e->flags &&
-        e->source_fd <= 2u && e->target_fd == SHELL_DEP_FD_NONE &&
-        control_file_owner(from))
+    /* The source certificate covers these self observations. A move can
+     * publish both a duplication and a close, but neither adds a point. */
+    if (pipe_head[e->from] && e->from == e->to && e->dir == SHELL_DIR_FORWARD &&
+        e->source_fd <= 2u && control_file_owner(from) &&
+        ((e->type == SHELL_EDGE_FD_CLOSE && !e->flags &&
+          e->target_fd == SHELL_DEP_FD_NONE) ||
+         (e->type == SHELL_EDGE_FD_OPEN &&
+          e->flags == SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP && e->target_fd <= 2u &&
+          e->target_fd != e->source_fd)))
       continue;
     if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
         control_file_io(e, from, to))

@@ -747,8 +747,9 @@ typedef struct {
    * and combined output or append on fd 1 and 2. A combined or read-write
    * redirect can have two bindings for a single file open. In a certified
    * pipeline stage a numeric descriptor copy can reuse the compatible binding
-   * of an earlier static open in that stage. A local close can remove a binding
-   * established by that open or copy. Neither operation is a second open.
+   * of an earlier static open in that stage. A local move transfers the binding
+   * and closes its source; a local close removes only its own binding.
+   * Neither operation is another file open.
    * A failed setup
    * precedes body evaluation. Simple command
    * failure is subject to !; a local compound predicate's setup failure is
