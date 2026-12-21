@@ -1362,6 +1362,57 @@ static void status_pipelines_in_compounds(void) {
   }
 }
 
+static void expect_builtin_pipeline(const char *source, bool raw_success,
+                                    uint8_t expected) {
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t graph;
+  if (!shell_flow_graph_build(&dep, &graph)) {
+    fprintf(stderr, "missing mixed pipeline CFG: %s\n", source);
+    CHECK(false);
+  }
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_t phases;
+  shell_flow_command_index_build(&graph, &reached, &phases);
+  CHECK(phases.invocation_count == 1 && phases.success_count == raw_success);
+  uint16_t invocation = phases.invocation[0];
+  const shell_flow_point_t *point = &graph.points[invocation];
+  CHECK(point->successor_count == 1);
+  const shell_flow_point_t *raw = &graph.points[point->successor[0]];
+  CHECK(raw->owner == point->owner &&
+        raw->kind == (raw_success ? SHELL_FLOW_RETURN_SUCCESS
+                                  : SHELL_FLOW_RETURN_FAILURE));
+  CHECK(dep.nodes[point->owner].cmd.status_builtin_return ==
+        (raw_success ? SHELL_DEP_RETURN_SUCCESS : SHELL_DEP_RETURN_FAILURE));
+  CHECK(raw->successor_count == 1);
+  const shell_flow_point_t *whole = &graph.points[raw->successor[0]];
+  CHECK(whole->kind == SHELL_FLOW_PIPELINE_STATUS &&
+        dep.nodes[whole->owner].cmd.status_pipeline ==
+            SHELL_DEP_PIPE_STATUS_HEAD);
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
+        !!(expected & SHELL_STATUS_SUCCESS));
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) ==
+        !!(expected & SHELL_STATUS_FAILURE));
+}
+
+static void mixed_builtin_pipelines(void) {
+  static const char source[] = "true | [[ a == a ]]";
+  static shell_dep_graph_t dep;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.max_tokens_per_cmd = 0;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_ETRUNC);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  CHECK(dep.nodes[0].cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_UNSUPPORTED);
+  CHECK(dep.nodes[0].cmd.status_builtin_return == SHELL_DEP_RETURN_UNPROVED);
+
+  expect_builtin_pipeline("false | [[ a == a ]]", false, SHELL_STATUS_SUCCESS);
+  expect_builtin_pipeline("[[ a != a ]] | true", true, SHELL_STATUS_SUCCESS);
+}
+
 static void many_status_pipelines(void) {
   enum { RUNS = 20 };
   static shell_dep_graph_t dep;
@@ -3573,6 +3624,7 @@ int main(void) {
   status_pipelines_in_compounds();
   pipeline_status_keeps_effects_and_unknown_routes();
   uncertified_pipelines_are_not_ordinary_steps();
+  mixed_builtin_pipelines();
   many_status_pipelines();
   launch_stdin_basic();
   launch_stdin_pipes();
