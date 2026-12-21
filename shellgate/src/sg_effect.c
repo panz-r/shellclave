@@ -21,6 +21,7 @@ enum {
 
 typedef enum {
   FILE_ROUTE_DISTINCT,
+  FILE_ROUTE_DISTINCT_TWO,
   FILE_ROUTE_REPEAT,
   FILE_ROUTE_QUERY_COUNT,
 } file_route_query_t;
@@ -227,7 +228,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   bool first_operand = r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   bool second_operand = r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND;
-  if (r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET)
+  if (r->action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ||
+      r->action == SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS)
     return first_operand && !r->first.path && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_NO_FILE_RETRY)
     return first_operand && unary_effect_rule(r);
@@ -331,6 +333,7 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT:
     return SG_FLOW_CLEANUP;
   case SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET:
+  case SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS:
   case SG_EFFECT_REQUIRE_NO_FILE_RETRY:
   case SG_EFFECT_REQUIRE_NO_COMMAND_RETRY:
     return SG_FLOW_ROUTE;
@@ -350,8 +353,14 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
 
 /* Only a step with SG_FLOW_ROUTE uses this selector. */
 static file_route_query_t compiled_route_query(sg_effect_action_t action) {
-  return action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET ? FILE_ROUTE_DISTINCT
-                                                        : FILE_ROUTE_REPEAT;
+  switch (action) {
+  case SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET:
+    return FILE_ROUTE_DISTINCT;
+  case SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS:
+    return FILE_ROUTE_DISTINCT_TWO;
+  default:
+    return FILE_ROUTE_REPEAT;
+  }
 }
 
 /* Only validated plan clauses reach this boundary. A literal assignment
@@ -2223,14 +2232,18 @@ static SHELL_NONNULL(1,
  * sufficient. Different questions about the same labels are independent. */
 static SHELL_NONNULL(1, 2) uint16_t
     memoized_file_route_conflict(const shell_flow_graph_t *flow,
-                                 file_route_memo_t *memo) {
-  const uint8_t bit = 1u << FILE_ROUTE_DISTINCT;
+                                 file_route_memo_t *memo,
+                                 file_route_query_t query) {
+  uint8_t bit = (uint8_t)(1u << query);
   if (!(memo->known & bit)) {
-    memo->witness[FILE_ROUTE_DISTINCT] =
-        shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, memo->labels);
+    memo->witness[query] =
+        query == FILE_ROUTE_DISTINCT
+            ? shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, memo->labels)
+            : shell_flow_label_third_distinct(flow, SHELL_FLOW_ENTRY_ID,
+                                              memo->labels);
     memo->known |= bit;
   }
-  return memo->witness[FILE_ROUTE_DISTINCT];
+  return memo->witness[query];
 }
 
 /* These unary selectors consume the same operand projection. Compare
@@ -2373,8 +2386,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     uint16_t conflict = SHELL_FLOW_NO_POINT;
     if (step->route_query == FILE_ROUTE_REPEAT)
       conflict = memoized_route_repeat(flow, reached, index);
-    else if (index->selected_labels > 1)
-      conflict = memoized_file_route_conflict(flow, &index->memo);
+    else if (index->selected_labels >
+             (step->route_query == FILE_ROUTE_DISTINCT ? 1u : 2u))
+      conflict = memoized_file_route_conflict(
+          flow, &index->memo, (file_route_query_t)step->route_query);
     if (conflict != SHELL_FLOW_NO_POINT)
       witness = flow->points[conflict].owner;
   }

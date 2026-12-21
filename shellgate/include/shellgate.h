@@ -382,6 +382,9 @@ typedef enum {
    * equivalence class; operation success and runtime deduplication are not
    * inferred. Unresolved subject or possible repetition is UNKNOWN. */
   SG_EFFECT_REQUIRE_NO_COMMAND_RETRY,
+  /* Same clause and proof rules as SINGLE_FILE_TARGET, with a budget of
+   * two distinct declared absolute lexical file targets per modeled route. */
+  SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS,
 } sg_effect_action_t;
 
 typedef struct {
