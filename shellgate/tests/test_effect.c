@@ -1551,6 +1551,11 @@ static void test_keyed_command_retry(void) {
   check(gate, "submit_job A; false && submit_job A", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "submit_job A; true <settings || submit_job A", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 404);
+  check(gate, "submit_job ''", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 404);
+  check(gate, "submit_job \"$key\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 404);
+  check(gate, "submit_job A | submit_job B", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        404);
+  check(gate, "false && submit_job \"$key\"", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
