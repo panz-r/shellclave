@@ -13783,6 +13783,8 @@ static SHELL_NONNULL(1) uint16_t
   if (!dep_foreground_transfer(cmd) ||
       cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE)
     return SHELL_DEP_ENV_OPAQUE;
+  if (cmd->status_builtin_return)
+    return SHELL_DEP_ENV_PRESERVE;
   return dep_direct_external(cmd) ? SHELL_DEP_ENV_EXTERNAL
                                   : SHELL_DEP_ENV_OPAQUE;
 }
