@@ -32,3 +32,14 @@ check_attempts("<A>"
   [=[if true; then printf '<%s>' A; exit 0; fi; printf '<%s>' A]=])
 check_attempts("<A><A>"
   [=[{ printf '<%s>' A; false; } || printf '<%s>' A]=])
+
+# A successful check depends on the raw status, not its enclosing !.
+# The trace distinguishes a reached publish from one skipped by the list.
+check_attempts("<verify:A><publish:A>"
+  [=[! { printf '<verify:%s>' A; true; } || printf '<publish:%s>' A]=])
+check_attempts("<verify:A><publish:B>"
+  [=[{ printf '<verify:%s>' A; true; } && printf '<publish:%s>' B]=])
+check_attempts("<verify:A>"
+  [=[{ printf '<verify:%s>' A; false; } && printf '<publish:%s>' A; :]=])
+check_attempts("<verify:B><publish:A>"
+  [=[if false; then printf '<verify:%s>' A; else printf '<verify:%s>' B; fi && printf '<publish:%s>' A]=])
