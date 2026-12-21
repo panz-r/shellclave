@@ -2430,11 +2430,17 @@ shell_path_category_t shell_path_category_from_path(const char *resolved_path) {
     return SHELL_PATH_OTHER;
   }
 
-  /* Leading separators and dot components at the root do not change
-   * the first directory. Do not fold parent components through symlinks. */
+  /* Parent components stay at root. Stop at the first directory since
+   * folding a later parent would require resolving symlinks. */
   const char *p = resolved_path;
-  while (*p == '/' || (*p == '.' && (p[1] == '/' || p[1] == '\0')))
-    p++;
+  while (*p == '/') {
+    ++p;
+    if (*p == '.') {
+      size_t dots = p[1] == '.' ? 2 : 1;
+      if (p[dots] == '/' || !p[dots])
+        p += dots;
+    }
+  }
   if (*p == '\0')
     return SHELL_PATH_ROOT;
 

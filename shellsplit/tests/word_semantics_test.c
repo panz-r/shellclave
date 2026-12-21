@@ -5291,6 +5291,11 @@ static void semantics_test_raw_composite_expansions(void) {
   CHECK(shell_path_category_from_path("///.//./tmp/x") == SHELL_PATH_TMP);
   CHECK(shell_path_category_from_path("/.") == SHELL_PATH_ROOT);
   CHECK(shell_path_category_from_path("/.snapshots/x") == SHELL_PATH_SNAPSHOT);
+  CHECK(shell_path_category_from_path("/../etc/x") == SHELL_PATH_ETC);
+  CHECK(shell_path_category_from_path("//.././../etc") == SHELL_PATH_ETC);
+  CHECK(shell_path_category_from_path("/./../..") == SHELL_PATH_ROOT);
+  CHECK(shell_path_category_from_path("/.../etc") == SHELL_PATH_OTHER);
+  CHECK(shell_path_category_from_path("../etc") == SHELL_PATH_OTHER);
   CHECK(shell_path_category_from_path("/etc/../tmp") == SHELL_PATH_ETC);
 }
 
