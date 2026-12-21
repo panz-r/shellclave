@@ -3961,6 +3961,73 @@ static void test_declared_key_cleanup(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_fresh_key(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("send_job *");
+  add_command_pattern(commands, "send_job * *");
+  add_command_pattern(commands, "build_job *");
+  add_command_pattern(commands, "build_job * *");
+  add_command_pattern(commands, "revise_job *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "true A");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, "exit 0");
+  st_policy_t *sender = command_policy("send_job *");
+  add_command_pattern(sender, "send_job * *");
+  st_policy_t *builder = command_policy("build_job *");
+  add_command_pattern(builder, "build_job * *");
+  st_policy_t *reviser = command_policy("revise_job *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t consume = {
+      .shape_policy = sender,
+      .command = OPERAND_TEXT("send_job"),
+      .argument = 1,
+  };
+  sg_effect_operand_model_t produce = {
+      .shape_policy = builder,
+      .command = OPERAND_TEXT("build_job"),
+      .argument = 1,
+  };
+  sg_effect_operand_model_t revise = {
+      .shape_policy = reviser,
+      .command = OPERAND_TEXT("revise_job"),
+      .argument = 1,
+  };
+  sg_effect_clause_t invalidator = {
+      .kind = SG_EFFECT_COMMAND_KEY,
+      .owner_policy = reviser,
+      .operand_model = &revise,
+  };
+  sg_effect_rule_t rule = {
+      .id = 957,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_FRESH_KEY,
+      .invalidator = &invalidator,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = sender,
+                .operand_model = &consume},
+      .second = {.kind = SG_EFFECT_COMMAND_KEY,
+                 .owner_policy = builder,
+                 .operand_model = &produce},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "build_job A && send_job A", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t got =
+      check(gate, "send_job A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 957);
+  const shell_dep_cmd_t *owner = &graph.nodes[got.first_owner].cmd;
+  CHECK(owner->token_lens[0] == sizeof("send_job") - 1 &&
+        !memcmp(owner->tokens[0], "send_job", sizeof("send_job") - 1));
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 957);
+  sg_gate_free(gate);
+  st_policy_free(reviser);
+  st_policy_free(builder);
+  st_policy_free(sender);
+  st_policy_free(commands);
+}
+
 static void test_prior_success(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -6181,6 +6248,7 @@ int main(void) {
   test_prior_command_key();
   test_shared_key_route();
   test_declared_key_cleanup();
+  test_declared_fresh_key();
   test_keyed_verification_reset();
   test_prior_success();
   test_umask_policy();
