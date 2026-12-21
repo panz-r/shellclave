@@ -974,6 +974,11 @@ static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
   }
 }
 
+static SHELL_NONNULL(1) bool direct_operand_owner(const shell_dep_cmd_t *cmd) {
+  return cmd->effective_command_known && !cmd->effective_command_token &&
+         cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT;
+}
+
 /* Scope limits uncertainty to the policy's command. Only the borrowed
  * command policy knows the admitted invocation shape. No options, tool
  * names, or operand conventions are encoded here. */
@@ -996,7 +1001,7 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
     return true;
   if (!same_operand_word(word, len, model->command))
     return false;
-  if (head || cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+  if (!direct_operand_owner(cmd))
     return true;
 
   uint8_t *saved = command_membership_slot(subjects, node, model->shape_policy);
@@ -1237,9 +1242,7 @@ static fact_truth_t destination_requirement(const shell_dep_node_t *node,
   if (known && len - skip == c->destination_length &&
       !memcmp(word + skip, c->destination, c->destination_length))
     return FACT_NO;
-  if (*error != SG_OK || !node->cmd.effective_command_known ||
-      node->cmd.effective_command_token ||
-      node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+  if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
   fact_truth_t subject =
       file_operand_subject(node, c, selection.shape, error, subjects);
@@ -1268,9 +1271,7 @@ data_argument_requirement(const shell_dep_node_t *node,
                               : operand_prefix(storage->data, selection.length,
                                                model->operand_prefix)))
     return FACT_NO;
-  if (*error != SG_OK || !node->cmd.effective_command_known ||
-      node->cmd.effective_command_token ||
-      node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+  if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
   fact_truth_t subject =
       file_operand_subject(node, c, selection.shape, error, subjects);
@@ -1292,9 +1293,7 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
   if (path == FACT_YES)
     return FACT_NO;
   const shell_dep_node_t *node = &g->nodes[owner];
-  if (*error != SG_OK || !node->cmd.effective_command_known ||
-      node->cmd.effective_command_token ||
-      node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+  if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
   fact_truth_t subject =
       file_operand_subject(node, c, fact.shape, error, subjects);
