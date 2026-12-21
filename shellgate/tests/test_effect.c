@@ -2167,6 +2167,19 @@ static void test_keyed_fresh_file(void) {
         0);
   check(gate, "assemble alpha && submit alpha >alpha", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 822);
+  check(gate,
+        "assemble alpha && assemble beta && "
+        "{ replace_artifact beta; submit alpha; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "assemble alpha && assemble beta && "
+        "{ replace_artifact beta || submit beta; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 822);
+  check(gate,
+        "assemble alpha && assemble beta && "
+        "{ replace_artifact beta; assemble beta && "
+        "{ submit alpha; submit beta; }; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(replace);
   st_policy_free(send);
