@@ -3400,6 +3400,17 @@ static void env_join_and_key_isolation(void) {
         SHELL_FLOW_ENV_ABSENT);
 }
 
+static void env_redirection_and_inversion(void) {
+  CHECK(last_export("unset -v TRACK && export TRACK=demo >log || build",
+                    "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export("export TRACK=demo >log && build", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("! export TRACK=demo >log || build", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("export TRACK=demo && : >log; build", "TRACK") ==
+        SHELL_FLOW_ENV_UNKNOWN);
+}
+
 static void env_setter_routes(void) {
   CHECK(last_export("build", "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
   CHECK(last_export("export TRACK=demo && build", "TRACK") ==
@@ -3419,6 +3430,7 @@ static void env_setter_routes(void) {
 int main(void) {
   env_setter_routes();
   env_join_and_key_isolation();
+  env_redirection_and_inversion();
   all_three_point_budgets();
   two_target_alternatives();
   larger_budget_oracle();
