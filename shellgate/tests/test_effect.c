@@ -1019,7 +1019,35 @@ static void test_file_retry_routes(void) {
     CHECK(graph.nodes[got.first_owner].cmd.tokens[0] == last);
     CHECK(sg_result_deciding_policy(&result).effect_rule_id == 401);
   }
+  /* A proof of no retry does not also prove a one-distinct-file budget.
+   * Copied model records compare by their content, not their addresses. */
+  sg_effect_operand_model_t copy = model;
+  sg_effect_rule_t combined[] = {rule, rule};
+  combined[1].id = 402;
+  combined[1].first.operand_model = &copy;
+  combined[1].action = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
+  CHECK(sg_gate_set_effect_rules(gate, combined, 2) == SG_OK);
+  check(gate, "commit_record a; commit_record b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 402);
+
+  /* A structurally similar selector with another operand slot must never
+   * inherit the first selector's successful census or proof. */
+  st_policy_t *two_operands = command_policy("commit_record * *");
+  sg_effect_operand_model_t pair[] = {model, model};
+  pair[0].shape_policy = pair[1].shape_policy = two_operands;
+  pair[1].argument = 2;
+  for (size_t j = 0; j < 2; ++j) {
+    combined[j].first.owner_policy = two_operands;
+    combined[j].first.operand_model = &pair[j];
+    combined[j].action = SG_EFFECT_REQUIRE_NO_FILE_RETRY;
+  }
+  CHECK(sg_gate_add_policy_borrowed(gate, two_operands, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  CHECK(sg_gate_set_effect_rules(gate, combined, 2) == SG_OK);
+  check(gate, "commit_record a x; commit_record b x", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 402);
   sg_gate_free(gate);
+  st_policy_free(two_operands);
   st_policy_free(subject);
   st_policy_free(commands);
 }
