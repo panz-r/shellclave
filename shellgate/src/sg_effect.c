@@ -51,7 +51,8 @@ static bool destination_kind(sg_effect_kind_t kind) {
 }
 
 static bool operand_kind(sg_effect_kind_t kind) {
-  return file_operand_kind(kind) || destination_kind(kind);
+  return file_operand_kind(kind) || destination_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_ARG_IS_DATA;
 }
 
 static bool pipe_kind(sg_effect_kind_t kind) {
@@ -76,7 +77,8 @@ static bool total_property(sg_effect_kind_t kind) {
   return cwd_kind(kind) || launch_file_kind(kind) ||
          kind == SG_EFFECT_ASYNC_COMMAND || destination_kind(kind) ||
          kind == SG_EFFECT_COMMAND_FILE_IS ||
-         kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT;
+         kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
+         kind == SG_EFFECT_COMMAND_ARG_IS_DATA;
 }
 
 static bool node_kind(sg_effect_kind_t kind) {
@@ -162,6 +164,14 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy &&
            valid_environment_name(c->environment_name,
                                   c->environment_name_length);
+  if (c->kind == SG_EFFECT_COMMAND_ARG_IS_DATA) {
+    const sg_effect_operand_model_t *model = c->operand_model;
+    sg_effect_operand_bytes_t marker = {c->argument_marker,
+                                        c->argument_marker_length};
+    return c->owner_policy && !model->no_file.length &&
+           !model->unresolved_prefix.length && valid_operand_bytes(marker) &&
+           (!marker.length != !model->operand_prefix.length);
+  }
   if (destination_kind(c->kind))
     return c->owner_policy && c->destination_length &&
            !c->operand_model->no_file.length &&
@@ -222,9 +232,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
-  if (r->second.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
+  if (r->second.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
+      r->second.kind == SG_EFFECT_COMMAND_ARG_IS_DATA)
     return false;
-  if (r->first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
+  if (r->first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
+      r->first.kind == SG_EFFECT_COMMAND_ARG_IS_DATA)
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_STDOUT_ONLY)
     return r->first.kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN &&
@@ -373,7 +385,8 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
       return SG_FLOW_UNARY_ENV;
     if (destination_kind(rule->first.kind) ||
         rule->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
-        rule->first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
+        rule->first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
+        rule->first.kind == SG_EFFECT_COMMAND_ARG_IS_DATA)
       return SG_FLOW_UNARY_COMMAND;
     return 0;
   default:
@@ -1235,6 +1248,37 @@ static fact_truth_t destination_requirement(const shell_dep_node_t *node,
   return known && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
 }
 
+/* The declared grammar is certified by shape membership; mismatched
+ * placements violate this configured rule, not a generic assertion about
+ * how a command would have parsed an arbitrary option. */
+static fact_truth_t
+data_argument_requirement(const shell_dep_node_t *node,
+                          const sg_effect_clause_t *c,
+                          operand_storage_t *storage, sg_error_t *error,
+                          command_subject_index_t *subjects) {
+  const sg_effect_operand_model_t *model = c->operand_model;
+  sg_effect_operand_bytes_t marker = {c->argument_marker,
+                                      c->argument_marker_length};
+  operand_selection_t selection;
+  if (!read_modeled_operand(node, model, storage->data, sizeof(storage->data),
+                            &selection, marker, error, subjects))
+    return FACT_NO;
+  bool known = selection.length != SIZE_MAX;
+  if (known && (marker.length ? selection.after_marker
+                              : operand_prefix(storage->data, selection.length,
+                                               model->operand_prefix)))
+    return FACT_NO;
+  if (*error != SG_OK || !node->cmd.effective_command_known ||
+      node->cmd.effective_command_token ||
+      node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+    return FACT_UNKNOWN;
+  fact_truth_t subject =
+      file_operand_subject(node, c, selection.shape, error, subjects);
+  if (subject == FACT_NO)
+    return FACT_NO;
+  return known && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
+}
+
 static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                                      const sg_effect_clause_t *c,
                                      uint32_t owner, operand_storage_t *storage,
@@ -1499,6 +1543,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
                           bool *decided, command_subject_index_t *subjects) {
   const sg_effect_clause_t *clause = &step->rule.first;
   bool destination = destination_kind(clause->kind);
+  bool data_argument = clause->kind == SG_EFFECT_COMMAND_ARG_IS_DATA;
   bool explicit_input = clause->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT;
   operand_storage_t storage;
   uint32_t next = 0;
@@ -1517,6 +1562,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     fact_truth_t violation =
         explicit_input
             ? requirement_test(graph, clause, owner, &error, subjects)
+        : data_argument ? data_argument_requirement(node, clause, &storage,
+                                                    &error, subjects)
         : destination
             ? destination_requirement(node, clause, &storage, &error, subjects)
             : file_requirement(graph, clause, owner, &storage, &error,

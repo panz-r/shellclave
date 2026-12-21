@@ -223,6 +223,13 @@ typedef enum {
    * filesystem aliases, establish terminal identity, or infer utility behavior.
    */
   SG_EFFECT_COMMAND_STDIN_EXPLICIT,
+  /* REQUIRE only. Prove the selected logical argument is in a declared
+   * data-bearing form: either an attached value with operand_prefix, or
+   * an argument immediately preceded by the exact argument_marker field.
+   * The shape policy must certify that this utility form treats that
+   * placement as data (not, for example, a marker consumed as an option
+   * value). No utility grammar or data provenance is inferred. */
+  SG_EFFECT_COMMAND_ARG_IS_DATA,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -281,6 +288,9 @@ typedef struct {
     const char *environment_name;
     /* Exact nonempty operand value, copied at install for DESTINATION_IS. */
     const char *destination;
+    /* Exact preceding argv field for ARG_IS_DATA; otherwise set
+     * operand_prefix on the model for its attached-value form. */
+    const char *argument_marker;
     /* Logical NAME, '=', and literal value bytes, copied at installation.
      * Each component is bounded by SG_EFFECT_MAX_OPERAND_TEXT. The value
      * may be empty. No shell quotation is applied. */
@@ -290,6 +300,7 @@ typedef struct {
     size_t path_length;
     size_t environment_name_length;
     size_t destination_length;
+    size_t argument_marker_length;
     size_t environment_assignment_length;
   };
   /* Optional borrowed Shelltype policies. Owner is the selected command,
