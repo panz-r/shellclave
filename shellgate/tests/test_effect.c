@@ -3500,6 +3500,22 @@ static void test_setup_umask_policy(void) {
   check_with_limits(gate, "umask 000; emit row >vault", &open_limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
 
+  sg_effect_rule_t many[160];
+  for (size_t j = 0; j < sizeof many / sizeof *many; ++j) {
+    many[j] = rule;
+    many[j].id = 8400 + j;
+    many[j].first.required_umask = (j & 077u) | 1u;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, many, 160) == SG_OK);
+  const char mixed[] =
+      "umask 000; emit row >./secondary; umask 077; emit row >./vault";
+  check_with_limits(gate, mixed, &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  many[159].first.path = "/project/secondary";
+  many[159].first.path_length = sizeof("/project/secondary") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, many, 160) == SG_OK);
+  check_with_limits(gate, mixed, &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    8559);
+
   sg_gate_free(gate);
   st_policy_free(emitter);
   st_policy_free(commands);
