@@ -2589,6 +2589,31 @@ static void fixed_builtin_compound_routes(void) {
   }
 }
 
+static void fixed_return_chain_size(void) {
+  enum { STAGES = 48 };
+  char source[STAGES * 6u];
+  for (unsigned i = 0; i < STAGES; ++i)
+    memcpy(source + 6u * i, "true; ", 6u);
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t phases;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source, "/project", NULL,
+                                        &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  CHECK(shell_flow_graph_build(&graph, &flow));
+  CHECK(flow.point_count == 3u + 2u * STAGES);
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &phases);
+  CHECK(phases.invocation_count == STAGES && phases.success_count == STAGES);
+  CHECK(!shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
+  shell_flow_dominators_t dominators;
+  shell_flow_dominators_build(&flow, SHELL_FLOW_ENTRY_ID, &dominators);
+  for (unsigned i = 0; i < STAGES; ++i)
+    CHECK(shell_flow_dominates(&dominators, phases.success[i],
+                               SHELL_FLOW_EXIT_SUCCESS_ID));
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2601,6 +2626,7 @@ int main(void) {
   fixed_return_boundary();
   fixed_return_preserves_setup();
   fixed_builtin_compound_routes();
+  fixed_return_chain_size();
   component_cross_edges();
   multi_plane_retries();
   component_repeat_planes();
