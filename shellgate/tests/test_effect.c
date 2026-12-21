@@ -2141,6 +2141,18 @@ static void test_keyed_fresh_file(void) {
   const shell_dep_cmd_t *bad = &graph.nodes[wrong.first_owner].cmd;
   CHECK(bad->token_count == 2 && bad->token_lens[1] == 4 &&
         !memcmp(bad->tokens[1], "beta", 4));
+  check(gate,
+        "if probe; then assemble alpha && submit alpha; "
+        "else assemble beta && submit beta; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then assemble alpha; else assemble beta; fi "
+        "&& { submit alpha; submit beta; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 822);
+  check(gate, "! assemble alpha && submit alpha", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 822);
+  check(gate, "assemble alpha && { assemble alpha || submit alpha; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 822);
   sg_gate_free(gate);
   st_policy_free(replace);
   st_policy_free(send);
