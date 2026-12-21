@@ -703,6 +703,11 @@ bool boundaries(arena &workspace) {
       !expect_status(iterations, limits, SHELL_DEP_EUNMODELED))
     return false;
   const std::string small = "for x in a b; do cat \"p/$x\"; done";
+  if (!expect_status(R"(n=20; while [ "$n" != 0 ]; do n=$((n - 1)); done)",
+                     limits, SHELL_DEP_OK, 21) ||
+      !expect_status(R"(n=17; until [ "$n" = 0 ]; do n=$((n - 1)); done)",
+                     limits, SHELL_DEP_OK, 18))
+    return false;
   auto constrained = limits;
   size_t required;
   if (!shell_dep_workspace_size(&limits, &required))
