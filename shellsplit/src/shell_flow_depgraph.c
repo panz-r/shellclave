@@ -130,6 +130,20 @@ static SHELL_NONNULL(1) control_stage_t
 
 enum { CONTROL_STAGE = 1, CONTROL_CASE_EXCLUDED };
 
+/* The producer publishes these predicates and flags in the same order. */
+_Static_assert(SHELL_CONDITIONAL_FILE_MODIFIED_SINCE_READ -
+                       SHELL_CONDITIONAL_FILE_EXISTS ==
+                   17,
+               "unary metadata predicate range");
+static uint32_t
+control_file_test_flag(shell_conditional_predicate_t predicate) {
+  if (predicate < SHELL_CONDITIONAL_FILE_EXISTS ||
+      predicate > SHELL_CONDITIONAL_FILE_MODIFIED_SINCE_READ)
+    return 0;
+  return (uint32_t)SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS
+         << (predicate - SHELL_CONDITIONAL_FILE_EXISTS);
+}
+
 bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
                                       control_shape_t *model) {
   if (g->sair_source || g->status != SHELL_DEP_STATUS_OK)
@@ -203,6 +217,13 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE &&
         model->stages[e->to].kind == CONTROL_PREDICATE &&
         control_predicate_reads_scalar(to->cmd.conditional_predicate))
+      continue;
+    /* A metadata observation is neither a file open nor a content read.
+     * Retain it in the effect graph, not in the control connectors. */
+    if (e->type == SHELL_EDGE_FILE_TEST && from->type == SHELL_NODE_CMD &&
+        model->stages[e->from].kind == CONTROL_PREDICATE &&
+        to->type == SHELL_NODE_DOC && to->doc.kind == SHELL_DOC_FILE &&
+        e->flags == control_file_test_flag(from->cmd.conditional_predicate))
       continue;
     /* Direct external prefix assignment is command setup, not another
      * status-list stage. Its effect remains available on the depgraph. */
