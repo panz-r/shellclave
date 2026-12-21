@@ -514,6 +514,12 @@ if(BUILD_TESTING)
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_bash_process_pipe_semantics.cmake)
     set_tests_properties(shellsplit_bash_process_pipe_semantics PROPERTIES
       LABELS shellsplit TIMEOUT 10)
+    add_test(NAME shellsplit_bash_pipeline_status
+      COMMAND ${CMAKE_COMMAND}
+        -DSHELLCLAVE_BASH=${SHELLCLAVE_BASH_EXECUTABLE}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_bash_pipeline_status.cmake)
+    set_tests_properties(shellsplit_bash_pipeline_status PROPERTIES
+      LABELS shellsplit TIMEOUT 15)
     # Each trusted read fixture owns one bounded Bash process.  Keep them as
     # independent CTest cases so runtimes and failures cannot accumulate under
     # one outer timeout.
