@@ -4460,6 +4460,17 @@ static void test_declared_attempt_limit(void) {
   CHECK(graph.nodes[got.first_owner].cmd.tokens[0] ==
         source + 2u * (sizeof("submit_job A; ") - 1u));
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 973);
+  check(gate,
+        "if probe; then submit_job A; submit_job A; "
+        "else submit_job A; submit_job A; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then submit_job A; else submit_job A; fi; submit_job A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then submit_job A; submit_job A; "
+        "else submit_job A; fi; submit_job A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 973);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
