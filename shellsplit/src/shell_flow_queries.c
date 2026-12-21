@@ -661,36 +661,47 @@ void shell_flow_env_index_build(const shell_dep_graph_t *dep,
   }
 }
 
+enum { FLOW_ONE_EMPTY = 1u, FLOW_ONE_MIXED = UINT8_MAX };
+
+/* Mixed records different alternatives, not necessarily different labels
+ * on one path. Only observing a concrete label can expose a conflict.
+ * A NULL worklist means callers already arranged topological order. */
+static inline SHELL_NONNULL(1, 3, 4) bool flow_label_one_step(
+    const shell_flow_graph_t *graph, uint16_t id, const uint8_t *labels,
+    uint8_t *incoming, flow_label_work_t *work) {
+  uint8_t history = incoming[id];
+  if (labels[id]) {
+    uint8_t label = (uint8_t)(labels[id] + 1u);
+    if (history != FLOW_ONE_EMPTY && history != label)
+      return false;
+    history = label;
+  }
+  shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+  for (uint16_t e = 0; e < next.count; ++e) {
+    uint16_t to = next.points[e];
+    uint8_t old = incoming[to];
+    if (old == history || old == FLOW_ONE_MIXED ||
+        (history == FLOW_ONE_EMPTY && old))
+      continue;
+    /* Each entry rises at most three times: empty, one label, mixed. */
+    incoming[to] = old <= FLOW_ONE_EMPTY ? history : FLOW_ONE_MIXED;
+    if (work)
+      flow_label_push(work, to);
+  }
+  return true;
+}
+
 uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
                                    uint16_t start, const uint8_t *labels) {
-  enum { UNREACHED = 0, EMPTY = 1, MIXED = UINT8_MAX };
   uint8_t in[SHELL_FLOW_MAX_POINTS];
   flow_label_work_t work;
   memset(in, 0, graph->point_count * sizeof(*in));
-  in[start] = EMPTY;
+  in[start] = FLOW_ONE_EMPTY;
   flow_label_work_start(&work, graph->point_count, start);
   while (work.count) {
     uint16_t id = flow_label_pop(&work);
-    uint8_t history = in[id];
-    if (labels[id]) {
-      uint8_t label = (uint8_t)(labels[id] + 1u);
-      if (history != EMPTY && history != label)
-        return id;
-      history = label;
-    }
-    shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
-    for (uint16_t e = 0; e < next.count; ++e) {
-      uint16_t to = next.points[e];
-      uint8_t old = in[to];
-      if (old == history || old == MIXED ||
-          (history == EMPTY && old != UNREACHED))
-        continue;
-      /* Mixed means different alternatives, not necessarily two labels
-       * on one path. Only a subsequent labeled point makes it a conflict.
-       * Each entry rises at most three times: empty, one label, mixed. */
-      in[to] = old <= EMPTY ? history : MIXED;
-      flow_label_push(&work, to);
-    }
+    if (!flow_label_one_step(graph, id, labels, in, &work))
+      return id;
   }
   return SHELL_FLOW_NO_POINT;
 }
