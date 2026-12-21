@@ -3240,6 +3240,26 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
   return create && !key ? ROUTE_KEY_UNRESOLVED : key;
 }
 
+/* For a fixed-target selector, or without a modeled route, only the
+ * fact that an occurrence may match matters. No identity is interned. */
+static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
+    route_occurrence(const shell_dep_graph_t *graph, uint8_t owner,
+                     const sg_effect_clause_t *selector,
+                     operand_storage_t *storage, sg_error_t *error,
+                     command_subject_index_t *subjects) {
+  if (selector->kind == SG_EFFECT_COMMAND)
+    return retry_command_subject(subjects, &graph->nodes[owner],
+                                 selector->owner_policy, error);
+  if (selector->kind == SG_EFFECT_COMMAND_KEY) {
+    sg_effect_operand_bytes_t bytes;
+    return selected_command_key(&graph->nodes[owner], selector, storage, &bytes,
+                                error, subjects);
+  }
+  const shell_dep_doc_t *doc;
+  return selected_file_operand(graph, owner, selector, storage, &doc, error,
+                               subjects);
+}
+
 /* A NULL flow uses retained occurrences, which can disprove presence of
  * any subject but cannot discharge a proof with a possible subject. */
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
@@ -3252,10 +3272,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
   sg_error_t error = SG_OK;
   operand_storage_t storage;
   route_keys_t keys;
-  bool command = selector->kind == SG_EFFECT_COMMAND;
-  bool bytes = selector->kind == SG_EFFECT_COMMAND_KEY;
-  bool one_key = command || selector->path != NULL;
-  if (!one_key)
+  bool one_key = selector->kind == SG_EFFECT_COMMAND || selector->path != NULL;
+  if (flow && !one_key)
     route_keys_init(&keys);
   else
     keys.count = 0;
@@ -3268,39 +3286,30 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
   for (uint16_t j = 0; j < candidates; ++j) {
     uint16_t i = flow ? commands->invocation[j] : j;
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
-    const shell_dep_doc_t *doc;
-    sg_effect_operand_bytes_t key = {0};
-    fact_truth_t match;
-    if (command)
-      match = retry_command_subject(subjects, &graph->nodes[owner],
-                                    selector->owner_policy, &error);
-    else if (bytes)
-      match = selected_command_key(&graph->nodes[owner], selector, &storage,
-                                   &key, &error, subjects);
-    else
-      match = selected_file_operand(graph, owner, selector, &storage, &doc,
-                                    &error, subjects);
+    uint8_t key;
+    if (flow && !one_key) {
+      key = classified_route_key(graph, owner, selector, &keys, &storage,
+                                 &error, subjects, true);
+    } else {
+      fact_truth_t match =
+          route_occurrence(graph, owner, selector, &storage, &error, subjects);
+      key = match == FACT_YES       ? 1
+            : match == FACT_UNKNOWN ? ROUTE_KEY_UNRESOLVED
+                                    : 0;
+    }
     if (error != SG_OK)
       return error;
-    if (match == FACT_NO)
+    if (!key)
       continue;
-    if (match == FACT_UNKNOWN || !flow) {
+    if (key == ROUTE_KEY_UNRESOLVED || !flow) {
       witness = owner;
       break;
     }
     only = any ? SHELL_FLOW_NO_POINT : i;
     any = true;
-    if (one_key) {
-      /* A command class or an already compared exact path has one key. */
-      keys.count = labels[i] = 1;
-      continue;
-    }
-    labels[i] = bytes ? route_key_label(&keys, key.data, (uint16_t)key.length)
-                      : projected_file_target(graph, doc, &keys, true);
-    if (!labels[i]) {
-      witness = owner;
-      break;
-    }
+    if (one_key)
+      keys.count = 1;
+    labels[i] = key;
   }
   index->only_occurrence = only;
   index->selected_labels = keys.count;
