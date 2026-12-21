@@ -667,6 +667,22 @@ uint16_t shell_flow_label_barrier(const shell_flow_graph_t *graph,
   return SHELL_FLOW_NO_POINT;
 }
 
+typedef struct {
+  uint8_t lane[UINT8_MAX + 1u];
+  bool seen[UINT8_MAX + 1u];
+  unsigned count;
+} flow_repeat_lanes_t;
+
+static inline SHELL_NONNULL(1) void flow_repeat_register(
+    flow_repeat_lanes_t *labels, uint8_t label) {
+  if (!label || labels->lane[label])
+    return;
+  if (labels->seen[label])
+    labels->lane[label] = (uint8_t)++labels->count;
+  else
+    labels->seen[label] = true;
+}
+
 /* On a DAG, a unique occurrence cannot repeat. Map only labels that
  * occur twice to dense lanes; process one 64-label plane at a time. The
  * OR join records possible prior labels, without combining path counts. */
@@ -674,25 +690,16 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
     flow_repeat_ordered(const shell_flow_graph_t *graph,
                         const shell_flow_order_t *order,
                         const uint8_t *labels) {
-  uint8_t lane[UINT8_MAX + 1u] = {0};
-  bool seen[UINT8_MAX + 1u] = {0};
-  unsigned lanes = 0;
-  for (uint16_t j = 0; j < order->count; ++j) {
-    uint8_t label = labels[order->points[j]];
-    if (label && !lane[label]) {
-      if (seen[label])
-        lane[label] = (uint8_t)++lanes;
-      else
-        seen[label] = true;
-    }
-  }
-  for (unsigned base = 1; base <= lanes; base += 64u) {
+  flow_repeat_lanes_t lanes = {0};
+  for (uint16_t j = 0; j < order->count; ++j)
+    flow_repeat_register(&lanes, labels[order->points[j]]);
+  for (unsigned base = 1; base <= lanes.count; base += 64u) {
     uint64_t before[SHELL_FLOW_MAX_POINTS];
     memset(before, 0, graph->point_count * sizeof(*before));
     for (uint16_t j = 0; j < order->count; ++j) {
       uint16_t id = order->points[j];
       uint64_t bits = before[id];
-      uint64_t own = shell_flow_label_bit(lane[labels[id]], base);
+      uint64_t own = shell_flow_label_bit(lanes.lane[labels[id]], base);
       if (own) {
         if (bits & own)
           return id;
