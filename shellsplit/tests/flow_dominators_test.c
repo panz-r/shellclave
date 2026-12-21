@@ -3000,6 +3000,9 @@ static void uncertified_compounds(void) {
       "time { verify; } && deploy",
       "(verify) && deploy",
       "{ verify; } 2>&1 && deploy",
+      "exec >receipt 2>&1; deploy",
+      "command true >receipt 2>&1 && deploy",
+      ">receipt 2>&1 && deploy",
       "{ verify; } >\"$DEST\" && deploy",
       "{ verify; } >log 2>&1 && deploy",
       "{ verify; } 3>log && deploy",
@@ -3532,8 +3535,14 @@ static void fixed_return_boundary(void) {
 }
 
 static void fixed_return_preserves_setup(void) {
-  const char *const scripts[] = {"true <config", "false <config",
-                                 "! true >receipt", "! false >receipt"};
+  const char *const scripts[] = {
+      "true <config",           "false <config",
+      "! true >receipt",        "! false >receipt",
+      "! true >receipt 2>&1",   "! false >receipt 2>&1",
+      "! true 2<fixture 0<&2",  "! false 2<fixture 0<&2",
+      "! true >receipt 1>&-",   "! false 2>receipt 2>&-",
+      "! true 2<fixture 0<&2-", "! false >>receipt 2>&1-",
+  };
   static shell_dep_graph_t graph;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
     shell_flow_graph_t flow;
@@ -3698,11 +3707,22 @@ static void fixed_builtin_list_oracle(void) {
 
 static void predicate_file_setup_points(void) {
   static const char *const scripts[] = {
-      "[[ -n ready ]] >receipt",  "[[ -z ready ]] <config",
-      "(( 1 )) 2>>trace",         "(( 0 )) <config >receipt",
-      "[[ -n ready ]] &>receipt", "(( 0 )) &>>trace",
-      "[[ -n ready ]] <>receipt", "(( 0 )) 2<>trace",
-      "[[ -n ready ]] 2<fixture", "(( 0 )) 0>receipt",
+      "[[ -n ready ]] >receipt",
+      "[[ -z ready ]] <config",
+      "(( 1 )) 2>>trace",
+      "(( 0 )) <config >receipt",
+      "[[ -n ready ]] &>receipt",
+      "(( 0 )) &>>trace",
+      "[[ -n ready ]] <>receipt",
+      "(( 0 )) 2<>trace",
+      "[[ -n ready ]] 2<fixture",
+      "(( 0 )) 0>receipt",
+      "[[ -n ready ]] >receipt 2>&1",
+      "(( 0 )) 2<config 0<&2",
+      "(( 1 )) >receipt 1>&-",
+      "[[ -z ready ]] 2<config 2<&-",
+      "[[ -n ready ]] 2<config 0<&2-",
+      "(( 0 )) >>trace 2>&1-",
   };
   static shell_dep_graph_t graph;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
@@ -3733,9 +3753,10 @@ static void predicate_file_setup_points(void) {
 }
 
 static void negated_predicate_file_setup(void) {
-  const char *const scripts[] = {"! [[ -z ready ]] <config",
-                                 "! (( 0 )) >receipt",
-                                 "! ! [[ -n ready ]] 2>>trace"};
+  const char *const scripts[] = {
+      "! [[ -z ready ]] <config", "! (( 0 )) >receipt",
+      "! ! [[ -n ready ]] 2>>trace", "! [[ -z ready ]] >receipt 2>&1",
+      "! (( 0 )) 2<config 0<&2-"};
   static shell_dep_graph_t graph;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
     shell_flow_graph_t flow;
@@ -3870,7 +3891,9 @@ static void nested_predicate_setup(void) {
 static void unsupported_predicate_setup(void) {
   const char *const scripts[] = {
       "[[ -n x ]] 3>receipt && next",
-      "[[ -n x ]] >receipt 2>&1 && next",
+      "[[ -n x ]] 2>&1 >receipt && next",
+      "[[ -n x ]] >receipt 1>&1- && next",
+      "[[ -n x ]] >receipt 1<config 2>&1 && next",
       "[[ -n x ]] <<< text && next",
       "[[ -n x ]] >\"$DEST\" && next",
       "time (( 1 )) >receipt && next",

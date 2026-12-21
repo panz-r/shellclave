@@ -746,7 +746,7 @@ typedef struct {
    * static pathname opens: input, output, append or read-write on fd 0, 1 or 2,
    * and combined output or append on fd 1 and 2. A combined or read-write
    * redirect can have two bindings for a single file open. In a certified
-   * pipeline stage a numeric descriptor copy can reuse the compatible binding
+   * stage a numeric descriptor copy can reuse the compatible binding
    * of an earlier static open in that stage. A local move transfers the binding
    * and closes its source; a local close removes only its own binding.
    * Neither operation is another file open.

@@ -35072,6 +35072,14 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     bool setup_in_pipeline =
         execution->pipeline.range_connector[si] == SHELL_TYPE_PIPELINE ||
         execution->pipeline.range_successor[si] == SHELL_TYPE_PIPELINE;
+    /* Keep local setup transactions separate from persistent exec changes.
+     * Outside pipelines admit direct resolved invocations and predicates,
+     * not commandless stages or wrappers. */
+    bool local_file_bindings =
+        file_redirections &&
+        (setup_in_pipeline || compound_command ||
+         (effective_builtin && effective_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+          exec_analysis.kind == DEP_EXEC_NONE));
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
       dep_redirect_t kind = classify_redirect(op);
@@ -35081,7 +35089,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       }
       node->cmd.has_redirections = true;
       if (file_redirections) {
-        if (kind == DEP_REDIRECT_DUP && setup_in_pipeline &&
+        if (kind == DEP_REDIRECT_DUP && local_file_bindings &&
             (files.read || files.write)) {
           uint8_t affected =
               dep_status_file_binding_operation(cmd, tokens, &t, &files);
@@ -35095,7 +35103,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                 : 0;
         file_redirections = bindings != 0;
         redirects_fd_zero |= (bindings & 1u) != 0;
-        if (setup_in_pipeline)
+        if (local_file_bindings)
           dep_status_record_file_bindings(&files, kind, bindings);
         if (file_redirections)
           ++t;

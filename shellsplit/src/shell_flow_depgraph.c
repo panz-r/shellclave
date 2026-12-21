@@ -354,8 +354,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       continue;
     /* The source certificate covers these self observations. A move can
      * publish both a duplication and a close, but neither adds a point. */
-    if (pipe_head[e->from] && e->from == e->to && e->dir == SHELL_DIR_FORWARD &&
-        e->source_fd <= 2u && control_file_owner(from) &&
+    if (e->from == e->to && e->dir == SHELL_DIR_FORWARD && e->source_fd <= 2u &&
+        from->type == SHELL_NODE_CMD && control_file_owner(from) &&
         ((e->type == SHELL_EDGE_FD_CLOSE && !e->flags &&
           e->target_fd == SHELL_DEP_FD_NONE) ||
          (e->type == SHELL_EDGE_FD_OPEN &&

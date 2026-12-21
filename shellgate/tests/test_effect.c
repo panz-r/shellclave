@@ -6127,7 +6127,7 @@ static void test_setup_umask_policy(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; emit row >elsewhere 2>&1", &open_limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
-  check_with_limits(gate, "umask 000; emit row >vault 2>&1", &open_limits,
+  check_with_limits(gate, "umask 000; emit row 2>&1 >vault", &open_limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4792);
 
   check_with_limits(gate, "umask 000; emit row >\"$name\"", &open_limits,
@@ -6302,6 +6302,10 @@ static void test_setup_umask_policy(void) {
                     &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 022; [[ a == a ]] | true note >vault 2>&1-",
                     &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 077; emit row >vault 2>&1", &open_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; emit row >vault 2>&1", &open_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
   sg_gate_free(gate);
   st_policy_free(emitter);
   st_policy_free(commands);
