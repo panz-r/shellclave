@@ -4479,6 +4479,12 @@ static void test_declared_attempt_limit(void) {
         "submit_job A; if probe; then submit_job A; "
         "else submit_job B; fi; submit_job B",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit_job A; submit_job B; submit_job A; submit_job B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit_job A; submit_job ./A; submit_job a", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "submit_job 'Job A'; submit_job Job\\ A; submit_job \"Job A\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 973);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
