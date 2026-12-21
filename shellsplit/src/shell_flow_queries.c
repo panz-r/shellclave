@@ -1,4 +1,5 @@
 #include "shell_flow_adjacency_internal.h"
+#include "shell_flow_budget_internal.h"
 
 #include "shell_bits_internal.h"
 
@@ -353,6 +354,36 @@ uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
        * Each entry rises at most three times: empty, one label, mixed. */
       in[to] = old <= EMPTY ? history : MIXED;
       flow_label_push(&work, to);
+    }
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
+uint16_t shell_flow_label_third_distinct(const shell_flow_graph_t *graph,
+                                         uint16_t start,
+                                         const uint8_t *labels) {
+  shell_budget_two_t in[SHELL_FLOW_MAX_POINTS];
+  memset(in, 0, graph->point_count * sizeof(*in));
+  shell_flow_point_set_t seen;
+  memset(seen.bits, 0, (graph->point_count + 7u) / 8u);
+  shell_flow_point_insert(&seen, start);
+  flow_label_work_t work;
+  flow_label_work_start(&work, graph->point_count, start);
+  while (work.count) {
+    uint16_t id = flow_label_pop(&work);
+    shell_budget_two_t history = in[id];
+    if (!shell_budget_two_visit(&history, labels[id]))
+      return id;
+    shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+    for (uint16_t e = 0; e < next.count; ++e) {
+      uint16_t to = next.points[e];
+      bool changed = shell_budget_two_merge(&in[to], history);
+      if (!shell_flow_point_contains(&seen, to)) {
+        shell_flow_point_insert(&seen, to);
+        changed = true; /* Reach with an empty history is still a change. */
+      }
+      if (changed)
+        flow_label_push(&work, to);
     }
   }
   return SHELL_FLOW_NO_POINT;

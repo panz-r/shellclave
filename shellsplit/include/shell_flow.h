@@ -399,6 +399,17 @@ static inline SHELL_NONNULL(1) bool shell_flow_dominates(
   return a != 0 && a <= b && b < index->subtree_end[dominator];
 }
 
+/* Return a reached point that can add the third distinct nonzero label
+ * on one modeled walk, or NO_POINT. Graph is unchanged, start is a valid
+ * point, and labels is a separate point_count-byte array. Any nonzero byte
+ * is a label; revisiting it does not spend the budget. The result is a
+ * possible graph witness, not a feasible or inevitable execution claim.
+ * Fixed-size monotone summaries require O(points + edges) time and
+ * O(points) storage, even with cycles. No heap storage is needed. */
+uint16_t shell_flow_label_third_distinct(const shell_flow_graph_t *graph,
+                                         uint16_t start, const uint8_t *labels)
+    SHELL_NONNULL(1, 3);
+
 /* Return a reached point that can observe its nonzero label for the
  * second time on one graph walk, or NO_POINT. A nonempty cycle can repeat
  * even a label with only one point. reached and order must be the full
