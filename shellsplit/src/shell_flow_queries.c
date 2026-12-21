@@ -319,6 +319,64 @@ void shell_flow_order_build(const shell_flow_graph_t *graph,
   out->count = out->acyclic ? tail : 0;
 }
 
+/* The DFS stack holds unfinished edge scans; live holds points discovered
+ * but not yet assigned to a component. A DFS frame can finish before its
+ * point leaves live. Off-tree edges use the target's discovery rank only
+ * while it is still live. */
+static SHELL_NONNULL(1, 3, 4, 5, 6) void flow_component_search(
+    const shell_flow_graph_t *graph, uint16_t root, uint16_t *discovery,
+    shell_flow_components_t *out, uint16_t *serial, uint16_t *members) {
+  uint16_t stack[SHELL_FLOW_MAX_POINTS], live[SHELL_FLOW_MAX_POINTS];
+  uint16_t low[SHELL_FLOW_MAX_POINTS];
+  uint8_t edge[SHELL_FLOW_MAX_POINTS];
+  uint16_t depth = 1, live_count = 1;
+  stack[0] = live[0] = root;
+  edge[0] = 0;
+  discovery[root] = low[root] = ++*serial;
+  while (depth) {
+    uint16_t frame = depth - 1u, from = stack[frame];
+    shell_flow_adjacency_t next = shell_flow_outgoing(graph, from);
+    if (edge[frame] < next.count) {
+      uint16_t to = next.points[edge[frame]++];
+      if (!discovery[to]) {
+        discovery[to] = low[to] = ++*serial;
+        live[live_count++] = to;
+        edge[depth] = 0;
+        stack[depth++] = to;
+      } else if (out->component[to] == SHELL_FLOW_NO_POINT &&
+                 discovery[to] < low[from]) {
+        low[from] = discovery[to];
+      }
+      continue;
+    }
+    --depth;
+    if (low[from] == discovery[from]) {
+      uint16_t v;
+      do {
+        v = live[--live_count];
+        out->component[v] = out->count;
+        out->points[(*members)++] = v;
+      } while (v != from);
+      out->offsets[++out->count] = *members;
+    }
+    if (depth && low[from] < low[stack[depth - 1u]])
+      low[stack[depth - 1u]] = low[from];
+  }
+}
+
+void shell_flow_components_build(const shell_flow_graph_t *graph,
+                                 const shell_flow_point_set_t *reached,
+                                 shell_flow_components_t *out) {
+  uint16_t n = graph->point_count, serial = 0, members = 0;
+  uint16_t discovery[SHELL_FLOW_MAX_POINTS];
+  memset(discovery, 0, n * sizeof(*discovery));
+  memset(out->component, 0xff, n * sizeof(*out->component));
+  out->count = out->offsets[0] = 0;
+  for (uint16_t v = 0; v < n; ++v)
+    if (!discovery[v] && shell_flow_point_contains(reached, v))
+      flow_component_search(graph, v, discovery, out, &serial, &members);
+}
+
 /* Monotone route transfers may revisit a point, but only one pending
  * occurrence of it is allowed. Keep the existing LIFO witness order. */
 typedef struct {

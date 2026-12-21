@@ -243,6 +243,25 @@ void shell_flow_order_build(const shell_flow_graph_t *graph,
                             const shell_flow_point_set_t *reached,
                             shell_flow_order_t *out) SHELL_NONNULL(1, 2, 3);
 
+/* Strongly connected components of a rooted reachable subgraph. Members of
+ * component c occupy points[offsets[c] .. offsets[c+1]). Component IDs are
+ * sink-first: inter-component edges always go to a smaller ID. Unreached
+ * points have NO_POINT in component[]. This index does not store a second
+ * copy of the edges. */
+typedef struct {
+  uint16_t component[SHELL_FLOW_MAX_POINTS];
+  uint16_t points[SHELL_FLOW_MAX_POINTS];
+  uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u], count;
+} shell_flow_components_t;
+
+/* Build from a full forward closure of one valid root, in O(points + edges)
+ * time without allocating or using recursion. Storage must not overlap graph
+ * or reached; the topology must remain unchanged during reuse. */
+void shell_flow_components_build(const shell_flow_graph_t *graph,
+                                 const shell_flow_point_set_t *reached,
+                                 shell_flow_components_t *out)
+    SHELL_NONNULL(1, 2, 3);
+
 /* A subset of dependency owners in one unchanged flow graph. Zero before
  * inserting. Owners are valid dependency IDs, not control point IDs. */
 typedef struct {
