@@ -1854,6 +1854,8 @@ static void external_pipeline_file_setup(void) {
   expect_pipeline_file_setup(
       "[[ a == a ]] | worker row <fixture >receipt 2>>trace", true, false,
       SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("[[ a == a ]] | worker row &>>receipt", true,
+                             false, SHELL_STATUS_EITHER);
 }
 
 static void external_predicate_pipelines(void) {
