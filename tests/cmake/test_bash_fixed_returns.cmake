@@ -42,4 +42,19 @@ check_return(0 FALSE "true <present")
 check_return(1 TRUE "true <missing")
 check_return(0 TRUE "! true <missing")
 check_return(1 TRUE "! { true; } <missing")
+# Redirect failure precedes predicate evaluation and is not inverted by
+# compound-command negation. Successful opens are not undone by false results.
+check_return(0 FALSE "! [[ -z x ]] <present")
+check_return(1 TRUE "! [[ -z x ]] <missing")
+check_return(0 FALSE "! (( 0 )) <present")
+check_return(1 TRUE "! (( 0 )) <missing")
+check_return(0 FALSE "[[ -n x && ( -z x || -n y ) ]] <present")
+check_return(1 FALSE "[[ -f present && -z y ]] >metadata-output")
+check_return(1 FALSE "(( 0 )) >arithmetic-output")
+check_return(1 TRUE "[[ -n x ]] <missing >skipped-output")
+if(NOT EXISTS "${fixture}/metadata-output" OR
+   NOT EXISTS "${fixture}/arithmetic-output" OR
+   EXISTS "${fixture}/skipped-output")
+  message(FATAL_ERROR "Unexpected lifetime or order of predicate file opens")
+endif()
 file(REMOVE_RECURSE "${fixture}")
