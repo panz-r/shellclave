@@ -58,6 +58,35 @@ static SHELL_NONNULL(1, 3, 4) uint16_t
   return count;
 }
 
+/* Accumulate a predecessor's semidominator in DFS numbering. Point zero
+ * in that numbering means the incoming point was outside the region. */
+static inline SHELL_NONNULL(1) void consider_predecessor(dominator_work_t *w,
+                                                         uint16_t v,
+                                                         uint16_t predecessor) {
+  if (!predecessor)
+    return;
+  uint16_t u = eval(w, predecessor);
+  if (w->semi[u] < w->semi[v])
+    w->semi[v] = w->semi[u];
+}
+
+static inline SHELL_NONNULL(1) void finish_vertex(dominator_work_t *w,
+                                                  uint16_t v) {
+  /* The semidominator is the immediate dominator unless bucket
+   * evaluation finds a vertex with a smaller semidominator. */
+  w->idom[v] = w->semi[v];
+  w->link[v] = w->head[w->semi[v]];
+  w->head[w->semi[v]] = v;
+  uint16_t p = w->parent[v];
+  w->ancestor[v] = p;
+  for (uint16_t x = w->head[p]; x; x = w->link[x]) {
+    uint16_t u = eval(w, x);
+    if (w->semi[u] < w->semi[x])
+      w->idom[x] = u;
+  }
+  w->head[p] = 0;
+}
+
 void shell_flow_dominators_build_indexed(const shell_flow_graph_t *graph,
                                          const shell_flow_reverse_t *reverse,
                                          uint16_t start,
@@ -76,26 +105,9 @@ void shell_flow_dominators_build_indexed(const shell_flow_graph_t *graph,
     uint16_t point = w.vertex[v];
     for (uint16_t i = reverse->offsets[point]; i < reverse->offsets[point + 1u];
          ++i) {
-      uint16_t predecessor = number[reverse->predecessors[i]];
-      if (!predecessor)
-        continue; /* Incoming edge from outside this root's reachable set. */
-      uint16_t u = eval(&w, predecessor);
-      if (w.semi[u] < w.semi[v])
-        w.semi[v] = w.semi[u];
+      consider_predecessor(&w, v, number[reverse->predecessors[i]]);
     }
-    /* The semidominator is the immediate dominator unless bucket
-     * evaluation finds a vertex with a smaller semidominator. */
-    w.idom[v] = w.semi[v];
-    w.link[v] = w.head[w.semi[v]];
-    w.head[w.semi[v]] = v;
-    uint16_t p = w.parent[v];
-    w.ancestor[v] = p;
-    for (uint16_t x = w.head[p]; x; x = w.link[x]) {
-      uint16_t u = eval(&w, x);
-      if (w.semi[u] < w.semi[x])
-        w.idom[x] = u;
-    }
-    w.head[p] = 0;
+    finish_vertex(&w, v);
   }
   /* Every bucket was drained after linking the corresponding DFS child.
    * Build child lists in the same arrays for the iterative tree walk. */
