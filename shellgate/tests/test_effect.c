@@ -984,6 +984,22 @@ static void test_cleanup_attempt(void) {
       &graph.nodes[missing_beta.first_owner].cmd;
   CHECK(creator_cmd->token_count == 2 && creator_cmd->token_lens[1] == 4 &&
         !memcmp(creator_cmd->tokens[1], "beta", 4));
+  sg_effect_rule_t combined[] = {rule, rule};
+  combined[1].id = 167;
+  combined[1].second = (sg_effect_clause_t){0};
+  combined[1].join = 0;
+  combined[1].action = SG_EFFECT_REQUIRE_NO_FILE_RETRY;
+  CHECK(sg_gate_set_effect_rules(gate, combined, 2) == SG_OK);
+  check(gate,
+        "make_token alpha; make_token beta; "
+        "clear_token beta; clear_token alpha",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "make_token alpha; make_token beta; make_token ./alpha; "
+        "clear_token beta; clear_token alpha",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 167);
+  check(gate, "make_token alpha; make_token beta; clear_token alpha",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
   sg_gate_free(gate);
   st_policy_free(early);
   st_policy_free(late);
