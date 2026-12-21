@@ -352,6 +352,44 @@ static void check_four_point_order(const shell_flow_graph_t *g,
           CHECK(rank[v] < rank[to]);
 }
 
+/* An independent all-pairs oracle for same-label, positive-length
+ * reachability. Start may reach the first occurrence by a zero-edge path. */
+static void check_four_point_repeats(const shell_flow_graph_t *g,
+                                     uint16_t start) {
+  bool path[4][4] = {0};
+  for (uint16_t from = 0; from < 4; ++from)
+    for (uint8_t e = 0; e < g->points[from].successor_count; ++e)
+      path[from][g->points[from].successor[e]] = true;
+  for (uint16_t k = 0; k < 4; ++k)
+    for (uint16_t from = 0; from < 4; ++from)
+      for (uint16_t to = 0; to < 4; ++to)
+        path[from][to] |= path[from][k] && path[k][to];
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(g, start, &reached);
+  shell_flow_order_t order;
+  shell_flow_order_build(g, &reached, &order);
+  for (unsigned sample = 0; sample < 81; ++sample) {
+    unsigned code = sample;
+    uint8_t label[4], witness = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+      label[i] = (uint8_t)(code % 3u);
+      code /= 3u;
+    }
+    for (unsigned from = 0; from < 4; ++from) {
+      if (!label[from] || (from != start && !path[start][from]))
+        continue;
+      for (unsigned to = 0; to < 4; ++to)
+        if (path[from][to] && label[from] == label[to])
+          witness |= (uint8_t)(1u << to);
+    }
+    uint16_t got = shell_flow_label_repeat(g, &reached, &order, label);
+    if (got == SHELL_FLOW_NO_POINT)
+      CHECK(!witness);
+    else
+      CHECK(got < 4 && (witness & (1u << got)));
+  }
+}
+
 static void all_four_point_graphs(void) {
   /* Each point can have no successors, one of four, or one of six pairs.
    * Covers disconnected, cyclic, irreducible and reflexive-edge graphs. */
@@ -373,6 +411,7 @@ static void all_four_point_graphs(void) {
     }
     check_four_point_cuts(&g, 1u + sample % 15u);
     check_four_point_labels(&g, (uint16_t)(sample % 4u));
+    check_four_point_repeats(&g, (uint16_t)(sample % 4u));
   }
 }
 
