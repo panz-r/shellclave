@@ -1024,7 +1024,8 @@ static SHELL_NONNULL(2) fact_truth_t
 /* A NULL owner index retains every represented command candidate. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
-                      const shell_dep_graph_t *graph, const bool *reachable,
+                      const shell_dep_graph_t *graph,
+                      const shell_flow_command_index_t *reachable,
                       uint32_t *visits, sg_effect_result_t *best, int *rank,
                       bool *decided,
                       const shell_command_arguments_t *arguments) {
@@ -1041,7 +1042,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
   for (uint32_t i = 0; i < graph->node_count; ++i) {
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
-    if (reachable && !reachable[i])
+    if (reachable && !shell_flow_command_is_invoked(reachable, (uint8_t)i))
       continue;
     const shell_dep_node_t *node = &graph->nodes[i];
     if (node->type != SHELL_NODE_CMD ||
@@ -1675,16 +1676,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
   return SG_OK;
 }
 
-/* Destination rules enumerate dependency owners, not program points. Other
- * reachability clients can consume the point index without this projection. */
-static SHELL_NONNULL(1, 2, 3) void index_reached_owners(
-    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
-    bool *owners, uint32_t owner_count) {
-  memset(owners, 0, owner_count * sizeof(*owners));
-  for (uint16_t i = 0; i < commands->invocation_count; ++i)
-    owners[flow->points[commands->invocation[i]].owner] = true;
-}
-
 sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                           const shell_dep_graph_t *graph,
                           sg_effect_result_t *out,
@@ -1698,10 +1689,9 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   trace.verifier = NULL;
   prior_success_result_t memo = {.target = NULL};
   bool model_checked = false, modeled = false;
-  bool commands_indexed = false, owners_indexed = false;
+  bool commands_indexed = false;
   bool reversed = false;
   shell_flow_command_index_t commands;
-  bool reachable_owner[SHELL_DEP_MAX_NODES];
   shell_flow_reverse_t reverse;
   for (size_t p = 0; p < plan->count; ++p) {
     const sg_effect_step_t *step = &plan->steps[p];
@@ -1735,11 +1725,6 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       shell_flow_command_index_build(&flow, &reached, &commands);
       commands_indexed = true;
-    }
-    if (owners_needed && modeled && !owners_indexed) {
-      index_reached_owners(&flow, &commands, reachable_owner,
-                           graph->node_count);
-      owners_indexed = true;
     }
     if (cleanup) {
       error =
@@ -1776,7 +1761,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (unary_env) {
       bool decided = false;
-      error = eval_required_env(step, graph, modeled ? reachable_owner : NULL,
+      error = eval_required_env(step, graph, modeled ? &commands : NULL,
                                 &visits, &best, &rank, &decided, arguments);
       if (error != SG_OK)
         return error;
@@ -1812,7 +1797,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     for (uint32_t i = 0; i < first_count; ++i) {
       if (++visits > SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
-      if (destination && modeled && !reachable_owner[i])
+      if (destination && modeled &&
+          !shell_flow_command_is_invoked(&commands, (uint8_t)i))
         continue;
       effect_fact_t a;
       bool projected = project_clause(graph, i, &step->rule.first, &a,

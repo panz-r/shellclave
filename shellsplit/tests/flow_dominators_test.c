@@ -858,6 +858,7 @@ static void command_phase_index(void) {
       shell_flow_command_index_build(&flow, &reached, &result);
       uint16_t invocations = 0, successes = 0, setups = 0;
       bool anchored[SHELL_DEP_MAX_NODES] = {0};
+      bool invoked[SHELL_DEP_MAX_NODES] = {0};
       for (uint16_t i = 0; i < flow.point_count; ++i) {
         if (flow.points[i].kind == SHELL_FLOW_INVOKE ||
             flow.points[i].kind == SHELL_FLOW_FILE_SETUP)
@@ -865,6 +866,7 @@ static void command_phase_index(void) {
         if (!reachable[i])
           continue;
         if (flow.points[i].kind == SHELL_FLOW_INVOKE) {
+          invoked[flow.points[i].owner] = true;
           CHECK(invocations < result.invocation_count);
           CHECK(result.invocation[invocations++] == i);
         } else if (flow.points[i].kind == SHELL_FLOW_RETURN_SUCCESS) {
@@ -878,9 +880,11 @@ static void command_phase_index(void) {
       CHECK(invocations == result.invocation_count);
       CHECK(successes == result.success_count);
       CHECK(setups == result.setup_count);
-      for (uint32_t i = 0; i < dep.node_count; ++i)
+      for (uint32_t i = 0; i < dep.node_count; ++i) {
         CHECK(shell_flow_command_has_anchor(&result, (uint8_t)i) ==
               anchored[i]);
+        CHECK(shell_flow_command_is_invoked(&result, (uint8_t)i) == invoked[i]);
+      }
     }
   }
 }

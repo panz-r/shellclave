@@ -187,6 +187,7 @@ typedef struct {
   uint16_t success[SHELL_DEP_MAX_NODES];
   uint16_t setup[SHELL_DEP_MAX_NODES];
   uint8_t anchored[(SHELL_DEP_MAX_NODES + 7u) / 8u];
+  uint8_t invoked[(SHELL_DEP_MAX_NODES + 7u) / 8u];
 } shell_flow_command_index_t;
 
 /* graph must be the result of a successful shell_flow_graph_build. reached
@@ -202,6 +203,13 @@ void shell_flow_command_index_build(const shell_flow_graph_t *graph,
 static inline SHELL_NONNULL(1) bool shell_flow_command_has_anchor(
     const shell_flow_command_index_t *index, uint8_t owner) {
   return (index->anchored[owner / 8u] & (1u << (owner % 8u))) != 0;
+}
+
+/* True for a reached invocation, not merely a represented setup or
+ * an invocation omitted by the index's input point set. */
+static inline SHELL_NONNULL(1) bool shell_flow_command_is_invoked(
+    const shell_flow_command_index_t *index, uint8_t owner) {
+  return (index->invoked[owner / 8u] & (1u << (owner % 8u))) != 0;
 }
 
 /* Compute entry reachability for the chosen start, without a callback.
