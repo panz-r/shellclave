@@ -40,6 +40,14 @@ void shell_dep_pipe_streams_build(const shell_dep_graph_t *graph,
 void shell_dep_pipe_stream_mates(const shell_dep_graph_t *graph,
                                  const shell_dep_pipe_streams_t *streams,
                                  uint16_t *mate) {
+  /* A graph with one populated stream cannot have any mates. In that case
+   * only the occupied output slots need writes, without owner grouping. */
+  if (!streams->count[0] || !streams->count[1]) {
+    unsigned stream = streams->count[1] != 0;
+    for (uint16_t i = 0; i < streams->count[stream]; ++i)
+      mate[shell_dep_pipe_stream_edge(streams, stream, i)] = 0;
+    return;
+  }
   uint16_t head[SHELL_DEP_MAX_NODES] = {0};
   uint16_t link[SHELL_DEP_MAX_EDGES];
   for (unsigned stream = 0; stream < 2; ++stream) {
