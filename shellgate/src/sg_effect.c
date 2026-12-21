@@ -2244,19 +2244,36 @@ typedef struct {
   file_route_memo_t memo;
   shell_flow_order_t order;
   const sg_effect_clause_t *selector;
-  uint8_t selected_labels, unresolved_owner;
+  uint8_t selected_labels, unresolved_owner, two_target_misses;
   bool order_ready;
 } file_route_index_t;
 
+/* Most evaluations use few distinct selectors. Build the order only
+ * after several uncached two-target proofs, or as soon as retry needs it. */
+enum { FILE_ROUTE_ORDER_AFTER_MISSES = 4 };
+
+static SHELL_NONNULL(1, 2, 3) void ensure_file_route_order(
+    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+    file_route_index_t *index) {
+  if (!index->order_ready) {
+    shell_flow_order_build(flow, reached, &index->order);
+    index->order_ready = true;
+  }
+}
+
 /* Labels are assigned by first occurrence, so their equality pattern is
  * sufficient. Different questions about the same labels are independent. */
-static SHELL_NONNULL(1, 2) uint16_t
+static SHELL_NONNULL(1, 2, 3) uint16_t
     memoized_file_route_conflict(const shell_flow_graph_t *flow,
+                                 const shell_flow_point_set_t *reached,
                                  file_route_index_t *index,
                                  file_route_query_t query) {
   file_route_memo_t *memo = &index->memo;
   uint8_t bit = (uint8_t)(1u << query);
   if (!(memo->known & bit)) {
+    if (query == FILE_ROUTE_DISTINCT_TWO && !index->order_ready &&
+        ++index->two_target_misses == FILE_ROUTE_ORDER_AFTER_MISSES)
+      ensure_file_route_order(flow, reached, index);
     uint16_t witness;
     if (query == FILE_ROUTE_DISTINCT)
       witness =
@@ -2280,10 +2297,7 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
   const uint8_t bit = 1u << FILE_ROUTE_REPEAT;
   file_route_memo_t *memo = &index->memo;
   if (!(memo->known & bit)) {
-    if (!index->order_ready) {
-      shell_flow_order_build(flow, reached, &index->order);
-      index->order_ready = true;
-    }
+    ensure_file_route_order(flow, reached, index);
     memo->witness[FILE_ROUTE_REPEAT] =
         shell_flow_label_repeat(flow, reached, &index->order, memo->labels);
     memo->known |= bit;
@@ -2396,7 +2410,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     else if (index->selected_labels >
              (step->route_query == FILE_ROUTE_DISTINCT ? 1u : 2u))
       conflict = memoized_file_route_conflict(
-          flow, index, (file_route_query_t)step->route_query);
+          flow, reached, index, (file_route_query_t)step->route_query);
     if (conflict != SHELL_FLOW_NO_POINT)
       witness = flow->points[conflict].owner;
   }
@@ -2431,6 +2445,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   file_route_index_t file_route;
   file_route.memo.known = 0;
   file_route.order_ready = false;
+  file_route.two_target_misses = 0;
   file_route.selector = NULL;
   freshness_index_t freshness;
   freshness.path = NULL;
