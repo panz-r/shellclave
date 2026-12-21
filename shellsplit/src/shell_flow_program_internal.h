@@ -118,12 +118,12 @@ shell_flow_scalar_read_flag(shell_conditional_predicate_t predicate) {
 }
 
 /* A zero mask is unsupported. Return a single typed status fact that both
- * certifies the stage and describes its accepted dependency observation.
+ * certifies the body and describes its accepted dependency observation.
  * Internal conditional negation is already part of truth. */
 static inline SHELL_NONNULL(1) uint8_t
     shell_flow_local_status(const shell_dep_cmd_t *cmd) {
   if (cmd->backgrounded || cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
-      cmd->has_redirections)
+      (cmd->has_redirections && !cmd->status_file_redirections))
     return 0;
   bool negated = cmd->pipeline_negated;
   if (cmd->kind == SHELL_COMMAND_ARITHMETIC) {

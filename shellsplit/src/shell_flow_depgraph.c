@@ -84,8 +84,10 @@ static SHELL_NONNULL(1) control_stage_t
     control_status_recipe(const shell_dep_node_t *node, uint8_t local_status) {
   if (node->type == SHELL_NODE_CMD) {
     if (local_status)
-      return (control_stage_t){.kind = CONTROL_PREDICATE,
-                               .flags = local_status};
+      return (control_stage_t){
+          .kind = CONTROL_PREDICATE,
+          .flags = local_status |
+                   (node->cmd.status_file_redirections ? CONTROL_SETUP : 0)};
     control_stage_kind_t kind = CONTROL_RETURN;
     if (node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)
       kind = CONTROL_MAY_EXIT;

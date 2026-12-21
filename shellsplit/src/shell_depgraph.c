@@ -14926,7 +14926,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t local = shell_flow_local_status(cmd);
   uint8_t raw = context->event_body_status[event];
   uint8_t returning = cmd->pipeline_negated ? shell_status_invert(raw) : raw;
-  if (!local || !raw || (raw & ~SHELL_STATUS_EITHER) ||
+  if (!local || cmd->has_redirections || !raw || (raw & ~SHELL_STATUS_EITHER) ||
       returning != context->event_static_status[event] ||
       context->owner_setup_stop[owner] != UINT32_MAX ||
       (run->count && run->negated != cmd->pipeline_negated)) {
