@@ -945,13 +945,8 @@ file_requirement(const shell_dep_graph_t *g, const sg_effect_clause_t *c,
  * proven violation, and cannot matter when the predicate already holds. */
 static fact_truth_t
 requirement_test(const shell_dep_graph_t *g, const sg_effect_clause_t *c,
-                 uint32_t owner, operand_storage_t *storage, sg_error_t *error,
+                 uint32_t owner, sg_error_t *error,
                  const shell_command_arguments_t *arguments) {
-  if (destination_kind(c->kind))
-    return destination_requirement(&g->nodes[owner], c, storage, error,
-                                   arguments);
-  if (c->kind == SG_EFFECT_COMMAND_FILE_IS)
-    return file_requirement(g, c, owner, storage, error, arguments);
   fact_truth_t predicate = property_test(g, c, owner);
   if (predicate == FACT_YES)
     return FACT_NO;
@@ -1158,6 +1153,47 @@ static SHELL_NONNULL(3, 4) uint32_t
   *visits += charge;
   *next = end;
   return owner == node_count ? EFFECT_OWNER_END : owner;
+}
+
+/* These installed requirements have one command subject and no second
+ * clause. The matched owner and logical work must retain depgraph order. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
+    eval_required_operand(const sg_effect_step_t *step,
+                          const shell_dep_graph_t *graph,
+                          const shell_flow_command_index_t *reachable,
+                          uint32_t *visits, sg_effect_result_t *best, int *rank,
+                          bool *decided,
+                          const shell_command_arguments_t *arguments) {
+  const sg_effect_clause_t *clause = &step->rule.first;
+  bool destination = destination_kind(clause->kind);
+  operand_storage_t storage;
+  uint32_t next = 0;
+  sg_error_t error = SG_OK;
+  for (;;) {
+    uint32_t owner =
+        next_effect_owner(reachable, graph->node_count, &next, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      return SG_OK;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    fact_truth_t violation =
+        destination
+            ? destination_requirement(node, clause, &storage, &error, arguments)
+            : file_requirement(graph, clause, owner, &storage, &error,
+                               arguments);
+    if (error != SG_OK)
+      return error;
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    if (violation == FACT_YES) {
+      *decided = true;
+      return SG_OK;
+    }
+  }
 }
 
 /* A NULL owner index retains every represented command candidate. */
@@ -1922,6 +1958,16 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         break;
       continue;
     }
+    if (queries & SG_FLOW_DESTINATION) {
+      bool decided = false;
+      error = eval_required_operand(step, graph, modeled ? &commands : NULL,
+                                    &visits, &best, &rank, &decided, arguments);
+      if (error != SG_OK)
+        return error;
+      if (decided)
+        break;
+      continue;
+    }
     if (queries & SG_FLOW_UNARY_ENV) {
       bool decided = false;
       error = eval_required_env(step, graph, modeled ? &commands : NULL,
@@ -1960,9 +2006,6 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     for (uint32_t i = 0; i < first_count; ++i) {
       if (++visits > SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
-      if ((queries & SG_FLOW_DESTINATION) && modeled &&
-          !shell_flow_command_is_invoked(&commands, (uint8_t)i))
-        continue;
       effect_fact_t a;
       bool projected = project_clause(graph, i, &step->rule.first, &a,
                                       &first_storage, &error, arguments);
@@ -1972,12 +2015,11 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         continue;
       effect_file_key_t ka;
       ka.length = FILE_KEY_UNREAD;
-      fact_truth_t first =
-          step->rule.action == SG_EFFECT_REQUIRE
-              ? requirement_test(graph, &step->rule.first, a.owner,
-                                 &first_storage, &error, arguments)
-              : clause_test(graph, &step->rule.first, &a, &ka, &error,
-                            arguments);
+      fact_truth_t first = step->rule.action == SG_EFFECT_REQUIRE
+                               ? requirement_test(graph, &step->rule.first,
+                                                  a.owner, &error, arguments)
+                               : clause_test(graph, &step->rule.first, &a, &ka,
+                                             &error, arguments);
       if (error != SG_OK)
         return error;
       if (first == FACT_NO ||
