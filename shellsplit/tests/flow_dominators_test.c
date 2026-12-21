@@ -3567,6 +3567,48 @@ static void fixed_return_preserves_setup(void) {
   }
 }
 
+static void many_standalone_descriptor_setups(void) {
+  enum { STAGES = 8 };
+  static shell_dep_graph_t dep;
+  static const char *const scripts[] = {": >receipt; ",
+                                        ": >receipt 2>&1- 2>&-; "};
+  uint16_t points = 0;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    char source[STAGES * 32];
+    size_t width = strlen(scripts[t]);
+    CHECK(width <= sizeof source / STAGES);
+    for (unsigned i = 0; i < STAGES; ++i)
+      memcpy(source + i * width, scripts[t], width);
+    CHECK(shellsplit_test_dep_graph_parse(source, STAGES * width, "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    if (t == 0)
+      points = graph.point_count;
+    else
+      CHECK(points == graph.point_count);
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_t phases;
+    shell_flow_command_index_build(&graph, &reached, &phases);
+    CHECK(phases.setup_count == STAGES && phases.invocation_count == STAGES);
+  }
+}
+
+static void unreachable_standalone_descriptor_setup(void) {
+  static const char source[] = "false && true >receipt 2>&1-; next";
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_t phases;
+  shell_flow_command_index_build(&graph, &reached, &phases);
+  CHECK(phases.setup_count == 0 && phases.invocation_count == 2);
+}
+
 static void fixed_builtin_compound_routes(void) {
   static const struct {
     const char *source;
@@ -4488,6 +4530,8 @@ int main(void) {
   fixed_return_omissions();
   fixed_return_boundary();
   fixed_return_preserves_setup();
+  many_standalone_descriptor_setups();
+  unreachable_standalone_descriptor_setup();
   fixed_builtin_compound_routes();
   fixed_return_chain_size();
   unknown_return_controls();
