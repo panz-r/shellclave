@@ -4335,6 +4335,8 @@ typedef struct {
   const char *fields;
   unsigned calls;
   bool unresolved;
+  bool use_later;
+  const char *later_fields;
 } glob_fields_fixture_t;
 
 static shell_expand_status_t
@@ -4349,7 +4351,8 @@ resolve_fixture_glob(const shell_expand_word_request_t *request,
   ++fixture->calls;
   if (fixture->unresolved)
     return SHELL_EXPAND_UNRESOLVED;
-  *argv = fixture->fields;
+  *argv = fixture->use_later && request->owner_offset ? fixture->later_fields
+                                                      : fixture->fields;
   *len = *argv ? strlen(*argv) : 0;
   return SHELL_EXPAND_RESOLVED;
 }
@@ -4517,6 +4520,15 @@ static void test_declared_source_fields(void) {
                       bytes, SG_EFFECT_NO_MATCH, 0);
   check_source_fields(gate, "probe && catalog_fixture ./*.fixture tail", buffer,
                       bytes, SG_EFFECT_MATCH, 840);
+  const char pair[] =
+      "catalog_fixture ./*.fixture tail; catalog_fixture ./*.fixture tail";
+  fields.use_later = true;
+  fields.fields = "11:./a.fixture,";
+  fields.later_fields = NULL;
+  calls = fields.calls;
+  check_source_fields(gate, pair, buffer, bytes, SG_EFFECT_MATCH, 840);
+  CHECK(fields.calls == calls + 2);
+  fields.use_later = false;
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
