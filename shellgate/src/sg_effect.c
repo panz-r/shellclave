@@ -2255,6 +2255,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   prior_success_results_t results = {0};
   bool model_checked = false, modeled = false;
   bool commands_indexed = false;
+  shell_flow_point_set_t reached;
   shell_flow_command_index_t commands;
   env_prefix_index_t env_prefix;
   env_prefix.name = NULL;
@@ -2291,7 +2292,6 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     /* Prior-success walks handle their own traversal. All remaining flow
      * queries use the reachable command phases. */
     if (queries && modeled && !commands_indexed) {
-      shell_flow_point_set_t reached;
       shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       shell_flow_command_index_build(&flow, &reached, &commands);
       commands_indexed = true;
