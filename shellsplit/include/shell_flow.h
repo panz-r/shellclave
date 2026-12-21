@@ -274,6 +274,17 @@ void shell_flow_command_index_build(const shell_flow_graph_t *graph,
                                     shell_flow_command_index_t *out)
     SHELL_NONNULL(1, 2, 3);
 
+/* Add the reached points of one command phase whose dependency owner is
+ * selected. points and count are the invocation, success or setup span of
+ * an index of this exact graph. owners and out are initialized, disjoint
+ * sets for this graph. Return true when a point matched (it may already be
+ * present in out). No allocation; scan only the supplied phase span. */
+bool shell_flow_project_owners(const shell_flow_graph_t *graph,
+                               const uint16_t *points, uint16_t count,
+                               const shell_flow_owner_set_t *owners,
+                               shell_flow_point_set_t *out)
+    SHELL_NONNULL(1, 2, 4, 5);
+
 /* owner is a dependency node ID for the graph used to build the index. */
 static inline SHELL_NONNULL(1) bool shell_flow_command_has_anchor(
     const shell_flow_command_index_t *index, uint8_t owner) {

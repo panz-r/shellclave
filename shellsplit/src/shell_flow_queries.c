@@ -183,6 +183,21 @@ void shell_flow_command_index_build(const shell_flow_graph_t *graph,
   out->setup_count = setups;
 }
 
+bool shell_flow_project_owners(const shell_flow_graph_t *graph,
+                               const uint16_t *points, uint16_t count,
+                               const shell_flow_owner_set_t *owners,
+                               shell_flow_point_set_t *out) {
+  bool any = false;
+  for (uint16_t i = 0; i < count; ++i) {
+    uint16_t id = points[i];
+    if (shell_flow_owner_contains(owners, graph->points[id].owner)) {
+      shell_flow_point_insert(out, id);
+      any = true;
+    }
+  }
+  return any;
+}
+
 uint8_t shell_flow_command_next_invoked(const shell_flow_command_index_t *index,
                                         uint8_t start) {
   unsigned byte = start / 8u, bit = start % 8u;
