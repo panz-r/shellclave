@@ -3664,6 +3664,19 @@ static void test_shared_key_route(void) {
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check(gate, "publish_job A; archive_job A", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 946);
+  sg_effect_rule_t rules[3] = {rule, rule, rule};
+  rules[0].id = 947;
+  rules[0].outcome = SG_VERDICT_REVIEW;
+  rules[1].id = 948;
+  rules[2].id = 949;
+  rules[2].outcome = SG_VERDICT_REVIEW;
+  rules[2].action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "archive_job A; publish_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 948);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 948);
+  check(gate, "publish_job A", SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 949);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(right);
   st_policy_free(left);
