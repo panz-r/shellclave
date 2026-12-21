@@ -934,6 +934,38 @@ static void status_only_pipelines(void) {
   }
 }
 
+static void status_pipelines_in_compounds(void) {
+  static const char *const source[] = {
+      "if [[ a == a ]] | [[ b != b ]]; then skipped; else reached; fi",
+      "if [[ a != a ]] | [[ b != b ]]; then skipped; "
+      "elif [[ a != a ]] | [[ b == b ]]; then reached; fi",
+      "{ [[ a == a ]] | [[ b != b ]] && skipped || reached; }",
+      "case a in a) [[ a == a ]] | [[ b != b ]] && skipped || reached;; esac",
+      "case a in a) [[ a != a ]] | [[ b == b ]];& b) reached;; "
+      "*) skipped;; esac",
+  };
+  static shell_dep_graph_t dep;
+  for (size_t t = 0; t < sizeof source / sizeof *source; ++t) {
+    CHECK(shellsplit_test_dep_graph_parse(source[t], strlen(source[t]),
+                                          "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t graph;
+    if (!shell_flow_graph_build(&dep, &graph)) {
+      fprintf(stderr, "missing compound pipeline graph: %s\n", source[t]);
+      CHECK(false);
+    }
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_t phases;
+    shell_flow_command_index_build(&graph, &reached, &phases);
+    CHECK(phases.invocation_count == 1);
+    const shell_dep_cmd_t *cmd =
+        &dep.nodes[graph.points[phases.invocation[0]].owner].cmd;
+    CHECK(cmd->token_lens[0] == 7 && !memcmp(cmd->tokens[0], "reached", 7));
+  }
+}
+
 static void script_flows(void) {
   static const struct {
     const char *script;
@@ -1583,6 +1615,7 @@ int main(void) {
   wide_forward_cuts();
   pipeline_status_product();
   status_only_pipelines();
+  status_pipelines_in_compounds();
   script_flows();
   cleanup_normal_exit_paths();
   explicit_exit_routes();
