@@ -3340,8 +3340,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
               ? shell_flow_label_barrier_ordered(flow, &schedule->order, seed,
                                                  observe, barrier,
                                                  (uint8_t)base)
-              : shell_flow_label_barrier(flow, reached, seed, observe, barrier,
-                                         (uint8_t)base);
+              : shell_flow_label_barrier_components(
+                    flow, ensure_flow_components(flow, reached, schedule), seed,
+                    observe, barrier, (uint8_t)base);
     }
     if (p != SHELL_FLOW_NO_POINT) {
       witness = flow->points[p].owner;
