@@ -253,6 +253,14 @@ static void test_declared_stdin_classes(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "producer | worker --batch <params", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  got = check_with_limits(gate, "[[ a == a ]] | worker --batch <>params",
+                          &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
+  CHECK(graph.nodes[got.first_owner].cmd.launch_stdin_routes ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
+  check_with_limits(gate, "[[ a == a ]] | worker --batch 2<>params", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_reject_mask(
             gate, SG_REJECT_MASK_DEFAULT &
                       ~(SHELL_FEAT_HERESTRING | SHELL_FEAT_HEREDOC)) == SG_OK);
