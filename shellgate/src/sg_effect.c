@@ -237,12 +237,17 @@ static SHELL_NONNULL(1,
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
-  if (r->invalidator &&
-      (r->action != SG_EFFECT_REQUIRE_FRESH_FILE ||
-       r->invalidator->kind != SG_EFFECT_COMMAND_FILE_OPERAND ||
-       r->invalidator->path || r->invalidator->path_length ||
-       !valid_clause(r->invalidator)))
-    return false;
+  if (r->invalidator) {
+    const sg_effect_clause_t *c = r->invalidator;
+    bool file = r->action == SG_EFFECT_REQUIRE_FRESH_FILE &&
+                c->kind == SG_EFFECT_COMMAND_FILE_OPERAND;
+    bool key = r->action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS &&
+               r->first.kind == SG_EFFECT_COMMAND_KEY &&
+               r->second.kind == SG_EFFECT_COMMAND_KEY &&
+               c->kind == SG_EFFECT_COMMAND_KEY;
+    if ((!file && !key) || c->path || c->path_length || !valid_clause(c))
+      return false;
+  }
   switch (r->outcome) {
   case SG_VERDICT_REVIEW:
   case SG_VERDICT_NEEDS_REASON:
@@ -3456,8 +3461,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
  * declared utility effects: only the former can happen during file setup. */
 enum { FRESH_PLANES = (SHELL_DEP_MAX_NODES + 63u) / 64u };
 
-static inline uint64_t keyed_fresh_seed(uint8_t key, unsigned base,
-                                        uint64_t all) {
+static inline uint64_t route_invalidated_bits(uint8_t key, unsigned base,
+                                              uint64_t all) {
   return key == ROUTE_KEY_UNRESOLVED ? all : shell_flow_label_bit(key, base);
 }
 
@@ -3488,7 +3493,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
       return false;
     for (unsigned plane = 0; plane < FRESH_PLANES; ++plane)
       writes[plane][item.owner] |=
-          keyed_fresh_seed(label, 1u + 64u * plane, UINT64_MAX);
+          route_invalidated_bits(label, 1u + 64u * plane, UINT64_MAX);
   }
   return true;
 }
@@ -3664,8 +3669,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       uint16_t p = commands->invocation[j];
       uint8_t owner = flow->points[p].owner;
       seed[p] = (writes[lane][owner] & all) |
-                keyed_fresh_seed(producer[owner], base, all) |
-                keyed_fresh_seed(invalidator[owner], base, all);
+                route_invalidated_bits(producer[owner], base, all) |
+                route_invalidated_bits(invalidator[owner], base, all);
     }
     uint16_t p =
         route_barrier_witness(flow, reached, schedule, seed, observe, barrier,
@@ -3694,6 +3699,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
   if (match == FACT_YES)
     return route_key_lookup(keys, key.data, (uint16_t)key.length);
   return match == FACT_UNKNOWN ? ROUTE_KEY_UNRESOLVED : 0;
+}
+
+/* Invocation observations precede effects of that invocation. Seed its
+ * outgoing continuation so a query tests strictly later occurrences. */
+static inline SHELL_NONNULL(1, 3) void route_seed_after(
+    const shell_flow_graph_t *flow, uint16_t at, uint64_t *seeds,
+    uint64_t bits) {
+  const shell_flow_point_t *point = &flow->points[at];
+  for (uint8_t e = 0; e < point->successor_count; ++e)
+    seeds[point->successor[e]] |= bits;
 }
 
 /* Start with no verified key. A proven successful return discharges
@@ -3757,10 +3772,37 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t keyed_prior_witness(
   uint16_t p =
       route_missing_barrier(flow, commands, observe, producer, barrier);
   if (p == SHELL_FLOW_NO_POINT) {
+    uint8_t invalidations[SHELL_DEP_MAX_NODES];
+    uint16_t count = 0;
+    uint16_t resets[SHELL_DEP_MAX_NODES];
+    if (step->rule.invalidator) {
+      for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+        uint16_t at = commands->invocation[j];
+        uint8_t owner = flow->points[at].owner;
+        uint8_t key =
+            classified_command_key(&graph->nodes[owner], step->rule.invalidator,
+                                   &keys, &storage, &error, subjects);
+        if (error != SG_OK)
+          return error;
+        if (key) {
+          resets[count] = at;
+          invalidations[count++] = key;
+        }
+      }
+    }
     uint64_t seed[SHELL_FLOW_MAX_POINTS];
     memset(seed, 0, size * sizeof(*seed));
     for (unsigned base = 1; base <= keys.count; base += 64u) {
-      seed[SHELL_FLOW_ENTRY_ID] = shell_flow_label_plane(base, keys.count);
+      if (count && base > 1)
+        memset(seed, 0, size * sizeof(*seed));
+      uint64_t all = shell_flow_label_plane(base, keys.count);
+      seed[SHELL_FLOW_ENTRY_ID] = all;
+      /* Observe a target's prerequisite on entry to its invocation. A
+       * possible reset caused by that invocation only affects later phases. */
+      for (uint16_t j = 0; j < count; ++j) {
+        uint64_t stale = route_invalidated_bits(invalidations[j], base, all);
+        route_seed_after(flow, resets[j], seed, stale);
+      }
       p = route_barrier_witness(flow, reached, schedule, seed, observe, barrier,
                                 keys.count, (uint8_t)base, cache);
       if (p != SHELL_FLOW_NO_POINT)
