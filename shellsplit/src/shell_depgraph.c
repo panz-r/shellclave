@@ -13811,12 +13811,10 @@ static SHELL_NONNULL(1) bool dep_direct_external(const shell_dep_cmd_t *cmd) {
 }
 
 /* Inspect only surviving argv source words, not pathname operands or a
- * second command parse. Direct lookup already certifies argv[0]. */
-static SHELL_NONNULL(1) bool dep_pipeline_external_shape(
+ * second command parse. Direct lookup already certifies argv[0], and the
+ * caller has bounded token_count with dep_pipeline_direct_argv. */
+static SHELL_NONNULL(1) bool dep_pipeline_literal_arguments(
     const shell_dep_cmd_t *cmd) {
-  if (!dep_pipeline_direct_argv(cmd) || !dep_pipeline_supported_setup(cmd) ||
-      !dep_direct_external(cmd))
-    return false;
   for (uint32_t i = 1; i < cmd->token_count; ++i) {
     const char *word = cmd->tokens[i];
     uint32_t length = cmd->token_lens[i];
@@ -13826,6 +13824,12 @@ static SHELL_NONNULL(1) bool dep_pipeline_external_shape(
       return false;
   }
   return true;
+}
+
+static SHELL_NONNULL(1) bool dep_pipeline_external_shape(
+    const shell_dep_cmd_t *cmd) {
+  return dep_pipeline_direct_argv(cmd) && dep_pipeline_supported_setup(cmd) &&
+         dep_direct_external(cmd) && dep_pipeline_literal_arguments(cmd);
 }
 
 /* Shared with the scalar analysis: these names have Bash-defined behavior
