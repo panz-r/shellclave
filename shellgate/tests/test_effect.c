@@ -3445,6 +3445,18 @@ static void test_setup_umask_policy(void) {
   check_with_limits(gate, "umask 077; MODE=changed >vault", &open_limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4792);
 
+  check_with_limits(gate, "umask 000; { umask 077; emit row; } >vault",
+                    &open_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 077; { umask 000; emit row; } >vault",
+                    &open_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  check_with_limits(gate, "umask 000; [[ -z x ]] >vault", &open_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+  check_with_limits(gate, "umask 077; ! [[ -n x ]] >vault", &open_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT) == SG_OK);
+
   sg_gate_free(gate);
   st_policy_free(commands);
 }
