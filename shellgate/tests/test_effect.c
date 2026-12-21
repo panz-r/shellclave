@@ -3331,6 +3331,11 @@ static void test_umask_policy(void) {
   check(gate, "umask 077 | create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
   check(gate, "(umask 077); create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
   check(gate, "umask 077; probe", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask go=; create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask 007; umask g=o; create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask go=r; create", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4791);
+  check(gate, "umask u=rwx; create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
+  check(gate, "umask g=o; create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4791);
 
   sg_effect_rule_t invalid = rule;
   invalid.first.required_umask = 0;
