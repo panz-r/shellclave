@@ -545,6 +545,13 @@ static void test_declared_pipe_producer(void) {
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &absent) == SG_OK);
   CHECK(absent.status == SG_EFFECT_UNKNOWN && absent.rule_id == 986);
   CHECK(absent.first_edge == UINT32_MAX && absent.second_owner == UINT32_MAX);
+  check_with_limits(gate, "other | worker --skip", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "feed", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "exit 0; worker --batch", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "false && worker --batch", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(producer);
   st_policy_free(worker);
