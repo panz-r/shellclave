@@ -137,6 +137,17 @@ void shell_flow_command_index_build(const shell_flow_graph_t *graph,
   out->setup_count = setups;
 }
 
+uint8_t shell_flow_command_next_invoked(const shell_flow_command_index_t *index,
+                                        uint8_t start) {
+  unsigned byte = start / 8u, bit = start % 8u;
+  for (; byte < sizeof(index->invoked); ++byte, bit = 0) {
+    unsigned candidate = (unsigned)index->invoked[byte] & (0xffu << bit);
+    if (candidate)
+      return (uint8_t)(byte * 8u + shell_ctz32(candidate));
+  }
+  return SHELL_FLOW_NO_OWNER;
+}
+
 void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
                                   const shell_flow_point_set_t *roots,
                                   const shell_flow_point_set_t *cuts,

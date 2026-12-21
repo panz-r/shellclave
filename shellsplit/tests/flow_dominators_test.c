@@ -910,6 +910,16 @@ static void command_phase_index(void) {
               anchored[i]);
         CHECK(shell_flow_command_is_invoked(&result, (uint8_t)i) == invoked[i]);
       }
+      uint8_t next = SHELL_FLOW_NO_OWNER;
+      for (uint16_t limit = dep.node_count; limit <= SHELL_DEP_MAX_NODES;
+           ++limit)
+        CHECK(shell_flow_command_next_invoked(&result, (uint8_t)limit) == next);
+      for (uint16_t i = dep.node_count; i; --i) {
+        if (invoked[i - 1u])
+          next = (uint8_t)(i - 1u);
+        CHECK(shell_flow_command_next_invoked(&result, (uint8_t)(i - 1u)) ==
+              next);
+      }
     }
   }
 }

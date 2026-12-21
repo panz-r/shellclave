@@ -219,6 +219,13 @@ static inline SHELL_NONNULL(1) bool shell_flow_command_is_invoked(
   return (index->invoked[owner / 8u] & (1u << (owner % 8u))) != 0;
 }
 
+/* Return the first reached invocation owner at or after start, or NO_OWNER.
+ * start is in 0..SHELL_DEP_MAX_NODES (the upper bound is past the end).
+ * This enumerates in dependency owner order, not CFG point order, without
+ * separately indexing the same invocations. */
+uint8_t shell_flow_command_next_invoked(const shell_flow_command_index_t *index,
+                                        uint8_t start) SHELL_NONNULL(1);
+
 /* Compute entry reachability for the chosen start, without a callback.
  * start is a valid point in a graph with valid successor IDs and at most
  * SHELL_FLOW_MAX_POINTS points. out replaces its previous contents and
