@@ -341,10 +341,15 @@ static inline SHELL_NONNULL(1) uint16_t
   return id;
 }
 
-static inline SHELL_NONNULL(1) void flow_label_work_start(
-    flow_label_work_t *work, uint16_t count, uint16_t start) {
+static inline SHELL_NONNULL(1) void flow_label_work_reset(
+    flow_label_work_t *work, uint16_t count) {
   work->count = 0;
   memset(work->queued, 0, count * sizeof(*work->queued));
+}
+
+static inline SHELL_NONNULL(1) void flow_label_work_start(
+    flow_label_work_t *work, uint16_t count, uint16_t start) {
+  flow_label_work_reset(work, count);
   flow_label_push(work, start);
 }
 
@@ -515,8 +520,7 @@ uint16_t shell_flow_label_exit_bypass(const shell_flow_graph_t *graph,
     uint64_t state[SHELL_FLOW_MAX_POINTS];
     flow_label_work_t work;
     memset(state, 0, n * sizeof(*state));
-    work.count = 0;
-    memset(work.queued, 0, n * sizeof(*work.queued));
+    flow_label_work_reset(&work, n);
     for (uint16_t id = 0; id < n; ++id) {
       if (!shell_flow_point_contains(exits, id))
         continue;
