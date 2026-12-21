@@ -2059,7 +2059,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   *visits += size;
   sg_error_t error = SG_OK;
   operand_storage_t storage;
-  bool creators[SHELL_DEP_MAX_NODES] = {0}, any = false;
+  shell_flow_owner_set_t creators = {0};
+  bool any = false;
   shell_flow_point_set_t cuts = {0};
   uint8_t witness = SHELL_FLOW_NO_OWNER;
   unsigned candidates = flow ? commands->invocation_count : size;
@@ -2078,7 +2079,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     if (!flow)
       continue;
     if (creation == FACT_YES) {
-      creators[owner] = true;
+      shell_flow_owner_insert(&creators, owner);
       any = true;
     }
   }
@@ -2108,7 +2109,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     for (uint16_t j = 0; j < commands->success_count; ++j) {
       uint16_t i = commands->success[j];
       const shell_flow_point_t *point = &flow->points[i];
-      if (!creators[point->owner])
+      if (!shell_flow_owner_contains(&creators, point->owner))
         continue;
       bool unproved =
           bypass ? shell_flow_point_contains(bypass, i)
