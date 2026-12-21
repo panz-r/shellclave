@@ -1035,6 +1035,20 @@ static void test_two_file_budget(void) {
   /* A failed replacement leaves the installed rule intact. */
   check(gate, "discard_item a; discard_item b; discard_item c",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 405);
+  /* Passing one route proof must not satisfy another, even when both
+   * rules reuse the exact same label census. */
+  sg_effect_rule_t same[] = {rule, rule, rule};
+  same[1].id = 406;
+  same[1].action = SG_EFFECT_REQUIRE_NO_FILE_RETRY;
+  same[2].id = 407;
+  same[2].action = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
+  CHECK(sg_gate_set_effect_rules(gate, same, 3) == SG_OK);
+  check(gate, "discard_item a; discard_item b", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 407);
+  check(gate, "discard_item a; discard_item b; discard_item a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 406);
+  check(gate, "discard_item a; discard_item b; discard_item c",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 405);
   sg_gate_free(gate);
   st_policy_free(discard);
   st_policy_free(commands);
