@@ -4154,6 +4154,18 @@ static void test_declared_fresh_key(void) {
   CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
   check(gate, "build_job A && { build_job A || send_job A; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 957);
+  sg_effect_rule_t rules[3] = {rule, rule, rule};
+  rules[0].id = 958;
+  rules[1].id = 959;
+  rules[2].id = 960;
+  rules[0].action = rules[1].action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "build_job A && { build_job A || send_job A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 960);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 960);
+  check(gate, "build_job A && build_job A && send_job A", SG_EFFECT_NO_MATCH, 0,
+        0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(reviser);
   st_policy_free(builder);
