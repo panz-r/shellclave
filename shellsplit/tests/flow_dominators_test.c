@@ -2817,6 +2817,28 @@ static void redirected_metadata_predicates(void) {
   }
 }
 
+static void predicate_setup_dominance(void) {
+  static const char script[] = "[[ -n ready ]] >receipt || fallback";
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t phases;
+  shell_flow_dominators_t dominators;
+  CHECK(shellsplit_test_dep_graph_parse(script, sizeof script - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_OK);
+  CHECK(shell_flow_graph_build(&graph, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &phases);
+  CHECK(phases.setup_count == 1 && phases.invocation_count == 1);
+  uint16_t setup = phases.setup[0], predicate = flow.points[setup].successor[0],
+           fallback = phases.invocation[0];
+  shell_flow_dominators_build(&flow, SHELL_FLOW_ENTRY_ID, &dominators);
+  CHECK(shell_flow_dominates(&dominators, setup, predicate));
+  CHECK(shell_flow_dominates(&dominators, setup, fallback));
+  CHECK(!shell_flow_dominates(&dominators, predicate, fallback));
+  CHECK(shell_flow_immediate_dominator(&dominators, predicate) == setup);
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2863,6 +2885,7 @@ int main(void) {
   negated_predicate_file_setup();
   compound_predicate_outcomes();
   redirected_metadata_predicates();
+  predicate_setup_dominance();
   nested_local_predicate();
   unknown_local_predicates();
   resumed_compound_setup();
