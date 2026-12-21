@@ -4543,6 +4543,20 @@ static void test_declared_attempt_limit(void) {
         SG_VERDICT_DENY, 973);
   rule.first = original;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t bad = rule;
+  bad.join = SG_EFFECT_JOIN_SCOPE;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.second = rule.first;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.invalidator = &rule.first;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  bad = rule;
+  bad.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
+  check(gate, "submit_job A; submit_job A; submit_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 973);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
