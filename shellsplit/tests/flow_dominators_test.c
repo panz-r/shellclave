@@ -418,6 +418,70 @@ static void multi_plane_retries(void) {
         SHELL_FLOW_NO_POINT);
 }
 
+/* Independent product graph over concrete label subsets. Keep every
+ * history, including the empty one, instead of using pair intersections. */
+static uint8_t third_distinct_oracle(const shell_flow_graph_t *graph,
+                                     uint16_t start, const uint8_t *labels) {
+  uint8_t histories[4] = {0}, witness = 0;
+  histories[start] = 1u;
+  bool changed;
+  do {
+    changed = false;
+    for (uint16_t id = 0; id < graph->point_count; ++id) {
+      unsigned at = labels[id] ? 1u << (labels[id] - 1u) : 0;
+      for (unsigned before = 0; before < 8; ++before) {
+        if (!(histories[id] & (1u << before)))
+          continue;
+        unsigned after = before | at;
+        if (after == 7u) {
+          witness |= (uint8_t)(1u << id);
+          continue;
+        }
+        uint8_t budget = (uint8_t)(1u << after);
+        const shell_flow_point_t *point = &graph->points[id];
+        for (uint8_t e = 0; e < point->successor_count; ++e) {
+          uint16_t to = point->successor[e];
+          if (!(histories[to] & budget)) {
+            histories[to] |= budget;
+            changed = true;
+          }
+        }
+      }
+    }
+  } while (changed);
+  return witness;
+}
+
+static void check_third_distinct(const shell_flow_graph_t *graph,
+                                 uint16_t start, const uint8_t *labels) {
+  uint8_t witness = third_distinct_oracle(graph, start, labels);
+  uint16_t got = shell_flow_label_third_distinct(graph, start, labels);
+  if (got == SHELL_FLOW_NO_POINT)
+    CHECK(!witness);
+  else
+    CHECK(got < graph->point_count && (witness & (1u << got)));
+}
+
+static void all_three_point_budgets(void) {
+  shell_flow_graph_t graph = {.point_count = 3};
+  for (unsigned sample = 0; sample < 343; ++sample) {
+    unsigned code = sample;
+    for (uint16_t id = 0; id < 3; ++id) {
+      unsigned mask = code % 7u;
+      code /= 7u;
+      graph.points[id].successor_count = 0;
+      for (uint16_t to = 0; to < 3; ++to)
+        if (mask & (1u << to))
+          graph.points[id].successor[graph.points[id].successor_count++] = to;
+    }
+    for (unsigned labels = 0; labels < 64; ++labels) {
+      uint8_t at[3] = {labels & 3u, (labels >> 2u) & 3u, labels >> 4u};
+      for (uint16_t root = 0; root < 3; ++root)
+        check_third_distinct(&graph, root, at);
+    }
+  }
+}
+
 static void all_four_point_graphs(void) {
   /* Each point can have no successors, one of four, or one of six pairs.
    * Covers disconnected, cyclic, irreducible and reflexive-edge graphs. */
@@ -1695,6 +1759,7 @@ static void uncertified_compounds(void) {
 }
 
 int main(void) {
+  all_three_point_budgets();
   all_four_point_graphs();
   multi_plane_retries();
   larger_graphs();
