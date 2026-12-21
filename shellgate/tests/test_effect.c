@@ -4457,6 +4457,16 @@ static void test_declared_source_fields(void) {
   check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_UNKNOWN, 840);
   model.from_end = false;
   model.argument = 1;
+  st_policy_t *singleton_shape = command_policy("catalog_fixture * tail");
+  model.shape_policy = singleton_shape;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.fields = NULL;
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_UNKNOWN, 840);
+  fields.fields = "11:./a.fixture,";
+  check_source_fields(gate, glob, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  model.shape_policy = shape;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(singleton_shape);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
