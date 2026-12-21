@@ -2228,24 +2228,6 @@ static SHELL_NONNULL(1,
   }
 }
 
-/* Labels are assigned by first occurrence, so their equality pattern is
- * sufficient. Different questions about the same labels are independent. */
-static SHELL_NONNULL(1, 2) uint16_t
-    memoized_file_route_conflict(const shell_flow_graph_t *flow,
-                                 file_route_memo_t *memo,
-                                 file_route_query_t query) {
-  uint8_t bit = (uint8_t)(1u << query);
-  if (!(memo->known & bit)) {
-    memo->witness[query] =
-        query == FILE_ROUTE_DISTINCT
-            ? shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, memo->labels)
-            : shell_flow_label_third_distinct(flow, SHELL_FLOW_ENTRY_ID,
-                                              memo->labels);
-    memo->known |= bit;
-  }
-  return memo->witness[query];
-}
-
 /* These unary selectors consume the same operand projection. Compare
  * fields, not backing allocations or padding in copied model records. */
 static SHELL_NONNULL(1,
@@ -2265,6 +2247,31 @@ typedef struct {
   uint8_t selected_labels, unresolved_owner;
   bool order_ready;
 } file_route_index_t;
+
+/* Labels are assigned by first occurrence, so their equality pattern is
+ * sufficient. Different questions about the same labels are independent. */
+static SHELL_NONNULL(1, 2) uint16_t
+    memoized_file_route_conflict(const shell_flow_graph_t *flow,
+                                 file_route_index_t *index,
+                                 file_route_query_t query) {
+  file_route_memo_t *memo = &index->memo;
+  uint8_t bit = (uint8_t)(1u << query);
+  if (!(memo->known & bit)) {
+    uint16_t witness;
+    if (query == FILE_ROUTE_DISTINCT)
+      witness =
+          shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, memo->labels);
+    else if (index->order_ready && index->order.acyclic)
+      witness = shell_flow_label_third_distinct_ordered(flow, &index->order,
+                                                        memo->labels);
+    else
+      witness = shell_flow_label_third_distinct(flow, SHELL_FLOW_ENTRY_ID,
+                                                memo->labels);
+    memo->witness[query] = witness;
+    memo->known |= bit;
+  }
+  return memo->witness[query];
+}
 
 static SHELL_NONNULL(1, 2, 3) uint16_t
     memoized_route_repeat(const shell_flow_graph_t *flow,
@@ -2389,7 +2396,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     else if (index->selected_labels >
              (step->route_query == FILE_ROUTE_DISTINCT ? 1u : 2u))
       conflict = memoized_file_route_conflict(
-          flow, &index->memo, (file_route_query_t)step->route_query);
+          flow, index, (file_route_query_t)step->route_query);
     if (conflict != SHELL_FLOW_NO_POINT)
       witness = flow->points[conflict].owner;
   }
