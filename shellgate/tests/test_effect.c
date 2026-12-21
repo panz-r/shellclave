@@ -1062,6 +1062,19 @@ static void test_two_file_budget(void) {
         "if probe; then discard_item a; else discard_item b; fi; "
         "discard_item c",
         SG_EFFECT_NO_MATCH, 0, 0);
+  /* Use the existing predicate-pipeline status graph. A branch skipped
+   * by the composite result does not consume any route's budget. */
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  check(gate,
+        "discard_item a; discard_item b; "
+        "[[ a == a ]] | [[ b != b ]] && discard_item c",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "discard_item a; discard_item b; "
+        "! [[ a == a ]] | [[ b != b ]] && discard_item c",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 405);
   sg_gate_free(gate);
   st_policy_free(discard);
   st_policy_free(commands);
