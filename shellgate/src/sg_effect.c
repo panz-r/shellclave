@@ -895,10 +895,10 @@ static inline size_t certified_word_width(const shell_dep_word_value_t *value) {
 static SHELL_NONNULL(1, 4, 6) bool copy_certified_field(
     const shell_dep_cmd_t *cmd, uint32_t token,
     const shell_dep_word_value_t *value, char *word, size_t capacity,
-    size_t *length, size_t index) {
+    size_t *length, size_t index, shell_netstring_view_t *previous) {
   if (certified_word_width(value) > 1u)
     return copy_framed_operand(value->netargv, value->length, index, word,
-                               capacity, length, NULL);
+                               capacity, length, previous);
   return decode_arg(cmd, token, word, capacity, length, value);
 }
 
@@ -908,7 +908,7 @@ static SHELL_NONNULL(1, 4, 6) bool copy_certified_field(
 static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
     const shell_dep_node_t *node, const sg_effect_operand_model_t *model,
     const shell_command_arguments_t *arguments, char *word, size_t capacity,
-    operand_selection_t *selection) {
+    operand_selection_t *selection, sg_effect_operand_bytes_t marker) {
   const shell_dep_cmd_t *cmd = &node->cmd;
   size_t wanted = model->argument;
   if (model->from_end) {
@@ -923,18 +923,40 @@ static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
   if (!wanted)
     return;                       /* argv[0] is not an operand. */
   size_t remaining = wanted - 1u; /* Direct command head contributed one. */
+  uint32_t prior_token = 0;
+  size_t prior_width = 0;
+  const shell_dep_word_value_t *prior_value = NULL;
   for (uint32_t i = 1; i < cmd->token_count; ++i) {
     const shell_dep_word_value_t *value =
         shell_command_argument_value(node, arguments, i);
     size_t fields = certified_word_width(value);
     if (remaining >= fields) {
       remaining -= fields;
+      if (marker.length && fields) {
+        prior_token = i;
+        prior_value = value;
+        prior_width = fields;
+      }
       continue;
     }
+    shell_netstring_view_t previous = {0};
+    bool same_word = marker.length && remaining;
     if (!copy_certified_field(cmd, i, value, word, capacity, &selection->length,
-                              remaining))
+                              remaining, same_word ? &previous : NULL))
       return;
     selection->slot = (uint32_t)wanted;
+    if (same_word) {
+      selection->after_marker =
+          same_operand_word(previous.payload, previous.payload_length, marker);
+    } else if (prior_width) {
+      char adjacent[SG_EFFECT_MAX_OPERAND_TEXT];
+      size_t length;
+      selection->after_marker =
+          copy_certified_field(cmd, prior_token, prior_value, adjacent,
+                               sizeof adjacent, &length, prior_width - 1u,
+                               NULL) &&
+          same_operand_word(adjacent, length, marker);
+    }
     return;
   }
 }
@@ -969,10 +991,10 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
     selection->shape = SHAPE_EXCLUDED;
     return true;
   }
-  if (*saved == FACT_YES && !marker.length) {
+  if (*saved == FACT_YES) {
     selection->shape = SHAPE_MATCHED;
     select_certified_operand(node, model, subjects->arguments, word, capacity,
-                             selection);
+                             selection, marker);
     return true;
   }
 
