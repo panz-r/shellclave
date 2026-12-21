@@ -411,6 +411,42 @@ static void test_declared_stdin_classes(void) {
   check_with_limits(gate, "worker --batch 3<public-data", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  /* Independently check all nonempty subsets of the three exercised
+   * route classes against each known source and the file/document join. */
+  static const char *fixtures[] = {
+      "worker --batch <params",
+      "worker --batch <<<params",
+      "producer | worker --batch",
+      ("if probe; then exec <left || exit 1; "
+       "else exec <<<right || exit 1; fi; worker --batch"),
+      "worker --batch",
+  };
+  static const uint8_t expected[] = {
+      SHELL_DEP_LAUNCH_STDIN_FILE,
+      SHELL_DEP_LAUNCH_STDIN_DOCUMENT,
+      SHELL_DEP_LAUNCH_STDIN_PIPE,
+      SHELL_DEP_LAUNCH_STDIN_FILE | SHELL_DEP_LAUNCH_STDIN_DOCUMENT,
+      SHELL_DEP_LAUNCH_STDIN_INHERITED,
+  };
+  for (uint16_t mask = 1; mask < 8; ++mask) {
+    rule.first.allowed_stdin_routes = mask;
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    for (size_t j = 0; j < sizeof expected / sizeof expected[0]; ++j) {
+      unsigned allowed = 0, forbidden = 0;
+      for (unsigned bit = 1; bit <= SHELL_DEP_LAUNCH_STDIN_INHERITED;
+           bit <<= 1) {
+        if (expected[j] & bit) {
+          allowed += !!(mask & bit);
+          forbidden += !(mask & bit);
+        }
+      }
+      sg_effect_status_t state =
+          forbidden ? (allowed ? SG_EFFECT_UNKNOWN : SG_EFFECT_MATCH)
+                    : SG_EFFECT_NO_MATCH;
+      check_with_limits(gate, fixtures[j], &limits, state,
+                        forbidden ? SG_VERDICT_DENY : 0, forbidden ? 982 : 0);
+    }
+  }
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
