@@ -4110,6 +4110,50 @@ static void test_declared_expanded_operand(void) {
   st_policy_free(shape);
 }
 
+static void test_declared_data_argument(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("record_value * *");
+  add_command_pattern(commands, "record_value *");
+  add_command_pattern(commands, "record_value * * *");
+  add_command_pattern(commands, "command record_value * *");
+  add_command_pattern(commands, "exit 0");
+  add_command_pattern(commands, "probe");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *owner = command_policy("record_value * *");
+  add_command_pattern(owner, "record_value *");
+  add_command_pattern(owner, "record_value * * *");
+  st_policy_t *shape = command_policy("record_value * *");
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("record_value"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 830,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_IS_DATA,
+                .argument_marker = "--",
+                .argument_marker_length = 2,
+                .owner_policy = owner,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "record_value -- -data", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "record_value -- '-data with space'", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t wrong = check(gate, "record_value -q -data",
+                                   SG_EFFECT_MATCH, SG_VERDICT_DENY, 830);
+  CHECK(graph.nodes[wrong.first_owner].cmd.token_count == 3);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 830);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+  st_policy_free(owner);
+  st_policy_free(commands);
+}
+
 static void test_static_effect_argument_shape(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -4139,6 +4183,7 @@ int main(void) {
   test_effect_argument_view();
   test_occurrence_local_effect_arguments();
   test_declared_expanded_operand();
+  test_declared_data_argument();
   test_static_effect_argument_shape();
   test_explicit_launch_stdin();
   test_paths_and_atomic_install(gate);
