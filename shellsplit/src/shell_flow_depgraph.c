@@ -191,11 +191,16 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         stage[i] = CONTROL_PIPE_MEMBER;
         model->stages[i] = recipe;
       }
-      if (shell_dep_pipeline_invocation(&node->cmd)) {
-        uint32_t head_id = open_pipe - 1u;
+      bool invokes = shell_dep_pipeline_invocation(&node->cmd);
+      uint32_t head_id = open_pipe - 1u;
+      if (invokes || node->cmd.status_file_redirections) {
         if (model->pipeline_phase_owner[head_id])
           return false;
         model->pipeline_phase_owner[head_id] = (uint8_t)(i + 1u);
+      }
+      if (node->cmd.status_file_redirections)
+        model->stages[head_id].flags |= CONTROL_SETUP;
+      if (invokes) {
         uint8_t kind = CONTROL_PIPE_INDEPENDENT_RETURN;
         if (node->cmd.status_builtin_return)
           kind = node->cmd.status_builtin_return == SHELL_DEP_RETURN_SUCCESS
@@ -205,15 +210,13 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
           kind = node->cmd.pipeline_negated ? CONTROL_PIPE_TAIL_INVERTED
                                             : CONTROL_PIPE_TAIL_RETURN;
         model->stages[head_id].pipeline_kind = kind;
-        if (node->cmd.status_file_redirections) {
+        if (node->cmd.status_file_redirections &&
+            kind == CONTROL_PIPE_FIXED_SUCCESS &&
+            shell_dep_pipeline_tail(pipe)) {
           control_stage_t *head = &model->stages[head_id];
-          head->flags |= CONTROL_SETUP;
-          if (kind == CONTROL_PIPE_FIXED_SUCCESS &&
-              shell_dep_pipeline_tail(pipe)) {
-            head->flags |= CONTROL_PIPE_SPLIT_FIXED_SETUP;
-            if (node->cmd.pipeline_negated)
-              head->flags |= CONTROL_PIPE_INVERTED_FIXED_SETUP;
-          }
+          head->flags |= CONTROL_PIPE_SPLIT_FIXED_SETUP;
+          if (node->cmd.pipeline_negated)
+            head->flags |= CONTROL_PIPE_INVERTED_FIXED_SETUP;
         }
       }
       if (shell_dep_pipeline_tail(pipe)) {
