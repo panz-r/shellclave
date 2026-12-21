@@ -377,13 +377,15 @@ uint16_t shell_flow_label_third_distinct(const shell_flow_graph_t *graph,
     shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
     for (uint16_t e = 0; e < next.count; ++e) {
       uint16_t to = next.points[e];
-      bool changed = shell_budget_two_merge(&in[to], history);
       if (!shell_flow_point_contains(&seen, to)) {
         shell_flow_point_insert(&seen, to);
-        changed = true; /* Reach with an empty history is still a change. */
+        /* First arrival has no prior history to join, including when
+         * this arrival is an empty but reachable path. */
+        in[to] = history;
+      } else if (!shell_budget_two_merge(&in[to], history)) {
+        continue;
       }
-      if (changed)
-        flow_label_push(&work, to);
+      flow_label_push(&work, to);
     }
   }
   return SHELL_FLOW_NO_POINT;
