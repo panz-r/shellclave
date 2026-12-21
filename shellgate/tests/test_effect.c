@@ -1175,6 +1175,8 @@ static void test_two_file_budget(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("discard_item *");
   add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
   add_command_pattern(commands, "exit 0");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *discard = command_policy("discard_item *");
@@ -1195,6 +1197,7 @@ static void test_two_file_budget(void) {
   const char *const covered[] = {
       "probe",
       "discard_item a; discard_item b",
+      "discard_item a; discard_item b; false && discard_item c",
       "discard_item a; discard_item b; discard_item ./a; discard_item "
       "/project/b",
       "if probe; then discard_item a; else discard_item b; fi; discard_item c",
@@ -1206,6 +1209,7 @@ static void test_two_file_budget(void) {
     check(gate, covered[j], SG_EFFECT_NO_MATCH, 0, 0);
   const char *const unproved[] = {
       "discard_item a; discard_item b; discard_item c",
+      "discard_item a; discard_item b; ! false && discard_item c",
       "discard_item a && discard_item b || discard_item c",
       "if probe; then discard_item a; discard_item b; else discard_item a; fi; "
       "discard_item c",
