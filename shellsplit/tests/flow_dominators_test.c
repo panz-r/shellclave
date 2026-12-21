@@ -1685,6 +1685,9 @@ static void passive_pipeline_file_setup(void) {
   expect_passive_pipeline_setup("(( 1 )) 2<>trace | [[ -f config ]]",
                                 SHELL_COMMAND_ARITHMETIC, true,
                                 SHELL_STATUS_EITHER);
+  expect_passive_pipeline_setup("! (( 1 )) | [[ b != b ]] 1<>trace",
+                                SHELL_COMMAND_CONDITIONAL, false,
+                                SHELL_STATUS_SUCCESS);
 }
 
 static void redirect_only_pipeline_opens(void) {
