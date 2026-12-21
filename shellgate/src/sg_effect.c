@@ -1112,6 +1112,45 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
   return SG_OK;
 }
 
+enum { EFFECT_SUBJECT_UNTESTED = 3 };
+
+typedef struct {
+  const st_policy_t *policy[2];
+  uint8_t truth[2][SHELL_DEP_MAX_NODES];
+  uint8_t replace;
+} env_subject_index_t;
+
+/* A policy membership result depends on the borrowed policy, unchanged
+ * graph owner and argument view, not on the environment fact being checked.
+ * Two entries keep both pipeline roles hot without per-rule storage. */
+static SHELL_NONNULL(1, 2, 5) fact_truth_t
+    env_subject_test(env_subject_index_t *index, const shell_dep_graph_t *graph,
+                     uint32_t owner, const st_policy_t *policy,
+                     sg_error_t *error,
+                     const shell_command_arguments_t *arguments) {
+  if (!policy)
+    return FACT_YES;
+  unsigned slot;
+  if (index->policy[0] == policy)
+    slot = 0;
+  else if (index->policy[1] == policy)
+    slot = 1;
+  else {
+    slot = index->replace;
+    index->replace ^= 1u;
+    index->policy[slot] = policy;
+    memset(index->truth[slot], EFFECT_SUBJECT_UNTESTED, graph->node_count);
+  }
+  uint8_t *saved = &index->truth[slot][owner];
+  if (*saved != EFFECT_SUBJECT_UNTESTED)
+    return (fact_truth_t)*saved;
+  fact_truth_t truth =
+      command_test(&graph->nodes[owner], policy, error, arguments);
+  if (*error == SG_OK)
+    *saved = (uint8_t)truth;
+  return truth;
+}
+
 typedef struct {
   const char *name; /* NULL until a complete scan of this evaluation's graph. */
   size_t length;
@@ -1230,13 +1269,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
 }
 
 /* A NULL owner index retains every represented command candidate. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
-    eval_required_env(const sg_effect_step_t *step,
-                      const shell_dep_graph_t *graph,
-                      const shell_flow_command_index_t *reachable,
-                      env_prefix_index_t *index, uint32_t *visits,
-                      sg_effect_result_t *best, int *rank, bool *decided,
-                      const shell_command_arguments_t *arguments) {
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t eval_required_env(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_command_index_t *reachable, env_prefix_index_t *index,
+    env_subject_index_t *subjects, uint32_t *visits, sg_effect_result_t *best,
+    int *rank, bool *decided, const shell_command_arguments_t *arguments) {
   const sg_effect_clause_t *c = &step->rule.first;
   const char *name = c->environment_assignment;
   size_t name_length = step->env_name_length;
@@ -1261,8 +1298,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         literal_prefix_test(index->latest[i], value, value_length);
     if (predicate == FACT_YES)
       continue;
-    fact_truth_t subject =
-        command_test(node, c->owner_policy, &error, arguments);
+    fact_truth_t subject = env_subject_test(subjects, graph, i, c->owner_policy,
+                                            &error, arguments);
     if (error != SG_OK)
       return error;
     if (subject == FACT_NO)
@@ -1316,12 +1353,12 @@ static SHELL_NONNULL(1) bool indexed_pipe_endpoints(
 
 /* Positive pipe edges already encode the descriptor endpoints. Cache
  * each endpoint test by owner and role; redirects can create fan-out. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     eval_pipe_env(const sg_effect_step_t *step, const shell_dep_graph_t *graph,
                   env_prefix_index_t *index, pipe_endpoint_index_t *pipes,
-                  uint32_t *visits, sg_effect_result_t *best, int *rank,
-                  bool *decided, const shell_command_arguments_t *arguments) {
-  enum { UNTESTED = 3 };
+                  env_subject_index_t *subjects, uint32_t *visits,
+                  sg_effect_result_t *best, int *rank, bool *decided,
+                  const shell_command_arguments_t *arguments) {
   bool agreement = step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL;
   const char *name = step->rule.first.environment_name;
   size_t name_length = step->env_name_length;
@@ -1335,9 +1372,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   if (error != SG_OK)
     return error;
 
-  uint8_t subject[2][SHELL_DEP_MAX_NODES], literal[SHELL_DEP_MAX_NODES];
-  memset(subject, UNTESTED, sizeof(subject));
-  memset(literal, UNTESTED, sizeof(literal));
+  uint8_t literal[SHELL_DEP_MAX_NODES];
+  memset(literal, EFFECT_SUBJECT_UNTESTED, sizeof(literal));
   const st_policy_t *policies[2] = {step->rule.first.owner_policy,
                                     step->rule.second.owner_policy};
   if (!pipes->ready)
@@ -1365,13 +1401,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     uint32_t owner[2] = {edge->from, edge->to};
     fact_truth_t scope = FACT_YES, proof = FACT_YES;
     for (unsigned j = 0; j < 2; ++j) {
-      if (subject[j][owner[j]] == UNTESTED)
-        subject[j][owner[j]] = (uint8_t)command_test(
-            &graph->nodes[owner[j]], policies[j], &error, arguments);
+      fact_truth_t subject = env_subject_test(subjects, graph, owner[j],
+                                              policies[j], &error, arguments);
       if (error != SG_OK)
         return error;
-      if (subject[j][owner[j]] < scope)
-        scope = subject[j][owner[j]];
+      if (subject < scope)
+        scope = subject;
       if (scope == FACT_NO)
         break;
     }
@@ -1382,7 +1417,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                    index->latest[owner[1]]);
     } else {
       for (unsigned j = 0; j < 2; ++j) {
-        if (literal[owner[j]] == UNTESTED)
+        if (literal[owner[j]] == EFFECT_SUBJECT_UNTESTED)
           literal[owner[j]] = (uint8_t)literal_prefix_test(
               index->latest[owner[j]], value, value_length);
         if (literal[owner[j]] < proof)
@@ -1960,6 +1995,9 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   shell_flow_command_index_t commands;
   env_prefix_index_t env_prefix;
   env_prefix.name = NULL;
+  env_subject_index_t env_subjects;
+  env_subjects.policy[0] = env_subjects.policy[1] = NULL;
+  env_subjects.replace = 0;
   pipe_endpoint_index_t pipes;
   pipes.ready = false;
   cleanup_flow_index_t cleanup_index;
@@ -2015,8 +2053,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL ||
         step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL) {
       bool decided = false;
-      error = eval_pipe_env(step, graph, &env_prefix, &pipes, &visits, &best,
-                            &rank, &decided, arguments);
+      error = eval_pipe_env(step, graph, &env_prefix, &pipes, &env_subjects,
+                            &visits, &best, &rank, &decided, arguments);
       if (error != SG_OK)
         return error;
       if (decided)
@@ -2036,8 +2074,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (queries & SG_FLOW_UNARY_ENV) {
       bool decided = false;
       error = eval_required_env(step, graph, modeled ? &commands : NULL,
-                                &env_prefix, &visits, &best, &rank, &decided,
-                                arguments);
+                                &env_prefix, &env_subjects, &visits, &best,
+                                &rank, &decided, arguments);
       if (error != SG_OK)
         return error;
       if (decided)

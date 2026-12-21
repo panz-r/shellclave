@@ -1344,6 +1344,20 @@ static void test_pipe_environment_literal(void) {
         "SORT_OTHERX=A SORT_LOCALE=C sort_rows | "
         "SORT_OTHERX=A SORT_LOCALE=C join_rows",
         SG_EFFECT_NO_MATCH, 0, 0);
+  const char shared_subjects[] = "SORT_OTHERX=A SORT_LOCALE=C sort_rows | "
+                                 "SORT_OTHERX=A SORT_LOCALE=C join_rows";
+  CHECK(shell_dep_graph_parse(shared_subjects, sizeof(shared_subjects) - 1,
+                              "/project", NULL, &graph) == SHELL_DEP_OK);
+  st_policy_stats_t sort_before, sort_after, join_before, join_after;
+  st_policy_get_stats(sort, &sort_before);
+  st_policy_get_stats(join, &join_before);
+  sg_effect_result_t effect;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
+  st_policy_get_stats(sort, &sort_after);
+  st_policy_get_stats(join, &join_after);
+  CHECK(effect.status == SG_EFFECT_NO_MATCH);
+  CHECK(sort_after.eval_count == sort_before.eval_count + 1);
+  CHECK(join_after.eval_count == join_before.eval_count + 1);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   rule.second.environment_name = "SORT_OTHERX";
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
