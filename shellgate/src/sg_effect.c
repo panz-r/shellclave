@@ -1689,15 +1689,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
 
 /* Destination rules enumerate dependency owners, not program points. Other
  * reachability clients can consume the point index without this projection. */
-static SHELL_NONNULL(1, 2, 3) void index_reached_invocations(
-    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+static SHELL_NONNULL(1, 2, 3) void index_reached_owners(
+    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
     bool *owners, uint32_t owner_count) {
   memset(owners, 0, owner_count * sizeof(*owners));
-  for (uint16_t i = 0; i < flow->point_count; ++i) {
-    const shell_flow_point_t *p = &flow->points[i];
-    if (p->kind == SHELL_FLOW_INVOKE && shell_flow_point_contains(reached, i))
-      owners[p->owner] = true;
-  }
+  for (uint16_t i = 0; i < commands->invocation_count; ++i)
+    owners[flow->points[commands->invocation[i]].owner] = true;
 }
 
 sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
@@ -1713,8 +1710,10 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   trace.verifier = NULL;
   prior_success_result_t memo = {.target = NULL};
   bool model_checked = false, modeled = false;
-  bool point_indexed = false, invocation_indexed = false, reversed = false;
+  bool point_indexed = false, commands_indexed = false, owners_indexed = false;
+  bool reversed = false;
   shell_flow_point_set_t reached;
+  shell_flow_command_index_t commands;
   bool reachable_owner[SHELL_DEP_MAX_NODES];
   shell_flow_reverse_t reverse;
   for (size_t p = 0; p < plan->count; ++p) {
@@ -1748,10 +1747,14 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       point_indexed = true;
     }
-    if (owners_needed && modeled && !invocation_indexed) {
-      index_reached_invocations(&flow, &reached, reachable_owner,
-                                graph->node_count);
-      invocation_indexed = true;
+    if (owners_needed && modeled && !commands_indexed) {
+      shell_flow_command_index_build(&flow, &reached, &commands);
+      commands_indexed = true;
+    }
+    if (owners_needed && modeled && !owners_indexed) {
+      index_reached_owners(&flow, &commands, reachable_owner,
+                           graph->node_count);
+      owners_indexed = true;
     }
     if (cleanup) {
       error =
