@@ -2240,6 +2240,8 @@ static void all_small_forward_planes(void) {
     shell_flow_forward_index(&graph, 0, &reached);
     shell_flow_order_t order;
     shell_flow_order_build(&graph, &reached, &order);
+    shell_flow_components_t index;
+    shell_flow_components_build(&graph, &reached, &index);
     const uint8_t observe[3] = {1, 2, 1};
     for (unsigned m = 0; m < 64; ++m) {
       const uint64_t seeds[3] = {m & 3u, m >> 2u & 3u, m >> 4u};
@@ -2249,6 +2251,11 @@ static void all_small_forward_planes(void) {
             oracle_forward_planes(&graph, &reached, seeds, observe, barrier);
         uint16_t found = shell_flow_label_barrier(&graph, &reached, seeds,
                                                   observe, barrier, 1);
+        CHECK(found == SHELL_FLOW_NO_POINT
+                  ? !expected
+                  : found < 3 && (expected & (1u << found)));
+        found = shell_flow_label_barrier_components(&graph, &index, seeds,
+                                                    observe, barrier, 1);
         CHECK(found == SHELL_FLOW_NO_POINT
                   ? !expected
                   : found < 3 && (expected & (1u << found)));
