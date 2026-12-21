@@ -333,6 +333,24 @@ static void test_declared_stdin_classes(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "true && worker --batch", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 982);
+  sg_effect_rule_t stream = {
+      .id = 983,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PIPE_STDOUT_ONLY,
+      .first = {.kind = SG_EFFECT_PIPE_STDOUT_TO_STDIN,
+                .owner_policy = commands,
+                .peer_policy = worker},
+  };
+  rule.first.allowed_stdin_routes = SHELL_DEP_LAUNCH_STDIN_PIPE;
+  const sg_effect_rule_t pair[] = {rule, stream};
+  CHECK(sg_gate_set_effect_rules(gate, pair, 2) == SG_OK);
+  check_with_limits(gate, "producer | worker --batch", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "producer |& worker --batch", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 983);
+  check_with_limits(gate, "worker --batch <params", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 982);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
