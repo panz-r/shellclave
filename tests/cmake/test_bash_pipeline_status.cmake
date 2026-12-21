@@ -240,3 +240,15 @@ file(WRITE "${move_path}" "retained\nstill-here\n")
 check_pipeline(+o 0
   "[[ a == a ]] | { read -r line && [[ \"\$line\" == retained ]] && ! { read -r other <&2; } 2>/dev/null; } 2<${move_path} 0<&2-")
 file(REMOVE "${move_path}")
+
+# Outside a pipeline, a simple command inverts failed setup but a
+# compound predicate does not invert failure that occurs before its body.
+check_pipeline(+o 0 [=[{ ! true >/dev/null/missing 2>&1; } 2>/dev/null]=])
+check_pipeline(+o 1 [=[{ ! [[ -z ready ]] >/dev/null/missing 2>&1; } 2>/dev/null]=])
+check_pipeline(+o 1 [=[{ ! (( 0 )) 2</dev/null/missing 0<&2-; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[! (( 0 )) 2</dev/null 0<&2-]=])
+
+check_pipeline(+o 0 [=[if true 2</dev/null 0<&2-; then true; else false; fi]=])
+check_pipeline(+o 1 [=[{ if true 2</dev/null/missing 0<&2-; then true; else false; fi; } 2>/dev/null]=])
+check_pipeline(+o 0 [=[case build in build) true >/dev/null 1>&- && true;; esac]=])
+check_pipeline(+o 1 [=[{ case build in build) true >/dev/null/missing 1>&- && true;; esac; } 2>/dev/null]=])
