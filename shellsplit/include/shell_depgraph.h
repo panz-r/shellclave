@@ -479,7 +479,7 @@ typedef enum {
  * A certified run has a head, zero or more middle members, and one tail
  * carrying its whole normal result, after pipeline negation. The marks refer
  * to command publication order, not to byte-flow edges or pipe endpoints.
- * A SIMPLE owner in a certified run denotes its single bare invocation. */
+ * A SIMPLE owner in a certified run denotes its single modeled invocation. */
 typedef enum {
   SHELL_DEP_PIPE_STATUS_NONE,
   SHELL_DEP_PIPE_STATUS_UNSUPPORTED,
@@ -740,8 +740,8 @@ typedef struct {
   bool
       has_redirections; /* Explicit setup for any kind, including unused copies.
                          */
-  /* A supported foreground stage outside a pipeline whose explicit
-   * redirections are only static pathname opens: stdin input, stdout/stderr
+  /* A supported foreground stage whose explicit redirections are only
+   * static pathname opens: stdin input, stdout/stderr
    * output or append. A failed open precedes body evaluation. Simple command
    * failure is subject to !; a local compound predicate's setup failure is
    * not inverted. Other effects are not certified by this bit. Imported or

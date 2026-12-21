@@ -13794,7 +13794,8 @@ static SHELL_NONNULL(1) bool dep_direct_external(const shell_dep_cmd_t *cmd) {
  * second command parse. Direct lookup already certifies argv[0]. */
 static SHELL_NONNULL(1) bool dep_pipeline_external_shape(
     const shell_dep_cmd_t *cmd) {
-  if (!dep_pipeline_direct_argv(cmd) || cmd->has_redirections ||
+  if (!dep_pipeline_direct_argv(cmd) ||
+      (cmd->has_redirections && !cmd->status_file_redirections) ||
       !dep_direct_external(cmd))
     return false;
   for (uint32_t i = 1; i < cmd->token_count; ++i) {
@@ -15175,7 +15176,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t returning = cmd->pipeline_negated ? shell_status_invert(raw) : raw;
   bool invokes = external || fixed != SHELL_DEP_RETURN_UNPROVED;
   if ((!local && !invokes) || (invokes && run->invoked) ||
-      cmd->has_redirections || !raw || (raw & ~SHELL_STATUS_EITHER) ||
+      (cmd->has_redirections && !(external && cmd->status_file_redirections)) ||
+      !raw || (raw & ~SHELL_STATUS_EITHER) ||
       returning != context->event_static_status[event] ||
       context->owner_setup_stop[owner] != UINT32_MAX ||
       (run->count && run->negated != cmd->pipeline_negated)) {
@@ -34952,11 +34954,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.has_redirections =
         lexical_documents[si].type == SHELL_TYPE_HEREDOC ||
         lexical_documents[si].type == SHELL_TYPE_HERESTRING;
-    bool file_redirections =
-        !depth && (range->kind == SHELL_COMMAND_SIMPLE || compound_command) &&
-        !node->cmd.has_redirections &&
-        execution->pipeline.range_connector[si] != SHELL_TYPE_PIPELINE &&
-        successor != SHELL_TYPE_PIPELINE && !range_backgrounded;
+    bool setup_pipeline =
+        execution->pipeline.range_connector[si] == SHELL_TYPE_PIPELINE ||
+        successor == SHELL_TYPE_PIPELINE;
+    bool file_redirections = !depth &&
+                             (range->kind == SHELL_COMMAND_SIMPLE ||
+                              (compound_command && !setup_pipeline)) &&
+                             !node->cmd.has_redirections && !range_backgrounded;
     bool redirect_only = range->kind == SHELL_COMMAND_SIMPLE;
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
@@ -34977,7 +34981,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.status_file_redirections =
         node->cmd.has_redirections && file_redirections;
     node->cmd.status_redirect_only =
-        redirect_only && node->cmd.status_file_redirections &&
+        redirect_only && !setup_pipeline &&
+        node->cmd.status_file_redirections &&
         range->pipeline_time_mode == SHELL_PIPE_TIME_NONE;
     node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
     node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
@@ -36303,13 +36308,15 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
               ? dep_null_command_status(&parse_context, source_event,
                                         &test_source->null_mutations)
               : DEP_STATUS_EITHER;
+      /* Resumed source walks can enter below the initial setup census. */
       bool in_pipeline =
           execution->pipeline.range_connector[si] == SHELL_TYPE_PIPELINE ||
           execution->pipeline.range_successor[si] == SHELL_TYPE_PIPELINE;
       if (in_pipeline)
         node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
       if (in_pipeline && command == 0 && !depth && !expansion_outcomes &&
-          tokens->count == node->cmd.token_count &&
+          (tokens->count == node->cmd.token_count ||
+           node->cmd.status_file_redirections) &&
           outcomes == DEP_STATUS_EITHER &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
           dep_foreground_transfer(&node->cmd) &&
