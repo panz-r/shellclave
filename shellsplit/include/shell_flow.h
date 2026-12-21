@@ -249,6 +249,15 @@ void shell_flow_reverse_cut_index(const shell_flow_graph_t *graph,
                                   shell_flow_point_set_t *out)
     SHELL_NONNULL(1, 2, 3, 5, 6);
 
+/* The uncut backward closure, with the same graph, index, roots and
+ * output contract as shell_flow_reverse_cut_index. Useful for repeated
+ * membership queries such as whether a phase can reach a modeled exit. */
+void shell_flow_reverse_index(const shell_flow_graph_t *graph,
+                              const shell_flow_reverse_t *index,
+                              const uint16_t *roots, uint16_t root_count,
+                              shell_flow_point_set_t *out)
+    SHELL_NONNULL(1, 2, 3, 5);
+
 /* Find a point that can be the second distinct nonzero label on a route
  * from start, or NO_POINT if no such route exists. labels has one value
  * per point, in 0..253; zero means this point consumes no label. IDs and

@@ -173,16 +173,15 @@ bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,
   return true;
 }
 
-void shell_flow_reverse_cut_index(const shell_flow_graph_t *graph,
-                                  const shell_flow_reverse_t *index,
-                                  const uint16_t *roots, uint16_t root_count,
-                                  const shell_flow_point_set_t *cuts,
-                                  shell_flow_point_set_t *out) {
+static inline SHELL_NONNULL(1, 2, 3, 6) void flow_reverse_close(
+    const shell_flow_graph_t *graph, const shell_flow_reverse_t *index,
+    const uint16_t *roots, uint16_t root_count,
+    const shell_flow_point_set_t *cuts, shell_flow_point_set_t *out) {
   uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
   memset(out->bits, 0, (graph->point_count + 7u) / 8u);
   while (root_count) {
     uint16_t id = roots[--root_count];
-    if (!shell_flow_point_contains(cuts, id))
+    if (!cuts || !shell_flow_point_contains(cuts, id))
       flow_push_unseen(out->bits, pending, &count, id);
   }
   while (count) {
@@ -190,10 +189,25 @@ void shell_flow_reverse_cut_index(const shell_flow_graph_t *graph,
     uint16_t start = index->offsets[id];
     for (uint16_t edge = index->offsets[id + 1u]; edge > start;) {
       uint16_t from = index->predecessors[--edge];
-      if (!shell_flow_point_contains(cuts, from))
+      if (!cuts || !shell_flow_point_contains(cuts, from))
         flow_push_unseen(out->bits, pending, &count, from);
     }
   }
+}
+
+void shell_flow_reverse_index(const shell_flow_graph_t *graph,
+                              const shell_flow_reverse_t *index,
+                              const uint16_t *roots, uint16_t root_count,
+                              shell_flow_point_set_t *out) {
+  flow_reverse_close(graph, index, roots, root_count, NULL, out);
+}
+
+void shell_flow_reverse_cut_index(const shell_flow_graph_t *graph,
+                                  const shell_flow_reverse_t *index,
+                                  const uint16_t *roots, uint16_t root_count,
+                                  const shell_flow_point_set_t *cuts,
+                                  shell_flow_point_set_t *out) {
+  flow_reverse_close(graph, index, roots, root_count, cuts, out);
 }
 
 uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,

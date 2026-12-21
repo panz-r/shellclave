@@ -133,6 +133,14 @@ static void check_four_point_cuts(const shell_flow_graph_t *g,
     CHECK(shell_flow_walk_reverse(g, &index, roots, count, record_backward,
                                   &probe));
     shell_flow_reverse_cut_index(g, &index, roots, count, &cuts, &reachable);
+    if (!cut_bits) {
+      shell_flow_point_set_t uncut;
+      memset(&uncut, 0xff, sizeof(uncut));
+      shell_flow_reverse_index(g, &index, roots, count, &uncut);
+      for (uint16_t v = 0; v < g->point_count; ++v)
+        CHECK(shell_flow_point_contains(&uncut, v) ==
+              shell_flow_point_contains(&reachable, v));
+    }
     shell_flow_forward_cut_index(g, &begins, &cuts, &forward);
     bool union_reached[4] = {0};
     for (uint16_t r = 0; r < count; ++r) {
