@@ -11,7 +11,7 @@
 #include <xxhash.h>
 
 enum {
-  SG_FLOW_DESTINATION = 1u << 0,
+  SG_FLOW_UNARY_COMMAND = 1u << 0,
   SG_FLOW_UNARY_ENV = 1u << 1,
   SG_FLOW_PRIOR = 1u << 2,
   SG_FLOW_CLEANUP = 1u << 3,
@@ -75,7 +75,8 @@ uint8_t sg_effect_launch_captures(const sg_effect_plan_t *plan) {
 static bool total_property(sg_effect_kind_t kind) {
   return cwd_kind(kind) || launch_file_kind(kind) ||
          kind == SG_EFFECT_ASYNC_COMMAND || destination_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_FILE_IS;
+         kind == SG_EFFECT_COMMAND_FILE_IS ||
+         kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT;
 }
 
 static bool node_kind(sg_effect_kind_t kind) {
@@ -176,7 +177,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
     return !c->path && !c->path_length;
-  if (c->kind == SG_EFFECT_INHERITED_STDIN)
+  if (c->kind == SG_EFFECT_INHERITED_STDIN ||
+      c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
     return c->owner_policy && !c->path && !c->path_length;
   return file_kind(c->kind) &&
          (c->path ? valid_path(c->path, c->path_length) : !c->path_length);
@@ -205,6 +207,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
+  if (r->second.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
+    return false;
+  if (r->first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
+    return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL)
     return r->first.kind == SG_EFFECT_COMMAND_ENV_PREFIX &&
            r->second.kind == SG_EFFECT_COMMAND_ENV_PREFIX && !r->join &&
@@ -343,8 +349,9 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
     if (rule->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL)
       return SG_FLOW_UNARY_ENV;
     if (destination_kind(rule->first.kind) ||
-        rule->first.kind == SG_EFFECT_COMMAND_FILE_IS)
-      return SG_FLOW_DESTINATION;
+        rule->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
+        rule->first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
+      return SG_FLOW_UNARY_COMMAND;
     return 0;
   default:
     return 0;
@@ -420,6 +427,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (launch_file_kind(step->rule.first.kind) ||
         launch_file_kind(step->rule.second.kind))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
+      plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
     step->rank = sg_verdict_rank(step->rule.outcome);
     step->flow_queries = flow_queries(&step->rule);
     step->route_query = (uint8_t)compiled_route_query(step->rule.action);
@@ -1045,9 +1054,22 @@ static fact_truth_t launch_file_test(const shell_dep_graph_t *g,
   return unknown ? FACT_UNKNOWN : lacks ? FACT_YES : FACT_NO;
 }
 
+static fact_truth_t launch_stdin_explicit(uint8_t routes) {
+  const uint8_t explicit =
+      SHELL_DEP_LAUNCH_STDIN_FILE | SHELL_DEP_LAUNCH_STDIN_DOCUMENT |
+      SHELL_DEP_LAUNCH_STDIN_PIPE | SHELL_DEP_LAUNCH_STDIN_NULL;
+  if (!routes || (routes & SHELL_DEP_LAUNCH_STDIN_UNKNOWN))
+    return FACT_UNKNOWN;
+  if (!(routes & explicit))
+    return FACT_NO;
+  return routes & ~explicit ? FACT_UNKNOWN : FACT_YES;
+}
+
 static fact_truth_t property_test(const shell_dep_graph_t *g,
                                   const sg_effect_clause_t *c, uint32_t owner) {
   const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
+  if (c->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
+    return launch_stdin_explicit(cmd->launch_stdin_routes);
   if (c->kind == SG_EFFECT_ASYNC_COMMAND)
     return cmd->backgrounded ? FACT_YES : FACT_NO;
   if (launch_file_kind(c->kind))
@@ -1370,13 +1392,14 @@ static SHELL_NONNULL(3, 4) uint32_t
 /* These installed requirements have one command subject and no second
  * clause. The matched owner and logical work must retain depgraph order. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
-    eval_required_operand(const sg_effect_step_t *step,
+    eval_required_command(const sg_effect_step_t *step,
                           const shell_dep_graph_t *graph,
                           const shell_flow_command_index_t *reachable,
                           uint32_t *visits, sg_effect_result_t *best, int *rank,
                           bool *decided, command_subject_index_t *subjects) {
   const sg_effect_clause_t *clause = &step->rule.first;
   bool destination = destination_kind(clause->kind);
+  bool explicit_input = clause->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT;
   operand_storage_t storage;
   uint32_t next = 0;
   sg_error_t error = SG_OK;
@@ -1392,7 +1415,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
     fact_truth_t violation =
-        destination
+        explicit_input
+            ? requirement_test(graph, clause, owner, &error, subjects)
+        : destination
             ? destination_requirement(node, clause, &storage, &error, subjects)
             : file_requirement(graph, clause, owner, &storage, &error,
                                subjects);
@@ -2513,9 +2538,9 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         break;
       continue;
     }
-    if (queries & SG_FLOW_DESTINATION) {
+    if (queries & SG_FLOW_UNARY_COMMAND) {
       bool decided = false;
-      error = eval_required_operand(step, graph, modeled ? &commands : NULL,
+      error = eval_required_command(step, graph, modeled ? &commands : NULL,
                                     &visits, &best, &rank, &decided, &subjects);
       if (error != SG_OK)
         return error;

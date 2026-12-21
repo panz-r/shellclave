@@ -213,6 +213,15 @@ typedef enum {
    * RHS values stay unknown; inherited values are not interpreted.
    * For unary REQUIRE, a certified CFG can exclude unreachable owners. */
   SG_EFFECT_COMMAND_ENV_LITERAL,
+  /* REQUIRE only, with an owner policy. Prove that every modeled fd-0
+   * binding at a selected launch is an explicit pathname, document, pipe,
+   * or a modeled null source. Inheritance and no read access do not qualify;
+   * missing evidence or mixed qualifying and nonqualifying alternatives is
+   * unknown. Known conventional aliases may still name inherited input.
+   * For retained graphs, enable capture_launch_stdin. This does not resolve
+   * filesystem aliases, establish terminal identity, or infer utility behavior.
+   */
+  SG_EFFECT_COMMAND_STDIN_EXPLICIT,
 } sg_effect_kind_t;
 
 typedef struct {
