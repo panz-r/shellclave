@@ -75,7 +75,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         success = failure;
         failure = swap;
       }
-      if (recipe.kind == CONTROL_PREDICATE) {
+      if (shell_flow_is_status_recipe(recipe.kind)) {
         if (recipe.flags & CONTROL_PREDICATE_TRUE)
           control_link(out, stage, success);
         if (recipe.flags & CONTROL_PREDICATE_FALSE)
@@ -221,9 +221,11 @@ bool shell_flow_program_emit(const control_shape_t *shape,
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
     build.base[i] = used;
     bool setup = recipe.flags & CONTROL_SETUP;
-    if (recipe.kind == CONTROL_PREDICATE) {
-      out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i,
-                                                 .kind = SHELL_FLOW_PREDICATE};
+    if (shell_flow_is_status_recipe(recipe.kind)) {
+      out->points[used++] = (shell_flow_point_t){
+          .owner = (uint8_t)i,
+          .kind = recipe.kind == CONTROL_PIPELINE ? SHELL_FLOW_PIPELINE_STATUS
+                                                  : SHELL_FLOW_PREDICATE};
       continue;
     }
     if (recipe.kind >= CONTROL_LIST) {

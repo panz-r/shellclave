@@ -111,7 +111,7 @@ static SHELL_NONNULL(1) control_stage_t
       .case_bodies = node->group.status_case_body_count};
 }
 
-enum { CONTROL_STAGE = 1, CONTROL_CASE_EXCLUDED };
+enum { CONTROL_STAGE = 1, CONTROL_CASE_EXCLUDED, CONTROL_PIPE_MEMBER };
 
 enum {
   CONTROL_COMPARE_OWNER = 1u << 0,
@@ -130,6 +130,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   uint8_t members[SHELL_DEP_MAX_NODES] = {0},
           incoming[SHELL_DEP_MAX_NODES] = {0};
   bool has_groups = false;
+  uint8_t pipe_head[SHELL_DEP_MAX_NODES] = {0}, open_pipe = 0;
   uint8_t comparisons[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t i = 0; i < g->node_count; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
@@ -147,6 +148,35 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         node->type == SHELL_NODE_CMD && !node->execution_ordinal
             ? shell_flow_local_status(&node->cmd)
             : 0;
+    uint8_t pipe = node->type == SHELL_NODE_CMD ? node->cmd.status_pipeline : 0;
+    if (pipe) {
+      if (!local_status || node->cmd.group_depth ||
+          pipe < SHELL_DEP_PIPE_STATUS_HEAD ||
+          pipe > SHELL_DEP_PIPE_STATUS_EITHER)
+        return false;
+      if (pipe == SHELL_DEP_PIPE_STATUS_HEAD) {
+        if (open_pipe)
+          return false;
+        open_pipe = (uint8_t)(i + 1u);
+      } else {
+        if (!open_pipe)
+          return false;
+        pipe_head[i] = open_pipe;
+        stage[i] = CONTROL_PIPE_MEMBER;
+        model->stages[i] = control_status_recipe(node, local_status);
+        if (pipe != SHELL_DEP_PIPE_STATUS_MIDDLE) {
+          control_stage_t *head = &model->stages[open_pipe - 1u];
+          head->kind = CONTROL_PIPELINE;
+          head->flags = (head->flags & CONTROL_SCALAR_READ) |
+                        shell_flow_returning_flags(
+                            (uint8_t)(pipe - SHELL_DEP_PIPE_STATUS_MIDDLE));
+          open_pipe = 0;
+        }
+        continue;
+      }
+    } else if (open_pipe) {
+      return false;
+    }
     if (!((node->type == SHELL_NODE_GROUP &&
            (node->group.status_stage_count || node->group.status_case_empty) &&
            !node->execution_ordinal) ||
@@ -157,6 +187,9 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     has_groups |= node->type == SHELL_NODE_GROUP;
     ++model->stage_count;
   }
+
+  if (open_pipe)
+    return false;
 
   for (uint32_t i = 0; has_groups && i < g->edge_count; ++i) {
     const shell_dep_edge_t *e = &g->edges[i];
@@ -197,21 +230,21 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
      * an invocation or a control connector. Retain the dependency edge. */
     if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
         from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
-        to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE &&
-        model->stages[e->to].kind == CONTROL_PREDICATE &&
+        to->type == SHELL_NODE_CMD &&
+        shell_flow_is_status_recipe(model->stages[e->to].kind) &&
         (model->stages[e->to].flags & CONTROL_SCALAR_READ))
       continue;
     /* A metadata observation is neither a file open nor a content read.
      * Retain it in the effect graph, not in the control connectors. */
     if (e->type == SHELL_EDGE_FILE_TEST && from->type == SHELL_NODE_CMD &&
-        model->stages[e->from].kind == CONTROL_PREDICATE &&
+        shell_flow_is_status_recipe(model->stages[e->from].kind) &&
         to->type == SHELL_NODE_DOC && to->doc.kind == SHELL_DOC_FILE &&
         e->flags ==
             shell_dep_conditional_file_test(from->cmd.conditional_predicate))
       continue;
     if (e->type == SHELL_EDGE_FILE_COMPARE) {
       if (from->type != SHELL_NODE_CMD ||
-          model->stages[e->from].kind != CONTROL_PREDICATE ||
+          !shell_flow_is_status_recipe(model->stages[e->from].kind) ||
           to->type != SHELL_NODE_FILE_COMPARISON ||
           to->file_comparison.predicates !=
               shell_dep_conditional_file_comparison(
@@ -242,8 +275,14 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         control_file_io(e, from, to))
       continue;
     control_connector_t connector = control_connector(e->type);
-    if (connector == CONTROL_HEAD || !stage[e->from] ||
-        stage[e->from] != stage[e->to] || parent[e->from] != parent[e->to])
+    uint8_t from_id = e->from;
+    if (stage[from_id] == CONTROL_PIPE_MEMBER) {
+      if (from->cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_MIDDLE)
+        return false;
+      from_id = pipe_head[from_id] - 1u;
+    }
+    if (connector == CONTROL_HEAD || !stage[from_id] ||
+        stage[from_id] != stage[e->to] || parent[from_id] != parent[e->to])
       return false;
     if (stage[e->to] == CONTROL_CASE_EXCLUDED)
       continue;
@@ -258,22 +297,22 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     uint8_t id = (uint8_t)(e->to + 1u);
     switch (control_entry(to)) {
     case SHELL_DEP_IF_LIST_NONE:
-      if (model->next[e->from])
+      if (model->next[from_id])
         return false;
       model->connector[e->to] = (uint8_t)connector;
-      model->next[e->from] = id;
+      model->next[from_id] = id;
       break;
     case SHELL_DEP_IF_LIST_THEN:
-      if (connector != CONTROL_ON_SUCCESS || model->yes[e->from])
+      if (connector != CONTROL_ON_SUCCESS || model->yes[from_id])
         return false;
-      model->yes[e->from] = id;
+      model->yes[from_id] = id;
       ++bridges;
       break;
     case SHELL_DEP_IF_LIST_CONDITION:
     case SHELL_DEP_IF_LIST_ELSE:
-      if (connector != CONTROL_ON_FAILURE || model->no[e->from])
+      if (connector != CONTROL_ON_FAILURE || model->no[from_id])
         return false;
-      model->no[e->from] = id;
+      model->no[from_id] = id;
       ++bridges;
       break;
     default:
@@ -291,6 +330,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         comparisons[i] != CONTROL_COMPARE_COMPLETE)
       return false;
     if (stage[i] != CONTROL_STAGE) {
+      if (stage[i] == CONTROL_PIPE_MEMBER)
+        model->stages[i].kind = CONTROL_NONE;
       if (stage[i] == CONTROL_CASE_EXCLUDED && !parent[i])
         return false;
       continue;

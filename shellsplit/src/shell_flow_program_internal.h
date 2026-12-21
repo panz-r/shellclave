@@ -13,11 +13,16 @@ typedef enum {
   CONTROL_MAY_EXIT,
   CONTROL_MUST_EXIT,
   CONTROL_PREDICATE,
+  CONTROL_PIPELINE,
   CONTROL_LIST,
   CONTROL_IF,
   CONTROL_CASE,
   CONTROL_ORDERED_CASE,
 } control_stage_kind_t;
+
+static inline bool shell_flow_is_status_recipe(uint8_t kind) {
+  return kind == CONTROL_PREDICATE || kind == CONTROL_PIPELINE;
+}
 
 enum {
   CONTROL_SETUP = 1u << 0,
