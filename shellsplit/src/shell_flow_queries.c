@@ -275,9 +275,14 @@ void shell_flow_order_build(const shell_flow_graph_t *graph,
       ++degree[next.points[edge]];
   }
   uint16_t tail = 0;
-  for (uint16_t id = 0; id < n; ++id)
-    if (!degree[id] && shell_flow_point_contains(reached, id))
+  /* Every reached nonroot has a reached predecessor. For a rooted
+   * closure, there is at most one point that can seed Kahn's queue. */
+  for (uint16_t id = 0; id < n; ++id) {
+    if (!degree[id] && shell_flow_point_contains(reached, id)) {
       out->points[tail++] = id;
+      break;
+    }
+  }
   for (uint16_t head = 0; head < tail; ++head) {
     shell_flow_adjacency_t next = shell_flow_outgoing(graph, out->points[head]);
     for (uint16_t edge = 0; edge < next.count; ++edge) {
