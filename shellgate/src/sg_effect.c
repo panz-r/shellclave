@@ -15,7 +15,7 @@ enum {
   SG_FLOW_UNARY_ENV = 1u << 1,
   SG_FLOW_PRIOR = 1u << 2,
   SG_FLOW_CLEANUP = 1u << 3,
-  SG_FLOW_BUDGET = 1u << 4,
+  SG_FLOW_ROUTE = 1u << 4,
   SG_FLOW_FRESH = 1u << 5,
 };
 
@@ -327,7 +327,7 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET:
   case SG_EFFECT_REQUIRE_NO_FILE_RETRY:
   case SG_EFFECT_REQUIRE_NO_COMMAND_RETRY:
-    return SG_FLOW_BUDGET;
+    return SG_FLOW_ROUTE;
   case SG_EFFECT_REQUIRE_FRESH_FILE:
     return SG_FLOW_FRESH;
   case SG_EFFECT_REQUIRE:
@@ -2438,7 +2438,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         return error;
       continue;
     }
-    if (queries & SG_FLOW_BUDGET) {
+    if (queries & SG_FLOW_ROUTE) {
       error = eval_route_requirement(step, graph, modeled ? &flow : NULL,
                                      &commands, &reached, &file_route, &visits,
                                      &best, &rank, &subjects);
