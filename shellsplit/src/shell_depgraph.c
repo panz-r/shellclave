@@ -15177,12 +15177,17 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t fixed = external ? SHELL_DEP_RETURN_UNPROVED : candidate;
   uint8_t local = shell_flow_local_status(cmd);
   uint8_t raw = context->event_body_status[event];
-  uint8_t returning = cmd->pipeline_negated ? shell_status_invert(raw) : raw;
   bool invokes = external || fixed != SHELL_DEP_RETURN_UNPROVED;
+  bool setup = invokes && cmd->status_file_redirections;
+  uint8_t stage = raw | (setup ? SHELL_STATUS_FAILURE : 0);
+  uint8_t observed = context->event_static_status[event];
+  uint8_t returning = cmd->pipeline_negated ? shell_status_invert(raw) : raw;
+  uint8_t completed =
+      cmd->pipeline_negated ? shell_status_invert(stage) : stage;
   if ((!local && !invokes) || (invokes && run->invoked) ||
-      (cmd->has_redirections && !(external && cmd->status_file_redirections)) ||
-      !raw || (raw & ~SHELL_STATUS_EITHER) ||
-      returning != context->event_static_status[event] ||
+      (cmd->has_redirections && !setup) || !raw ||
+      (raw & ~SHELL_STATUS_EITHER) ||
+      (observed != returning && observed != completed) ||
       context->owner_setup_stop[owner] != UINT32_MAX ||
       (run->count && run->negated != cmd->pipeline_negated)) {
     run->eligible = false;
@@ -15195,8 +15200,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
     run->invoked_return = fixed;
   }
   run->owners[run->count++] = (uint8_t)owner;
-  run->last = raw;
-  run->all = shell_status_pipeline_append(run->all, raw);
+  run->last = stage;
+  run->all = shell_status_pipeline_append(run->all, stage);
   if (outgoing || run->count < 2)
     return;
   /* The current dependency executor admits no in-source option setters
