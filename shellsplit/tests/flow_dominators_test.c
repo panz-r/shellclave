@@ -1306,6 +1306,91 @@ static void pipeline_status_keeps_effects_and_unknown_routes(void) {
   CHECK(shell_flow_point_contains(&without, phases.invocation[0]));
 }
 
+/* Budget loss may preserve diagnostic nodes, but must never promote a
+ * pending source summary or make the partial graph executable by the CFG. */
+static void bounded_pipeline_publication(void) {
+  const struct {
+    const char *source;
+    unsigned certified;
+  } cases[] = {
+      {"{ true; :; } | true", 0},
+      {"[[ a == a ]] | true", 1},
+      {"worker | [[ a == a ]]", 1},
+      {"[[ a == a ]] | worker | (( 1 ))", 1},
+      {"! [[ a == a ]] | true <fixture", 1},
+      {"[[ a == a ]] | false", 1},
+      {"[[ a == a ]] <fixture | (( 1 ))", 1},
+      {"[[ a == a ]] | (( 0 ))", 1},
+      {"true; [[ a == a ]] | worker", 1},
+      {"[[ a == a ]] | true; [[ a == a ]] | worker", 2},
+      {"{ [[ a == a ]] | worker; }; inspect", 1},
+      {"if [[ a == a ]] | true; then inspect; fi", 1},
+      {"case build in build) [[ a == a ]] | worker;; esac", 1},
+      {"[[ a == a ]] | worker <<<literal", 1},
+      {"[[ a == a ]] | true <<'EOF'\nliteral\nEOF\n", 1},
+      {"[[ a == a ]] | worker <<<\"$input\"", 0},
+      {"command true | [[ a == a ]]", 0},
+      {"inspect \"$( [[ a == a ]] | worker )\"; [[ a == a ]] | true", 1},
+      {"{ echo one; echo two; } 2>&1 | cat <input", 0},
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    size_t length = strlen(source);
+    CHECK(shellsplit_test_dep_graph_parse(source, length, "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    uint32_t nodes = graph.node_count, edges = graph.edge_count;
+    const uint32_t node_budgets[] = {0, 1, 5, nodes / 2u, nodes - 1u, nodes};
+    const uint32_t edge_budgets[] = {0, 1, 2, 3, edges / 2u, edges - 1u, edges};
+    shell_parse_result_t fast;
+    CHECK(shell_parse_fast(source, length, NULL, &fast) == SHELL_OK);
+    bool saw_complete = false, saw_truncated = false,
+         saw_complete_prefix = false;
+    for (size_t i = 0; i < sizeof node_budgets / sizeof *node_budgets; ++i)
+      for (size_t j = 0; j < sizeof edge_budgets / sizeof *edge_budgets; ++j) {
+        shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+        limits.max_nodes = node_budgets[i];
+        limits.max_edges = edge_budgets[j];
+        shell_dep_error_t status = shellsplit_test_dep_graph_parse_with_fast(
+            source, length, "/project", &limits, &fast, &graph);
+        CHECK(status == SHELL_DEP_OK || status == SHELL_DEP_ETRUNC);
+        CHECK(graph.node_count <= limits.max_nodes &&
+              graph.edge_count <= limits.max_edges);
+        shell_dep_graph_validation_t validation =
+            shell_dep_graph_validate(&graph);
+        if (!validation.valid) {
+          fprintf(stderr, "capacity status on %s at %u/%u: %s\n", source,
+                  limits.max_nodes, limits.max_edges, validation.errors[0].msg);
+          CHECK(false);
+        }
+        unsigned heads = 0, tails = 0;
+        for (uint32_t k = 0; k < graph.node_count; ++k) {
+          const shell_dep_node_t *node = &graph.nodes[k];
+          if (node->type != SHELL_NODE_CMD)
+            continue;
+          uint8_t mark = node->cmd.status_pipeline;
+          heads += mark == SHELL_DEP_PIPE_STATUS_HEAD;
+          tails += mark >= SHELL_DEP_PIPE_STATUS_SUCCESS;
+          if (mark == SHELL_DEP_PIPE_STATUS_UNSUPPORTED)
+            CHECK(node->cmd.status_builtin_return == SHELL_DEP_RETURN_UNPROVED);
+        }
+        CHECK(heads == tails);
+        if (status == SHELL_DEP_ETRUNC) {
+          saw_truncated = true;
+          saw_complete_prefix |= heads == 1;
+          shell_flow_graph_t flow;
+          CHECK(!shell_flow_graph_build(&graph, &flow) && !flow.point_count);
+        } else {
+          saw_complete = true;
+          CHECK(heads == cases[t].certified);
+        }
+      }
+    CHECK(saw_complete && saw_truncated);
+    if (cases[t].certified == 2)
+      CHECK(saw_complete_prefix);
+  }
+}
+
 static void uncertified_pipelines_are_not_ordinary_steps(void) {
   static const char *const source[] = {
       "[[ a == a ]] <\"$input\" | [[ b == b ]] && proceed",
@@ -4667,6 +4752,7 @@ int main(void) {
   status_only_pipelines();
   status_pipelines_in_compounds();
   pipeline_status_keeps_effects_and_unknown_routes();
+  bounded_pipeline_publication();
   uncertified_pipelines_are_not_ordinary_steps();
   mixed_builtin_pipelines();
   fixed_pipeline_file_setup();

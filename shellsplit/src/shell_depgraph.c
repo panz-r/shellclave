@@ -15368,22 +15368,25 @@ static SHELL_NONNULL(1, 2) void dep_execution_control_edges(
                                   : pipeline->range_connector[slot];
     uint16_t successor = compound ? pipeline->group_successor[slot]
                                   : pipeline->range_successor[slot];
+    bool has_edge = target != UINT32_MAX && source != UINT32_MAX;
+    /* Don't finish a certificate through a connector the bounded graph
+     * could not retain. Earlier completed runs keep their public facts. */
+    if (has_edge && graph->edge_count == max_edges) {
+      graph->status |= SHELL_DEP_STATUS_TRUNCATED;
+      return;
+    }
     if (connector == SHELL_TYPE_PIPELINE || successor == SHELL_TYPE_PIPELINE)
       dep_status_pipeline_event(graph, context, &run, event, target, scope,
                                 connector == SHELL_TYPE_PIPELINE,
                                 successor == SHELL_TYPE_PIPELINE);
     retained[i] = target == UINT32_MAX ? source : target;
-    if (target == UINT32_MAX || source == UINT32_MAX)
+    if (!has_edge)
       continue;
     shell_dep_edge_type_t type = dep_snapshot_connector_type(connector);
     if (connector == SHELL_TYPE_PIPELINE)
       type = SHELL_EDGE_PIPE;
     else if (connector == SHELL_TYPE_BACKGROUND)
       type = SHELL_EDGE_BACKGROUND;
-    if (graph->edge_count == max_edges) {
-      graph->status |= SHELL_DEP_STATUS_TRUNCATED;
-      return;
-    }
     shell_dep_edge_t *edge = &graph->edges[graph->edge_count++];
     dep_init_edge(edge, source, target, type, SHELL_DIR_FORWARD,
                   SHELL_DEP_FD_NONE, SHELL_DEP_FD_NONE);

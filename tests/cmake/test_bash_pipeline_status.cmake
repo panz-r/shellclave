@@ -305,3 +305,8 @@ check_pipeline(+o 0 [=[read -r line <<-'EOF'
 	EOF
 [[ "$line" == '$literal' ]] ]=])
 check_pipeline(+o 0 [=[if true <<<literal; then true; else false; fi]=])
+
+# A rejected compound pipeline still has Bash's ordinary tail status.
+check_pipeline(+o 0 [=[{ false; false; } | true]=])
+check_pipeline(-o 1 [=[{ false; false; } | true]=])
+check_pipeline(+o 1 [=[{ true; true; } | false]=])
