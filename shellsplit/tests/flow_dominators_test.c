@@ -664,6 +664,23 @@ static void script_flows(void) {
 
 /* Count only the graph emitted for a source shape, not its storage bound.
  * Raw command outcomes stay explicit; only status-neutral routing shrinks. */
+static void first_point_overlap(void) {
+  shell_flow_graph_t flow = {.point_count = 11};
+  /* Include tail padding in the backing sets; it is not a point. */
+  shell_flow_point_set_t a = {0}, b = {0};
+  a.bits[1] = b.bits[1] = 0xf8;
+  CHECK(shell_flow_first_intersection(&flow, &a, &b) == SHELL_FLOW_NO_POINT);
+  shell_flow_point_insert(&a, 10);
+  shell_flow_point_insert(&b, 10);
+  CHECK(shell_flow_first_intersection(&flow, &a, &b) == 10);
+  shell_flow_point_insert(&a, 7);
+  shell_flow_point_insert(&b, 7);
+  shell_flow_point_insert(&a, 0);
+  CHECK(shell_flow_first_intersection(&flow, &a, &b) == 7);
+  shell_flow_point_insert(&b, 0);
+  CHECK(shell_flow_first_intersection(&flow, &a, &b) == 0);
+}
+
 static void literal_local_predicate(void) {
   static const struct {
     const char *source;
@@ -1179,6 +1196,7 @@ int main(void) {
   replacement_routes();
   compact_routes();
   command_phase_index();
+  first_point_overlap();
   literal_local_predicate();
   nested_local_predicate();
   unknown_local_predicates();

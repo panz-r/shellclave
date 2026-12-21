@@ -73,6 +73,20 @@ void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
   }
 }
 
+uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
+                                       const shell_flow_point_set_t *a,
+                                       const shell_flow_point_set_t *b) {
+  unsigned length = (graph->point_count + 7u) / 8u;
+  for (unsigned byte = 0; byte < length; ++byte) {
+    unsigned common = a->bits[byte] & b->bits[byte];
+    if (common) {
+      unsigned point = byte * 8u + shell_ctz32(common);
+      return point < graph->point_count ? (uint16_t)point : SHELL_FLOW_NO_POINT;
+    }
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
 void shell_flow_command_index_build(const shell_flow_graph_t *graph,
                                     const shell_flow_point_set_t *reached,
                                     shell_flow_command_index_t *out) {
