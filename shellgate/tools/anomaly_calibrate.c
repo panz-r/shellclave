@@ -730,6 +730,9 @@ static SHELL_NONNULL(1, 2,
     cursor++;
   if (cursor < end && (*cursor == '+' || *cursor == '-'))
     out->negative = *cursor++ == '-';
+  /* A coefficient is required after whitespace and an optional sign. */
+  if (cursor >= end)
+    return false;
   bool hexadecimal = end - cursor >= 2 && cursor[0] == '0' &&
                      (cursor[1] == 'x' || cursor[1] == 'X');
   if (hexadecimal)

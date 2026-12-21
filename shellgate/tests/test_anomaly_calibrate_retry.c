@@ -76,9 +76,21 @@ static bool check_retry(bool work_limit, bool subcommand_limit) {
   return ok;
 }
 
+/* The exact parser is given a byte span, not a NUL-terminated string. */
+static bool check_empty_threshold_span(void) {
+  static const char whitespace[] = {' ', '\t'};
+  static const char sign[] = {' ', '+'};
+  threshold_exact_t parsed = {0};
+  return !threshold_exact_parse(whitespace, whitespace + sizeof whitespace,
+                                &parsed) &&
+         !threshold_exact_parse(sign, sign + sizeof sign, &parsed);
+}
+
 int main(void) {
   bool output = check_retry(false, false);
   bool subcommands = check_retry(false, true);
   bool work = check_retry(true, false);
-  return output && subcommands && work ? EXIT_SUCCESS : EXIT_FAILURE;
+  return output && subcommands && work && check_empty_threshold_span()
+             ? EXIT_SUCCESS
+             : EXIT_FAILURE;
 }

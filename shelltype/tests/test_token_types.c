@@ -70,6 +70,8 @@ static shell_netstring_buffer_t test_pattern_record(char tag, const void *value,
 static shell_netstring_buffer_t test_compound_pattern(const char *tags,
                                                       const char *const *values,
                                                       size_t count) {
+  if (!count)
+    return test_pattern_record('C', NULL, 0);
   shell_netstring_buffer_t parts[4] = {{0}};
   size_t compound_length = 0;
   for (size_t i = 0; i < count; i++) {
@@ -78,7 +80,7 @@ static shell_netstring_buffer_t test_compound_pattern(const char *tags,
       goto fail;
     compound_length += parts[i].length;
   }
-  unsigned char *compound = malloc(compound_length ? compound_length : 1);
+  unsigned char *compound = malloc(compound_length);
   if (!compound)
     goto fail;
   size_t offset = 0;
