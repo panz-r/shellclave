@@ -1639,7 +1639,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   }
   const st_policy_t *policies[2] = {step->rule.first.owner_policy,
                                     step->rule.first.peer_policy};
-  uint16_t cursor[2] = {0};
+  /* Normally only stderr can violate the requirement. With incomplete
+   * arithmetic coverage retain stdout pairs as unknown candidates too. */
+  uint16_t cursor[2] = {uncertain ? 0 : streams->count[0], 0};
   uint32_t next = 0;
   while (next < graph->edge_count) {
     uint32_t out = cursor[0] < streams->count[0] ? streams->ids[0][cursor[0]]
@@ -1654,10 +1656,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       break;
     ++cursor[stream];
     uint16_t other = pipes->mate[id];
-    if (other && other - 1u < id)
+    if (uncertain && other && other - 1u < id)
       continue; /* Already considered that directed pair. */
-    if (!uncertain && !stream && !other)
-      continue; /* A known stdout-only binding satisfies the requirement. */
 
     const shell_dep_edge_t *edge = &graph->edges[id];
     uint32_t owner[2] = {edge->from, edge->to};
