@@ -87,6 +87,37 @@ static inline SHELL_NONNULL(1) void finish_vertex(dominator_work_t *w,
   w->head[p] = 0;
 }
 
+/* Publish point IDs and intervals only after the recurrence has finished
+ * reading the DFS numbering in out->preorder. */
+static SHELL_NONNULL(1, 2) void publish_dominator_tree(
+    shell_flow_dominators_t *out, dominator_work_t *w, uint16_t count) {
+  /* Every bucket was drained after linking the corresponding DFS child.
+   * Build child lists in the same arrays for the iterative tree walk. */
+  for (uint16_t v = 2; v <= count; ++v) {
+    if (w->idom[v] != w->semi[v])
+      w->idom[v] = w->idom[w->idom[v]];
+    uint16_t p = w->idom[v];
+    out->immediate[w->vertex[v]] = w->vertex[p];
+    w->link[v] = w->head[p];
+    w->head[p] = v;
+  }
+
+  uint16_t depth = 1, clock = 1;
+  w->work[0] = 1;
+  out->preorder[w->vertex[1]] = clock++;
+  while (depth) {
+    uint16_t v = w->work[depth - 1u], child = w->head[v];
+    if (child) {
+      w->head[v] = w->link[child];
+      out->preorder[w->vertex[child]] = clock++;
+      w->work[depth++] = child;
+    } else {
+      out->subtree_end[w->vertex[v]] = clock;
+      --depth;
+    }
+  }
+}
+
 void shell_flow_dominators_build_indexed(const shell_flow_graph_t *graph,
                                          const shell_flow_reverse_t *reverse,
                                          uint16_t start,
@@ -109,31 +140,7 @@ void shell_flow_dominators_build_indexed(const shell_flow_graph_t *graph,
     }
     finish_vertex(&w, v);
   }
-  /* Every bucket was drained after linking the corresponding DFS child.
-   * Build child lists in the same arrays for the iterative tree walk. */
-  for (uint16_t v = 2; v <= count; ++v) {
-    if (w.idom[v] != w.semi[v])
-      w.idom[v] = w.idom[w.idom[v]];
-    uint16_t p = w.idom[v];
-    out->immediate[w.vertex[v]] = w.vertex[p];
-    w.link[v] = w.head[p];
-    w.head[p] = v;
-  }
-
-  uint16_t depth = 1, clock = 1;
-  w.work[0] = 1;
-  out->preorder[start] = clock++;
-  while (depth) {
-    uint16_t v = w.work[depth - 1u], child = w.head[v];
-    if (child) {
-      w.head[v] = w.link[child];
-      out->preorder[w.vertex[child]] = clock++;
-      w.work[depth++] = child;
-    } else {
-      out->subtree_end[w.vertex[v]] = clock;
-      --depth;
-    }
-  }
+  publish_dominator_tree(out, &w, count);
 }
 
 void shell_flow_dominators_build(const shell_flow_graph_t *graph,
