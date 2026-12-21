@@ -3223,6 +3223,37 @@ static void opaque_redirect_only_boundaries(void) {
   }
 }
 
+static void pre_open_branch_oracle(void) {
+  static const unsigned masks[] = {0000, 0007, 0070, 0700, 0215, 0752, 0777};
+  static shell_dep_graph_t graph;
+  for (size_t a = 0; a < sizeof masks / sizeof *masks; ++a)
+    for (size_t b = 0; b < sizeof masks / sizeof *masks; ++b) {
+      char src[112];
+      int len = snprintf(src, sizeof src,
+                         "if probe; then umask %03o; "
+                         "else umask %03o; fi; >vault",
+                         masks[a], masks[b]);
+      CHECK(len > 0 && (size_t)len < sizeof src);
+      shell_flow_graph_t flow;
+      shell_flow_point_set_t reached;
+      shell_flow_command_index_t phases;
+      shell_flow_umask_index_t launches;
+      shell_flow_umask_setup_index_t setup;
+      CHECK(shellsplit_test_dep_graph_parse(src, (size_t)len, "/project", NULL,
+                                            &graph) == SHELL_DEP_OK);
+      CHECK(shell_flow_graph_build(&graph, &flow));
+      shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+      shell_flow_command_index_build(&flow, &reached, &phases);
+      CHECK(phases.setup_count == 1 && phases.invocation_count == 3);
+      shell_flow_umask_index_build(&graph, &flow, &phases, NULL, &launches,
+                                   &setup);
+      uint8_t owner = flow.points[phases.setup[0]].owner;
+      CHECK(setup.setup[owner].set == (masks[a] & masks[b]));
+      CHECK(setup.setup[owner].clear ==
+            (SHELL_DEP_UMASK_BITS ^ (masks[a] | masks[b])));
+    }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -3236,6 +3267,7 @@ int main(void) {
   pre_open_umask_projection();
   setup_coverage_classification();
   redirect_only_setup();
+  pre_open_branch_oracle();
   opaque_redirect_only_boundaries();
   umask_branch_oracle();
   umask_preserves_scope();
