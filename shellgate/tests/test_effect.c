@@ -4160,6 +4160,10 @@ static void test_declared_data_argument(void) {
   check(gate, "command record_value -- -data", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 830);
   check(gate, "probe", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "exit 0; record_value -q -data", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "probe && record_value -q -data", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 830);
+  check(gate, "probe || record_value -- -data", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
