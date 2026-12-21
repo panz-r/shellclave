@@ -1556,6 +1556,19 @@ static void test_keyed_command_retry(void) {
   check(gate, "submit_job A | submit_job B", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         404);
   check(gate, "false && submit_job \"$key\"", SG_EFFECT_NO_MATCH, 0, 0);
+  model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("key=");
+  model.unresolved_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("key=?");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit_job key=A; submit_job key=B", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit_job key=A; submit_job 'key=A'", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 404);
+  check(gate, "submit_job key=", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 404);
+  check(gate, "submit_job ref=A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 404);
+  check(gate, "submit_job 'key=?later'", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        404);
+  model.operand_prefix = model.unresolved_prefix =
+      (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
