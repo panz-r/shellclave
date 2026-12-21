@@ -214,6 +214,20 @@ uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
                                        const shell_flow_point_set_t *b)
     SHELL_NONNULL(1, 2, 3);
 
+/* Topological order of a rooted reachable subgraph. On a cycle, no
+ * partial order is published. Unreachable cycles do not affect the result. */
+typedef struct {
+  uint16_t points[SHELL_FLOW_MAX_POINTS], count;
+  bool acyclic;
+} shell_flow_order_t;
+
+/* The reached set must be the full forward closure of a root in graph.
+ * Graph, reached and output do not overlap. Builds in O(points + edges)
+ * time without allocating; topology must remain unchanged during reuse. */
+void shell_flow_order_build(const shell_flow_graph_t *graph,
+                            const shell_flow_point_set_t *reached,
+                            shell_flow_order_t *out) SHELL_NONNULL(1, 2, 3);
+
 /* Compact projection of reached command phases. IDs are in ascending
  * point order. Setup (including compound setup), invocation and successful
  * return are distinct phases. Reached means possible in the graph, not
