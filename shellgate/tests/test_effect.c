@@ -302,6 +302,14 @@ static void test_declared_stdin_classes(void) {
   CHECK(absent.status == SG_EFFECT_UNKNOWN && absent.rule_id == 982);
   check_with_limits(gate, "command worker --batch <params", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 982);
+  check_with_limits(gate, "worker --batch <\"$path\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 982);
+  check_with_limits(gate, "worker --batch </dev/fd/0", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 982);
+  check_with_limits(gate, "worker --batch </dev/stdin", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 982);
+  check_with_limits(gate, "worker --batch </dev/tty", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 982);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
