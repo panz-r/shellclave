@@ -3841,6 +3841,12 @@ static void test_declared_key_cleanup(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "reserve_job A <config && release_job A", SG_EFFECT_NO_MATCH, 0,
         0);
+  check(gate, "reserve_job A && release_job \"$id\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 953);
+  check(gate, "reserve_job \"$id\" && release_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 953);
+  check(gate, "release_job \"$id\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "exit 0; reserve_job \"$id\"", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(cleaner);
   st_policy_free(creator);
