@@ -4153,6 +4153,13 @@ static void test_declared_data_argument(void) {
         SG_VERDICT_DENY, 830);
   check(gate, "record_value $'\x2d\x2d' '-data'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "record_value --", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 830);
+  check(gate, "record_value \"$guard\" -data", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 830);
+  check(gate, "record_value -- \"$value\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        830);
+  check(gate, "command record_value -- -data", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 830);
+  check(gate, "probe", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
