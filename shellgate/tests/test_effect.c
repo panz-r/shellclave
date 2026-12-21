@@ -1885,9 +1885,10 @@ static void test_fresh_file_policy(void) {
   check(gate, "build_artifact artifact && send_artifact artifact",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 151);
   st_policy_t *rewrite = command_policy("rewrite_artifact *");
+  char writer_name[] = "rewrite_artifact";
   sg_effect_operand_model_t writer = {
       .shape_policy = rewrite,
-      .command = OPERAND_TEXT("rewrite_artifact"),
+      .command = {writer_name, sizeof(writer_name) - 1},
       .argument = 1,
   };
   sg_effect_clause_t invalidator = {
@@ -1984,6 +1985,7 @@ static void test_fresh_file_policy(void) {
   /* Failed installs left a private copy of the previously valid rule. */
   invalidator.operand_model = NULL;
   writer.command.length = 0;
+  writer_name[0] = 'X';
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   check(gate,
         "build_artifact artifact && { rewrite_artifact artifact; "
