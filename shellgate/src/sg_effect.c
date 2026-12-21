@@ -743,6 +743,27 @@ static bool operand_prefix(const char *p, size_t n,
          !memcmp(p, prefix.data, prefix.length);
 }
 
+/* Both complete argv and per-token expansion records use the same
+ * netstring framing and operand byte contract. */
+static SHELL_NONNULL(1, 4, 6) bool copy_framed_operand(const char *frames,
+                                                       size_t frame_length,
+                                                       size_t index, char *word,
+                                                       size_t capacity,
+                                                       size_t *length) {
+  shell_netstring_iter_t iter;
+  shell_netstring_view_t field;
+  shell_netstring_iter_init(&iter, frames, frame_length);
+  for (size_t j = 0; j <= index; ++j)
+    if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK)
+      return false;
+  if (field.payload_length > capacity ||
+      memchr(field.payload, 0, field.payload_length))
+    return false;
+  memcpy(word, field.payload, field.payload_length);
+  *length = field.payload_length;
+  return true;
+}
+
 /* A positive membership memo is evidence that this same invocation's
  * full exact argv already fit the framing bound. Resolved words supply
  * their field counts; a static word contributed exactly one field. */
@@ -775,17 +796,9 @@ static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
       continue;
     }
     if (value && value->resolved && fields > 1u) {
-      shell_netstring_iter_t iter;
-      shell_netstring_view_t field;
-      shell_netstring_iter_init(&iter, value->netargv, value->length);
-      for (size_t j = 0; j <= remaining; ++j)
-        if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK)
-          return;
-      if (field.payload_length > capacity ||
-          memchr(field.payload, 0, field.payload_length))
+      if (!copy_framed_operand(value->netargv, value->length, remaining, word,
+                               capacity, &selection->length))
         return;
-      memcpy(word, field.payload, field.payload_length);
-      selection->length = field.payload_length;
     } else {
       size_t length;
       if (!decode_arg(cmd, i, word, capacity, &length, value))
@@ -855,17 +868,9 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
       model->from_end ? cursor.fields - 1 - model->argument : model->argument;
   if (!index)
     return true;
-  shell_netstring_iter_t iter;
-  shell_netstring_view_t field;
-  shell_netstring_iter_init(&iter, argv, cursor.used);
-  for (size_t i = 0; i <= index; ++i)
-    if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK)
-      return true;
-  if (field.payload_length > capacity ||
-      memchr(field.payload, 0, field.payload_length))
+  if (!copy_framed_operand((const char *)argv, cursor.used, index, word,
+                           capacity, &selection->length))
     return true;
-  memcpy(word, field.payload, field.payload_length);
-  selection->length = field.payload_length;
   selection->slot = (uint32_t)index;
   return true;
 }
