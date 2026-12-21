@@ -4,6 +4,14 @@
 #include "shell_conditional_internal.h"
 #include "shell_depgraph.h"
 
+/* Static setup can track local numeric bindings in two packed access
+ * masks. Larger and named descriptors stay outside this certificate. */
+enum { DEP_SETUP_FD_MAX = 2 };
+
+static inline bool shell_dep_setup_fd(uint32_t fd) {
+  return fd <= DEP_SETUP_FD_MAX;
+}
+
 /* The reserved endpoint representation belongs to Shellsplit. */
 enum {
   DEP_ENDPOINT_TERMINAL_PIPE = 1,

@@ -1816,7 +1816,7 @@ static SHELL_NONNULL(1, 3) uint8_t
   case DEP_REDIRECT_APPEND:
   case DEP_REDIRECT_READ_WRITE: {
     uint32_t fd = redirect_fd(op, kind);
-    if (fd > 2)
+    if (!shell_dep_setup_fd(fd))
       return 0;
     bindings = (uint8_t)(1u << fd);
     break;
@@ -7269,7 +7269,7 @@ static SHELL_NONNULL(1, 2, 3, 4) uint8_t
                                       dep_setup_file_access_t *files) {
   dep_fd_op_t op;
   if (dep_decode_dup_operation(cmd, tokens, i, &op) != DEP_DUP_PARSED ||
-      op.fd > 2)
+      !shell_dep_setup_fd(op.fd))
     return 0;
   uint8_t dest = (uint8_t)(1u << op.fd);
   if (op.kind == DEP_FD_OP_CLOSE) {
@@ -7279,7 +7279,8 @@ static SHELL_NONNULL(1, 2, 3, 4) uint8_t
     files->write &= (uint8_t)~dest;
     return dest;
   }
-  if (!dep_fd_op_copies(op.kind) || op.target_fd > 2 || op.fd == op.target_fd ||
+  if (!dep_fd_op_copies(op.kind) || !shell_dep_setup_fd(op.target_fd) ||
+      op.fd == op.target_fd ||
       (op.access == DEP_FD_ACCESS_WRITE && (!op.fd || !op.target_fd)))
     return 0;
   uint8_t source = (uint8_t)(1u << op.target_fd);

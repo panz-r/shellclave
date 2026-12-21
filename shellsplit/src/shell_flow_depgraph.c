@@ -60,12 +60,12 @@ static SHELL_NONNULL(1, 2, 3) bool control_file_io(const shell_dep_edge_t *edge,
     return false;
   if ((setup || edge->type == SHELL_EDGE_READ) &&
       from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_FILE &&
-      control_file_owner(to) && edge->target_fd <= 2u)
+      control_file_owner(to) && shell_dep_setup_fd(edge->target_fd))
     return true;
   return (setup || edge->type == SHELL_EDGE_WRITE ||
           edge->type == SHELL_EDGE_APPEND) &&
          control_file_owner(from) && to->type == SHELL_NODE_DOC &&
-         to->doc.kind == SHELL_DOC_FILE && edge->source_fd <= 2u;
+         to->doc.kind == SHELL_DOC_FILE && shell_dep_setup_fd(edge->source_fd);
 }
 
 static SHELL_NONNULL(1) uint8_t control_entry(const shell_dep_node_t *node) {
@@ -354,13 +354,13 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       continue;
     /* The source certificate covers these self observations. A move can
      * publish both a duplication and a close, but neither adds a point. */
-    if (e->from == e->to && e->dir == SHELL_DIR_FORWARD && e->source_fd <= 2u &&
-        control_file_owner(from) &&
+    if (e->from == e->to && e->dir == SHELL_DIR_FORWARD &&
+        shell_dep_setup_fd(e->source_fd) && control_file_owner(from) &&
         ((e->type == SHELL_EDGE_FD_CLOSE && !e->flags &&
           e->target_fd == SHELL_DEP_FD_NONE) ||
          (e->type == SHELL_EDGE_FD_OPEN &&
-          e->flags == SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP && e->target_fd <= 2u &&
-          e->target_fd != e->source_fd)))
+          e->flags == SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP &&
+          shell_dep_setup_fd(e->target_fd) && e->target_fd != e->source_fd)))
       continue;
     if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
         control_file_io(e, from, to))
