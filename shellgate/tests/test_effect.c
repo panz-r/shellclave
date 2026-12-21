@@ -4178,6 +4178,37 @@ static void test_declared_fresh_key(void) {
         SG_VERDICT_DENY_ESCALATE, 963);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 963);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  /* Independent static oracle: only revision of A loses freshness;
+   * if a repair fails, that arm exits before the observation. */
+  static const char *arms[] = {
+      "true",
+      "revise_job A",
+      "revise_job B",
+      "build_job A || exit 0",
+  };
+  static const char *conds[] = {"true", "false", "probe"};
+  for (unsigned c = 0; c < 3; ++c) {
+    for (unsigned l = 0; l < 4; ++l) {
+      for (unsigned r = 0; r < 4; ++r) {
+        char source[256];
+        int n = snprintf(
+            source, sizeof source,
+            "build_job A && { if %s; then %s; else %s; fi; send_job A; }",
+            conds[c], arms[l], arms[r]);
+        CHECK(n > 0 && (size_t)n < sizeof source);
+        bool unclear = (c != 1 && l == 1) || (c != 0 && r == 1);
+        check(gate, source, unclear ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH,
+              unclear ? SG_VERDICT_DENY : 0, unclear ? 957 : 0);
+      }
+    }
+  }
+  /* Dropping the optional role does not drop the producer reset. */
+  rule.invalidator = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "build_job A && { revise_job A; send_job A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "build_job A && { build_job A || send_job A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 957);
   sg_gate_free(gate);
   st_policy_free(reviser);
   st_policy_free(builder);
