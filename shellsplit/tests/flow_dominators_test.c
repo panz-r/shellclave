@@ -1508,6 +1508,10 @@ static void external_predicate_pipelines(void) {
                            SHELL_STATUS_FAILURE);
   expect_external_pipeline("worker | [[ -f config ]]", false, false,
                            SHELL_STATUS_EITHER);
+  expect_external_pipeline("worker |& (( 0 ))", false, false,
+                           SHELL_STATUS_FAILURE);
+  expect_external_pipeline("(( 0 )) |& worker", true, false,
+                           SHELL_STATUS_EITHER);
 }
 
 static void many_mixed_pipelines(void) {
