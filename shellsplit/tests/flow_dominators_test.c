@@ -3348,7 +3348,56 @@ static void pre_open_branch_oracle(void) {
     }
 }
 
+/* Compare both existing schedules on the same invocation set. */
+static shell_flow_env_presence_t last_export(const char *source,
+                                             const char *name) {
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        &limits, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t phases;
+  shell_flow_order_t order;
+  shell_flow_env_index_t worklist, ordered;
+  CHECK(shell_flow_graph_build(&graph, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &phases);
+  shell_flow_order_build(&flow, &reached, &order);
+  CHECK(order.acyclic && phases.invocation_count);
+  shell_flow_env_index_build(&graph, &flow, &phases, NULL, name, strlen(name),
+                             &worklist);
+  shell_flow_env_index_build(&graph, &flow, &phases, &order, name, strlen(name),
+                             &ordered);
+  CHECK(!memcmp(&worklist, &ordered, sizeof worklist));
+
+  uint16_t at = phases.invocation[phases.invocation_count - 1u];
+  const shell_dep_cmd_t *owner = &graph.nodes[flow.points[at].owner].cmd;
+  CHECK(owner->token_lens[0] == 5 && !memcmp(owner->tokens[0], "build", 5));
+  CHECK(owner->status_env == SHELL_DEP_ENV_EXTERNAL);
+  return (shell_flow_env_presence_t)worklist.launch[flow.points[at].owner];
+}
+
+static void env_setter_routes(void) {
+  CHECK(last_export("build", "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export("export TRACK=demo && build", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("export TRACK='' && build", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("export -n TRACK && build", "TRACK") ==
+        SHELL_FLOW_ENV_ABSENT);
+  CHECK(last_export("unset -v TRACK && build", "TRACK") ==
+        SHELL_FLOW_ENV_ABSENT);
+  CHECK(last_export("export TRACK=demo; build", "TRACK") ==
+        SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export("unset -v TRACK; build", "TRACK") ==
+        SHELL_FLOW_ENV_UNKNOWN);
+}
+
 int main(void) {
+  env_setter_routes();
   all_three_point_budgets();
   two_target_alternatives();
   larger_budget_oracle();
