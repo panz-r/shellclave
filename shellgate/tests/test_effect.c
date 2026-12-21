@@ -3649,6 +3649,21 @@ static void test_shared_key_route(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 946);
   check(gate, "publish_job A; archive_job C; publish_job B; archive_job B",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 946);
+  sg_effect_rule_t invalid = rule;
+  invalid.join = SG_EFFECT_JOIN_SCOPE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.invalidator = &rule.first;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = right};
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check(gate, "publish_job A; archive_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 946);
   sg_gate_free(gate);
   st_policy_free(right);
   st_policy_free(left);
