@@ -78,6 +78,10 @@ check_return(0 TRUE "umask 000; umask -x; [[ $(umask) == 0000 ]]")
 check_return(0 FALSE "umask 777; umask go-rwx+r; [[ $(umask) == 0733 ]]")
 check_return(0 FALSE "umask 215; umask u+,o-; [[ $(umask) == 0215 ]]")
 check_return(0 FALSE "umask 077; [[ -z $(umask -p 022) ]]")
+check_return(0 FALSE "umask 077; umask g=u; [[ $(umask) == 0007 ]]")
+check_return(0 FALSE "umask 072; umask u=,g=u; [[ $(umask) == 0702 ]]")
+check_return(0 FALSE "umask 077; umask u=,u=u; [[ $(umask) == 0077 ]]")
+check_return(0 TRUE "umask 077; umask u=rwx,go=,; [[ $(umask) == 0077 ]]")
 # Redirect-only commands have the status of setup, including inversion.
 # A setter with its own redirection cannot change the prior setup phase.
 check_return(1 FALSE "! >redirect-only")
