@@ -3217,6 +3217,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) uint8_t
   return match == FACT_UNKNOWN ? ROUTE_KEY_UNRESOLVED : 0;
 }
 
+/* Called only for a validated COMMAND_KEY or path-free FILE_OPERAND role.
+ * Exact byte and lexical file keys intentionally use different decoders. */
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
+    classified_route_key(const shell_dep_graph_t *graph, uint8_t owner,
+                         const sg_effect_clause_t *selector, route_keys_t *keys,
+                         operand_storage_t *storage, sg_error_t *error,
+                         command_subject_index_t *subjects, bool create) {
+  if (selector->kind == SG_EFFECT_COMMAND_KEY)
+    return classified_command_key(&graph->nodes[owner], selector, keys, storage,
+                                  error, subjects, create);
+  const shell_dep_doc_t *doc;
+  fact_truth_t match = selected_file_operand(graph, owner, selector, storage,
+                                             &doc, error, subjects);
+  if (match != FACT_YES)
+    return match == FACT_UNKNOWN ? ROUTE_KEY_UNRESOLVED : 0;
+  uint8_t key = classified_file_target(graph, doc, keys, create);
+  return create && !key ? ROUTE_KEY_UNRESOLVED : key;
+}
+
 /* A NULL flow uses retained occurrences, which can disprove presence of
  * any subject but cannot discharge a proof with a possible subject. */
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
@@ -3526,23 +3545,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
   return true;
 }
 
-/* Project a possibly destructive invocation onto existing consumer keys.
- * An unknown selection or pathname cannot prove that other keys are safe. */
-static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
-    keyed_fresh_role(const shell_dep_graph_t *graph, uint8_t owner,
-                     const sg_effect_clause_t *clause, route_keys_t *keys,
-                     operand_storage_t *storage, sg_error_t *error,
-                     command_subject_index_t *subjects) {
-  const shell_dep_doc_t *doc;
-  fact_truth_t match = selected_file_operand(graph, owner, clause, storage,
-                                             &doc, error, subjects);
-  if (match == FACT_NO)
-    return 0;
-  if (match == FACT_UNKNOWN || *error != SG_OK)
-    return ROUTE_KEY_UNRESOLVED;
-  return classified_file_target(graph, doc, keys, false);
-}
-
 /* Return the first observation without any reached success of its key.
  * A possible or unresolved producer is never a proof barrier. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
@@ -3665,13 +3667,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
 
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint8_t owner = flow->points[commands->invocation[j]].owner;
-    producer[owner] = keyed_fresh_role(graph, owner, &step->rule.second, &keys,
-                                       &storage, &error, subjects);
+    producer[owner] =
+        classified_route_key(graph, owner, &step->rule.second, &keys, &storage,
+                             &error, subjects, false);
     if (error != SG_OK)
       return error;
     if (distinct_writer) {
-      invalidator[owner] = keyed_fresh_role(graph, owner, writer, &keys,
-                                            &storage, &error, subjects);
+      invalidator[owner] = classified_route_key(
+          graph, owner, writer, &keys, &storage, &error, subjects, false);
       if (error != SG_OK)
         return error;
     }
