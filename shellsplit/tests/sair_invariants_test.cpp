@@ -1363,6 +1363,14 @@ bool next_boundaries(arena &workspace) {
   if (!generated(timed, workspace, true))
     return false;
 
+  example assignment_braces;
+  assignment_braces.source = R"(x={a,b}; for i in a; do echo "$x"; done)";
+  assignment_braces.assign("x", "{a,b}");
+  assignment_braces.assign("i", "a");
+  assignment_braces.command({"echo", "{a,b}"});
+  if (!generated(assignment_braces, workspace, true))
+    return false;
+
   example timed_output;
   timed_output.source = "for f in a; do time echo hi > out; done";
   timed_output.assign("f", "a");

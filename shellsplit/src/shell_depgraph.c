@@ -37598,10 +37598,12 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
 }
 
 /* Skip expansion syntax before checking the surrounding literal bytes.
- * In literal text, glob metacharacters are data. Tilde expansion stays
+ * In ordinary assignments, braces and glob characters are data.
+ * Declaration operands still undergo brace expansion. Tilde expansion stays
  * unsupported. */
 static SHELL_NONNULL(1, 2) bool dep_loop_assignment(const dep_token_t *word,
-                                                    size_t *eq) {
+                                                    size_t *eq,
+                                                    bool declaration) {
   const char *s = word->start;
   if (!shell_source_assignment_equals(s, word->len, eq) ||
       !dep_logical_env_name_valid(s, *eq) || memchr(s, '\\', *eq))
@@ -37626,7 +37628,8 @@ static SHELL_NONNULL(1, 2) bool dep_loop_assignment(const dep_token_t *word,
         return false;
       i += fragment.after - 1;
     } else if (!dep_for_field_byte_is_inert(s[i]) &&
-               !shell_ascii_in("*?[]", s[i]))
+               !shell_ascii_in("*?[]", s[i]) &&
+               (declaration || !shell_ascii_in("{}", s[i])))
       return false;
   }
   return true;
@@ -37636,7 +37639,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     dep_loop_assign_word(dep_loop_lowering_t *script, const dep_token_t *word,
                          bool readonly) {
   size_t eq;
-  if (!dep_loop_assignment(word, &eq)) {
+  if (!dep_loop_assignment(word, &eq, readonly)) {
     if (!readonly || !dep_logical_env_name_valid(word->start, word->len) ||
         memchr(word->start, '\\', word->len))
       return SHELL_DEP_EUNMODELED;
@@ -49543,7 +49546,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         tokens.malformed || !tokens.count)
       return false;
     size_t equals;
-    if (!guard && dep_loop_assignment(&tokens.tokens[0], &equals)) {
+    if (!guard && dep_loop_assignment(&tokens.tokens[0], &equals, false)) {
       if (range->modifiers || range->type == SHELL_TYPE_PIPELINE ||
           (j + 1 < parsed.count &&
            parsed.cmds[j + 1].type == SHELL_TYPE_PIPELINE))
@@ -50507,7 +50510,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
              !memcmp(op->value, event->value, event->value_len));
       dep_token_t word = {source, op->source_length};
       size_t eq;
-      if (dep_loop_assignment(&word, &eq)) {
+      if (dep_loop_assignment(&word, &eq, false)) {
         ok &= eq == event->name_len && !memcmp(source, event->name, eq) &&
               dep_loop_scalar_name_allowed(source, eq);
         uint32_t first = dep_sair_command_prefix(graph, i);

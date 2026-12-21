@@ -3678,6 +3678,12 @@ static void semantics_test_complete_source_before_capacity(void) {
 }
 
 static void semantics_test_forward_word_scanners(void) {
+  CHECK(!shell_source_word_has_dynamic_syntax_in_context(
+      "a{1,2}", 6, SHELL_SOURCE_WORD_ASSIGNMENT));
+  CHECK(shell_source_word_has_dynamic_syntax_in_context(
+      "x=a{1,2}", 8, SHELL_SOURCE_WORD_DECLARATION));
+  CHECK(shell_source_word_has_dynamic_syntax_in_context(
+      "a{1,2}", 6, SHELL_SOURCE_WORD_ARGUMENT));
   static const struct {
     const char *word;
     bool dynamic;

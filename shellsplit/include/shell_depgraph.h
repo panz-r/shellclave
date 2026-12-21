@@ -1778,7 +1778,7 @@ typedef struct {
  * assignments. A reached assignment or for binding to a marked name
  * returns SHELL_DEP_EPARSE, taking precedence over the declaration's
  * SHELL_DEP_EUNMODELED result.
- * Values may combine literal glob characters and quoted text with bare
+ * Values may combine literal braces, glob characters and quoted text with bare
  * parameter and arithmetic expansions. Assignments preserve empty
  * values and spaces.
  * Appends, subscripts and assignments preceding a command name are

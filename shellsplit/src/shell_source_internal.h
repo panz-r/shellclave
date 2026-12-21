@@ -8653,7 +8653,8 @@ typedef struct {
 /* Arguments, for-list words, FILE redirects and conditional operands use
  * Bash's assignment-shaped tilde expansion. Qualify the scalar or indexed
  * assignment spelling once, then track unquoted = and : in the word walk.
- * Conditional and here-string operands suppress pathname and brace expansion.
+ * Scalar assignment values, conditional operands and here-string data
+ * suppress pathname and brace expansion.
  * Declaration assignment arguments suppress pathname but not brace expansion.
  * Here-string data also suppresses assignment-shaped tilde expansion. A
  * tilde prefix must remain unquoted through its slash/assignment-colon
@@ -8689,12 +8690,12 @@ shell_source_word_expansion_scan_body(const char *input, size_t length,
                      context == SHELL_SOURCE_WORD_DECLARATION) &&
                     shell_source_assignment_equals(input, length, &equals);
   bool seen_equals = false;
-  bool suppress_braces = context == SHELL_SOURCE_WORD_CONDITIONAL ||
+  bool suppress_braces = context == SHELL_SOURCE_WORD_ASSIGNMENT ||
+                         context == SHELL_SOURCE_WORD_CONDITIONAL ||
                          context == SHELL_SOURCE_WORD_CASE ||
                          context == SHELL_SOURCE_WORD_HERESTRING;
-  bool suppress_patterns = suppress_braces ||
-                           context == SHELL_SOURCE_WORD_DECLARATION ||
-                           context == SHELL_SOURCE_WORD_ASSIGNMENT;
+  bool suppress_patterns =
+      suppress_braces || context == SHELL_SOURCE_WORD_DECLARATION;
   size_t leading = shell_source_skip_escaped_line_endings(input, length, 0);
   shell_source_brace_scan_t braces = {0};
   shell_source_glob_scan_t glob = {0};
