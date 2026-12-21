@@ -249,6 +249,10 @@ static void test_declared_stdin_classes(void) {
   CHECK(graph.nodes[got.first_owner].cmd.launch_stdin_routes ==
         SHELL_DEP_LAUNCH_STDIN_FILE);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 982);
+  check_with_limits(gate, "producer >sink | worker --batch", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "producer | worker --batch <params", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 982);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
