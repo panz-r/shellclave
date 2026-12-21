@@ -3736,14 +3736,18 @@ static inline SHELL_NONNULL(1, 3) void route_seed_after(
     seeds[point->successor[e]] |= bits;
 }
 
-/* Start with no verified key. A proven successful return discharges
- * only the same key; unknown verifier facts never add barriers. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t keyed_prior_witness(
-    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
-    const shell_flow_point_set_t *reached, flow_order_cache_t *schedule,
-    forward_cut_memo_t *cache, uint32_t *visits, uint8_t *owner_out,
-    command_subject_index_t *subjects) {
+/* Entry has no available key. A proved successful return restores
+ * only its own key. Command-declared resets apply after invocation. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
+    keyed_availability_witness(const sg_effect_step_t *step,
+                               const shell_dep_graph_t *graph,
+                               const shell_flow_graph_t *flow,
+                               const shell_flow_command_index_t *commands,
+                               const shell_flow_point_set_t *reached,
+                               flow_order_cache_t *schedule,
+                               forward_cut_memo_t *cache, uint32_t *visits,
+                               uint8_t *owner_out,
+                               command_subject_index_t *subjects) {
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -3797,9 +3801,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t keyed_prior_witness(
   uint16_t p =
       route_missing_barrier(flow, commands, observe, producer, barrier);
   if (p == SHELL_FLOW_NO_POINT) {
-    uint8_t invalidations[SHELL_DEP_MAX_NODES];
+    struct {
+      uint16_t at;
+      uint8_t invalidated;
+    } resets[SHELL_DEP_MAX_NODES];
     uint16_t count = 0;
-    uint16_t resets[SHELL_DEP_MAX_NODES];
     if (step->rule.invalidator) {
       for (uint16_t j = 0; j < commands->invocation_count; ++j) {
         uint16_t at = commands->invocation[j];
@@ -3810,8 +3816,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t keyed_prior_witness(
         if (error != SG_OK)
           return error;
         if (key) {
-          resets[count] = at;
-          invalidations[count++] = key;
+          resets[count].at = at;
+          resets[count++].invalidated = key;
         }
       }
     }
@@ -3825,8 +3831,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t keyed_prior_witness(
       /* Observe a target's prerequisite on entry to its invocation. A
        * possible reset caused by that invocation only affects later phases. */
       for (uint16_t j = 0; j < count; ++j) {
-        uint64_t stale = route_invalidated_bits(invalidations[j], base, all);
-        route_seed_after(flow, resets[j], seed, stale);
+        uint64_t stale =
+            route_invalidated_bits(resets[j].invalidated, base, all);
+        route_seed_after(flow, resets[j].at, seed, stale);
       }
       p = route_barrier_witness(flow, reached, schedule, seed, observe, barrier,
                                 keys.count, (uint8_t)base, cache);
@@ -4065,9 +4072,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                                   schedule, visits, &witness, subjects);
       break;
     default:
-      error =
-          keyed_prior_witness(step, graph, flow, commands, reached, schedule,
-                              &index->forward, visits, &witness, subjects);
+      error = keyed_availability_witness(step, graph, flow, commands, reached,
+                                         schedule, &index->forward, visits,
+                                         &witness, subjects);
       break;
     }
     if (error != SG_OK)
