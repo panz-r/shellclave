@@ -4166,6 +4166,18 @@ static void test_declared_fresh_key(void) {
   check(gate, "build_job A && build_job A && send_job A", SG_EFFECT_NO_MATCH, 0,
         0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  rules[0] = rules[1] = rules[2] = rule;
+  rules[0].id = 961;
+  rules[1].id = 962;
+  rules[2].id = 963;
+  rules[0].outcome = SG_VERDICT_REVIEW;
+  rules[1].outcome = SG_VERDICT_NEEDS_REASON;
+  rules[2].outcome = SG_VERDICT_DENY_ESCALATE;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "build_job A && { revise_job A; send_job A; }", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY_ESCALATE, 963);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 963);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(reviser);
   st_policy_free(builder);
