@@ -3819,6 +3819,14 @@ static void test_declared_key_cleanup(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
   check(gate, "reserve_job A; reserve_job A; release_job A", SG_EFFECT_NO_MATCH,
         0, 0);
+  check(gate,
+        "reserve_job A && { if probe; then release_job A; "
+        "else release_job A; fi; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "reserve_job A && { if probe; then release_job A; "
+        "else release_job B; fi; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 953);
   sg_gate_free(gate);
   st_policy_free(cleaner);
   st_policy_free(creator);
