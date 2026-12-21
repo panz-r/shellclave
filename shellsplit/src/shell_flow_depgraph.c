@@ -1,3 +1,4 @@
+#include "shell_dep_metadata_internal.h"
 #include "shell_flow_program_internal.h"
 
 static control_connector_t control_connector(shell_dep_edge_type_t edge) {
@@ -139,20 +140,6 @@ static SHELL_NONNULL(1) control_stage_t
 
 enum { CONTROL_STAGE = 1, CONTROL_CASE_EXCLUDED };
 
-/* The producer publishes these predicates and flags in the same order. */
-_Static_assert(SHELL_CONDITIONAL_FILE_MODIFIED_SINCE_READ -
-                       SHELL_CONDITIONAL_FILE_EXISTS ==
-                   17,
-               "unary metadata predicate range");
-static uint32_t
-control_file_test_flag(shell_conditional_predicate_t predicate) {
-  if (predicate < SHELL_CONDITIONAL_FILE_EXISTS ||
-      predicate > SHELL_CONDITIONAL_FILE_MODIFIED_SINCE_READ)
-    return 0;
-  return (uint32_t)SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS
-         << (predicate - SHELL_CONDITIONAL_FILE_EXISTS);
-}
-
 enum {
   CONTROL_COMPARE_OWNER = 1u << 0,
   CONTROL_COMPARE_LEFT = 1u << 1,
@@ -160,19 +147,6 @@ enum {
   CONTROL_COMPARE_COMPLETE =
       CONTROL_COMPARE_OWNER | CONTROL_COMPARE_LEFT | CONTROL_COMPARE_RIGHT,
 };
-
-static uint8_t control_comparison_predicate(shell_conditional_predicate_t p) {
-  switch (p) {
-  case SHELL_CONDITIONAL_FILE_NEWER:
-    return SHELL_FILE_COMPARE_NEWER;
-  case SHELL_CONDITIONAL_FILE_OLDER:
-    return SHELL_FILE_COMPARE_OLDER;
-  case SHELL_CONDITIONAL_FILE_SAME:
-    return SHELL_FILE_COMPARE_SAME;
-  default:
-    return 0;
-  }
-}
 
 bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
                                       control_shape_t *model) {
@@ -255,14 +229,16 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     if (e->type == SHELL_EDGE_FILE_TEST && from->type == SHELL_NODE_CMD &&
         model->stages[e->from].kind == CONTROL_PREDICATE &&
         to->type == SHELL_NODE_DOC && to->doc.kind == SHELL_DOC_FILE &&
-        e->flags == control_file_test_flag(from->cmd.conditional_predicate))
+        e->flags ==
+            shell_dep_conditional_file_test(from->cmd.conditional_predicate))
       continue;
     if (e->type == SHELL_EDGE_FILE_COMPARE) {
       if (from->type != SHELL_NODE_CMD ||
           model->stages[e->from].kind != CONTROL_PREDICATE ||
           to->type != SHELL_NODE_FILE_COMPARISON ||
           to->file_comparison.predicates !=
-              control_comparison_predicate(from->cmd.conditional_predicate) ||
+              shell_dep_conditional_file_comparison(
+                  from->cmd.conditional_predicate) ||
           (comparisons[e->to] & CONTROL_COMPARE_OWNER))
         return false;
       comparisons[e->to] |= CONTROL_COMPARE_OWNER;

@@ -1,0 +1,30 @@
+#ifndef SHELL_DEP_METADATA_INTERNAL_H
+#define SHELL_DEP_METADATA_INTERNAL_H
+
+#include "shell_conditional_internal.h"
+#include "shell_depgraph.h"
+
+/* Convert conditional vocabulary to the retained metadata representation.
+ * Nonmatching predicate families have no metadata flag or comparison kind. */
+static inline uint32_t
+shell_dep_conditional_file_test(shell_conditional_predicate_t predicate) {
+  return shell_conditional_file(predicate)
+             ? (uint32_t)SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS
+                   << (predicate - SHELL_CONDITIONAL_FILE_EXISTS)
+             : 0;
+}
+
+static inline uint8_t
+shell_dep_conditional_file_comparison(shell_conditional_predicate_t predicate) {
+  switch (predicate) {
+#define SHELL_DEP_COMPARISON(kind, name, ordinal, spelling)                    \
+  case SHELL_CONDITIONAL_FILE_##kind:                                          \
+    return SHELL_FILE_COMPARE_##kind;
+    SHELL_FILE_COMPARISONS(SHELL_DEP_COMPARISON)
+#undef SHELL_DEP_COMPARISON
+  default:
+    return 0;
+  }
+}
+
+#endif
