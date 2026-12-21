@@ -2894,26 +2894,25 @@ done:
 
 /* At most one label per command and at least one free slot. Identity is
  * checked against the exact normalized bytes; the hash only chooses a slot. */
-#define FILE_TARGET_SLOTS 256u
-#define FILE_TARGET_BYTES 8192u
-_Static_assert(SHELL_DEP_MAX_NODES <= FILE_TARGET_SLOTS / 2u &&
-                   SHELL_DEP_MAX_NODES <= 253u &&
-                   FILE_TARGET_BYTES <= UINT16_MAX,
-               "file target label and arena bounds");
+#define ROUTE_KEY_SLOTS 256u
+#define ROUTE_KEY_BYTES 8192u
+_Static_assert(SHELL_DEP_MAX_NODES <= ROUTE_KEY_SLOTS / 2u &&
+                   SHELL_DEP_MAX_NODES <= 253u && ROUTE_KEY_BYTES <= UINT16_MAX,
+               "route key label and arena bounds");
 
 typedef struct {
   uint16_t offset, length;
   uint8_t label;
-} file_target_slot_t;
+} route_key_slot_t;
 
 typedef struct {
-  file_target_slot_t slots[FILE_TARGET_SLOTS];
-  char bytes[FILE_TARGET_BYTES];
+  route_key_slot_t slots[ROUTE_KEY_SLOTS];
+  char bytes[ROUTE_KEY_BYTES];
   uint16_t used;
   uint8_t count;
-} file_target_keys_t;
+} route_keys_t;
 
-static SHELL_NONNULL(1) void file_target_keys_init(file_target_keys_t *keys) {
+static SHELL_NONNULL(1) void route_keys_init(route_keys_t *keys) {
   memset(keys->slots, 0, sizeof(keys->slots));
   keys->used = keys->count = 0;
 }
@@ -2921,56 +2920,60 @@ static SHELL_NONNULL(1) void file_target_keys_init(file_target_keys_t *keys) {
 /* A lookup never creates an identity. The empty slot is also the insertion
  * position when a caller is collecting new obligations. */
 static SHELL_NONNULL(1, 2) size_t
-    file_target_slot(const file_target_keys_t *keys, const char *path,
-                     uint16_t len) {
-  size_t slot = XXH3_64bits(path, len) & (FILE_TARGET_SLOTS - 1u);
+    route_key_slot(const route_keys_t *keys, const char *bytes, uint16_t len) {
+  size_t slot = XXH3_64bits(bytes, len) & (ROUTE_KEY_SLOTS - 1u);
   while (keys->slots[slot].label) {
-    const file_target_slot_t *e = &keys->slots[slot];
-    if (e->length == len && !memcmp(keys->bytes + e->offset, path, len))
+    const route_key_slot_t *e = &keys->slots[slot];
+    if (e->length == len && !memcmp(keys->bytes + e->offset, bytes, len))
       break;
-    slot = (slot + 1u) & (FILE_TARGET_SLOTS - 1u);
+    slot = (slot + 1u) & (ROUTE_KEY_SLOTS - 1u);
   }
   return slot;
 }
 
 static SHELL_NONNULL(1, 2) uint8_t
-    file_target_label(file_target_keys_t *keys, const char *path,
-                      uint16_t len) {
-  size_t slot = file_target_slot(keys, path, len);
+    route_key_label(route_keys_t *keys, const char *bytes, uint16_t len) {
+  size_t slot = route_key_slot(keys, bytes, len);
   if (keys->slots[slot].label)
     return keys->slots[slot].label;
-  if (len > FILE_TARGET_BYTES - keys->used)
+  if (len > ROUTE_KEY_BYTES - keys->used)
     return 0;
-  memcpy(keys->bytes + keys->used, path, len);
+  memcpy(keys->bytes + keys->used, bytes, len);
   uint8_t label = ++keys->count;
-  keys->slots[slot] = (file_target_slot_t){keys->used, len, label};
+  keys->slots[slot] = (route_key_slot_t){keys->used, len, label};
   keys->used += len;
   return label;
 }
 
-/* Keep unresolved separate from a known identity absent from the table.
- * Cleanup needs a proved key, whereas an unresolved write can spoil any. */
-enum { FILE_TARGET_UNRESOLVED = UINT8_MAX };
+static SHELL_NONNULL(1, 2) uint8_t
+    route_key_lookup(const route_keys_t *keys, const char *bytes,
+                     uint16_t length) {
+  return keys->slots[route_key_slot(keys, bytes, length)].label;
+}
+
+/* Zero is a known nonmatch. An unresolved byte or file identity cannot
+ * act as a proof barrier and may invalidate every candidate. */
+enum { ROUTE_KEY_UNRESOLVED = UINT8_MAX };
 
 static SHELL_NONNULL(1, 2, 3) uint8_t
     classified_file_target(const shell_dep_graph_t *graph,
-                           const shell_dep_doc_t *doc, file_target_keys_t *keys,
+                           const shell_dep_doc_t *doc, route_keys_t *keys,
                            bool create) {
   char path[SG_EFFECT_MAX_PATH + 1u];
   size_t length;
   if (!resolved_effect_path(graph, doc, path, &length))
-    return FILE_TARGET_UNRESOLVED;
+    return ROUTE_KEY_UNRESOLVED;
   uint16_t n = (uint16_t)length;
-  return create ? file_target_label(keys, path, n)
-                : keys->slots[file_target_slot(keys, path, n)].label;
+  return create ? route_key_label(keys, path, n)
+                : route_key_lookup(keys, path, n);
 }
 
 static SHELL_NONNULL(1, 2, 3) uint8_t
     projected_file_target(const shell_dep_graph_t *graph,
-                          const shell_dep_doc_t *doc, file_target_keys_t *keys,
+                          const shell_dep_doc_t *doc, route_keys_t *keys,
                           bool create) {
   uint8_t key = classified_file_target(graph, doc, keys, create);
-  return key == FILE_TARGET_UNRESOLVED ? 0 : key;
+  return key == ROUTE_KEY_UNRESOLVED ? 0 : key;
 }
 
 typedef struct {
@@ -3126,11 +3129,11 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
                          command_subject_index_t *subjects, uint8_t *labels) {
   sg_error_t error = SG_OK;
   operand_storage_t storage;
-  file_target_keys_t keys;
+  route_keys_t keys;
   bool command = selector->kind == SG_EFFECT_COMMAND;
   bool one_key = command || selector->path != NULL;
   if (!one_key)
-    file_target_keys_init(&keys);
+    route_keys_init(&keys);
   else
     keys.count = 0;
   unsigned size = flow ? flow->point_count : graph->node_count;
@@ -3230,8 +3233,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += size;
-  file_target_keys_t keys;
-  file_target_keys_init(&keys);
+  route_keys_t keys;
+  route_keys_init(&keys);
   operand_storage_t storage;
   sg_error_t error = SG_OK;
   *owner_out = SHELL_FLOW_NO_OWNER;
@@ -3376,7 +3379,7 @@ enum { FRESH_PLANES = (SHELL_DEP_MAX_NODES + 63u) / 64u };
 
 static inline uint64_t keyed_fresh_seed(uint8_t key, unsigned base,
                                         uint64_t all) {
-  return key == FILE_TARGET_UNRESOLVED ? all : shell_flow_label_bit(key, base);
+  return key == ROUTE_KEY_UNRESOLVED ? all : shell_flow_label_bit(key, base);
 }
 
 /* Return UNKNOWN for an unplaceable possible output. Exact outputs for
@@ -3384,7 +3387,7 @@ static inline uint64_t keyed_fresh_seed(uint8_t key, unsigned base,
  * treatment of retained writes lacking a certified setup/invocation phase. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
     const shell_dep_graph_t *graph, const shell_flow_command_index_t *commands,
-    output_census_t *census, file_target_keys_t *keys,
+    output_census_t *census, route_keys_t *keys,
     uint64_t (*writes)[SHELL_DEP_MAX_NODES]) {
   ensure_output_census(graph, census);
   /* A single document can have both its opening edge and later byte
@@ -3415,7 +3418,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool keyed_fresh_outputs(
  * An unknown selection or pathname cannot prove that other keys are safe. */
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
     keyed_fresh_role(const shell_dep_graph_t *graph, uint8_t owner,
-                     const sg_effect_clause_t *clause, file_target_keys_t *keys,
+                     const sg_effect_clause_t *clause, route_keys_t *keys,
                      operand_storage_t *storage, sg_error_t *error,
                      command_subject_index_t *subjects) {
   const shell_dep_doc_t *doc;
@@ -3424,7 +3427,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
   if (match == FACT_NO)
     return 0;
   if (match == FACT_UNKNOWN || *error != SG_OK)
-    return FILE_TARGET_UNRESOLVED;
+    return ROUTE_KEY_UNRESOLVED;
   return classified_file_target(graph, doc, keys, false);
 }
 
@@ -3441,8 +3444,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += size;
-  file_target_keys_t keys;
-  file_target_keys_init(&keys);
+  route_keys_t keys;
+  route_keys_init(&keys);
   operand_storage_t storage;
   sg_error_t error = SG_OK;
   *owner_out = SHELL_FLOW_NO_OWNER;
@@ -3501,7 +3504,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   for (uint16_t j = 0; j < commands->success_count; ++j) {
     uint16_t at = commands->success[j];
     uint8_t key = producer[flow->points[at].owner];
-    if (key && key != FILE_TARGET_UNRESOLVED) {
+    if (key && key != ROUTE_KEY_UNRESOLVED) {
       barrier[at] = key;
       repaired[key] = true;
     }
