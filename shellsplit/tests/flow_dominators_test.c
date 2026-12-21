@@ -3086,6 +3086,11 @@ static void umask_setup_outcomes(void) {
       {"umask 000; umask 077 <config; create", 000, 0700},
       {"umask 000; ! umask 077 <config || create", 077, 0700},
       {"umask 000; ! umask 077 <config && create", 000, 0777},
+      {"umask 000; umask go= >first >second && create", 077, 0700},
+      {"umask 000; umask go= >first >second || create", 000, 0777},
+      {"umask 000; umask go= >first >second; create", 000, 0700},
+      {"umask 000; ! umask go= >first >second || create", 077, 0700},
+      {"umask 007; ! umask g=o >first >second && create", 007, 0770},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     shell_flow_umask_bits_t got = last_umask(cases[t].source);
