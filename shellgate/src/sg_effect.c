@@ -1576,7 +1576,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   uint16_t cursor = 0;
   while (next < graph->edge_count) {
     uint32_t i = cursor < pipes->streams.count[0]
-                     ? pipes->streams.ids[0][cursor++]
+                     ? shell_dep_pipe_stream_edge(&pipes->streams, 0, cursor++)
                      : graph->edge_count;
     if (!pipe_visit(i, graph->edge_count, &next, visits))
       return SG_ERR_TRUNC;
@@ -1644,10 +1644,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   uint16_t cursor[2] = {uncertain ? 0 : streams->count[0], 0};
   uint32_t next = 0;
   while (next < graph->edge_count) {
-    uint32_t out = cursor[0] < streams->count[0] ? streams->ids[0][cursor[0]]
-                                                 : graph->edge_count;
-    uint32_t err = cursor[1] < streams->count[1] ? streams->ids[1][cursor[1]]
-                                                 : graph->edge_count;
+    uint32_t out = cursor[0] < streams->count[0]
+                       ? shell_dep_pipe_stream_edge(streams, 0, cursor[0])
+                       : graph->edge_count;
+    uint32_t err = cursor[1] < streams->count[1]
+                       ? shell_dep_pipe_stream_edge(streams, 1, cursor[1])
+                       : graph->edge_count;
     unsigned stream = out > err;
     uint32_t id = stream ? err : out;
     if (!pipe_visit(id, graph->edge_count, &next, visits))

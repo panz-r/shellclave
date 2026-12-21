@@ -21,13 +21,26 @@ static inline SHELL_NONNULL(1, 2) unsigned shell_dep_pipe_stream(
 }
 
 /* Compact edge IDs ordered by the original graph. Slot zero is stdout,
- * slot one stderr. Initialization only writes counters, not unused IDs. */
+ * slot one stderr. The two ordered spans grow from opposite ends of the
+ * same array: an edge belongs to at most one stream. */
 typedef struct {
-  uint16_t ids[2][SHELL_DEP_MAX_EDGES];
+  uint16_t ids[SHELL_DEP_MAX_EDGES];
   uint16_t count[2];
 } shell_dep_pipe_streams_t;
 
 _Static_assert(SHELL_DEP_MAX_EDGES < UINT16_MAX, "pipe edge index width");
+
+static inline uint16_t shell_dep_pipe_stream_slot(unsigned stream,
+                                                  unsigned index) {
+  return (uint16_t)(stream ? SHELL_DEP_MAX_EDGES - 1u - index : index);
+}
+
+/* stream is 0 or 1 and index is less than count[stream]. */
+static inline SHELL_NONNULL(1) uint16_t
+    shell_dep_pipe_stream_edge(const shell_dep_pipe_streams_t *streams,
+                               unsigned stream, unsigned index) {
+  return streams->ids[shell_dep_pipe_stream_slot(stream, index)];
+}
 
 static inline SHELL_NONNULL(1, 2) void shell_dep_pipe_streams_build(
     const shell_dep_graph_t *graph, shell_dep_pipe_streams_t *out) {
@@ -36,7 +49,8 @@ static inline SHELL_NONNULL(1, 2) void shell_dep_pipe_streams_build(
     unsigned stream = shell_dep_pipe_stream(graph, &graph->edges[i]);
     if (stream) {
       --stream;
-      out->ids[stream][out->count[stream]++] = (uint16_t)i;
+      out->ids[shell_dep_pipe_stream_slot(stream, out->count[stream]++)] =
+          (uint16_t)i;
     }
   }
 }
@@ -52,7 +66,7 @@ static inline SHELL_NONNULL(1, 2, 3) void shell_dep_pipe_stream_mates(
   uint16_t link[SHELL_DEP_MAX_EDGES];
   for (unsigned stream = 0; stream < 2; ++stream) {
     for (uint16_t i = 0; i < streams->count[stream]; ++i) {
-      uint16_t id = streams->ids[stream][i];
+      uint16_t id = shell_dep_pipe_stream_edge(streams, stream, i);
       uint32_t from = graph->edges[id].from;
       link[id] = head[from];
       head[from] = (uint16_t)(id + 1u);
