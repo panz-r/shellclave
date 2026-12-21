@@ -19,6 +19,7 @@ static SHELL_NONNULL(1) bool control_foreground_stage(
          node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count &&
          node->cmd.effective_command_known &&
          (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT ||
+          node->cmd.status_builtin_return ||
           (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_EXEC &&
            node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)) &&
          !node->cmd.backgrounded &&

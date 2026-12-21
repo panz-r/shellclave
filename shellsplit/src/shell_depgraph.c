@@ -13635,6 +13635,15 @@ static SHELL_NONNULL(1) bool dep_foreground_transfer(
          cmd->kind == SHELL_COMMAND_SIMPLE && cmd->effective_command_known;
 }
 
+/* Use the active executor's lookup contract only for the existing resolved
+ * static targets. Nonexecuting queries and exec replacement do not return
+ * the target builtin's result in the current shell. */
+static bool dep_builtin_return_wrapper(shell_dep_command_wrapper_t wrapper) {
+  return wrapper == SHELL_DEP_COMMAND_DIRECT ||
+         wrapper == SHELL_DEP_COMMAND_BUILTIN ||
+         wrapper == SHELL_DEP_COMMAND_SEARCH;
+}
+
 static uint8_t dep_shell_exit_class(uint8_t outcomes) {
   if (!(outcomes & (DEP_STATUS_TERMINAL | DEP_STATUS_EXIT_INCOMING)))
     return SHELL_DEP_SHELL_EXIT_NONE;
@@ -36026,9 +36035,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
               : DEP_STATUS_EITHER;
       if (effective_builtin) {
         outcomes = dep_static_command_status(effective_builtin);
-        if (!depth && !cwd_isolated && !expansion_outcomes &&
+        if (outcomes != DEP_STATUS_EITHER && !depth && !cwd_isolated &&
+            !expansion_outcomes &&
+            execution->pipeline.range_connector[si] != SHELL_TYPE_PIPELINE &&
+            execution->pipeline.range_successor[si] != SHELL_TYPE_PIPELINE &&
+            node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
             dep_foreground_transfer(&node->cmd) &&
-            node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+            dep_builtin_return_wrapper(node->cmd.effective_command_wrapper) &&
             exec_analysis.kind == DEP_EXEC_NONE)
           node->cmd.status_builtin_return = dep_exact_builtin_return(outcomes);
       }
@@ -45046,7 +45059,8 @@ static SHELL_NONNULL(1) bool dep_validation_builtin_return(
   const shell_dep_cmd_t *cmd = &node->cmd;
   if (node->execution_ordinal || cmd->status_shell_exit ||
       cmd->status_pipeline || !dep_foreground_transfer(cmd) ||
-      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+      !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
+      cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
       cmd->token_count > SHELL_DEP_MAX_TOKENS ||
       cmd->effective_command_token >= cmd->token_count)
     return false;
