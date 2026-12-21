@@ -1272,13 +1272,36 @@ static fact_truth_t literal_prefix_equal(const shell_dep_doc_t *a,
   return na == nb && !memcmp(left, right, na) ? FACT_YES : FACT_NO;
 }
 
+typedef struct {
+  uint16_t edges[SHELL_DEP_MAX_EDGES], count;
+  bool ready;
+} pipe_endpoint_index_t;
+
+_Static_assert(SHELL_DEP_MAX_EDGES <= UINT16_MAX, "pipe edge index width");
+
+/* Recognition does not depend on either endpoint policy. A disconnected
+ * pipe may end at a retained terminal endpoint, not a consumer invocation. */
+static SHELL_NONNULL(1) bool indexed_pipe_endpoints(
+    const shell_dep_graph_t *graph, uint32_t edge_id) {
+  const shell_dep_edge_t *edge = &graph->edges[edge_id];
+  if (edge->type != SHELL_EDGE_PIPE || edge->source_fd != 1 ||
+      edge->target_fd != 0)
+    return false;
+  const shell_dep_node_t *from = &graph->nodes[edge->from],
+                         *to = &graph->nodes[edge->to];
+  return from->type == SHELL_NODE_CMD && to->type == SHELL_NODE_CMD &&
+         from->cmd.kind == SHELL_COMMAND_SIMPLE &&
+         to->cmd.kind == SHELL_COMMAND_SIMPLE && from->cmd.token_count &&
+         to->cmd.token_count;
+}
+
 /* Positive pipe edges already encode the descriptor endpoints. Cache
  * each endpoint test by owner and role; redirects can create fan-out. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     eval_pipe_env(const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-                  env_prefix_index_t *index, uint32_t *visits,
-                  sg_effect_result_t *best, int *rank, bool *decided,
-                  const shell_command_arguments_t *arguments) {
+                  env_prefix_index_t *index, pipe_endpoint_index_t *pipes,
+                  uint32_t *visits, sg_effect_result_t *best, int *rank,
+                  bool *decided, const shell_command_arguments_t *arguments) {
   enum { UNTESTED = 3 };
   bool agreement = step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL;
   const char *name = step->rule.first.environment_name;
@@ -1300,22 +1323,28 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   memset(literal, UNTESTED, sizeof(literal));
   const st_policy_t *policies[2] = {step->rule.first.owner_policy,
                                     step->rule.second.owner_policy};
-  for (uint32_t i = 0; i < graph->edge_count; ++i) {
-    if (++*visits > SG_EFFECT_MAX_VISITS)
+  if (!pipes->ready)
+    pipes->count = 0;
+  uint32_t next = 0;
+  uint16_t cursor = 0;
+  while (next < graph->edge_count) {
+    uint32_t i = !pipes->ready           ? next
+                 : cursor < pipes->count ? pipes->edges[cursor++]
+                                         : graph->edge_count;
+    uint32_t end = i + (i < graph->edge_count);
+    uint32_t charge = end - next;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
+    *visits += charge;
+    next = end;
+    if (i == graph->edge_count)
+      break;
+    if (!pipes->ready) {
+      if (!indexed_pipe_endpoints(graph, i))
+        continue;
+      pipes->edges[pipes->count++] = (uint16_t)i;
+    }
     const shell_dep_edge_t *edge = &graph->edges[i];
-    if (edge->type != SHELL_EDGE_PIPE || edge->source_fd != 1 ||
-        edge->target_fd != 0)
-      continue;
-    /* A disconnected pipe may end at a retained terminal endpoint.
-     * That endpoint is not an undecidable consumer invocation. */
-    const shell_dep_node_t *from = &graph->nodes[edge->from];
-    const shell_dep_node_t *to = &graph->nodes[edge->to];
-    if (from->type != SHELL_NODE_CMD || to->type != SHELL_NODE_CMD ||
-        from->cmd.kind != SHELL_COMMAND_SIMPLE ||
-        to->cmd.kind != SHELL_COMMAND_SIMPLE || !from->cmd.token_count ||
-        !to->cmd.token_count)
-      continue;
     uint32_t owner[2] = {edge->from, edge->to};
     fact_truth_t scope = FACT_YES, proof = FACT_YES;
     for (unsigned j = 0; j < 2; ++j) {
@@ -1353,6 +1382,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
       return SG_OK;
     }
   }
+  pipes->ready = true;
   return SG_OK;
 }
 
@@ -1913,6 +1943,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   shell_flow_command_index_t commands;
   env_prefix_index_t env_prefix;
   env_prefix.name = NULL;
+  pipe_endpoint_index_t pipes;
+  pipes.ready = false;
   cleanup_flow_index_t cleanup_index;
   cleanup_index.root_count = 0;
   cleanup_index.uncut_ready = false;
@@ -1966,8 +1998,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL ||
         step->rule.action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL) {
       bool decided = false;
-      error = eval_pipe_env(step, graph, &env_prefix, &visits, &best, &rank,
-                            &decided, arguments);
+      error = eval_pipe_env(step, graph, &env_prefix, &pipes, &visits, &best,
+                            &rank, &decided, arguments);
       if (error != SG_OK)
         return error;
       if (decided)
