@@ -1772,6 +1772,7 @@ static void test_fresh_file_policy(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("build_artifact *");
   add_command_pattern(commands, "send_artifact *");
+  add_command_pattern(commands, "rewrite_artifact *");
   add_command_pattern(commands, "probe");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *build = command_policy("build_artifact *");
@@ -1883,7 +1884,29 @@ static void test_fresh_file_policy(void) {
   CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
   check(gate, "build_artifact artifact && send_artifact artifact",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 151);
+  st_policy_t *rewrite = command_policy("rewrite_artifact *");
+  sg_effect_operand_model_t writer = {
+      .shape_policy = rewrite,
+      .command = OPERAND_TEXT("rewrite_artifact"),
+      .argument = 1,
+  };
+  sg_effect_clause_t invalidator = {
+      .kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+      .owner_policy = rewrite,
+      .operand_model = &writer,
+  };
+  rule.invalidating_write = &invalidator;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "build_artifact artifact && { rewrite_artifact artifact; "
+        "send_artifact artifact; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 150);
+  check(gate,
+        "build_artifact artifact && { rewrite_artifact elsewhere; "
+        "send_artifact artifact; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(rewrite);
   st_policy_free(send);
   st_policy_free(build);
   st_policy_free(commands);
