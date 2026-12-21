@@ -1,0 +1,225 @@
+#include "shell_flow.h"
+
+#include "shell_bits_internal.h"
+
+#include <string.h>
+
+bool shell_flow_walk(const shell_flow_graph_t *graph, uint16_t start,
+                     shell_flow_visit_fn visit, void *context) {
+  uint8_t seen[(SHELL_FLOW_MAX_POINTS + 7u) / 8u] = {0};
+  uint16_t pending[SHELL_FLOW_MAX_POINTS];
+  uint16_t count = 0;
+  seen[start / 8u] |= (uint8_t)(1u << (start % 8u));
+  pending[count++] = start;
+  while (count) {
+    uint16_t id = pending[--count];
+    const shell_flow_point_t *point = &graph->points[id];
+    shell_flow_visit_t action = visit(id, point, context);
+    if (action == SHELL_FLOW_STOP)
+      return false;
+    if (action == SHELL_FLOW_CUT)
+      continue;
+    for (uint8_t i = point->successor_count; i; --i) {
+      uint16_t next = point->successor[i - 1u];
+      uint8_t bit = (uint8_t)(1u << (next % 8u));
+      if (!(seen[next / 8u] & bit)) {
+        seen[next / 8u] |= bit;
+        pending[count++] = next;
+      }
+    }
+  }
+  return true;
+}
+
+_Static_assert(2u * SHELL_FLOW_MAX_POINTS <= UINT16_MAX,
+               "reverse edge offsets must fit uint16_t");
+
+void shell_flow_reverse_build(const shell_flow_graph_t *graph,
+                              shell_flow_reverse_t *out) {
+  uint16_t n = graph->point_count;
+  uint16_t *offset = out->offsets;
+  memset(offset, 0, (n + 1u) * sizeof(*offset));
+  for (uint16_t from = 0; from < n; ++from) {
+    const shell_flow_point_t *point = &graph->points[from];
+    for (uint8_t i = 0; i < point->successor_count; ++i)
+      ++offset[point->successor[i] + 1u];
+  }
+  for (uint16_t v = 1; v <= n; ++v)
+    offset[v] += offset[v - 1u];
+  for (uint16_t from = 0; from < n; ++from) {
+    const shell_flow_point_t *point = &graph->points[from];
+    for (uint8_t i = 0; i < point->successor_count; ++i)
+      out->predecessors[offset[point->successor[i]]++] = from;
+  }
+  /* Each cursor now equals the end of its segment. Shift the ends back to
+   * their boundary slots, avoiding a separate per-point cursor array. */
+  memmove(offset + 1, offset, n * sizeof(*offset));
+  offset[0] = 0;
+}
+
+static inline SHELL_NONNULL(1, 2, 3) void flow_push_unseen(uint8_t *seen,
+                                                           uint16_t *pending,
+                                                           uint16_t *count,
+                                                           uint16_t id) {
+  uint8_t bit = (uint8_t)(1u << (id % 8u));
+  if (!(seen[id / 8u] & bit)) {
+    seen[id / 8u] |= bit;
+    pending[(*count)++] = id;
+  }
+}
+
+void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
+                              shell_flow_point_set_t *out) {
+  memset(out->bits, 0, (graph->point_count + 7u) / 8u);
+  uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
+  flow_push_unseen(out->bits, pending, &count, start);
+  while (count) {
+    const shell_flow_point_t *point = &graph->points[pending[--count]];
+    for (uint8_t e = 0; e < point->successor_count; ++e)
+      flow_push_unseen(out->bits, pending, &count, point->successor[e]);
+  }
+}
+
+void shell_flow_command_index_build(const shell_flow_graph_t *graph,
+                                    const shell_flow_point_set_t *reached,
+                                    shell_flow_command_index_t *out) {
+  uint16_t invocations = 0, successes = 0, setups = 0;
+  memset(out->anchored, 0, sizeof out->anchored);
+  /* The builder emits at most one point of each kind per dependency owner. */
+  for (uint16_t i = 0; i < graph->point_count; ++i) {
+    const shell_flow_point_t *point = &graph->points[i];
+    uint8_t kind = point->kind;
+    bool anchor = kind == SHELL_FLOW_INVOKE || kind == SHELL_FLOW_FILE_SETUP;
+    if (anchor) {
+      uint8_t owner = point->owner;
+      out->anchored[owner / 8u] |= (uint8_t)(1u << (owner % 8u));
+    } else if (kind != SHELL_FLOW_RETURN_SUCCESS)
+      continue;
+    if (!shell_flow_point_contains(reached, i))
+      continue;
+    if (kind == SHELL_FLOW_INVOKE)
+      out->invocation[invocations++] = i;
+    else if (kind == SHELL_FLOW_RETURN_SUCCESS)
+      out->success[successes++] = i;
+    else
+      out->setup[setups++] = i;
+  }
+  out->invocation_count = invocations;
+  out->success_count = successes;
+  out->setup_count = setups;
+}
+
+void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
+                                  const shell_flow_point_set_t *roots,
+                                  const shell_flow_point_set_t *cuts,
+                                  shell_flow_point_set_t *out) {
+  uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
+  unsigned bytes = (graph->point_count + 7u) / 8u;
+  unsigned tail = graph->point_count % 8u;
+  for (unsigned byte = 0; byte < bytes; ++byte) {
+    unsigned seed = roots->bits[byte] & (unsigned)~cuts->bits[byte];
+    if (tail && byte + 1u == bytes)
+      seed &= (1u << tail) - 1u;
+    /* Seed seen in bulk, then enqueue only surviving roots. */
+    out->bits[byte] = (uint8_t)seed;
+    while (seed) {
+      pending[count++] = (uint16_t)(8u * byte + shell_ctz32(seed));
+      seed &= seed - 1u;
+    }
+  }
+  while (count) {
+    const shell_flow_point_t *point = &graph->points[pending[--count]];
+    for (uint8_t e = 0; e < point->successor_count; ++e) {
+      uint16_t next = point->successor[e];
+      if (!shell_flow_point_contains(cuts, next))
+        flow_push_unseen(out->bits, pending, &count, next);
+    }
+  }
+}
+
+bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,
+                             const shell_flow_reverse_t *index,
+                             const uint16_t *roots, uint16_t root_count,
+                             shell_flow_visit_fn visit, void *context) {
+  uint8_t seen[(SHELL_FLOW_MAX_POINTS + 7u) / 8u];
+  memset(seen, 0, (graph->point_count + 7u) / 8u);
+  uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
+  while (root_count)
+    flow_push_unseen(seen, pending, &count, roots[--root_count]);
+  while (count) {
+    uint16_t id = pending[--count];
+    shell_flow_visit_t action = visit(id, &graph->points[id], context);
+    if (action == SHELL_FLOW_STOP)
+      return false;
+    if (action == SHELL_FLOW_CUT)
+      continue;
+    uint16_t start = index->offsets[id];
+    for (uint16_t edge = index->offsets[id + 1u]; edge > start;)
+      flow_push_unseen(seen, pending, &count, index->predecessors[--edge]);
+  }
+  return true;
+}
+
+void shell_flow_reverse_cut_index(const shell_flow_graph_t *graph,
+                                  const shell_flow_reverse_t *index,
+                                  const uint16_t *roots, uint16_t root_count,
+                                  const shell_flow_point_set_t *cuts,
+                                  shell_flow_point_set_t *out) {
+  uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
+  memset(out->bits, 0, (graph->point_count + 7u) / 8u);
+  while (root_count) {
+    uint16_t id = roots[--root_count];
+    if (!shell_flow_point_contains(cuts, id))
+      flow_push_unseen(out->bits, pending, &count, id);
+  }
+  while (count) {
+    uint16_t id = pending[--count];
+    uint16_t start = index->offsets[id];
+    for (uint16_t edge = index->offsets[id + 1u]; edge > start;) {
+      uint16_t from = index->predecessors[--edge];
+      if (!shell_flow_point_contains(cuts, from))
+        flow_push_unseen(out->bits, pending, &count, from);
+    }
+  }
+}
+
+uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
+                                   uint16_t start, const uint8_t *labels) {
+  enum { UNREACHED = 0, EMPTY = 1, MIXED = UINT8_MAX };
+  uint8_t in[SHELL_FLOW_MAX_POINTS];
+  bool queued[SHELL_FLOW_MAX_POINTS];
+  uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
+  memset(in, 0, graph->point_count * sizeof(*in));
+  memset(queued, 0, graph->point_count * sizeof(*queued));
+  in[start] = EMPTY;
+  queued[start] = true;
+  pending[count++] = start;
+  while (count) {
+    uint16_t id = pending[--count];
+    queued[id] = false;
+    uint8_t history = in[id];
+    if (labels[id]) {
+      uint8_t label = (uint8_t)(labels[id] + 1u);
+      if (history != EMPTY && history != label)
+        return id;
+      history = label;
+    }
+    const shell_flow_point_t *point = &graph->points[id];
+    for (uint8_t e = 0; e < point->successor_count; ++e) {
+      uint16_t to = point->successor[e];
+      uint8_t old = in[to];
+      if (old == history || old == MIXED ||
+          (history == EMPTY && old != UNREACHED))
+        continue;
+      /* Mixed means different alternatives, not necessarily two labels
+       * on one path. Only a subsequent labeled point makes it a conflict.
+       * Each entry rises at most three times: empty, one label, mixed. */
+      in[to] = old <= EMPTY ? history : MIXED;
+      if (!queued[to]) {
+        queued[to] = true;
+        pending[count++] = to;
+      }
+    }
+  }
+  return SHELL_FLOW_NO_POINT;
+}

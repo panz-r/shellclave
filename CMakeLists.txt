@@ -125,6 +125,7 @@ set(SHELLSPLIT_SOURCES
   shellsplit/src/shell_depgraph.c
   shellsplit/src/shell_flow.c
   shellsplit/src/shell_flow_depgraph.c
+  shellsplit/src/shell_flow_queries.c
   shellsplit/src/shell_flow_dominators.c
   shellsplit/src/shell_expand.c
   shellsplit/src/shell_heredoc.c
