@@ -1624,6 +1624,22 @@ static void test_stdout_only_pipe(void) {
         0);
   check(gate, "emit_report \"$format\" 2>diagnostics | parse_report",
         SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t paired[] = {rule, rule};
+  paired[0].id = 806;
+  paired[0].outcome = SG_VERDICT_NEEDS_REASON;
+  paired[1].id = 807;
+  paired[1].outcome = SG_VERDICT_DENY_ESCALATE;
+  CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
+  check(gate, "emit_report |& parse_report", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY_ESCALATE, 807);
+  sg_deciding_policy_t origin = sg_result_deciding_policy(&result);
+  CHECK(origin.kind == SG_DECIDING_POLICY_EFFECT &&
+        origin.effect_rule_id == 807);
+  check(gate, "emit_report \"$format\" |& parse_report", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY_ESCALATE, 807);
+  origin = sg_result_deciding_policy(&result);
+  CHECK(origin.kind == SG_DECIDING_POLICY_EFFECT &&
+        origin.effect_rule_id == 807);
   sg_gate_free(gate);
   st_policy_free(consumer);
   st_policy_free(producer);
