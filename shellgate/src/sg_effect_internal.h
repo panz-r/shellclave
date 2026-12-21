@@ -18,6 +18,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
 enum {
   SG_CAPTURE_LAUNCH_AUX = 1u << 0,
   SG_CAPTURE_LAUNCH_STDIN = 1u << 1,
+  SG_CAPTURE_OUTPUT_OPENS = 1u << 2,
 };
 /* NULL denotes an empty plan, which needs no launch facts. */
 uint8_t sg_effect_launch_captures(const sg_effect_plan_t *plan);

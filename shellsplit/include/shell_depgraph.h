@@ -397,6 +397,8 @@ typedef struct {
   bool capture_launch_fds;
   /* Request post-setup fd-0 read bindings for modeled direct launches. */
   bool capture_launch_stdin;
+  /* Retain output FILE opens even when their byte use also has an edge. */
+  bool capture_output_opens;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -406,6 +408,7 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     0, /* cwd_buf_size: use default 16384 */
     NULL,
     0,
+    false,
     false,
     false};
 
@@ -1251,6 +1254,8 @@ typedef struct {
   uint32_t sair_source_len;
   const shell_sair_operation_t *sair_operations;
   uint32_t sair_operation_count;
+  /* Successful source graph retained output setup independently of bytes. */
+  bool output_opens_captured;
 } shell_dep_graph_t;
 
 /**

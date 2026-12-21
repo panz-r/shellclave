@@ -241,6 +241,15 @@ typedef enum {
    * governed by inherited umask; no external utility behavior is implied.
    * This observes launch state, not earlier shell redirects. */
   SG_EFFECT_COMMAND_UMASK,
+  /* Unary REQUIRE. A represented output pathname open must have all the
+   * required_umask bits before setup. Optional path selects an absolute
+   * lexical destination; optional owner_policy narrows command owners.
+   * Includes append and an open whose binding is later replaced. Excludes
+   * reads, descriptor copies and byte routes with no open. A compound
+   * owner has no argv and cannot prove an owner-policy match. No actual
+   * creation, filesystem identity or file mode is asserted. For retained
+   * graphs request capture_output_opens; byte-only evidence stays unknown. */
+  SG_EFFECT_FILE_SETUP_UMASK,
 } sg_effect_kind_t;
 
 typedef struct {

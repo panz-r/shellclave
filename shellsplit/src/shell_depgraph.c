@@ -4876,7 +4876,7 @@ typedef struct {
   uint32_t *owner_setup_stop;
   const uint32_t *owner_assignment_stop;
   bool effects_active;
-  bool capture_launch_fds, capture_launch_stdin;
+  bool capture_launch_fds, capture_launch_stdin, capture_output_opens;
   /* Earliest source position beyond an unresolved arithmetic interpretation.
    * Later owners retain syntax but cannot publish execution-state proofs. */
   uint32_t *semantic_barrier;
@@ -19833,7 +19833,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     const shell_dep_edge_t *original = &original_edges[edge];
     bool input = original->type == SHELL_EDGE_READ;
     uint32_t owner = input ? original->to : original->from;
-    if (!resolved_owner[owner] ||
+    bool retain_output_setup = context->capture_output_opens && !input;
+    if ((!resolved_owner[owner] && !retain_output_setup) ||
         control_execution[owner] == DEP_EXECUTION_NEVER)
       continue;
     uint32_t document = input ? original->from : original->to;
@@ -19843,7 +19844,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     if (spelling &&
         (uint32_t)(spelling - cmd) >= context->owner_setup_stop[owner])
       continue;
-    if (!undo_stopped[owner] &&
+    if (resolved_owner[owner] && !undo_stopped[owner] &&
         context->owner_setup_stop[owner] == UINT32_MAX &&
         owner_edges->effective_document[edge] && !setup_only_edges[edge] &&
         (original->type == SHELL_EDGE_READ
@@ -19866,11 +19867,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                            .value = original->target_fd,
                            .name_len = original->target_fd_name_len},
             original->flags);
-      continue;
+      if (!retain_output_setup)
+        continue;
     }
     /* A stopped undo can leave a command-local open installed. Retain its
      * setup witness even if the body also has a byte-flow edge. */
-    if (has_used_documents && read_documents[edge] && !undo_stopped[owner])
+    if (!retain_output_setup && has_used_documents && read_documents[edge] &&
+        !undo_stopped[owner])
       continue;
     uint8_t flags = original->type == SHELL_EDGE_APPEND
                         ? SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND
@@ -21473,6 +21476,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
   out->entry_scalars = NULL;
   out->entry_scalar_count = 0;
   out->sair_source = NULL;
+  out->output_opens_captured = false;
   out->sair_source_len = 0;
   out->sair_operations = NULL;
   out->sair_operation_count = 0;
@@ -33181,6 +33185,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   out->entry_scalars = NULL;
   out->entry_scalar_count = 0;
   out->sair_source = NULL;
+  out->output_opens_captured = false;
   out->sair_source_len = 0;
   out->sair_operations = NULL;
   out->sair_operation_count = 0;
@@ -33670,6 +33675,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       .effects_active = effects_active,
       .capture_launch_fds = depth == 0 && limits->capture_launch_fds,
       .capture_launch_stdin = depth == 0 && limits->capture_launch_stdin,
+      .capture_output_opens = limits->capture_output_opens,
       .semantic_barrier = &locals->semantic_barrier,
       .input_unit_recovery = depth == 0,
       .process_routes = process_routes,
@@ -36441,6 +36447,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     dep_flag_required_opens(out, &route_workspace->journal);
   if (route_error != SHELL_DEP_OK)
     return dep_stop_graph_construction(out, route_error);
+  out->output_opens_captured = limits->capture_output_opens;
   for (uint32_t group = 0; group < fast->group_count; group++)
     out->nodes[group_node[group]].group.case_join_imprecise =
         cases->join_imprecise[group];
@@ -42836,6 +42843,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
   out->entry_scalars = NULL;
   out->entry_scalar_count = 0;
   out->sair_source = NULL;
+  out->output_opens_captured = false;
   out->sair_source_len = 0;
   out->sair_operations = NULL;
   out->sair_operation_count = 0;
@@ -44645,6 +44653,7 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
     out->entry_scalars = NULL;
     out->entry_scalar_count = 0;
     out->sair_source = NULL;
+    out->output_opens_captured = false;
     out->sair_source_len = 0;
     out->sair_operations = NULL;
     out->sair_operation_count = 0;

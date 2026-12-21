@@ -37,6 +37,7 @@ typedef struct {
 struct sg_effect_plan {
   size_t count;
   uint8_t launch_captures;
+  bool setup_umask;
   sg_effect_step_t steps[];
 };
 
@@ -169,10 +170,15 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy &&
            valid_environment_name(c->environment_name,
                                   c->environment_name_length);
-  if (c->kind == SG_EFFECT_COMMAND_UMASK)
-    return c->owner_policy && c->required_umask &&
-           c->required_umask <= SHELL_DEP_UMASK_BITS && !c->path &&
-           !c->path_length;
+  if (c->kind == SG_EFFECT_COMMAND_UMASK ||
+      c->kind == SG_EFFECT_FILE_SETUP_UMASK) {
+    if (!c->required_umask || c->required_umask > SHELL_DEP_UMASK_BITS)
+      return false;
+    return c->kind == SG_EFFECT_COMMAND_UMASK
+               ? c->owner_policy && !c->path && !c->path_length
+               : (c->path ? valid_path(c->path, c->path_length)
+                          : !c->path_length);
+  }
   if (c->kind == SG_EFFECT_COMMAND_WORD_FIELDS) {
     const sg_effect_operand_model_t *model = c->operand_model;
     return c->owner_policy && c->minimum_fields <= c->maximum_fields &&
@@ -250,10 +256,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   if (r->second.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
       r->second.kind == SG_EFFECT_COMMAND_UMASK ||
+      r->second.kind == SG_EFFECT_FILE_SETUP_UMASK ||
       argv_property_kind(r->second.kind))
     return false;
   if (r->first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
       r->first.kind == SG_EFFECT_COMMAND_UMASK ||
+      r->first.kind == SG_EFFECT_FILE_SETUP_UMASK ||
       argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_STDOUT_ONLY)
@@ -399,7 +407,8 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_FRESH_FILE:
     return SG_FLOW_FRESH;
   case SG_EFFECT_REQUIRE:
-    if (rule->first.kind == SG_EFFECT_COMMAND_UMASK)
+    if (rule->first.kind == SG_EFFECT_COMMAND_UMASK ||
+        rule->first.kind == SG_EFFECT_FILE_SETUP_UMASK)
       return SG_FLOW_UMASK;
     if (rule->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL)
       return SG_FLOW_UNARY_ENV;
@@ -506,6 +515,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     return SG_ERR_MEMORY;
   plan->count = count;
   plan->launch_captures = 0;
+  plan->setup_umask = false;
   sg_effect_operand_model_t *model =
       (sg_effect_operand_model_t *)(plan->steps + count);
   sg_effect_clause_t *extra = (sg_effect_clause_t *)(model + models);
@@ -513,6 +523,10 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   for (size_t i = 0; i < count; ++i) {
     sg_effect_step_t *step = &plan->steps[i];
     step->rule = rules[i];
+    if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK) {
+      plan->setup_umask = true;
+      plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
+    }
     if (launch_file_kind(step->rule.first.kind) ||
         launch_file_kind(step->rule.second.kind))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
@@ -1575,6 +1589,16 @@ static SHELL_NONNULL(3, 4) uint32_t
   return owner == node_count ? EFFECT_OWNER_END : owner;
 }
 
+static bool umask_proved(shell_flow_umask_bits_t bits, uint16_t required) {
+  return (bits.set & required) == required;
+}
+
+static fact_truth_t umask_violation(shell_flow_umask_bits_t bits,
+                                    uint16_t required, fact_truth_t subject) {
+  return subject == FACT_YES && (bits.clear & required) ? FACT_YES
+                                                        : FACT_UNKNOWN;
+}
+
 /* NULL evidence means a possible subject remains unproved. An entirely
  * unobserved launch in a successful CFG index is not a subject. */
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
@@ -1601,7 +1625,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
       continue;
     shell_flow_umask_bits_t bits =
         umask ? umask->launch[owner] : (shell_flow_umask_bits_t){0};
-    if ((bits.set & required) == required)
+    if (umask_proved(bits, required))
       continue;
     fact_truth_t subject =
         memoized_command_test(subjects, node, clause->owner_policy, &error);
@@ -1619,6 +1643,63 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
       return SG_OK;
     }
   }
+}
+
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
+    eval_required_setup_umask(const sg_effect_step_t *step,
+                              const shell_dep_graph_t *graph,
+                              const shell_flow_command_index_t *phases,
+                              const shell_flow_umask_setup_index_t *umask,
+                              command_subject_index_t *subjects,
+                              uint32_t *visits, sg_effect_result_t *best,
+                              int *rank, bool *decided) {
+  const sg_effect_clause_t *clause = &step->rule.first;
+  sg_error_t error = SG_OK;
+  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count;
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    effect_fact_t fact;
+    if ((graph->edges[i].type != SHELL_EDGE_FD_OPEN &&
+         graph->output_opens_captured) ||
+        !project(graph, i, SG_EFFECT_FILE_OUTPUT, &fact))
+      continue;
+
+    uint8_t phase =
+        phases ? phases->setup_status[fact.owner] : SHELL_FLOW_SETUP_UNMODELED;
+    if (phase == SHELL_FLOW_SETUP_UNREACHED)
+      continue;
+    shell_flow_umask_bits_t bits =
+        phase == SHELL_FLOW_SETUP_REACHED &&
+                graph->edges[i].type == SHELL_EDGE_FD_OPEN
+            ? umask->setup[fact.owner]
+            : (shell_flow_umask_bits_t){0};
+    if (umask_proved(bits, clause->required_umask))
+      continue;
+    fact_truth_t target = path_test(graph, fact.document, clause);
+    if (target == FACT_NO)
+      continue;
+    fact_truth_t subject =
+        !clause->owner_policy
+            ? FACT_YES
+            : memoized_command_test(subjects, &graph->nodes[fact.owner],
+                                    clause->owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    if (target < subject)
+      subject = target;
+    fact_truth_t violation =
+        umask_violation(bits, clause->required_umask, subject);
+    consider(best, rank, step, violation, i, UINT32_MAX, fact.owner,
+             UINT32_MAX);
+    if (violation == FACT_YES) {
+      *decided = true;
+      return SG_OK;
+    }
+  }
+  return SG_OK;
 }
 
 static fact_truth_t
@@ -3480,6 +3561,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   bool commands_indexed = false;
   bool umask_indexed = false;
   shell_flow_umask_index_t umask;
+  shell_flow_umask_setup_index_t setup_umask;
   shell_flow_point_set_t reached;
   shell_flow_command_index_t commands;
   env_prefix_index_t env_prefix;
@@ -3536,13 +3618,19 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         shell_flow_umask_index_build(
             graph, &flow, &commands,
             schedule.kind == FLOW_SCHEDULE_ORDER ? &schedule.order : NULL,
-            &umask, NULL);
+            &umask, plan->setup_umask ? &setup_umask : NULL);
         umask_indexed = true;
       }
       bool decided = false;
-      error = eval_required_umask(step, graph, modeled ? &commands : NULL,
-                                  modeled ? &umask : NULL, &subjects, &visits,
-                                  &best, &rank, &decided);
+      if (step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK)
+        error =
+            eval_required_setup_umask(step, graph, modeled ? &commands : NULL,
+                                      modeled ? &setup_umask : NULL, &subjects,
+                                      &visits, &best, &rank, &decided);
+      else
+        error = eval_required_umask(step, graph, modeled ? &commands : NULL,
+                                    modeled ? &umask : NULL, &subjects, &visits,
+                                    &best, &rank, &decided);
       if (error != SG_OK)
         return error;
       if (decided)
