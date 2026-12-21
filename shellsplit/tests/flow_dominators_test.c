@@ -1422,6 +1422,9 @@ static void mixed_builtin_pipelines(void) {
   expect_builtin_pipeline("! true | [[ a != a ]]", true, SHELL_STATUS_SUCCESS);
   expect_builtin_pipeline("true | [[ -f config ]]", true, SHELL_STATUS_EITHER);
   expect_builtin_pipeline("false | [[ -v FLAG ]]", false, SHELL_STATUS_EITHER);
+  expect_builtin_pipeline("(( 0 )) | :", true, SHELL_STATUS_SUCCESS);
+  expect_builtin_pipeline(": | (( 0 ))", true, SHELL_STATUS_FAILURE);
+  expect_builtin_pipeline("false | (( 2 + 3 ))", false, SHELL_STATUS_SUCCESS);
 }
 
 static void many_status_pipelines(void) {
