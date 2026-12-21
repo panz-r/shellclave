@@ -801,6 +801,8 @@ static void test_cleanup_attempt(void) {
   add_command_pattern(commands, "clear_token --early *");
   add_command_pattern(commands, "clear_token --late *");
   add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "false");
   add_command_pattern(commands, "exit 0");
   add_command_pattern(commands, "exec /app/worker");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -840,12 +842,16 @@ static void test_cleanup_attempt(void) {
       "make_token scratch && { clear_token scratch; exit 0; }",
       "make_token scratch && ! clear_token scratch",
       "exit 0; make_token scratch",
+      "false && make_token scratch",
+      "make_token scratch && { true && clear_token scratch; }",
   };
   for (size_t i = 0; i < sizeof(covered) / sizeof(*covered); ++i)
     check(gate, covered[i], SG_EFFECT_NO_MATCH, 0, 0);
 
   const char *const unproved[] = {
       "make_token scratch",
+      "make_token scratch && { false && clear_token scratch; }",
+      "make_token scratch && { true <config && clear_token scratch; }",
       "make_token scratch && clear_token other",
       "make_token scratch && clear_token \"$token_path\"",
       "make_token \"$token_path\" && clear_token scratch",
