@@ -1547,6 +1547,7 @@ static void test_stdout_only_pipe(void) {
   st_policy_t *commands = command_policy("emit_report");
   add_command_pattern(commands, "parse_report");
   add_command_pattern(commands, "inspect");
+  add_command_pattern(commands, "emit_report *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *producer = command_policy("emit_report");
   st_policy_t *consumer = command_policy("parse_report");
@@ -1617,6 +1618,12 @@ static void test_stdout_only_pipe(void) {
   rule.first.kind = SG_EFFECT_PIPE_STDOUT_TO_STDIN;
   check(gate, "emit_report |& parse_report", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         805);
+  check(gate, "emit_report \"$format\" 2>&1 | parse_report", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 805);
+  check(gate, "emit_report \"$format\" 2>&1 | inspect", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "emit_report \"$format\" 2>diagnostics | parse_report",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(consumer);
   st_policy_free(producer);
