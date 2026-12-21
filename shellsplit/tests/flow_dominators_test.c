@@ -1559,6 +1559,8 @@ static void external_predicate_pipelines(void) {
                            SHELL_STATUS_EITHER);
   expect_external_pipeline("worker '[abc]*?' | [[ a == a ]]", false, false,
                            SHELL_STATUS_SUCCESS);
+  expect_external_pipeline("[[ a == a ]] | './helper tool' --literal", true,
+                           false, SHELL_STATUS_EITHER);
   expect_external_pipeline("worker | [[ a == a ]]", false, false,
                            SHELL_STATUS_SUCCESS);
   expect_external_pipeline("[[ a == a ]] | worker", true, false,
