@@ -1395,11 +1395,11 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
 }
 
 /* A NULL flow selects the conservative retained-occurrence fallback, which
- * does not read reached or the reverse index. */
+ * does not read commands or the reverse index. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     eval_cleanup(const sg_effect_step_t *step, const shell_dep_graph_t *graph,
                  const shell_flow_graph_t *flow,
-                 const shell_flow_point_set_t *reached,
+                 const shell_flow_command_index_t *commands,
                  shell_flow_reverse_t *reverse, bool *reversed,
                  uint32_t *visits, sg_effect_result_t *best, int *rank,
                  const shell_command_arguments_t *arguments) {
@@ -1415,10 +1415,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
   bool creators[SHELL_DEP_MAX_NODES] = {0}, any = false;
   shell_flow_point_set_t cuts = {0};
   uint8_t witness = SHELL_FLOW_NO_OWNER;
-  for (uint16_t i = 0; i < size; ++i) {
-    if (flow && (flow->points[i].kind != SHELL_FLOW_INVOKE ||
-                 !shell_flow_point_contains(reached, i)))
-      continue;
+  unsigned candidates = flow ? commands->invocation_count : size;
+  for (uint16_t j = 0; j < candidates; ++j) {
+    uint16_t i = flow ? commands->invocation[j] : j;
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
     const shell_dep_doc_t *unused;
     fact_truth_t creation = selected_file_operand(
@@ -1440,11 +1439,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     if (size > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += size;
-    for (uint16_t i = 0; i < flow->point_count; ++i) {
+    for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+      uint16_t i = commands->invocation[j];
       const shell_flow_point_t *point = &flow->points[i];
-      if (point->kind != SHELL_FLOW_INVOKE ||
-          !shell_flow_point_contains(reached, i))
-        continue;
       const shell_dep_doc_t *unused;
       fact_truth_t cleanup = selected_file_operand(
           graph, point->owner, clean, &storage, &unused, &error, arguments);
@@ -1463,11 +1460,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     shell_flow_reverse_cut_index(flow, reverse, roots,
                                  roots[2] == SHELL_FLOW_NO_POINT ? 2 : 3, &cuts,
                                  &bypass);
-    for (uint16_t i = 0; i < flow->point_count; ++i) {
+    for (uint16_t j = 0; j < commands->success_count; ++j) {
+      uint16_t i = commands->success[j];
       const shell_flow_point_t *point = &flow->points[i];
-      if (point->kind == SHELL_FLOW_RETURN_SUCCESS && creators[point->owner] &&
-          shell_flow_point_contains(reached, i) &&
-          shell_flow_point_contains(&bypass, i)) {
+      if (creators[point->owner] && shell_flow_point_contains(&bypass, i)) {
         witness = point->owner;
         break;
       }
@@ -1747,7 +1743,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       point_indexed = true;
     }
-    if ((owners_needed || budget) && modeled && !commands_indexed) {
+    if ((owners_needed || budget || cleanup) && modeled && !commands_indexed) {
       shell_flow_command_index_build(&flow, &reached, &commands);
       commands_indexed = true;
     }
@@ -1758,7 +1754,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (cleanup) {
       error =
-          eval_cleanup(step, graph, modeled ? &flow : NULL, &reached, &reverse,
+          eval_cleanup(step, graph, modeled ? &flow : NULL, &commands, &reverse,
                        &reversed, &visits, &best, &rank, arguments);
       if (error != SG_OK)
         return error;
