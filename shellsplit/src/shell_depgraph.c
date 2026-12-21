@@ -14704,12 +14704,16 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
       continue;
     uint32_t owner = context->range_node[r];
     if (owner == UINT32_MAX || context->execution->owner[r] != r ||
-        !context->execution->stage[r] ||
-        (pipeline->range_connector[r] == SHELL_TYPE_PIPELINE &&
-         !shell_dep_pipeline_nonhead(
-             graph->nodes[owner].cmd.status_pipeline)) ||
-        (fast->cmds[r].kind != SHELL_COMMAND_SIMPLE &&
-         !shell_flow_local_status(&graph->nodes[owner].cmd)))
+        !context->execution->stage[r]) {
+      eligible[g] = false;
+      continue;
+    }
+    const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+    uint8_t pipe = cmd->status_pipeline;
+    if (pipe ? pipe == SHELL_DEP_PIPE_STATUS_UNSUPPORTED
+             : pipeline->range_connector[r] == SHELL_TYPE_PIPELINE ||
+                   (cmd->kind != SHELL_COMMAND_SIMPLE &&
+                    !shell_flow_local_status(cmd)))
       eligible[g] = false;
   }
 
