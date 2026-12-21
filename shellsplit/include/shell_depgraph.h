@@ -584,6 +584,15 @@ typedef enum {
   SHELL_DEP_RETURN_FAILURE,
 } shell_dep_return_status_t;
 
+/* Current-shell umask effect of a certified reached builtin invocation.
+ * Exact states use EXACT_BASE + mode, with 0000..0777 as the mode domain. */
+enum {
+  SHELL_DEP_UMASK_NONE = 0, /* No modeled mutation. */
+  SHELL_DEP_UMASK_UNKNOWN,  /* May mutate; no precise transition. */
+  SHELL_DEP_UMASK_EXACT_BASE,
+  SHELL_DEP_UMASK_BITS = 0777u,
+};
+
 typedef enum {
   SHELL_DEP_IF_LIST_NONE = 0,
   SHELL_DEP_IF_LIST_CONDITION,
@@ -719,6 +728,9 @@ typedef struct {
    * ! inversion. Does not cover redirects, expansion or shell exit.
    * Imported/lowered commands do not export this fact. */
   uint8_t status_builtin_return; /* shell_dep_return_status_t */
+  /* Applies to the current shell, not its isolated children. Imported and
+   * lowered owners carry no transition into the enclosing analysis unit. */
+  uint16_t status_umask;
   /* Borrowed surviving source-word occurrences in nonoverlapping source order.
    */
   const char *tokens[SHELL_DEP_MAX_TOKENS];
