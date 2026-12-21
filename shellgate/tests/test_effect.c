@@ -2199,6 +2199,23 @@ static void test_protected_declared_operand(void) {
                     SG_VERDICT_DENY, 146);
   check_with_limits(gate, "[[ a == a ]] | 1<>other", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t both =
+      check_with_limits(gate, "[[ a == a ]] | 1<>audit", &limits,
+                        SG_EFFECT_MATCH, SG_VERDICT_DENY, 146);
+  CHECK(both.first_edge < graph.edge_count);
+  const uint32_t journal = graph.edges[both.first_edge].to;
+  bool incoming = false, setup = false;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    incoming |=
+        edge->from == journal && edge->to == both.first_owner &&
+        edge->target_fd == 1 &&
+        (edge->type == SHELL_EDGE_READ || edge->type == SHELL_EDGE_FD_OPEN);
+    setup |= edge->from == both.first_owner && edge->to == journal &&
+             edge->source_fd == 1 && edge->type == SHELL_EDGE_FD_OPEN &&
+             !(edge->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND);
+  }
+  CHECK(incoming && setup);
   sg_gate_free(gate);
   st_policy_free(discard);
   st_policy_free(commands);
