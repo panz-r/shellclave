@@ -450,21 +450,31 @@ static bool project(const shell_dep_graph_t *g, uint32_t i,
   return true;
 }
 
+/* Shellsplit owns lexical normalization. Every consumer here requires an
+ * absolute identity; a known spelling relative to unknown CWD is not one. */
+static SHELL_NONNULL(1, 3, 4) bool resolved_effect_path(
+    const shell_dep_graph_t *graph, const shell_dep_doc_t *doc,
+    char path[SG_EFFECT_MAX_PATH + 1u], size_t *length) {
+  shell_dep_file_identity_t identity;
+  if (!doc ||
+      !shell_dep_doc_file_identity_write(graph, doc, path,
+                                         SG_EFFECT_MAX_PATH + 1u, &identity) ||
+      !identity.absolute)
+    return false;
+  *length = identity.length;
+  return true;
+}
+
 static fact_truth_t path_test(const shell_dep_graph_t *g,
                               const shell_dep_doc_t *doc,
                               const sg_effect_clause_t *c) {
   if (!c->path)
     return FACT_YES;
-  if (!doc)
+  char path[SG_EFFECT_MAX_PATH + 1u];
+  size_t length;
+  if (!resolved_effect_path(g, doc, path, &length))
     return FACT_UNKNOWN;
-  char path[SG_EFFECT_MAX_PATH + 1];
-  shell_dep_file_identity_t identity;
-  if (!shell_dep_doc_file_identity_write(g, doc, path, sizeof(path),
-                                         &identity) ||
-      !identity.absolute)
-    return FACT_UNKNOWN;
-  return identity.length == c->path_length &&
-                 memcmp(path, c->path, identity.length) == 0
+  return length == c->path_length && memcmp(path, c->path, length) == 0
              ? FACT_YES
              : FACT_NO;
 }
@@ -476,17 +486,12 @@ static fact_truth_t join_test(const shell_dep_graph_t *g, uint32_t join,
     return FACT_NO;
   if (!(join & SG_EFFECT_JOIN_FILE))
     return FACT_YES;
-  if (!a->document || !b->document)
+  char pa[SG_EFFECT_MAX_PATH + 1u], pb[SG_EFFECT_MAX_PATH + 1u];
+  size_t la, lb;
+  if (!resolved_effect_path(g, a->document, pa, &la) ||
+      !resolved_effect_path(g, b->document, pb, &lb))
     return FACT_UNKNOWN;
-  char pa[SG_EFFECT_MAX_PATH + 1], pb[SG_EFFECT_MAX_PATH + 1];
-  shell_dep_file_identity_t ia, ib;
-  if (!shell_dep_doc_file_identity_write(g, a->document, pa, sizeof(pa), &ia) ||
-      !shell_dep_doc_file_identity_write(g, b->document, pb, sizeof(pb), &ib))
-    return FACT_UNKNOWN;
-  if (!ia.absolute || !ib.absolute)
-    return FACT_UNKNOWN;
-  return ia.length == ib.length && memcmp(pa, pb, ia.length) == 0 ? FACT_YES
-                                                                  : FACT_NO;
+  return la == lb && memcmp(pa, pb, la) == 0 ? FACT_YES : FACT_NO;
 }
 
 /* For a bare retained graph, use Shellsplit's static-word contract. Never
@@ -1714,13 +1719,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
       return error;
     if (match == FACT_NO)
       continue;
-    shell_dep_file_identity_t identity;
+    size_t length;
     if (match == FACT_UNKNOWN || !flow ||
-        !shell_dep_doc_file_identity_write(graph, doc, path, sizeof(path),
-                                           &identity) ||
-        !identity.absolute ||
-        !(labels[i] =
-              file_target_label(&keys, path, (uint16_t)identity.length))) {
+        !resolved_effect_path(graph, doc, path, &length) ||
+        !(labels[i] = file_target_label(&keys, path, (uint16_t)length))) {
       witness = owner;
       break;
     }
