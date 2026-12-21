@@ -4503,6 +4503,24 @@ static void test_declared_attempt_limit(void) {
   check(gate, "exit 0; submit_job \"$id\"", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "submit_job A | probe", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 973);
   check(gate, "true | probe", SG_EFFECT_NO_MATCH, 0, 0);
+  model.argument = 0;
+  model.from_end = true;
+  model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("job=");
+  model.unresolved_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("job=?");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "submit_job one job=A; submit_job two job=A; submit_job three job=B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit_job one job=A; submit_job two job=A; submit_job three job=A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 973);
+  check(gate, "submit_job one 'job=?'", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        973);
+  model.argument = 1;
+  model.from_end = false;
+  model.operand_prefix = model.unresolved_prefix =
+      (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
