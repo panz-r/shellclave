@@ -230,6 +230,12 @@ typedef enum {
    * placement as data (not, for example, a marker consumed as an option
    * value). No utility grammar or data provenance is inferred. */
   SG_EFFECT_COMMAND_ARG_IS_DATA,
+  /* REQUIRE only. Bound the exact number of final argv fields contributed
+   * by one parser command word. The model's argument/from_end identifies
+   * that SOURCE word, not a flattened argv index. The shape and owner
+   * policies still see the final argv, including when that word disappears.
+   * No filesystem query is performed. */
+  SG_EFFECT_COMMAND_WORD_FIELDS,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -291,6 +297,8 @@ typedef struct {
     /* Exact preceding argv field for ARG_IS_DATA; otherwise set
      * operand_prefix on the model for its attached-value form. */
     const char *argument_marker;
+    /* Inclusive field-count bounds for WORD_FIELDS. Zero is a count. */
+    size_t minimum_fields;
     /* Logical NAME, '=', and literal value bytes, copied at installation.
      * Each component is bounded by SG_EFFECT_MAX_OPERAND_TEXT. The value
      * may be empty. No shell quotation is applied. */
@@ -301,6 +309,8 @@ typedef struct {
     size_t environment_name_length;
     size_t destination_length;
     size_t argument_marker_length;
+    /* SIZE_MAX means no upper bound for WORD_FIELDS. */
+    size_t maximum_fields;
     size_t environment_assignment_length;
   };
   /* Optional borrowed Shelltype policies. Owner is the selected command,

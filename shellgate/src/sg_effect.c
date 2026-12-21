@@ -50,9 +50,14 @@ static bool destination_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_DESTINATION_IS;
 }
 
+static bool argv_property_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
+         kind == SG_EFFECT_COMMAND_WORD_FIELDS;
+}
+
 static bool operand_kind(sg_effect_kind_t kind) {
   return file_operand_kind(kind) || destination_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_ARG_IS_DATA;
+         argv_property_kind(kind);
 }
 
 static bool pipe_kind(sg_effect_kind_t kind) {
@@ -77,8 +82,7 @@ static bool total_property(sg_effect_kind_t kind) {
   return cwd_kind(kind) || launch_file_kind(kind) ||
          kind == SG_EFFECT_ASYNC_COMMAND || destination_kind(kind) ||
          kind == SG_EFFECT_COMMAND_FILE_IS ||
-         kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
-         kind == SG_EFFECT_COMMAND_ARG_IS_DATA;
+         kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT || argv_property_kind(kind);
 }
 
 static bool node_kind(sg_effect_kind_t kind) {
@@ -164,6 +168,12 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy &&
            valid_environment_name(c->environment_name,
                                   c->environment_name_length);
+  if (c->kind == SG_EFFECT_COMMAND_WORD_FIELDS) {
+    const sg_effect_operand_model_t *model = c->operand_model;
+    return c->owner_policy && c->minimum_fields <= c->maximum_fields &&
+           !model->operand_prefix.length && !model->no_file.length &&
+           !model->unresolved_prefix.length;
+  }
   if (c->kind == SG_EFFECT_COMMAND_ARG_IS_DATA) {
     const sg_effect_operand_model_t *model = c->operand_model;
     sg_effect_operand_bytes_t marker = {c->argument_marker,
@@ -233,10 +243,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        r->action != SG_EFFECT_REQUIRE))
     return false;
   if (r->second.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
-      r->second.kind == SG_EFFECT_COMMAND_ARG_IS_DATA)
+      argv_property_kind(r->second.kind))
     return false;
   if (r->first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
-      r->first.kind == SG_EFFECT_COMMAND_ARG_IS_DATA)
+      argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_STDOUT_ONLY)
     return r->first.kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN &&
@@ -386,7 +396,7 @@ static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
     if (destination_kind(rule->first.kind) ||
         rule->first.kind == SG_EFFECT_COMMAND_FILE_IS ||
         rule->first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT ||
-        rule->first.kind == SG_EFFECT_COMMAND_ARG_IS_DATA)
+        argv_property_kind(rule->first.kind))
       return SG_FLOW_UNARY_COMMAND;
     return 0;
   default:
@@ -427,10 +437,12 @@ static SHELL_NONNULL(1) uint16_t
  * against the plan byte count before allocation. */
 static SHELL_NONNULL(1, 2) size_t
     compiled_clause_bytes(const sg_effect_clause_t *clause, size_t *models) {
+  size_t text =
+      clause->kind == SG_EFFECT_COMMAND_WORD_FIELDS ? 0 : clause->path_length;
   if (!clause->operand_model)
-    return clause->path_length;
+    return text;
   ++*models;
-  return clause->path_length + sizeof(*clause->operand_model) +
+  return text + sizeof(*clause->operand_model) +
          operand_text_bytes(clause->operand_model);
 }
 
@@ -448,7 +460,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->unresolved_prefix, next_text);
     c->operand_model = model;
   }
-  if (c->path) {
+  if (c->kind != SG_EFFECT_COMMAND_WORD_FIELDS && c->path) {
     memcpy(*next_text, c->path, c->path_length);
     c->path = *next_text;
     *next_text += c->path_length;
@@ -1553,6 +1565,43 @@ static SHELL_NONNULL(3, 4) uint32_t
   return owner == node_count ? EFFECT_OWNER_END : owner;
 }
 
+static fact_truth_t
+source_fields_requirement(const shell_dep_node_t *node,
+                          const sg_effect_clause_t *clause,
+                          operand_storage_t *storage, sg_error_t *error,
+                          command_subject_index_t *subjects) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  const shell_dep_word_value_t *head;
+  size_t length;
+  fact_truth_t scope =
+      modeled_operand_scope(node, model, subjects->arguments, storage->data,
+                            sizeof(storage->data), &length, &head);
+  if (scope != FACT_YES)
+    return scope == FACT_NO ? FACT_NO : FACT_UNKNOWN;
+
+  fact_truth_t shape =
+      memoized_command_test(subjects, node, model->shape_policy, error);
+  if (*error != SG_OK)
+    return FACT_UNKNOWN;
+  operand_shape_t certified = shape == FACT_YES  ? SHAPE_MATCHED
+                              : shape == FACT_NO ? SHAPE_EXCLUDED
+                                                 : SHAPE_UNPROVED;
+  size_t token = operand_slot_for_width(model, node->cmd.token_count);
+  if (shape != FACT_YES || !token)
+    return operand_requirement_violation(node, clause, certified, FACT_UNKNOWN,
+                                         error, subjects);
+
+  const shell_dep_word_value_t *value =
+      shell_command_argument_value(node, subjects->arguments, (uint32_t)token);
+  size_t count = shell_command_certified_field_count(value);
+  fact_truth_t proved =
+      count >= clause->minimum_fields && count <= clause->maximum_fields
+          ? FACT_YES
+          : FACT_NO;
+  return operand_requirement_violation(node, clause, certified, proved, error,
+                                       subjects);
+}
+
 typedef struct {
   const sg_effect_clause_t *clause;
   uint8_t truth[SHELL_DEP_MAX_NODES];
@@ -1618,6 +1667,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     fact_truth_t violation =
         explicit_input
             ? requirement_test(graph, clause, owner, &error, subjects)
+        : clause->kind == SG_EFFECT_COMMAND_WORD_FIELDS
+            ? source_fields_requirement(node, clause, &storage, &error,
+                                        subjects)
         : data_argument ? memoized_data_form(form_memo, clause, node, owner,
                                              &storage, &error, subjects)
         : destination
