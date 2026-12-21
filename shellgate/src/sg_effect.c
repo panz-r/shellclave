@@ -1227,6 +1227,24 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
   return memoized_command_test(subjects, node, clause->owner_policy, error);
 }
 
+/* A positive predicate needs no owner lookup. Otherwise exact owner
+ * mismatch is not a violation, and uncertainty can never become a proved
+ * violation. The occurrence already passed direct-command admission. */
+static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
+    operand_requirement_violation(const shell_dep_node_t *node,
+                                  const sg_effect_clause_t *clause,
+                                  operand_shape_t shape, fact_truth_t proof,
+                                  sg_error_t *error,
+                                  command_subject_index_t *subjects) {
+  if (proof == FACT_YES)
+    return FACT_NO;
+  fact_truth_t subject =
+      file_operand_subject(node, clause, shape, error, subjects);
+  if (subject == FACT_NO)
+    return FACT_NO;
+  return proof == FACT_NO && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
+}
+
 /* A destination is an exact static operand, not a document or network
  * effect. A missing operand/prefix cannot discharge the requirement. */
 static fact_truth_t destination_requirement(const shell_dep_node_t *node,
@@ -1251,11 +1269,9 @@ static fact_truth_t destination_requirement(const shell_dep_node_t *node,
     return FACT_NO;
   if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
-  fact_truth_t subject =
-      file_operand_subject(node, c, selection.shape, error, subjects);
-  if (subject == FACT_NO)
-    return FACT_NO;
-  return known && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
+  return operand_requirement_violation(node, c, selection.shape,
+                                       known ? FACT_NO : FACT_UNKNOWN, error,
+                                       subjects);
 }
 
 /* The declared grammar is certified by shape membership; mismatched
@@ -1280,11 +1296,9 @@ data_argument_requirement(const shell_dep_node_t *node,
     return FACT_NO;
   if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
-  fact_truth_t subject =
-      file_operand_subject(node, c, selection.shape, error, subjects);
-  if (subject == FACT_NO)
-    return FACT_NO;
-  return known && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
+  return operand_requirement_violation(node, c, selection.shape,
+                                       known ? FACT_NO : FACT_UNKNOWN, error,
+                                       subjects);
 }
 
 static fact_truth_t file_requirement(const shell_dep_graph_t *g,
