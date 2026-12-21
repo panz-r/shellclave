@@ -3349,6 +3349,19 @@ static void test_umask_policy(void) {
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check(gate, "umask 022; create", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4791);
 
+  sg_effect_rule_t many[128];
+  for (size_t j = 0; j < sizeof many / sizeof *many; ++j) {
+    many[j] = rule;
+    many[j].id = 8100 + j;
+    many[j].first.required_umask = (j & 077u) | 1u;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, many, 128) == SG_OK);
+  check(gate, "umask 077; create", SG_EFFECT_NO_MATCH, 0, 0);
+  many[127].first.required_umask = 0100;
+  check(gate, "umask 077; create", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, many, 128) == SG_OK);
+  check(gate, "umask 077; create", SG_EFFECT_MATCH, SG_VERDICT_DENY, 8227);
+
   sg_gate_free(gate);
   st_policy_free(creator);
   st_policy_free(commands);
