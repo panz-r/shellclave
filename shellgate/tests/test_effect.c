@@ -1933,6 +1933,14 @@ static void test_fresh_file_policy(void) {
         "build_artifact artifact && { if probe; then "
         "rewrite_artifact artifact; fi; send_artifact artifact; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 150);
+  check(gate,
+        "build_artifact artifact && { rewrite_artifact \"$target\"; "
+        "send_artifact artifact; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 150);
+  check(gate,
+        "build_artifact artifact && { rewrite_artifact \"$target\"; "
+        "build_artifact artifact && send_artifact artifact; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(rewrite);
   st_policy_free(send);
