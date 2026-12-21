@@ -4148,6 +4148,11 @@ static void test_declared_data_argument(void) {
                                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 830);
   CHECK(graph.nodes[wrong.first_owner].cmd.token_count == 3);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 830);
+  check(gate, "record_value -data --", SG_EFFECT_MATCH, SG_VERDICT_DENY, 830);
+  check(gate, "record_value --lookalike -data", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 830);
+  check(gate, "record_value $'\x2d\x2d' '-data'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "record_value --", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 830);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
