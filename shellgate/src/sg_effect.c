@@ -212,6 +212,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   if (r->first.kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT)
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
+  if (r->action == SG_EFFECT_REQUIRE_PIPE_STDOUT_ONLY)
+    return r->first.kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN &&
+           r->first.owner_policy && r->first.peer_policy &&
+           unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_PIPE_ENV_EQUAL)
     return r->first.kind == SG_EFFECT_COMMAND_ENV_PREFIX &&
            r->second.kind == SG_EFFECT_COMMAND_ENV_PREFIX && !r->join &&
@@ -1611,6 +1615,63 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   return SG_OK;
 }
 
+/* A positive stderr route is enough to violate isolation in the graph:
+ * the policy does not need to prove simultaneous byte emission. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    eval_pipe_stdout_only(const sg_effect_step_t *step,
+                          const shell_dep_graph_t *graph,
+                          pipe_endpoint_index_t *pipes,
+                          command_subject_index_t *subjects, uint32_t *visits,
+                          sg_effect_result_t *best, int *rank, bool *decided) {
+  pipe_endpoint_prepare(graph, pipes);
+  const shell_dep_pipe_streams_t *streams = &pipes->streams;
+  uint16_t mate[SHELL_DEP_MAX_EDGES];
+  shell_dep_pipe_stream_mates(graph, streams, mate);
+  const st_policy_t *policies[2] = {step->rule.first.owner_policy,
+                                    step->rule.first.peer_policy};
+  uint16_t cursor[2] = {0};
+  uint32_t next = 0;
+  bool uncertain = graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC;
+  while (next < graph->edge_count) {
+    uint32_t out = cursor[0] < streams->count[0] ? streams->ids[0][cursor[0]]
+                                                 : graph->edge_count;
+    uint32_t err = cursor[1] < streams->count[1] ? streams->ids[1][cursor[1]]
+                                                 : graph->edge_count;
+    unsigned stream = out > err;
+    uint32_t id = stream ? err : out;
+    if (!pipe_visit(id, graph->edge_count, &next, visits))
+      return SG_ERR_TRUNC;
+    if (id == graph->edge_count)
+      break;
+    ++cursor[stream];
+    uint16_t other = mate[id];
+    if (other && other - 1u < id)
+      continue; /* Already considered that directed pair. */
+    if (!uncertain && !stream && !other)
+      continue; /* A known stdout-only binding satisfies the requirement. */
+
+    const shell_dep_edge_t *edge = &graph->edges[id];
+    uint32_t owner[2] = {edge->from, edge->to};
+    sg_error_t error = SG_OK;
+    fact_truth_t scope =
+        pipe_owner_scope(graph, owner, policies, subjects, &error);
+    if (error != SG_OK)
+      return error;
+    if (scope == FACT_NO)
+      continue;
+    uint32_t first = stream && other ? other - 1u : id;
+    uint32_t second = other ? (stream ? id : other - 1u) : UINT32_MAX;
+    fact_truth_t violation =
+        scope == FACT_YES && !uncertain ? FACT_YES : FACT_UNKNOWN;
+    consider(best, rank, step, violation, first, second, owner[0], owner[1]);
+    if (violation == FACT_YES) {
+      *decided = true;
+      return SG_OK;
+    }
+  }
+  return SG_OK;
+}
+
 /* Both operand projections are owned by the current invocation. Check
  * the actual decoded slots, not the declaration's direction or address. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
@@ -2540,6 +2601,16 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       bool decided = false;
       error = eval_pipe_env(step, graph, &env_prefix, &pipes, &subjects,
                             &visits, &best, &rank, &decided);
+      if (error != SG_OK)
+        return error;
+      if (decided)
+        break;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_PIPE_STDOUT_ONLY) {
+      bool decided = false;
+      error = eval_pipe_stdout_only(step, graph, &pipes, &subjects, &visits,
+                                    &best, &rank, &decided);
       if (error != SG_OK)
         return error;
       if (decided)

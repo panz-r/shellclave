@@ -394,6 +394,14 @@ typedef enum {
   /* Same clause and proof rules as SINGLE_FILE_TARGET, with a budget of
    * two distinct declared absolute lexical file targets per modeled route. */
   SG_EFFECT_REQUIRE_AT_MOST_TWO_FILE_TARGETS,
+  /* One PIPE_STDOUT_TO_STDIN clause with both command policies; no second
+   * clause or join. For each selected direct command pair with a represented
+   * stdout or stderr pipe to the consumer's stdin, require stdout and
+   * exclude stderr. This scopes the rule to represented direct standard
+   * stream routes, not every pair of selected commands. Lack of a direct
+   * pipe, a compound endpoint, other descriptors and transitive paths do
+   * not establish a subject. No assertion about content or co-execution. */
+  SG_EFFECT_REQUIRE_PIPE_STDOUT_ONLY,
 } sg_effect_action_t;
 
 typedef struct {
