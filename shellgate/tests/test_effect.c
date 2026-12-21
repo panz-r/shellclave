@@ -4379,6 +4379,19 @@ static void test_declared_key_budget(void) {
   CHECK(sg_gate_set_effect_rules(gate, &bad, 1) == SG_ERR_INVALID);
   check(gate, "expire_job A; expire_job B; expire_job C", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 964);
+  sg_effect_operand_model_t alternate = model;
+  alternate.argument = 2;
+  for (size_t j = 0; j < 3; ++j) {
+    rules[j] = rule;
+    rules[j].id = 970u + j;
+  }
+  rules[2].first.operand_model = &alternate;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "expire_job K A; expire_job K B; expire_job L C",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 972);
+  check(gate, "expire_job K A; expire_job K B; expire_job L A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
