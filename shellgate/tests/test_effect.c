@@ -5738,6 +5738,8 @@ static void test_fixed_builtin_prior_success(void) {
         0);
   check(gate, "[[ a == a ]] | true <fixture || deploy", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 479);
+  check(gate, "! true <fixture | [[ a == a ]] || deploy", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 479);
   sg_gate_free(gate);
   st_policy_free(verify);
   st_policy_free(target);
