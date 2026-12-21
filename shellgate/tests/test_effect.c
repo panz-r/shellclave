@@ -2166,6 +2166,27 @@ static void test_protected_declared_operand(void) {
   check(gate, "logtool discard other", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "record >>audit", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "record >audit", SG_EFFECT_MATCH, SG_VERDICT_DENY, 146);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  check_with_limits(gate, "[[ a == a ]] | &>>audit", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t truncate =
+      check_with_limits(gate, "[[ a == a ]] | &>audit", &limits,
+                        SG_EFFECT_MATCH, SG_VERDICT_DENY, 146);
+  CHECK(truncate.first_edge < graph.edge_count);
+  const uint32_t file = graph.edges[truncate.first_edge].to;
+  unsigned descriptors = 0;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    if (edge->type == SHELL_EDGE_FD_OPEN &&
+        edge->from == truncate.first_owner && edge->to == file) {
+      CHECK(edge->source_fd == 1 || edge->source_fd == 2);
+      descriptors |= 1u << edge->source_fd;
+    }
+  }
+  CHECK(descriptors == ((1u << 1) | (1u << 2)));
   sg_gate_free(gate);
   st_policy_free(discard);
   st_policy_free(commands);
