@@ -11918,7 +11918,6 @@ static SHELL_NONNULL(1) void dep_umask_finish_action(
 
 static SHELL_NONNULL(1) void dep_umask_action_boundary(
     dep_umask_symbolic_t *mode) {
-  mode->opaque |= mode->op != '=' && !mode->perm;
   if (!mode->opaque && !mode->invalid)
     dep_umask_finish_action(mode);
 }

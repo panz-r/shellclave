@@ -476,11 +476,11 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
                                   shell_flow_umask_index_t *out,
                                   shell_flow_umask_setup_index_t *setup) {
   /* Unknown entry cannot gain bits through an unchanged or opaque
-   * transition. Most scripts have no reachable transfer of known bits. */
+   * transition. A certified identity return also cannot generate bits. */
   uint16_t j = 0;
   for (; j < commands->success_count; ++j) {
     uint8_t owner = graph->points[commands->success[j]].owner;
-    if (dep->nodes[owner].cmd.status_umask >= SHELL_DEP_UMASK_TRANSFER)
+    if (dep->nodes[owner].cmd.status_umask > SHELL_DEP_UMASK_TRANSFER)
       break;
   }
   if (j == commands->success_count) {
