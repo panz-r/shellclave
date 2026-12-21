@@ -2219,11 +2219,41 @@ typedef struct {
 } file_flow_role_t;
 
 typedef struct {
+  uint8_t owner, document;
+} output_occurrence_t;
+
+typedef struct {
+  output_occurrence_t occurrence[SHELL_DEP_MAX_EDGES];
+  uint16_t count;
+  bool ready;
+} output_census_t;
+
+_Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX &&
+                   SHELL_DEP_MAX_EDGES <= UINT16_MAX,
+               "output census widths");
+
+static SHELL_NONNULL(1, 2) void ensure_output_census(
+    const shell_dep_graph_t *graph, output_census_t *out) {
+  if (out->ready)
+    return;
+  out->count = 0;
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    effect_fact_t output;
+    if (project(graph, i, SG_EFFECT_FILE_OUTPUT, &output)) {
+      out->occurrence[out->count++] = (output_occurrence_t){
+          (uint8_t)output.owner, (uint8_t)graph->edges[i].to};
+    }
+  }
+  out->ready = true;
+}
+
+typedef struct {
   const char *path; /* Borrowed installed path; NULL until populated. */
   size_t path_length;
   shell_flow_point_set_t clobber_roots;
   file_flow_role_t roles[2];
   forward_cut_memo_t forward;
+  output_census_t outputs;
   bool unanchored;
 } freshness_index_t;
 
@@ -2249,12 +2279,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
   memset(&index->clobber_roots, 0, sizeof index->clobber_roots);
   shell_flow_point_insert(&index->clobber_roots, SHELL_FLOW_ENTRY_ID);
   index->unanchored = false;
-  for (uint32_t i = 0; i < graph->edge_count; ++i) {
-    effect_fact_t output;
-    if (project(graph, i, SG_EFFECT_FILE_OUTPUT, &output) &&
-        !shell_flow_owner_contains(&clobber, (uint8_t)output.owner) &&
-        path_test(graph, output.document, clause) != FACT_NO) {
-      shell_flow_owner_insert(&clobber, (uint8_t)output.owner);
+  ensure_output_census(graph, &index->outputs);
+  for (uint16_t i = 0; i < index->outputs.count; ++i) {
+    output_occurrence_t output = index->outputs.occurrence[i];
+    if (!shell_flow_owner_contains(&clobber, output.owner) &&
+        path_test(graph, &graph->nodes[output.document].doc, clause) !=
+            FACT_NO) {
+      shell_flow_owner_insert(&clobber, output.owner);
       index->unanchored |=
           !shell_flow_command_has_anchor(commands, output.owner);
     }
@@ -2880,6 +2911,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   file_route.selector = NULL;
   freshness_index_t freshness;
   freshness.path = NULL;
+  freshness.outputs.ready = false;
   freshness.forward.ready = false;
   keyed_cleanup_memo_t cleanup_memo = {0};
   cleanup_flow_index_t cleanup_index;
