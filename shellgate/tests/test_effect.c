@@ -3109,6 +3109,15 @@ static void test_prior_command_key(void) {
       check(gate, missing, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 941);
   CHECK(graph.nodes[proof.first_owner].cmd.tokens[0] == missing);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 941);
+  check(gate, "verify_job 7; publish_job 7", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        941);
+  check(gate, "verify_job 7 || publish_job 7", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 941);
+  check(gate, "! verify_job 7 || publish_job 7", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! verify_job 7 && publish_job 7", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 941);
+  check(gate, "publish_job 7; verify_job 7", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        941);
   sg_gate_free(gate);
   st_policy_free(verifier);
   st_policy_free(target);
