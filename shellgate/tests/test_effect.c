@@ -4392,6 +4392,35 @@ static void test_declared_key_budget(void) {
   check(gate, "expire_job K A; expire_job K B; expire_job L A",
         SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  /* Separate small concrete sets for the two branches. The graph solver
+   * must not accumulate the union of keys from mutually exclusive arms. */
+  for (unsigned budget = 1; budget <= 2; ++budget) {
+    rule.action = budget == 1 ? SG_EFFECT_REQUIRE_SINGLE_KEY
+                              : SG_EFFECT_REQUIRE_AT_MOST_TWO_KEYS;
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    for (unsigned l = 0; l < 3; ++l) {
+      for (unsigned r = 0; r < 3; ++r) {
+        for (unsigned k = 0; k < 3; ++k) {
+          char source[256];
+          int n = snprintf(source, sizeof source,
+                           "expire_job A; if probe; then expire_job %c; "
+                           "else expire_job %c; fi; expire_job %c",
+                           (int)('A' + l), (int)('A' + r), (int)('A' + k));
+          CHECK(n > 0 && (size_t)n < sizeof source);
+          unsigned common = 1u | (1u << k);
+          unsigned left = common | (1u << l), right = common | (1u << r);
+          unsigned left_count = 0, right_count = 0;
+          for (unsigned bit = 0; bit < 3; ++bit) {
+            left_count += (left >> bit) & 1u;
+            right_count += (right >> bit) & 1u;
+          }
+          bool unclear = left_count > budget || right_count > budget;
+          check(gate, source, unclear ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH,
+                unclear ? SG_VERDICT_DENY : 0, unclear ? 964 : 0);
+        }
+      }
+    }
+  }
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
