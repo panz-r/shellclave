@@ -13,7 +13,7 @@ static control_connector_t control_connector(shell_dep_edge_type_t edge) {
   }
 }
 
-/* Start with the literal unary string slice. The conditional summary
+/* Admit the resolved string-value slice. The conditional summary
  * carries internal ! parity; pipeline ! is composed separately. */
 static SHELL_NONNULL(1) bool control_local_predicate(
     const shell_dep_node_t *node) {
@@ -27,7 +27,9 @@ static SHELL_NONNULL(1) bool control_local_predicate(
          !cmd->conditional_arithmetic_unresolved &&
          cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN &&
          (cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_NONEMPTY ||
-          cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_EMPTY);
+          cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_EMPTY ||
+          cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_EQUAL ||
+          cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL);
 }
 
 static SHELL_NONNULL(1) bool control_foreground_stage(
