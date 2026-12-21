@@ -2758,6 +2758,35 @@ static void negated_predicate_file_setup(void) {
   }
 }
 
+static void compound_predicate_outcomes(void) {
+  static const struct {
+    const char *source;
+    bool invokes;
+  } cases[] = {
+      {"[[ (-n x && -z x) || -z y ]] && next", false},
+      {"[[ -n x && (-z x || -n y) ]] && next", true},
+      {"[[( -n x && -z x )]] || next", true},
+      {"[[ ! (-z x || -z y) ]] || next", false},
+      {"! [[ -z x || -z y ]] && next", true},
+      {"[[ -z x && -n y ]] <config && next", false},
+      {"! [[ -z x && -n y ]] <config && next", true},
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    const char *src = cases[t].source;
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(phases.invocation_count == (unsigned)cases[t].invokes);
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2802,6 +2831,7 @@ int main(void) {
   literal_local_predicate();
   predicate_file_setup_points();
   negated_predicate_file_setup();
+  compound_predicate_outcomes();
   nested_local_predicate();
   unknown_local_predicates();
   resumed_compound_setup();
