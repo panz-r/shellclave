@@ -1775,7 +1775,7 @@ static void many_passive_pipeline_opens(void) {
 static void many_commandless_pipeline_opens(void) {
   enum { RUNS = 20 };
   static shell_dep_graph_t dep;
-  static const char run[] = "&>receipt | (( 1 )); ";
+  static const char run[] = "1<>receipt | (( 1 )); ";
   char source[RUNS * (sizeof run - 1u)];
   for (unsigned i = 0; i < RUNS; ++i)
     memcpy(source + i * (sizeof run - 1u), run, sizeof run - 1u);
