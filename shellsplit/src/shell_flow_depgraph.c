@@ -150,8 +150,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
             : 0;
     uint8_t pipe = node->type == SHELL_NODE_CMD ? node->cmd.status_pipeline : 0;
     if (pipe) {
-      if (!local_status || node->cmd.group_depth ||
-          pipe < SHELL_DEP_PIPE_STATUS_HEAD ||
+      if (!local_status || pipe < SHELL_DEP_PIPE_STATUS_HEAD ||
           pipe > SHELL_DEP_PIPE_STATUS_EITHER)
         return false;
       if (pipe == SHELL_DEP_PIPE_STATUS_HEAD) {
@@ -199,10 +198,10 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         parent[e->to])
       return false;
     parent[e->to] = (uint8_t)(e->from + 1u);
-    if (stage[e->to] == CONTROL_STAGE) {
+    if (stage[e->to] == CONTROL_STAGE || stage[e->to] == CONTROL_PIPE_MEMBER) {
       if (stage[e->from] != CONTROL_STAGE)
         return false;
-      ++members[e->from];
+      members[e->from] += stage[e->to] == CONTROL_STAGE;
     } else if (stage[e->from] != CONTROL_CASE_EXCLUDED &&
                g->nodes[e->from].group.kind != SHELL_GROUP_CASE) {
       return false;
@@ -330,8 +329,11 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         comparisons[i] != CONTROL_COMPARE_COMPLETE)
       return false;
     if (stage[i] != CONTROL_STAGE) {
-      if (stage[i] == CONTROL_PIPE_MEMBER)
+      if (stage[i] == CONTROL_PIPE_MEMBER) {
+        if (parent[i] != parent[pipe_head[i] - 1u])
+          return false;
         model->stages[i].kind = CONTROL_NONE;
+      }
       if (stage[i] == CONTROL_CASE_EXCLUDED && !parent[i])
         return false;
       continue;
