@@ -743,6 +743,60 @@ static bool operand_prefix(const char *p, size_t n,
          !memcmp(p, prefix.data, prefix.length);
 }
 
+/* A positive membership memo is evidence that this same invocation's
+ * full exact argv already fit the framing bound. Resolved words supply
+ * their field counts; a static word contributed exactly one field. */
+static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
+    const shell_dep_node_t *node, const sg_effect_operand_model_t *model,
+    const shell_command_arguments_t *arguments, char *word, size_t capacity,
+    operand_selection_t *selection) {
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  size_t wanted = model->argument;
+  if (model->from_end) {
+    size_t fields = 0;
+    for (uint32_t i = 0; i < cmd->token_count; ++i) {
+      const shell_dep_word_value_t *value =
+          shell_command_argument_value(node, arguments, i);
+      fields += value && value->resolved ? value->count : 1u;
+    }
+    if (wanted >= fields)
+      return;
+    wanted = fields - 1u - wanted;
+  }
+  if (!wanted)
+    return;                       /* argv[0] is not an operand. */
+  size_t remaining = wanted - 1u; /* Direct command head contributed one. */
+  for (uint32_t i = 1; i < cmd->token_count; ++i) {
+    const shell_dep_word_value_t *value =
+        shell_command_argument_value(node, arguments, i);
+    size_t fields = value && value->resolved ? value->count : 1u;
+    if (remaining >= fields) {
+      remaining -= fields;
+      continue;
+    }
+    if (value && value->resolved && fields > 1u) {
+      shell_netstring_iter_t iter;
+      shell_netstring_view_t field;
+      shell_netstring_iter_init(&iter, value->netargv, value->length);
+      for (size_t j = 0; j <= remaining; ++j)
+        if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK)
+          return;
+      if (field.payload_length > capacity ||
+          memchr(field.payload, 0, field.payload_length))
+        return;
+      memcpy(word, field.payload, field.payload_length);
+      selection->length = field.payload_length;
+    } else {
+      size_t length;
+      if (!decode_arg(cmd, i, word, capacity, &length, value))
+        return;
+      selection->length = length;
+    }
+    selection->slot = (uint32_t)wanted;
+    return;
+  }
+}
+
 /* Scope limits uncertainty to the policy's command. Only the borrowed
  * command policy knows the admitted invocation shape. No options, tool
  * names, or operand conventions are encoded here. */
@@ -772,17 +826,22 @@ static bool read_modeled_operand(const shell_dep_node_t *node,
     selection->shape = SHAPE_EXCLUDED;
     return true;
   }
+  if (*saved == FACT_YES) {
+    selection->shape = SHAPE_MATCHED;
+    select_certified_operand(node, model, subjects->arguments, word, capacity,
+                             selection);
+    return true;
+  }
+
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
   if (!append_effect_word(argv, &cursor, head_value, word, len) ||
       !append_effect_argv(node, subjects->arguments, 1, argv, &cursor))
     return true;
-  fact_truth_t shape = (fact_truth_t)*saved;
-  if (shape != FACT_YES) {
-    shape = match_effect_argv(model->shape_policy, argv, cursor.used, error);
-    if (*error == SG_OK)
-      *saved = (uint8_t)shape;
-  }
+  fact_truth_t shape =
+      match_effect_argv(model->shape_policy, argv, cursor.used, error);
+  if (*error == SG_OK)
+    *saved = (uint8_t)shape;
   if (shape == FACT_NO)
     selection->shape = SHAPE_EXCLUDED;
   else if (shape == FACT_YES)
