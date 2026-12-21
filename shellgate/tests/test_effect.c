@@ -503,6 +503,23 @@ static void test_declared_pipe_producer(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
   check_with_limits(gate, "feed | worker --batch 0<&-", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
+  check_with_limits(gate, "feed |& worker --batch", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "feed 2>&1 >sink | worker --batch", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 986);
+  sg_effect_rule_t isolate = {
+      .id = 987,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PIPE_STDOUT_ONLY,
+      .first = {.kind = SG_EFFECT_PIPE_STDOUT_TO_STDIN,
+                .owner_policy = producer,
+                .peer_policy = worker},
+  };
+  const sg_effect_rule_t combined[] = {rule, isolate};
+  CHECK(sg_gate_set_effect_rules(gate, combined, 2) == SG_OK);
+  check_with_limits(gate, "feed |& worker --batch", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 987);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(producer);
   st_policy_free(worker);
