@@ -48,6 +48,7 @@
 #include "shell_sort_internal.h"
 #include "shell_source_admission_internal.h"
 #include "shell_source_internal.h"
+#include "shell_status_internal.h"
 #include "shell_test_internal.h"
 #include "shell_tokenizer.h"
 #include "shell_tokenizer_full.h"
@@ -5020,9 +5021,9 @@ enum {
 };
 
 enum {
-  DEP_STATUS_MAY_SUCCEED = 1u << 0,
-  DEP_STATUS_MAY_FAIL = 1u << 1,
-  DEP_STATUS_EITHER = DEP_STATUS_MAY_SUCCEED | DEP_STATUS_MAY_FAIL,
+  DEP_STATUS_MAY_SUCCEED = SHELL_STATUS_SUCCESS,
+  DEP_STATUS_MAY_FAIL = SHELL_STATUS_FAILURE,
+  DEP_STATUS_EITHER = SHELL_STATUS_EITHER,
   DEP_STATUS_TERMINAL_SUCCESS = 1u << 2,
   DEP_STATUS_TERMINAL_FAILURE = 1u << 3,
   DEP_STATUS_ABORT_FAILURE = 1u << 4,
@@ -11791,8 +11792,7 @@ typedef enum {
  * the status with which an exit/expansion error terminates its shell. */
 static uint8_t dep_status_negate(uint8_t status) {
   return (status & (DEP_STATUS_STOP | DEP_STATUS_EXIT_INCOMING)) |
-         ((status & DEP_STATUS_MAY_SUCCEED) ? DEP_STATUS_MAY_FAIL : 0) |
-         ((status & DEP_STATUS_MAY_FAIL) ? DEP_STATUS_MAY_SUCCEED : 0);
+         shell_status_invert(status & DEP_STATUS_EITHER);
 }
 
 /* Whether a command's own redirect setup failure is inverted by its `!`. A
