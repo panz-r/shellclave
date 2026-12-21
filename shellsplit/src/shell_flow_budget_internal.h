@@ -34,4 +34,47 @@ static inline SHELL_NONNULL(1) bool shell_budget_merge_pairs(
   return dst->a != a || dst->b != b;
 }
 
+/* At the next labelled point, only the number of singleton histories
+ * excluding that point's label matters: zero, one with an exact identity,
+ * or more than one. Retain at most two names, saturating on a third. */
+typedef struct {
+  uint8_t a, b;
+  bool many;
+} shell_budget_singles_t;
+
+static inline SHELL_NONNULL(1) bool shell_budget_add_single(
+    shell_budget_singles_t *dst, uint8_t label) {
+  if (!label || dst->many || dst->a == label || dst->b == label)
+    return false;
+  if (!dst->a)
+    dst->a = label;
+  else if (!dst->b)
+    dst->b = label;
+  else
+    dst->many = true;
+  return true;
+}
+
+static inline SHELL_NONNULL(1) bool shell_budget_merge_singles(
+    shell_budget_singles_t *dst, shell_budget_singles_t src) {
+  if (dst->many)
+    return false;
+  if (src.many) {
+    dst->many = true;
+    return true;
+  }
+  bool changed = shell_budget_add_single(dst, src.a);
+  return shell_budget_add_single(dst, src.b) || changed;
+}
+
+/* Return the intersection of all newly formed pairs {old, label}. */
+static inline shell_budget_pairs_t
+shell_budget_pair_with(shell_budget_singles_t singles, uint8_t label) {
+  if (singles.many)
+    return (shell_budget_pairs_t){label, 0, true};
+  uint8_t a = singles.a == label ? 0 : singles.a;
+  uint8_t b = singles.b == label ? 0 : singles.b;
+  return (shell_budget_pairs_t){label, a && b ? 0 : a | b, a || b};
+}
+
 #endif
