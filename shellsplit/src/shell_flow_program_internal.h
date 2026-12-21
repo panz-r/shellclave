@@ -148,6 +148,14 @@ static inline SHELL_NONNULL(1) uint8_t
       shell_dep_conditional_file_comparison(predicate))
     return shell_flow_predicate_flags(truth, negated);
   switch (predicate) {
+  case SHELL_CONDITIONAL_PREDICATE_NONE:
+    /* A compound expression has no single predicate tag. Reuse its
+     * aggregate truth only; the graph adapter still requires coverage
+     * for every retained dependency edge. */
+    if (!cmd->conditional_expression || cmd->conditional_operand_count ||
+        truth == SHELL_CONDITIONAL_UNKNOWN)
+      return 0;
+    return shell_flow_predicate_flags(truth, negated);
   case SHELL_CONDITIONAL_STRING_NONEMPTY:
   case SHELL_CONDITIONAL_STRING_EMPTY:
   case SHELL_CONDITIONAL_STRING_EQUAL:
