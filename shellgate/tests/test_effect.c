@@ -4216,6 +4216,45 @@ static void test_declared_fresh_key(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_key_budget(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("expire_job *");
+  add_command_pattern(commands, "expire_job * *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "true");
+  add_command_pattern(commands, "true A");
+  add_command_pattern(commands, "false");
+  add_command_pattern(commands, "exit 0");
+  st_policy_t *selector = command_policy("expire_job *");
+  add_command_pattern(selector, "expire_job * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = selector,
+      .command = OPERAND_TEXT("expire_job"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 964,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_SINGLE_KEY,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = selector,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "expire_job A; expire_job A", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_result_t got = check(gate, "expire_job A; expire_job B",
+                                 SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 964);
+  const shell_dep_cmd_t *owner = &graph.nodes[got.first_owner].cmd;
+  CHECK(owner->token_lens[1] == 1 && owner->tokens[1][0] == 'B');
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 964);
+  sg_gate_free(gate);
+  st_policy_free(selector);
+  st_policy_free(commands);
+}
+
 static void test_prior_success(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -6437,6 +6476,7 @@ int main(void) {
   test_shared_key_route();
   test_declared_key_cleanup();
   test_declared_fresh_key();
+  test_declared_key_budget();
   test_keyed_verification_reset();
   test_prior_success();
   test_umask_policy();
