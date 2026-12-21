@@ -1,5 +1,7 @@
 #include "shell_flow.h"
 
+#include "shell_bits_internal.h"
+
 #include <string.h>
 
 /* Keep the normalization boundary separate from point layout and linking.
@@ -684,12 +686,20 @@ void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
                                   const shell_flow_point_set_t *roots,
                                   const shell_flow_point_set_t *cuts,
                                   shell_flow_point_set_t *out) {
-  memset(out->bits, 0, (graph->point_count + 7u) / 8u);
   uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
-  for (uint16_t id = 0; id < graph->point_count; ++id)
-    if (shell_flow_point_contains(roots, id) &&
-        !shell_flow_point_contains(cuts, id))
-      flow_push_unseen(out->bits, pending, &count, id);
+  unsigned bytes = (graph->point_count + 7u) / 8u;
+  unsigned tail = graph->point_count % 8u;
+  for (unsigned byte = 0; byte < bytes; ++byte) {
+    unsigned seed = roots->bits[byte] & (unsigned)~cuts->bits[byte];
+    if (tail && byte + 1u == bytes)
+      seed &= (1u << tail) - 1u;
+    /* Seed seen in bulk, then enqueue only surviving roots. */
+    out->bits[byte] = (uint8_t)seed;
+    while (seed) {
+      pending[count++] = (uint16_t)(8u * byte + shell_ctz32(seed));
+      seed &= seed - 1u;
+    }
+  }
   while (count) {
     const shell_flow_point_t *point = &graph->points[pending[--count]];
     for (uint8_t e = 0; e < point->successor_count; ++e) {

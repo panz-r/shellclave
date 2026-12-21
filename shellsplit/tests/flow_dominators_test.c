@@ -284,6 +284,55 @@ static void larger_graphs(void) {
   }
 }
 
+/* Fixed-point oracle for multi-root cuts across point-set byte
+ * boundaries, including a full worklist and an empty replacement. */
+static void wide_forward_cuts(void) {
+  static const uint16_t sizes[] = {7, 8, 9, 63, 64, 65, SHELL_FLOW_MAX_POINTS};
+  for (size_t t = 0; t < sizeof sizes / sizeof *sizes; ++t) {
+    shell_flow_graph_t graph = {.point_count = sizes[t]};
+    uint16_t n = graph.point_count;
+    for (uint16_t v = 0; v < n; ++v) {
+      graph.points[v].successor_count = 2;
+      graph.points[v].successor[0] = (uint16_t)((v + 1u) % n);
+      graph.points[v].successor[1] = (uint16_t)((v + 4u) % n);
+    }
+    shell_flow_point_set_t reached;
+    memset(&reached, 0xff, sizeof reached);
+    for (unsigned mode = 0; mode < 4; ++mode) {
+      shell_flow_point_set_t roots = {0}, cuts = {0};
+      bool expected[SHELL_FLOW_MAX_POINTS] = {0};
+      bool removed[SHELL_FLOW_MAX_POINTS] = {0};
+      for (uint16_t v = 0; v < n; ++v) {
+        bool root = mode == 0 || (mode == 1 && v % 11u == 0) || v == n - 1u;
+        removed[v] = mode == 3 || (mode != 0 && v % 7u < 4u);
+        if (root)
+          shell_flow_point_insert(&roots, v);
+        if (removed[v])
+          shell_flow_point_insert(&cuts, v);
+        expected[v] = root && !removed[v];
+      }
+      bool changed;
+      do {
+        changed = false;
+        for (uint16_t v = 0; v < n; ++v) {
+          if (!expected[v])
+            continue;
+          for (unsigned e = 0; e < graph.points[v].successor_count; ++e) {
+            uint16_t to = graph.points[v].successor[e];
+            if (!removed[to] && !expected[to]) {
+              expected[to] = true;
+              changed = true;
+            }
+          }
+        }
+      } while (changed);
+      shell_flow_forward_cut_index(&graph, &roots, &cuts, &reached);
+      for (uint16_t v = 0; v < n; ++v)
+        CHECK(shell_flow_point_contains(&reached, v) == expected[v]);
+    }
+  }
+}
+
 /* Example 14's graph primitive: cut every matching cleanup invocation,
  * then ask if successful creation can still reach either normal exit. The
  * two arms need not share one cleanup point, and setup is not invocation. */
@@ -919,6 +968,7 @@ static void uncertified_compounds(void) {
 int main(void) {
   all_four_point_graphs();
   larger_graphs();
+  wide_forward_cuts();
   script_flows();
   cleanup_normal_exit_paths();
   explicit_exit_routes();
