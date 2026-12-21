@@ -35091,9 +35091,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.has_redirections =
         lexical_documents[si].type == SHELL_TYPE_HEREDOC ||
         lexical_documents[si].type == SHELL_TYPE_HERESTRING;
-    bool file_redirections =
+    bool setup_foreground =
         !depth && (range->kind == SHELL_COMMAND_SIMPLE || compound_command) &&
-        !node->cmd.has_redirections && !range_backgrounded;
+        !range_backgrounded;
+    bool file_redirections = setup_foreground && !node->cmd.has_redirections;
     bool redirect_only = range->kind == SHELL_COMMAND_SIMPLE;
     bool redirects_fd_zero = false;
     dep_setup_file_access_t files = {0};
@@ -35103,11 +35104,12 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     /* Keep local setup transactions separate from persistent exec changes.
      * Outside pipelines admit direct resolved invocations and predicates,
      * not commandless stages or wrappers. */
+    bool direct_setup_owner =
+        compound_command ||
+        (effective_builtin && effective_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+         exec_analysis.kind == DEP_EXEC_NONE);
     bool local_file_bindings =
-        file_redirections &&
-        (setup_in_pipeline || compound_command ||
-         (effective_builtin && effective_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-          exec_analysis.kind == DEP_EXEC_NONE));
+        file_redirections && (setup_in_pipeline || direct_setup_owner);
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
       dep_redirect_t kind = classify_redirect(op);
