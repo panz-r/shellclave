@@ -28,6 +28,28 @@ typedef struct {
   uint8_t kind, flags, case_bodies;
 } control_stage_t;
 
+/* The emitter consumes control semantics, not depgraph edge encodings.
+ * A zero connector is a list head; sequence enters regardless of status. */
+typedef enum {
+  CONTROL_HEAD,
+  CONTROL_SEQUENCE,
+  CONTROL_ON_SUCCESS,
+  CONTROL_ON_FAILURE,
+} control_connector_t;
+
+static control_connector_t control_connector(shell_dep_edge_type_t edge) {
+  switch (edge) {
+  case SHELL_EDGE_SEQ:
+    return CONTROL_SEQUENCE;
+  case SHELL_EDGE_AND:
+    return CONTROL_ON_SUCCESS;
+  case SHELL_EDGE_OR:
+    return CONTROL_ON_FAILURE;
+  default:
+    return CONTROL_HEAD;
+  }
+}
+
 /* IDs are biased by one so zero means no stage. A group is one root-list
  * stage; its status lists are not successive commands in that list. */
 _Static_assert(SHELL_DEP_MAX_NODES < UINT8_MAX, "control shape node IDs");
@@ -217,16 +239,15 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
     if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
         control_file_io(e, from, to))
       continue;
-    if ((e->type != SHELL_EDGE_SEQ && e->type != SHELL_EDGE_AND &&
-         e->type != SHELL_EDGE_OR) ||
-        !stage[e->from] || stage[e->from] != stage[e->to] ||
-        parent[e->from] != parent[e->to])
+    control_connector_t connector = control_connector(e->type);
+    if (connector == CONTROL_HEAD || !stage[e->from] ||
+        stage[e->from] != stage[e->to] || parent[e->from] != parent[e->to])
       return false;
     if (stage[e->to] == CONTROL_CASE_EXCLUDED)
       continue;
     /* The dependency graph links consecutive selected arms with SEQ.
      * The case router joins their lists using the body-head markers. */
-    if (e->type == SHELL_EDGE_SEQ &&
+    if (connector == CONTROL_SEQUENCE &&
         (control_entry(to) & SHELL_DEP_STATUS_CASE_PREVIOUS))
       continue;
     if (incoming[e->to])
@@ -237,18 +258,18 @@ static SHELL_NONNULL(1, 2) bool control_shape_build(const shell_dep_graph_t *g,
     case SHELL_DEP_IF_LIST_NONE:
       if (model->next[e->from])
         return false;
-      model->connector[e->to] = (uint8_t)e->type;
+      model->connector[e->to] = (uint8_t)connector;
       model->next[e->from] = id;
       break;
     case SHELL_DEP_IF_LIST_THEN:
-      if (e->type != SHELL_EDGE_AND || model->yes[e->from])
+      if (connector != CONTROL_ON_SUCCESS || model->yes[e->from])
         return false;
       model->yes[e->from] = id;
       ++bridges;
       break;
     case SHELL_DEP_IF_LIST_CONDITION:
     case SHELL_DEP_IF_LIST_ELSE:
-      if (e->type != SHELL_EDGE_OR || model->no[e->from])
+      if (connector != CONTROL_ON_FAILURE || model->no[e->from])
         return false;
       model->no[e->from] = id;
       ++bridges;
@@ -361,7 +382,7 @@ typedef struct {
  * The other incoming status always enters the stage. Sequence stages and
  * list heads need no status router. */
 static bool control_conditional(uint8_t connector) {
-  return connector == SHELL_EDGE_AND || connector == SHELL_EDGE_OR;
+  return connector == CONTROL_ON_SUCCESS || connector == CONTROL_ON_FAILURE;
 }
 
 static SHELL_NONNULL(1) void control_link(shell_flow_graph_t *g, uint16_t from,
@@ -398,15 +419,15 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       if (next) {
         uint8_t n = next - 1u, connector = shape->connector[n];
         uint16_t entry = b->base[n];
-        success = entry - (connector == SHELL_EDGE_OR);
-        failure = entry - (connector == SHELL_EDGE_AND);
+        success = entry - (connector == CONTROL_ON_FAILURE);
+        failure = entry - (connector == CONTROL_ON_SUCCESS);
       }
       if (++emitted > shape->stage_count)
         return false;
       uint8_t connector = shape->connector[i];
       if (control_conditional(connector))
         control_link(out, stage - 1u,
-                     connector == SHELL_EDGE_AND ? failure : success);
+                     connector == CONTROL_ON_SUCCESS ? failure : success);
 
       control_stage_t recipe = shape->stages[i];
       bool setup = recipe.flags & CONTROL_SETUP;
