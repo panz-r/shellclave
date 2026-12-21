@@ -821,6 +821,7 @@ static void test_cleanup_many_singletons(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("make_token *");
   add_command_pattern(commands, "clear_token * *");
+  add_command_pattern(commands, "probe");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *create = command_policy("make_token *");
   st_policy_t *clean = command_policy("clear_token * *");
@@ -853,6 +854,7 @@ static void test_cleanup_many_singletons(void) {
                    .owner_policy = variants[i],
                    .operand_model = &cleaner}};
   }
+  add_command_pattern(variants[9], "clear_token scratch alternate");
   static const char *tail =
       "clear_token scratch 1; clear_token scratch 2; clear_token scratch 3; "
       "clear_token scratch 4; clear_token scratch 5; clear_token scratch 6; "
@@ -867,6 +869,19 @@ static void test_cleanup_many_singletons(void) {
   CHECK(snprintf(script, sizeof(script),
                  "clear_token scratch 0; "
                  "make_token scratch; %s",
+                 tail) > 0);
+  check(gate, script, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 219);
+  /* The first nine queries promote the singleton index. The final rule
+   * needs a set cut: neither arm's cleanup alone covers both completions. */
+  CHECK(snprintf(script, sizeof(script),
+                 "make_token scratch; %s; "
+                 "if probe; then clear_token scratch 0; "
+                 "else clear_token scratch alternate; fi",
+                 tail) > 0);
+  check(gate, script, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(snprintf(script, sizeof(script),
+                 "make_token scratch; %s; "
+                 "if probe; then clear_token scratch 0; else probe; fi",
                  tail) > 0);
   check(gate, script, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 219);
   sg_gate_free(gate);
