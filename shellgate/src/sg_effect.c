@@ -2167,15 +2167,35 @@ static SHELL_NONNULL(1, 2) uint8_t
   return label;
 }
 
+typedef struct {
+  uint8_t labels[SHELL_FLOW_MAX_POINTS];
+  uint16_t witness;
+  bool ready;
+} file_budget_memo_t;
+
+/* Labels are assigned by first occurrence, so their equality pattern is
+ * sufficient. The worklist query never reads the pathname bytes. */
+static SHELL_NONNULL(1, 2, 3) uint16_t
+    memoized_file_budget_conflict(const shell_flow_graph_t *flow,
+                                  const uint8_t *labels,
+                                  file_budget_memo_t *memo) {
+  size_t count = flow->point_count;
+  if (!memo->ready || memcmp(labels, memo->labels, count)) {
+    memo->witness =
+        shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, labels);
+    memcpy(memo->labels, labels, count);
+    memo->ready = true;
+  }
+  return memo->witness;
+}
+
 /* A NULL flow uses retained occurrences, which can disprove presence of
  * any subject but cannot discharge a budget with a possible subject. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
-    eval_file_budget(const sg_effect_step_t *step,
-                     const shell_dep_graph_t *graph,
-                     const shell_flow_graph_t *flow,
-                     const shell_flow_command_index_t *commands,
-                     uint32_t *visits, sg_effect_result_t *best, int *rank,
-                     command_subject_index_t *subjects) {
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_file_budget(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
+    file_budget_memo_t *memo, uint32_t *visits, sg_effect_result_t *best,
+    int *rank, command_subject_index_t *subjects) {
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -2211,8 +2231,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     }
   }
   if (witness == SHELL_FLOW_NO_OWNER && keys.count > 1) {
-    uint16_t conflict =
-        shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, labels);
+    uint16_t conflict = memoized_file_budget_conflict(flow, labels, memo);
     if (conflict != SHELL_FLOW_NO_POINT)
       witness = flow->points[conflict].owner;
   }
@@ -2243,6 +2262,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   command_subject_index_t subjects = {.graph = graph, .arguments = arguments};
   pipe_endpoint_index_t pipes;
   pipes.ready = false;
+  file_budget_memo_t file_budget;
+  file_budget.ready = false;
   freshness_index_t freshness;
   freshness.path = NULL;
   freshness.forward.ready = false;
@@ -2285,7 +2306,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_BUDGET) {
       error = eval_file_budget(step, graph, modeled ? &flow : NULL, &commands,
-                               &visits, &best, &rank, &subjects);
+                               &file_budget, &visits, &best, &rank, &subjects);
       if (error != SG_OK)
         return error;
       continue;
