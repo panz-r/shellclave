@@ -2698,6 +2698,41 @@ static void fixed_builtin_list_oracle(void) {
           }
 }
 
+static void predicate_file_setup_points(void) {
+  static const char *const scripts[] = {
+      "[[ -n ready ]] >receipt",
+      "[[ -z ready ]] <config",
+      "(( 1 )) 2>>trace",
+      "(( 0 )) <config >receipt",
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    const char *src = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(flow.point_count == 5 && phases.setup_count == 1);
+    CHECK(phases.invocation_count == 0 && phases.success_count == 0);
+    uint16_t at = phases.setup[0];
+    const shell_flow_point_t *setup = &flow.points[at];
+    CHECK(setup->successor_count == 2);
+    CHECK(setup->successor[0] == at + 1u &&
+          setup->successor[1] == SHELL_FLOW_EXIT_FAILURE_ID);
+    CHECK(flow.points[at + 1u].kind == SHELL_FLOW_PREDICATE);
+    CHECK(flow.points[at + 1u].owner == setup->owner);
+    CHECK(graph.nodes[setup->owner].cmd.status_file_redirections);
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
+          (t % 2u == 0));
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2740,6 +2775,7 @@ int main(void) {
   wide_forward_planes();
   first_point_overlap();
   literal_local_predicate();
+  predicate_file_setup_points();
   nested_local_predicate();
   unknown_local_predicates();
   resumed_compound_setup();
