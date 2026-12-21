@@ -389,6 +389,32 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
                                   shell_flow_umask_setup_index_t *setup)
     SHELL_NONNULL(1, 2, 3, 5);
 
+/* Presence of one ordinary scalar name in a direct external launch.
+ * Both bits mean neither presence nor absence is established. These facts
+ * describe names, never values, and exclude command-local assignments. */
+typedef enum {
+  SHELL_FLOW_ENV_ABSENT = 1u,
+  SHELL_FLOW_ENV_PRESENT = 2u,
+  SHELL_FLOW_ENV_UNKNOWN = 3u,
+} shell_flow_env_presence_t;
+
+typedef struct {
+  uint8_t launch[SHELL_DEP_MAX_NODES]; /* shell_flow_env_presence_t */
+} shell_flow_env_index_t;
+
+/* dep, graph and commands are the corresponding unchanged dependency graph,
+ * CFG and reached phase index. name is a nonempty immutable logical name.
+ * A non-NULL order must be a complete acyclic order of the entry closure.
+ * out is separate storage and is replaced; there is no heap allocation.
+ * Only direct external launches can have a definite result. */
+void shell_flow_env_index_build(const shell_dep_graph_t *dep,
+                                const shell_flow_graph_t *graph,
+                                const shell_flow_command_index_t *commands,
+                                const shell_flow_order_t *order,
+                                const char *name, size_t length,
+                                shell_flow_env_index_t *out)
+    SHELL_NONNULL(1, 2, 3, 5, 7);
+
 /* Compute entry reachability for the chosen start, without a callback.
  * start is a valid point in a graph with valid successor IDs and at most
  * SHELL_FLOW_MAX_POINTS points. out replaces its previous contents and

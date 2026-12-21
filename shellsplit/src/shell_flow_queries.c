@@ -546,6 +546,81 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
                        setup->setup);
 }
 
+/* Zero is the unreached meet identity, not proof of absence. Invocation
+ * can start an opaque transition; a successful return assigns a constant
+ * for the matching scalar only. Reaching an open cannot commit a change. */
+static inline uint8_t flow_env_after(const shell_flow_point_t *point,
+                                     const uint8_t *actions, uint8_t before) {
+  if (point->kind == SHELL_FLOW_INVOKE)
+    return actions[point->owner] ? SHELL_FLOW_ENV_UNKNOWN : before;
+  if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
+    uint8_t action = actions[point->owner];
+    if (action)
+      return action;
+  }
+  return before;
+}
+
+static inline SHELL_NONNULL(1, 3, 4) void flow_env_step(
+    const shell_flow_graph_t *graph, uint16_t at, const uint8_t *actions,
+    uint8_t *incoming, flow_label_work_t *work) {
+  uint8_t after = flow_env_after(&graph->points[at], actions, incoming[at]);
+  shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+  for (uint16_t i = 0; i < next.count; ++i) {
+    uint16_t to = next.points[i];
+    uint8_t prior = incoming[to];
+    incoming[to] = prior | after;
+    if (work && incoming[to] != prior)
+      flow_label_push(work, to);
+  }
+}
+
+void shell_flow_env_index_build(const shell_dep_graph_t *dep,
+                                const shell_flow_graph_t *graph,
+                                const shell_flow_command_index_t *commands,
+                                const shell_flow_order_t *order,
+                                const char *name, size_t length,
+                                shell_flow_env_index_t *out) {
+  uint8_t actions[SHELL_DEP_MAX_NODES] = {0};
+  for (uint16_t i = 0; i < commands->invocation_count; ++i) {
+    uint8_t owner = graph->points[commands->invocation[i]].owner;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    uint16_t effect = cmd->status_env;
+    if (!effect) {
+      actions[owner] = SHELL_FLOW_ENV_UNKNOWN;
+      continue;
+    }
+    uint16_t operation = effect & ~SHELL_DEP_ENV_NAME_BITS;
+    if (!operation || (effect & SHELL_DEP_ENV_NAME_BITS) != length)
+      continue;
+    const char *defined =
+        cmd->tokens[operation == SHELL_DEP_ENV_EXPORT ? 1 : 2];
+    if (!memcmp(defined, name, length))
+      actions[owner] = operation == SHELL_DEP_ENV_EXPORT
+                           ? SHELL_FLOW_ENV_PRESENT
+                           : SHELL_FLOW_ENV_ABSENT;
+  }
+
+  uint8_t incoming[SHELL_FLOW_MAX_POINTS] = {0};
+  incoming[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_ENV_UNKNOWN;
+  if (order) {
+    for (uint16_t i = 0; i < order->count; ++i)
+      flow_env_step(graph, order->points[i], actions, incoming, NULL);
+  } else {
+    flow_label_work_t work;
+    flow_label_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID);
+    while (work.count)
+      flow_env_step(graph, flow_label_pop(&work), actions, incoming, &work);
+  }
+  memset(out->launch, SHELL_FLOW_ENV_UNKNOWN, sizeof out->launch);
+  for (uint16_t i = 0; i < commands->invocation_count; ++i) {
+    uint16_t at = commands->invocation[i];
+    uint8_t owner = graph->points[at].owner;
+    if (dep->nodes[owner].cmd.status_env == SHELL_DEP_ENV_EXTERNAL)
+      out->launch[owner] = incoming[at];
+  }
+}
+
 uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
                                    uint16_t start, const uint8_t *labels) {
   enum { UNREACHED = 0, EMPTY = 1, MIXED = UINT8_MAX };
