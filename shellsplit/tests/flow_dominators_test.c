@@ -1641,6 +1641,9 @@ static void redirect_only_pipeline_opens(void) {
                                 SHELL_STATUS_EITHER);
   expect_passive_pipeline_setup(">>trace | (( 0 ))", SHELL_COMMAND_SIMPLE, true,
                                 SHELL_STATUS_FAILURE);
+  expect_passive_pipeline_setup(">receipt | [[ -f config ]]",
+                                SHELL_COMMAND_SIMPLE, true,
+                                SHELL_STATUS_EITHER);
 }
 
 static void many_passive_pipeline_opens(void) {
