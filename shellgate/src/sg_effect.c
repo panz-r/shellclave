@@ -399,6 +399,17 @@ static SHELL_NONNULL(1) uint16_t
              : 0;
 }
 
+/* Bounded individually by clause validation; aggregation checks overflow
+ * against the plan byte count before allocation. */
+static SHELL_NONNULL(1, 2) size_t
+    compiled_clause_bytes(const sg_effect_clause_t *clause, size_t *models) {
+  if (!clause->operand_model)
+    return clause->path_length;
+  ++*models;
+  return clause->path_length + sizeof(*clause->operand_model) +
+         operand_text_bytes(clause->operand_model);
+}
+
 sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                              sg_effect_plan_t **out) {
   *out = NULL;
@@ -412,15 +423,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   for (size_t i = 0; i < count; ++i) {
     if (!valid_rule(&rules[i]))
       return SG_ERR_INVALID;
-    size_t n = rules[i].first.path_length + rules[i].second.path_length;
-    const sg_effect_operand_model_t *decl[] = {rules[i].first.operand_model,
-                                               rules[i].second.operand_model};
-    for (size_t j = 0; j < 2; ++j) {
-      if (decl[j]) {
-        ++models;
-        n += sizeof(*decl[j]) + operand_text_bytes(decl[j]);
-      }
-    }
+    size_t n = compiled_clause_bytes(&rules[i].first, &models);
+    n += compiled_clause_bytes(&rules[i].second, &models);
     if (n > SIZE_MAX - bytes)
       return SG_ERR_INVALID;
     bytes += n;
