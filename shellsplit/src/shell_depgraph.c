@@ -11906,8 +11906,11 @@ typedef struct {
  * actions replace earlier constants for the bits they touch. */
 static SHELL_NONNULL(1) void dep_umask_finish_action(
     dep_umask_symbolic_t *mode) {
-  unsigned clear = mode->op == '+' ? mode->perm & mode->who : 0;
-  unsigned set = mode->op == '-' ? mode->perm & mode->who : 0;
+  unsigned selected = mode->perm & mode->who;
+  unsigned clear = mode->op == '-' ? 0 : selected;
+  unsigned set = mode->op == '+' ? 0 : selected;
+  if (mode->op == '=')
+    set = mode->who ^ selected;
   unsigned keep = SHELL_DEP_UMASK_BITS ^ (set | clear);
   mode->set = (mode->set & keep) | set;
   mode->clear = (mode->clear & keep) | clear;
@@ -11941,7 +11944,6 @@ static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
     case '+':
     case '-':
     case '=':
-      mode->opaque |= byte == '=';
       if (!mode->who) {
         mode->who = SHELL_DEP_UMASK_BITS;
       }
@@ -11964,7 +11966,6 @@ static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
       mode->who = 0;
       mode->op = 0;
     } else {
-      mode->opaque |= byte == '=';
       mode->opaque = true;
       mode->op = byte;
     }
