@@ -186,6 +186,22 @@ static void test_explicit_launch_stdin(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "worker --batch 3<public-data", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 701);
+  sg_effect_rule_t invalid = rule;
+  invalid.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second = invalid.first;
+  invalid.join = SG_EFFECT_JOIN_SCOPE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.path = "/project/params";
+  invalid.first.path_length = sizeof("/project/params") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, "worker --batch <params 3<private-data", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 702);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
