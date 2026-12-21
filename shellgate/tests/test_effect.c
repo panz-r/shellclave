@@ -1539,6 +1539,45 @@ static void test_pipe_descriptor_routes(void) {
   st_policy_free(commands);
 }
 
+static void test_stdout_only_pipe(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("emit_report");
+  add_command_pattern(commands, "parse_report");
+  add_command_pattern(commands, "inspect");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *producer = command_policy("emit_report");
+  st_policy_t *consumer = command_policy("parse_report");
+  sg_effect_rule_t rule = {
+      .id = 805,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PIPE_STDOUT_ONLY,
+      .first = {.kind = SG_EFFECT_PIPE_STDOUT_TO_STDIN,
+                .owner_policy = producer,
+                .peer_policy = consumer},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "emit_report | parse_report", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "emit_report 2>diagnostics | parse_report", SG_EFFECT_NO_MATCH, 0,
+        0);
+  sg_effect_result_t both = check(gate, "emit_report 2>&1 | parse_report",
+                                  SG_EFFECT_MATCH, SG_VERDICT_DENY, 805);
+  CHECK(graph.edges[both.first_edge].source_fd == 1);
+  CHECK(graph.edges[both.second_edge].source_fd == 2);
+  CHECK(graph.edges[both.first_edge].target_fd == 0 &&
+        graph.edges[both.second_edge].target_fd == 0);
+  CHECK(graph.edges[both.first_edge].from == both.first_owner &&
+        graph.edges[both.second_edge].from == both.first_owner);
+  CHECK(graph.edges[both.first_edge].to == both.second_owner &&
+        graph.edges[both.second_edge].to == both.second_owner);
+  sg_gate_free(gate);
+  st_policy_free(consumer);
+  st_policy_free(producer);
+  st_policy_free(commands);
+}
+
 static void test_inherited_stdin(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -3612,6 +3651,7 @@ int main(void) {
   test_protected_declared_operand();
   test_same_command_operand_pair();
   test_pipe_descriptor_routes();
+  test_stdout_only_pipe();
   test_inherited_stdin();
   test_fresh_file_policy();
   test_requested_staging_path();
