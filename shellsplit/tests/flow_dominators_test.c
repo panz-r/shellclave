@@ -679,6 +679,7 @@ static void literal_local_predicate(void) {
       {"[[ build == build ]] && next_step", true},
       {"[[ build != build ]] && next_step", false},
       {"[[ build != release ]] && next_step", true},
+      {"[[ -v 0 ]] && next_step", true},
   };
   static shell_dep_graph_t dep;
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
@@ -702,10 +703,9 @@ static void literal_local_predicate(void) {
 
 static void unknown_local_predicates(void) {
   static const char *const scripts[] = {
-      "[[ -o noclobber ]] && next_step",
-      "! [[ -o noclobber ]] || next_step",
-      "[[ -v setting ]] && next_step",
-      "[[ -R setting ]] && next_step",
+      "[[ -o noclobber ]] && next_step", "! [[ -o noclobber ]] || next_step",
+      "[[ -v setting ]] && next_step",   "[[ -R setting ]] && next_step",
+      "[[ -v 1 ]] && next_step",
   };
   static shell_dep_graph_t dep;
   for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
