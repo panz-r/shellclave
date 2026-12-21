@@ -1,5 +1,7 @@
 #include "shell_depgraph.h"
 
+#include <string.h>
+
 /* Classify retained standard output-to-stdin routes between named simple
  * command occurrences. A collector or group is not an invocation endpoint. */
 static SHELL_NONNULL(1, 2) unsigned shell_dep_pipe_stream(
@@ -30,6 +32,23 @@ void shell_dep_pipe_streams_build(const shell_dep_graph_t *graph,
       unsigned slot = stream ? SHELL_DEP_MAX_EDGES - 1u - index : index;
       out->ids[slot] = (uint16_t)i;
     }
+  }
+}
+
+void shell_dep_pipe_direct_stdin_sources(
+    const shell_dep_graph_t *graph, const shell_dep_pipe_streams_t *streams,
+    uint16_t *out) {
+  memset(out, 0, graph->node_count * sizeof(*out));
+  for (uint16_t i = 0; i < streams->count[0]; ++i) {
+    uint16_t id = shell_dep_pipe_stream_edge(streams, 0, i);
+    const shell_dep_edge_t *edge = &graph->edges[id];
+    const shell_dep_cmd_t *producer = &graph->nodes[edge->from].cmd,
+                          *consumer = &graph->nodes[edge->to].cmd;
+    if (!out[edge->to] && producer->pipe_stdout_source == edge->from &&
+        producer->pipe_stdout_target == edge->to &&
+        consumer->pipe_stdin_source == edge->from &&
+        consumer->pipe_stdin_target == edge->to)
+      out[edge->to] = (uint16_t)(id + 1u);
   }
 }
 

@@ -1329,6 +1329,16 @@ void shell_dep_pipe_streams_build(const shell_dep_graph_t *graph,
                                   shell_dep_pipe_streams_t *out)
     SHELL_NONNULL(1, 2);
 
+/* For each named simple consumer, store the lowest retained stdout-to-stdin
+ * edge ID plus one if the edge joins both definite local pipe pairs to their
+ * own original direct endpoints. Otherwise store zero. out has
+ * SHELL_DEP_MAX_NODES entries, disjoint from the complete graph and its
+ * unchanged streams index. This is a binding witness, not exclusive byte
+ * provenance or proof that either endpoint runs. O(nodes + stdout edges). */
+void shell_dep_pipe_direct_stdin_sources(
+    const shell_dep_graph_t *graph, const shell_dep_pipe_streams_t *streams,
+    uint16_t *out) SHELL_NONNULL(1, 2, 3);
+
 /* Require the unchanged graph and its streams index. mate references
  * SHELL_DEP_MAX_EDGES writable uint16_t slots and overlaps neither input.
  * For each indexed edge, zero means no opposite stream on that directed
