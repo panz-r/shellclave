@@ -1385,6 +1385,10 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "[[ a == a ]] | true 2<input 2>receipt 0<&2",
       "[[ a == a ]] | 2<input 0<&2",
       "[[ a == a ]] | true 2<input 0<&2-",
+      "[[ a == a ]] | true 1>&- >receipt",
+      "[[ a == a ]] | true >receipt 1>&- 1>&-",
+      "[[ a == a ]] | true >receipt 2>&-",
+      "[[ a == a ]] | <fixture 0<&-",
       "[[ a == a ]] | true >receipt 1<fixture 2>&1",
       "[[ a == a ]] | true >receipt 2>&1-",
       "[[ a == a ]] | true >&receipt",
@@ -1413,6 +1417,10 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
   CHECK(shellsplit_test_dep_graph_parse(dynamic_copy, sizeof dynamic_copy - 1u,
                                         "/project", NULL,
                                         &dep) != SHELL_DEP_OK);
+  const char closed_source[] = "[[ a == a ]] | true 2<input 2<&- 0<&2";
+  CHECK(shellsplit_test_dep_graph_parse(closed_source,
+                                        sizeof closed_source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_EUNMODELED);
   const char setter[] = "set -o pipefail; [[ a == a ]] | [[ b == b ]]";
   CHECK(shellsplit_test_dep_graph_parse(setter, sizeof setter - 1u, "/project",
                                         NULL, &dep) != SHELL_DEP_OK);
@@ -1662,6 +1670,8 @@ static void fixed_pipeline_file_setup(void) {
   expect_fixed_pipeline_setup("[[ a == a ]] | true row 2<>fixture 1<&2 2>&1",
                               true, SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("[[ a == a ]] | true 2<fixture 0<& 2", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("[[ a == a ]] | true >receipt 1>&-", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
 }
 

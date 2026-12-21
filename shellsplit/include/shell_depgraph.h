@@ -747,7 +747,8 @@ typedef struct {
    * and combined output or append on fd 1 and 2. A combined or read-write
    * redirect can have two bindings for a single file open. In a certified
    * pipeline stage a numeric descriptor copy can reuse the compatible binding
-   * of an earlier static open in that stage. A copy is not a second open.
+   * of an earlier static open in that stage. A local close can remove a binding
+   * established by that open or copy. Neither operation is a second open.
    * A failed setup
    * precedes body evaluation. Simple command
    * failure is subject to !; a local compound predicate's setup failure is
@@ -763,7 +764,7 @@ typedef struct {
    * ! inversion. Does not cover redirects, expansion or shell exit.
    * Imported/lowered commands do not export this fact. */
   uint8_t status_builtin_return; /* shell_dep_return_status_t */
-  /* A foreground stage made solely of certified pathname setup and copies.
+  /* A foreground stage made solely of certified pathname and descriptor setup.
    * There is no assignment, argument evaluation, or command invocation.
    * Commandless pipeline redirects to fd 0 are not certified: Bash may detach
    * setup from the pipeline member’s status. */

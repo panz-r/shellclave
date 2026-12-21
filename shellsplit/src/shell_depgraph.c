@@ -7259,24 +7259,34 @@ static SHELL_NONNULL(1) void dep_status_record_file_bindings(
                            (kind != DEP_REDIRECT_IN ? bindings : 0));
 }
 
-/* A literal copy must use a compatible standard descriptor bound by this
- * setup. No resource identity is reconstructed here: the journal retains
- * the actual binding. A successful copy inherits both access directions
- * of its source, even though its spelling names one requested direction. */
+/* Copies must draw from a compatible binding established by this setup.
+ * Closing such a numeric descriptor erases both access directions without
+ * closing any alias. The journal, not these masks, retains resource identity.
+ */
 static SHELL_NONNULL(1, 2, 3, 4) uint8_t
-    dep_status_file_copy(const char *cmd, const dep_token_list_t *tokens,
-                         uint32_t *i, dep_setup_file_access_t *files) {
+    dep_status_file_binding_operation(const char *cmd,
+                                      const dep_token_list_t *tokens,
+                                      uint32_t *i,
+                                      dep_setup_file_access_t *files) {
   dep_fd_op_t op;
   if (dep_decode_dup_operation(cmd, tokens, i, &op) != DEP_DUP_PARSED ||
-      op.kind != DEP_FD_OP_DUP || op.fd > 2 || op.target_fd > 2 ||
-      op.fd == op.target_fd ||
+      op.fd > 2)
+    return 0;
+  uint8_t dest = (uint8_t)(1u << op.fd);
+  if (op.kind == DEP_FD_OP_CLOSE) {
+    if (!((files->read | files->write) & dest))
+      return 0;
+    files->read &= (uint8_t)~dest;
+    files->write &= (uint8_t)~dest;
+    return dest;
+  }
+  if (op.kind != DEP_FD_OP_DUP || op.target_fd > 2 || op.fd == op.target_fd ||
       (op.access == DEP_FD_ACCESS_WRITE && (!op.fd || !op.target_fd)))
     return 0;
   uint8_t source = (uint8_t)(1u << op.target_fd);
   uint8_t bound = op.access == DEP_FD_ACCESS_READ ? files->read : files->write;
   if (!(bound & source))
     return 0;
-  uint8_t dest = (uint8_t)(1u << op.fd);
   files->read =
       (uint8_t)((files->read & ~dest) | ((files->read & source) ? dest : 0));
   files->write =
@@ -35073,9 +35083,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (file_redirections) {
         if (kind == DEP_REDIRECT_DUP && setup_in_pipeline &&
             (files.read || files.write)) {
-          uint8_t copied = dep_status_file_copy(cmd, tokens, &t, &files);
-          file_redirections = copied != 0;
-          redirects_fd_zero |= (copied & 1u) != 0;
+          uint8_t affected =
+              dep_status_file_binding_operation(cmd, tokens, &t, &files);
+          file_redirections = affected != 0;
+          redirects_fd_zero |= (affected & 1u) != 0;
           continue;
         }
         uint8_t bindings =
