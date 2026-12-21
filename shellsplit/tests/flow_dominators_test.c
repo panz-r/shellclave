@@ -1446,6 +1446,56 @@ static void mixed_builtin_pipelines(void) {
   expect_builtin_pipeline("[[ a == a ]] |& true", true, SHELL_STATUS_SUCCESS);
 }
 
+static void expect_external_pipeline(const char *source, bool tail,
+                                     bool inverted, uint8_t expected) {
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t graph;
+  if (!shell_flow_graph_build(&dep, &graph)) {
+    fprintf(stderr, "missing external pipeline CFG: %s\n", source);
+    CHECK(false);
+  }
+  CHECK(graph.point_count == (tail ? 8u : 7u));
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_t phases;
+  shell_flow_command_index_build(&graph, &reached, &phases);
+  CHECK(phases.invocation_count == 1 && phases.success_count == 1);
+  uint16_t invocation = phases.invocation[0];
+  const shell_flow_point_t *point = &graph.points[invocation];
+  CHECK(point->successor_count == 2);
+  CHECK(dep.nodes[point->owner].cmd.status_builtin_return ==
+        SHELL_DEP_RETURN_UNPROVED);
+  CHECK(graph.points[point->successor[0]].kind == SHELL_FLOW_RETURN_SUCCESS);
+  CHECK(graph.points[point->successor[1]].kind == SHELL_FLOW_RETURN_FAILURE);
+  uint16_t aggregate[2];
+  for (unsigned raw = 0; raw < 2; ++raw) {
+    uint16_t id = point->successor[raw];
+    CHECK(graph.points[id].owner == point->owner &&
+          graph.points[id].successor_count == 1);
+    aggregate[raw] = graph.points[id].successor[0];
+    CHECK(graph.points[aggregate[raw]].kind == SHELL_FLOW_PIPELINE_STATUS);
+    shell_flow_forward_index(&graph, id, &reached);
+    uint8_t mask = tail ? ((raw != (unsigned)inverted) ? SHELL_STATUS_FAILURE
+                                                       : SHELL_STATUS_SUCCESS)
+                        : expected;
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
+          !!(mask & SHELL_STATUS_SUCCESS));
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) ==
+          !!(mask & SHELL_STATUS_FAILURE));
+  }
+  CHECK((aggregate[0] != aggregate[1]) == tail);
+}
+
+static void external_predicate_pipelines(void) {
+  expect_external_pipeline("worker | [[ a == a ]]", false, false,
+                           SHELL_STATUS_SUCCESS);
+  expect_external_pipeline("[[ a == a ]] | worker", true, false,
+                           SHELL_STATUS_EITHER);
+}
+
 static void many_mixed_pipelines(void) {
   enum { RUNS = 20 };
   static shell_dep_graph_t dep;
@@ -3679,6 +3729,7 @@ int main(void) {
   pipeline_status_keeps_effects_and_unknown_routes();
   uncertified_pipelines_are_not_ordinary_steps();
   mixed_builtin_pipelines();
+  external_predicate_pipelines();
   many_mixed_pipelines();
   many_status_pipelines();
   launch_stdin_basic();
