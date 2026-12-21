@@ -13800,6 +13800,18 @@ static SHELL_NONNULL(1) uint16_t
 }
 
 static SHELL_NONNULL(1) uint16_t
+    dep_environment_removal(const shell_dep_cmd_t *cmd, uint16_t operation) {
+  const char *word = cmd->tokens[2];
+  size_t end = cmd->token_lens[2];
+  if (!word || !end || end > SHELL_DEP_ENV_NAME_BITS ||
+      shell_source_prefix_identifier_end(word, end, 0) != end ||
+      memchr(word, '\\', end) || (end == 1 && word[0] == '_') ||
+      !dep_loop_plain_scalar_name_allowed(word, end))
+    return SHELL_DEP_ENV_OPAQUE;
+  return operation | (uint16_t)end;
+}
+
+static SHELL_NONNULL(1) uint16_t
     dep_environment_stage(const shell_dep_cmd_t *cmd) {
   if (!dep_foreground_transfer(cmd) ||
       cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE)
@@ -13813,8 +13825,14 @@ static SHELL_NONNULL(1) uint16_t
   if (dep_direct_external(cmd))
     return SHELL_DEP_ENV_EXTERNAL;
   dep_token_t target = {cmd->tokens[0], cmd->token_lens[0]};
-  if (cmd->token_count == 2 && dep_token_static_equals(&target, "export"))
+  bool export_target = dep_token_static_equals(&target, "export");
+  if (cmd->token_count == 2 && export_target)
     return dep_environment_assignment(cmd);
+  if (cmd->token_count == 3 && cmd->tokens[1] && cmd->token_lens[1]) {
+    const dep_token_t option = {cmd->tokens[1], cmd->token_lens[1]};
+    if (export_target && dep_token_static_equals(&option, "-n"))
+      return dep_environment_removal(cmd, SHELL_DEP_ENV_REMOVE_EXPORT);
+  }
   return SHELL_DEP_ENV_OPAQUE;
 }
 
