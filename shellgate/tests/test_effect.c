@@ -4232,6 +4232,48 @@ static void test_declared_data_argument(void) {
   st_policy_free(commands);
 }
 
+static void test_expanded_data_argument(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *shape = command_policy("record_value * * tail");
+  sg_effect_operand_model_t data = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("record_value"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 838,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_IS_DATA,
+                .argument_marker = "--",
+                .argument_marker_length = 2,
+                .owner_policy = shape,
+                .operand_model = &data},
+  };
+  const char source[] = "record_value $fields tail";
+  size_t size = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  field_resolution_t fields = {.argv = "2:--,5:-data,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
+        SG_OK);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_NO_MATCH);
+  fields.argv = "5:-data,2:--,";
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_MATCH &&
+        result.effect.rule_id == 838);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_static_effect_argument_shape(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -4262,6 +4304,7 @@ int main(void) {
   test_occurrence_local_effect_arguments();
   test_declared_expanded_operand();
   test_declared_data_argument();
+  test_expanded_data_argument();
   test_static_effect_argument_shape();
   test_explicit_launch_stdin();
   test_paths_and_atomic_install(gate);
