@@ -2400,6 +2400,10 @@ static void fixed_builtin_points(void) {
       {"! true", SHELL_DEP_RETURN_SUCCESS, false},
       {"! false", SHELL_DEP_RETURN_FAILURE, true},
       {"! ! false", SHELL_DEP_RETURN_FAILURE, false},
+      {"builtin false", SHELL_DEP_RETURN_FAILURE, false},
+      {"command -- true", SHELL_DEP_RETURN_SUCCESS, true},
+      {"builtin command -p false", SHELL_DEP_RETURN_FAILURE, false},
+      {"command builtin : text", SHELL_DEP_RETURN_SUCCESS, true},
   };
   static shell_dep_graph_t graph;
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
