@@ -417,6 +417,14 @@ typedef struct {
    * The action states how predicate truth contributes that floor. */
   sg_verdict_t outcome;
   sg_effect_action_t action;
+  /* Optional only for REQUIRE_FRESH_FILE. A COMMAND_FILE_OPERAND clause
+   * declaring a possible rewrite, removal or replacement. Leave its path
+   * and length unset: it inherits the required lexical path from first.
+   * Any reached possible match invalidates at invocation, including a
+   * failing invocation. This neither asserts damage nor interprets an
+   * undeclared utility. Installation copies the clause and model/text;
+   * command policies remain borrowed. NULL retains the original rule. */
+  const sg_effect_clause_t *invalidating_write;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_RULES 8192u

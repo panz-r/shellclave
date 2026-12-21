@@ -201,6 +201,12 @@ static SHELL_NONNULL(1,
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
+  if (r->invalidating_write &&
+      (r->action != SG_EFFECT_REQUIRE_FRESH_FILE ||
+       r->invalidating_write->kind != SG_EFFECT_COMMAND_FILE_OPERAND ||
+       r->invalidating_write->path || r->invalidating_write->path_length ||
+       !valid_clause(r->invalidating_write)))
+    return false;
   switch (r->outcome) {
   case SG_VERDICT_REVIEW:
   case SG_VERDICT_NEEDS_REASON:
@@ -311,6 +317,10 @@ _Static_assert(_Alignof(sg_effect_step_t) >=
                "model pool alignment");
 _Static_assert(offsetof(sg_effect_plan_t, steps) == sizeof(sg_effect_plan_t),
                "plan header has no padding after its flexible array offset");
+
+_Static_assert(_Alignof(sg_effect_operand_model_t) >=
+                   _Alignof(sg_effect_clause_t),
+               "extra clause pool alignment");
 
 static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
   return m->command.length + m->file_prefix.length + m->no_file.length +
@@ -440,12 +450,17 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       count > (SIZE_MAX - sizeof(sg_effect_plan_t)) / sizeof(sg_effect_step_t))
     return SG_ERR_INVALID;
   size_t bytes = sizeof(sg_effect_plan_t) + count * sizeof(sg_effect_step_t);
-  size_t models = 0;
+  size_t models = 0, invalidators = 0;
   for (size_t i = 0; i < count; ++i) {
     if (!valid_rule(&rules[i]))
       return SG_ERR_INVALID;
     size_t n = compiled_clause_bytes(&rules[i].first, &models);
     n += compiled_clause_bytes(&rules[i].second, &models);
+    if (rules[i].invalidating_write) {
+      ++invalidators;
+      n += sizeof(sg_effect_clause_t) +
+           compiled_clause_bytes(rules[i].invalidating_write, &models);
+    }
     if (n > SIZE_MAX - bytes)
       return SG_ERR_INVALID;
     bytes += n;
@@ -457,7 +472,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   plan->launch_captures = 0;
   sg_effect_operand_model_t *model =
       (sg_effect_operand_model_t *)(plan->steps + count);
-  char *paths = (char *)(model + models);
+  sg_effect_clause_t *extra = (sg_effect_clause_t *)(model + models);
+  char *paths = (char *)(extra + invalidators);
   for (size_t i = 0; i < count; ++i) {
     sg_effect_step_t *step = &plan->steps[i];
     step->rule = rules[i];
@@ -472,6 +488,13 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     step->env_name_length = compiled_environment_name_length(&step->rule.first);
     compile_clause(&step->rule.first, &model, &paths);
     compile_clause(&step->rule.second, &model, &paths);
+    if (step->rule.invalidating_write) {
+      *extra = *step->rule.invalidating_write;
+      compile_clause(extra, &model, &paths);
+      extra->path = step->rule.first.path;
+      extra->path_length = step->rule.first.path_length;
+      step->rule.invalidating_write = extra++;
+    }
   }
   qsort(plan->steps, count, sizeof(plan->steps[0]), id_cmp);
   for (size_t i = 1; i < count; ++i) {
@@ -2262,6 +2285,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
         graph, point->owner, &step->rule.second, &storage, &error, subjects);
     if (error != SG_OK)
       return error;
+    const sg_effect_clause_t *invalidate = step->rule.invalidating_write;
+    if (invalidate) {
+      fact_truth_t rewrite = file_role_match(graph, point->owner, invalidate,
+                                             &storage, &error, subjects);
+      if (error != SG_OK)
+        return error;
+      if (rewrite != FACT_NO)
+        shell_flow_point_insert(&roots, i);
+    }
     if (match != FACT_NO) {
       shell_flow_point_insert(&roots, i);
       if (match == FACT_YES)
