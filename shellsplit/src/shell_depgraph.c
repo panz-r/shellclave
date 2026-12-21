@@ -19052,29 +19052,39 @@ static void dep_publish_launch_bindings(
     return;
   dep_route_iterator_t it = dep_route_iterator(state);
   uint32_t root = dep_route_take(&it, journal);
+  uint32_t comparable = 0;
+  _Static_assert(SHELL_DEP_LAUNCH_FD_COUNT <= 32, "launch file slot mask");
   if (files)
-    for (uint32_t i = 0; i < SHELL_DEP_LAUNCH_FD_COUNT; ++i)
-      cmd->launch_files[i] = dep_launch_file_at_root(
+    for (uint32_t i = 0; i < SHELL_DEP_LAUNCH_FD_COUNT; ++i) {
+      uint16_t file = dep_launch_file_at_root(
           graph, edges, edge_count, journal, root,
           dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i));
+      cmd->launch_files[i] = file;
+      if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN)
+        comparable |= UINT32_C(1) << i;
+    }
 
   /* An auxiliary slot needs one exact identity; stdin records all possible
    * route classes. Both projections use this same post-setup traversal. */
-  do {
-    if (stdin_routes)
+  for (;;) {
+    if (stdin_routes) {
       cmd->launch_stdin_routes |=
           dep_launch_stdin_at_root(graph, edges, edge_count, journal, root);
-    if (!dep_route_next(&it, journal, &root))
+      stdin_routes = cmd->launch_stdin_routes != SHELL_DEP_LAUNCH_STDIN_ALL;
+    }
+    if ((!stdin_routes && !comparable) || !dep_route_next(&it, journal, &root))
       break;
-    if (files)
-      for (uint32_t i = 0; i < SHELL_DEP_LAUNCH_FD_COUNT; ++i)
-        if (cmd->launch_files[i] != SHELL_DEP_LAUNCH_FILE_UNKNOWN &&
-            cmd->launch_files[i] !=
-                dep_launch_file_at_root(
-                    graph, edges, edge_count, journal, root,
-                    dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i)))
-          cmd->launch_files[i] = SHELL_DEP_LAUNCH_FILE_UNKNOWN;
-  } while (true);
+    for (uint32_t todo = comparable; todo; todo &= todo - 1u) {
+      unsigned i = (unsigned)shell_ctz32(todo);
+      if (cmd->launch_files[i] !=
+          dep_launch_file_at_root(
+              graph, edges, edge_count, journal, root,
+              dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i))) {
+        cmd->launch_files[i] = SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+        comparable &= ~(UINT32_C(1) << i);
+      }
+    }
+  }
 }
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
