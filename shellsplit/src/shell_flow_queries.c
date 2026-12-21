@@ -453,6 +453,18 @@ uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
   return SHELL_FLOW_NO_POINT;
 }
 
+static inline SHELL_NONNULL(1, 2) bool flow_budget_join(
+    shell_budget_two_t *in, shell_flow_point_set_t *seen, uint16_t at,
+    shell_budget_two_t history) {
+  if (shell_flow_point_contains(seen, at))
+    return shell_budget_two_merge(&in[at], history);
+  /* First arrival has no prior history to join, including when this
+   * arrival is an empty but reachable path. */
+  shell_flow_point_insert(seen, at);
+  in[at] = history;
+  return true;
+}
+
 uint16_t shell_flow_label_third_distinct(const shell_flow_graph_t *graph,
                                          uint16_t start,
                                          const uint8_t *labels) {
@@ -471,15 +483,8 @@ uint16_t shell_flow_label_third_distinct(const shell_flow_graph_t *graph,
     shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
     for (uint16_t e = 0; e < next.count; ++e) {
       uint16_t to = next.points[e];
-      if (!shell_flow_point_contains(&seen, to)) {
-        shell_flow_point_insert(&seen, to);
-        /* First arrival has no prior history to join, including when
-         * this arrival is an empty but reachable path. */
-        in[to] = history;
-      } else if (!shell_budget_two_merge(&in[to], history)) {
-        continue;
-      }
-      flow_label_push(&work, to);
+      if (flow_budget_join(in, &seen, to, history))
+        flow_label_push(&work, to);
     }
   }
   return SHELL_FLOW_NO_POINT;
@@ -499,6 +504,39 @@ shell_flow_label_third_distinct_ordered(const shell_flow_graph_t *graph,
     shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
     for (uint16_t e = 0; e < next.count; ++e)
       shell_budget_two_merge(&in[next.points[e]], history);
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
+uint16_t shell_flow_label_third_distinct_components(
+    const shell_flow_graph_t *graph, const shell_flow_components_t *index,
+    uint16_t start, const uint8_t *labels) {
+  shell_budget_two_t in[SHELL_FLOW_MAX_POINTS];
+  memset(in, 0, graph->point_count * sizeof(*in));
+  shell_flow_point_set_t seen;
+  memset(seen.bits, 0, (graph->point_count + 7u) / 8u);
+  shell_flow_point_insert(&seen, start);
+  flow_label_work_t work;
+  flow_label_work_reset(&work, graph->point_count);
+  for (uint16_t c = index->count; c; --c) {
+    for (uint16_t j = index->offsets[c - 1u]; j < index->offsets[c]; ++j) {
+      uint16_t at = index->points[j];
+      if (shell_flow_point_contains(&seen, at))
+        flow_label_push(&work, at);
+    }
+    while (work.count) {
+      uint16_t at = flow_label_pop(&work);
+      shell_budget_two_t history = in[at];
+      if (!shell_budget_two_visit(&history, labels[at]))
+        return at;
+      shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+      for (uint16_t e = 0; e < next.count; ++e) {
+        uint16_t to = next.points[e];
+        if (flow_budget_join(in, &seen, to, history) &&
+            index->component[to] == c - 1u)
+          flow_label_push(&work, to);
+      }
+    }
   }
   return SHELL_FLOW_NO_POINT;
 }

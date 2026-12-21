@@ -568,6 +568,14 @@ uint16_t shell_flow_label_third_distinct_ordered(
     const shell_flow_graph_t *graph, const shell_flow_order_t *order,
     const uint8_t *labels) SHELL_NONNULL(1, 2, 3);
 
+/* Component-scheduled third-distinct query. The index is the full reached
+ * closure of start. The same constant-size path summary as
+ * the ordinary worklist converges locally before downstream processing.
+ * No heap storage; O(points + edges), including cyclic components. */
+uint16_t shell_flow_label_third_distinct_components(
+    const shell_flow_graph_t *graph, const shell_flow_components_t *index,
+    uint16_t start, const uint8_t *labels) SHELL_NONNULL(1, 2, 4);
+
 /* Retry query using an acyclic order of the intended root's closure.
  * labels is a separate point_count-byte array, with zero meaning no
  * observation. Returns any model witness or NO_POINT. No allocations. */
