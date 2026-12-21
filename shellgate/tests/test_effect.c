@@ -967,6 +967,63 @@ static void test_single_file_budget(void) {
   st_policy_free(commands);
 }
 
+static void test_file_retry_routes(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("commit_record *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 0");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *subject = command_policy("commit_record *");
+  const sg_effect_operand_model_t model = {
+      .shape_policy = subject,
+      .command = OPERAND_TEXT("commit_record"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 401,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = subject,
+                .operand_model = &model},
+      .action = SG_EFFECT_REQUIRE_NO_FILE_RETRY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char *const covered[] = {
+      "probe",
+      "commit_record a",
+      "commit_record a; commit_record b",
+      "if probe; then commit_record a; else commit_record a; fi",
+      "if probe; then commit_record a; exit 0; fi; commit_record a",
+      "exit 0; commit_record a; commit_record a",
+  };
+  for (size_t i = 0; i < sizeof(covered) / sizeof(*covered); ++i)
+    check(gate, covered[i], SG_EFFECT_NO_MATCH, 0, 0);
+
+  const char *const unproved[] = {
+      "commit_record a; commit_record ./a",
+      "commit_record a || commit_record /project/a",
+      "commit_record a && commit_record /project/a",
+      "! commit_record a && commit_record ./a",
+      ("if probe; then commit_record a; else commit_record b; fi; "
+       "commit_record a"),
+  };
+  for (size_t i = 0; i < sizeof(unproved) / sizeof(*unproved); ++i) {
+    sg_effect_result_t got =
+        check(gate, unproved[i], SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 401);
+    const char *last = unproved[i];
+    for (const char *next = last; (next = strstr(next, "commit_record"));)
+      last = next++;
+    CHECK(graph.nodes[got.first_owner].cmd.tokens[0] == last);
+    CHECK(sg_result_deciding_policy(&result).effect_rule_id == 401);
+  }
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
 static void test_protected_declared_operand(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -3165,6 +3222,7 @@ int main(void) {
   test_cleanup_attempt();
   test_cleanup_many_singletons();
   test_single_file_budget();
+  test_file_retry_routes();
   test_protected_declared_operand();
   test_same_command_operand_pair();
   test_pipe_descriptor_routes();
