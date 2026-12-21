@@ -84,6 +84,11 @@ static inline SHELL_NONNULL(1) bool shell_flow_is_literal_arithmetic(
   uint32_t i = 0, n = cmd->arithmetic_expression_length;
   while (i < n && (text[i] == ' ' || text[i] == '\t'))
     ++i;
+  if (i < n && (text[i] == '+' || text[i] == '-')) {
+    ++i;
+    while (i < n && (text[i] == ' ' || text[i] == '\t'))
+      ++i;
+  }
   uint32_t start = i;
   while (i < n && text[i] >= '0' && text[i] <= '9')
     ++i;
