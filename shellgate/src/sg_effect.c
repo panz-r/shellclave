@@ -2792,18 +2792,40 @@ static SHELL_NONNULL(1,
           equal_operand_model(a->operand_model, b->operand_model));
 }
 
+typedef enum {
+  FLOW_SCHEDULE_EMPTY,
+  FLOW_SCHEDULE_ORDER,
+  FLOW_SCHEDULE_CYCLIC,
+  FLOW_SCHEDULE_COMPONENTS,
+} flow_schedule_kind_t;
+
 typedef struct {
-  shell_flow_order_t order;
-  bool ready;
+  union {
+    shell_flow_order_t order;
+    shell_flow_components_t components;
+  };
+  flow_schedule_kind_t kind;
 } flow_order_cache_t;
 
 static SHELL_NONNULL(1, 2, 3) void ensure_flow_order(
     const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
     flow_order_cache_t *cache) {
-  if (!cache->ready) {
+  if (cache->kind == FLOW_SCHEDULE_EMPTY) {
     shell_flow_order_build(flow, reached, &cache->order);
-    cache->ready = true;
+    cache->kind =
+        cache->order.acyclic ? FLOW_SCHEDULE_ORDER : FLOW_SCHEDULE_CYCLIC;
   }
+}
+
+static SHELL_NONNULL(1, 2, 3) const shell_flow_components_t
+    *ensure_flow_components(const shell_flow_graph_t *flow,
+                            const shell_flow_point_set_t *reached,
+                            flow_order_cache_t *cache) {
+  if (cache->kind == FLOW_SCHEDULE_CYCLIC) {
+    shell_flow_components_build(flow, reached, &cache->components);
+    cache->kind = FLOW_SCHEDULE_COMPONENTS;
+  }
+  return &cache->components;
 }
 
 typedef struct {
@@ -2827,14 +2849,15 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
   file_route_memo_t *memo = &index->memo;
   uint8_t bit = (uint8_t)(1u << query);
   if (!(memo->known & bit)) {
-    if (query == FILE_ROUTE_DISTINCT_TWO && !schedule->ready &&
+    if (query == FILE_ROUTE_DISTINCT_TWO &&
+        schedule->kind == FLOW_SCHEDULE_EMPTY &&
         ++index->two_target_misses == FILE_ROUTE_ORDER_AFTER_MISSES)
       ensure_flow_order(flow, reached, schedule);
     uint16_t witness;
     if (query == FILE_ROUTE_DISTINCT)
       witness =
           shell_flow_label_conflict(flow, SHELL_FLOW_ENTRY_ID, memo->labels);
-    else if (schedule->ready && schedule->order.acyclic)
+    else if (schedule->kind == FLOW_SCHEDULE_ORDER)
       witness = shell_flow_label_third_distinct_ordered(flow, &schedule->order,
                                                         memo->labels);
     else
@@ -2855,8 +2878,12 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
   file_route_memo_t *memo = &index->memo;
   if (!(memo->known & bit)) {
     ensure_flow_order(flow, reached, schedule);
-    memo->witness[FILE_ROUTE_REPEAT] =
-        shell_flow_label_repeat(flow, reached, &schedule->order, memo->labels);
+    if (schedule->kind == FLOW_SCHEDULE_ORDER)
+      memo->witness[FILE_ROUTE_REPEAT] =
+          shell_flow_label_repeat_ordered(flow, &schedule->order, memo->labels);
+    else
+      memo->witness[FILE_ROUTE_REPEAT] = shell_flow_label_repeat_components(
+          flow, ensure_flow_components(flow, reached, schedule), memo->labels);
     memo->known |= bit;
   }
   return memo->witness[FILE_ROUTE_REPEAT];
@@ -3080,7 +3107,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   ensure_cleanup_exits(flow, index);
   ensure_flow_order(flow, reached, schedule);
   uint16_t point;
-  if (schedule->order.acyclic)
+  if (schedule->kind == FLOW_SCHEDULE_ORDER)
     point = shell_flow_label_exit_bypass_ordered(
         flow, &schedule->order, &index->exit_points, observe, stop, keys.count);
   else {
@@ -3309,7 +3336,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       p = shell_flow_first_intersection(flow, &targets, stale);
     } else {
       ensure_flow_order(flow, reached, schedule);
-      p = schedule->order.acyclic
+      p = schedule->kind == FLOW_SCHEDULE_ORDER
               ? shell_flow_label_barrier_ordered(flow, &schedule->order, seed,
                                                  observe, barrier,
                                                  (uint8_t)base)
@@ -3401,7 +3428,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   file_route_index_t file_route;
   file_route.memo.known = 0;
   flow_order_cache_t schedule;
-  schedule.ready = false;
+  schedule.kind = FLOW_SCHEDULE_EMPTY;
   file_route.two_target_misses = 0;
   file_route.selector = NULL;
   freshness_index_t freshness;
