@@ -955,6 +955,22 @@ static void test_cleanup_attempt(void) {
   check(gate, "clear_token alpha; make_token alpha", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 142);
   check(gate, "exit 0; make_token alpha", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t keyed_rules[] = {rule, rule, rule};
+  keyed_rules[0].id = 164;
+  keyed_rules[1].id = 165;
+  keyed_rules[2].id = 166;
+  for (unsigned j = 0; j < 3; ++j) {
+    keyed_rules[j].second.owner_policy = j < 2 ? late : early;
+    keyed_rules[j].second.operand_model =
+        j < 2 ? &late_cleanup : &early_cleanup;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, keyed_rules, 3) == SG_OK);
+  check(gate,
+        "clear_token --early alpha; clear_token --early beta; "
+        "make_token alpha; make_token beta; "
+        "clear_token --late beta; clear_token --late alpha",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 166);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 166);
   sg_gate_free(gate);
   st_policy_free(early);
   st_policy_free(late);
