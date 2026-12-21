@@ -3362,6 +3362,21 @@ static void test_umask_policy(void) {
   CHECK(sg_gate_set_effect_rules(gate, many, 128) == SG_OK);
   check(gate, "umask 077; create", SG_EFFECT_MATCH, SG_VERDICT_DENY, 8227);
 
+  /* A retry proof can warm the order first without satisfying the mask
+   * requirement. The winning rule identity must belong to the actual proof. */
+  sg_effect_rule_t together[] = {
+      {.id = 4790,
+       .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = creator},
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE_NO_COMMAND_RETRY},
+      rule,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, together, 2) == SG_OK);
+  check(gate, "umask 077; create", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "umask 022; create", SG_EFFECT_MATCH, SG_VERDICT_DENY, 4791);
+  check(gate, "umask 077; create; create", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        4790);
+
   sg_gate_free(gate);
   st_policy_free(creator);
   st_policy_free(commands);
