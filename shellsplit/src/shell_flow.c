@@ -198,14 +198,10 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
   return emitted == shape->stage_count;
 }
 
-bool shell_flow_graph_build(const shell_dep_graph_t *graph,
-                            shell_flow_graph_t *out) {
-  control_shape_t shape = {0};
+bool shell_flow_program_emit(const control_shape_t *shape,
+                             shell_flow_graph_t *out) {
   out->point_count = 0;
-  if (!shell_flow_program_from_depgraph(graph, &shape))
-    return false;
-
-  control_builder_t build = {.out = out, .shape = &shape};
+  control_builder_t build = {.out = out, .shape = shape};
   uint16_t used = 3;
   bool has_termination = false;
   out->points[SHELL_FLOW_ENTRY_ID] = (shell_flow_point_t){
@@ -214,11 +210,11 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
       .kind = SHELL_FLOW_EXIT_SUCCESS, .owner = SHELL_FLOW_NO_OWNER};
   out->points[SHELL_FLOW_EXIT_FAILURE_ID] = (shell_flow_point_t){
       .kind = SHELL_FLOW_EXIT_FAILURE, .owner = SHELL_FLOW_NO_OWNER};
-  for (uint32_t i = 0; i < graph->node_count; ++i) {
-    control_stage_t recipe = shape.stages[i];
+  for (uint32_t i = 0; i < shape->owner_count; ++i) {
+    control_stage_t recipe = shape->stages[i];
     if (recipe.kind == CONTROL_NONE)
       continue;
-    if (control_conditional(shape.connector[i]))
+    if (control_conditional(shape->connector[i]))
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
     build.base[i] = used;
     bool setup = recipe.flags & CONTROL_SETUP;
@@ -258,8 +254,8 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
         .kind = SHELL_FLOW_EXIT_TERMINATED, .owner = SHELL_FLOW_NO_OWNER};
   }
   control_link(out, SHELL_FLOW_ENTRY_ID,
-               shape.head ? build.base[shape.head - 1u]
-                          : SHELL_FLOW_EXIT_SUCCESS_ID);
+               shape->head ? build.base[shape->head - 1u]
+                           : SHELL_FLOW_EXIT_SUCCESS_ID);
   if (!control_lists(&build, SHELL_FLOW_EXIT_SUCCESS_ID,
                      SHELL_FLOW_EXIT_FAILURE_ID))
     return false;

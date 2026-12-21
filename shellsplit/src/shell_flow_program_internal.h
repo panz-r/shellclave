@@ -40,7 +40,7 @@ typedef enum {
  * stage; its status lists are not successive commands in that list. */
 _Static_assert(SHELL_DEP_MAX_NODES < UINT8_MAX, "control shape node IDs");
 typedef struct {
-  uint8_t head, stage_count;
+  uint8_t head, stage_count, owner_count;
   control_stage_t stages[SHELL_DEP_MAX_NODES];
   uint8_t next[SHELL_DEP_MAX_NODES];
   uint8_t connector[SHELL_DEP_MAX_NODES];
@@ -54,5 +54,10 @@ typedef struct {
 bool shell_flow_program_from_depgraph(const shell_dep_graph_t *graph,
                                       control_shape_t *model)
     SHELL_NONNULL(1, 2);
+
+/* The program is the unchanged result of a successful admission adapter.
+ * Output does not overlap program. Only a complete graph publishes points. */
+bool shell_flow_program_emit(const control_shape_t *program,
+                             shell_flow_graph_t *out) SHELL_NONNULL(1, 2);
 
 #endif

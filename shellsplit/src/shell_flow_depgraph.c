@@ -114,6 +114,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
                                       control_shape_t *model) {
   if (g->sair_source || g->status != SHELL_DEP_STATUS_OK)
     return false;
+  model->owner_count = (uint8_t)g->node_count;
   uint8_t stage[SHELL_DEP_MAX_NODES] = {0}, parent[SHELL_DEP_MAX_NODES] = {0};
   uint8_t members[SHELL_DEP_MAX_NODES] = {0},
           incoming[SHELL_DEP_MAX_NODES] = {0};
@@ -312,4 +313,12 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   }
   return used_bridges == bridges &&
          (!has_groups || visited == model->stage_count);
+}
+
+bool shell_flow_graph_build(const shell_dep_graph_t *graph,
+                            shell_flow_graph_t *out) {
+  control_shape_t shape = {0};
+  out->point_count = 0;
+  return shell_flow_program_from_depgraph(graph, &shape) &&
+         shell_flow_program_emit(&shape, out);
 }
