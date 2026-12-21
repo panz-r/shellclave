@@ -1591,6 +1591,15 @@ static void test_stdout_only_pipe(void) {
         0, 0);
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT) == SG_OK);
   check(gate, "emit_report 2>&1 | parse_report 0<&-", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "emit_report 2>&1 | inspect | parse_report", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "emit_report | inspect 2>&1 | parse_report", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "parse_report 2>&1 | emit_report", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "emit_report 2>&1 | inspect; emit_report | parse_report",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "emit_report | parse_report; emit_report 2>&1 | parse_report",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 805);
   sg_gate_free(gate);
   st_policy_free(consumer);
   st_policy_free(producer);
