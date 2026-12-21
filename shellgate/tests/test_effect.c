@@ -4329,6 +4329,21 @@ static void test_declared_key_budget(void) {
   model.operand_prefix = model.unresolved_prefix =
       (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t rules[3] = {rule, rule, rule};
+  rules[0].action = SG_EFFECT_REQUIRE_AT_MOST_TWO_KEYS;
+  rules[0].id = 965;
+  rules[1].action = SG_EFFECT_REQUIRE_SINGLE_KEY;
+  rules[1].id = 966;
+  rules[2].action = SG_EFFECT_REQUIRE_NO_COMMAND_RETRY;
+  rules[2].id = 967;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "expire_job A; expire_job A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        967);
+  check(gate, "expire_job A; expire_job B", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        966);
+  check(gate, "expire_job A; expire_job B; expire_job C", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 965);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(selector);
   st_policy_free(commands);
