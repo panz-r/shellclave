@@ -2463,6 +2463,28 @@ static void test_launch_environment_absence(void) {
                     "unset -v TRACK; fi && build",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 611);
 
+  /* A legacy retained graph can prove a prefix, but not inherited absence. */
+  const char retained[] = "unset -v TRACK && build";
+  CHECK(shell_dep_graph_parse(retained, sizeof retained - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t unavailable;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &unavailable) ==
+        SG_OK);
+  CHECK(unavailable.status == SG_EFFECT_UNKNOWN && unavailable.rule_id == 611);
+
+  sg_effect_rule_t invalid = rule;
+  invalid.first.environment_name = "TRACK=wrong";
+  invalid.first.environment_name_length = 11;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, "TRACK=local build", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 611);
+
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
