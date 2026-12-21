@@ -3,6 +3,7 @@
 
 #include "shell_dep_metadata_internal.h"
 #include "shell_flow.h"
+#include "shell_status_internal.h"
 
 /* Keep the normalization boundary separate from point layout and linking.
  * Both consume the same status recipe, not separate readings of the node. */
@@ -65,13 +66,21 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *graph,
 bool shell_flow_program_emit(const control_shape_t *program,
                              shell_flow_graph_t *out) SHELL_NONNULL(1, 2);
 
-/* Normalize a producer's truth: unknown contributes both routes. A
+/* Rising into a continuation consumes the returned possibilities, not
+ * an invocation or a raw-success anchor. */
+static inline uint8_t shell_flow_returning_flags(uint8_t status) {
+  return ((status & SHELL_STATUS_SUCCESS) ? CONTROL_PREDICATE_TRUE : 0) |
+         ((status & SHELL_STATUS_FAILURE) ? CONTROL_PREDICATE_FALSE : 0);
+}
+
+/* Normalize a producer’s truth: unknown contributes both routes. A
  * pipeline inversion is applied only once, while linking continuations. */
 static inline uint8_t
 shell_flow_predicate_flags(shell_conditional_truth_t truth, bool negated) {
-  return (truth != SHELL_CONDITIONAL_FALSE ? CONTROL_PREDICATE_TRUE : 0) |
-         (truth != SHELL_CONDITIONAL_TRUE ? CONTROL_PREDICATE_FALSE : 0) |
-         (negated ? CONTROL_NEGATED : 0);
+  uint8_t status =
+      (truth != SHELL_CONDITIONAL_FALSE ? SHELL_STATUS_SUCCESS : 0) |
+      (truth != SHELL_CONDITIONAL_TRUE ? SHELL_STATUS_FAILURE : 0);
+  return shell_flow_returning_flags(status) | (negated ? CONTROL_NEGATED : 0);
 }
 
 /* A known arithmetic outcome alone is not a purity certificate. Keep
