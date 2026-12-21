@@ -1430,14 +1430,43 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
   return subject < path ? subject : path;
 }
 
+typedef struct {
+  shell_flow_reverse_t reverse;
+  shell_flow_point_set_t uncut;
+  uint16_t roots[3], root_count;
+  bool uncut_ready;
+} cleanup_flow_index_t;
+
+/* A zero root count means this evaluation has not needed a backward query.
+ * Both the topology and the completion seeds belong to the same CFG. */
+static SHELL_NONNULL(1, 2, 4) const shell_flow_point_set_t *cleanup_bypass(
+    const shell_flow_graph_t *flow, cleanup_flow_index_t *index,
+    const shell_flow_point_set_t *cuts, shell_flow_point_set_t *scratch) {
+  if (!index->root_count) {
+    shell_flow_reverse_build(flow, &index->reverse);
+    index->root_count = shell_flow_completion_roots(flow, index->roots);
+  }
+  if (cuts) {
+    shell_flow_reverse_cut_index(flow, &index->reverse, index->roots,
+                                 index->root_count, cuts, scratch);
+    return scratch;
+  }
+  if (!index->uncut_ready) {
+    shell_flow_reverse_index(flow, &index->reverse, index->roots,
+                             index->root_count, &index->uncut);
+    index->uncut_ready = true;
+  }
+  return &index->uncut;
+}
+
 /* A NULL flow selects the conservative retained-occurrence fallback, which
- * does not read commands or the reverse index. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
+ * does not read commands or the cleanup index. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     eval_cleanup(const sg_effect_step_t *step, const shell_dep_graph_t *graph,
                  const shell_flow_graph_t *flow,
                  const shell_flow_command_index_t *commands,
-                 shell_flow_reverse_t *reverse, bool *reversed,
-                 uint32_t *visits, sg_effect_result_t *best, int *rank,
+                 cleanup_flow_index_t *index, uint32_t *visits,
+                 sg_effect_result_t *best, int *rank,
                  const shell_command_arguments_t *arguments) {
   const sg_effect_clause_t *create = &step->rule.first,
                            *clean = &step->rule.second;
@@ -1475,6 +1504,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     if (size > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += size;
+    bool has_cut = false;
     for (uint16_t j = 0; j < commands->invocation_count; ++j) {
       uint16_t i = commands->invocation[j];
       const shell_flow_point_t *point = &flow->points[i];
@@ -1483,22 +1513,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
           graph, point->owner, clean, &storage, &unused, &error, arguments);
       if (error != SG_OK)
         return error;
-      if (cleanup == FACT_YES)
+      if (cleanup == FACT_YES) {
         shell_flow_point_insert(&cuts, i);
+        has_cut = true;
+      }
     }
-    if (!*reversed) {
-      shell_flow_reverse_build(flow, reverse);
-      *reversed = true;
-    }
-    uint16_t roots[3];
-    uint16_t root_count = shell_flow_completion_roots(flow, roots);
-    shell_flow_point_set_t bypass;
-    shell_flow_reverse_cut_index(flow, reverse, roots, root_count, &cuts,
-                                 &bypass);
+    shell_flow_point_set_t scratch;
+    const shell_flow_point_set_t *bypass =
+        cleanup_bypass(flow, index, has_cut ? &cuts : NULL, &scratch);
     for (uint16_t j = 0; j < commands->success_count; ++j) {
       uint16_t i = commands->success[j];
       const shell_flow_point_t *point = &flow->points[i];
-      if (creators[point->owner] && shell_flow_point_contains(&bypass, i)) {
+      if (creators[point->owner] && shell_flow_point_contains(bypass, i)) {
         witness = point->owner;
         break;
       }
@@ -1725,9 +1751,10 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   prior_success_result_t memo = {.target = NULL};
   bool model_checked = false, modeled = false;
   bool commands_indexed = false;
-  bool reversed = false;
   shell_flow_command_index_t commands;
-  shell_flow_reverse_t reverse;
+  cleanup_flow_index_t cleanup_index;
+  cleanup_index.root_count = 0;
+  cleanup_index.uncut_ready = false;
   for (size_t p = 0; p < plan->count; ++p) {
     const sg_effect_step_t *step = &plan->steps[p];
     if (step->rank < rank ||
@@ -1754,9 +1781,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       commands_indexed = true;
     }
     if (queries & SG_FLOW_CLEANUP) {
-      error =
-          eval_cleanup(step, graph, modeled ? &flow : NULL, &commands, &reverse,
-                       &reversed, &visits, &best, &rank, arguments);
+      error = eval_cleanup(step, graph, modeled ? &flow : NULL, &commands,
+                           &cleanup_index, &visits, &best, &rank, arguments);
       if (error != SG_OK)
         return error;
       continue;

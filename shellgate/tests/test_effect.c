@@ -747,7 +747,22 @@ static void test_cleanup_attempt(void) {
   rule.action = SG_EFFECT_REQUIRE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   check(gate, unproved[0], SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
+  /* Both rules inspect the same flow. The uncovered result of the stricter
+   * rule must not substitute for a later rule's distinct cut set. */
+  st_policy_t *other = command_policy("clear_token other");
+  sg_effect_operand_model_t other_cleanup = cleanup;
+  other_cleanup.shape_policy = other;
+  sg_effect_rule_t rules[2] = {rule, rule};
+  rules[0].action = rules[1].action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
+  rules[0].id = 143;
+  rules[0].second.owner_policy = other;
+  rules[0].second.operand_model = &other_cleanup;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "make_token scratch", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
+  check(gate, "make_token scratch && clear_token scratch", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 143);
   sg_gate_free(gate);
+  st_policy_free(other);
   st_policy_free(clean);
   st_policy_free(create);
   st_policy_free(commands);
