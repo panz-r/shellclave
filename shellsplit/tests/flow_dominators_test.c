@@ -2187,6 +2187,8 @@ static void wide_exit_obligations(void) {
     shell_flow_forward_index(&graph, 0, &reached);
     shell_flow_order_build(&graph, &reached, &order);
     CHECK(order.acyclic == !cyclic);
+    shell_flow_components_t index;
+    shell_flow_components_build(&graph, &reached, &index);
     for (size_t j = 0; j < sizeof missing / sizeof *missing; ++j) {
       uint8_t label = missing[j];
       if (label)
@@ -2194,6 +2196,9 @@ static void wide_exit_obligations(void) {
       uint16_t expected = label ? label - 1u : SHELL_FLOW_NO_POINT;
       CHECK(shell_flow_label_exit_bypass(&graph, &reverse, &exits, observe,
                                          stop, LABELS) == expected);
+      CHECK(shell_flow_label_exit_bypass_components(&graph, &reverse, &index,
+                                                    &exits, observe, stop,
+                                                    LABELS) == expected);
       if (order.acyclic)
         CHECK(shell_flow_label_exit_bypass_ordered(
                   &graph, &order, &exits, observe, stop, LABELS) == expected);
@@ -2201,6 +2206,19 @@ static void wide_exit_obligations(void) {
         stop[LABELS + label - 1u] = label;
     }
   }
+  /* The reverse index includes all predecessors, but a root in the suffix
+   * excludes earlier observations even when an exit is reachable from them. */
+  shell_flow_reverse_t reverse;
+  shell_flow_reverse_build(&graph, &reverse);
+  shell_flow_components_t index;
+  shell_flow_forward_index(&graph, LABELS, &reached);
+  shell_flow_components_build(&graph, &reached, &index);
+  stop[LABELS] = 0;
+  CHECK(shell_flow_label_exit_bypass(&graph, &reverse, &exits, observe, stop,
+                                     LABELS) == 0);
+  CHECK(shell_flow_label_exit_bypass_components(&graph, &reverse, &index,
+                                                &exits, observe, stop,
+                                                LABELS) == SHELL_FLOW_NO_POINT);
 }
 
 /* Independent scalar fixed point: one label at a time, scanning all
