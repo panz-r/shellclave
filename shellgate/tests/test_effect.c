@@ -1539,6 +1539,69 @@ static void test_pipe_descriptor_routes(void) {
   st_policy_free(commands);
 }
 
+/* Compare the indexed join to an independent quadratic join over real
+ * parser output. Keep separate command occurrences with identical names. */
+static void test_pipe_stream_index(void) {
+  const char *producer[] = {"",
+                            " 2>&1",
+                            " 2>side",
+                            " 2>&1 >data",
+                            " >data 2>&1",
+                            " 2>&1 2>side",
+                            " >data",
+                            " 2>&-"};
+  const char *consumer[] = {"", " <input", " <<<literal", " 0<&-", " 2>side"};
+  for (size_t p = 0; p < sizeof(producer) / sizeof(*producer); ++p) {
+    for (size_t c = 0; c < sizeof(consumer) / sizeof(*consumer); ++c) {
+      for (unsigned flags = 0; flags < 4; ++flags) {
+        char source[256];
+        int n = snprintf(source, sizeof(source),
+                         "%semit_report%s %s parse_report%s; "
+                         "emit_report | parse_report",
+                         flags & 2 ? "emit_report 2>&1 | inspect; " : "",
+                         producer[p], flags & 1 ? "|&" : "|", consumer[c]);
+        CHECK(n > 0 && (size_t)n < sizeof(source));
+        CHECK(shell_dep_graph_parse(source, (size_t)n, "/project", NULL,
+                                    &graph) == SHELL_DEP_OK);
+        shell_dep_pipe_streams_t streams;
+        uint16_t mate[SHELL_DEP_MAX_EDGES], oracle[2][SHELL_DEP_MAX_EDGES];
+        unsigned count[2] = {0, 0};
+        shell_dep_pipe_streams_build(&graph, &streams);
+        shell_dep_pipe_stream_mates(&graph, &streams, mate);
+        /* All stages here are named simple commands, but redirected edges
+         * can target a retained non-command endpoint. */
+        for (uint32_t id = 0; id < graph.edge_count; ++id) {
+          const shell_dep_edge_t *e = &graph.edges[id];
+          if (e->type == SHELL_EDGE_PIPE &&
+              (e->source_fd == 1 || e->source_fd == 2) && e->target_fd == 0 &&
+              graph.nodes[e->from].type == SHELL_NODE_CMD &&
+              graph.nodes[e->to].type == SHELL_NODE_CMD) {
+            unsigned k = e->source_fd - 1u;
+            oracle[k][count[k]++] = (uint16_t)id;
+          }
+        }
+        for (unsigned k = 0; k < 2; ++k) {
+          CHECK(streams.count[k] == count[k]);
+          for (unsigned j = 0; j < count[k]; ++j) {
+            unsigned id = oracle[k][j];
+            CHECK(shell_dep_pipe_stream_edge(&streams, k, j) == id);
+            unsigned expected = 0;
+            for (unsigned m = 0; m < count[k ^ 1u]; ++m) {
+              unsigned other = oracle[k ^ 1u][m];
+              if (graph.edges[other].from == graph.edges[id].from &&
+                  graph.edges[other].to == graph.edges[id].to) {
+                expected = other + 1u;
+                break;
+              }
+            }
+            CHECK(mate[id] == expected);
+          }
+        }
+      }
+    }
+  }
+}
+
 static void test_stdout_only_pipe(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -3741,6 +3804,7 @@ int main(void) {
   test_protected_declared_operand();
   test_same_command_operand_pair();
   test_pipe_descriptor_routes();
+  test_pipe_stream_index();
   test_stdout_only_pipe();
   test_inherited_stdin();
   test_fresh_file_policy();
