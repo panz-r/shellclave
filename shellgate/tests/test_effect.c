@@ -4084,6 +4084,23 @@ static void test_declared_fresh_key(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "build_job A && { revise_job \"$id\"; send_job A; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 957);
+  sg_effect_clause_t original = rule.second;
+  st_policy_t *fixed = command_policy("true A");
+  const sg_effect_operand_model_t always = {
+      .shape_policy = fixed,
+      .command = OPERAND_TEXT("true"),
+      .argument = 1,
+  };
+  rule.second.owner_policy = fixed;
+  rule.second.operand_model = &always;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "true A && { true A <config || send_job A; }", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "true A <config || send_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 957);
+  rule.second = original;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(fixed);
   sg_gate_free(gate);
   st_policy_free(reviser);
   st_policy_free(builder);
