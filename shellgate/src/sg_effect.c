@@ -2453,6 +2453,20 @@ static SHELL_NONNULL(1, 2) uint8_t
   return label;
 }
 
+/* The exact same path codec normalizes retry, budget and cleanup keys. */
+static SHELL_NONNULL(1, 2, 3) uint8_t
+    projected_file_target(const shell_dep_graph_t *graph,
+                          const shell_dep_doc_t *doc, file_target_keys_t *keys,
+                          bool create) {
+  char path[SG_EFFECT_MAX_PATH + 1u];
+  size_t length;
+  if (!resolved_effect_path(graph, doc, path, &length))
+    return 0;
+  uint16_t n = (uint16_t)length;
+  return create ? file_target_label(keys, path, n)
+                : keys->slots[file_target_slot(keys, path, n)].label;
+}
+
 typedef struct {
   uint8_t labels[SHELL_FLOW_MAX_POINTS];
   uint16_t witness[FILE_ROUTE_QUERY_COUNT];
@@ -2576,7 +2590,6 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
                          command_subject_index_t *subjects, uint8_t *labels) {
   sg_error_t error = SG_OK;
   operand_storage_t storage;
-  char path[SG_EFFECT_MAX_PATH + 1u];
   file_target_keys_t keys;
   bool command = selector->kind == SG_EFFECT_COMMAND;
   bool one_key = command || selector->path != NULL;
@@ -2610,9 +2623,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
       keys.count = labels[i] = 1;
       continue;
     }
-    size_t length;
-    if (!resolved_effect_path(graph, doc, path, &length) ||
-        !(labels[i] = file_target_label(&keys, path, (uint16_t)length))) {
+    if (!(labels[i] = projected_file_target(graph, doc, &keys, true))) {
       witness = owner;
       break;
     }
