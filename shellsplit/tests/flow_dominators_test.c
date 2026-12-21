@@ -1405,6 +1405,13 @@ static void expect_builtin_pipeline(const char *source, bool raw_success,
         (raw_success ? SHELL_DEP_RETURN_SUCCESS : SHELL_DEP_RETURN_FAILURE));
   CHECK(raw->successor_count == 1);
   const shell_flow_point_t *whole = &graph.points[raw->successor[0]];
+  /* Two member points plus one barrier; no pairwise scheduling graph. */
+  CHECK(graph.point_count == 6u);
+  shell_flow_dominators_t dominators;
+  shell_flow_dominators_build(&graph, SHELL_FLOW_ENTRY_ID, &dominators);
+  CHECK(shell_flow_dominates(&dominators, invocation, raw->successor[0]));
+  CHECK(shell_flow_dominates(&dominators, point->successor[0],
+                             raw->successor[0]));
   CHECK(whole->kind == SHELL_FLOW_PIPELINE_STATUS &&
         dep.nodes[whole->owner].cmd.status_pipeline ==
             SHELL_DEP_PIPE_STATUS_HEAD);
