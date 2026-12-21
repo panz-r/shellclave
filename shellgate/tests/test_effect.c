@@ -2187,6 +2187,10 @@ static void test_protected_declared_operand(void) {
     }
   }
   CHECK(descriptors == ((1u << 1) | (1u << 2)));
+  check_with_limits(gate, "[[ a == a ]] | 1<>audit", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 146);
+  check_with_limits(gate, "[[ a == a ]] | 1<>other", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(discard);
   st_policy_free(commands);
