@@ -3112,8 +3112,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         flow, &schedule->order, &index->exit_points, observe, stop, keys.count);
   else {
     ensure_cleanup_reverse(flow, index);
-    point = shell_flow_label_exit_bypass(
-        flow, &index->reverse, &index->exit_points, observe, stop, keys.count);
+    point = shell_flow_label_exit_bypass_components(
+        flow, &index->reverse, ensure_flow_components(flow, reached, schedule),
+        &index->exit_points, observe, stop, keys.count);
   }
   if (point != SHELL_FLOW_NO_POINT)
     witness = flow->points[point].owner;
