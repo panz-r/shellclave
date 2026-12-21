@@ -2160,6 +2160,41 @@ static void all_small_forward_planes(void) {
   }
 }
 
+/* Check generation after a repair and a barrier on the generating point,
+ * including planes whose labels do not start at one. */
+static void wide_forward_planes(void) {
+  const uint8_t bases[] = {1, 65, 129, 193};
+  for (unsigned i = 0; i < sizeof bases / sizeof *bases; ++i) {
+    uint8_t base = bases[i];
+    uint8_t last = (uint8_t)(base + (i == 3 ? 62u : 63u));
+    shell_flow_graph_t graph = {.point_count = 6};
+    for (uint16_t p = 0; p < 5; ++p) {
+      graph.points[p].successor_count = 1;
+      graph.points[p].successor[0] = p + 1u;
+    }
+    uint64_t seeds[] = {UINT64_MAX, 0, 0, UINT64_MAX, 0, 0};
+    const uint8_t observe[] = {0, 0, base, 0, last, 0};
+    uint8_t barrier[] = {0, base, 0, last, 0, 0};
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, 0, &reached);
+    shell_flow_order_t order;
+    shell_flow_order_build(&graph, &reached, &order);
+    CHECK(shell_flow_label_barrier_ordered(&graph, &order, seeds, observe,
+                                           barrier,
+                                           base) == SHELL_FLOW_NO_POINT);
+    barrier[3] = base;
+    CHECK(shell_flow_label_barrier_ordered(&graph, &order, seeds, observe,
+                                           barrier, base) == 4);
+    graph.points[5].successor_count = 1;
+    graph.points[5].successor[0] = 2;
+    CHECK(shell_flow_label_barrier(&graph, &reached, seeds, observe, barrier,
+                                   base) == 4);
+    barrier[3] = last;
+    CHECK(shell_flow_label_barrier(&graph, &reached, seeds, observe, barrier,
+                                   base) == 2);
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2187,6 +2222,7 @@ int main(void) {
   all_small_exit_obligations();
   wide_exit_obligations();
   all_small_forward_planes();
+  wide_forward_planes();
   first_point_overlap();
   literal_local_predicate();
   nested_local_predicate();
