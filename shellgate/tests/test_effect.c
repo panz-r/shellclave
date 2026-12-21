@@ -4066,6 +4066,14 @@ static void test_declared_fresh_key(void) {
         SG_VERDICT_DENY, 957);
   check(gate, "build_job \"$id\"; build_job A && send_job A",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "build_job A && { revise_job A; send_job A; }", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 957);
+  check(gate, "build_job A && { revise_job A; build_job A && send_job A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "build_job A && { revise_job B; send_job A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "build_job A && { revise_job A || send_job A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 957);
   sg_gate_free(gate);
   st_policy_free(reviser);
   st_policy_free(builder);
