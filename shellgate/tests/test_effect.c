@@ -3701,6 +3701,45 @@ static void test_shared_key_route(void) {
   archive.argument = publish.argument = 1;
   archive.operand_prefix = (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  /* Compare the two declarations to an independent branch/key oracle.
+   * Each branch either contributes one publish occurrence or no match. */
+  for (unsigned l = 0; l < 3; ++l) {
+    for (unsigned r = 0; r < 3; ++r) {
+      for (unsigned k = 0; k < 2; ++k) {
+        char source[256];
+        static const char *arms[] = {"publish_job A", "publish_job B", "true"};
+        int n = snprintf(source, sizeof source,
+                         "if probe; then %s; else %s; fi; archive_job %c",
+                         arms[l], arms[r], (int)('A' + k));
+        CHECK(n > 0 && (size_t)n < sizeof source);
+        bool unclear = l == k || r == k;
+        check(gate, source, unclear ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH,
+              unclear ? SG_VERDICT_DENY : 0, unclear ? 946 : 0);
+      }
+    }
+  }
+  /* Two slots per invocation exceed one label plane without exceeding
+   * the source stage bound. Cross a later key in both operand directions. */
+  rule.second = rule.first;
+  sg_effect_operand_model_t other_slot = publish;
+  other_slot.argument = 2;
+  rule.second.operand_model = &other_slot;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  char sequence[2048];
+  size_t used = 0;
+  for (unsigned j = 0; j < 36; ++j) {
+    int n = snprintf(sequence + used, sizeof sequence - used,
+                     "publish_job K%u L%u; ", j, j);
+    CHECK(n > 0 && (size_t)n < sizeof sequence - used);
+    used += (size_t)n;
+  }
+  check(gate, sequence, SG_EFFECT_NO_MATCH, 0, 0);
+  for (unsigned j = 0; j < 36; j += 5) {
+    int n = snprintf(sequence + used, sizeof sequence - used,
+                     "publish_job L%u K%u", j, j);
+    CHECK(n > 0 && (size_t)n < sizeof sequence - used);
+    check(gate, sequence, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 946);
+  }
   sg_gate_free(gate);
   st_policy_free(right);
   st_policy_free(left);
