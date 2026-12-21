@@ -2208,6 +2208,30 @@ static void test_prior_success_pair_reuse(void) {
   rules[3].second.owner_policy = inspect;
   CHECK(sg_gate_set_effect_rules(gate, rules, 4) == SG_OK);
   check(gate, "verify && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 212);
+  /* First target pauses at the first invocation. Subsequent targets use
+   * the prefix, resume past it, and can alternate verifier cut frontiers. */
+  rules[0].first.owner_policy = inspect;
+  rules[1].first.owner_policy = deploy;
+  rules[2].first.owner_policy = deploy;
+  rules[3].first.owner_policy = inspect;
+  rules[1].second.owner_policy = inspect;
+  rules[2].second.owner_policy = verify;
+  rules[3].second.owner_policy = inspect;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 4) == SG_OK);
+  const char resumed[] = "inspect; verify; deploy";
+  CHECK(shell_dep_graph_parse(resumed, sizeof(resumed) - 1, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  st_policy_stats_t before, after;
+  st_policy_get_stats(deploy, &before);
+  sg_effect_result_t continued;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &continued) ==
+        SG_OK);
+  st_policy_get_stats(deploy, &after);
+  CHECK(after.eval_count > before.eval_count);
+  CHECK(continued.status == SG_EFFECT_UNKNOWN && continued.rule_id == 210);
+  CHECK(
+      !memcmp(graph.nodes[continued.first_owner].cmd.tokens[0], "inspect", 7));
+
   sg_gate_free(gate);
   st_policy_free(inspect);
   st_policy_free(deploy);
