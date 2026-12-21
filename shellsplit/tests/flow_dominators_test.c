@@ -1490,6 +1490,8 @@ static void mixed_builtin_pipelines(void) {
                           SHELL_STATUS_SUCCESS);
   expect_builtin_pipeline("! [[ a == a ]] | false 'x*?[]' \\$literal", false,
                           SHELL_STATUS_SUCCESS);
+  expect_builtin_pipeline("[[ a == a ]] | : '' | (( 0 ))", true,
+                          SHELL_STATUS_FAILURE);
 }
 
 static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
