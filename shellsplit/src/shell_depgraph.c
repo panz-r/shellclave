@@ -11895,25 +11895,135 @@ static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
 }
 
 typedef struct {
+  unsigned who, perm;
+  unsigned set, clear;
+  unsigned char op;
+  bool invalid, opaque;
+} dep_umask_symbolic_t;
+
+/* Work in mask bits, the complement of the displayed permissions. Each
+ * action either changes a bit to a constant or passes it through. Later
+ * actions replace earlier constants for the bits they touch. */
+static SHELL_NONNULL(1) void dep_umask_finish_action(
+    dep_umask_symbolic_t *mode) {
+  unsigned clear = mode->op == '+' ? mode->perm & mode->who : 0;
+  unsigned set = mode->op == '-' ? mode->perm & mode->who : 0;
+  unsigned keep = SHELL_DEP_UMASK_BITS ^ (set | clear);
+  mode->set = (mode->set & keep) | set;
+  mode->clear = (mode->clear & keep) | clear;
+}
+
+static SHELL_NONNULL(1) void dep_umask_action_boundary(
+    dep_umask_symbolic_t *mode) {
+  mode->opaque |= mode->op != '=' && !mode->perm;
+  if (!mode->opaque && !mode->invalid)
+    dep_umask_finish_action(mode);
+}
+
+static SHELL_NONNULL(2) void dep_umask_symbolic_byte(
+    unsigned char byte, dep_umask_symbolic_t *mode) {
+  if (mode->invalid)
+    return;
+  if (!mode->op) {
+    switch (byte) {
+    case 'a':
+      mode->opaque = true;
+      mode->who = SHELL_DEP_UMASK_BITS;
+      return;
+    case 'u':
+      mode->who |= 0700;
+      return;
+    case 'g':
+      mode->who |= 0070;
+      return;
+    case 'o':
+      mode->who |= 0007;
+      return;
+    case '+':
+    case '-':
+    case '=':
+      mode->opaque |= byte == '=';
+      if (!mode->who) {
+        mode->opaque = true;
+        mode->who = SHELL_DEP_UMASK_BITS;
+      }
+      mode->op = byte;
+      return;
+    default:
+      mode->invalid = true;
+      return;
+    }
+  }
+  switch (byte) {
+  case ',':
+  case '+':
+  case '-':
+  case '=':
+    dep_umask_action_boundary(mode);
+    mode->perm = 0;
+    if (byte == ',') {
+      mode->opaque = true;
+      mode->who = 0;
+      mode->op = 0;
+    } else {
+      mode->opaque |= byte == '=';
+      mode->opaque = true;
+      mode->op = byte;
+    }
+    return;
+  case 'r':
+  case 'w':
+  case 'x':
+    mode->perm |= byte == 'r' ? 0444 : byte == 'w' ? 0222 : 0111;
+    return;
+  case 'X':
+  case 's':
+  case 't':
+    /* The reference accepts these forms; an ordinary literal transfer
+     * need not commit to their target-dependent interpretation. */
+    mode->opaque = true;
+    return;
+  case 'o':
+  case 'g':
+  case 'u':
+    mode->opaque = true;
+    return;
+  default:
+    mode->invalid = true;
+    return;
+  }
+}
+
+typedef struct {
+  dep_umask_symbolic_t symbolic;
   unsigned value;
+  bool end_options, possible_option, option_word;
   bool seen;
   bool numeric;
   bool invalid;
-} dep_umask_number_t;
+} dep_umask_operand_t;
 
-static SHELL_NONNULL(2) bool dep_umask_number_byte(unsigned char byte,
-                                                   void *context) {
-  dep_umask_number_t *number = context;
-  if (!number->seen) {
-    number->seen = true;
-    number->numeric = byte >= '0' && byte <= '9';
+static SHELL_NONNULL(2) bool dep_umask_operand_byte(unsigned char byte,
+                                                    void *context) {
+  dep_umask_operand_t *operand = context;
+  if (!operand->seen) {
+    operand->seen = true;
+    operand->numeric = byte >= '0' && byte <= '9';
+    operand->possible_option = byte == '-' && !operand->end_options;
+  } else if (operand->possible_option) {
+    operand->option_word = true;
+    return true;
   }
-  if (number->numeric && !number->invalid) {
+  if (!operand->numeric) {
+    dep_umask_symbolic_byte(byte, &operand->symbolic);
+    return true;
+  }
+  if (!operand->invalid) {
     if (byte < '0' || byte > '7') {
-      number->invalid = true;
+      operand->invalid = true;
     } else {
-      number->value = number->value * 8 + (unsigned)(byte - '0');
-      number->invalid = number->value > 07777;
+      operand->value = operand->value * 8 + (unsigned)(byte - '0');
+      operand->invalid = operand->value > 07777;
     }
   }
   return true;
@@ -11945,13 +12055,13 @@ static inline uint32_t dep_umask_transfer(unsigned set, unsigned clear) {
 
 typedef struct {
   uint32_t transition;
-  bool bad_number;
+  bool bad_operand;
 } dep_umask_mode_t;
 
-/* The same operand scan drives numeric error detection and the transition
- * certificate. Query forms with no mask preserve state. Only the plain
- * one-operand numeric form supplies an exact mask; presentation options
- * can write output after mutating, so keep those setters conservative. */
+/* The same operand scan drives syntax error detection and the transition
+ * certificate. Query forms with no mask preserve state. Plain numeric and
+ * restricted literal symbolic operands share the same transfer. Presentation
+ * options can write after mutating, so keep those setters conservative. */
 static SHELL_NONNULL(1) dep_umask_mode_t
     dep_umask_mode(const dep_token_list_t *tokens, uint32_t command) {
   bool end_options = false, presentation = false;
@@ -11969,20 +12079,30 @@ static SHELL_NONNULL(1) dep_umask_mode_t
         continue;
       }
     }
-    dep_umask_number_t number = {0};
+    dep_umask_operand_t operand = {.end_options = end_options};
     if (!shell_source_visit_static_argument(word->start, word->len,
-                                            dep_umask_number_byte, &number))
+                                            dep_umask_operand_byte, &operand))
       return (dep_umask_mode_t){.transition = SHELL_DEP_UMASK_UNKNOWN};
-    if (number.invalid)
-      return (dep_umask_mode_t){.bad_number = true};
-    if (!number.numeric || presentation || number.value > SHELL_DEP_UMASK_BITS)
+    if (operand.option_word)
+      return (dep_umask_mode_t){.transition = SHELL_DEP_UMASK_UNKNOWN};
+    if (operand.invalid || (!operand.numeric &&
+                            (operand.symbolic.invalid || !operand.symbolic.op)))
+      return (dep_umask_mode_t){.bad_operand = true};
+    if (!operand.numeric)
+      dep_umask_action_boundary(&operand.symbolic);
+    if (presentation || operand.value > SHELL_DEP_UMASK_BITS ||
+        operand.symbolic.opaque)
       return (dep_umask_mode_t){.transition = SHELL_DEP_UMASK_UNKNOWN};
     for (uint32_t j = i + 1; j < tokens->count; ++j)
       if (!dep_skip_nonargument(tokens, &j))
         return (dep_umask_mode_t){.transition = SHELL_DEP_UMASK_UNKNOWN};
+    if (operand.numeric)
+      return (dep_umask_mode_t){
+          .transition = dep_umask_transfer(operand.value, SHELL_DEP_UMASK_BITS ^
+                                                              operand.value)};
     return (dep_umask_mode_t){
-        .transition = dep_umask_transfer(number.value,
-                                         SHELL_DEP_UMASK_BITS ^ number.value)};
+        .transition =
+            dep_umask_transfer(operand.symbolic.set, operand.symbolic.clear)};
   }
   return (dep_umask_mode_t){0};
 }
@@ -12820,57 +12940,6 @@ static SHELL_NONNULL(1) bool dep_ulimit_bad_default_value(
     seen = true;
   }
   return seen && bad;
-}
-
-typedef struct {
-  bool seen;
-  bool symbolic_start;
-  bool invalid;
-  bool only_who;
-} dep_umask_symbolic_t;
-
-static SHELL_NONNULL(2) bool dep_umask_symbolic_byte(unsigned char byte,
-                                                     void *context) {
-  dep_umask_symbolic_t *mode = context;
-  if (!mode->seen) {
-    mode->seen = true;
-    mode->symbolic_start =
-        byte >= ' ' && byte <= '~' && !shell_ascii_digit(byte);
-    mode->invalid = mode->symbolic_start && !shell_ascii_in("ugoa+-=", byte);
-  }
-  /* When the class prefix ends, the next byte must be an operator. */
-  if (mode->only_who && !shell_ascii_in("ugoa+-=", byte))
-    mode->invalid = true;
-  /* Each comma starts another clause, which needs its own operator. */
-  mode->only_who =
-      byte == ',' || (mode->only_who && shell_ascii_in("ugoa", byte));
-  mode->invalid |=
-      byte >= ' ' && byte <= '~' && !shell_ascii_in("ugoa+-=rwxXst,", byte);
-  return true;
-}
-
-/* A symbolic mode admits only classes, operators, permissions,
- * copy operands and separators. No mode is installed after an error. */
-static SHELL_NONNULL(1) bool dep_umask_bad_symbolic_mode(
-    const dep_token_list_t *tokens, uint32_t command) {
-  bool end_options = false;
-  for (uint32_t i = command + 1; i < tokens->count; ++i) {
-    if (dep_skip_nonargument(tokens, &i))
-      continue;
-    const dep_token_t *word = &tokens->tokens[i];
-    if (!end_options && dep_token_static_equals(word, "--")) {
-      end_options = true;
-      continue;
-    }
-    if (!end_options && dep_umask_presentation_option(word))
-      continue;
-    dep_umask_symbolic_t mode = {.only_who = true};
-    return shell_source_visit_static_argument(word->start, word->len,
-                                              dep_umask_symbolic_byte, &mode) &&
-           (!mode.seen ||
-            (mode.symbolic_start && (mode.invalid || mode.only_who)));
-  }
-  return false;
 }
 
 typedef struct {
@@ -36090,6 +36159,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (umask && !depth && !cwd_isolated &&
           execution->pipeline.range_connector[si] != SHELL_TYPE_PIPELINE &&
           execution->pipeline.range_successor[si] != SHELL_TYPE_PIPELINE &&
+          node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+          exec_analysis.kind == DEP_EXEC_NONE &&
           dep_foreground_transfer(&node->cmd) &&
           dep_builtin_return_wrapper(node->cmd.effective_command_wrapper)) {
         node->cmd.status_umask = mode.transition;
@@ -36100,9 +36171,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           ((dep_token_static_equals(effective_builtin, "pwd") &&
             dep_bad_short_options(tokens, effective_command, "LP", false,
                                   NULL)) ||
-           (umask &&
-            (mode.bad_number || dep_bad_short_options(tokens, effective_command,
-                                                      "Sp", false, NULL))) ||
+           (umask && (mode.bad_operand ||
+                      dep_bad_short_options(tokens, effective_command, "Sp",
+                                            false, NULL))) ||
            (dep_token_static_equals(effective_builtin, "help") &&
             dep_bad_short_options(tokens, effective_command, "dms", false,
                                   NULL)) ||
@@ -36238,10 +36309,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "ulimit") &&
           dep_ulimit_bad_default_value(tokens, effective_command))
-        outcomes = DEP_STATUS_MAY_FAIL;
-      if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "umask") &&
-          dep_umask_bad_symbolic_mode(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (command < tokens->count &&
           dep_token_static_equals(&tokens->tokens[command], "builtin") &&
@@ -45130,6 +45197,8 @@ static SHELL_NONNULL(1) bool dep_validation_umask(
   const shell_dep_cmd_t *cmd = &node->cmd;
   dep_token_list_t argv;
   return !node->execution_ordinal && !cmd->status_pipeline &&
+         !cmd->status_shell_exit &&
+         cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
          dep_foreground_transfer(cmd) &&
          dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
          cmd->effective_command_token < cmd->token_count &&

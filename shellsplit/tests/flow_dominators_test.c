@@ -3027,6 +3027,9 @@ static void joined_umask_facts(void) {
     uint16_t set, clear;
   } cases[] = {
       {"create", 0, 0},
+      {"umask go-rwx; create", 0077, 0000},
+      {"umask ug+x; create", 0000, 0110},
+      {"umask 077; umask og+rx; create", 0022, 0755},
       {"if probe; then umask 077; else umask 177; fi; create", 077, 0600},
       {"if probe; then umask 022; else umask 077; fi; create", 022, 0700},
       {"probe && umask 077; create", 0, 0},
@@ -3087,6 +3090,7 @@ static void umask_preserves_scope(void) {
       "(umask 077); create",
       "umask 077 | create",
       "umask 077 & create",
+      "time umask go-rwx; create",
       "print \"$(umask 077)\"; create",
   };
   static shell_dep_graph_t graph;
