@@ -273,6 +273,10 @@ static void check_four_point_cuts(const shell_flow_graph_t *g,
  * Stop extending a path once it has observed two distinct labels. */
 static void check_four_point_labels(const shell_flow_graph_t *g,
                                     uint16_t start) {
+  shell_flow_point_set_t reached;
+  shell_flow_order_t order;
+  shell_flow_forward_index(g, start, &reached);
+  shell_flow_order_build(g, &reached, &order);
   for (unsigned sample = 0; sample < 81; ++sample) {
     unsigned code = sample;
     uint8_t label[4];
@@ -309,6 +313,12 @@ static void check_four_point_labels(const shell_flow_graph_t *g,
       CHECK(!conflict[0] && !conflict[1] && !conflict[2] && !conflict[3]);
     else
       CHECK(got < 4 && conflict[got]);
+    if (order.acyclic) {
+      uint16_t ordered = shell_flow_label_conflict_ordered(g, &order, label);
+      CHECK((ordered == SHELL_FLOW_NO_POINT) == (got == SHELL_FLOW_NO_POINT));
+      if (ordered != SHELL_FLOW_NO_POINT)
+        CHECK(ordered < 4 && conflict[ordered]);
+    }
   }
 }
 
