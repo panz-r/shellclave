@@ -30,3 +30,13 @@ check_pipeline(-o 1 "[[ a != a ]] | [[ b != b ]] | [[ c == c ]]")
 check_pipeline(+o 0
   "if [[ a == a ]] | [[ b != b ]]; then false; else true; fi")
 check_pipeline(+o 0 "case a in a) [[ a == a ]] | [[ b != b ]] || true;; esac")
+
+# A fixed builtin's raw result can disagree with the whole pipeline.
+check_pipeline(+o 0 "false | [[ a == a ]]")
+check_pipeline(-o 1 "false | [[ a == a ]]")
+check_pipeline(+o 1 "true | [[ a != a ]]")
+check_pipeline(+o 0 "! [[ a == a ]] | false")
+check_pipeline(+o 0 "[[ a != a ]] | true")
+check_pipeline(+o 1 "[[ a == a ]] | true | [[ b != b ]]")
+check_pipeline(+o 0 ": |& (( 1 ))")
+check_pipeline(+o 0 "if false | [[ a == a ]]; then true; else false; fi")
