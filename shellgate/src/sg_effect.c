@@ -897,19 +897,13 @@ static inline SHELL_NONNULL(1) size_t
   return model->from_end ? fields - 1u - model->argument : model->argument;
 }
 
-/* The shared argument view supplies exact expansion cardinality, including
- * zero fields. With an exact argv certificate a static word contributed one. */
-static inline size_t certified_word_width(const shell_dep_word_value_t *value) {
-  return value && value->resolved ? value->count : 1u;
-}
-
 /* Read one field of a certified source word without serializing the
  * invocation again. Static and single-field resolved words use decode_arg. */
 static SHELL_NONNULL(1, 4, 6) bool copy_certified_field(
     const shell_dep_cmd_t *cmd, uint32_t token,
     const shell_dep_word_value_t *value, char *word, size_t capacity,
     size_t *length, size_t index, shell_netstring_view_t *previous) {
-  if (certified_word_width(value) > 1u)
+  if (shell_command_certified_field_count(value) > 1u)
     return copy_framed_operand(value->netargv, value->length, index, word,
                                capacity, length, previous);
   return decode_arg(cmd, token, word, capacity, length, value);
@@ -929,7 +923,7 @@ static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
     for (uint32_t i = 0; i < cmd->token_count; ++i) {
       const shell_dep_word_value_t *value =
           shell_command_argument_value(node, arguments, i);
-      fields += certified_word_width(value);
+      fields += shell_command_certified_field_count(value);
     }
     wanted = operand_slot_for_width(model, fields);
   }
@@ -942,7 +936,7 @@ static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
   for (uint32_t i = 1; i < cmd->token_count; ++i) {
     const shell_dep_word_value_t *value =
         shell_command_argument_value(node, arguments, i);
-    size_t fields = certified_word_width(value);
+    size_t fields = shell_command_certified_field_count(value);
     if (remaining >= fields) {
       remaining -= fields;
       if (marker.length && fields) {

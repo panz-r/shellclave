@@ -123,6 +123,15 @@ static inline SHELL_NONNULL(1) const shell_dep_word_value_t
              : shell_expand_lookup(arguments->cache, word);
 }
 
+/* With a successful exact-argv certificate for this invocation, resolve
+ * an occurrence's field count from the argument view. A static word that
+ * contributed no expansion record contributed exactly one field. This is
+ * not an estimate for unresolved argv. Zero-field records stay zero. */
+static inline size_t
+shell_command_certified_field_count(const shell_dep_word_value_t *value) {
+  return value && value->resolved ? value->count : 1u;
+}
+
 /* Return the first command offset for a candidate loop script, length for other
  * source, including empty input. This dispatch check does not admit syntax. */
 size_t shell_analysis_loop_start(const char *source, size_t length)
