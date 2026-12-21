@@ -3044,6 +3044,12 @@ static void test_launch_environment_absence(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export TRACK=demo && false | [[ a == a ]] && build",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
+  check_with_limits(gate, "unset -v TRACK && [[ a == a ]] | build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TRACK=demo && [[ a == a ]] | build", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
+  check_with_limits(gate, "unset -v TRACK && inspect | [[ a == a ]] && build",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export -n TRACK && build", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export TRACK=demo; build", &limits,
