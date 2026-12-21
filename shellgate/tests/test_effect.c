@@ -1510,6 +1510,9 @@ static void test_keyed_command_retry(void) {
   add_command_pattern(commands, "true");
   st_policy_t *owner = command_policy("submit_job *");
   st_policy_t *shape = command_policy("submit_job *");
+  add_command_pattern(commands, "submit_job * *");
+  add_command_pattern(owner, "submit_job * *");
+  add_command_pattern(shape, "submit_job * *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = shape,
@@ -1568,6 +1571,16 @@ static void test_keyed_command_retry(void) {
         404);
   model.operand_prefix = model.unresolved_prefix =
       (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  model.from_end = true;
+  model.argument = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit_job stage A; submit_job prod A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 404);
+  check(gate, "submit_job stage A; submit_job stage B", SG_EFFECT_NO_MATCH, 0,
+        0);
+  model.from_end = false;
+  model.argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(shape);
