@@ -41,4 +41,37 @@ static inline SHELL_NONNULL(1, 2) void shell_dep_pipe_streams_build(
   }
 }
 
+/* For each indexed edge, find the earliest opposite stream edge with
+ * identical directed endpoints. Zero denotes no opposite edge; a nonzero
+ * slot is a graph edge ID plus one. Other slots are not initialized.
+ * A source-owner census and reused target row keep this O(V + E). */
+static inline SHELL_NONNULL(1, 2, 3) void shell_dep_pipe_stream_mates(
+    const shell_dep_graph_t *graph, const shell_dep_pipe_streams_t *streams,
+    uint16_t *mate) {
+  uint16_t head[SHELL_DEP_MAX_NODES] = {0};
+  uint16_t link[SHELL_DEP_MAX_EDGES];
+  for (unsigned stream = 0; stream < 2; ++stream) {
+    for (uint16_t i = 0; i < streams->count[stream]; ++i) {
+      uint16_t id = streams->ids[stream][i];
+      uint32_t from = graph->edges[id].from;
+      link[id] = head[from];
+      head[from] = (uint16_t)(id + 1u);
+    }
+  }
+
+  uint16_t targets[2][SHELL_DEP_MAX_NODES] = {{0}};
+  for (uint32_t from = 0; from < graph->node_count; ++from) {
+    for (uint16_t key = head[from]; key; key = link[key - 1u]) {
+      const shell_dep_edge_t *edge = &graph->edges[key - 1u];
+      targets[edge->source_fd - 1u][edge->to] = key;
+    }
+    for (uint16_t key = head[from]; key; key = link[key - 1u]) {
+      const shell_dep_edge_t *edge = &graph->edges[key - 1u];
+      uint16_t other = targets[2u - edge->source_fd][edge->to];
+      mate[key - 1u] =
+          other && graph->edges[other - 1u].from == from ? other : 0;
+    }
+  }
+}
+
 #endif
