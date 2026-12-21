@@ -1554,6 +1554,23 @@ static void test_prior_success(void) {
       .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  /* A local predicate can route a verifier, not replace its successful
+   * return. Runtime option or scalar queries retain the other branch. */
+  check(gate, "if [[ -n ready ]]; then verify a; else inspect; fi && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if [[ -z ready ]]; then verify a; else inspect; fi && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  check(gate, "[[ -n ready ]] && deploy", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        121);
+  check(gate, "[[ -z ready ]] && deploy", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if [[ -v ready ]]; then verify a; else verify b; fi && deploy",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if [[ -o noclobber ]]; then verify a; else inspect; fi && deploy",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 121);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT) == SG_OK);
   check(gate, "verify a && deploy", SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(result.verdict == SG_VERDICT_ALLOW);
   check(gate, "verify a && inspect && deploy", SG_EFFECT_NO_MATCH, 0, 0);
