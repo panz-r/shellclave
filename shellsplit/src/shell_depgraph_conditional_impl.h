@@ -182,8 +182,9 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
   if (operation->active && !qualified)
     shell_test_forget_condition_presence(ctx->program);
   if (qualified) {
-    if (primary->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
-        primary->predicate <= SHELL_CONDITIONAL_FILE_SAME) {
+    uint8_t comparison =
+        shell_dep_conditional_file_comparison(primary->predicate);
+    if (comparison) {
       for (unsigned i = 0; i < 2; ++i) {
         if (operation->values[i].known)
           operation->operands[i].empty = operation->values[i].length == 0;
@@ -196,12 +197,9 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
               static_empty;
         }
       }
-      dep_add_file_comparison(
-          ctx->graph, ctx->max_nodes, ctx->max_edges, ctx->owner,
-          operation->operands,
-          SHELL_FILE_COMPARE_NEWER
-              << (primary->predicate - SHELL_CONDITIONAL_FILE_NEWER),
-          ctx->context->unresolved_paths);
+      dep_add_file_comparison(ctx->graph, ctx->max_nodes, ctx->max_edges,
+                              ctx->owner, operation->operands, comparison,
+                              ctx->context->unresolved_paths);
     } else
       dep_observe_conditional_file(
           ctx->graph, ctx->context, ctx->max_nodes, ctx->max_edges, ctx->owner,
