@@ -564,6 +564,24 @@ static void test_declared_pipe_producer(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
   check_with_limits(gate, "feed | worker --batch; worker --batch", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 986);
+  sg_effect_rule_t invalid = rule;
+  invalid.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.peer_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.allowed_stdin_routes = SHELL_DEP_LAUNCH_STDIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second = invalid.first;
+  invalid.join = SG_EFFECT_JOIN_SCOPE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, "other | worker --batch", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 986);
   sg_gate_free(gate);
   st_policy_free(producer);
   st_policy_free(worker);
