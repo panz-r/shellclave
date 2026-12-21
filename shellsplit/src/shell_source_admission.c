@@ -688,34 +688,33 @@ admission_source_step(admission_source_task_t *task,
   return ADMISSION_TASK_DONE;
 }
 
+/* A step either leaves the current task to be unwound or publishes its
+ * child. Resource failure completes the current task without stepping it. */
+static SHELL_NONNULL(1) admission_task_step_t
+    admission_step(admission_task_t **current) {
+  admission_task_t *task = *current;
+  if (shell_source_resource_error() == SHELL_OK) {
+    switch (task->kind) {
+    case ADMISSION_SOURCE:
+      return admission_source_step((admission_source_task_t *)task, current);
+    case ADMISSION_WORD:
+      return admission_word_step((admission_word_task_t *)task, current);
+    case ADMISSION_ARRAY:
+      return admission_array_step((admission_array_task_t *)task, current);
+    case ADMISSION_CONDITIONAL:
+      return admission_conditional_step((admission_conditional_task_t *)task,
+                                        current);
+    }
+  }
+  task->status = SHELL_SOURCE_TRUNCATED;
+  return ADMISSION_TASK_DONE;
+}
+
 static shell_source_status_t admission_run(admission_task_t *root) {
   admission_task_t *current = root;
   shell_source_status_t status = SHELL_SOURCE_TRUNCATED;
   while (current) {
-    admission_task_step_t step;
-    if (shell_source_resource_error() != SHELL_OK) {
-      current->status = SHELL_SOURCE_TRUNCATED;
-      step = ADMISSION_TASK_DONE;
-    } else {
-      switch (current->kind) {
-      case ADMISSION_SOURCE:
-        step =
-            admission_source_step((admission_source_task_t *)current, &current);
-        break;
-      case ADMISSION_WORD:
-        step = admission_word_step((admission_word_task_t *)current, &current);
-        break;
-      case ADMISSION_ARRAY:
-        step =
-            admission_array_step((admission_array_task_t *)current, &current);
-        break;
-      case ADMISSION_CONDITIONAL:
-        step = admission_conditional_step(
-            (admission_conditional_task_t *)current, &current);
-        break;
-      }
-    }
-    if (step == ADMISSION_TASK_YIELD)
+    if (admission_step(&current) == ADMISSION_TASK_YIELD)
       continue;
     admission_task_t *completed = current;
     admission_task_t *parent = completed->parent;
