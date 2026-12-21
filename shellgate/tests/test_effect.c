@@ -1019,6 +1019,24 @@ static void test_file_retry_routes(void) {
     CHECK(graph.nodes[got.first_owner].cmd.tokens[0] == last);
     CHECK(sg_result_deciding_policy(&result).effect_rule_id == 401);
   }
+  /* A fixed path selects only that lexical identity. An unresolved
+   * operand is not a proven nonmatch and a pipeline remains unsupported. */
+  rule.first.path = "/project/a";
+  rule.first.path_length = sizeof("/project/a") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "commit_record b; commit_record ./b", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "commit_record a; commit_record ./a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 401);
+  check(gate, "commit_record \"$target\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        401);
+  check(gate, "commit_record a | commit_record a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 401);
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  rule.join = SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.join = 0;
+
   /* A proof of no retry does not also prove a one-distinct-file budget.
    * Copied model records compare by their content, not their addresses. */
   sg_effect_operand_model_t copy = model;
