@@ -1824,6 +1824,13 @@ static SHELL_NONNULL(1, 3) uint8_t
     bindings = (uint8_t)(1u << fd);
     break;
   }
+  case DEP_REDIRECT_READ_WRITE: {
+    uint32_t fd = redirect_fd(op, kind);
+    if (fd > 2)
+      return 0;
+    bindings = (uint8_t)(1u << fd);
+    break;
+  }
   case DEP_REDIRECT_BOTH:
   case DEP_REDIRECT_BOTH_APPEND:
     /* Modern combined output opens one pathname; legacy >&word can denote

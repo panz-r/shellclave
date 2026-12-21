@@ -302,7 +302,8 @@ typedef enum {
    */
   SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME = 1 << 1,
   /* A setup-only FD_OPEN output binding used Bash/POSIX append mode (`>>` or
-   * `&>>`). An unflagged output FD_OPEN is ordinary truncating output. */
+   * `&>>`). Absence of this flag does not imply truncation: a read-write
+   * open also has a non-append output binding. */
   SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND = 1 << 2,
   /* A setup-only FD_OPEN binding duplicates another descriptor rather than
    * opening a document. Its source and target can be numeric or Bash named
@@ -743,8 +744,9 @@ typedef struct {
                          */
   /* A supported foreground stage whose explicit redirections are only
    * static pathname opens: stdin input, output or append to either standard
-   * output descriptor, and combined output or append to both. A combined
-   * redirect binds both descriptors to a single file open. A failed open
+   * output descriptor, combined output or append to both, and read-write
+   * setup on a standard descriptor. A combined or read-write redirect can
+   * have two bindings for a single file open. A failed open
    * precedes body evaluation. Simple command
    * failure is subject to !; a local compound predicate's setup failure is
    * not inverted. Other effects are not certified by this bit. Imported or

@@ -1371,7 +1371,6 @@ static void uncertified_pipelines_are_not_ordinary_steps(void) {
       "[[ a == a ]] | true >&receipt",
       "[[ a == a ]] | true &>receipt 2>&1",
       "[[ a == a ]] &>first | &>>second",
-      "worker <>input | [[ a == a ]]",
       "[[ a == a ]] | worker <<<literal",
       "[[ a == a ]] | command worker",
       "time worker | [[ a == a ]]",
@@ -1867,6 +1866,8 @@ static void external_pipeline_file_setup(void) {
                              false, SHELL_STATUS_EITHER);
   expect_pipeline_file_setup("! worker row &>receipt | [[ a == a ]]", false,
                              true, SHELL_STATUS_FAILURE);
+  expect_pipeline_file_setup("worker <>input | [[ a == a ]]", false, false,
+                             SHELL_STATUS_SUCCESS);
 }
 
 static void external_predicate_pipelines(void) {

@@ -47,8 +47,9 @@ static SHELL_NONNULL(1) bool control_file_owner(const shell_dep_node_t *node) {
   return node->type == SHELL_NODE_GROUP && node->group.status_file_redirections;
 }
 
-/* Only the producer can certify the raw setup: a FILE route alone
- * cannot distinguish a direct open from a subsequent descriptor copy. */
+/* Only the producer certifies setup; an edge alone cannot distinguish
+ * an open from a subsequent copy. A certified read-write open may leave
+ * either direction on any standard descriptor, without another stage. */
 static SHELL_NONNULL(1, 2, 3) bool control_file_io(const shell_dep_edge_t *edge,
                                                    const shell_dep_node_t *from,
                                                    const shell_dep_node_t *to) {
@@ -59,13 +60,12 @@ static SHELL_NONNULL(1, 2, 3) bool control_file_io(const shell_dep_edge_t *edge,
     return false;
   if ((setup || edge->type == SHELL_EDGE_READ) &&
       from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_FILE &&
-      control_file_owner(to) && edge->target_fd == 0)
+      control_file_owner(to) && edge->target_fd <= 2u)
     return true;
   return (setup || edge->type == SHELL_EDGE_WRITE ||
           edge->type == SHELL_EDGE_APPEND) &&
          control_file_owner(from) && to->type == SHELL_NODE_DOC &&
-         to->doc.kind == SHELL_DOC_FILE &&
-         (edge->source_fd == 1 || edge->source_fd == 2);
+         to->doc.kind == SHELL_DOC_FILE && edge->source_fd <= 2u;
 }
 
 static SHELL_NONNULL(1) uint8_t control_entry(const shell_dep_node_t *node) {
