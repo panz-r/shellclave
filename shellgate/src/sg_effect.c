@@ -1648,6 +1648,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
 typedef struct {
   uint16_t edges[SHELL_DEP_MAX_EDGES], count;
   bool ready;
+  const sg_effect_clause_t *scope;
+  uint8_t path_truth[SHELL_DEP_MAX_EDGES];
 } setup_open_index_t;
 
 static SHELL_NONNULL(1,
@@ -1666,6 +1668,17 @@ static SHELL_NONNULL(1,
   index->ready = true;
 }
 
+/* Keep one lexical path's occurrence truth. The same document bytes
+ * in another recorded CWD are not substituted for this occurrence. */
+static SHELL_NONNULL(1, 2) void prepare_open_scope(
+    setup_open_index_t *index, const sg_effect_clause_t *clause) {
+  if (index->scope && index->scope->path_length == clause->path_length &&
+      !memcmp(index->scope->path, clause->path, clause->path_length))
+    return;
+  index->scope = clause;
+  memset(index->path_truth, 0, index->count);
+}
+
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
     eval_required_setup_umask(const sg_effect_step_t *step,
                               const shell_dep_graph_t *graph,
@@ -1681,6 +1694,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
   index_setup_opens(graph, opens);
+  if (clause->path)
+    prepare_open_scope(opens, clause);
   for (uint16_t j = 0; j < opens->count; ++j) {
     uint16_t i = opens->edges[j];
     const shell_dep_edge_t *edge = &graph->edges[i];
@@ -1695,7 +1710,13 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
             : (shell_flow_umask_bits_t){0};
     if (umask_proved(bits, clause->required_umask))
       continue;
-    fact_truth_t target = path_test(graph, &graph->nodes[edge->to].doc, clause);
+    fact_truth_t target = FACT_YES;
+    if (clause->path) {
+      if (!opens->path_truth[j])
+        opens->path_truth[j] =
+            1u + path_test(graph, &graph->nodes[edge->to].doc, clause);
+      target = (fact_truth_t)(opens->path_truth[j] - 1u);
+    }
     if (target == FACT_NO)
       continue;
     fact_truth_t subject =
@@ -3583,6 +3604,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   shell_flow_umask_setup_index_t setup_umask;
   setup_open_index_t setup_opens;
   setup_opens.ready = false;
+  setup_opens.scope = NULL;
   shell_flow_point_set_t reached;
   shell_flow_command_index_t commands;
   env_prefix_index_t env_prefix;
