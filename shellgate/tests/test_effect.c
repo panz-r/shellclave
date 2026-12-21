@@ -3270,6 +3270,14 @@ static void test_pipe_environment_precedence(void) {
         "JOB_ALL= JOB_COLLATE= JOB_LANG= sort_rows | "
         "JOB_ALL='' JOB_COLLATE='' JOB_LANG='' join_rows",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 164);
+  check(gate,
+        "JOB_ALL=wrong JOB_ALL= JOB_COLLATE=wrong JOB_COLLATE=C sort_rows | "
+        "JOB_ALL=C join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "JOB_ALL= JOB_COLLATE=C JOB_ALL=different sort_rows | JOB_ALL=C "
+        "join_rows",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 164);
   sg_gate_free(gate);
   st_policy_free(join);
   st_policy_free(sort);
