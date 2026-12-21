@@ -111,9 +111,10 @@ static inline SHELL_NONNULL(1, 3, 4) void flow_forward_close(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *cuts,
     uint8_t *seen, uint16_t *pending, uint16_t count) {
   while (count) {
-    const shell_flow_point_t *point = &graph->points[pending[--count]];
-    for (uint8_t e = 0; e < point->successor_count; ++e) {
-      uint16_t next = point->successor[e];
+    shell_flow_adjacency_t adjacent =
+        shell_flow_outgoing(graph, pending[--count]);
+    for (uint16_t e = 0; e < adjacent.count; ++e) {
+      uint16_t next = adjacent.points[e];
       if (!cuts || !shell_flow_point_contains(cuts, next))
         flow_push_unseen(seen, pending, &count, next);
     }
@@ -235,9 +236,9 @@ static inline SHELL_NONNULL(1, 2, 3, 6) void flow_reverse_close(
   }
   while (count) {
     uint16_t id = pending[--count];
-    uint16_t start = index->offsets[id];
-    for (uint16_t edge = index->offsets[id + 1u]; edge > start;) {
-      uint16_t from = index->predecessors[--edge];
+    shell_flow_adjacency_t adjacent = shell_flow_incoming(index, id);
+    while (adjacent.count) {
+      uint16_t from = adjacent.points[--adjacent.count];
       if (!cuts || !shell_flow_point_contains(cuts, from))
         flow_push_unseen(out->bits, pending, &count, from);
     }
