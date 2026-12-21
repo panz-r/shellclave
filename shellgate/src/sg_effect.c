@@ -2085,6 +2085,17 @@ static SHELL_NONNULL(1, 2) const shell_flow_point_set_t *cleanup_bypass(
   return &index->uncut;
 }
 
+/* An uncut/query-specific bitmap and a completion tree give the same
+ * answer. Keep the singleton interpretation common to both cleanup forms. */
+static SHELL_NONNULL(1) bool cleanup_has_bypass(
+    const cleanup_flow_index_t *index, const shell_flow_point_set_t *bypass,
+    uint16_t at, uint16_t singleton) {
+  return bypass ? shell_flow_point_contains(bypass, at)
+                : (shell_flow_reachable(&index->completion, at) &&
+                   (singleton == SHELL_FLOW_NO_POINT ||
+                    !shell_flow_dominates(&index->completion, singleton, at)));
+}
+
 /* The same operand selection drives role queries; this helper does not
  * require callers to keep the extracted document after checking it. */
 static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
@@ -2165,12 +2176,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       const shell_flow_point_t *point = &flow->points[i];
       if (!shell_flow_owner_contains(&creators, point->owner))
         continue;
-      bool unproved =
-          bypass ? shell_flow_point_contains(bypass, i)
-                 : (shell_flow_reachable(&index->completion, i) &&
-                    (singleton == SHELL_FLOW_NO_POINT ||
-                     !shell_flow_dominates(&index->completion, singleton, i)));
-      if (unproved) {
+      if (cleanup_has_bypass(index, bypass, i, singleton)) {
         witness = point->owner;
         break;
       }
@@ -2782,12 +2788,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       uint16_t id = commands->success[j];
       if (!observe[id])
         continue;
-      bool missed =
-          bypass ? shell_flow_point_contains(bypass, id)
-                 : (shell_flow_reachable(&index->completion, id) &&
-                    (single == SHELL_FLOW_NO_POINT ||
-                     !shell_flow_dominates(&index->completion, single, id)));
-      if (missed) {
+      if (cleanup_has_bypass(index, bypass, id, single)) {
         witness = flow->points[id].owner;
         break;
       }
