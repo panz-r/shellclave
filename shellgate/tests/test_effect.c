@@ -3484,6 +3484,22 @@ static void test_setup_umask_policy(void) {
   check_with_limits(gate, "umask 000; { emit row; } >vault", &open_limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4792);
 
+  sg_effect_rule_t invalid = selected;
+  invalid.first.path = "vault";
+  invalid.first.path_length = 5;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = selected;
+  invalid.first.required_umask = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid.first.required_umask = 01000;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = selected;
+  invalid.second = invalid.first;
+  invalid.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, "umask 000; emit row >vault", &open_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4792);
+
   sg_gate_free(gate);
   st_policy_free(emitter);
   st_policy_free(commands);
