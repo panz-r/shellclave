@@ -465,33 +465,68 @@ static SHELL_NONNULL(1, 3, 4) bool resolved_effect_path(
   return true;
 }
 
-static fact_truth_t path_test(const shell_dep_graph_t *g,
-                              const shell_dep_doc_t *doc,
-                              const sg_effect_clause_t *c) {
+/* A key belongs to one projected occurrence, including its recorded CWD.
+ * Cache unknown as well as known identities. Never key by raw source span. */
+#define FILE_KEY_UNREAD (SIZE_MAX - 1u)
+#define FILE_KEY_UNKNOWN SIZE_MAX
+typedef struct {
+  size_t length;
+  char bytes[SG_EFFECT_MAX_PATH + 1u];
+} effect_file_key_t;
+
+static SHELL_NONNULL(1, 3) void resolve_file_key(const shell_dep_graph_t *graph,
+                                                 const shell_dep_doc_t *doc,
+                                                 effect_file_key_t *key) {
+  if (key->length == FILE_KEY_UNREAD &&
+      !resolved_effect_path(graph, doc, key->bytes, &key->length))
+    key->length = FILE_KEY_UNKNOWN;
+}
+
+/* key is optional; when present it is initialized for this same document. */
+static fact_truth_t cached_path_test(const shell_dep_graph_t *g,
+                                     const shell_dep_doc_t *doc,
+                                     const sg_effect_clause_t *c,
+                                     effect_file_key_t *key) {
   if (!c->path)
     return FACT_YES;
-  char path[SG_EFFECT_MAX_PATH + 1u];
-  size_t length;
-  if (!resolved_effect_path(g, doc, path, &length))
+  effect_file_key_t local;
+  if (!key) {
+    local.length = FILE_KEY_UNREAD;
+    key = &local;
+  }
+  resolve_file_key(g, doc, key);
+  if (key->length == FILE_KEY_UNKNOWN)
     return FACT_UNKNOWN;
-  return length == c->path_length && memcmp(path, c->path, length) == 0
+  return key->length == c->path_length &&
+                 memcmp(key->bytes, c->path, key->length) == 0
              ? FACT_YES
              : FACT_NO;
 }
 
+static fact_truth_t path_test(const shell_dep_graph_t *g,
+                              const shell_dep_doc_t *doc,
+                              const sg_effect_clause_t *c) {
+  return cached_path_test(g, doc, c, NULL);
+}
+
 static fact_truth_t join_test(const shell_dep_graph_t *g, uint32_t join,
-                              const effect_fact_t *a, const effect_fact_t *b) {
+                              const effect_fact_t *a, const effect_fact_t *b,
+                              effect_file_key_t *ka, effect_file_key_t *kb) {
   if (((join & SG_EFFECT_JOIN_OWNER) && a->owner != b->owner) ||
       ((join & SG_EFFECT_JOIN_PEER_TO_OWNER) && a->peer != b->owner))
     return FACT_NO;
   if (!(join & SG_EFFECT_JOIN_FILE))
     return FACT_YES;
-  char pa[SG_EFFECT_MAX_PATH + 1u], pb[SG_EFFECT_MAX_PATH + 1u];
-  size_t la, lb;
-  if (!resolved_effect_path(g, a->document, pa, &la) ||
-      !resolved_effect_path(g, b->document, pb, &lb))
+  resolve_file_key(g, a->document, ka);
+  if (ka->length == FILE_KEY_UNKNOWN)
     return FACT_UNKNOWN;
-  return la == lb && memcmp(pa, pb, la) == 0 ? FACT_YES : FACT_NO;
+  resolve_file_key(g, b->document, kb);
+  if (kb->length == FILE_KEY_UNKNOWN)
+    return FACT_UNKNOWN;
+  return ka->length == kb->length &&
+                 memcmp(ka->bytes, kb->bytes, ka->length) == 0
+             ? FACT_YES
+             : FACT_NO;
 }
 
 /* For a bare retained graph, use Shellsplit's static-word contract. Never
@@ -893,13 +928,14 @@ requirement_test(const shell_dep_graph_t *g, const sg_effect_clause_t *c,
 /* False dominates an unknown in a conjunction. */
 static fact_truth_t clause_test(const shell_dep_graph_t *g,
                                 const sg_effect_clause_t *c,
-                                const effect_fact_t *fact, sg_error_t *error,
+                                const effect_fact_t *fact,
+                                effect_file_key_t *key, sg_error_t *error,
                                 const shell_command_arguments_t *arguments) {
   fact_truth_t result = FACT_YES;
   if (total_property(c->kind))
     result = property_test(g, c, fact->owner);
   else if (file_kind(c->kind))
-    result = path_test(g, fact->document, c);
+    result = cached_path_test(g, fact->document, c, key);
   if (fact->certainty < result)
     result = fact->certainty;
   if (result != FACT_NO && c->owner_policy) {
@@ -978,7 +1014,7 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
       return error;
     if (!projected)
       continue;
-    fact_truth_t truth = clause_test(graph, a, &fact, &error, arguments);
+    fact_truth_t truth = clause_test(graph, a, &fact, NULL, &error, arguments);
     if (error != SG_OK)
       return error;
     if (truth == FACT_UNKNOWN && step->rule.action == SG_EFFECT_DENY_IF)
@@ -1010,7 +1046,7 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
       return error;
     if (!projected)
       continue;
-    fact_truth_t truth = clause_test(graph, b, &fact, &error, arguments);
+    fact_truth_t truth = clause_test(graph, b, &fact, NULL, &error, arguments);
     if (error != SG_OK)
       return error;
     if (left.truth < truth)
@@ -1229,14 +1265,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
                                &error, arguments);
     if (error != SG_OK)
       return error;
+    effect_file_key_t ka, kb;
+    ka.length = kb.length = FILE_KEY_UNREAD;
     if (!projected || b.certainty != FACT_YES ||
         a.operand_slot == b.operand_slot ||
-        join_test(graph, step->rule.join, &a, &b) != FACT_YES)
+        join_test(graph, step->rule.join, &a, &b, &ka, &kb) != FACT_YES)
       continue;
     fact_truth_t match =
-        clause_test(graph, &step->rule.first, &a, &error, arguments);
+        clause_test(graph, &step->rule.first, &a, &ka, &error, arguments);
     if (match == FACT_YES)
-      match = clause_test(graph, &step->rule.second, &b, &error, arguments);
+      match =
+          clause_test(graph, &step->rule.second, &b, &kb, &error, arguments);
     if (error != SG_OK)
       return error;
     if (match == FACT_YES) {
@@ -1862,11 +1901,14 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         return error;
       if (!projected)
         continue;
+      effect_file_key_t ka;
+      ka.length = FILE_KEY_UNREAD;
       fact_truth_t first =
           step->rule.action == SG_EFFECT_REQUIRE
               ? requirement_test(graph, &step->rule.first, a.owner,
                                  &first_storage, &error, arguments)
-              : clause_test(graph, &step->rule.first, &a, &error, arguments);
+              : clause_test(graph, &step->rule.first, &a, &ka, &error,
+                            arguments);
       if (error != SG_OK)
         return error;
       if (first == FACT_NO ||
@@ -1892,11 +1934,14 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
           return error;
         if (!projected)
           continue;
-        fact_truth_t joined = join_test(graph, step->rule.join, &a, &b);
+        effect_file_key_t kb;
+        kb.length = FILE_KEY_UNREAD;
+        fact_truth_t joined =
+            join_test(graph, step->rule.join, &a, &b, &ka, &kb);
         if (joined == FACT_NO)
           continue;
         fact_truth_t second =
-            clause_test(graph, &step->rule.second, &b, &error, arguments);
+            clause_test(graph, &step->rule.second, &b, &kb, &error, arguments);
         if (error != SG_OK)
           return error;
         fact_truth_t truth = joined < second ? joined : second;
