@@ -280,6 +280,14 @@ static void test_declared_stdin_classes(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "{ worker --batch; } <<'END'\ntext\nEND\n", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.allowed_stdin_routes = SHELL_DEP_LAUNCH_STDIN_NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker --batch </dev/null", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 982);
+  rule.first.allowed_stdin_routes = SHELL_DEP_LAUNCH_STDIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker --batch </dev/null", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
