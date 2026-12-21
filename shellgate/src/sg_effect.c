@@ -1478,12 +1478,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
 /* Start at entry without a produced version. A possibly overwriting
  * invocation invalidates that version; only a proven successful producer
  * is a barrier. A reached consumer on the cut graph still lacks proof. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     eval_fresh_file(const sg_effect_step_t *step,
                     const shell_dep_graph_t *graph,
                     const shell_flow_graph_t *flow,
-                    const shell_flow_point_set_t *reached, uint32_t *visits,
-                    sg_effect_result_t *best, int *rank,
+                    const shell_flow_point_set_t *reached,
+                    const shell_flow_command_index_t *commands,
+                    uint32_t *visits, sg_effect_result_t *best, int *rank,
                     const shell_command_arguments_t *arguments) {
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
@@ -1494,10 +1495,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
   const shell_dep_doc_t *unused;
   uint8_t witness = SHELL_FLOW_NO_OWNER, candidate = SHELL_FLOW_NO_OWNER;
   shell_flow_point_set_t consumers = {0};
-  for (uint16_t i = 0; i < size; ++i) {
-    if (flow && (flow->points[i].kind != SHELL_FLOW_INVOKE ||
-                 !shell_flow_point_contains(reached, i)))
-      continue;
+  unsigned candidates = flow ? commands->invocation_count : size;
+  for (uint16_t j = 0; j < candidates; ++j) {
+    uint16_t i = flow ? commands->invocation[j] : j;
     uint8_t owner = flow ? flow->points[i].owner : (uint8_t)i;
     fact_truth_t match = selected_file_operand(
         graph, owner, &step->rule.first, &storage, &unused, &error, arguments);
@@ -1561,9 +1561,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
       producer[point->owner] = match == FACT_YES;
     }
   }
-  for (uint16_t i = 0; i < flow->point_count; ++i) {
-    const shell_flow_point_t *point = &flow->points[i];
-    if (point->kind == SHELL_FLOW_RETURN_SUCCESS && producer[point->owner])
+  /* All freshness roots are entry-reachable; unreachable returns cannot
+   * affect their cut query. */
+  for (uint16_t j = 0; j < commands->success_count; ++j) {
+    uint16_t i = commands->success[j];
+    if (producer[flow->points[i].owner])
       shell_flow_point_insert(&cuts, i);
   }
   if (unanchored) {
@@ -1571,12 +1573,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     goto done;
   }
   shell_flow_forward_cut_index(flow, &roots, &cuts, &unproved);
-  for (uint16_t i = 0; i < flow->point_count; ++i)
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t i = commands->invocation[j];
     if (shell_flow_point_contains(&consumers, i) &&
         shell_flow_point_contains(&unproved, i)) {
       witness = flow->points[i].owner;
       break;
     }
+  }
 
 done:
   if (witness != SHELL_FLOW_NO_OWNER)
@@ -1743,7 +1747,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       point_indexed = true;
     }
-    if ((owners_needed || budget || cleanup) && modeled && !commands_indexed) {
+    if ((owners_needed || budget || cleanup || fresh) && modeled &&
+        !commands_indexed) {
       shell_flow_command_index_build(&flow, &reached, &commands);
       commands_indexed = true;
     }
@@ -1769,7 +1774,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (fresh) {
       error = eval_fresh_file(step, graph, modeled ? &flow : NULL, &reached,
-                              &visits, &best, &rank, arguments);
+                              &commands, &visits, &best, &rank, arguments);
       if (error != SG_OK)
         return error;
       continue;
