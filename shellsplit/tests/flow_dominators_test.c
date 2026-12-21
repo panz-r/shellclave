@@ -1492,6 +1492,7 @@ static void mixed_builtin_pipelines(void) {
                           SHELL_STATUS_SUCCESS);
   expect_builtin_pipeline("[[ a == a ]] | : '' | (( 0 ))", true,
                           SHELL_STATUS_FAILURE);
+  expect_builtin_pipeline("false note |& (( 1 ))", false, SHELL_STATUS_SUCCESS);
 }
 
 static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
