@@ -2787,6 +2787,36 @@ static void compound_predicate_outcomes(void) {
   }
 }
 
+static void redirected_metadata_predicates(void) {
+  const char *const scripts[] = {"[[ -f config ]] >receipt",
+                                 "[[ a -nt b ]] 2>>trace",
+                                 "[[ -v setting ]] <config"};
+  const uint8_t expected[] = {SHELL_EDGE_FILE_TEST, SHELL_EDGE_FILE_COMPARE,
+                              SHELL_EDGE_ENV};
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    const char *src = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(phases.setup_count == 1 && phases.invocation_count == 0);
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID));
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
+    bool observation = false, open = false;
+    for (uint32_t j = 0; j < graph.edge_count; ++j) {
+      observation |= graph.edges[j].type == expected[t];
+      open |= graph.edges[j].type == SHELL_EDGE_FD_OPEN;
+    }
+    CHECK(observation && open);
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2832,6 +2862,7 @@ int main(void) {
   predicate_file_setup_points();
   negated_predicate_file_setup();
   compound_predicate_outcomes();
+  redirected_metadata_predicates();
   nested_local_predicate();
   unknown_local_predicates();
   resumed_compound_setup();
