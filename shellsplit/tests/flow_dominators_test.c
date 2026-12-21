@@ -327,6 +327,24 @@ static void larger_graphs(void) {
     for (uint16_t a = 0; a < g.point_count; ++a)
       CHECK(shell_flow_dominates(&index, a, v) == (a <= v));
   }
+  shell_flow_postdominators_build(&g, &reverse, duplicate_roots, 2, &index);
+  for (uint16_t v = 0; v < g.point_count; ++v) {
+    CHECK(shell_flow_reachable(&index, v));
+    CHECK(shell_flow_immediate_dominator(&index, v) ==
+          (v ? 0 : SHELL_FLOW_NO_POINT));
+  }
+
+  /* Both the virtual root and a real reversed vertex have wide fan-out. */
+  uint16_t all[SHELL_FLOW_MAX_POINTS];
+  for (uint16_t v = 0; v < g.point_count; ++v)
+    all[v] = v;
+  shell_flow_postdominators_build(&g, &reverse, all, g.point_count, &index);
+  for (uint16_t v = 0; v < g.point_count; ++v) {
+    CHECK(shell_flow_reachable(&index, v));
+    CHECK(shell_flow_immediate_dominator(&index, v) == SHELL_FLOW_NO_POINT);
+    for (uint16_t a = 0; a < g.point_count; ++a)
+      CHECK(shell_flow_dominates(&index, a, v) == (a == v));
+  }
 }
 
 /* Fixed-point oracle for multi-root cuts across point-set byte
