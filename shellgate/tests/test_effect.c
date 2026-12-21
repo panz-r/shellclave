@@ -3556,6 +3556,11 @@ static void test_shared_key_route(void) {
   CHECK(!memcmp(graph.nodes[got.first_owner].cmd.tokens[0], "archive_job",
                 sizeof("archive_job") - 1));
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 946);
+  check(gate, "archive_job A; publish_job A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 946);
+  check(gate, "archive_job A; publish_job B", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "publish_job A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "archive_job A", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(right);
   st_policy_free(left);
