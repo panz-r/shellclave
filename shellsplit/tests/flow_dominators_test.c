@@ -683,6 +683,8 @@ static void literal_local_predicate(void) {
       {"[[ build == bu* ]] && next_step", true},
       {"[[ build != bu* ]] && next_step", false},
       {"[[ build == 'bu*' ]] && next_step", false},
+      {"[[ 2 -eq 1+1 ]] && next_step", true},
+      {"[[ 2 -ne 1+1 ]] && next_step", false},
   };
   static shell_dep_graph_t dep;
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
