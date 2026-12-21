@@ -1651,6 +1651,18 @@ static void fixed_pipeline_file_setup(void) {
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
   expect_fixed_pipeline_setup("[[ a == a ]] | true 2<fixture 0<&2", true,
                               SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("! [[ a == a ]] | true row 2<fixture 0<&2", true,
+                              SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS);
+  expect_fixed_pipeline_setup("[[ a == a ]] | false row 1<fixture 0<&1", false,
+                              SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup(": note 2<fixture 0<&2 2<other | (( 0 ))", true,
+                              SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("[[ a == a ]] | true row 2<fixture 1<&2 0<&1",
+                              true, SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("[[ a == a ]] | true row 2<>fixture 1<&2 2>&1",
+                              true, SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+  expect_fixed_pipeline_setup("[[ a == a ]] | true 2<fixture 0<& 2", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
 }
 
 static void expect_passive_pipeline_setup(const char *source,
@@ -1754,6 +1766,12 @@ static void passive_pipeline_file_setup(void) {
   expect_passive_pipeline_setup("(( 1 )) >trace 2>&1 | [[ -f config ]]",
                                 SHELL_COMMAND_ARITHMETIC, true,
                                 SHELL_STATUS_EITHER);
+  expect_passive_pipeline_setup("[[ a == a ]] | [[ b != b ]] 2<fixture 0<&2",
+                                SHELL_COMMAND_CONDITIONAL, false,
+                                SHELL_STATUS_FAILURE);
+  expect_passive_pipeline_setup("(( 1 )) 1<fixture 2<&1 | [[ -f config ]]",
+                                SHELL_COMMAND_ARITHMETIC, true,
+                                SHELL_STATUS_EITHER);
 }
 
 static void redirect_only_pipeline_opens(void) {
@@ -1819,6 +1837,12 @@ static void redirect_only_pipeline_opens(void) {
   expect_passive_pipeline_setup("2>>'run log' 1>&2 | (( 1 ))",
                                 SHELL_COMMAND_SIMPLE, true,
                                 SHELL_STATUS_SUCCESS);
+  expect_passive_pipeline_setup("[[ a == a ]] | 1<fixture 2<&1",
+                                SHELL_COMMAND_SIMPLE, false,
+                                SHELL_STATUS_EITHER);
+  expect_passive_pipeline_setup("2<'config data' 1<&2 | (( 1 ))",
+                                SHELL_COMMAND_SIMPLE, true,
+                                SHELL_STATUS_SUCCESS);
 }
 
 static void pipeline_copy_file_identity(void) {
@@ -1855,6 +1879,42 @@ static void pipeline_copy_file_identity(void) {
   }
 }
 
+static void pipeline_input_copy_file_identity(void) {
+  static const char source[] = "[[ a == a ]] | worker 2<fixture 1<&2 0<&1";
+  static shell_dep_graph_t dep;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_t phases;
+  shell_flow_command_index_build(&graph, &reached, &phases);
+  CHECK(phases.setup_count == 1 && phases.invocation_count == 1);
+  uint32_t owner = graph.points[phases.invocation[0]].owner;
+  CHECK(dep.nodes[owner].cmd.launch_stdin_routes ==
+        SHELL_DEP_LAUNCH_STDIN_FILE);
+  uint32_t file = UINT32_MAX;
+  for (uint32_t i = 0; i < dep.node_count; ++i) {
+    const shell_dep_node_t *node = &dep.nodes[i];
+    if (node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE) {
+      CHECK(file == UINT32_MAX);
+      file = i;
+    }
+  }
+  CHECK(file != UINT32_MAX);
+  bool stdin_route = false;
+  for (uint32_t i = 0; i < dep.edge_count; ++i) {
+    const shell_dep_edge_t *edge = &dep.edges[i];
+    stdin_route |= edge->from == file && edge->to == owner &&
+                   edge->type == SHELL_EDGE_READ && edge->target_fd == 0;
+  }
+  CHECK(stdin_route);
+}
+
 static void many_passive_pipeline_opens(void) {
   enum { RUNS = 20 };
   static shell_dep_graph_t dep;
@@ -1877,7 +1937,7 @@ static void many_passive_pipeline_opens(void) {
 static void many_commandless_pipeline_opens(void) {
   enum { RUNS = 20 };
   static shell_dep_graph_t dep;
-  static const char run[] = ">receipt 2>&1 | (( 1 )); ";
+  static const char run[] = "2<fixture 1<&2 | (( 1 )); ";
   char source[RUNS * (sizeof run - 1u)];
   for (unsigned i = 0; i < RUNS; ++i)
     memcpy(source + i * (sizeof run - 1u), run, sizeof run - 1u);
@@ -2012,6 +2072,10 @@ static void external_pipeline_file_setup(void) {
   expect_pipeline_file_setup("[[ a == a ]] | worker row >receipt 2>&1", true,
                              false, SHELL_STATUS_EITHER);
   expect_pipeline_file_setup("worker row 2>>trace 1>&2 | [[ a == a ]]", false,
+                             false, SHELL_STATUS_SUCCESS);
+  expect_pipeline_file_setup("[[ a == a ]] | worker row 2<fixture 0<&2", true,
+                             false, SHELL_STATUS_EITHER);
+  expect_pipeline_file_setup("worker row 1<fixture 0<&1 | [[ a == a ]]", false,
                              false, SHELL_STATUS_SUCCESS);
 }
 
@@ -4347,6 +4411,7 @@ int main(void) {
   passive_pipeline_file_setup();
   redirect_only_pipeline_opens();
   pipeline_copy_file_identity();
+  pipeline_input_copy_file_identity();
   many_passive_pipeline_opens();
   many_commandless_pipeline_opens();
   external_predicate_pipelines();
