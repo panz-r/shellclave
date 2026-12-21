@@ -13768,6 +13768,25 @@ static bool dep_builtin_return_wrapper(shell_dep_command_wrapper_t wrapper) {
          wrapper == SHELL_DEP_COMMAND_SEARCH;
 }
 
+/* Shared by launch descriptor and environment publication. The command
+ * lookup and builtin registry belong to Shellsplit, not to effect rules. */
+static SHELL_NONNULL(1) bool dep_direct_external(const shell_dep_cmd_t *cmd) {
+  return cmd->kind == SHELL_COMMAND_SIMPLE && cmd->token_count &&
+         cmd->effective_command_known &&
+         cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+         cmd->tokens[0] && cmd->token_lens[0] &&
+         !shell_source_word_is_builtin(cmd->tokens[0], cmd->token_lens[0]);
+}
+
+static SHELL_NONNULL(1) uint16_t
+    dep_environment_stage(const shell_dep_cmd_t *cmd) {
+  if (!dep_foreground_transfer(cmd) ||
+      cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE)
+    return SHELL_DEP_ENV_OPAQUE;
+  return dep_direct_external(cmd) ? SHELL_DEP_ENV_EXTERNAL
+                                  : SHELL_DEP_ENV_OPAQUE;
+}
+
 static uint8_t dep_shell_exit_class(uint8_t outcomes) {
   if (!(outcomes & (DEP_STATUS_TERMINAL | DEP_STATUS_EXIT_INCOMING)))
     return SHELL_DEP_SHELL_EXIT_NONE;
@@ -19165,11 +19184,7 @@ static uint16_t dep_launch_file_at_root(const shell_dep_graph_t *graph,
  * contract. Only the producer decides whether a launch supports these facts. */
 static SHELL_NONNULL(1, 2) bool dep_direct_launch_bindings(
     const shell_dep_cmd_t *cmd, const dep_route_state_t *state) {
-  return !state->truncated && cmd->kind == SHELL_COMMAND_SIMPLE &&
-         !cmd->backgrounded && cmd->token_count &&
-         cmd->effective_command_known &&
-         cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-         !shell_source_word_is_builtin(cmd->tokens[0], cmd->token_lens[0]);
+  return !state->truncated && !cmd->backgrounded && dep_direct_external(cmd);
 }
 
 static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
@@ -36187,6 +36202,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             exec_analysis.kind == DEP_EXEC_NONE)
           node->cmd.status_builtin_return = dep_exact_builtin_return(outcomes);
       }
+      if (limits->capture_launch_env && !depth && !cwd_isolated &&
+          execution->pipeline.range_connector[si] != SHELL_TYPE_PIPELINE &&
+          execution->pipeline.range_successor[si] != SHELL_TYPE_PIPELINE)
+        node->cmd.status_env = dep_environment_stage(&node->cmd);
       bool umask = effective_builtin &&
                    dep_token_static_equals(effective_builtin, "umask");
       dep_umask_mode_t mode = umask ? dep_umask_mode(tokens, effective_command)
@@ -52344,6 +52363,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                              i);
       if (n->cmd.status_umask && !dep_validation_umask(n))
         dep_validation_error(&r, "CMD node %u: invalid umask transition", i);
+      if (n->cmd.status_env &&
+          (n->execution_ordinal || n->cmd.status_pipeline ||
+           n->cmd.status_env != dep_environment_stage(&n->cmd)))
+        dep_validation_error(&r, "CMD node %u: invalid environment transition",
+                             i);
       if (n->cmd.status_builtin_return && !dep_validation_builtin_return(n))
         dep_validation_error(&r, "CMD node %u: invalid builtin return fact", i);
       if (n->cmd.status_shell_exit && !dep_validation_shell_exit(n))

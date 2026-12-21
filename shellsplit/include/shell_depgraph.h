@@ -399,6 +399,8 @@ typedef struct {
   bool capture_launch_stdin;
   /* Retain output FILE opens even when their byte use also has an edge. */
   bool capture_output_opens;
+  /* Retain bounded current-shell export and direct launch certificates. */
+  bool capture_launch_env;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -408,6 +410,7 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     0, /* cwd_buf_size: use default 16384 */
     NULL,
     0,
+    false,
     false,
     false,
     false};
