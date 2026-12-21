@@ -2560,6 +2560,35 @@ static void fixed_return_preserves_setup(void) {
   }
 }
 
+static void fixed_builtin_compound_routes(void) {
+  static const struct {
+    const char *source;
+    unsigned invocations;
+  } cases[] = {
+      {"if false; then fallback; else true; fi || retry", 2},
+      {"if true; then false; else fallback; fi && retry", 2},
+      {"if false; then fallback; fi && next", 2},
+      {"if false; then fallback; elif ! false; then next; else other; fi", 3},
+      {"{ true; false; } && next", 2},
+      {"! { true; false; } && next", 3},
+      {"case selected in selected) false;; other) next;; esac && retry", 1},
+  };
+  static shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    CHECK(shellsplit_test_dep_graph_parse(cases[i].source,
+                                          strlen(cases[i].source), "/project",
+                                          NULL, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(phases.invocation_count == cases[i].invocations);
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2571,6 +2600,7 @@ int main(void) {
   fixed_return_omissions();
   fixed_return_boundary();
   fixed_return_preserves_setup();
+  fixed_builtin_compound_routes();
   component_cross_edges();
   multi_plane_retries();
   component_repeat_planes();
