@@ -496,7 +496,10 @@ typedef struct {
    * failing invocation. This neither asserts damage nor interprets an
    * undeclared utility. Installation copies the clause and model/text;
    * command policies remain borrowed. NULL retains the original rule. */
-  const sg_effect_clause_t *invalidating_write;
+  union {
+    const sg_effect_clause_t *invalidating_write;
+    const sg_effect_clause_t *invalidator;
+  };
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_RULES 8192u

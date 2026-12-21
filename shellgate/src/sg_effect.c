@@ -237,11 +237,11 @@ static SHELL_NONNULL(1,
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
-  if (r->invalidating_write &&
+  if (r->invalidator &&
       (r->action != SG_EFFECT_REQUIRE_FRESH_FILE ||
-       r->invalidating_write->kind != SG_EFFECT_COMMAND_FILE_OPERAND ||
-       r->invalidating_write->path || r->invalidating_write->path_length ||
-       !valid_clause(r->invalidating_write)))
+       r->invalidator->kind != SG_EFFECT_COMMAND_FILE_OPERAND ||
+       r->invalidator->path || r->invalidator->path_length ||
+       !valid_clause(r->invalidator)))
     return false;
   switch (r->outcome) {
   case SG_VERDICT_REVIEW:
@@ -518,10 +518,10 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       return SG_ERR_INVALID;
     size_t n = compiled_clause_bytes(&rules[i].first, &models);
     n += compiled_clause_bytes(&rules[i].second, &models);
-    if (rules[i].invalidating_write) {
+    if (rules[i].invalidator) {
       ++invalidators;
       n += sizeof(sg_effect_clause_t) +
-           compiled_clause_bytes(rules[i].invalidating_write, &models);
+           compiled_clause_bytes(rules[i].invalidator, &models);
     }
     if (n > SIZE_MAX - bytes)
       return SG_ERR_INVALID;
@@ -557,12 +557,12 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     step->env_name_length = compiled_environment_name_length(&step->rule.first);
     compile_clause(&step->rule.first, &model, &paths);
     compile_clause(&step->rule.second, &model, &paths);
-    if (step->rule.invalidating_write) {
-      *extra = *step->rule.invalidating_write;
+    if (step->rule.invalidator) {
+      *extra = *step->rule.invalidator;
       compile_clause(extra, &model, &paths);
       extra->path = step->rule.first.path;
       extra->path_length = step->rule.first.path_length;
-      step->rule.invalidating_write = extra++;
+      step->rule.invalidator = extra++;
     }
   }
   qsort(plan->steps, count, sizeof(plan->steps[0]), id_cmp);
@@ -2860,7 +2860,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
   if (error != SG_OK)
     return error;
 
-  const sg_effect_clause_t *invalidate = step->rule.invalidating_write;
+  const sg_effect_clause_t *invalidate = step->rule.invalidator;
   bool scan_producer, scan_invalidator = false;
   file_flow_role_t *producer =
       freshness_role_slot(index, &step->rule.second, NULL, &scan_producer);
@@ -3597,7 +3597,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   uint8_t barrier[SHELL_FLOW_MAX_POINTS] = {0};
   uint8_t producer[SHELL_DEP_MAX_NODES] = {0};
   uint8_t invalidator[SHELL_DEP_MAX_NODES] = {0};
-  const sg_effect_clause_t *writer = step->rule.invalidating_write;
+  const sg_effect_clause_t *writer = step->rule.invalidator;
   bool distinct_writer =
       writer && !same_file_flow_role(writer, &step->rule.second);
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
@@ -3768,8 +3768,7 @@ typedef struct {
 static SHELL_NONNULL(1,
                      2) bool same_keyed_route_rule(const sg_effect_rule_t *a,
                                                    const sg_effect_rule_t *b) {
-  const sg_effect_clause_t *x = a->invalidating_write,
-                           *y = b->invalidating_write;
+  const sg_effect_clause_t *x = a->invalidator, *y = b->invalidator;
   return a->action == b->action && equal_route_selector(&a->first, &b->first) &&
          equal_route_selector(&a->second, &b->second) &&
          (x == y || (x && y && equal_route_selector(x, y)));
