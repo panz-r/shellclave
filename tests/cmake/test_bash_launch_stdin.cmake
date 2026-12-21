@@ -35,3 +35,10 @@ check_stdin("right" [=[{ IFS= read -r line; printf %s "$line"; } 3<<<left 4<<<ri
 check_stdin("document" [=[printf 'pipe
 ' | { IFS= read -r line; printf %s "$line"; } 3<<<document 0<&3 3<&-]=])
 check_stdin("EOF" [=[{ IFS= read -r line || printf EOF; } <<<replacement </dev/null]=])
+
+# Reinstating a saved stdout pipe differs from keeping only the stderr
+# route. These controls trace the fixed builtin descriptors.
+check_stdin("restored" [=[printf 'restored
+' 3>&1 >/dev/null 1>&3 3>&- | { IFS= read -r line; printf %s "$line"; }]=])
+check_stdin("diagnostic" [=[{ printf 'diagnostic
+' >&2; } 2>&1 >/dev/null | { IFS= read -r line; printf %s "$line"; }]=])
