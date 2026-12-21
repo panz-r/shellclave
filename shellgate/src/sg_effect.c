@@ -2860,6 +2860,10 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
     else if (schedule->kind == FLOW_SCHEDULE_ORDER)
       witness = shell_flow_label_third_distinct_ordered(flow, &schedule->order,
                                                         memo->labels);
+    else if (schedule->kind != FLOW_SCHEDULE_EMPTY)
+      witness = shell_flow_label_third_distinct_components(
+          flow, ensure_flow_components(flow, reached, schedule),
+          SHELL_FLOW_ENTRY_ID, memo->labels);
     else
       witness = shell_flow_label_third_distinct(flow, SHELL_FLOW_ENTRY_ID,
                                                 memo->labels);
