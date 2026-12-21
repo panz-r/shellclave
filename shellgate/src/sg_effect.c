@@ -2753,6 +2753,39 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
       stop[p] = projected_file_target(graph, doc, &keys, false);
   }
 
+  /* One identity reduces exactly to the existing cut-set query. Preserve
+   * its laziness and singleton postdominator promotion. */
+  if (keys.count == 1) {
+    shell_flow_point_set_t cuts = {0};
+    uint16_t first_cut = SHELL_FLOW_NO_POINT, cut_count = 0;
+    for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+      uint16_t id = commands->invocation[j];
+      if (stop[id]) {
+        shell_flow_point_insert(&cuts, id);
+        first_cut = id;
+        ++cut_count;
+      }
+    }
+    uint16_t single = cut_count == 1 ? first_cut : SHELL_FLOW_NO_POINT;
+    const shell_flow_point_set_t *bypass =
+        cleanup_bypass(flow, index, cut_count ? &cuts : NULL, single);
+    for (uint16_t j = 0; j < commands->success_count; ++j) {
+      uint16_t id = commands->success[j];
+      if (!observe[id])
+        continue;
+      bool missed =
+          bypass ? shell_flow_point_contains(bypass, id)
+                 : (shell_flow_reachable(&index->completion, id) &&
+                    (single == SHELL_FLOW_NO_POINT ||
+                     !shell_flow_dominates(&index->completion, single, id)));
+      if (missed) {
+        witness = flow->points[id].owner;
+        break;
+      }
+    }
+    goto done;
+  }
+
   ensure_cleanup_exits(flow, index);
   ensure_flow_order(flow, reached, schedule);
   uint16_t point;
