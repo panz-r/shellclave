@@ -931,6 +931,13 @@ static void test_cleanup_attempt(void) {
         "make_token alpha && make_token beta && "
         "clear_token alpha; clear_token beta",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 142);
+  check(gate, "make_token alpha && clear_token \"$path\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 142);
+  check(gate, "make_token \"$path\" && clear_token alpha", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 142);
+  check(gate, "clear_token \"$path\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "make_token alpha | clear_token alpha", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 142);
   sg_gate_free(gate);
   st_policy_free(early);
   st_policy_free(late);
