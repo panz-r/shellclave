@@ -52,3 +52,12 @@ check_attempts("<verify:A><reset:B><publish:A>"
   [=[printf '<verify:%s>' A; if true; then printf '<reset:%s>' B; else printf '<reset:%s>' A; fi; printf '<publish:%s>' A]=])
 check_attempts("<verify:A><reset:A><verify:A><publish:A>"
   [=[printf '<verify:%s>' A; printf '<reset:%s>' A; printf '<verify:%s>' A && printf '<publish:%s>' A]=])
+
+# Same-key attempts in alternatives are not both reached; after the join
+# a second attempt can follow either branch. Compare fixed builtin traces.
+check_attempts("<publish:A>"
+  [=[if true; then printf '<publish:%s>' A; else printf '<archive:%s>' A; fi]=])
+check_attempts("<archive:A><publish:A>"
+  [=[if false; then printf '<publish:%s>' B; else printf '<archive:%s>' A; fi; printf '<publish:%s>' A]=])
+check_attempts("<publish:A><archive:A>"
+  [=[{ printf '<publish:%s>' A; false; } || printf '<archive:%s>' A]=])
