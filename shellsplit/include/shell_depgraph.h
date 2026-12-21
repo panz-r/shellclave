@@ -576,6 +576,14 @@ typedef enum {
   SHELL_DEP_SHELL_EXIT_MUST,
 } shell_dep_shell_exit_t;
 
+/* Positive certificate for an ordinary invocation's raw result. Unknown
+ * does not provide either an invocation or a returning-outcome proof. */
+typedef enum {
+  SHELL_DEP_RETURN_UNPROVED = 0,
+  SHELL_DEP_RETURN_SUCCESS,
+  SHELL_DEP_RETURN_FAILURE,
+} shell_dep_return_status_t;
+
 typedef enum {
   SHELL_DEP_IF_LIST_NONE = 0,
   SHELL_DEP_IF_LIST_CONDITION,
@@ -706,6 +714,10 @@ typedef struct {
    * Setup failure and inversion are separate. NONE is not proof of return. */
   uint8_t status_shell_exit;
   uint8_t status_pipeline; /* shell_dep_pipeline_status_t */
+  /* Exact ordinary result of a certified Bash builtin if invoked, before
+   * ! inversion. Does not cover redirects, expansion or shell exit.
+   * Imported/lowered commands do not export this fact. */
+  uint8_t status_builtin_return; /* shell_dep_return_status_t */
   /* Borrowed surviving source-word occurrences in nonoverlapping source order.
    */
   const char *tokens[SHELL_DEP_MAX_TOKENS];
