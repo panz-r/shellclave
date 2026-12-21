@@ -2003,11 +2003,11 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
 
 typedef struct {
   shell_flow_reverse_t reverse;
-  shell_flow_point_set_t uncut, last_cuts, last_bypass;
+  shell_flow_point_set_t uncut, last_cuts, last_bypass, exit_points;
   shell_flow_dominators_t completion;
   uint8_t singleton_misses;
   uint16_t roots[3], root_count;
-  bool uncut_ready, last_cut_ready;
+  bool uncut_ready, last_cut_ready, reverse_ready;
 } cleanup_flow_index_t;
 
 /* A few one-off singleton cuts do not justify building a whole tree.
@@ -2015,11 +2015,22 @@ typedef struct {
  * cut sets still require the existing reverse worklist. */
 enum { CLEANUP_POSTDOM_THRESHOLD = 8 };
 
+static SHELL_NONNULL(1, 2) void ensure_cleanup_exits(
+    const shell_flow_graph_t *flow, cleanup_flow_index_t *index) {
+  if (index->root_count)
+    return;
+  index->root_count = shell_flow_completion_roots(flow, index->roots);
+  index->exit_points = (shell_flow_point_set_t){0};
+  for (uint16_t j = 0; j < index->root_count; ++j)
+    shell_flow_point_insert(&index->exit_points, index->roots[j]);
+}
+
 static SHELL_NONNULL(1, 2) void ensure_cleanup_reverse(
     const shell_flow_graph_t *flow, cleanup_flow_index_t *index) {
-  if (!index->root_count) {
+  ensure_cleanup_exits(flow, index);
+  if (!index->reverse_ready) {
     shell_flow_reverse_build(flow, &index->reverse);
-    index->root_count = shell_flow_completion_roots(flow, index->roots);
+    index->reverse_ready = true;
   }
 }
 
@@ -2692,6 +2703,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   cleanup_index.root_count = 0;
   cleanup_index.singleton_misses = 0;
   cleanup_index.uncut_ready = false;
+  cleanup_index.reverse_ready = false;
   cleanup_index.last_cut_ready = false;
   for (size_t p = 0; p < plan->count; ++p) {
     const sg_effect_step_t *step = &plan->steps[p];
