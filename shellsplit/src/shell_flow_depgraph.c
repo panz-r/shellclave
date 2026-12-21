@@ -144,38 +144,46 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       stage[i] = CONTROL_CASE_EXCLUDED;
       continue;
     }
-    uint8_t local_status =
-        node->type == SHELL_NODE_CMD && !node->execution_ordinal
-            ? shell_flow_local_status(&node->cmd)
-            : 0;
+    uint8_t local_status = 0;
     uint8_t pipe = node->type == SHELL_NODE_CMD ? node->cmd.status_pipeline : 0;
     if (pipe) {
-      if (!local_status || pipe < SHELL_DEP_PIPE_STATUS_HEAD ||
+      if (pipe < SHELL_DEP_PIPE_STATUS_HEAD ||
           pipe > SHELL_DEP_PIPE_STATUS_EITHER)
         return false;
+      /* The producer already certified these predicate stages. Only
+       * recover the dependency role; do not rescan arithmetic words or
+       * independently recompute the pipeline’s normal result. */
+      control_stage_t recipe = {
+          .kind = CONTROL_PREDICATE,
+          .flags = shell_flow_scalar_read_flag(node->cmd.conditional_predicate),
+      };
       if (pipe == SHELL_DEP_PIPE_STATUS_HEAD) {
         if (open_pipe)
           return false;
         open_pipe = (uint8_t)(i + 1u);
+        recipe.kind = CONTROL_PIPELINE;
+        stage[i] = CONTROL_STAGE;
+        model->stages[i] = recipe;
+        ++model->stage_count;
       } else {
         if (!open_pipe)
           return false;
         pipe_head[i] = open_pipe;
         stage[i] = CONTROL_PIPE_MEMBER;
-        model->stages[i] = control_status_recipe(node, local_status);
+        model->stages[i] = recipe;
         if (shell_dep_pipeline_tail(pipe)) {
           control_stage_t *head = &model->stages[open_pipe - 1u];
-          head->kind = CONTROL_PIPELINE;
-          head->flags = (head->flags & CONTROL_SCALAR_READ) |
-                        shell_flow_returning_flags(
-                            (uint8_t)(pipe - SHELL_DEP_PIPE_STATUS_MIDDLE));
+          head->flags |= shell_flow_returning_flags(
+              (uint8_t)(pipe - SHELL_DEP_PIPE_STATUS_MIDDLE));
           open_pipe = 0;
         }
-        continue;
       }
-    } else if (open_pipe) {
-      return false;
+      continue;
     }
+    if (open_pipe)
+      return false;
+    if (node->type == SHELL_NODE_CMD && !node->execution_ordinal)
+      local_status = shell_flow_local_status(&node->cmd);
     if (!((node->type == SHELL_NODE_GROUP &&
            (node->group.status_stage_count || node->group.status_case_empty) &&
            !node->execution_ordinal) ||

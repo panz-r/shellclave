@@ -109,6 +109,14 @@ static inline SHELL_NONNULL(1) bool shell_flow_is_pure_arithmetic(
   return digit;
 }
 
+static inline uint8_t
+shell_flow_scalar_read_flag(shell_conditional_predicate_t predicate) {
+  return predicate == SHELL_CONDITIONAL_VARIABLE_SET ||
+                 predicate == SHELL_CONDITIONAL_VARIABLE_NAMEREF
+             ? CONTROL_SCALAR_READ
+             : 0;
+}
+
 /* A zero mask is unsupported. Return a single typed status fact that both
  * certifies the stage and describes its accepted dependency observation.
  * Internal conditional negation is already part of truth. */
@@ -151,7 +159,7 @@ static inline SHELL_NONNULL(1) uint8_t
                : shell_flow_predicate_flags(truth, negated);
   case SHELL_CONDITIONAL_VARIABLE_SET:
   case SHELL_CONDITIONAL_VARIABLE_NAMEREF:
-    return CONTROL_SCALAR_READ |
+    return shell_flow_scalar_read_flag(predicate) |
            shell_flow_predicate_flags(SHELL_CONDITIONAL_UNKNOWN, negated);
   case SHELL_CONDITIONAL_OPTION_SET:
   case SHELL_CONDITIONAL_POSITIONAL_SET:
