@@ -1959,16 +1959,52 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   return SG_OK;
 }
 
+typedef struct {
+  const char *path; /* Borrowed installed path; NULL until populated. */
+  size_t path_length;
+  bool clobber[SHELL_DEP_MAX_NODES];
+  bool unanchored;
+} freshness_index_t;
+
+/* A represented output or open can spoil the version even if setup later
+ * fails. Share the possible clobber owners by exact installed path; never
+ * infer filesystem identity from a lexical key. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
+    freshness_clobbers(const shell_dep_graph_t *graph,
+                       const shell_flow_command_index_t *commands,
+                       const sg_effect_clause_t *clause,
+                       freshness_index_t *index, uint32_t *visits) {
+  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count;
+  if (index->path && index->path_length == clause->path_length &&
+      !memcmp(index->path, clause->path, clause->path_length))
+    return SG_OK;
+  index->path = clause->path;
+  index->path_length = clause->path_length;
+  memset(index->clobber, 0, sizeof index->clobber);
+  index->unanchored = false;
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    effect_fact_t output;
+    if (project(graph, i, SG_EFFECT_FILE_OUTPUT, &output) &&
+        !index->clobber[output.owner] &&
+        path_test(graph, output.document, clause) != FACT_NO) {
+      index->clobber[output.owner] = true;
+      index->unanchored |=
+          !shell_flow_command_has_anchor(commands, output.owner);
+    }
+  }
+  return SG_OK;
+}
+
 /* Start at entry without a produced version. A possibly overwriting
  * invocation invalidates that version; only a proven successful producer
  * is a barrier. A reached consumer on the cut graph still lacks proof. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
-    eval_fresh_file(const sg_effect_step_t *step,
-                    const shell_dep_graph_t *graph,
-                    const shell_flow_graph_t *flow,
-                    const shell_flow_command_index_t *commands,
-                    uint32_t *visits, sg_effect_result_t *best, int *rank,
-                    command_subject_index_t *subjects) {
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
+    freshness_index_t *index, uint32_t *visits, sg_effect_result_t *best,
+    int *rank, command_subject_index_t *subjects) {
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -1998,21 +2034,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
   if (candidate == SHELL_FLOW_NO_OWNER)
     return SG_OK;
 
-  /* A represented output or open can spoil the version even if setup
-   * subsequently fails. Collect possible owners in one edge census. */
-  bool clobber[SHELL_DEP_MAX_NODES] = {0};
-  bool unanchored = false;
-  for (uint32_t i = 0; i < graph->edge_count; ++i) {
-    if (++*visits > SG_EFFECT_MAX_VISITS)
-      return SG_ERR_TRUNC;
-    effect_fact_t output;
-    if (project(graph, i, SG_EFFECT_FILE_OUTPUT, &output) &&
-        !clobber[output.owner] &&
-        path_test(graph, output.document, &step->rule.first) != FACT_NO) {
-      clobber[output.owner] = true;
-      unanchored |= !shell_flow_command_has_anchor(commands, output.owner);
-    }
-  }
+  error = freshness_clobbers(graph, commands, &step->rule.first, index, visits);
+  if (error != SG_OK)
+    return error;
 
   bool producer[SHELL_DEP_MAX_NODES] = {0};
   shell_flow_point_set_t roots = {0}, cuts = {0}, unproved;
@@ -2021,13 +2045,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
    * invokes. Keep these roots distinct from invocation roots. */
   for (uint16_t j = 0; j < commands->setup_count; ++j) {
     uint16_t i = commands->setup[j];
-    if (clobber[flow->points[i].owner])
+    if (index->clobber[flow->points[i].owner])
       shell_flow_point_insert(&roots, i);
   }
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t i = commands->invocation[j];
     const shell_flow_point_t *point = &flow->points[i];
-    if (clobber[point->owner])
+    if (index->clobber[point->owner])
       shell_flow_point_insert(&roots, i);
     fact_truth_t match =
         selected_file_operand(graph, point->owner, &step->rule.second, &storage,
@@ -2046,7 +2070,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     if (producer[flow->points[i].owner])
       shell_flow_point_insert(&cuts, i);
   }
-  if (unanchored) {
+  if (index->unanchored) {
     witness = candidate; /* Retained writes without a certified CFG phase. */
     goto done;
   }
@@ -2178,6 +2202,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   command_subject_index_t subjects = {.graph = graph, .arguments = arguments};
   pipe_endpoint_index_t pipes;
   pipes.ready = false;
+  freshness_index_t freshness;
+  freshness.path = NULL;
   cleanup_flow_index_t cleanup_index;
   cleanup_index.root_count = 0;
   cleanup_index.singleton_misses = 0;
@@ -2224,7 +2250,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     }
     if (queries & SG_FLOW_FRESH) {
       error = eval_fresh_file(step, graph, modeled ? &flow : NULL, &commands,
-                              &visits, &best, &rank, &subjects);
+                              &freshness, &visits, &best, &rank, &subjects);
       if (error != SG_OK)
         return error;
       continue;
