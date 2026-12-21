@@ -351,6 +351,31 @@ static void test_declared_stdin_classes(void) {
   check_with_limits(gate, "worker --batch <params", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 982);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  static const uint16_t masks[] = {
+      0,
+      SHELL_DEP_LAUNCH_STDIN_UNKNOWN,
+      SHELL_DEP_LAUNCH_STDIN_INHERITED,
+      SHELL_DEP_LAUNCH_STDIN_NO_READ,
+      0x8000,
+      SHELL_DEP_LAUNCH_STDIN_PIPE | SHELL_DEP_LAUNCH_STDIN_UNKNOWN,
+  };
+  for (size_t j = 0; j < sizeof masks / sizeof masks[0]; ++j) {
+    sg_effect_rule_t invalid = rule;
+    invalid.first.allowed_stdin_routes = masks[j];
+    CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  }
+  sg_effect_rule_t invalid = rule;
+  invalid.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.second = invalid.first;
+  invalid.join = SG_EFFECT_JOIN_SCOPE;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  check_with_limits(gate, "worker --batch <params", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 982);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
