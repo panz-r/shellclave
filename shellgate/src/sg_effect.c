@@ -1433,18 +1433,31 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
 
 /* Violation of subject -> predicate. An unknown subject can't produce a
  * proven violation, and cannot matter when the predicate already holds. */
-static fact_truth_t requirement_test(const shell_dep_graph_t *g,
-                                     const sg_effect_clause_t *c,
-                                     uint32_t owner, sg_error_t *error,
-                                     command_subject_index_t *subjects) {
-  fact_truth_t predicate = property_test(g, c, owner);
+static fact_truth_t requirement_violation(fact_truth_t subject,
+                                          fact_truth_t predicate) {
+  if (subject == FACT_NO || predicate == FACT_YES)
+    return FACT_NO;
+  return subject == FACT_YES && predicate == FACT_NO ? FACT_YES : FACT_UNKNOWN;
+}
+
+static fact_truth_t
+launch_requirement_violation(const shell_dep_graph_t *g,
+                             const sg_effect_clause_t *c, uint32_t owner,
+                             fact_truth_t predicate, sg_error_t *error,
+                             command_subject_index_t *subjects) {
   if (predicate == FACT_YES)
     return FACT_NO;
   fact_truth_t subject =
       memoized_command_test(subjects, &g->nodes[owner], c->owner_policy, error);
-  if (subject == FACT_NO)
-    return FACT_NO;
-  return subject == FACT_YES && predicate == FACT_NO ? FACT_YES : FACT_UNKNOWN;
+  return requirement_violation(subject, predicate);
+}
+
+static fact_truth_t requirement_test(const shell_dep_graph_t *g,
+                                     const sg_effect_clause_t *c,
+                                     uint32_t owner, sg_error_t *error,
+                                     command_subject_index_t *subjects) {
+  return launch_requirement_violation(g, c, owner, property_test(g, c, owner),
+                                      error, subjects);
 }
 
 /* False dominates an unknown in a conjunction. */
