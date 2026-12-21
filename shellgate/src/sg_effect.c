@@ -1628,31 +1628,41 @@ source_fields_requirement(const shell_dep_node_t *node,
 typedef struct {
   const sg_effect_clause_t *clause;
   uint8_t truth[SHELL_DEP_MAX_NODES];
-} data_form_memo_t;
+} argv_property_memo_t;
 
-static SHELL_NONNULL(1, 2) bool same_data_form(const sg_effect_clause_t *a,
-                                               const sg_effect_clause_t *b) {
-  return a == b || (a->owner_policy == b->owner_policy &&
-                    equal_operand_model(a->operand_model, b->operand_model) &&
-                    equal_operand_bytes(
-                        (sg_effect_operand_bytes_t){a->argument_marker,
-                                                    a->argument_marker_length},
-                        (sg_effect_operand_bytes_t){
-                            b->argument_marker, b->argument_marker_length}));
+static SHELL_NONNULL(1,
+                     2) bool same_argv_property(const sg_effect_clause_t *a,
+                                                const sg_effect_clause_t *b) {
+  if (a == b)
+    return true;
+  if (a->kind != b->kind || a->owner_policy != b->owner_policy ||
+      !equal_operand_model(a->operand_model, b->operand_model))
+    return false;
+  if (a->kind == SG_EFFECT_COMMAND_WORD_FIELDS)
+    return a->minimum_fields == b->minimum_fields &&
+           a->maximum_fields == b->maximum_fields;
+  return equal_operand_bytes(
+      (sg_effect_operand_bytes_t){a->argument_marker,
+                                  a->argument_marker_length},
+      (sg_effect_operand_bytes_t){b->argument_marker,
+                                  b->argument_marker_length});
 }
 
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
-    memoized_data_form(data_form_memo_t *memo, const sg_effect_clause_t *clause,
-                       const shell_dep_node_t *node, uint32_t owner,
-                       operand_storage_t *storage, sg_error_t *error,
-                       command_subject_index_t *subjects) {
-  if (!memo->clause || !same_data_form(memo->clause, clause)) {
+    memoized_argv_property(argv_property_memo_t *memo,
+                           const sg_effect_clause_t *clause,
+                           const shell_dep_node_t *node, uint32_t owner,
+                           operand_storage_t *storage, sg_error_t *error,
+                           command_subject_index_t *subjects) {
+  if (!memo->clause || !same_argv_property(memo->clause, clause)) {
     memo->clause = clause;
     memset(memo->truth, EFFECT_SUBJECT_UNTESTED, subjects->graph->node_count);
   }
   if (memo->truth[owner] == EFFECT_SUBJECT_UNTESTED) {
     fact_truth_t value =
-        data_argument_requirement(node, clause, storage, error, subjects);
+        clause->kind == SG_EFFECT_COMMAND_WORD_FIELDS
+            ? source_fields_requirement(node, clause, storage, error, subjects)
+            : data_argument_requirement(node, clause, storage, error, subjects);
     if (*error != SG_OK)
       return value;
     memo->truth[owner] = (uint8_t)value;
@@ -1668,10 +1678,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
                           const shell_flow_command_index_t *reachable,
                           uint32_t *visits, sg_effect_result_t *best, int *rank,
                           bool *decided, command_subject_index_t *subjects,
-                          data_form_memo_t *form_memo) {
+                          argv_property_memo_t *form_memo) {
   const sg_effect_clause_t *clause = &step->rule.first;
   bool destination = destination_kind(clause->kind);
-  bool data_argument = clause->kind == SG_EFFECT_COMMAND_ARG_IS_DATA;
+  bool argv_property = argv_property_kind(clause->kind);
   bool explicit_input = clause->kind == SG_EFFECT_COMMAND_STDIN_EXPLICIT;
   operand_storage_t storage;
   uint32_t next = 0;
@@ -1690,11 +1700,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     fact_truth_t violation =
         explicit_input
             ? requirement_test(graph, clause, owner, &error, subjects)
-        : clause->kind == SG_EFFECT_COMMAND_WORD_FIELDS
-            ? source_fields_requirement(node, clause, &storage, &error,
-                                        subjects)
-        : data_argument ? memoized_data_form(form_memo, clause, node, owner,
-                                             &storage, &error, subjects)
+        : argv_property ? memoized_argv_property(form_memo, clause, node, owner,
+                                                 &storage, &error, subjects)
         : destination
             ? destination_requirement(node, clause, &storage, &error, subjects)
             : file_requirement(graph, clause, owner, &storage, &error,
@@ -3386,7 +3393,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   env_prefix_index_t env_prefix;
   env_prefix.name = NULL;
   command_subject_index_t subjects = {.graph = graph, .arguments = arguments};
-  data_form_memo_t data_form = {0};
+  argv_property_memo_t data_form = {0};
   pipe_endpoint_index_t pipes;
   pipes.ready = false;
   pipes.mates_ready = false;
