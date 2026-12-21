@@ -2051,6 +2051,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
   operand_storage_t storage;
   const shell_dep_doc_t *unused;
   uint8_t witness = SHELL_FLOW_NO_OWNER, candidate = SHELL_FLOW_NO_OWNER;
+  uint8_t first_consumer = SHELL_FLOW_NO_OWNER;
   shell_flow_point_set_t consumers = {0};
   unsigned candidates = flow ? commands->invocation_count : size;
   for (uint16_t j = 0; j < candidates; ++j) {
@@ -2066,6 +2067,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
       witness = owner;
       goto done;
     }
+    if (candidate == SHELL_FLOW_NO_OWNER)
+      first_consumer = owner;
     candidate = owner;
     shell_flow_point_insert(&consumers, i);
   }
@@ -2094,13 +2097,21 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
   }
   /* All freshness roots are entry-reachable; unreachable returns cannot
    * affect their cut query. */
+  bool cut = false;
   for (uint16_t j = 0; j < commands->success_count; ++j) {
     uint16_t i = commands->success[j];
-    if (producer[flow->points[i].owner])
+    if (producer[flow->points[i].owner]) {
       shell_flow_point_insert(&cuts, i);
+      cut = true;
+    }
   }
   if (index->unanchored) {
     witness = candidate; /* Retained writes without a certified CFG phase. */
+    goto done;
+  }
+  if (!cut) {
+    /* All candidate consumers were reached by the existing entry index. */
+    witness = first_consumer;
     goto done;
   }
   const shell_flow_point_set_t *unproved =
