@@ -3062,6 +3062,7 @@ typedef struct {
   route_label_memo_t memo;
   const sg_effect_clause_t *selector;
   uint8_t selected_labels, unresolved_owner, two_target_misses;
+  uint16_t only_occurrence; /* NO_POINT unless exactly one is selected. */
 } route_label_index_t;
 
 /* Most evaluations use few distinct selectors. Build the order only
@@ -3110,13 +3111,27 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
   const uint8_t bit = 1u << ROUTE_LABEL_REPEAT;
   route_label_memo_t *memo = &index->memo;
   if (!(memo->known & bit)) {
-    ensure_flow_order(flow, reached, schedule);
-    if (schedule->kind == FLOW_SCHEDULE_ORDER)
-      memo->witness[ROUTE_LABEL_REPEAT] =
-          shell_flow_label_repeat_ordered(flow, &schedule->order, memo->labels);
-    else
-      memo->witness[ROUTE_LABEL_REPEAT] = shell_flow_label_repeat_components(
-          flow, ensure_flow_components(flow, reached, schedule), memo->labels);
+    if (index->only_occurrence != SHELL_FLOW_NO_POINT) {
+      uint16_t at = index->only_occurrence;
+      bool repeats = false;
+      if (schedule->kind == FLOW_SCHEDULE_COMPONENTS) {
+        const shell_flow_components_t *components = &schedule->components;
+        repeats = shell_flow_component_is_cyclic(components,
+                                                 components->component[at]);
+      } else if (schedule->kind != FLOW_SCHEDULE_ORDER) {
+        repeats = shell_flow_reaches_after_edge(flow, at, at);
+      }
+      memo->witness[ROUTE_LABEL_REPEAT] = repeats ? at : SHELL_FLOW_NO_POINT;
+    } else {
+      ensure_flow_order(flow, reached, schedule);
+      if (schedule->kind == FLOW_SCHEDULE_ORDER)
+        memo->witness[ROUTE_LABEL_REPEAT] = shell_flow_label_repeat_ordered(
+            flow, &schedule->order, memo->labels);
+      else
+        memo->witness[ROUTE_LABEL_REPEAT] = shell_flow_label_repeat_components(
+            flow, ensure_flow_components(flow, reached, schedule),
+            memo->labels);
+    }
     memo->known |= bit;
   }
   return memo->witness[ROUTE_LABEL_REPEAT];
@@ -3186,6 +3201,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
   unsigned size = flow ? flow->point_count : graph->node_count;
   memset(labels, 0, size);
   uint8_t witness = SHELL_FLOW_NO_OWNER;
+  uint16_t only = SHELL_FLOW_NO_POINT;
+  bool any = false;
   unsigned candidates = flow ? commands->invocation_count : size;
   for (uint16_t j = 0; j < candidates; ++j) {
     uint16_t i = flow ? commands->invocation[j] : j;
@@ -3210,6 +3227,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
       witness = owner;
       break;
     }
+    only = any ? SHELL_FLOW_NO_POINT : i;
+    any = true;
     if (one_key) {
       /* A command class or an already compared exact path has one key. */
       keys.count = labels[i] = 1;
@@ -3222,6 +3241,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
       break;
     }
   }
+  index->only_occurrence = only;
   index->selected_labels = keys.count;
   index->unresolved_owner = witness;
   index->selector = selector;
