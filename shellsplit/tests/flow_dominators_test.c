@@ -1721,6 +1721,9 @@ static void redirect_only_pipeline_opens(void) {
   expect_passive_pipeline_setup("[[ a == a ]] | 1<>receipt",
                                 SHELL_COMMAND_SIMPLE, false,
                                 SHELL_STATUS_EITHER);
+  expect_passive_pipeline_setup("2<>'run journal' | (( 1 ))",
+                                SHELL_COMMAND_SIMPLE, true,
+                                SHELL_STATUS_SUCCESS);
 }
 
 static void many_passive_pipeline_opens(void) {
