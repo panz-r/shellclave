@@ -935,14 +935,22 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
 
 /* Shape membership and extraction are distinct facts about one argv.
  * Only reuse a definite membership result for the identical policy. */
+static SHELL_NONNULL(1) fact_truth_t
+    shape_membership(const sg_effect_clause_t *clause, operand_shape_t shape) {
+  if (shape != SHAPE_UNPROVED &&
+      clause->owner_policy == clause->operand_model->shape_policy)
+    return shape == SHAPE_MATCHED ? FACT_YES : FACT_NO;
+  return FACT_UNKNOWN;
+}
+
 static SHELL_NONNULL(1, 2, 4) fact_truth_t
     file_operand_subject(const shell_dep_node_t *node,
                          const sg_effect_clause_t *clause,
                          operand_shape_t shape, sg_error_t *error,
                          const shell_command_arguments_t *arguments) {
-  if (shape != SHAPE_UNPROVED &&
-      clause->owner_policy == clause->operand_model->shape_policy)
-    return shape == SHAPE_MATCHED ? FACT_YES : FACT_NO;
+  fact_truth_t proof = shape_membership(clause, shape);
+  if (proof != FACT_UNKNOWN)
+    return proof;
   return command_test(node, clause->owner_policy, error, arguments);
 }
 
@@ -1022,7 +1030,7 @@ static fact_truth_t clause_test(const shell_dep_graph_t *g,
                                 const sg_effect_clause_t *c,
                                 const effect_fact_t *fact,
                                 effect_file_key_t *key, sg_error_t *error,
-                                const shell_command_arguments_t *arguments) {
+                                command_subject_index_t *subjects) {
   fact_truth_t result = FACT_YES;
   if (total_property(c->kind))
     result = property_test(g, c, fact->owner);
@@ -1031,14 +1039,16 @@ static fact_truth_t clause_test(const shell_dep_graph_t *g,
   if (fact->certainty < result)
     result = fact->certainty;
   if (result != FACT_NO && c->owner_policy) {
-    fact_truth_t cond = file_operand_subject(&g->nodes[fact->owner], c,
-                                             fact->shape, error, arguments);
+    fact_truth_t cond = shape_membership(c, fact->shape);
+    if (cond == FACT_UNKNOWN)
+      cond = memoized_command_test(subjects, &g->nodes[fact->owner],
+                                   c->owner_policy, error);
     if (cond < result)
       result = cond;
   }
   if (result != FACT_NO && *error == SG_OK && c->peer_policy) {
-    fact_truth_t cond =
-        command_test(&g->nodes[fact->peer], c->peer_policy, error, arguments);
+    fact_truth_t cond = memoized_command_test(subjects, &g->nodes[fact->peer],
+                                              c->peer_policy, error);
     if (cond < result)
       result = cond;
   }
@@ -1088,7 +1098,7 @@ typedef struct {
 static sg_error_t eval_scope(const sg_effect_step_t *step,
                              const shell_dep_graph_t *graph, uint32_t *visits,
                              sg_effect_result_t *best, int *rank, bool *decided,
-                             const shell_command_arguments_t *arguments) {
+                             command_subject_index_t *subjects) {
   const sg_effect_clause_t *a = &step->rule.first, *b = &step->rule.second;
   bool a_node = node_kind(a->kind), b_node = node_kind(b->kind);
   uint32_t a_count = a_node ? graph->node_count : graph->edge_count;
@@ -1100,13 +1110,13 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
     effect_fact_t fact;
-    bool projected =
-        project_clause(graph, i, a, &fact, &storage, &error, arguments);
+    bool projected = project_clause(graph, i, a, &fact, &storage, &error,
+                                    subjects->arguments);
     if (error != SG_OK)
       return error;
     if (!projected)
       continue;
-    fact_truth_t truth = clause_test(graph, a, &fact, NULL, &error, arguments);
+    fact_truth_t truth = clause_test(graph, a, &fact, NULL, &error, subjects);
     if (error != SG_OK)
       return error;
     if (truth == FACT_UNKNOWN && step->rule.action == SG_EFFECT_DENY_IF)
@@ -1132,13 +1142,13 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
     if (left.truth == FACT_NO)
       continue;
     effect_fact_t fact;
-    bool projected =
-        project_clause(graph, i, b, &fact, &storage, &error, arguments);
+    bool projected = project_clause(graph, i, b, &fact, &storage, &error,
+                                    subjects->arguments);
     if (error != SG_OK)
       return error;
     if (!projected)
       continue;
-    fact_truth_t truth = clause_test(graph, b, &fact, NULL, &error, arguments);
+    fact_truth_t truth = clause_test(graph, b, &fact, NULL, &error, subjects);
     if (error != SG_OK)
       return error;
     if (left.truth < truth)
@@ -1447,7 +1457,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
     eval_operand_pair(const sg_effect_step_t *step,
                       const shell_dep_graph_t *graph, uint32_t *visits,
                       sg_effect_result_t *best, int *rank, bool *decided,
-                      const shell_command_arguments_t *arguments) {
+                      command_subject_index_t *subjects) {
   operand_storage_t first, second;
   sg_error_t error = SG_OK;
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
@@ -1455,13 +1465,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
       return SG_ERR_TRUNC;
     effect_fact_t a, b;
     bool projected = project_clause(graph, owner, &step->rule.first, &a, &first,
-                                    &error, arguments);
+                                    &error, subjects->arguments);
     if (error != SG_OK)
       return error;
     if (!projected || a.certainty != FACT_YES)
       continue;
     projected = project_clause(graph, owner, &step->rule.second, &b, &second,
-                               &error, arguments);
+                               &error, subjects->arguments);
     if (error != SG_OK)
       return error;
     effect_file_key_t ka, kb;
@@ -1471,10 +1481,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
         join_test(graph, step->rule.join, &a, &b, &ka, &kb) != FACT_YES)
       continue;
     fact_truth_t match =
-        clause_test(graph, &step->rule.first, &a, &ka, &error, arguments);
+        clause_test(graph, &step->rule.first, &a, &ka, &error, subjects);
     if (match == FACT_YES)
-      match =
-          clause_test(graph, &step->rule.second, &b, &kb, &error, arguments);
+      match = clause_test(graph, &step->rule.second, &b, &kb, &error, subjects);
     if (error != SG_OK)
       return error;
     if (match == FACT_YES) {
@@ -2086,7 +2095,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (step->rule.join & SG_EFFECT_JOIN_OPERANDS) {
       bool decided = false;
       error = eval_operand_pair(step, graph, &visits, &best, &rank, &decided,
-                                arguments);
+                                &subjects);
       if (error != SG_OK)
         return error;
       if (decided)
@@ -2096,7 +2105,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (step->rule.join == SG_EFFECT_JOIN_SCOPE) {
       bool decided = false;
       error =
-          eval_scope(step, graph, &visits, &best, &rank, &decided, arguments);
+          eval_scope(step, graph, &visits, &best, &rank, &decided, &subjects);
       if (error != SG_OK)
         return error;
       if (decided)
@@ -2124,7 +2133,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                                ? requirement_test(graph, &step->rule.first,
                                                   a.owner, &error, arguments)
                                : clause_test(graph, &step->rule.first, &a, &ka,
-                                             &error, arguments);
+                                             &error, &subjects);
       if (error != SG_OK)
         return error;
       if (first == FACT_NO ||
@@ -2157,7 +2166,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         if (joined == FACT_NO)
           continue;
         fact_truth_t second =
-            clause_test(graph, &step->rule.second, &b, &kb, &error, arguments);
+            clause_test(graph, &step->rule.second, &b, &kb, &error, &subjects);
         if (error != SG_OK)
           return error;
         fact_truth_t truth = joined < second ? joined : second;
