@@ -1465,6 +1465,54 @@ static void mixed_builtin_pipelines(void) {
   expect_builtin_pipeline("[[ a == a ]] |& true", true, SHELL_STATUS_SUCCESS);
 }
 
+static void expect_fixed_pipeline_setup(const char *source, bool raw_success,
+                                        uint8_t on_open, uint8_t on_failure) {
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t graph;
+  if (!shell_flow_graph_build(&dep, &graph)) {
+    fprintf(stderr, "missing fixed pipeline setup CFG: %s\n", source);
+    CHECK(false);
+  }
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_t phases;
+  shell_flow_command_index_build(&graph, &reached, &phases);
+  CHECK(phases.invocation_count == 1 && phases.setup_count == 1 &&
+        phases.success_count == raw_success);
+  uint16_t setup = phases.setup[0], invocation = phases.invocation[0];
+  const shell_flow_point_t *open = &graph.points[setup];
+  const shell_flow_point_t *invoke = &graph.points[invocation];
+  CHECK(open->owner == invoke->owner && open->successor_count == 2 &&
+        open->successor[0] == invocation && invoke->successor_count == 1);
+  uint16_t raw = invoke->successor[0], failed_setup = open->successor[1];
+  CHECK(graph.points[raw].owner == invoke->owner &&
+        graph.points[raw].kind == (raw_success ? SHELL_FLOW_RETURN_SUCCESS
+                                               : SHELL_FLOW_RETURN_FAILURE));
+  CHECK(dep.nodes[invoke->owner].cmd.status_file_redirections);
+  CHECK(graph.points[failed_setup].kind == SHELL_FLOW_PIPELINE_STATUS);
+  CHECK(graph.point_count == (on_open != on_failure ? 8u : 7u));
+  shell_flow_forward_index(&graph, failed_setup, &reached);
+  CHECK(!shell_flow_point_contains(&reached, invocation) &&
+        !shell_flow_point_contains(&reached, raw));
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
+        !!(on_failure & SHELL_STATUS_SUCCESS));
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) ==
+        !!(on_failure & SHELL_STATUS_FAILURE));
+  shell_flow_forward_index(&graph, raw, &reached);
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
+        !!(on_open & SHELL_STATUS_SUCCESS));
+  CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) ==
+        !!(on_open & SHELL_STATUS_FAILURE));
+}
+
+static void fixed_pipeline_file_setup(void) {
+  expect_fixed_pipeline_setup("[[ a == a ]] | true <fixture", true,
+                              SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE);
+}
+
 static void expect_external_pipeline(const char *source, bool tail,
                                      bool inverted, uint8_t expected) {
   static shell_dep_graph_t dep;
@@ -3902,6 +3950,7 @@ int main(void) {
   pipeline_status_keeps_effects_and_unknown_routes();
   uncertified_pipelines_are_not_ordinary_steps();
   mixed_builtin_pipelines();
+  fixed_pipeline_file_setup();
   external_predicate_pipelines();
   external_pipeline_file_setup();
   external_pipeline_branch_dominance();
