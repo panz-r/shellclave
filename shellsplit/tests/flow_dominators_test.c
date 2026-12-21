@@ -877,6 +877,63 @@ static void pipeline_status_product(void) {
                                        SHELL_PIPEFAIL_OFF, true) == 0);
 }
 
+static void status_only_pipelines(void) {
+  static const struct {
+    const char *source;
+    uint8_t expected_tail;
+    bool invokes;
+  } cases[] = {
+      {"[[ yes == yes ]] | [[ yes == no ]] && proceed",
+       SHELL_DEP_PIPE_STATUS_FAILURE, false},
+      {"[[ yes == no ]] | [[ yes == yes ]] && proceed",
+       SHELL_DEP_PIPE_STATUS_SUCCESS, true},
+      {"! [[ yes == yes ]] | [[ yes == no ]] && proceed",
+       SHELL_DEP_PIPE_STATUS_SUCCESS, true},
+      {"! [[ yes == yes ]] | [[ yes == yes ]] && proceed",
+       SHELL_DEP_PIPE_STATUS_FAILURE, false},
+      {"(( 1 )) | (( 0 )) || proceed", SHELL_DEP_PIPE_STATUS_FAILURE, true},
+      {"(( 0 )) | (( 1 )) || proceed", SHELL_DEP_PIPE_STATUS_SUCCESS, false},
+      {"[[ yes == yes ]] | [[ no == yes ]] | [[ yes == yes ]] && proceed",
+       SHELL_DEP_PIPE_STATUS_SUCCESS, true},
+  };
+  static shell_dep_graph_t dep;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    unsigned heads = 0, tails = 0;
+    for (uint32_t i = 0; i < dep.node_count; ++i) {
+      if (dep.nodes[i].type != SHELL_NODE_CMD)
+        continue;
+      uint8_t status = dep.nodes[i].cmd.status_pipeline;
+      heads += status == SHELL_DEP_PIPE_STATUS_HEAD;
+      if (status >= SHELL_DEP_PIPE_STATUS_SUCCESS) {
+        ++tails;
+        CHECK(status == cases[t].expected_tail);
+      }
+    }
+    CHECK(heads == 1 && tails == 1);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_t phases;
+    shell_flow_command_index_build(&graph, &reached, &phases);
+    CHECK(phases.invocation_count == cases[t].invokes);
+    CHECK(phases.success_count == cases[t].invokes);
+    unsigned pipelines = 0;
+    for (uint16_t i = 0; i < graph.point_count; ++i) {
+      if (graph.points[i].kind == SHELL_FLOW_PIPELINE_STATUS) {
+        ++pipelines;
+        CHECK(dep.nodes[graph.points[i].owner].cmd.status_pipeline ==
+              SHELL_DEP_PIPE_STATUS_HEAD);
+      }
+    }
+    CHECK(pipelines == 1);
+  }
+}
+
 static void script_flows(void) {
   static const struct {
     const char *script;
@@ -1525,6 +1582,7 @@ int main(void) {
   larger_graphs();
   wide_forward_cuts();
   pipeline_status_product();
+  status_only_pipelines();
   script_flows();
   cleanup_normal_exit_paths();
   explicit_exit_routes();
