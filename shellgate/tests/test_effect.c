@@ -1227,6 +1227,27 @@ static void test_fresh_file_policy(void) {
         149);
   check(gate, "build_artifact artifact; build_artifact other",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 148);
+  /* A different path changes the clobber seeds; a different producer
+   * policy changes the return cuts even for the same path. */
+  sg_effect_rule_t paired[] = {rule, rule};
+  paired[1].id = 151;
+  paired[1].first.path = paired[1].second.path = "/project/other";
+  paired[1].first.path_length = paired[1].second.path_length =
+      sizeof("/project/other") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
+  check(gate,
+        "build_artifact artifact && send_artifact artifact; "
+        "build_artifact other && { probe >other; send_artifact other; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 151);
+  paired[1] = rule;
+  paired[1].id = 151;
+  CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
+  check(gate, "build_artifact artifact && send_artifact artifact",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  paired[1].second.owner_policy = send;
+  CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
+  check(gate, "build_artifact artifact && send_artifact artifact",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 151);
   sg_gate_free(gate);
   st_policy_free(send);
   st_policy_free(build);
