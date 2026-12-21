@@ -1019,18 +1019,14 @@ uint16_t shell_flow_label_barrier_components(
 
 typedef struct {
   uint8_t lane[UINT8_MAX + 1u];
-  bool seen[UINT8_MAX + 1u];
+  uint8_t seen[UINT8_MAX + 1u];
   unsigned count;
 } flow_repeat_lanes_t;
 
 static inline SHELL_NONNULL(1) void flow_repeat_register(
-    flow_repeat_lanes_t *labels, uint8_t label) {
-  if (!label || labels->lane[label])
-    return;
-  if (labels->seen[label])
+    flow_repeat_lanes_t *labels, uint8_t label, uint8_t threshold) {
+  if (label && !labels->lane[label] && ++labels->seen[label] == threshold)
     labels->lane[label] = (uint8_t)++labels->count;
-  else
-    labels->seen[label] = true;
 }
 
 /* On a DAG, a unique occurrence cannot repeat. Map only labels that
@@ -1041,7 +1037,7 @@ uint16_t shell_flow_label_repeat_ordered(const shell_flow_graph_t *graph,
                                          const uint8_t *labels) {
   flow_repeat_lanes_t lanes = {0};
   for (uint16_t j = 0; j < order->count; ++j)
-    flow_repeat_register(&lanes, labels[order->points[j]]);
+    flow_repeat_register(&lanes, labels[order->points[j]], 2u);
   for (unsigned base = 1; base <= lanes.count; base += 64u) {
     uint64_t before[SHELL_FLOW_MAX_POINTS];
     memset(before, 0, graph->point_count * sizeof(*before));
@@ -1075,7 +1071,8 @@ shell_flow_label_repeat_components(const shell_flow_graph_t *graph,
         if (labels[index->points[j]])
           return index->points[j];
     } else {
-      flow_repeat_register(&lanes, labels[index->points[index->offsets[c]]]);
+      flow_repeat_register(&lanes, labels[index->points[index->offsets[c]]],
+                           2u);
     }
   }
 
