@@ -4164,7 +4164,18 @@ static void test_declared_data_argument(void) {
   check(gate, "probe && record_value -q -data", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 830);
   check(gate, "probe || record_value -- -data", SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *tail_shape = command_policy("record_value * * *");
+  model.shape_policy = tail_shape;
+  model.from_end = true;
+  model.argument = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "record_value tag -- -data", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "record_value -- tag -data", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        830);
+  check(gate, "record_value tag -data --", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        830);
   sg_gate_free(gate);
+  st_policy_free(tail_shape);
   st_policy_free(shape);
   st_policy_free(owner);
   st_policy_free(commands);
