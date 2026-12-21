@@ -2085,6 +2085,81 @@ static void wide_exit_obligations(void) {
   }
 }
 
+/* Independent scalar fixed point: one label at a time, scanning all
+ * original edges until no previously valid observation can turn stale. */
+static unsigned oracle_forward_planes(const shell_flow_graph_t *graph,
+                                      const shell_flow_point_set_t *reached,
+                                      const uint64_t *seeds,
+                                      const uint8_t *observe,
+                                      const uint8_t *barrier) {
+  unsigned witness = 0;
+  for (uint8_t label = 1; label <= 2; ++label) {
+    bool stale[3] = {0};
+    for (uint16_t p = 0; p < 3; ++p)
+      stale[p] = shell_flow_point_contains(reached, p) && barrier[p] != label &&
+                 (seeds[p] & (1u << (label - 1u)));
+    bool changed;
+    do {
+      changed = false;
+      for (uint16_t p = 0; p < 3; ++p) {
+        if (!stale[p])
+          continue;
+        for (unsigned e = 0; e < graph->points[p].successor_count; ++e) {
+          uint16_t q = graph->points[p].successor[e];
+          if (barrier[q] != label && !stale[q]) {
+            stale[q] = true;
+            changed = true;
+          }
+        }
+      }
+    } while (changed);
+    for (uint16_t p = 0; p < 3; ++p)
+      if (stale[p] && observe[p] == label)
+        witness |= 1u << p;
+  }
+  return witness;
+}
+
+static void all_small_forward_planes(void) {
+  shell_flow_graph_t graph = {.point_count = 3};
+  for (unsigned t = 0; t < 343; ++t) {
+    unsigned code = t;
+    for (uint16_t p = 0; p < 3; ++p) {
+      unsigned mask = code % 7u;
+      code /= 7u;
+      graph.points[p].successor_count = 0;
+      for (uint16_t q = 0; q < 3; ++q)
+        if (mask & (1u << q))
+          graph.points[p].successor[graph.points[p].successor_count++] = q;
+    }
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, 0, &reached);
+    shell_flow_order_t order;
+    shell_flow_order_build(&graph, &reached, &order);
+    const uint8_t observe[3] = {1, 2, 1};
+    for (unsigned m = 0; m < 64; ++m) {
+      const uint64_t seeds[3] = {m & 3u, m >> 2u & 3u, m >> 4u};
+      for (unsigned b = 0; b < 27; ++b) {
+        const uint8_t barrier[3] = {b % 3u, b / 3u % 3u, b / 9u};
+        unsigned expected =
+            oracle_forward_planes(&graph, &reached, seeds, observe, barrier);
+        uint16_t found = shell_flow_label_barrier(&graph, &reached, seeds,
+                                                  observe, barrier, 1);
+        CHECK(found == SHELL_FLOW_NO_POINT
+                  ? !expected
+                  : found < 3 && (expected & (1u << found)));
+        if (order.acyclic) {
+          found = shell_flow_label_barrier_ordered(&graph, &order, seeds,
+                                                   observe, barrier, 1);
+          CHECK(found == SHELL_FLOW_NO_POINT
+                    ? !expected
+                    : found < 3 && (expected & (1u << found)));
+        }
+      }
+    }
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -2111,6 +2186,7 @@ int main(void) {
   owner_phase_projection();
   all_small_exit_obligations();
   wide_exit_obligations();
+  all_small_forward_planes();
   first_point_overlap();
   literal_local_predicate();
   nested_local_predicate();
