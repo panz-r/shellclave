@@ -20708,6 +20708,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       /* Imported or lowered commands do not expose launch proofs from their
        * private analysis units through the enclosing graph. */
       memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
+      node->cmd.launch_stdin_routes = 0;
       node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       node->cmd.status_file_redirections = false;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
@@ -34531,6 +34532,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->execution_ordinal = 0;
     node->cmd.kind = range->kind;
     memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
+    node->cmd.launch_stdin_routes = 0;
     node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
     node->cmd.arithmetic_expression = NULL;
     node->cmd.arithmetic_expression_length = 0;

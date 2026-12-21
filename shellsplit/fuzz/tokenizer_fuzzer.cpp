@@ -5823,19 +5823,29 @@ static bool graph_sair_equal(const char *source, size_t length,
                              const shell_dep_graph_t &a,
                              const shell_dep_graph_t &b);
 
+static shell_dep_limits_t graph_limits(uint32_t nodes, uint32_t edges,
+                                       uint32_t tokens, uint32_t cwd_size) {
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.max_nodes = nodes;
+  limits.max_edges = edges;
+  limits.max_tokens_per_cmd = tokens;
+  limits.cwd_buf_size = cwd_size;
+  return limits;
+}
+
 static int test_depgraph(const char *input, size_t length, const char *cwd) {
   static const shell_dep_limits_t limits[] = {
       SHELL_DEP_LIMITS_DEFAULT,
-      {0, 0, 0, 2, nullptr, 0, false},
-      {4, 4, 2, 32, nullptr, 0, false},
-      {SHELL_DEP_MAX_NODES, SHELL_DEP_MAX_EDGES, SHELL_DEP_MAX_TOKENS, 1,
-       nullptr, 0, false},
-      {SHELL_DEP_MAX_NODES, SHELL_DEP_MAX_EDGES, SHELL_DEP_MAX_TOKENS, 2,
-       nullptr, 0, false},
-      {SHELL_DEP_MAX_NODES, SHELL_DEP_MAX_EDGES, SHELL_DEP_MAX_TOKENS,
-       SHELL_DEP_CWD_BUF_SIZE - 1, nullptr, 0, false},
-      {SHELL_DEP_MAX_NODES, SHELL_DEP_MAX_EDGES, SHELL_DEP_MAX_TOKENS,
-       SHELL_DEP_CWD_BUF_SIZE, nullptr, 0, false},
+      graph_limits(0, 0, 0, 2),
+      graph_limits(4, 4, 2, 32),
+      graph_limits(SHELL_DEP_MAX_NODES, SHELL_DEP_MAX_EDGES,
+                   SHELL_DEP_MAX_TOKENS, 1),
+      graph_limits(SHELL_DEP_MAX_NODES, SHELL_DEP_MAX_EDGES,
+                   SHELL_DEP_MAX_TOKENS, 2),
+      graph_limits(SHELL_DEP_MAX_NODES, SHELL_DEP_MAX_EDGES,
+                   SHELL_DEP_MAX_TOKENS, SHELL_DEP_CWD_BUF_SIZE - 1),
+      graph_limits(SHELL_DEP_MAX_NODES, SHELL_DEP_MAX_EDGES,
+                   SHELL_DEP_MAX_TOKENS, SHELL_DEP_CWD_BUF_SIZE),
   };
   shell_limits_t strict = {SHELL_MAX_SUBCOMMANDS, true, nullptr, 0};
   shell_parse_result_t fast = {};

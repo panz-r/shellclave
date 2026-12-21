@@ -42,6 +42,20 @@ extern "C" {
 #define SHELL_DEP_LAUNCH_FILE_UNKNOWN UINT16_C(0)
 #define SHELL_DEP_LAUNCH_FILE_NONE UINT16_MAX
 
+/* Possible fd-0 read bindings at a modeled launch, not observed reads.
+ * Zero means no capture. UNKNOWN means some presented bindings cannot be
+ * classified. FILE denotes a modeled pathname open, not a regular file. */
+typedef enum {
+  SHELL_DEP_LAUNCH_STDIN_FILE = 1u << 0,
+  SHELL_DEP_LAUNCH_STDIN_DOCUMENT = 1u << 1,
+  SHELL_DEP_LAUNCH_STDIN_PIPE = 1u << 2,
+  SHELL_DEP_LAUNCH_STDIN_NULL = 1u << 3,
+  SHELL_DEP_LAUNCH_STDIN_INHERITED = 1u << 4,
+  SHELL_DEP_LAUNCH_STDIN_NO_READ = 1u << 5,
+  SHELL_DEP_LAUNCH_STDIN_UNKNOWN = 1u << 6,
+  SHELL_DEP_LAUNCH_STDIN_ALL = (1u << 7) - 1u,
+} shell_dep_launch_stdin_t;
+
 #define SHELL_DEP_MAX_NODES 128
 #define SHELL_DEP_MAX_EDGES 256
 /* Fixed per-command token capacity, including preparation of assignment
@@ -381,6 +395,8 @@ typedef struct {
   size_t workspace_size;
   /* Retain bounded per-command launch bindings; ordinary graphs omit them. */
   bool capture_launch_fds;
+  /* Request post-setup fd-0 read bindings for modeled direct launches. */
+  bool capture_launch_stdin;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -390,6 +406,7 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     0, /* cwd_buf_size: use default 16384 */
     NULL,
     0,
+    false,
     false};
 
 /**
@@ -757,6 +774,10 @@ typedef struct {
    * Entries do not include close-on-exec saves or describe process startup
    * outside the executor contract. The first implementation covers fd 3–9. */
   uint16_t launch_files[SHELL_DEP_LAUNCH_FD_COUNT];
+  /* Union of modeled post-setup fd-0 bindings. Zero means unavailable
+   * capture, not a closed descriptor. This does not certify that the
+   * command launches, reads fd 0, or cannot open a terminal itself. */
+  uint8_t launch_stdin_routes;
   /* A certified if-list or case-flow marker. Zero means no marker. */
   uint8_t if_status_entry;
   /* Effective fd-0 and fd-1 pipeline endpoint pairs after redirects and
