@@ -1619,6 +1619,23 @@ static void test_keyed_command_retry(void) {
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check(gate, "submit_job A; submit_job A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         404);
+  /* A hit for one operand slot must not hide a different repeated key
+   * in a later rule, or substitute one rule's identity for another. */
+  static sg_effect_rule_t shared[5000];
+  for (size_t j = 0; j < sizeof shared / sizeof *shared; ++j) {
+    shared[j] = rule;
+    shared[j].id = 10000u + j;
+  }
+  sg_effect_operand_model_t second = model;
+  second.argument = 2;
+  shared[4999].first.operand_model = &second;
+  CHECK(sg_gate_set_effect_rules(gate, shared, 5000) == SG_OK);
+  check(gate, "submit_job A alpha; submit_job B beta", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "submit_job A common; submit_job B common", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 14999);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id == 14999);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
   st_policy_free(narrow);
   st_policy_free(shape);
