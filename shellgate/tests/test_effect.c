@@ -1941,6 +1941,25 @@ static void test_fresh_file_policy(void) {
         "build_artifact artifact && { rewrite_artifact \"$target\"; "
         "build_artifact artifact && send_artifact artifact; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  invalidator.path = "/project/artifact";
+  invalidator.path_length = sizeof("/project/artifact") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  invalidator.path = NULL;
+  invalidator.path_length = 0;
+  invalidator.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  invalidator.owner_policy = rewrite;
+  rule.action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.action = SG_EFFECT_REQUIRE_FRESH_FILE;
+  /* Failed installs left a private copy of the previously valid rule. */
+  invalidator.operand_model = NULL;
+  writer.command.length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  check(gate,
+        "build_artifact artifact && { rewrite_artifact artifact; "
+        "send_artifact artifact; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 150);
   sg_gate_free(gate);
   st_policy_free(rewrite);
   st_policy_free(send);
