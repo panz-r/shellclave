@@ -11849,6 +11849,12 @@ static SHELL_NONNULL(2) bool dep_short_option_byte(unsigned char byte,
   return true;
 }
 
+static uint8_t dep_exact_builtin_return(uint8_t status) {
+  return status == DEP_STATUS_MAY_SUCCEED ? SHELL_DEP_RETURN_SUCCESS
+         : status == DEP_STATUS_MAY_FAIL  ? SHELL_DEP_RETURN_FAILURE
+                                          : SHELL_DEP_RETURN_UNPROVED;
+}
+
 /* Static option errors and help status. Stop at dynamic words, a non-option,
  * --, or an option owning an operand: later bytes need not be options. */
 static SHELL_NONNULL(1, 3) bool dep_bad_short_options(
@@ -36018,8 +36024,14 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
               ? dep_null_command_status(&parse_context, source_event,
                                         &test_source->null_mutations)
               : DEP_STATUS_EITHER;
-      if (effective_builtin)
+      if (effective_builtin) {
         outcomes = dep_static_command_status(effective_builtin);
+        if (!depth && !cwd_isolated && !expansion_outcomes &&
+            dep_foreground_transfer(&node->cmd) &&
+            node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+            exec_analysis.kind == DEP_EXEC_NONE)
+          node->cmd.status_builtin_return = dep_exact_builtin_return(outcomes);
+      }
       if (effective_builtin &&
           ((dep_token_static_equals(effective_builtin, "pwd") &&
             dep_bad_short_options(tokens, effective_command, "LP", false,
@@ -45027,6 +45039,24 @@ static SHELL_NONNULL(1, 3) bool dep_validation_borrow_argv(
   return true;
 }
 
+/* Validate this positive certificate only at the retained-graph boundary.
+ * Wrapper coherence is checked by the existing effective-target validator. */
+static SHELL_NONNULL(1) bool dep_validation_builtin_return(
+    const shell_dep_node_t *node) {
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  if (node->execution_ordinal || cmd->status_shell_exit ||
+      cmd->status_pipeline || !dep_foreground_transfer(cmd) ||
+      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+      cmd->token_count > SHELL_DEP_MAX_TOKENS ||
+      cmd->effective_command_token >= cmd->token_count)
+    return false;
+  unsigned i = cmd->effective_command_token;
+  dep_token_t target = {cmd->tokens[i], cmd->token_lens[i]};
+  return target.start && target.len &&
+         cmd->status_builtin_return ==
+             dep_exact_builtin_return(dep_static_command_status(&target));
+}
+
 /* Check the positive transfer certificate at the external graph boundary.
  * Imported and lowered commands have no certificate to validate. */
 static SHELL_NONNULL(1) bool dep_validation_shell_exit(
@@ -52114,6 +52144,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)))
         dep_validation_error(&r, "CMD node %u: invalid launch stdin evidence",
                              i);
+      if (n->cmd.status_builtin_return && !dep_validation_builtin_return(n))
+        dep_validation_error(&r, "CMD node %u: invalid builtin return fact", i);
       if (n->cmd.status_shell_exit && !dep_validation_shell_exit(n))
         dep_validation_error(&r, "CMD node %u: invalid shell-exit fact", i);
       if (n->cmd.kind != SHELL_COMMAND_SIMPLE &&
