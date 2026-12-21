@@ -2387,12 +2387,51 @@ static void wide_forward_planes(void) {
   }
 }
 
+static void fixed_builtin_points(void) {
+  static const struct {
+    const char *source;
+    uint8_t raw;
+    bool success;
+  } cases[] = {
+      {"true", SHELL_DEP_RETURN_SUCCESS, true},
+      {"false", SHELL_DEP_RETURN_FAILURE, false},
+      {": ignored", SHELL_DEP_RETURN_SUCCESS, true},
+      {"'false' --help", SHELL_DEP_RETURN_FAILURE, false},
+      {"! true", SHELL_DEP_RETURN_SUCCESS, false},
+      {"! false", SHELL_DEP_RETURN_FAILURE, true},
+      {"! ! false", SHELL_DEP_RETURN_FAILURE, false},
+  };
+  static shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    CHECK(shellsplit_test_dep_graph_parse(cases[i].source,
+                                          strlen(cases[i].source), "/project",
+                                          NULL, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    CHECK(flow.point_count == 5);
+    CHECK(flow.points[3].kind == SHELL_FLOW_INVOKE);
+    CHECK(graph.nodes[flow.points[3].owner].cmd.status_builtin_return ==
+          cases[i].raw);
+    CHECK(flow.points[4].kind == (cases[i].raw == SHELL_DEP_RETURN_SUCCESS
+                                      ? SHELL_FLOW_RETURN_SUCCESS
+                                      : SHELL_FLOW_RETURN_FAILURE));
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID) ==
+          cases[i].success);
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID) !=
+          cases[i].success);
+  }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
   larger_budget_oracle();
   all_four_point_graphs();
   component_capacity();
+  fixed_builtin_points();
   component_cross_edges();
   multi_plane_retries();
   component_repeat_planes();
