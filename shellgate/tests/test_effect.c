@@ -3795,6 +3795,14 @@ static void test_declared_key_cleanup(void) {
   CHECK(owner->token_lens[0] == sizeof("reserve_job") - 1 &&
         !memcmp(owner->tokens[0], "reserve_job", sizeof("reserve_job") - 1));
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 953);
+  check(gate, "reserve_job A && release_job B", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 953);
+  check(gate, "reserve_job A && release_job ./A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 953);
+  check(gate, "reserve_job A && release_job a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, 953);
+  check(gate, "reserve_job 'Job A' && release_job Job\\ A", SG_EFFECT_NO_MATCH,
+        0, 0);
   sg_gate_free(gate);
   st_policy_free(cleaner);
   st_policy_free(creator);
