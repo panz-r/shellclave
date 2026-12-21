@@ -18866,27 +18866,39 @@ static SHELL_NONNULL(1) uint32_t
   return word * 64 + (uint32_t)shell_ctz64(pending);
 }
 
-/* Site-local route IDs refer to the provisional edge array. Publish stable
- * document node IDs instead. A pipe or anonymous document has no FILE role. */
+/* Site-local route IDs refer to provisional edges. Resolve the owning
+ * document once here for both launch projections, independently of whether
+ * the completed graph records a byte use. */
+static const shell_dep_node_t *
+dep_launch_route_document(const shell_dep_graph_t *graph,
+                          const shell_dep_edge_t *original_edges,
+                          uint32_t original_count, dep_fd_route_t route) {
+  uint32_t edge = dep_resource_index(route.value);
+  if (dep_resource_depth(route.value) != 0 || edge >= original_count)
+    return NULL;
+  const shell_dep_edge_t *original = &original_edges[edge];
+  uint32_t doc = graph->nodes[original->from].type == SHELL_NODE_DOC
+                     ? original->from
+                     : original->to;
+  const shell_dep_node_t *node = &graph->nodes[doc];
+  return node->type == SHELL_NODE_DOC &&
+                 !(node->doc.flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)
+             ? node
+             : NULL;
+}
+
 static uint16_t
 dep_launch_file_for_route(const shell_dep_graph_t *graph,
                           const shell_dep_edge_t *original_edges,
                           uint32_t original_count, dep_fd_route_t route) {
   switch (route.kind) {
   case DEP_ROUTE_DOC: {
-    uint32_t edge = dep_resource_index(route.value);
-    if (dep_resource_depth(route.value) != 0 || edge >= original_count)
-      return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
-    const shell_dep_edge_t *original = &original_edges[edge];
-    uint32_t doc = graph->nodes[original->from].type == SHELL_NODE_DOC
-                       ? original->from
-                       : original->to;
-    const shell_dep_node_t *node = &graph->nodes[doc];
-    if (node->type != SHELL_NODE_DOC ||
-        (node->doc.flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED))
-      return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
-    return node->doc.kind == SHELL_DOC_FILE ? (uint16_t)(doc + 1)
-                                            : SHELL_DEP_LAUNCH_FILE_NONE;
+    const shell_dep_node_t *node =
+        dep_launch_route_document(graph, original_edges, original_count, route);
+    return !node ? SHELL_DEP_LAUNCH_FILE_UNKNOWN
+           : node->doc.kind == SHELL_DOC_FILE
+               ? (uint16_t)(node - graph->nodes + 1)
+               : SHELL_DEP_LAUNCH_FILE_NONE;
   }
   case DEP_ROUTE_INHERITED:
     return route.value <= 2 ? SHELL_DEP_LAUNCH_FILE_NONE
