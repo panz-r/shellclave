@@ -3060,6 +3060,25 @@ static void umask_setup_outcomes(void) {
   }
 }
 
+static void umask_branch_oracle(void) {
+  /* All nine bits are exercised in default and alternative masks. Compute
+   * the two concrete end values independently of the CFG and test both
+   * their intersection and the complement of their union. */
+  static const unsigned masks[] = {0000, 0007, 0070, 0700, 0215, 0752, 0777};
+  for (size_t a = 0; a < sizeof masks / sizeof *masks; ++a)
+    for (size_t b = 0; b < sizeof masks / sizeof *masks; ++b) {
+      char source[112];
+      int len =
+          snprintf(source, sizeof source,
+                   "if probe; then umask %03o; else umask %03o; fi; create",
+                   masks[a], masks[b]);
+      CHECK(len > 0 && (size_t)len < sizeof source);
+      shell_flow_umask_bits_t got = last_umask(source);
+      CHECK(got.set == (masks[a] & masks[b]));
+      CHECK(got.clear == (SHELL_DEP_UMASK_BITS ^ (masks[a] | masks[b])));
+    }
+}
+
 int main(void) {
   all_three_point_budgets();
   two_target_alternatives();
@@ -3070,6 +3089,7 @@ int main(void) {
   numeric_umask_facts();
   joined_umask_facts();
   umask_setup_outcomes();
+  umask_branch_oracle();
   fixed_builtin_skips();
   fixed_return_omissions();
   fixed_return_boundary();
