@@ -1960,9 +1960,32 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
 }
 
 typedef struct {
+  shell_flow_point_set_t roots, cuts, reached;
+  bool ready;
+} forward_cut_memo_t;
+
+/* A closure is independent of the consumer question. Cache by the actual
+ * reachability seeds and cuts, not an operand model or rule identity. */
+static SHELL_NONNULL(1, 2, 3, 4) const shell_flow_point_set_t
+    *memoized_forward_cut(const shell_flow_graph_t *flow,
+                          const shell_flow_point_set_t *roots,
+                          const shell_flow_point_set_t *cuts,
+                          forward_cut_memo_t *memo) {
+  if (!memo->ready || !shell_flow_point_sets_equal(flow, roots, &memo->roots) ||
+      !shell_flow_point_sets_equal(flow, cuts, &memo->cuts)) {
+    shell_flow_forward_cut_index(flow, roots, cuts, &memo->reached);
+    memo->roots = *roots;
+    memo->cuts = *cuts;
+    memo->ready = true;
+  }
+  return &memo->reached;
+}
+
+typedef struct {
   const char *path; /* Borrowed installed path; NULL until populated. */
   size_t path_length;
   shell_flow_point_set_t clobber_roots;
+  forward_cut_memo_t forward;
   bool unanchored;
 } freshness_index_t;
 
@@ -2055,7 +2078,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
     return error;
 
   bool producer[SHELL_DEP_MAX_NODES] = {0};
-  shell_flow_point_set_t roots = index->clobber_roots, cuts = {0}, unproved;
+  shell_flow_point_set_t roots = index->clobber_roots, cuts = {0};
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t i = commands->invocation[j];
     const shell_flow_point_t *point = &flow->points[i];
@@ -2080,8 +2103,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_fresh_file(
     witness = candidate; /* Retained writes without a certified CFG phase. */
     goto done;
   }
-  shell_flow_forward_cut_index(flow, &roots, &cuts, &unproved);
-  uint16_t first = shell_flow_first_intersection(flow, &consumers, &unproved);
+  const shell_flow_point_set_t *unproved =
+      memoized_forward_cut(flow, &roots, &cuts, &index->forward);
+  uint16_t first = shell_flow_first_intersection(flow, &consumers, unproved);
   if (first != SHELL_FLOW_NO_POINT)
     witness = flow->points[first].owner;
 
@@ -2210,6 +2234,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   pipes.ready = false;
   freshness_index_t freshness;
   freshness.path = NULL;
+  freshness.forward.ready = false;
   cleanup_flow_index_t cleanup_index;
   cleanup_index.root_count = 0;
   cleanup_index.singleton_misses = 0;
