@@ -434,9 +434,24 @@ static inline uint32_t flow_umask_after(const shell_dep_graph_t *dep,
   return mask | ((uint32_t)(SHELL_DEP_UMASK_BITS ^ mask) << 16);
 }
 
+static inline SHELL_NONNULL(1, 2, 4) void flow_umask_step(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
+    uint32_t *incoming, flow_label_work_t *work) {
+  uint32_t after = flow_umask_after(dep, &graph->points[at], incoming[at]);
+  shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+  for (uint16_t e = 0; e < next.count; ++e) {
+    uint16_t to = next.points[e];
+    uint32_t prior = incoming[to];
+    incoming[to] = prior & after;
+    if (work && incoming[to] != prior)
+      flow_label_push(work, to);
+  }
+}
+
 void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
                                   const shell_flow_graph_t *graph,
                                   const shell_flow_command_index_t *commands,
+                                  const shell_flow_order_t *order,
                                   shell_flow_umask_index_t *out) {
   /* Unknown entry cannot gain bits through an unchanged or opaque
    * transition. Most scripts contain no reached exact setter at all. */
@@ -459,20 +474,14 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
    * After first arrival, each packed guarantee can only be removed. */
   memset(incoming, 0xff, graph->point_count * sizeof(*incoming));
   incoming[SHELL_FLOW_ENTRY_ID] = 0;
-  flow_label_work_t work;
-  flow_label_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID);
-  while (work.count) {
-    uint16_t id = flow_label_pop(&work);
-    uint32_t after = flow_umask_after(dep, &graph->points[id], incoming[id]);
-    shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
-    for (uint16_t e = 0; e < next.count; ++e) {
-      uint16_t to = next.points[e];
-      uint32_t joined = incoming[to] & after;
-      if (joined != incoming[to]) {
-        incoming[to] = joined;
-        flow_label_push(&work, to);
-      }
-    }
+  if (order) {
+    for (uint16_t i = 0; i < order->count; ++i)
+      flow_umask_step(dep, graph, order->points[i], incoming, NULL);
+  } else {
+    flow_label_work_t work;
+    flow_label_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID);
+    while (work.count)
+      flow_umask_step(dep, graph, flow_label_pop(&work), incoming, &work);
   }
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t id = commands->invocation[j];

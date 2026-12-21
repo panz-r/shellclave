@@ -2984,7 +2984,7 @@ static shell_flow_umask_bits_t last_umask(const char *source) {
   uint8_t owner = flow.points[at].owner;
   CHECK(graph.nodes[owner].cmd.token_lens[0] == 6 &&
         !memcmp(graph.nodes[owner].cmd.tokens[0], "create", 6));
-  shell_flow_umask_index_build(&graph, &flow, &commands, &umask);
+  shell_flow_umask_index_build(&graph, &flow, &commands, NULL, &umask);
   return umask.launch[owner];
 }
 

@@ -360,12 +360,15 @@ typedef struct {
  * command phases from entry. Start with unknown umask. A known setter
  * transfers on raw success, never at setup. An opaque possible mutation
  * forgets facts at invocation. Intersect guarantees at joins, without
- * enumerating concrete paths or values. Output must be disjoint; no heap. */
+ * enumerating concrete paths or values. An optional order is an acyclic order
+ * of the entry closure. Without it, use a bounded worklist. Output must be
+ * disjoint; no heap. */
 void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
                                   const shell_flow_graph_t *graph,
                                   const shell_flow_command_index_t *commands,
+                                  const shell_flow_order_t *order,
                                   shell_flow_umask_index_t *out)
-    SHELL_NONNULL(1, 2, 3, 4);
+    SHELL_NONNULL(1, 2, 3, 5);
 
 /* Compute entry reachability for the chosen start, without a callback.
  * start is a valid point in a graph with valid successor IDs and at most
