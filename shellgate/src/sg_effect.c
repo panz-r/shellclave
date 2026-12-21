@@ -10,9 +10,19 @@
 
 #include <xxhash.h>
 
+enum {
+  SG_FLOW_DESTINATION = 1u << 0,
+  SG_FLOW_UNARY_ENV = 1u << 1,
+  SG_FLOW_PRIOR = 1u << 2,
+  SG_FLOW_CLEANUP = 1u << 3,
+  SG_FLOW_BUDGET = 1u << 4,
+  SG_FLOW_FRESH = 1u << 5,
+};
+
 typedef struct {
   sg_effect_rule_t rule;
   int rank;
+  uint8_t flow_queries;
 } sg_effect_step_t;
 
 struct sg_effect_plan {
@@ -284,6 +294,30 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
   }
 }
 
+/* A step is immutable after installation. Choose its analysis queries
+ * once; evaluating the policy still builds each needed index lazily. */
+static SHELL_NONNULL(1) uint8_t flow_queries(const sg_effect_rule_t *rule) {
+  switch (rule->action) {
+  case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
+    return SG_FLOW_PRIOR;
+  case SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT:
+    return SG_FLOW_CLEANUP;
+  case SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET:
+    return SG_FLOW_BUDGET;
+  case SG_EFFECT_REQUIRE_FRESH_FILE:
+    return SG_FLOW_FRESH;
+  case SG_EFFECT_REQUIRE:
+    if (rule->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL)
+      return SG_FLOW_UNARY_ENV;
+    if (destination_kind(rule->first.kind) ||
+        rule->first.kind == SG_EFFECT_COMMAND_FILE_IS)
+      return SG_FLOW_DESTINATION;
+    return 0;
+  default:
+    return 0;
+  }
+}
+
 sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                              sg_effect_plan_t **out) {
   *out = NULL;
@@ -324,6 +358,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     plan->launch_fds |= launch_file_kind(step->rule.first.kind) ||
                         launch_file_kind(step->rule.second.kind);
     step->rank = sg_verdict_rank(step->rule.outcome);
+    step->flow_queries = flow_queries(&step->rule);
     sg_effect_clause_t *clauses[] = {&step->rule.first, &step->rule.second};
     for (size_t k = 0; k < 2; ++k) {
       sg_effect_clause_t *c = clauses[k];
@@ -1698,35 +1733,27 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     if (step->rank < rank ||
         (step->rank == rank && best.status == SG_EFFECT_MATCH))
       break;
-    bool destination = destination_kind(step->rule.first.kind) ||
-                       step->rule.first.kind == SG_EFFECT_COMMAND_FILE_IS;
-    bool unary_env = step->rule.action == SG_EFFECT_REQUIRE &&
-                     step->rule.first.kind == SG_EFFECT_COMMAND_ENV_LITERAL;
-    bool owners_needed = destination || unary_env;
-    bool prior = step->rule.action == SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
-    bool cleanup = step->rule.action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
-    bool budget = step->rule.action == SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
-    bool fresh = step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE;
-    if ((owners_needed || prior || cleanup || budget || fresh) &&
-        !model_checked) {
+    uint8_t queries = step->flow_queries;
+    if (queries && !model_checked) {
       modeled = shell_flow_graph_build(graph, &flow);
       model_checked = true;
     }
-    if (prior) {
+    if (queries & SG_FLOW_PRIOR) {
       error = eval_prior_success(step, graph, modeled ? &flow : NULL, &visits,
                                  &best, &rank, &trace, &memo, arguments);
       if (error != SG_OK)
         return error;
       continue;
     }
-    if ((owners_needed || cleanup || budget || fresh) && modeled &&
-        !commands_indexed) {
+    /* Prior-success walks handle their own traversal. All remaining flow
+     * queries use the reachable command phases. */
+    if (queries && modeled && !commands_indexed) {
       shell_flow_point_set_t reached;
       shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       shell_flow_command_index_build(&flow, &reached, &commands);
       commands_indexed = true;
     }
-    if (cleanup) {
+    if (queries & SG_FLOW_CLEANUP) {
       error =
           eval_cleanup(step, graph, modeled ? &flow : NULL, &commands, &reverse,
                        &reversed, &visits, &best, &rank, arguments);
@@ -1734,14 +1761,14 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         return error;
       continue;
     }
-    if (budget) {
+    if (queries & SG_FLOW_BUDGET) {
       error = eval_file_budget(step, graph, modeled ? &flow : NULL, &commands,
                                &visits, &best, &rank, arguments);
       if (error != SG_OK)
         return error;
       continue;
     }
-    if (fresh) {
+    if (queries & SG_FLOW_FRESH) {
       error = eval_fresh_file(step, graph, modeled ? &flow : NULL, &commands,
                               &visits, &best, &rank, arguments);
       if (error != SG_OK)
@@ -1759,7 +1786,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
         break;
       continue;
     }
-    if (unary_env) {
+    if (queries & SG_FLOW_UNARY_ENV) {
       bool decided = false;
       error = eval_required_env(step, graph, modeled ? &commands : NULL,
                                 &visits, &best, &rank, &decided, arguments);
@@ -1797,7 +1824,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     for (uint32_t i = 0; i < first_count; ++i) {
       if (++visits > SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
-      if (destination && modeled &&
+      if ((queries & SG_FLOW_DESTINATION) && modeled &&
           !shell_flow_command_is_invoked(&commands, (uint8_t)i))
         continue;
       effect_fact_t a;
