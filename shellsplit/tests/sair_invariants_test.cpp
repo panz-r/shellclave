@@ -1177,17 +1177,27 @@ bool next_boundaries(arena &workspace) {
   }
   for (const std::string source :
        {"for f in a; do echo hi > out 2>&1; done",
-        "for f in a; do echo hi 2> err 1>&2; done"}) {
+        "for f in a; do echo hi 2> err 1>&2; done",
+        "for f in a; do time echo hi 2> err 1>&2; done"}) {
     shell_dep_graph_t graph;
     if (shell_dep_graph_parse(source.data(), source.size(), "/workspace",
                               &limits, &graph) != SHELL_DEP_OK ||
         !shell_dep_graph_validate(&graph).valid)
       return fail("file duplication", source);
-    unsigned files = 0, outputs = 0;
+    unsigned files = 0, outputs = 0, reports = 0;
     for (uint32_t n = 0; n < graph.node_count; n++)
       if (graph.nodes[n].type == SHELL_NODE_DOC &&
           graph.nodes[n].doc.kind == SHELL_DOC_FILE)
         ++files;
+      else if (graph.nodes[n].type == SHELL_NODE_TIME) {
+        const auto &timer = graph.nodes[n].time;
+        if (timer.report_route != SHELL_TIME_REPORT_EXTERNAL ||
+            timer.report_target_fd != 2)
+          return fail("time report route", source);
+        ++reports;
+      }
+    if (reports != (source.find("time ") != std::string::npos))
+      return fail("time report count", source);
     for (uint32_t e = 0; e < graph.edge_count; e++) {
       const auto &edge = graph.edges[e];
       if (edge.type == SHELL_EDGE_WRITE &&
